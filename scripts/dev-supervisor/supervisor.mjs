@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
@@ -10,6 +10,7 @@ import { Data, Effect } from 'effect';
 import { developmentEnvironmentKeys, developmentProtocolVersion } from './dev-protocol.mjs';
 import { acquireWorktreeLock, releaseWorktreeLock } from './lock.mjs';
 import {
+  configuredServerPort,
   developmentPaths,
   exitCodeForResult,
   isLoopbackUrl,
@@ -58,15 +59,25 @@ export function runDevelopmentSupervisor(options = {}) {
       presenter({ source: 'dev', stream: 'stdout', payload: `lock ${lock.path}\n` });
 
       if (signals.selected) return signals.selected.exitCode;
-      // Chosen here so Vite knows its proxy target before the desktop spawns the runtime on it. The port is free when
-      // picked; another process could take it before the runtime binds, which then fails readiness visibly (dev only).
+      // Chosen here so Vite knows its proxy target before the desktop spawns the runtime on it. A worktree whose dev
+      // config pins `server.port` (main, behind `tailscale serve`) keeps it; every other worktree gets a free port, so
+      // several stacks run side by side. A taken port fails runtime readiness visibly rather than moving (dev only).
+      const configuredPort =
+        options.runtimePort === undefined
+          ? yield* Effect.promise(() => readConfiguredServerPort(paths.dataRoot))
+          : undefined;
       const runtimePort =
         options.runtimePort ??
+        configuredPort ??
         (yield* Effect.tryPromise({
           try: () => pickFreeLoopbackPort(),
           catch: (cause) => failure(`Could not pick a runtime port: ${errorMessage(cause)}`),
         }));
-      presenter({ source: 'dev', stream: 'stdout', payload: `runtime port ${runtimePort}\n` });
+      presenter({
+        source: 'dev',
+        stream: 'stdout',
+        payload: `runtime port ${runtimePort}${configuredPort === undefined ? '' : ' (server.port in config.yaml)'}\n`,
+      });
       return yield* superviseChildren({
         root,
         paths,
@@ -477,6 +488,15 @@ function createWebEnvironment(environment, options = {}) {
       inherited[developmentEnvironmentKeys.devDataDir] = options.dataDirectory;
   }
   return inherited;
+}
+
+/** The `server.port` pinned by the dev config in `dataRoot`, or `undefined` when there is none or it is unreadable. */
+async function readConfiguredServerPort(dataRoot) {
+  try {
+    return configuredServerPort(await readFile(resolve(dataRoot, 'config.yaml'), 'utf8'));
+  } catch {
+    return undefined;
+  }
 }
 
 /** A loopback port free right now, from the OS. */
