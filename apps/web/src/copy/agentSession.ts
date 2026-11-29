@@ -32,8 +32,9 @@ export const agentSessionCopy = {
     startFresh: 'Start a fresh session',
   },
   // A durable agent pane whose harness the runtime will not launch right now.
-  // `blocked` (a policy state — disabled/onboarding/config) is close-only; a
-  // config change is the only fix. `unavailable` (missing/incompatible/probe/
+  // `blocked` (a policy state — disabled/onboarding/config — or a harness this
+  // version of Isagi does not ship) is close-only; a config change or another
+  // Isagi version is the only fix. `unavailable` (missing/incompatible/probe/
   // inventory) is retained and offers an honest recheck.
   launchBlock: {
     harnessStatus: (harness: string, status: string) => `${harness} · ${status}`,
@@ -45,6 +46,7 @@ export const agentSessionCopy = {
       harness_missing: 'Not installed',
       harness_incompatible: 'Incompatible',
       harness_probe_failed: 'Unknown',
+      harness_unavailable: 'Unavailable',
     } satisfies Record<HarnessLaunchBlockReason, string>,
     body: {
       onboarding_incomplete: 'Finish Isagi setup to use this agent.',
@@ -54,6 +56,7 @@ export const agentSessionCopy = {
       harness_missing: 'This harness is not installed in your environment.',
       harness_incompatible: 'This harness version is not compatible with Isagi.',
       harness_probe_failed: "Isagi couldn't tell whether this harness is available.",
+      harness_unavailable: 'Not available in this version of Isagi.',
     } satisfies Record<HarnessLaunchBlockReason, string>,
     disabledHint: 'Re-enable it in Configure harnesses, then start a new session.',
     close: 'Close pane',

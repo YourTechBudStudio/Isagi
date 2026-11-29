@@ -177,6 +177,7 @@ function launchLeakyRoot(backend: PtyBackend, ptyProcessId: number, pidFile: str
       rows: 24,
       logPath: null,
       terminalQueries: testTerminalQueries(),
+      programStatus: null,
     })
     .pipe(Effect.map((launched) => launched.ref));
 }

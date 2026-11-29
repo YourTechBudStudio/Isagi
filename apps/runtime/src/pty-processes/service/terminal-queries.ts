@@ -73,6 +73,21 @@ interface RecognisedQuery {
   readonly reply: string;
 }
 
+/**
+ * The OSC 7501 support query's fixed answer, without its terminator: the states and kinds the runtime records. It is
+ * an identity query, answered in stream order, so it precedes the DA1 reply a program sends right after it (Pi enables
+ * reporting only when it does). Reports themselves (`ESC ] 7501 ; state=…`) share only the prefix, so `matchAt` holds
+ * them as a partial and releases them as plain output.
+ */
+const programStatusSupport = `${ESC}]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth`;
+
+function programStatusQueries(): readonly RecognisedQuery[] {
+  return [
+    { query: `${ESC}]7501;?${BEL}`, kind: 'identity', reply: `${programStatusSupport}${BEL}` },
+    { query: `${ESC}]7501;?${ST}`, kind: 'identity', reply: `${programStatusSupport}${ST}` },
+  ];
+}
+
 function recognisedQueries(palette: TerminalPaletteEntry): readonly RecognisedQuery[] {
   // DA1. xterm.js 6 `InputHandler.sendDeviceAttributesPrimary` (src/common/InputHandler.ts) replies
   // `CSI ?1;2c` for its default `termName` 'xterm' and stays silent for a non-zero parameter.
@@ -113,9 +128,17 @@ function xtermRgb(hex: string): string {
   return `rgb:${red}${red}/${green}${green}/${blue}${blue}`;
 }
 
-/** A filter for one process, answering colour queries from its theme's palette entry. */
-export function createTerminalQueryFilter(palette: TerminalPaletteEntry): TerminalQueryFilter {
-  const queries = recognisedQueries(palette);
+/**
+ * A filter for one process, answering colour queries from its theme's palette entry. `programStatus` also answers the
+ * OSC 7501 support query; it is set only for a process whose program-status reports are being recorded.
+ */
+export function createTerminalQueryFilter(
+  palette: TerminalPaletteEntry,
+  options: { readonly programStatus: boolean },
+): TerminalQueryFilter {
+  const queries = options.programStatus
+    ? [...recognisedQueries(palette), ...programStatusQueries()]
+    : recognisedQueries(palette);
   let forwardStateQueries = false;
   let held = '';
 

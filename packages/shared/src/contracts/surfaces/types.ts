@@ -148,6 +148,8 @@ export const agentSessionRecoveryActionSchema = Schema.Literals([
 export const ptyProcessBackendSchema = Schema.Literals(['tmux', 'node_pty']);
 export const ptyProcessLogModeSchema = Schema.Literals(['backend_file', 'none']);
 export const agentHarnessSchema = Schema.Literals(['pi', 'opencode', 'claude', 'codex']);
+/** The one harness roster. Every list of harnesses is derived from it, so adding a harness cannot miss a site. */
+export const agentHarnesses = agentHarnessSchema.literals;
 
 // The reasons the runtime refuses to create a harness process. This is the single
 // canonical list; the PTY WebSocket error union, the session-launch rejection
@@ -161,6 +163,7 @@ export const harnessLaunchBlockReasonSchema = Schema.Literals([
   'harness_missing',
   'harness_incompatible',
   'harness_probe_failed',
+  'harness_unavailable',
 ]);
 
 /**

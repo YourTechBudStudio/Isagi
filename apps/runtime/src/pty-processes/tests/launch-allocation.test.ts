@@ -109,6 +109,7 @@ function withHarness<A, E>(body: (harness: Harness) => Effect.Effect<A, E, never
             activeAttachments: new Map(),
             config: ptyTestRuntimeConfigService(),
             terminalQueryFilters: new Map(),
+            programStatusCaptures: new Map(),
             sessionsPath: paths.paths.sessionsPath,
             launchEnvironment: {
               userEnvironment: baseEnvironment,

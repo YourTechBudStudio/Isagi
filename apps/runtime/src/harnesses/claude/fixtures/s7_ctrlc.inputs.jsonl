@@ -1,0 +1,6 @@
+{"sentAt":"2026-11-29T21:00:06.033Z","action":"paste 'reply with the word ok'"}
+{"sentAt":"2026-11-29T21:00:07.584Z","action":"report matched 'state=(done|idle)'"}
+{"sentAt":"2026-11-29T21:00:10.590Z","note":"Ctrl+C twice"}
+{"sentAt":"2026-11-29T21:00:10.590Z","action":"key ctrl-c"}
+{"sentAt":"2026-11-29T21:00:11.000Z","action":"key ctrl-c"}
+{"sentAt":"2026-11-29T21:00:11.374Z","exit":0}

@@ -1,0 +1,16 @@
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:00.343Z","ptyProcessId":1,"report":"state=idle:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:06.355Z","ptyProcessId":1,"report":"state=working:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:07.856Z","ptyProcessId":1,"report":"state=working:app=claude-code:msg=UnVubmluZyAyMC1zZWNvbmQgYmFja2dyb3VuZCBzbGVlcCB0ZXN0IGZpeHR1cmU="}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:07.885Z","ptyProcessId":1,"report":"state=working:app=claude-code:id=bw8897pk1:title=UnVuIDIwLXNlY29uZCBiYWNrZ3JvdW5kIHNsZWVwIHRlc3QgZml4dHVyZQ=="}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:08.549Z","ptyProcessId":1,"report":"state=working:app=claude-code:msg=MSBzaGVsbCBzdGlsbCBydW5uaW5n"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:27.920Z","ptyProcessId":1,"report":"state=working:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:27.920Z","ptyProcessId":1,"report":"state=clear:id=bw8897pk1"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:29.530Z","ptyProcessId":1,"report":"state=done:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:56.584Z","ptyProcessId":1,"report":"state=working:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:57.874Z","ptyProcessId":1,"report":"state=working:app=claude-code:msg=TGlzdGluZyBmaWxlcyBpbiBjdXJyZW50IGRpcmVjdG9yeQ=="}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:57.874Z","ptyProcessId":1,"report":"state=working:app=claude-code:id=a534e369f8e7764e9:title=TGlzdCBmaWxlcyBpbiBjdXJyZW50IGRpcmVjdG9yeQ=="}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:58.672Z","ptyProcessId":1,"report":"state=working:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:59.718Z","ptyProcessId":1,"report":"state=clear:id=a534e369f8e7764e9"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:01:00.656Z","ptyProcessId":1,"report":"state=done:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:01:42.121Z","ptyProcessId":1,"report":"state=clear"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:01:42.125Z","ptyProcessId":1,"report":"state=clear"}

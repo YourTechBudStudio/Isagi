@@ -9,6 +9,11 @@ import type {
 
 import { coordinates, describeSafely, type SafeDiagnostic } from '../platform/diagnostics/index.js';
 import type { ShellLaunchMode } from '../platform/process/index.js';
+import type {
+  ProgramStatusCapture,
+  ProgramStatusGapReason,
+  ProgramStatusSnapshot,
+} from './service/program-status.js';
 import type { TerminalQueryStream } from './service/terminal-queries.js';
 
 // The backends this runtime can launch and operate. Narrower than the persisted
@@ -139,6 +144,12 @@ export interface LaunchBackendSessionInput {
    * then flushes it at exit.
    */
   readonly terminalQueries: TerminalQueryStream;
+  /**
+   * This process's OSC 7501 capture (`service/program-status.ts`), or null when its launch asked for none. node-pty
+   * feeds it every visible output chunk before the query filter, closes it at exit and checks it for a conditional
+   * `writeInput`; it never changes output bytes.
+   */
+  readonly programStatus: ProgramStatusCapture | null;
 }
 
 export interface PtyExit {
@@ -153,6 +164,16 @@ export interface PtyExit {
 export type PtyProcessEvent =
   | { readonly _tag: 'ForegroundChanged'; readonly state: PtyForegroundCommandState }
   | { readonly _tag: 'LogAppendFailed'; readonly cause: unknown }
+  | { readonly _tag: 'ProgramStatusRecorded' }
+  | {
+      readonly _tag: 'ProgramStatusCaptureFailed';
+      readonly at: string;
+      readonly reason: ProgramStatusGapReason;
+      /** The append error for `append_failed`, null for `oversize`. */
+      readonly cause: unknown;
+      /** Losses since the last successful append; 1 starts a new run. */
+      readonly pendingLoss: number;
+    }
   | ({ readonly _tag: 'Exited' } & PtyExit);
 
 /** What a backend writes to a live attachment: output and, for a process that exits while attached, `exit`. */
@@ -192,13 +213,18 @@ export class PtyStartError
 export class PtyWriteError
   extends Data.TaggedError('PtyWriteError')<{
     readonly ptyProcessId?: number | undefined;
+    /**
+     * `capture_advanced`: a conditional write found the process's program-status capture past the snapshot it was
+     * conditioned on, so nothing was written.
+     */
+    readonly reason?: 'capture_advanced' | undefined;
     readonly cause: unknown;
   }>
   implements SafeDiagnostic
 {
   [describeSafely]() {
     return {
-      label: `PTY write error${coordinates({ ptyProcess: this.ptyProcessId })}`,
+      label: `PTY write error${this.reason ? ` ${this.reason}` : ''}${coordinates({ ptyProcess: this.ptyProcessId })}`,
       cause: this.cause,
     };
   }
@@ -339,10 +365,15 @@ export interface PtyBackend {
   readonly launch: (
     input: LaunchBackendSessionInput,
   ) => Effect.Effect<LaunchedBackendSession, PtyStartError>;
-  /** Writes to a live process without an attachment. Fails when the process is not live. */
+  /**
+   * Writes to a live process without an attachment. Fails when the process is not live. With `ifCaptureAt`, writes
+   * only if the process's program-status capture is still at that snapshot's `version`, compared and written in one
+   * synchronous step; otherwise fails with `reason: 'capture_advanced'` and writes nothing.
+   */
   readonly writeInput: (input: {
     readonly ref: BackendSessionRef;
     readonly data: string;
+    readonly ifCaptureAt?: ProgramStatusSnapshot | undefined;
   }) => Effect.Effect<void, PtyWriteError>;
   /**
    * Live output goes to `output` from this instant, and `replayBytes` is the log size at the same instant, so no
@@ -383,6 +414,13 @@ export interface LaunchPtyProcessInput {
   readonly envForProcess?:
     | ((input: { readonly ptyProcessId: number }) => Effect.Effect<NodeJS.ProcessEnv, never>)
     | undefined;
+  /**
+   * Generic: answer the OSC 7501 support query and append every report to this file (`service/program-status.ts`).
+   * The path is opaque here. Shells leave it unset.
+   */
+  readonly programStatus?: { readonly recordPath: string } | undefined;
+  /** Generic: variable names deleted from the merged process environment after every other layer. */
+  readonly envRemove?: readonly string[] | undefined;
 }
 
 export type PtyLaunchMode = ShellLaunchMode;

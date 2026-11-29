@@ -95,6 +95,7 @@ const forbiddenPty = {
   pin: () => Effect.die(new Error('pty must not be pinned')),
   unpin: () => Effect.die(new Error('pty must not be unpinned')),
   isPinned: () => Effect.die(new Error('pty pinning must not be read')),
+  programStatusSnapshot: () => Effect.succeed(null),
 } satisfies PtyService['Service'];
 
 /**

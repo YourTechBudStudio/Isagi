@@ -49,7 +49,7 @@ export function fakePtyBackend(overrides: Partial<PtyBackendShape> = {}): PtyBac
  * build one from the configured theme.
  */
 export function testTerminalQueries(theme: AppearanceTheme = 'light'): TerminalQueryFilter {
-  return createTerminalQueryFilter(terminalPalette[theme]);
+  return createTerminalQueryFilter(terminalPalette[theme], { programStatus: false });
 }
 
 /**

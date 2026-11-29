@@ -7,12 +7,7 @@ export const harnessPolicyEntrySchema = Schema.Struct({
   enabled: Schema.Boolean,
   installIsagiDocs: Schema.Boolean,
 });
-export const harnessPolicySchema = Schema.Struct({
-  pi: harnessPolicyEntrySchema,
-  opencode: harnessPolicyEntrySchema,
-  claude: harnessPolicyEntrySchema,
-  codex: harnessPolicyEntrySchema,
-});
+export const harnessPolicySchema = Schema.Record(agentHarnessSchema, harnessPolicyEntrySchema);
 export const executableAvailabilitySchema = Schema.Literals([
   'available',
   'missing',
@@ -52,6 +47,7 @@ export const harnessControlPlaneEntrySchema = Schema.Struct({
     'missing',
     'incompatible',
     'probe_failed',
+    'unavailable',
   ]),
   policy: harnessPolicyEntrySchema,
   launch: harnessLaunchProjectionSchema,

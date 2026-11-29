@@ -4,6 +4,7 @@ import { defaultCompactionThreshold } from '@yourtechbudstudio/fluidcast-presets
 import { type Redacted, Schema } from 'effect';
 
 import {
+  agentHarnesses,
   appearanceSettingsDefaults,
   terminalSettingsDefaults,
   type AgentHarness,
@@ -92,12 +93,10 @@ export class RuntimeConfigIssues extends Error {
   }
 }
 
-export const disabledHarnessPolicy: RuntimeHarnessPolicy = {
-  pi: { enabled: false, installIsagiDocs: false },
-  opencode: { enabled: false, installIsagiDocs: false },
-  claude: { enabled: false, installIsagiDocs: false },
-  codex: { enabled: false, installIsagiDocs: false },
-};
+export const disabledHarnessPolicy: RuntimeHarnessPolicy = harnessPolicyOf(() => ({
+  enabled: false,
+  installIsagiDocs: false,
+}));
 export const defaultRuntimeConfig: RuntimeConfigShape = {
   pty: { backend: 'node-pty' },
   harnesses: policyState('missing', disabledHarnessPolicy),
@@ -129,13 +128,11 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfigShape {
   const decoded = Schema.decodeUnknownExit(runtimeHarnessPolicySchema)(value.harnesses);
   if (decoded._tag === 'Success') {
     const entries = decoded.value;
-    const policy = Object.fromEntries(
-      (['pi', 'opencode', 'claude', 'codex'] as const).map((id) => {
-        const entry = entries[id];
-        const enabled = entry?.enabled === true;
-        return [id, { enabled, installIsagiDocs: enabled && entry?.installIsagiDocs === true }];
-      }),
-    ) as unknown as RuntimeHarnessPolicy;
+    const policy = harnessPolicyOf((id) => {
+      const entry = entries[id];
+      const enabled = entry?.enabled === true;
+      return { enabled, installIsagiDocs: enabled && entry?.installIsagiDocs === true };
+    });
     return {
       pty,
       harnesses: policyState('valid', policy),
@@ -299,4 +296,14 @@ function decodeSection<S extends Schema.Decoder<unknown>>(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** One entry per roster harness, so the policy cannot miss a harness the roster gains. */
+function harnessPolicyOf(
+  entry: (harness: AgentHarness) => RuntimeHarnessPolicyEntry,
+): RuntimeHarnessPolicy {
+  // `Object.fromEntries` cannot carry the key type; iterating the roster is what makes it total.
+  return Object.fromEntries(
+    agentHarnesses.map((harness) => [harness, entry(harness)]),
+  ) as RuntimeHarnessPolicy;
 }

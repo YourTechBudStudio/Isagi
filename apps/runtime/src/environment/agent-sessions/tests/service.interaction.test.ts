@@ -153,6 +153,7 @@ function makeWorld(options: WorldOptions = {}) {
     unpin: () => Effect.void,
     cleanupProcess: () => Effect.die('cleanupProcess is not used'),
     isPinned: () => Effect.succeed(false),
+    programStatusSnapshot: () => Effect.succeed(null),
   });
 
   const repository = AgentSessionRepository.of({

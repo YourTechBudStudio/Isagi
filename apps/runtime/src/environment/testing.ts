@@ -563,6 +563,7 @@ function fakePtyService(overrides: Partial<PtyService['Service']> = {}): PtyServ
     unpin: () => Effect.void,
     cleanupProcess: () => Effect.die('pty cleanupProcess is not used'),
     isPinned: () => Effect.succeed(false),
+    programStatusSnapshot: () => Effect.succeed(null),
     ...overrides,
   } satisfies PtyService['Service'];
 }

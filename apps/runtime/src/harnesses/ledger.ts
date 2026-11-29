@@ -14,7 +14,7 @@ import { join } from 'node:path';
 
 import { Context, Data, Effect, Layer, Result, Schema, SchemaIssue } from 'effect';
 
-import type { AgentHarness } from '@isagi/shared/contracts';
+import { agentHarnessSchema, type AgentHarness } from '@isagi/shared/contracts';
 
 import {
   describeOperationalCause,
@@ -369,7 +369,7 @@ export function parseJsonlRecord(line: string): AgentSessionHarnessJsonlRecord |
   }
   const sdkExecutionId = optionalNonEmptyString(record.sdkExecutionId);
   if (sdkExecutionId === undefined) return null;
-  if (!isAgentHarness(record.harness)) return null;
+  if (!Schema.is(agentHarnessSchema)(record.harness)) return null;
   if (typeof record.nativeEvent !== 'string' || !record.nativeEvent) return null;
   if (!('event' in record)) return null;
   return {
@@ -393,10 +393,6 @@ function optionalNonEmptyString(value: unknown): string | null | undefined {
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-}
-
-function isAgentHarness(value: unknown): value is AgentHarness {
-  return value === 'pi' || value === 'opencode' || value === 'claude' || value === 'codex';
 }
 
 function initialMetadata(): AgentSessionHarnessMetadata {

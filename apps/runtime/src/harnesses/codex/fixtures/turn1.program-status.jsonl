@@ -1,0 +1,7 @@
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:03:04.746Z","ptyProcessId":1,"report":"state=idle:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:03:04.873Z","ptyProcessId":1,"report":"state=working:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:03:05.250Z","ptyProcessId":1,"report":"state=idle:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:03:12.287Z","ptyProcessId":1,"report":"state=working:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:03:14.544Z","ptyProcessId":1,"report":"state=done:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:03:17.549Z","ptyProcessId":1,"report":"state=idle:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:03:17.567Z","ptyProcessId":1,"report":"state=clear"}

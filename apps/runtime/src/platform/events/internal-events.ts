@@ -142,6 +142,27 @@ export type InternalEvent =
       readonly workflowRunIds: readonly number[];
     }
   | {
+      /**
+       * A program-status line (report or gap) was appended to this process's record file. The PTY layer does not
+       * interpret it; the launcher that chose the record path reads it.
+       *
+       * publishers: pty-processes; subscribers: none yet.
+       */
+      readonly type: 'pty_program_status_recorded';
+      readonly ptyProcessId: number;
+    }
+  | {
+      /**
+       * A program-status report could not be appended at `at` (runtime time); the next successful append is preceded
+       * by a gap line.
+       *
+       * publishers: pty-processes; subscribers: none yet.
+       */
+      readonly type: 'pty_program_status_capture_failed';
+      readonly ptyProcessId: number;
+      readonly at: string;
+    }
+  | {
       /** publishers: pty-processes; subscribers: editor, commands, harnesses (observer), workflows, environment (projection). */
       readonly type: 'pty_process_started';
       readonly ptyProcessId: number;

@@ -35,5 +35,8 @@ export {
   PtyTeardownError,
   PtyWriteError,
 } from './types.js';
+// The program-status record format, so the reader on the launcher's side decodes the PTY's own lines.
+export { programStatusLineSchema } from './service/program-status.js';
+export type { ProgramStatusLine, ProgramStatusSnapshot } from './service/program-status.js';
 export { registerPtyStreamRoute } from './stream-route.js';
 export type { PtyStreamStrategy } from './stream-route.js';

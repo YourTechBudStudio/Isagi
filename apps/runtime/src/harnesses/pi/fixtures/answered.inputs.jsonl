@@ -1,0 +1,13 @@
+{"sentAt":"2026-11-29T21:03:56.911Z","note":"scenario cold-start"}
+{"sentAt":"2026-11-29T21:04:04.919Z","note":"scenario normal-turn"}
+{"sentAt":"2026-11-29T21:04:05.211Z","action":"Enter"}
+{"sentAt":"2026-11-29T21:04:08.874Z","note":"scenario new-after-done"}
+{"sentAt":"2026-11-29T21:04:10.027Z","action":"Enter"}
+{"sentAt":"2026-11-29T21:04:15.033Z","note":"scenario esc-turn"}
+{"sentAt":"2026-11-29T21:04:17.962Z","action":"Enter"}
+{"sentAt":"2026-11-29T21:04:22.166Z","action":"Esc"}
+{"sentAt":"2026-11-29T21:04:26.378Z","note":"scenario new-after-idle"}
+{"sentAt":"2026-11-29T21:04:27.526Z","action":"Enter"}
+{"sentAt":"2026-11-29T21:04:32.529Z","note":"scenario quit (Ctrl+D)"}
+{"sentAt":"2026-11-29T21:04:32.529Z","action":"Ctrl+D"}
+{"sentAt":"2026-11-29T21:04:32.592Z","exit":"status=0"}

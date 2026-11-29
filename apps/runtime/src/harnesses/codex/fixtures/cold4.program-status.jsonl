@@ -1,0 +1,4 @@
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:00.788Z","ptyProcessId":1,"report":"state=idle:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:00.897Z","ptyProcessId":1,"report":"state=working:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:01.340Z","ptyProcessId":1,"report":"state=idle:app=codex"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:12.149Z","ptyProcessId":1,"report":"state=clear"}

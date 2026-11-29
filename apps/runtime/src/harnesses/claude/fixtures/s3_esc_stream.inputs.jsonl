@@ -1,0 +1,8 @@
+{"sentAt":"2026-11-29T21:00:06.031Z","action":"paste 'write a 3000-word essay about the history of tea, no tools'"}
+{"sentAt":"2026-11-29T21:00:06.394Z","action":"report matched 'state=working'"}
+{"sentAt":"2026-11-29T21:00:15.401Z","action":"key Esc"}
+{"sentAt":"2026-11-29T21:00:23.416Z","action":"paste 'reply with the word ok'"}
+{"sentAt":"2026-11-29T21:01:22.069Z","action":"report matched 'state=(done|idle)'"}
+{"sentAt":"2026-11-29T21:01:27.083Z","action":"key type /exit"}
+{"sentAt":"2026-11-29T21:01:27.587Z","action":"key enter"}
+{"sentAt":"2026-11-29T21:01:27.785Z","exit":0}

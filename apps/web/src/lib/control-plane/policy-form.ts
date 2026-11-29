@@ -1,8 +1,9 @@
-import type {
-  AgentHarness,
-  ControlPlaneSnapshot,
-  DocsReconciliationResult,
-  HarnessPolicy,
+import {
+  agentHarnesses,
+  type AgentHarness,
+  type ControlPlaneSnapshot,
+  type DocsReconciliationResult,
+  type HarnessPolicy,
 } from '@isagi/shared/contracts';
 
 // State math for the first-run harness-policy manifest, pure and tested. The
@@ -11,12 +12,7 @@ import type {
 // changes go through the settings surface (see the project-settings milestone),
 // so there is no "preserve existing values" mode anymore.
 
-export const SUPPORTED_HARNESSES = [
-  'pi',
-  'opencode',
-  'claude',
-  'codex',
-] as const satisfies readonly AgentHarness[];
+export const SUPPORTED_HARNESSES = agentHarnesses;
 
 // The global isagi-docs skill control: one yes/no fanned out to every enabled
 // harness on submit.

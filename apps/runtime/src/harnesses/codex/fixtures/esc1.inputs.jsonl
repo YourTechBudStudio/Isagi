@@ -1,0 +1,5 @@
+{"sentAt":"2026-11-29T21:10:40.418Z","action":"paste 'Count slowly from 1 to 200, one number per line, then say done.'"}
+{"sentAt":"2026-11-29T21:10:40.825Z","action":"Enter"}
+{"sentAt":"2026-11-29T21:10:43.358Z","action":"Esc"}
+{"sentAt":"2026-11-29T21:10:48.358Z","action":"Ctrl-C"}
+{"sentAt":"2026-11-29T21:10:48.442Z","exit":"eof"}

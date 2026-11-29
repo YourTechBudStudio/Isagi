@@ -205,6 +205,7 @@ export const testPtyService = {
   pin: () => Effect.void,
   unpin: () => Effect.void,
   isPinned: () => Effect.succeed(false),
+  programStatusSnapshot: () => Effect.succeed(null),
 } satisfies PtyService['Service'];
 
 export const testInternalEvents = {
