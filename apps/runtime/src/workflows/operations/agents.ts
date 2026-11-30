@@ -7,6 +7,7 @@ import {
   harnessInput,
   ptyIncarnation,
   type AgentObservations,
+  type HarnessPrompt,
   type Incarnation,
   type TurnRef,
 } from '../../harnesses/index.js';
@@ -78,7 +79,7 @@ export function spawnAgentSession(
     readonly harness: WorkflowAgentHarness;
     readonly model?: string | undefined;
     readonly effort?: string | undefined;
-    readonly prompt: string;
+    readonly prompt: HarnessPrompt;
     /** Called once the pane and session exist, so the operation log can name them early. */
     readonly onCreated: (created: {
       readonly paneId: number;
@@ -241,7 +242,7 @@ function startSpawnedSession(
         generation,
         harness: session.harness,
         cwd,
-        text: input.prompt,
+        prompt: input.prompt,
         // Just inside the spawn's own budget, so a never-ready agent is refused with its code
         // (`agent_not_ready` or `program_status_unreported`) rather than a bare timeout.
         deadline: startedAt + spawnStartupTimeoutMs - 2 * pollMs,
@@ -375,7 +376,7 @@ function requireSpawnPlacement(
  */
 export function sendAgentPrompt(
   deps: AgentDeps,
-  input: { readonly agentSessionId: number; readonly prompt: string },
+  input: { readonly agentSessionId: number; readonly prompt: HarnessPrompt },
 ): Effect.Effect<{ readonly agentSessionId: number; readonly sentAt: string }, AgentSendError> {
   return Effect.gen(function* () {
     // The unsupported-mode gate: before admission reads anything.
@@ -387,7 +388,7 @@ export function sendAgentPrompt(
       generation,
       harness: session.harness,
       cwd: session.cwd,
-      text: input.prompt,
+      prompt: input.prompt,
       deadline: now + sendReadyTimeoutMs,
     });
     return { agentSessionId: input.agentSessionId, sentAt: admitted.sentAt };
@@ -420,7 +421,8 @@ function admissionRefused(agentSessionId: number, code: AdmissionRefusal) {
  * each short read, then decides and writes in one step under the lock, from the receiving PTY's own
  * lines: a busy agent (`working` or `blocked`) is refused at once, never queued. The first write is
  * conditional on the capture not having advanced since the decision; if it has, that is `agent_busy`,
- * with no retry. Returns the runtime-clock `sentAt` and the receiving incarnation.
+ * with no retry. Later writes (each further invocation, the text, Enter) are not conditional: refusing
+ * midway would leave a half-filled composer. Returns the runtime-clock `sentAt` and the receiving incarnation.
  */
 export function admitPrompt(
   deps: AgentDeps,
@@ -429,7 +431,7 @@ export function admitPrompt(
     readonly generation: number;
     readonly harness: WorkflowAgentHarness;
     readonly cwd: string;
-    readonly text: string;
+    readonly prompt: HarnessPrompt;
     /** Epoch milliseconds after which a not-yet-ready agent is refused. */
     readonly deadline: number;
   },
@@ -474,7 +476,7 @@ export function admitPrompt(
           const encoding = harnessInput(input.harness);
           if (encoding === null)
             return yield* admissionRefused(input.agentSessionId, 'harness_unavailable');
-          const [first, ...rest] = encoding.prepareInput(input.text);
+          const [first, ...rest] = encoding.prepareInput(input.prompt);
           // The runtime's clock, captured just before the first write: the lower bound of the turn.
           const sentAt = new Date(
             yield* Effect.clockWith((clock) => clock.currentTimeMillis),

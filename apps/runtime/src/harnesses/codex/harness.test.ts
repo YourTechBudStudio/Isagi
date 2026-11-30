@@ -95,7 +95,13 @@ test('hook script: no harness.json writer; parse; tokens', () => {
     usage: null,
     error: null,
   });
-  assert.equal(codexHarness.input.promptToken('skill', 'isagi-docs'), '$isagi-docs');
+  const prompt = { invocations: [{ kind: 'skill', name: 'isagi-docs' }], text: 'task' } as const;
+  assert.equal(codexHarness.input.promptText(prompt), '$isagi-docs task');
+  assert.deepEqual(codexHarness.input.prepareInput(prompt).slice(0, 3), [
+    { write: '\x1b[200~$isagi-docs \x1b[201~' },
+    { pauseMs: 100 },
+    { write: '\x1b[200~task\x1b[201~' },
+  ]);
   assert.equal(codexHarness.input.newline, '\n');
 });
 

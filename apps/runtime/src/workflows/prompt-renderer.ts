@@ -5,7 +5,7 @@ import type {
 } from '@yourtechbudstudio/isagi-workflow-sdk';
 import { Data, Effect } from 'effect';
 
-import { harnessInput } from '../harnesses/index.js';
+import { harnessInput, type HarnessPrompt } from '../harnesses/index.js';
 
 export type WorkflowPromptOperation =
   | 'spawn_agent_session'
@@ -22,11 +22,15 @@ export class WorkflowPromptInputError extends Data.TaggedError('WorkflowPromptIn
   readonly modifierName?: string | undefined;
 }> {}
 
+/**
+ * Validates a workflow's prompt input and hands it on as a `HarnessPrompt`, invocations apart from text. The
+ * harness, not this module, decides how they reach its composer or flatten to one string (ADR 0007).
+ */
 export function renderWorkflowPrompt(input: {
   readonly harness: WorkflowAgentHarness;
   readonly promptInput: WorkflowPromptInput;
   readonly operation?: WorkflowPromptOperation | undefined;
-}): string {
+}): HarnessPrompt {
   const prompt = validatePrompt(input);
   const modifiers = validateModifiers(input);
   const promptIsPresent = prompt !== undefined && !/^\s*$/u.test(prompt);
@@ -38,22 +42,22 @@ export function renderWorkflowPrompt(input: {
     });
   }
 
-  const encoding = harnessInput(input.harness);
-  if (encoding === null && modifiers.length > 0) {
+  if (harnessInput(input.harness) === null && modifiers.length > 0) {
     throw promptError(input, {
       reason: 'invalid_modifier',
       message:
         'The agent harness is not available in this version, so its modifiers cannot be rendered.',
     });
   }
-  const tokens = modifiers.map((modifier) => encoding!.promptToken(modifier.kind, modifier.name));
-  if (!promptIsPresent) return tokens.join(' ');
-  return tokens.length === 0 ? prompt : `${tokens.join(' ')} ${prompt}`;
+  return {
+    invocations: modifiers.map(({ kind, name }) => ({ kind, name })),
+    text: promptIsPresent ? prompt : undefined,
+  };
 }
 
 export function renderWorkflowPromptEffect(
   input: Parameters<typeof renderWorkflowPrompt>[0],
-): Effect.Effect<string, WorkflowPromptInputError> {
+): Effect.Effect<HarnessPrompt, WorkflowPromptInputError> {
   return Effect.try({
     try: () => renderWorkflowPrompt(input),
     catch: (cause) => {

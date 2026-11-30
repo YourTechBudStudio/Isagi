@@ -3,12 +3,45 @@ import test from 'node:test';
 
 import type { WorkflowPromptInput } from '@yourtechbudstudio/isagi-workflow-sdk';
 
+import { harnessPromptText } from '../harnesses/index.js';
 import { renderWorkflowPrompt, WorkflowPromptInputError } from './prompt-renderer.js';
 
-const render = (
+const structured = (
   harness: 'pi' | 'opencode' | 'claude' | 'codex',
   promptInput: WorkflowPromptInput,
 ) => renderWorkflowPrompt({ harness, promptInput, operation: 'send_agent_prompt' });
+
+// The one-string form a headless run and the operation log receive.
+const render = (
+  harness: 'pi' | 'opencode' | 'claude' | 'codex',
+  promptInput: WorkflowPromptInput,
+) => harnessPromptText(harness, structured(harness, promptInput));
+
+test('hands invocations to the harness apart from the text', () => {
+  assert.deepEqual(
+    structured('claude', {
+      modifiers: [
+        { kind: 'skill', name: 'review' },
+        { kind: 'skill', name: 'isagi-docs' },
+      ],
+      prompt: 'task',
+    }),
+    {
+      invocations: [
+        { kind: 'skill', name: 'review' },
+        { kind: 'skill', name: 'isagi-docs' },
+      ],
+      text: 'task',
+    },
+  );
+  assert.deepEqual(
+    structured('claude', { modifiers: [{ kind: 'command', name: 'review' }], prompt: ' ' }),
+    {
+      invocations: [{ kind: 'command', name: 'review' }],
+      text: undefined,
+    },
+  );
+});
 
 test('renders harness-native skill and command tokens', () => {
   const cases = [

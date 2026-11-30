@@ -5,7 +5,7 @@ import { conversationUnavailable, type Harness, type HeadlessLaunchContext } fro
 import { resolveDocsTarget } from '../docs-targets.js';
 import { extractCodexHeadlessOutput } from '../headless-output.js';
 import { hookLedger } from '../hook-ledger.js';
-import { bracketedPrompt, rawNewline } from '../input.js';
+import { pastedPrompt, rawNewline } from '../input.js';
 import { nativeValue } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
 import { codexHookSource } from './artifacts.js';
@@ -32,8 +32,7 @@ export const codexHarness = {
   },
   input: {
     newline: rawNewline,
-    prepareInput: bracketedPrompt,
-    promptToken: (_kind, name) => `$${name}`,
+    ...pastedPrompt(({ name }) => `$${name}`),
   },
   identity: codexIdentityTracker,
   describe: (native) => ({

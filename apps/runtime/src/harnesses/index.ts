@@ -22,12 +22,13 @@ export type {
 export {
   hasSdkDriver,
   harnessInput,
+  harnessPromptText,
   implementedHarnesses,
   isImplemented,
   parseHeadless,
   type ImplementedHarness,
 } from './roster.js';
-export type { HarnessInput, InputStep } from './input.js';
+export type { HarnessInput, HarnessPrompt, InputStep, PromptInvocation } from './input.js';
 export { displayNameForHarness } from './display.js';
 export {
   HarnessAdapterError,

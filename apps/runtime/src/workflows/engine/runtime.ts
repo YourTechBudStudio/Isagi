@@ -5,6 +5,7 @@ import type {
   AgentObservationRefreshError,
   HarnessControlPlane,
   HarnessLaunchers,
+  HarnessPrompt,
   ObservedTurn,
   TurnRef,
 } from '../../harnesses/index.js';
@@ -180,7 +181,7 @@ export interface AgentPort {
     readonly harness: WorkflowAgentHarness;
     readonly model?: string | undefined;
     readonly effort?: string | undefined;
-    readonly prompt: string;
+    readonly prompt: HarnessPrompt;
     readonly onCreated: (created: {
       readonly paneId: number;
       readonly agentSessionId: number;
@@ -197,7 +198,7 @@ export interface AgentPort {
   >;
   readonly send: (input: {
     readonly agentSessionId: number;
-    readonly prompt: string;
+    readonly prompt: HarnessPrompt;
   }) => Effect.Effect<{ readonly sentAt: string }, AgentSendError>;
   readonly closePane: (input: {
     readonly surfaceId: number;

@@ -65,6 +65,8 @@ The native session ID belongs to the harness. It is captured after the first pro
 
 The harness owns how text reaches its agent: how a prompt is encoded, how a newline is inserted and when the agent is ready to receive input. Callers never write harness-specific bytes.
 
+A prompt reaches the harness with its invocations (skills, commands) kept apart from its text, never pre-joined into one string. The harness decides how both reach its composer, for example as separate pastes so that a composer which collapses a long paste into a placeholder still sees each invocation, and how they flatten to one string where only a string fits (a headless argument, the operation log).
+
 ### Invocation boundary
 
 Launching, restoring, observing or instrumenting an agent never mutates global, user or project harness configuration. Hooks, plugins, environment variables, flags and generated files are injected only through the invocation Isagi launches, and generated files live under runtime-owned paths. Answering a terminal capability query, such as the OSC 7501 support query, is the runtime acting as the terminal, not a configuration change.
