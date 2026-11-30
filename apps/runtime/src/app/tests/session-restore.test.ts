@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
+
+import type { AgentHarness } from '@isagi/shared/contracts';
 
 import {
   AgentSessionInteraction,
@@ -35,6 +37,7 @@ import { SurfaceRepository, TerminalSessionService } from '../../environment/tes
 import { FluidcastStartFailed } from '../../fluidcast/index.js';
 import { makeFakeFluidcastSessions } from '../../fluidcast/testing.js';
 import { AgentSessionArtifacts, HarnessLaunchBlocked } from '../../harnesses/index.js';
+import { appendHookRecord } from '../../harnesses/testing.js';
 import { createFixtureWorkspace } from '../../platform/git/testing.js';
 import { DatabaseError, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { ProjectRepository } from '../../projects/index.js';
@@ -365,8 +368,8 @@ const seedRestoreIntegrationRows = Effect.gen(function* () {
       ])
       .run();
   });
-  yield* artifacts.initializeMetadata(10);
-  yield* artifacts.initializeMetadata(12);
+  yield* artifacts.initializeMarker(10);
+  yield* artifacts.initializeMarker(12);
 });
 
 const readRestoreIntegrationState = Effect.gen(function* () {
@@ -554,9 +557,15 @@ test('a folder project keeps its sessions, paths, and resume identity across a r
         const agentPtyProcessId = yield* agents.ensureActivePtyProcess(agentSessionId);
         const terminalPtyProcessId = yield* terminals.ensureActivePtyProcess(terminalSessionId);
 
-        // The identity a harness would have been observed emitting, written
-        // through the API that owns it rather than into the file behind it.
-        yield* artifacts.writeHarnessSessionId({ agentSessionId, harnessSessionId });
+        // The identity Pi's extension would have recorded (synthetic): an `agent_start` in the
+        // session's hook ledger, which the Pi identity tracker reads.
+        appendHookRecord(artifacts.paths({ agentSessionId }), {
+          harness: 'pi',
+          harnessSessionId,
+          nativeEvent: 'agent_start',
+          recordedAt: '2026-11-29T21:00:01.000Z',
+          ptyProcessId: agentPtyProcessId,
+        });
 
         return {
           agentSurfaceId: agentSurface.surfaceId,
@@ -587,7 +596,7 @@ test('a folder project keeps its sessions, paths, and resume identity across a r
     assert.equal(before.terminal?.cwd, projectPath);
     assert.equal(before.agent?.activePtyProcessId, created.agentPtyProcessId);
     assert.equal(before.terminal?.activePtyProcessId, created.terminalPtyProcessId);
-    assert.equal(before.harnessSessionId, harnessSessionId);
+    assert.equal(before.marker, 'valid');
 
     // ── Stage 4: restart ────────────────────────────────────────────────────
     const restartWorld = {
@@ -651,7 +660,8 @@ test('a folder project keeps its sessions, paths, and resume identity across a r
       { id: created.agentSurfaceId, worktreeId: registered.worktreeId },
       { id: created.terminalSurfaceId, worktreeId: registered.worktreeId },
     ]);
-    assert.equal(after.harnessSessionId, harnessSessionId);
+    // The marker is written once, at creation; identity is never written back into it.
+    assert.equal(after.marker, 'valid');
 
     // The processes are new. Asserted as "different, and backed by a row that
     // exists" rather than against a literal identifier, because which number
@@ -729,10 +739,14 @@ test('agents in Fluidcast or a failed switch come back after a restart in termin
           });
           if (bound.session.kind !== 'agent_session') throw new Error('Expected an agent pane.');
           const agentSessionId = bound.session.agentSessionId;
-          yield* agents.ensureActivePtyProcess(agentSessionId);
-          yield* artifacts.writeHarnessSessionId({
-            agentSessionId,
+          const ptyProcessId = yield* agents.ensureActivePtyProcess(agentSessionId);
+          // Claude's identity (synthetic): a `UserPromptSubmit` in the session's hook ledger.
+          appendHookRecord(artifacts.paths({ agentSessionId }), {
+            harness: 'claude',
             harnessSessionId: `native-${agentSessionId}`,
+            nativeEvent: 'UserPromptSubmit',
+            recordedAt: '2026-11-29T21:00:01.000Z',
+            ptyProcessId,
           });
           return agentSessionId;
         });
@@ -823,7 +837,7 @@ function readFolderSessionState(agentSessionId: number, terminalSessionId: numbe
   return Effect.gen(function* () {
     const database = yield* RuntimeDatabase;
     const artifacts = yield* AgentSessionArtifacts;
-    const metadata = yield* artifacts.readMetadata(agentSessionId);
+    const marker = yield* artifacts.readMarker(agentSessionId);
     const rows = yield* database.use('test_read_folder_session_state', (db) => {
       const agent = db
         .select()
@@ -863,7 +877,224 @@ function readFolderSessionState(agentSessionId: number, terminalSessionId: numbe
     });
     return {
       ...rows,
-      harnessSessionId: metadata.status === 'valid' ? metadata.metadata.harnessSessionId : null,
+      marker: marker.status,
     };
   });
 }
+
+// ── Resume plans at restore, per harness and per marker (synthetic records) ──────────────────
+
+/**
+ * Creates one agent of `harness` in a fresh folder project and runs it once, lets `seed` write what the harness (or a
+ * legacy runtime) would have recorded, then restarts and returns the native ID the relaunch resumed: null is fresh.
+ */
+async function resumedAfterRestart(
+  harness: AgentHarness,
+  seed: (input: {
+    readonly directory: string;
+    readonly ptyProcessId: number;
+    readonly root: string;
+  }) => void,
+) {
+  const fixtures = createFixtureWorkspace(`resume-plan-${harness}`);
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-resume-plan-'));
+  try {
+    const projectPath = fixtures.directory('app');
+    const worktreeId = await Effect.runPromise(
+      Effect.gen(function* () {
+        const added = yield* (yield* WorkspaceService).registerProject({ path: projectPath });
+        const worktree = (yield* (yield* ProjectRepository).listWorktrees).find(
+          (row) => row.projectId === added.projectId,
+        );
+        if (!worktree) throw new Error('Expected the folder project to own an environment.');
+        return worktree.id;
+      }).pipe(Effect.provide(liveWorkspaceLayer(dataRoot, {}))),
+    );
+    const creationWorld = {
+      ptyLaunches: [] as LaunchPtyProcessInput[],
+      harnessLaunches: [] as HarnessLaunchRecord[],
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const surfaces = yield* SurfaceService;
+        const surface = yield* surfaces.createSinglePaneSurface({ worktreeId, titleBase: 'Agent' });
+        const bound = yield* surfaces.createPaneSession({
+          worktreeId,
+          create: { kind: 'agent_session', paneId: surface.paneId, harness },
+        });
+        if (bound.session.kind !== 'agent_session') throw new Error('Expected an agent pane.');
+        const agentSessionId = bound.session.agentSessionId;
+        const ptyProcessId = yield* (yield* AgentSessionService).ensureActivePtyProcess(
+          agentSessionId,
+        );
+        const directory = (yield* AgentSessionArtifacts).paths({ agentSessionId }).directory;
+        seed({ directory, ptyProcessId, root: dataRoot });
+      }).pipe(Effect.provide(realSessionCreationLayer(dataRoot, creationWorld))),
+    );
+    // The first launch of a new session is fresh: its v2 marker carries no identity.
+    assert.deepEqual(
+      creationWorld.harnessLaunches.map((launch) => launch.latest),
+      [null],
+    );
+    const restartWorld = {
+      ptyLaunches: [] as LaunchPtyProcessInput[],
+      harnessLaunches: [] as HarnessLaunchRecord[],
+    };
+    const logs = await captureStartupLogs(() =>
+      Effect.runPromise(
+        Effect.void.pipe(Effect.provide(realRestoreLayer(dataRoot, restartWorld)), Effect.scoped),
+      ),
+    );
+    assert.deepEqual(logs.warn, []);
+    assert.equal(restartWorld.harnessLaunches.length, 1);
+    return restartWorld.harnessLaunches[0]!.latest;
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+    fixtures.cleanup();
+  }
+}
+
+const hook = (directory: string, record: Parameters<typeof appendHookRecord>[1]) =>
+  appendHookRecord({ directory }, record);
+
+test('restore resumes the identity each harness recorded', async () => {
+  assert.equal(
+    await resumedAfterRestart('claude', ({ directory, ptyProcessId }) =>
+      hook(directory, {
+        harness: 'claude',
+        harnessSessionId: 'claude-a',
+        nativeEvent: 'UserPromptSubmit',
+        recordedAt: '2026-11-29T21:00:01.000Z',
+        ptyProcessId,
+      }),
+    ),
+    'claude-a',
+  );
+  assert.equal(
+    await resumedAfterRestart('pi', ({ directory, ptyProcessId }) =>
+      hook(directory, {
+        harness: 'pi',
+        harnessSessionId: 'pi-a',
+        nativeEvent: 'agent_start',
+        recordedAt: '2026-11-29T21:00:01.000Z',
+        ptyProcessId,
+      }),
+    ),
+    'pi-a',
+  );
+  assert.equal(
+    await resumedAfterRestart('codex', ({ directory, ptyProcessId, root }) => {
+      // The rollout the `SessionStart` hook announced, with the `task_started` that confirms the thread.
+      const rollout = join(root, 'codex-rollout-thread-1.jsonl');
+      appendFileSync(
+        rollout,
+        `${JSON.stringify({
+          timestamp: '2026-11-29T21:00:02.000Z',
+          type: 'event_msg',
+          payload: { type: 'task_started', turn_id: 'turn-1' },
+        })}\n`,
+      );
+      hook(directory, {
+        harness: 'codex',
+        harnessSessionId: 'thread-1',
+        nativeEvent: 'SessionStart',
+        recordedAt: '2026-11-29T21:00:01.000Z',
+        event: { source: 'startup', transcript_path: rollout },
+        ptyProcessId,
+      });
+    }),
+    'thread-1',
+  );
+});
+
+test('restore relaunches fresh when nothing was identified, or a reset followed the identity', async () => {
+  // A v2 marker and no records: never identified.
+  assert.equal(await resumedAfterRestart('claude', () => {}), null);
+  // `/clear` after the identity, with no prompt in the new conversation yet.
+  assert.equal(
+    await resumedAfterRestart('claude', ({ directory, ptyProcessId }) => {
+      hook(directory, {
+        harness: 'claude',
+        harnessSessionId: 'claude-a',
+        nativeEvent: 'UserPromptSubmit',
+        recordedAt: '2026-11-29T21:00:01.000Z',
+        ptyProcessId,
+      });
+      hook(directory, {
+        harness: 'claude',
+        harnessSessionId: 'claude-b',
+        nativeEvent: 'SessionStart',
+        recordedAt: '2026-11-29T21:00:02.000Z',
+        event: { source: 'clear' },
+        ptyProcessId,
+      });
+    }),
+    null,
+  );
+});
+
+test('a legacy v1 marker resumes its seed, and a v1 null seed relaunches fresh', async () => {
+  const writeV1 = (directory: string, seed: string | null) => {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(
+      join(directory, 'harness.json'),
+      `${JSON.stringify({ schemaVersion: 1, harnessSessionId: seed, updatedAt: '2026-07-09T00:00:00.000Z' })}\n`,
+      { mode: 0o600 },
+    );
+  };
+  assert.equal(
+    await resumedAfterRestart('pi', ({ directory }) => writeV1(directory, 'legacy-1')),
+    'legacy-1',
+  );
+  assert.equal(await resumedAfterRestart('pi', ({ directory }) => writeV1(directory, null)), null);
+});
+
+test('restore leaves an OpenCode pane failed with harness_unavailable, asking no plan and launching nothing', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-restore-opencode-'));
+  const world = {
+    ptyLaunches: [] as LaunchPtyProcessInput[],
+    harnessLaunches: [] as HarnessLaunchRecord[],
+    resumePlans: [] as number[],
+  };
+  try {
+    // The integration fixture, with its restorable agent made an OpenCode session.
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* seedRestoreIntegrationRows;
+        yield* (yield* RuntimeDatabase).use('test_make_agent_opencode', (db) =>
+          db
+            .update(agentSessions)
+            .set({ harness: 'opencode' })
+            .where(eq(agentSessions.id, 10))
+            .run(),
+        );
+      }).pipe(Effect.provide(sessionDataLayer(dataRoot))),
+    );
+    const logs = await captureStartupLogs(() =>
+      Effect.runPromise(
+        Effect.void.pipe(Effect.provide(realRestoreLayer(dataRoot, world)), Effect.scoped),
+      ),
+    );
+    const opencode = logs.warn.find(
+      ([, data]) => (data as { readonly sessionId?: unknown }).sessionId === 10,
+    )?.[1] as Record<string, unknown> | undefined;
+    assert.equal(opencode?.outcome, 'failed');
+    assert.equal(opencode?.errorReason, 'harness_unavailable');
+    assert.match(String(opencode?.message), /harness_unavailable/);
+    assert.equal(world.resumePlans.includes(10), false, 'refused before any plan');
+    assert.deepEqual(
+      world.harnessLaunches.map((launch) => launch.agentSessionId),
+      [],
+    );
+    // The terminal still restores, and restore completes with its summary.
+    assert.deepEqual(
+      world.ptyLaunches.map((launch) => launch.command),
+      ['bash'],
+    );
+    const summary = logs.info.at(-1)?.[1] as Record<string, number> | undefined;
+    assert.equal(summary?.failed, 1);
+    assert.equal(summary?.relaunched, 1);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});

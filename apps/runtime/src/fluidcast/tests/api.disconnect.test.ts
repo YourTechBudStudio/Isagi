@@ -43,7 +43,7 @@ test('a client that disconnects mid-command does not leave the command half appl
             agentSessionId: 7,
             harness: 'claude',
             cwd: '/repo',
-            harnessSessionId: null,
+            resume: { _tag: 'Fresh' },
           });
           yield* Effect.promise(() =>
             withListeningServer(
@@ -134,12 +134,13 @@ test('worker status and transcript streams stay open together until their client
     assert.equal(((await status.next()) as { sessionId: string }).sessionId, 'native-1');
     assert.equal(((await transcript.next()) as { _tag: string })._tag, 'TranscriptAppended');
 
-    // A second status client that disconnects releases only its own subscription.
+    // A second status client that disconnects releases only its own subscription. One more is the
+    // session's own status watch, which keeps the worker's latest status for attention.
     const other = sseEvents((await fetch(`${base}/worker/status`)).body!);
     await other.next();
-    assert.equal(fake.state.open.status, 2);
+    assert.equal(fake.state.open.status, 3);
     await other.reader.cancel();
-    await until(() => fake.state.open.status === 1);
+    await until(() => fake.state.open.status === 2);
     fake.reportNativeId('native-2');
     assert.equal(((await status.next()) as { sessionId: string }).sessionId, 'native-2');
     assert.equal(fake.state.open.transcript, 1);

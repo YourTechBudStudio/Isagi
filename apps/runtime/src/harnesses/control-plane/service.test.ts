@@ -274,7 +274,34 @@ test('the snapshot launch projection mirrors the enforced decision per harness',
   );
   const byHarness = Object.fromEntries(snapshot.harnesses.map((entry) => [entry.harness, entry]));
   assert.deepEqual(byHarness.pi?.launch, { status: 'launchable' });
-  assert.deepEqual(byHarness.opencode?.launch, { status: 'blocked', reason: 'harness_disabled' });
+  assert.deepEqual(byHarness.opencode?.launch, {
+    status: 'blocked',
+    reason: 'harness_unavailable',
+  });
+});
+
+test('an unavailable harness is unavailable and refused first, whatever its policy and the inventory', async () => {
+  // Enabled by policy, and the inventory not even ready: neither is consulted for OpenCode.
+  const openCodeEnabled = {
+    ...disabledPolicy,
+    opencode: { enabled: true, installIsagiDocs: true },
+  };
+  const snapshot = await runControlPlane(
+    policyState('valid', openCodeEnabled),
+    { _tag: 'Pending' },
+    (service) => service.snapshot,
+  );
+  const opencode = snapshot.harnesses.find((entry) => entry.harness === 'opencode');
+  assert.deepEqual(
+    { availability: opencode?.availability, launch: opencode?.launch },
+    { availability: 'unavailable', launch: { status: 'blocked', reason: 'harness_unavailable' } },
+  );
+  const refused = await runControlPlane(
+    policyState('valid', openCodeEnabled),
+    ready(available),
+    (service) => Effect.flip(service.assertCanCreateProcess('opencode')),
+  );
+  assert.equal(refused.reason, 'harness_unavailable');
 });
 
 test('the snapshot carries the provisioning state verbatim, whatever it is', async () => {
@@ -485,7 +512,7 @@ function ready(
       environment: environmentFailed
         ? { _tag: 'ProbeFailed', values: { HOME: '/fallback' }, diagnostic: 'capture failed' }
         : { _tag: 'Available', values: { HOME: '/home/test' } },
-      harnesses: { pi, opencode: missing, claude: missing, codex: missing },
+      harnesses: { pi, claude: missing, codex: missing },
     },
   };
 }

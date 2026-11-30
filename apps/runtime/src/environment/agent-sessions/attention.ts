@@ -7,7 +7,7 @@ import type {
   TerminalAttentionState,
 } from '@isagi/shared/contracts';
 
-import { AgentSessionArtifacts, HarnessLedgerObserver } from '../../harnesses/index.js';
+import { AgentObservations, type AgentObservationView } from '../../harnesses/index.js';
 import { DatabaseError, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { PtyForegroundState, type PtyProcessRow } from '../../pty-processes/index.js';
 import { ptyProcesses } from '../../pty-processes/tables.js';
@@ -18,29 +18,24 @@ import { agentSessions, surfacePanes, terminalSessions, worktreeSurfaces } from 
 import { AgentSessionInteraction, type AgentControl } from './interaction.js';
 
 const make = Effect.gen(function* () {
-  const artifacts = yield* AgentSessionArtifacts;
   const foreground = yield* PtyForegroundState;
   const database = yield* RuntimeDatabase;
-  const observer = yield* HarnessLedgerObserver;
+  const observations = yield* AgentObservations;
   const interaction = yield* AgentSessionInteraction;
 
   const service = AgentSessionAttentionProjection.of({
     // Runs once per agent row on every attention read: untraced.
     agentSessionAttention: Effect.fnUntraced(function* (session) {
-      const harnessAttention = yield* observer.getAttention(session.id);
-      return deriveAgentSessionAttention(
-        session,
-        interaction.control(session.id),
-        harnessAttention ?? 'idle',
-      );
+      const view = yield* observations.view(session.id);
+      return deriveAgentSessionAttention(session, interaction.control(session.id), view);
     }),
     terminalSessionAttention: (session) => deriveTerminalSessionAttention(session, foreground),
     listAttentionSources: Effect.suspend(() =>
-      listAttentionSources(artifacts, database, service),
+      listAttentionSources(observations.view, database, service),
     ).pipe(Effect.withSpan('AgentSessionAttentionProjection.listAttentionSources')),
-    workingAgentCount: Effect.suspend(() => workingAgentCount(artifacts, database, service)).pipe(
-      Effect.withSpan('AgentSessionAttentionProjection.workingAgentCount'),
-    ),
+    workingAgentCount: Effect.suspend(() =>
+      workingAgentCount(observations.view, database, service),
+    ).pipe(Effect.withSpan('AgentSessionAttentionProjection.workingAgentCount')),
   });
   return service;
 });
@@ -57,16 +52,15 @@ export class AgentSessionAttentionProjection extends Context.Service<
   static readonly layerNoDeps = Layer.effect(AgentSessionAttentionProjection, make);
   static readonly layer = AgentSessionAttentionProjection.layerNoDeps.pipe(
     Layer.provide([
-      AgentSessionArtifacts.layer,
       AgentSessionInteraction.layer,
-      HarnessLedgerObserver.layer,
+      AgentObservations.layer,
       PtyForegroundState.layer,
     ]),
   );
 }
 
 function workingAgentCount(
-  artifacts: AgentSessionArtifacts['Service'],
+  view: AgentObservations['Service']['view'],
   database: RuntimeDatabase['Service'],
   attention: Pick<AgentSessionAttentionProjection['Service'], 'agentSessionAttention'>,
 ) {
@@ -81,7 +75,7 @@ function workingAgentCount(
     const states = yield* Effect.all(
       rows.map((row) =>
         Effect.flatMap(
-          agentSessionRow(artifacts, row.session, row.process),
+          agentSessionRow(view, row.session, row.process),
           attention.agentSessionAttention,
         ),
       ),
@@ -91,7 +85,7 @@ function workingAgentCount(
 }
 
 function listAttentionSources(
-  artifacts: AgentSessionArtifacts['Service'],
+  view: AgentObservations['Service']['view'],
   database: RuntimeDatabase['Service'],
   attention: Pick<
     AgentSessionAttentionProjection['Service'],
@@ -136,7 +130,7 @@ function listAttentionSources(
     const agentSources = yield* Effect.all(
       rows.agents.map((row) =>
         Effect.gen(function* () {
-          const session = yield* agentSessionRow(artifacts, row.session, row.process);
+          const session = yield* agentSessionRow(view, row.session, row.process);
           return {
             worktreeId: row.worktreeId,
             surfaceId: row.surfaceId,
@@ -168,10 +162,10 @@ function attentionSourceKey(source: AttentionSource) {
   return `${source.source.kind}:${source.source.id}`;
 }
 
-function deriveAgentSessionAttention(
+export function deriveAgentSessionAttention(
   session: AgentSessionRow,
   control: AgentControl,
-  harnessAttention: AttentionState,
+  view: Pick<AgentObservationView, 'attention' | 'conversationHasTurn'>,
 ): AttentionState {
   // Attention is a function of the single derived session state shared with the
   // surface projection (`deriveAgentSessionState`), so the rail dot and the pane
@@ -183,7 +177,19 @@ function deriveAgentSessionAttention(
   const state = deriveAgentSessionState(session, control);
   switch (state.status) {
     case 'running':
-      return harnessAttention;
+      // Voice has no program status: its worker's latest status is the live state, and an idle worker is waiting
+      // on the listener once a turn has ended in its conversation (A §7, §21). A terminal uses the view's attention.
+      if (control.mode === 'fluidcast' && control.worker.state === 'live') {
+        switch (control.worker.status) {
+          case 'working':
+            return 'working';
+          case 'failed':
+            return 'error';
+          case 'idle':
+            return view.conversationHasTurn ? 'waiting' : 'idle';
+        }
+      }
+      return view.attention;
     case 'starting':
       // Spinning up, or resumable with no live process yet — calm until it runs.
       return 'idle';

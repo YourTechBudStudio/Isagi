@@ -122,7 +122,7 @@ test('pre-readiness interrupt: an attributed turn_aborted with no tracked turn i
 test('observe reads the SessionStart ledger and the rollout and emits the pre-readiness interrupt', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'isagi-codex-observe-'));
   try {
-    const folder = sessionFolder({ directory, metadataPath: join(directory, 'harness.json') });
+    const folder = sessionFolder(directory);
     const rolloutPath = join(directory, 'rollout-thread-1.jsonl');
     appendFileSync(
       rolloutPath,

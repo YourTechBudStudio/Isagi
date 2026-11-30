@@ -5,14 +5,16 @@ import { Effect, Layer, Result } from 'effect';
 
 import { makeFakeFluidcastSessions } from '../../../fluidcast/testing.js';
 import {
-  AgentSessionArtifacts,
+  AgentObservations,
   HarnessLaunchBlocked,
-  HarnessAdapterRegistry,
-  type SdkHarness,
+  HarnessLaunchers,
+  type ResumePlan,
 } from '../../../harnesses/index.js';
 import {
   AllowAllHarnessControlPlaneLayer,
   blockedHarnessControlPlaneLayer,
+  resumePlanForTest,
+  resumedIdForTest,
 } from '../../../harnesses/testing.js';
 import { InternalEvents } from '../../../platform/events/index.js';
 import { EntityLock } from '../../../platform/locks/index.js';
@@ -73,7 +75,7 @@ test('agent session lifecycle forwards per-invocation model and effort to launch
 test('agent session lifecycle resumes a dead previous process with the latest observed harness session id', async () => {
   const state = mutableAgentSession({
     activePtyProcessId: 20,
-    harnessSessionId: 'pi-session-123',
+    plan: resumePlanForTest('pi-session-123'),
     activePtyProcess: ptyProcess({
       id: 20,
       status: 'failed',
@@ -127,8 +129,7 @@ test('agent session lifecycle refuses to launch when harness metadata is missing
   const state = mutableAgentSession({
     activePtyProcessId: null,
     activePtyProcess: null,
-    harnessMetadataStatus: 'missing',
-    harnessMetadataDiagnostic: 'Harness metadata file is missing.',
+    plan: { _tag: 'Unknown', code: 'harness_metadata_missing' },
   });
   const launchInputs: RecordedLaunchInput[] = [];
   const ptyLaunches: Array<{ command: string; args: readonly string[]; cwd: string }> = [];
@@ -155,8 +156,7 @@ test('agent session lifecycle refuses to launch when harness metadata is invalid
   const state = mutableAgentSession({
     activePtyProcessId: null,
     activePtyProcess: null,
-    harnessMetadataStatus: 'invalid',
-    harnessMetadataDiagnostic: 'Invalid harness metadata.',
+    plan: { _tag: 'Unknown', code: 'harness_metadata_invalid' },
   });
   const launchInputs: RecordedLaunchInput[] = [];
   const ptyLaunches: Array<{ command: string; args: readonly string[]; cwd: string }> = [];
@@ -288,7 +288,7 @@ test('blocked policy allows reuse of a live process but rejects a relaunch', asy
 test('agent session startup restore replaces stale node-pty running process rows', async () => {
   const state = mutableAgentSession({
     activePtyProcessId: 20,
-    harnessSessionId: 'pi-session-123',
+    plan: resumePlanForTest('pi-session-123'),
     activePtyProcess: ptyProcess({ id: 20, status: 'running', statusReason: null }),
   });
   const launchInputs: RecordedLaunchInput[] = [];
@@ -422,18 +422,14 @@ function testLayer(input: {
       ),
     ),
     Layer.provide(Layer.succeed(PtyService, fakePtyService(input.ptyLaunches, input.terminate))),
-    Layer.provide(Layer.succeed(HarnessAdapterRegistry, fakeHarnesses(input.launchInputs))),
+    Layer.provide(Layer.succeed(HarnessLaunchers, fakeLaunchers(input.launchInputs))),
+    Layer.provide(Layer.succeed(AgentObservations, fakeObservations(input.state))),
     Layer.provide(SessionLifecycle.layerNoDeps.pipe(Layer.provide(EntityLock.layer))),
     Layer.provide(InternalEvents.layer),
     Layer.provide(input.controlPlaneLayer ?? AllowAllHarnessControlPlaneLayer),
     // These cases never switch an agent's controller (`service.interaction.test.ts` does).
     Layer.provide(AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(disabledFluidcast.layer))),
     Layer.provide(disabledFluidcast.layer),
-    Layer.provide(
-      Layer.mock(AgentSessionArtifacts)({
-        paths: () => assert.fail('artifact paths are not used'),
-      }),
-    ),
   );
 }
 
@@ -509,51 +505,61 @@ function fakePtyService(
   } satisfies PtyService['Service'];
 }
 
-function fakeHarnesses(launchInputs: RecordedLaunchInput[]): HarnessAdapterRegistry['Service'] {
+function fakeLaunchers(launchInputs: RecordedLaunchInput[]): HarnessLaunchers['Service'] {
   return {
-    buildLaunch: (input) =>
+    terminal: (input) =>
       Effect.sync(() => {
-        const recorded: RecordedLaunchInput = {
-          latestHarnessSessionId: input.latestHarnessSessionId,
-        };
-        if (input.model !== undefined || input.effort !== undefined) {
-          launchInputs.push({ ...recorded, model: input.model, effort: input.effort });
-        } else {
-          launchInputs.push(recorded);
-        }
+        const latest = resumedIdForTest(input.resume);
+        const recorded: RecordedLaunchInput = { latestHarnessSessionId: latest };
+        const { model, effort } = input.options ?? {};
+        launchInputs.push(
+          model !== undefined || effort !== undefined ? { ...recorded, model, effort } : recorded,
+        );
         return {
           command: 'pi',
-          args: input.latestHarnessSessionId ? ['--session', input.latestHarnessSessionId] : [],
-          cwd: input.cwd,
+          args: latest ? ['--session', latest] : [],
+          cwd: input.session.cwd,
         };
       }),
-    buildHeadlessLaunch: () => Effect.die('buildHeadlessLaunch is not used'),
-    supportsSdk: (_harness): _harness is SdkHarness => false,
-    buildSdkInstrumentation: () => Effect.die('buildSdkInstrumentation is not used'),
-  } satisfies HarnessAdapterRegistry['Service'];
+    headless: () => Effect.die('headless is not used'),
+    sdkWorker: () => Effect.die('sdkWorker is not used'),
+  } satisfies HarnessLaunchers['Service'];
+}
+
+/** Observation whose resume plan is the test state's; nothing else is read by these cases. */
+function fakeObservations(
+  state: ReturnType<typeof mutableAgentSession>,
+): AgentObservations['Service'] {
+  return {
+    view: () => Effect.die('view is not used'),
+    refresh: () => Effect.die('refresh is not used'),
+    resumePlan: () =>
+      Effect.sync(() => {
+        state.plansAsked += 1;
+        return state.plan;
+      }),
+    terminalAdmission: () => Effect.die('terminalAdmission is not used'),
+    readConversation: () => Effect.die('readConversation is not used'),
+  } satisfies AgentObservations['Service'];
 }
 
 function mutableAgentSession(
-  input: Partial<
-    Pick<
-      AgentSessionRow,
-      | 'activePtyProcessId'
-      | 'harnessSessionId'
-      | 'harnessMetadataStatus'
-      | 'harnessMetadataDiagnostic'
-      | 'activePtyProcess'
-    >
-  >,
+  input: Partial<Pick<AgentSessionRow, 'activePtyProcessId' | 'activePtyProcess'>> & {
+    /** The plan `resumePlan` answers; fresh by default. */
+    readonly plan?: ResumePlan;
+  },
 ) {
   return {
+    plan: input.plan ?? ({ _tag: 'Fresh' } as ResumePlan),
+    plansAsked: 0,
     session: {
       id: 10,
       worktreeId: 1,
-      harness: 'pi',
+      harness: 'pi' as AgentSessionRow['harness'],
       cwd: '/repo/isagi',
-      harnessSessionId: input.harnessSessionId ?? null,
-      harnessMetadataStatus: input.harnessMetadataStatus ?? 'valid',
-      harnessMetadataDiagnostic: input.harnessMetadataDiagnostic ?? null,
+      marker: { status: 'valid', diagnostic: null },
+      resumeHint: { _tag: 'fresh' },
+      nativeSessionIdForDiagnostics: null,
       activePtyProcessId: input.activePtyProcessId ?? null,
       createdAt: '2026-06-16T00:00:00.000Z',
       updatedAt: '2026-06-16T00:00:00.000Z',
@@ -593,3 +599,29 @@ function ptyProcess(input: {
     lastSeenAt: null,
   };
 }
+
+test('an unavailable harness is refused before any resume plan, and a new session for it is never created', async () => {
+  const state = mutableAgentSession({ activePtyProcessId: null, activePtyProcess: null });
+  state.session = { ...state.session, harness: 'opencode' };
+  const launchInputs: RecordedLaunchInput[] = [];
+  const ptyLaunches: Array<{ command: string; args: readonly string[]; cwd: string }> = [];
+  const createCalls: number[] = [];
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const service = yield* AgentSessionService;
+      const launch = yield* Effect.flip(service.ensureActivePtyProcess(10));
+      const created = yield* Effect.flip(
+        service.startFresh({ worktreeId: 1, harness: 'opencode', cwd: '/repo/isagi' }),
+      );
+      return { launch, created };
+    }).pipe(Effect.provide(testLayer({ state, launchInputs, ptyLaunches, createCalls }))),
+  );
+  for (const error of [result.launch, result.created]) {
+    assert.ok(error instanceof HarnessLaunchBlocked);
+    assert.equal(error.reason, 'harness_unavailable');
+  }
+  assert.equal(state.plansAsked, 0);
+  assert.deepEqual(launchInputs, []);
+  assert.deepEqual(ptyLaunches, []);
+  assert.deepEqual(createCalls, []);
+});

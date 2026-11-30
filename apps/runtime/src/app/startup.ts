@@ -11,7 +11,7 @@ const readyPrefix = 'ISAGI_RUNTIME_READY ';
 
 /**
  * The runtime's cross-module startup, in order, once the server listens on `url`. Each module's own convergence (PTY
- * reconciliation, command convergence, workflow recovery, the observer baseline) already ran while its layer was
+ * reconciliation, command convergence, workflow recovery, the observation baseline) already ran while its layer was
  * built; this owns only the steps that need the URL or must follow every module.
  *
  * The ready line is the last step: the desktop host waits for it (and treats a 15-second deadline as fatal), so

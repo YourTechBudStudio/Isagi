@@ -7,70 +7,9 @@ import { Effect } from 'effect';
 import type { AgentHarness } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
-import type { HarnessConversationTurn } from '../definition-types.js';
 import type { AgentSessionHarnessJsonlRecord as HarnessHookRecord } from '../ledger.js';
 import { inReplyWindow, type ReplyWindow } from '../observation/reply-window.js';
-import type { HarnessObservationRecord } from '../projection.js';
 import type { ConversationMessage } from '../types.js';
-import { reduceClaudeLifecycle } from './lifecycle.js';
-
-export function readClaudeConversation(input: {
-  readonly turn?: HarnessConversationTurn | undefined;
-  readonly agentSessionId: number;
-  readonly cwd?: string | null | undefined;
-  readonly harnessSessionId?: string | null | undefined;
-  readonly claudeDirectory?: string | undefined;
-  readonly streams: readonly [
-    harnessSessionId: string,
-    records: readonly HarnessObservationRecord[],
-  ][];
-}): Effect.Effect<readonly ConversationMessage[]> {
-  return Effect.gen(function* () {
-    if (input.turn) return completedClaudeTurn(input.streams, input.turn);
-    const nativePaths = directNativeTranscriptPaths(input);
-    const nativeEntries = yield* readClaudeEntriesFromPaths({
-      agentSessionId: input.agentSessionId,
-      paths: nativePaths,
-      missingIsExpected: true,
-    });
-    const fallbackNativeEntries = nativeEntries.foundReadable
-      ? nativeEntries
-      : yield* readClaudeEntriesFromPaths({
-          agentSessionId: input.agentSessionId,
-          paths: yield* discoverNativeTranscriptPaths(input),
-          missingIsExpected: true,
-        });
-    const transcriptRead = fallbackNativeEntries.foundReadable
-      ? fallbackNativeEntries
-      : yield* readClaudeEntriesFromPaths({
-          agentSessionId: input.agentSessionId,
-          paths: stopHookTranscriptPaths(input.streams),
-          missingIsExpected: false,
-        });
-    return reconcileLatestTerminalMessage(
-      conversationFromClaudeEntries(transcriptRead.entries),
-      latestTerminalMessage(input.streams),
-    );
-  });
-}
-
-function completedClaudeTurn(
-  streams: readonly [string, readonly HarnessObservationRecord[]][],
-  turn: HarnessConversationTurn,
-): readonly ConversationMessage[] {
-  if (!turn.completedAt) return [];
-  const records = streams.find(([id]) => id === turn.harnessSessionId)?.[1] ?? [];
-  const terminal = reduceClaudeLifecycle(records).terminalEdges.find(
-    (edge) =>
-      edge.type === 'turn_ended' && edge.seq === turn.seq && edge.recordedAt === turn.completedAt,
-  );
-  if (!terminal) return [];
-  const stop = records.find(
-    (record) => record.nativeEvent === 'Stop' && record.recordedAt === terminal.recordedAt,
-  );
-  const text = stringField(stop?.event, 'last_assistant_message');
-  return text?.trim() ? [{ role: 'assistant', parts: [{ type: 'text', text }] }] : [];
-}
 
 export function parseClaudeTranscript(raw: string): readonly ConversationMessage[] {
   return conversationFromClaudeEntries(
@@ -233,25 +172,6 @@ function stopHookTranscriptPaths(
     }
   }
   return paths;
-}
-
-function latestTerminalMessage(
-  streams: readonly [harnessSessionId: string, records: readonly HarnessObservationRecord[]][],
-): string | null {
-  const records = streams.at(-1)?.[1];
-  if (!records) return null;
-  const lifecycle = reduceClaudeLifecycle(records);
-  if (lifecycle.activeTurn) return null;
-  const terminal = lifecycle.terminalEdges.at(-1);
-  if (!terminal || terminal.type !== 'turn_ended') return null;
-  const stop = records.findLast(
-    (record) =>
-      record.harness === 'claude' &&
-      record.nativeEvent === 'Stop' &&
-      record.recordedAt === terminal.recordedAt,
-  );
-  const message = stringField(stop?.event, 'last_assistant_message');
-  return message?.trim() ? message : null;
 }
 
 function reconcileLatestTerminalMessage(
@@ -484,8 +404,7 @@ function isMissingFileError(error: unknown) {
   );
 }
 
-// ---- Harness contract readers (program design §9.2, §9.7) -----------------------------------------------------
-// Added beside `readClaudeConversation`, which the running observer still calls; phase 03 deletes the old entry point.
+// ---- Readers (program design §9.2, §9.7) -----------------------------------------------------------------------
 
 /**
  * A turn's reply, from the turn's own completion records: those of its conversation inside the reply window, after the
@@ -600,13 +519,19 @@ export function readClaudeLatestConversation(input: {
   });
 }
 
-/** The latest `Stop` reply, when no prompt was submitted after it (the latest turn has completed). */
+/**
+ * The latest `Stop` reply, when no prompt was submitted after it and it left no background task running: a `Stop`
+ * with live background work is progress, not the turn's answer (the turn stays open until that work exits).
+ */
 function latestCompletedStopMessage(records: readonly HarnessHookRecord[]): string | null {
   const lastStop = records.findLastIndex((record) => record.nativeEvent === 'Stop');
   if (lastStop < 0) return null;
   if (records.slice(lastStop + 1).some((record) => record.nativeEvent === 'UserPromptSubmit')) {
     return null;
   }
-  const message = stringField(records[lastStop]?.event, 'last_assistant_message');
+  const event = records[lastStop]?.event;
+  const background = eventObject(event).background_tasks;
+  if (Array.isArray(background) && background.length > 0) return null;
+  const message = stringField(event, 'last_assistant_message');
   return message?.trim() ? message : null;
 }

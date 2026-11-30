@@ -1,15 +1,14 @@
 /** Codex CLI on the harness contract (program design §9.3). */
 import { Effect } from 'effect';
 
-import { conversationUnavailable, type Harness } from '../contract.js';
+import { conversationUnavailable, type Harness, type HeadlessLaunchContext } from '../contract.js';
 import { resolveDocsTarget } from '../docs-targets.js';
 import { extractCodexHeadlessOutput } from '../headless-output.js';
 import { hookLedger } from '../hook-ledger.js';
 import { bracketedPrompt, rawNewline } from '../input.js';
 import { nativeValue } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
-import { buildCodexHeadlessLaunch } from './adapter.js';
-import { codexIdentityHookSource } from './artifacts.js';
+import { codexHookSource } from './artifacts.js';
 import { readCodexLatestConversation, readCodexTurnReply } from './conversation.js';
 import { codexIdentityTracker } from './identity.js';
 import { codexHookPath } from './paths.js';
@@ -65,7 +64,7 @@ export const codexHarness = {
       return reply ?? (yield* Effect.fail(conversationUnavailable('reply_not_found')));
     }),
   headless: {
-    launch: (context) => buildCodexHeadlessLaunch({ ...context, harness: 'codex' }),
+    launch: (context) => buildCodexHeadlessLaunch(context),
     parse: (raw) => ({
       reply: extractCodexHeadlessOutput(raw),
       sessionId: null,
@@ -74,7 +73,27 @@ export const codexHarness = {
     }),
   },
   drivers: { terminal: codexTerminalDriver, sdk: codexSdkDriver },
-  runtimeArtifacts: (dataRoot) => [
-    { path: codexHookPath(dataRoot), content: codexIdentityHookSource() },
-  ],
+  runtimeArtifacts: (dataRoot) => [{ path: codexHookPath(dataRoot), content: codexHookSource() }],
 } as const satisfies Harness;
+
+const buildCodexHeadlessLaunch = Effect.fn('harnesses.buildCodexHeadlessLaunch')(function* (
+  input: HeadlessLaunchContext,
+) {
+  yield* Effect.logInfo('Codex headless launch envelope prepared').pipe(
+    Effect.annotateLogs({ cwd: input.cwd, model: input.model, effort: input.effort }),
+  );
+  return {
+    command: 'codex',
+    args: [
+      'exec',
+      '--json',
+      '-C',
+      input.cwd,
+      ...(input.model ? ['--model', input.model] : []),
+      ...(input.effort ? ['-c', `model_reasoning_effort=${JSON.stringify(input.effort)}`] : []),
+      input.prompt,
+    ],
+    cwd: input.cwd,
+    launchMode: 'user_shell' as const,
+  };
+});

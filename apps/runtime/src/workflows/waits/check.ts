@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 
 import type { DatabaseError } from '../../platform/persistence/index.js';
-import type { AgentTurnEdgesError, EngineRuntime } from '../engine/runtime.js';
+import type { AgentTurnHistoryError, EngineRuntime } from '../engine/runtime.js';
 import { lastAssistantText } from '../operations/agents.js';
 import { settleExitedHeadless } from '../operations/headless.js';
 import { getOperation, listOperations } from '../store/operations.js';
@@ -12,7 +12,7 @@ import type {
   NodeEvent,
   WaitDeclaration,
 } from '../types.js';
-import { latestTurn } from './latest-turn.js';
+import { hasGapSince, latestTurn } from './latest-turn.js';
 
 /**
  * Whether a suspended execution's wait has been answered, and with what.
@@ -45,10 +45,10 @@ export interface HeadlessOperationRecord {
 }
 
 /**
- * What a check can fail with: the database, or the observer's turn edges. A refresh that fails is
+ * What a check can fail with: the database, or observation's turn history. A refresh that fails is
  * recovered here; an unrefreshed read cannot fail today, but the port does not promise that.
  */
-export type WaitCheckError = DatabaseError | AgentTurnEdgesError;
+export type WaitCheckError = DatabaseError | AgentTurnHistoryError;
 
 export function checkWait(
   rt: EngineRuntime,
@@ -106,22 +106,23 @@ function checkAgentTurn(
 ): Effect.Effect<WaitCheck, WaitCheckError> {
   return Effect.gen(function* () {
     const agents = rt.deps.agents;
-    // Resume and startup refresh first, because the observer may not have caught up with the
-    // harness's own records yet. A refresh that fails falls back to what the observer holds.
+    // Resume and startup refresh first, because observation may not have caught up with the
+    // records yet. A refresh that fails falls back to what observation holds.
     const fresh = rt.freshChecks.has(execution.runId);
     const refreshed = fresh
-      ? yield* agents.turnEdges(target.agentSessionId, true).pipe(Effect.option)
+      ? yield* agents.turns(target.agentSessionId, true).pipe(Effect.option)
       : null;
-    const edges =
+    const history =
       refreshed?._tag === 'Some'
         ? refreshed.value
-        : yield* agents.turnEdges(target.agentSessionId, false);
-    const found = latestTurn(target, edges);
+        : yield* agents.turns(target.agentSessionId, false);
+    const found = latestTurn(target, history);
 
     if (found.kind === 'waiting') {
       // With a trusted, fresh observation, a session whose process is gone and whose turn never
-      // started will never answer.
-      if (refreshed?._tag === 'Some' && !found.started) {
+      // started will never answer, unless status was lost since the prompt: then a turn may have
+      // started unseen, and the strict gap rule keeps waiting.
+      if (refreshed?._tag === 'Some' && !found.started && !hasGapSince(history, target.sentAt)) {
         const alive = yield* agents.isAlive(target.agentSessionId);
         if (!alive) {
           return {
@@ -144,13 +145,10 @@ function checkAgentTurn(
     );
     let reply: AgentReply | null = null;
     if (operation && found.event.outcome !== 'interrupted') {
-      const turn = found.turn;
-      const text = turn
-        ? yield* agents.conversation(target.agentSessionId, turn).pipe(
-            Effect.map(lastAssistantText),
-            Effect.orElseSucceed(() => null),
-          )
-        : null;
+      const text = yield* agents.conversation(target.agentSessionId, found.turn).pipe(
+        Effect.map(lastAssistantText),
+        Effect.orElseSucceed(() => null),
+      );
       reply = {
         operationId: operation.id,
         responseText: text,

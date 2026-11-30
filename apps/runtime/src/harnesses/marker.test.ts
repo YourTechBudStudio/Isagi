@@ -41,12 +41,9 @@ test('an invalid marker keeps the v1 diagnostics', () => {
 test('readMarkerFile: a missing folder or file is missing; a written one decodes', () => {
   const directory = mkdtempSync(join(tmpdir(), 'isagi-marker-'));
   try {
-    const absent = sessionFolder({
-      directory: join(directory, '9'),
-      metadataPath: join(directory, '9', 'harness.json'),
-    });
+    const absent = sessionFolder(join(directory, '9'));
     assert.equal(readMarkerFile(absent).status, 'missing');
-    const folder = sessionFolder({ directory, metadataPath: join(directory, 'harness.json') });
+    const folder = sessionFolder(directory);
     assert.equal(readMarkerFile(folder).status, 'missing');
     writeFileSync(folder.markerPath, encodeMarkerV2('2026-11-29T21:00:00.000Z'));
     assert.deepEqual(readMarkerFile(folder), { status: 'valid', version: 2 });

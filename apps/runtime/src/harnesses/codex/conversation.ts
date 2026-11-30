@@ -1,9 +1,7 @@
 import { Effect } from 'effect';
 
-import type { HarnessConversationTurn } from '../definition-types.js';
 import type { AgentSessionHarnessJsonlRecord } from '../ledger.js';
 import { inReplyWindow, type ReplyWindow } from '../observation/reply-window.js';
-import type { HarnessObservationRecord } from '../projection.js';
 import type { ConversationMessage } from '../types.js';
 import {
   hookCodexRolloutPaths,
@@ -12,62 +10,6 @@ import {
   readCodexConversationEntries,
   type CodexRolloutEntry,
 } from './native-artifacts.js';
-
-export function readCodexConversation(input: {
-  readonly turn?: HarnessConversationTurn | undefined;
-  readonly agentSessionId: number;
-  readonly cwd?: string | null | undefined;
-  readonly harnessSessionId?: string | null | undefined;
-  readonly codexDirectory?: string | undefined;
-  readonly streams: readonly [
-    harnessSessionId: string,
-    records: readonly HarnessObservationRecord[],
-  ][];
-}): Effect.Effect<readonly ConversationMessage[]> {
-  return Effect.gen(function* () {
-    const nativeEntries = yield* readCodexConversationEntries({
-      agentSessionId: input.agentSessionId,
-      paths: yield* locateCodexRolloutPaths(input),
-      codexDirectory: input.codexDirectory,
-      missingIsExpected: true,
-    });
-    if (nativeEntries.foundReadable)
-      return conversationFromCodexEntries(completedTurnEntries(nativeEntries.entries, input.turn));
-    const hookEntries = yield* readCodexConversationEntries({
-      agentSessionId: input.agentSessionId,
-      paths: hookCodexRolloutPaths(input.streams),
-      codexDirectory: input.codexDirectory,
-      missingIsExpected: false,
-    });
-    return conversationFromCodexEntries(completedTurnEntries(hookEntries.entries, input.turn));
-  });
-}
-
-function completedTurnEntries(
-  entries: readonly CodexRolloutEntry[],
-  turn?: HarnessConversationTurn,
-) {
-  if (!turn) return entries;
-  if (!turn.completedAt) return [];
-  const start = entries.findIndex(
-    (entry) =>
-      entry.type === 'event_msg' &&
-      entry.timestamp === turn.startedAt &&
-      object(entry.payload).type === 'task_started',
-  );
-  if (start < 0) return [];
-  const turnId = object(entries[start]?.payload).turn_id;
-  if (typeof turnId !== 'string') return [];
-  const end = entries.findIndex(
-    (entry, index) =>
-      index > start &&
-      entry.type === 'event_msg' &&
-      entry.timestamp === turn.completedAt &&
-      object(entry.payload).type === 'task_complete' &&
-      object(entry.payload).turn_id === turnId,
-  );
-  return end < 0 ? [] : entries.slice(start, end + 1);
-}
 
 export function parseCodexTranscript(raw: string): readonly ConversationMessage[] {
   return conversationFromCodexEntries(parseCodexRolloutEntries(raw));
@@ -138,8 +80,7 @@ function numberValue(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
-// ---- Harness contract readers (program design §9.3, §9.7) -----------------------------------------------------
-// Added beside `readCodexConversation`, which the running observer still calls; phase 03 deletes the old entry point.
+// ---- Readers (program design §9.3, §9.7) -----------------------------------------------------------------------
 
 type HookRecord = Pick<AgentSessionHarnessJsonlRecord, 'harness' | 'event' | 'harnessSessionId'>;
 

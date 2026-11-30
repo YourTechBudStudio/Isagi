@@ -12,9 +12,9 @@ import type {
 } from '../contract.js';
 import { hookLedger } from '../hook-ledger.js';
 import { ledgerIncarnation } from '../incarnation.js';
+import { shellQuote } from '../ledger.common.js';
 import { nativeValue } from '../native-ref.js';
 import { parseProgramStatusReport, reportObservations } from '../observation/program-status.js';
-import { codexHookTrustFlag, codexSessionStartOverride } from './adapter.js';
 import { codexPreReadyInterrupt } from './interrupts.js';
 import { codexHookPath } from './paths.js';
 import { codexRollouts, codexThreadsOf } from './rollouts.js';
@@ -105,17 +105,22 @@ export const codexTerminalDriver: TerminalDriver = {
     let fail: (() => void) | null = null;
     const watchNewPaths = () => {
       if (notify === null) return;
+      let started = false;
       for (const path of rollouts.paths()) {
         if (watchers.has(path)) continue;
         try {
           const watcher = watch(path, () => notify?.());
           watcher.on('error', () => fail?.());
           watchers.set(path, watcher);
+          started = true;
         } catch {
           fail?.();
           return;
         }
       }
+      // A write between the last read and the watch starting raised no event: wake once to read it now, rather
+      // than at the next periodic poll.
+      if (started) notify();
     };
 
     const poll = Effect.gen(function* () {
@@ -187,3 +192,17 @@ export const codexTerminalDriver: TerminalDriver = {
   },
   readiness: codexReadiness,
 };
+
+/**
+ * Isagi generates this command hook at runtime startup and injects only a process-scoped event token, so no persisted
+ * Codex hook trust is mutated.
+ */
+export const codexHookTrustFlag = '--dangerously-bypass-hook-trust';
+
+/** The `-c` value that registers Isagi's `SessionStart` hook for one invocation. */
+export function codexSessionStartOverride(hookPath: string) {
+  const command = `node ${shellQuote(hookPath)}`;
+  const hook = `{ type = "command", command = ${JSON.stringify(command)}, timeout = 5, statusMessage = "Recording Codex session" }`;
+  const sessionStartHook = `{ matcher = "startup|resume|clear", hooks = [${hook}] }`;
+  return `hooks.SessionStart=[${sessionStartHook}]`;
+}

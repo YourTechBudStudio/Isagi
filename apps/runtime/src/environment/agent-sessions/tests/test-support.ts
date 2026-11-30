@@ -14,7 +14,10 @@ import {
   HarnessObservationTargets,
   sdkIncarnation,
 } from '../../../harnesses/index.js';
-import { HarnessLedgerObserverWithInternalsLayerNoDeps } from '../../../harnesses/testing.js';
+import {
+  AgentObservationsWithInternalsLayerNoDeps,
+  programStatusOnlyPtyService,
+} from '../../../harnesses/testing.js';
 import { InternalEvents } from '../../../platform/events/index.js';
 import {
   DataDirectory,
@@ -23,8 +26,12 @@ import {
 } from '../../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../../platform/persistence/testing.js';
 import { projects, worktrees } from '../../../projects/tables.js';
-import { PtyForegroundState } from '../../../pty-processes/index.js';
-import type { PtyProcessRow } from '../../../pty-processes/index.js';
+import {
+  PtyForegroundState,
+  PtyService,
+  type ProgramStatusSnapshot,
+  type PtyProcessRow,
+} from '../../../pty-processes/index.js';
 import { ptyProcesses } from '../../../pty-processes/tables.js';
 import type { AgentSessionRow, TerminalSessionRow } from '../../sessions/types.js';
 import { agentSessions } from '../../tables.js';
@@ -32,73 +39,78 @@ import { AgentSessionAttentionProjection } from '../attention.js';
 import { AgentSessionInteraction } from '../interaction.js';
 import { HarnessObservationTargetsLayerNoDeps } from '../observation-targets.js';
 
-export function appendRecord(
-  path: string,
-  nativeEvent: 'agent_start' | 'agent_end',
-  pending: boolean | null,
-  options: {
-    readonly agentSessionId?: number;
-    readonly harnessSessionId?: string;
-    readonly ptyProcessId?: number;
-  } = {},
-) {
-  const agentSessionId = options.agentSessionId ?? 10;
-  const harnessSessionId = options.harnessSessionId ?? 'pi-session-1';
-  appendFileSync(
-    path,
-    `${JSON.stringify({
-      schemaVersion: 1,
-      recordedAt: new Date().toISOString(),
-      agentSessionId,
-      harnessSessionId,
-      ptyProcessId: options.ptyProcessId ?? 20,
-      harness: 'pi',
-      nativeEvent,
-      event: {
-        nativeEvent,
-        context: { isIdle: pending === false, hasPendingMessages: pending },
-      },
-    })}\n`,
-    'utf8',
-  );
+/** The session folder of `agentSessionId` under a test data root. */
+export function sessionDirectory(dataRoot: string, agentSessionId = 10) {
+  return join(dataRoot, 'sessions', 'agent-sessions', String(agentSessionId));
 }
 
-/** Writes the on-disk harness artifacts (metadata plus one ledger record) for an agent session. */
-export function writeHarnessObservation(
+/** Writes a session's marker: v2 (no identity), or v1 with a legacy seed (or a null one). */
+export function writeMarker(
   dataRoot: string,
-  options: {
-    readonly agentSessionId: number;
-    readonly harnessSessionId: string;
-    readonly ptyProcessId: number;
-    readonly nativeEvent: 'agent_start' | 'agent_end';
-    readonly pending: boolean | null;
-  },
+  marker: { readonly version: 2 } | { readonly version: 1; readonly seed: string | null },
+  agentSessionId = 10,
 ) {
-  const directory = join(dataRoot, 'sessions', 'agent-sessions', String(options.agentSessionId));
+  const directory = sessionDirectory(dataRoot, agentSessionId);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(directory, 'harness.json'),
-    `${JSON.stringify({
-      schemaVersion: 1,
-      harnessSessionId: options.harnessSessionId,
-      updatedAt: '2026-07-09T00:00:00.000Z',
-    })}\n`,
+    `${JSON.stringify(
+      marker.version === 2
+        ? { schemaVersion: 2, createdAt: '2026-07-09T00:00:00.000Z' }
+        : {
+            schemaVersion: 1,
+            harnessSessionId: marker.seed,
+            updatedAt: '2026-07-09T00:00:00.000Z',
+          },
+    )}\n`,
     { mode: 0o600 },
-  );
-  appendRecord(
-    harnessLogPath(directory, options.harnessSessionId),
-    options.nativeEvent,
-    options.pending,
-    {
-      agentSessionId: options.agentSessionId,
-      harnessSessionId: options.harnessSessionId,
-      ptyProcessId: options.ptyProcessId,
-    },
   );
 }
 
-export function harnessLogPath(directory: string, harnessSessionId = 'pi-session-1') {
-  return join(directory, `${Buffer.from(harnessSessionId, 'utf8').toString('hex')}.harness.jsonl`);
+/** Appends one OSC 7501 report to the session's `program-status.jsonl`, as the PTY capture records it. */
+export function appendProgramStatus(
+  dataRoot: string,
+  input: {
+    readonly agentSessionId?: number;
+    readonly ptyProcessId: number;
+    readonly report: string;
+    readonly receivedAt: string;
+  },
+) {
+  const directory = sessionDirectory(dataRoot, input.agentSessionId);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  appendFileSync(
+    join(directory, 'program-status.jsonl'),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      receivedAt: input.receivedAt,
+      ptyProcessId: input.ptyProcessId,
+      report: input.report,
+    })}\n`,
+  );
+}
+
+/** Appends one recorded `WorkerEvent` to the session's `sdk-events.jsonl`, as the SDK recorder writes it. */
+export function appendSdkEvent(
+  dataRoot: string,
+  input: {
+    readonly agentSessionId?: number;
+    readonly sdkExecutionId: string;
+    readonly event: unknown;
+    readonly receivedAt: string;
+  },
+) {
+  const directory = sessionDirectory(dataRoot, input.agentSessionId);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  appendFileSync(
+    join(directory, 'sdk-events.jsonl'),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      receivedAt: input.receivedAt,
+      sdkExecutionId: input.sdkExecutionId,
+      event: input.event,
+    })}\n`,
+  );
 }
 
 export function agentSession(overrides: Partial<AgentSessionRow> = {}): AgentSessionRow {
@@ -107,9 +119,9 @@ export function agentSession(overrides: Partial<AgentSessionRow> = {}): AgentSes
     worktreeId: 1,
     harness: 'pi',
     cwd: '/repo/isagi',
-    harnessSessionId: 'pi-session-1',
-    harnessMetadataStatus: 'valid',
-    harnessMetadataDiagnostic: null,
+    marker: { status: 'valid', diagnostic: null },
+    resumeHint: { _tag: 'resume' },
+    nativeSessionIdForDiagnostics: 'pi-session-1',
     activePtyProcessId: 20,
     createdAt: '2026-06-18T00:00:00.000Z',
     updatedAt: '2026-06-18T00:00:00.000Z',
@@ -230,8 +242,8 @@ export async function seedActiveAgentSession(
 }
 
 /**
- * Seeds durable rows before the projection layer is built, so the harness
- * observer's startup inventory actually sees them. Tests that insert rows
+ * Seeds durable rows before the projection layer is built, so observation's
+ * startup baseline actually sees them. Tests that insert rows
  * inside the projection effect are only exercising the unobserved path.
  */
 export function seedRuntimeDatabase(
@@ -251,15 +263,17 @@ function databaseLayer(dataRoot: string) {
 }
 
 /**
- * The observer stack over a test data root, with the real targets layer over one interaction.
+ * The observation stack over a test data root, with the real targets layer over one interaction.
  * `targets` replaces the environment's observation targets with a stub. `fluidcast` is the fake
  * behind the interaction (disabled by default); seed Fluidcast mode with `seedFluidcastMode`.
+ * `snapshot` answers the PTY's program-status capture position (none by default).
  */
 export function testLayer(
   dataRoot: string,
   options: {
     readonly targets?: Layer.Layer<HarnessObservationTargets>;
     readonly fluidcast?: FakeFluidcastSessions;
+    readonly snapshot?: (ptyProcessId: number) => ProgramStatusSnapshot | null;
   } = {},
 ) {
   const directoryLayer = dataDirectoryLayer(dataRoot);
@@ -270,8 +284,9 @@ export function testLayer(
   const fluidcast = (options.fluidcast ?? makeFakeFluidcastSessions({ availability: 'disabled' }))
     .layer;
   const interaction = AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(fluidcast));
-  const observer = HarnessLedgerObserverWithInternalsLayerNoDeps.pipe(
-    Layer.provide(directoryLayer),
+  const pty = Layer.succeed(PtyService, programStatusOnlyPtyService(options.snapshot));
+  const observations = AgentObservationsWithInternalsLayerNoDeps.pipe(
+    Layer.provide(pty),
     Layer.provide(
       options.targets ??
         HarnessObservationTargetsLayerNoDeps.pipe(
@@ -284,14 +299,13 @@ export function testLayer(
   );
   const attention = AgentSessionAttentionProjection.layerNoDeps.pipe(
     Layer.provide(database),
-    Layer.provide(artifacts),
     Layer.provide(foreground),
-    Layer.provide(observer),
+    Layer.provide(observations),
     Layer.provide(interaction),
   );
   return Layer.mergeAll(
     attention,
-    observer,
+    observations,
     artifacts,
     foreground,
     internalBus,
@@ -304,19 +318,22 @@ export function testLayer(
 /**
  * Puts an agent in Fluidcast mode the way a switch records it: starts a fake session, sets the
  * interaction and publishes the `switched` interval, without the switch's admission or cleanup.
- * The observer handles the event asynchronously; wait for its `agent_session_changed`.
+ * Observation handles the event asynchronously; wait for its `agent_session_changed`.
  */
 export const seedFluidcastMode = Effect.fnUntraced(function* (
   fluidcast: FakeFluidcastSessions,
   input: {
     readonly agentSessionId: number;
     readonly harness: Extract<AgentHarness, 'claude' | 'codex'>;
-    readonly harnessSessionId: string | null;
   },
 ) {
   const interaction = yield* AgentSessionInteraction;
   const bus = yield* InternalEvents;
-  const started = yield* fluidcast.service.start({ ...input, cwd: '/repo/isagi' });
+  const started = yield* fluidcast.service.start({
+    ...input,
+    cwd: '/repo/isagi',
+    resume: { _tag: 'Fresh' },
+  });
   interaction.setFluidcast(input.agentSessionId, started);
   yield* bus.publish({
     type: 'agent_session_execution_changed',
@@ -333,87 +350,10 @@ function dataDirectoryLayer(dataRoot: string) {
   return Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot));
 }
 
-// Ledger and timing helpers for execution-keyed observation (PTY and SDK records).
+// Timing helpers.
 
 export const base = Date.UTC(2026, 6, 9);
 
-export type ExecutionMark = { readonly pty: number | null; readonly sdk: string | null };
-
-export function ptyMark(ptyProcessId: number): ExecutionMark {
-  return { pty: ptyProcessId, sdk: null };
-}
-
-export function prepareAgent(
-  root: string,
-  ledgerSessionId: string,
-  metadataSessionId: string | null = ledgerSessionId,
-  agentSessionId = 10,
-) {
-  const directory = join(root, 'sessions', 'agent-sessions', String(agentSessionId));
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  writeFileSync(
-    join(directory, 'harness.json'),
-    `${JSON.stringify({
-      schemaVersion: 1,
-      harnessSessionId: metadataSessionId,
-      updatedAt: at(0),
-    })}\n`,
-    { mode: 0o600 },
-  );
-  const path = join(directory, `${Buffer.from(ledgerSessionId).toString('hex')}.harness.jsonl`);
-  writeFileSync(path, '', { mode: 0o600 });
-  return path;
-}
-
-export function hookRecord(
-  harness: AgentHarness,
-  harnessSessionId: string,
-  nativeEvent: string,
-  seconds: number,
-  mark: ExecutionMark,
-  event: Record<string, unknown> = {},
-  agentSessionId = 10,
-  origin = base,
-) {
-  return `${JSON.stringify({
-    schemaVersion: 1,
-    recordedAt: at(seconds, origin),
-    agentSessionId,
-    harnessSessionId,
-    ptyProcessId: mark.pty,
-    sdkExecutionId: mark.sdk,
-    harness,
-    nativeEvent,
-    event: { session_id: harnessSessionId, hook_event_name: nativeEvent, ...event },
-  })}\n`;
-}
-
-export function rolloutLines(
-  entries: readonly (readonly [type: string, seconds: number, payload: unknown])[],
-  origin = base,
-) {
-  return entries
-    .map(
-      ([type, seconds, payload]) =>
-        `${JSON.stringify({ type, timestamp: at(seconds, origin), payload })}\n`,
-    )
-    .join('');
-}
-
-export function edgeSummary(
-  edges: readonly {
-    readonly type: string;
-    readonly seq: number | null;
-    readonly reason?: string;
-  }[],
-) {
-  return edges.map((edge) => [edge.type, edge.seq, edge.reason ?? null]);
-}
-
 export function at(seconds: number, origin = base) {
   return new Date(origin + seconds * 1000).toISOString();
-}
-
-export function sdkExecutionMark(executionId: string): ExecutionMark {
-  return { pty: null, sdk: executionId };
 }

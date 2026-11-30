@@ -10,18 +10,36 @@ import { RuntimeDatabase } from '../../../platform/persistence/index.js';
 import { PtyForegroundState } from '../../../pty-processes/index.js';
 import { ptyProcesses } from '../../../pty-processes/tables.js';
 import { agentSessions, surfacePanes, terminalSessions, worktreeSurfaces } from '../../tables.js';
-import { AgentSessionAttentionProjection } from '../attention.js';
+import { AgentSessionAttentionProjection, deriveAgentSessionAttention } from '../attention.js';
 import {
   agentSession,
-  appendRecord,
-  harnessLogPath,
+  appendProgramStatus,
+  at,
   ptyProcess,
   seedActiveAgentSession,
   seedRuntimeDatabase,
   terminalSession,
   testLayer,
-  writeHarnessObservation,
+  writeMarker,
 } from './test-support.js';
+
+/** A session observed in `state`: a v2 marker and one OSC 7501 report from its PTY. */
+function writeObservedReport(
+  dataRoot: string,
+  input: {
+    readonly agentSessionId: number;
+    readonly ptyProcessId: number;
+    readonly state: 'working' | 'done';
+  },
+) {
+  writeMarker(dataRoot, { version: 2 }, input.agentSessionId);
+  appendProgramStatus(dataRoot, {
+    agentSessionId: input.agentSessionId,
+    ptyProcessId: input.ptyProcessId,
+    report: `state=${input.state}:app=pi`,
+    receivedAt: at(1),
+  });
+}
 
 test('agent attention is idle when cleanly exited and error when the process is missing or failed', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-attention-working-dead-'));
@@ -190,7 +208,7 @@ test('terminal attention treats only deliberate kill reasons as idle, all others
   }
 });
 
-test('startup attention reads pre-existing harness logs before applying process lifecycle', async () => {
+test('startup attention reads pre-existing program status before applying process lifecycle', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-attention-startup-overlay-'));
   try {
     await seedActiveAgentSession(dataRoot);
@@ -205,7 +223,11 @@ test('startup attention reads pre-existing harness logs before applying process 
       })}\n`,
       { mode: 0o600 },
     );
-    appendRecord(harnessLogPath(directory), 'agent_start', null);
+    appendProgramStatus(dataRoot, {
+      ptyProcessId: 20,
+      report: 'state=working:app=pi',
+      receivedAt: at(1),
+    });
     const state = await Effect.runPromise(
       Effect.gen(function* () {
         const attention = yield* AgentSessionAttentionProjection;
@@ -315,7 +337,7 @@ function readWorkingAgentCount(dataRoot: string) {
 test('working agent count counts only genuinely working agents across the attention matrix', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-attention-count-matrix-'));
   try {
-    // Session 10 (running + agent_start) is the only working agent. The rest
+    // Session 10 (running, reporting `working`) is the only working agent. The rest
     // cover every other Phase 4 outcome: waiting, deliberately stopped,
     // degraded attention, and a working terminal that is not an agent at all.
     await seedActiveAgentSession(dataRoot);
@@ -348,27 +370,9 @@ test('working agent count counts only genuinely working agents across the attent
         })
         .run();
     });
-    writeHarnessObservation(dataRoot, {
-      agentSessionId: 10,
-      harnessSessionId: 'pi-session-1',
-      ptyProcessId: 20,
-      nativeEvent: 'agent_start',
-      pending: null,
-    });
-    writeHarnessObservation(dataRoot, {
-      agentSessionId: 11,
-      harnessSessionId: 'pi-session-2',
-      ptyProcessId: 21,
-      nativeEvent: 'agent_end',
-      pending: false,
-    });
-    writeHarnessObservation(dataRoot, {
-      agentSessionId: 12,
-      harnessSessionId: 'pi-session-3',
-      ptyProcessId: 22,
-      nativeEvent: 'agent_start',
-      pending: null,
-    });
+    writeObservedReport(dataRoot, { agentSessionId: 10, ptyProcessId: 20, state: 'working' });
+    writeObservedReport(dataRoot, { agentSessionId: 11, ptyProcessId: 21, state: 'done' });
+    writeObservedReport(dataRoot, { agentSessionId: 12, ptyProcessId: 22, state: 'working' });
     // Session 13 keeps no harness metadata: attention degrades to `error`, and a
     // degraded agent is never counted as working.
 
@@ -393,13 +397,7 @@ test('working agent count is zero without working agents and aggregates every wo
         .values([seedAgentSession({ id: 11, activePtyProcessId: 21 })])
         .run();
     });
-    writeHarnessObservation(idle, {
-      agentSessionId: 10,
-      harnessSessionId: 'pi-session-1',
-      ptyProcessId: 20,
-      nativeEvent: 'agent_end',
-      pending: false,
-    });
+    writeObservedReport(idle, { agentSessionId: 10, ptyProcessId: 20, state: 'done' });
     assert.equal(await readWorkingAgentCount(idle), 0);
 
     await seedActiveAgentSession(many);
@@ -411,21 +409,9 @@ test('working agent count is zero without working agents and aggregates every wo
         .values([seedAgentSession({ id: 11, activePtyProcessId: 21 })])
         .run();
     });
-    writeHarnessObservation(many, {
-      agentSessionId: 10,
-      harnessSessionId: 'pi-session-1',
-      ptyProcessId: 20,
-      nativeEvent: 'agent_start',
-      pending: null,
-    });
+    writeObservedReport(many, { agentSessionId: 10, ptyProcessId: 20, state: 'working' });
     // A turn that ended with queued messages is still working, not waiting.
-    writeHarnessObservation(many, {
-      agentSessionId: 11,
-      harnessSessionId: 'pi-session-2',
-      ptyProcessId: 21,
-      nativeEvent: 'agent_end',
-      pending: true,
-    });
+    writeObservedReport(many, { agentSessionId: 11, ptyProcessId: 21, state: 'working' });
 
     assert.equal(await readWorkingAgentCount(many), 2);
   } finally {
@@ -449,7 +435,11 @@ test('working agent count uses each durable agent once, independent of panes and
       })}\n`,
       { mode: 0o600 },
     );
-    appendRecord(harnessLogPath(directory), 'agent_start', null);
+    appendProgramStatus(dataRoot, {
+      ptyProcessId: 20,
+      report: 'state=working:app=pi',
+      receivedAt: at(1),
+    });
     const paneLessDirectory = join(dataRoot, 'sessions', 'agent-sessions', '11');
     mkdirSync(paneLessDirectory, { recursive: true, mode: 0o700 });
     writeFileSync(
@@ -461,10 +451,11 @@ test('working agent count uses each durable agent once, independent of panes and
       })}\n`,
       { mode: 0o600 },
     );
-    appendRecord(harnessLogPath(paneLessDirectory, 'pi-session-2'), 'agent_start', null, {
+    appendProgramStatus(dataRoot, {
       agentSessionId: 11,
-      harnessSessionId: 'pi-session-2',
       ptyProcessId: 21,
+      report: 'state=working:app=pi',
+      receivedAt: at(1),
     });
 
     const count = await Effect.runPromise(
@@ -587,8 +578,40 @@ test('working agent count uses each durable agent once, independent of panes and
       }).pipe(Effect.provide(testLayer(dataRoot))),
     );
 
-    assert.equal(count, 1);
+    // Agent 10 (no pane) and agent 11 (two panes) both report `working`: each counts once, and the working
+    // terminal not at all. Agent 11's row is inserted after startup; its view is built on first read.
+    assert.equal(count, 2);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }
+});
+
+test('voice attention follows the worker status: idle waits on you only once a turn ended in the conversation', () => {
+  const running = agentSession({ activePtyProcess: ptyProcess({ id: 20, status: 'killed' }) });
+  const voice = (status: 'idle' | 'working' | 'failed') =>
+    ({
+      mode: 'fluidcast',
+      generation: 1,
+      fluidcastSessionId: 'fc-1',
+      since: '2026-11-29T21:00:00.000Z',
+      worker: { state: 'live', status },
+    }) as unknown as Parameters<typeof deriveAgentSessionAttention>[1];
+  const view = (conversationHasTurn: boolean) =>
+    ({ attention: 'idle', conversationHasTurn }) as const;
+  assert.equal(deriveAgentSessionAttention(running, voice('working'), view(false)), 'working');
+  assert.equal(deriveAgentSessionAttention(running, voice('failed'), view(true)), 'error');
+  assert.equal(deriveAgentSessionAttention(running, voice('idle'), view(false)), 'idle');
+  assert.equal(deriveAgentSessionAttention(running, voice('idle'), view(true)), 'waiting');
+});
+
+test('terminal attention is the view’s, which already applies the conversation rule', () => {
+  const running = agentSession({ activePtyProcess: ptyProcess({ id: 20, status: 'running' }) });
+  const terminal = { mode: 'terminal', generation: 0 } as const;
+  assert.equal(
+    deriveAgentSessionAttention(running, terminal, {
+      attention: 'waiting',
+      conversationHasTurn: true,
+    }),
+    'waiting',
+  );
 });

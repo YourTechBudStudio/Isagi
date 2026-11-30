@@ -46,7 +46,7 @@ export const PlatformLayer = platformLayer(UserShell.layer);
 /**
  * Every module's layer, merged. Each service's own `layer` wires its module dependencies by reference, and a layer is
  * built once per reference for the whole build, so a service several modules depend on (the event buses, the entity
- * lock, the harness observer) is one instance. The platform and the two ports stay open.
+ * lock, agent observation) is one instance. The platform and the two ports stay open.
  */
 export const ModulesLayer = Layer.mergeAll(
   AccessLayer,
@@ -67,7 +67,7 @@ export const ModulesLayer = Layer.mergeAll(
 /**
  * The ports a lower module owns and a higher module implements: project deletion erases workflow runs inside the
  * workspace's transaction, surface and worktree deletion cancel the workflow runs living there inside theirs (ADR
- * 0008), and the harness observer reads its targets from the environment's agent sessions.
+ * 0008), and agent observation reads its targets from the environment's agent sessions.
  */
 export const PortsLayer = Layer.mergeAll(
   WorkflowProjectErasure,

@@ -6,8 +6,7 @@ import test from 'node:test';
 
 import { Effect } from 'effect';
 
-import type { HarnessObservationRecord } from '../projection.js';
-import { parsePiTranscript, readPiConversation } from './conversation.js';
+import { parsePiTranscript, readPiConversationIn } from './conversation.js';
 
 test('Pi native transcript follows the active parent chain', () => {
   assert.deepEqual(
@@ -33,7 +32,7 @@ test('Pi native transcript follows the active parent chain', () => {
   );
 });
 
-test('Pi native transcript lookup uses session id and ignores stale hook history', async () => {
+test('Pi native transcript lookup uses session id', async () => {
   const root = mkdtempSync(join(tmpdir(), 'isagi-pi-transcript-'));
   const cwd = '/repo/worktree';
   const sessionsDirectory = join(root, 'agent', 'sessions', '--repo-worktree--');
@@ -51,20 +50,11 @@ test('Pi native transcript lookup uses session id and ignores stale hook history
 
   assert.deepEqual(
     await Effect.runPromise(
-      readPiConversation({
+      readPiConversationIn({
         agentSessionId: 41,
         cwd,
-        harnessSessionId: 'pi-session-1',
+        conversation: 'pi-session-1',
         piDirectory: root,
-        streams: [
-          [
-            'pi-session-1',
-            [
-              messageEnd(0, 'user', 'stale prompt'),
-              messageEnd(1, 'assistant', [{ type: 'text', text: 'stale answer' }]),
-            ],
-          ],
-        ],
       }),
     ),
     [
@@ -73,31 +63,6 @@ test('Pi native transcript lookup uses session id and ignores stale hook history
     ],
   );
 });
-
-function messageEnd(
-  seq: number,
-  role: 'user' | 'assistant',
-  content: unknown,
-): HarnessObservationRecord {
-  return {
-    recordedAt: time(seq),
-    seq,
-    incarnation: 'pty:20' as const,
-    harness: 'pi',
-    nativeEvent: 'message_end',
-    event: {
-      nativeEvent: 'message_end',
-      event: {
-        message: { role, content },
-      },
-      context: { hasPendingMessages: null },
-    },
-  };
-}
-
-function time(seq: number) {
-  return `2026-06-18T00:00:0${seq}.000Z`;
-}
 
 function transcript(entries: readonly Record<string, unknown>[]) {
   return `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`;

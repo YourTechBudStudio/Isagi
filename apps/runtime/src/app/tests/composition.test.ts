@@ -31,11 +31,11 @@ const testCliEntry = Layer.mergeAll(
  * dependencies by reference, so a service several modules depend on is still one instance, and the scope tree
  * releases dependents before what they depend on.
  *
- * The database is counted where it is built. The harness observer is counted through its port: building it reads every
+ * The database is counted where it is built. Agent observation is counted through its port: building it reads every
  * observation target exactly once (its startup inventory), and the environment's attention projection and the workflow
  * engine both depend on it, so a second observer would read them twice.
  */
-test('the app layer builds the database and the harness observer once and releases the platform last', async () => {
+test('the app layer builds the database and agent observation once and releases the platform last', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-composition-'));
   const released: string[] = [];
   let databaseBuilds = 0;

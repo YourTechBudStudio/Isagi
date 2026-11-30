@@ -2,6 +2,7 @@ import type { AgentHarness, HarnessLaunchBlockReason } from '@isagi/shared/contr
 
 import type { RuntimeHarnessPolicyState } from '../../runtime-config/index.js';
 import type { HostInventoryState } from '../inventory/types.js';
+import { isImplemented } from '../roster.js';
 
 // The single decision that answers "may Isagi create a process for this harness
 // right now, and if not, why?". `assertCanCreateProcess` enforces it (mapping a
@@ -22,6 +23,8 @@ export function harnessLaunchDecision(
   inventory: HostInventoryState,
   harness: AgentHarness,
 ): HarnessLaunchDecision {
+  // An unavailable harness is refused before anything else: no policy or inventory can make it launchable.
+  if (!isImplemented(harness)) return blocked('harness_unavailable');
   if (policy.status === 'missing') return blocked('onboarding_incomplete');
   if (policy.status === 'invalid') return blocked('config_invalid', policy.diagnostic);
   if (!policy.policy[harness].enabled) return blocked('harness_disabled');

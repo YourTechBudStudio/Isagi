@@ -1,15 +1,14 @@
 /** Claude Code on the harness contract (program design §9.2). */
 import { Effect } from 'effect';
 
-import { conversationUnavailable, type Harness } from '../contract.js';
+import { conversationUnavailable, type Harness, type HeadlessLaunchContext } from '../contract.js';
 import { resolveDocsTarget } from '../docs-targets.js';
 import { extractClaudeHeadlessOutput } from '../headless-output.js';
 import { hookLedger } from '../hook-ledger.js';
 import { bracketedPrompt, rawNewline } from '../input.js';
 import { nativeValue } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
-import { buildClaudeHeadlessLaunch } from './adapter.js';
-import { claudeIdentityHookSource, claudeIdentitySettings } from './artifacts.js';
+import { claudeHookSource, claudeSettings } from './artifacts.js';
 import { readClaudeLatestConversation, readClaudeTurnReply } from './conversation.js';
 import { extractClaudeHeadlessProvenance } from './headless-provenance.js';
 import { claudeIdentityTracker, claudeRecords } from './identity.js';
@@ -73,10 +72,7 @@ export const claudeHarness = {
       return reply ?? (yield* Effect.fail(conversationUnavailable('reply_not_found')));
     }),
   headless: {
-    launch: (context) =>
-      buildClaudeHeadlessLaunch({ ...context, harness: 'claude' }).pipe(
-        Effect.map((launch) => ({ ...launch, envRemove: [...claudeEnvRemove] })),
-      ),
+    launch: (context) => buildClaudeHeadlessLaunch(context),
     parse: (raw) => {
       const provenance = extractClaudeHeadlessProvenance(raw);
       return {
@@ -91,11 +87,33 @@ export const claudeHarness = {
   runtimeArtifacts: (dataRoot) => {
     const hookPath = claudeHookPath(dataRoot);
     return [
-      { path: hookPath, content: claudeIdentityHookSource() },
+      { path: hookPath, content: claudeHookSource() },
       {
         path: claudeSettingsPath(dataRoot),
-        content: `${JSON.stringify(claudeIdentitySettings({ hookPath }), null, 2)}\n`,
+        content: `${JSON.stringify(claudeSettings({ hookPath }), null, 2)}\n`,
       },
     ];
   },
 } as const satisfies Harness;
+
+const buildClaudeHeadlessLaunch = Effect.fn('harnesses.buildClaudeHeadlessLaunch')(function* (
+  input: HeadlessLaunchContext,
+) {
+  yield* Effect.logInfo('Claude headless launch envelope prepared').pipe(
+    Effect.annotateLogs({ cwd: input.cwd, model: input.model, effort: input.effort }),
+  );
+  return {
+    command: 'claude',
+    args: [
+      '--print',
+      '--output-format',
+      'json',
+      ...(input.model ? ['--model', input.model] : []),
+      ...(input.effort ? ['--effort', input.effort] : []),
+      input.prompt,
+    ],
+    cwd: input.cwd,
+    launchMode: 'user_shell' as const,
+    envRemove: [...claudeEnvRemove],
+  };
+});

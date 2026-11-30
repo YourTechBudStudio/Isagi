@@ -15,7 +15,7 @@ import type { ConversationTurn, LaunchablePlan, SdkWorkerFactories } from '../co
 import type { AgentSessionHarnessJsonlRecord } from '../ledger.js';
 import { nativeRef } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
-import { claudeIdentitySettings } from './artifacts.js';
+import { claudeSettings } from './artifacts.js';
 import { nativeClaudeTranscriptPath, readClaudeTurnReply } from './conversation.js';
 import { claudeHarness } from './harness.js';
 
@@ -133,7 +133,7 @@ test('SDK worker: no settings; forward carries the resumed session only', async 
 });
 
 test('hook settings register identity, reset and reply anchors only', () => {
-  assert.deepEqual(Object.keys(claudeIdentitySettings({ hookPath: '/h.mjs' }).hooks), [
+  assert.deepEqual(Object.keys(claudeSettings({ hookPath: '/h.mjs' }).hooks), [
     'UserPromptSubmit',
     'Stop',
     'StopFailure',

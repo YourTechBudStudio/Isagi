@@ -12,13 +12,13 @@ import { dirname, resolve } from 'node:path';
 
 import { Data, Effect } from 'effect';
 
-import type { AgentHarness, DocsReconciliationResult } from '@isagi/shared/contracts';
+import type { DocsReconciliationResult } from '@isagi/shared/contracts';
 
 import { boundedDiagnostic } from '../../platform/diagnostics/index.js';
 import type { RuntimeHarnessPolicy } from '../../runtime-config/index.js';
-import { harnessDefinition, supportedHarnesses } from '../definitions.js';
 import { executableAvailability, type HostInventory } from '../inventory/types.js';
 import { isagiDocsPackageFiles } from '../isagi-docs.js';
+import { harnesses, implementedHarnesses, type ImplementedHarness } from '../roster.js';
 
 export interface DocsReconciliationInput {
   readonly dataRoot: string;
@@ -63,11 +63,12 @@ export function docsReconciliationFingerprint(input: DocsReconciliationInput) {
       .update(JSON.stringify({ policy: input.policy, environment: 'failed' }))
       .digest('hex');
   const canonical = isagiDocsPackageFiles(input.dataRoot);
-  const projection = supportedHarnesses.map((harness) => ({
+  // An unavailable harness is outside reconciliation: its installed copy, if any, is left as it is.
+  const projection = implementedHarnesses.map((harness) => ({
     harness,
     intent: input.policy[harness],
-    target: harnessDefinition(harness).docs.resolveTarget(input.inventory.environment.values),
-    legacyTargets: harnessDefinition(harness).docs.resolveLegacyTargets(
+    target: harnesses[harness].docsTarget.resolveTarget(input.inventory.environment.values),
+    legacyTargets: harnesses[harness].docsTarget.resolveLegacyTargets(
       input.inventory.environment.values,
     ),
     files: [...canonical],
@@ -81,7 +82,7 @@ export function reconcileDocs(
   const fingerprint = docsReconciliationFingerprint(input);
   const canonical = isagiDocsPackageFiles(input.dataRoot);
   return Effect.forEach(
-    supportedHarnesses,
+    implementedHarnesses,
     (harness) => reconcileHarness(input, harness, canonical),
     { concurrency: 1 },
   ).pipe(
@@ -97,7 +98,7 @@ export function reconcileDocs(
 
 function reconcileHarness(
   input: DocsReconciliationInput,
-  harness: AgentHarness,
+  harness: ImplementedHarness,
   canonical: ReadonlyMap<string, string>,
 ): Effect.Effect<HarnessResult> {
   const availability = executableAvailability(input.inventory.harnesses[harness]);
@@ -120,7 +121,7 @@ function reconcileHarness(
       destination: null,
       diagnostic: boundedDiagnostic(input.inventory.environment.diagnostic),
     });
-  const docs = harnessDefinition(harness).docs;
+  const docs = harnesses[harness].docsTarget;
   const target = docs.resolveTarget(input.inventory.environment.values);
   if (target._tag !== 'Resolved')
     return Effect.succeed({

@@ -13,11 +13,11 @@ import {
   testSessionSocketDirectory,
 } from '../editor/testing.js';
 import { makeFakeFluidcastSessions, type FakeFluidcastSessions } from '../fluidcast/testing.js';
+import { AgentSessionArtifacts } from '../harnesses/index.js';
 import {
-  AgentSessionArtifacts,
-  HarnessAdapterRegistry,
-  HarnessLedgerObserver,
-} from '../harnesses/index.js';
+  AgentObservationsWithInternalsLayerNoDeps,
+  programStatusOnlyPtyService,
+} from '../harnesses/testing.js';
 import { InternalEvents } from '../platform/events/index.js';
 import { EntityLock } from '../platform/locks/index.js';
 import { DataDirectory, RuntimeDatabase } from '../platform/persistence/index.js';
@@ -164,7 +164,7 @@ export function insertAgentSessionForWorktree(input: {
         .run();
       return session.id;
     });
-    yield* artifacts.initializeMetadata(sessionId);
+    yield* artifacts.initializeMarker(sessionId);
     return sessionId;
   });
 }
@@ -308,12 +308,9 @@ export function testLayer(
     .layer;
   // One interaction for every consumer, as `AgentSessionInteraction.layer` is in the app.
   const interaction = AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(fluidcast));
-  const harnessRegistry = HarnessAdapterRegistry.layer.pipe(
-    Layer.provide(dataDirectoryLayer),
-    Layer.provide(agentSessionArtifacts),
-  );
-  const harnessLedgerObserver = HarnessLedgerObserver.layerNoDeps.pipe(
-    Layer.provide(dataDirectoryLayer),
+  // Observation over the real records; the PTY double reports no program-status capture.
+  const observations = AgentObservationsWithInternalsLayerNoDeps.pipe(
+    Layer.provide(Layer.succeed(PtyService, programStatusOnlyPtyService())),
     Layer.provide(
       HarnessObservationTargetsLayerNoDeps.pipe(
         Layer.provide(database),
@@ -325,9 +322,8 @@ export function testLayer(
   );
   const attentionProjection = AgentSessionAttentionProjection.layerNoDeps.pipe(
     Layer.provide(database),
-    Layer.provide(agentSessionArtifacts),
     Layer.provide(PtyForegroundState.layer),
-    Layer.provide(harnessLedgerObserver),
+    Layer.provide(observations),
     Layer.provide(interaction),
   );
   const projectRepository = ProjectRepository.layer.pipe(Layer.provide(database));
@@ -340,7 +336,7 @@ export function testLayer(
   const ptyService = Layer.succeed(PtyService, fakePtyService(options.ptyService));
   const baseSurfaceRepository = SurfaceRepository.layerNoDeps.pipe(
     Layer.provide(database),
-    Layer.provide(agentSessionArtifacts),
+    Layer.provide(observations),
     Layer.provide(attentionProjection),
   );
   const decorateRepository = options.decorateSurfaceRepository;
@@ -417,7 +413,6 @@ export function testLayer(
     Layer.provide(entityLock),
     Layer.provide(interaction),
     Layer.provide(fluidcast),
-    Layer.provide(harnessRegistry),
   );
   return Layer.mergeAll(
     interaction,
@@ -433,6 +428,7 @@ export function testLayer(
     surfaceService,
     sessionLifecycle,
     ptyService,
+    observations,
   );
 }
 
@@ -577,9 +573,9 @@ export function agentSessionRowForTest(input: {
     worktreeId: input.worktreeId,
     harness: 'pi' as const,
     cwd: '/repo/isagi',
-    harnessSessionId: null,
-    harnessMetadataStatus: 'valid' as const,
-    harnessMetadataDiagnostic: null,
+    marker: { status: 'valid' as const, diagnostic: null },
+    resumeHint: { _tag: 'fresh' as const },
+    nativeSessionIdForDiagnostics: null,
     activePtyProcessId: null,
     createdAt: '2026-06-15T00:00:00.000Z',
     updatedAt: '2026-06-15T00:00:00.000Z',

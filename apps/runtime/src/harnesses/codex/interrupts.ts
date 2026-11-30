@@ -42,7 +42,7 @@ export function lifecycleType(entry: CodexRolloutEntry): CodexLifecycleType | nu
  * `Interrupted` observations for a Codex incarnation with no tracked turn whose latest attributed lifecycle record is
  * a `turn_aborted`. Placed at the incarnation's last program-status line at or before the abort and re-emitted at
  * every later line, so the sticky interrupt survives the reports that follow it. Attribution uses `SessionStart`
- * boundaries only (`intervals: []`). No program-status line, no observation.
+ * boundaries only. No program-status line, no observation.
  */
 export function codexPreReadyInterrupt(input: {
   readonly rollout: readonly CodexRolloutRecord[];
@@ -55,7 +55,6 @@ export function codexPreReadyInterrupt(input: {
   const attributed = attributeCodexRecords({
     records: input.rollout,
     sessionStarts: input.sessionStarts,
-    intervals: [],
   }).filter(
     (record) => record.incarnation === input.incarnation && lifecycleType(record.entry) !== null,
   );

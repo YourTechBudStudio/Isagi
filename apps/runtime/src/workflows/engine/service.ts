@@ -21,12 +21,7 @@ import type {
 } from '@isagi/shared/contracts';
 
 import { AgentSessionService, SurfaceService } from '../../environment/index.js';
-import {
-  HarnessControlPlane,
-  HarnessAdapterRegistry,
-  AgentSessionArtifacts,
-  HarnessLedgerObserver,
-} from '../../harnesses/index.js';
+import { AgentObservations, HarnessControlPlane, HarnessLaunchers } from '../../harnesses/index.js';
 import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { Git, type GitCommandError } from '../../platform/git/index.js';
 import { RuntimeDatabase, type DatabaseError } from '../../platform/persistence/index.js';
@@ -98,8 +93,7 @@ const make = Effect.gen(function* () {
   const workspaceService = yield* WorkspaceService;
   const surfaces = yield* SurfaceService;
   const agents = yield* AgentSessionService;
-  const artifacts = yield* AgentSessionArtifacts;
-  const observer = yield* HarnessLedgerObserver;
+  const observations = yield* AgentObservations;
   const pty = yield* PtyService;
   return yield* startEngine({
     database: yield* RuntimeDatabase,
@@ -112,14 +106,14 @@ const make = Effect.gen(function* () {
         surfaceReads: surfaces,
         surfaces,
       },
-      agents: makeAgentPort({ agents, surfaces, pty, artifacts, observer }),
+      agents: makeAgentPort({ agents, surfaces, pty, observations }),
       checkpoints: makeCheckpointsPort({
         git: yield* Git,
         content: yield* WorkflowContentStore,
         workspace: workspaceService,
       }),
       headless: makeHeadlessPort({
-        harnesses: yield* HarnessAdapterRegistry,
+        launchers: yield* HarnessLaunchers,
         controlPlane: yield* HarnessControlPlane,
         pty,
       }),
@@ -202,12 +196,11 @@ export class WorkflowEngine extends Context.Service<WorkflowEngine, WorkflowEngi
   static readonly layerNoDeps = Layer.effect(WorkflowEngine, make);
   static readonly layer = WorkflowEngine.layerNoDeps.pipe(
     Layer.provide([
-      AgentSessionArtifacts.layer,
+      AgentObservations.layer,
       AgentSessionService.layer,
       Git.layer,
-      HarnessAdapterRegistry.layer,
       HarnessControlPlane.layer,
-      HarnessLedgerObserver.layer,
+      HarnessLaunchers.layer,
       InternalEvents.layer,
       ProjectRepository.layer,
       PtyService.layer,

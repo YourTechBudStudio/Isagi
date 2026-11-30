@@ -34,12 +34,8 @@ import {
 // Below the data root; the folder writer and the orphan-folder collector share it.
 const artifactRootSegments = ['sessions', 'agent-sessions'] as const;
 
-export interface AgentSessionArtifactPaths {
-  readonly directory: string;
-  readonly metadataPath: string;
-}
-
-export interface AgentSessionHarnessMetadata {
+/** The legacy (v1) `harness.json`, which carried the native session ID. Read only, as a resume seed. */
+interface AgentSessionHarnessMetadataV1 {
   readonly schemaVersion: 1;
   readonly harnessSessionId: string | null;
   readonly updatedAt: string;
@@ -57,29 +53,9 @@ export interface AgentSessionHarnessJsonlRecord {
   readonly event: unknown;
 }
 
-export type AgentSessionHarnessMetadataRead =
-  | {
-      readonly status: 'valid';
-      readonly metadata: AgentSessionHarnessMetadata;
-      readonly metadataPath: string;
-    }
-  | {
-      readonly status: 'missing';
-      readonly metadataPath: string;
-    }
-  | {
-      readonly status: 'invalid';
-      readonly metadataPath: string;
-      readonly diagnostic: string;
-    };
-
 export class AgentSessionArtifactError
   extends Data.TaggedError('AgentSessionArtifactError')<{
-    readonly code:
-      | 'metadata_init_failed'
-      | 'metadata_write_failed'
-      | 'jsonl_init_failed'
-      | 'artifact_permissions_insecure';
+    readonly code: 'metadata_init_failed' | 'jsonl_init_failed' | 'artifact_permissions_insecure';
     readonly agentSessionId: number;
     readonly path: string;
     readonly cause: unknown;
@@ -94,7 +70,7 @@ export class AgentSessionArtifactError
 
 /**
  * Why the artifact policy refused a path it was about to read or write. Each reason keeps the
- * message the policy used to throw, because a refused metadata read persists that message as the
+ * message the policy used to throw, because a refused marker read persists that message as the
  * session's status reason (`diagnosticForInvalidMetadata`).
  */
 const artifactPathRejections = {
@@ -139,23 +115,20 @@ const make = Effect.gen(function* () {
 
   const service = AgentSessionArtifacts.of({
     paths: (input) => artifactPaths(root, input),
-    initializeMetadata: Effect.fn('AgentSessionArtifacts.initializeMetadata')(
+    initializeMarker: Effect.fn('AgentSessionArtifacts.initializeMarker')(
       function* (agentSessionId) {
         const paths = artifactPaths(root, { agentSessionId });
         return yield* Effect.try({
           try: () => {
             ensureSecureArtifactDirectory(root);
             ensureSecureArtifactDirectory(paths.directory);
-            writeSecureArtifactFile(
-              paths.metadataPath,
-              `${JSON.stringify(initialMetadata(), null, 2)}\n`,
-            );
+            writeSecureArtifactFile(paths.markerPath, encodeMarkerV2(new Date().toISOString()));
           },
           catch: (cause) =>
             new AgentSessionArtifactError({
               code: 'metadata_init_failed',
               agentSessionId,
-              path: paths.metadataPath,
+              path: paths.markerPath,
               cause,
             }),
         });
@@ -180,9 +153,9 @@ const make = Effect.gen(function* () {
         });
       },
     ),
-    // Read on every observer poll of every live agent session, so it is not traced.
-    readMetadata: (agentSessionId) =>
-      Effect.sync(() => readMetadataFile(artifactPaths(root, { agentSessionId }))),
+    // Read on every session entry build and fresh refresh, and on every launch, so it is not traced.
+    readMarker: (agentSessionId) =>
+      Effect.sync(() => readMarkerFile(artifactPaths(root, { agentSessionId }))),
     listAgentSessionIds: Effect.try({
       try: () => {
         assertSecureArtifactPath(root, 'directory');
@@ -202,36 +175,6 @@ const make = Effect.gen(function* () {
               Effect.as([]),
             ),
       ),
-    ),
-    writeHarnessSessionId: Effect.fn('AgentSessionArtifacts.writeHarnessSessionId')(
-      function* (input) {
-        const paths = artifactPaths(root, { agentSessionId: input.agentSessionId });
-        return yield* Effect.try({
-          try: () => {
-            ensureSecureArtifactDirectory(root);
-            ensureSecureArtifactDirectory(paths.directory);
-            writeSecureArtifactFile(
-              paths.metadataPath,
-              `${JSON.stringify(
-                {
-                  schemaVersion: 1,
-                  harnessSessionId: input.harnessSessionId,
-                  updatedAt: new Date().toISOString(),
-                } satisfies AgentSessionHarnessMetadata,
-                null,
-                2,
-              )}\n`,
-            );
-          },
-          catch: (cause) =>
-            new AgentSessionArtifactError({
-              code: 'metadata_write_failed',
-              agentSessionId: input.agentSessionId,
-              path: paths.metadataPath,
-              cause,
-            }),
-        });
-      },
     ),
     collectOrphanFolders: Effect.fn('AgentSessionArtifacts.collectOrphanFolders')(
       function* (input) {
@@ -257,21 +200,17 @@ const make = Effect.gen(function* () {
 export class AgentSessionArtifacts extends Context.Service<
   AgentSessionArtifacts,
   {
-    readonly paths: (input: { readonly agentSessionId: number }) => AgentSessionArtifactPaths;
-    readonly initializeMetadata: (
+    readonly paths: (input: { readonly agentSessionId: number }) => SessionFolder;
+    /** Writes the v2 marker, once, when the session is created. It carries no identity. */
+    readonly initializeMarker: (
       agentSessionId: number,
     ) => Effect.Effect<void, AgentSessionArtifactError>;
+    /** Ensures the folder exists before a process's first append. */
     readonly prepareProcessArtifacts: (input: {
       readonly agentSessionId: number;
-    }) => Effect.Effect<AgentSessionArtifactPaths, AgentSessionArtifactError>;
-    readonly readMetadata: (
-      agentSessionId: number,
-    ) => Effect.Effect<AgentSessionHarnessMetadataRead>;
+    }) => Effect.Effect<SessionFolder, AgentSessionArtifactError>;
+    readonly readMarker: (agentSessionId: number) => Effect.Effect<MarkerRead>;
     readonly listAgentSessionIds: Effect.Effect<readonly number[]>;
-    readonly writeHarnessSessionId: (input: {
-      readonly agentSessionId: number;
-      readonly harnessSessionId: string;
-    }) => Effect.Effect<void, AgentSessionArtifactError>;
     /**
      * Deletes session folders that no `agent_sessions` row references once they are older than
      * `minAgeMs`. Deleting a session removes its row only; this collector reclaims the folder later.
@@ -286,15 +225,8 @@ export class AgentSessionArtifacts extends Context.Service<
   static readonly layer = Layer.effect(AgentSessionArtifacts, make);
 }
 
-function artifactPaths(
-  root: string,
-  input: { readonly agentSessionId: number },
-): AgentSessionArtifactPaths {
-  const directory = join(root, String(input.agentSessionId));
-  return {
-    directory,
-    metadataPath: join(directory, 'harness.json'),
-  };
+function artifactPaths(root: string, input: { readonly agentSessionId: number }): SessionFolder {
+  return sessionFolder(join(root, String(input.agentSessionId)));
 }
 
 function ensureSecureArtifactDirectory(path: string) {
@@ -395,17 +327,9 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function initialMetadata(): AgentSessionHarnessMetadata {
-  return {
-    schemaVersion: 1,
-    harnessSessionId: null,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
 /**
- * `harness.json`. Unknown keys are accepted and dropped; `harnessSessionId` is required and is
- * `null` until the harness reports a session.
+ * The legacy v1 `harness.json`. Unknown keys are accepted and dropped; `harnessSessionId` is required and is
+ * `null` when no native session was recorded.
  */
 const harnessMetadataSchema = Schema.Struct({
   schemaVersion: Schema.Literal(1),
@@ -415,38 +339,18 @@ const harnessMetadataSchema = Schema.Struct({
 
 const formatMetadataIssue = SchemaIssue.makeFormatterStandardSchemaV1();
 
-function readMetadataFile(paths: AgentSessionArtifactPaths): AgentSessionHarnessMetadataRead {
-  let raw: string;
-  try {
-    assertSecureArtifactPath(paths.directory, 'directory');
-    assertSecureArtifactPath(paths.metadataPath, 'file');
-    raw = readFileSync(paths.metadataPath, 'utf8');
-  } catch (error) {
-    if (isMissingFileError(error)) return { status: 'missing', metadataPath: paths.metadataPath };
-    return {
-      status: 'invalid',
-      metadataPath: paths.metadataPath,
-      diagnostic: diagnosticForInvalidMetadata(error),
-    };
-  }
-  const decoded = decodeHarnessMetadata(raw);
-  return decoded.status === 'valid'
-    ? { status: 'valid', metadata: decoded.metadata, metadataPath: paths.metadataPath }
-    : { status: 'invalid', metadataPath: paths.metadataPath, diagnostic: decoded.diagnostic };
-}
-
 /**
- * Decodes the text of a `harness.json`.
+ * Decodes the text of a v1 `harness.json`.
  *
  * It accepts exactly what the hand-written parser it replaced accepted, and words each rejection
  * the same way, because the diagnostic is persisted and shown as the session's status reason. The
  * schema checks its keys in declaration order and stops at the first problem, which is the order
  * the old parser checked them in.
  */
-export function decodeHarnessMetadata(
+function decodeHarnessMetadata(
   raw: string,
 ):
-  | { readonly status: 'valid'; readonly metadata: AgentSessionHarnessMetadata }
+  | { readonly status: 'valid'; readonly metadata: AgentSessionHarnessMetadataV1 }
   | { readonly status: 'invalid'; readonly diagnostic: string } {
   let parsed: unknown;
   try {
@@ -505,12 +409,12 @@ export interface SessionFolder {
   readonly sdkEventsPath: string;
 }
 
-export function sessionFolder(paths: AgentSessionArtifactPaths): SessionFolder {
+export function sessionFolder(directory: string): SessionFolder {
   return {
-    directory: paths.directory,
-    markerPath: paths.metadataPath,
-    programStatusPath: join(paths.directory, 'program-status.jsonl'),
-    sdkEventsPath: join(paths.directory, 'sdk-events.jsonl'),
+    directory,
+    markerPath: join(directory, 'harness.json'),
+    programStatusPath: join(directory, 'program-status.jsonl'),
+    sdkEventsPath: join(directory, 'sdk-events.jsonl'),
   };
 }
 
@@ -526,7 +430,7 @@ const markerV2Schema = Schema.Struct({
   createdAt: Schema.NonEmptyString,
 });
 
-/** The v2 marker's text. Session creation writes it once (from phase 03). */
+/** The v2 marker's text. Session creation writes it once. */
 export function encodeMarkerV2(createdAt: string): string {
   return `${JSON.stringify({ schemaVersion: 2, createdAt }, null, 2)}\n`;
 }
@@ -557,7 +461,7 @@ export function decodeMarker(
     : { status: 'invalid', path, diagnostic: v1.diagnostic };
 }
 
-/** Reads a session's marker from disk with the same path checks as `readMetadata`. */
+/** Reads a session's marker from disk; a refused path reads as invalid, with the policy's message. */
 export function readMarkerFile(folder: SessionFolder): MarkerRead {
   let raw: string;
   try {

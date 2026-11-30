@@ -1,8 +1,6 @@
 /**
- * Codex rollout sources for one session: where each thread's rollout is, and what it says. Copied from the running
- * observer's `nativeSources` (`observer.service.ts`) and kept beside it until phase 03 deletes the observer: hook
- * transcript paths first, then the rollout index, falling back to a full native-tree discovery on the first miss and
- * every twentieth.
+ * Codex rollout sources for one session: where each thread's rollout is, and what it says. Hook transcript paths
+ * first, then the rollout index, falling back to a full native-tree discovery on the first miss and every twentieth.
  */
 import { Effect } from 'effect';
 

@@ -28,19 +28,20 @@ export type ActiveExecution =
     };
 
 /**
- * One agent session the ledger observer watches: which harness interprets its ledger, and the
- * execution (with its liveness) whose lifecycle it correlates turns against.
+ * One agent session observation watches: which harness interprets its records, where it runs, and the execution
+ * (with its liveness) that may still write.
  */
 export interface HarnessObservationTarget {
   readonly agentSessionId: number;
   readonly harness: AgentHarness;
+  readonly cwd: string;
   readonly activeExecution: ActiveExecution | null;
 }
 
 /**
- * Port: the agent sessions the harness ledger observer should watch.
+ * Port: the agent sessions `AgentObservations` should watch.
  *
- * Harnesses sit below the environment, which owns agent sessions, so the observer cannot read the
+ * Harnesses sit below the environment, which owns agent sessions, so observation cannot read the
  * session table itself. The environment implements this port (`HarnessObservationTargetsLayer`)
  * and only the composition root wires it.
  *

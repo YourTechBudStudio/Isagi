@@ -11,7 +11,7 @@ import type { ConversationTurn, LaunchablePlan } from '../contract.js';
 import { parseJsonlRecord } from '../ledger.js';
 import { nativeRef } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
-import { piIdentityExtensionSource } from './artifacts.js';
+import { piExtensionSource } from './artifacts.js';
 import { readPiConversationIn } from './conversation.js';
 import { piHarness } from './harness.js';
 
@@ -66,7 +66,7 @@ test('the extension records agent_start, agent_end and session_start only for re
       ISAGI_AGENT_SESSION_ID: '7',
       ISAGI_PTY_PROCESS_ID: '3',
     });
-    const source = piIdentityExtensionSource();
+    const source = piExtensionSource();
     assert.equal(source.includes('writeHarnessMetadata'), false);
     assert.equal(source.includes('message_end'), false);
     assert.equal(source.includes('agent_error'), false);

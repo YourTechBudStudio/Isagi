@@ -83,7 +83,7 @@ test('a replaced file is rebased and read again from the start', () =>
 
 test('readAllSdkLines decodes events and gaps; a missing file reads as empty', () =>
   withDirectory(async (directory) => {
-    const folder = sessionFolder({ directory, metadataPath: join(directory, 'harness.json') });
+    const folder = sessionFolder(directory);
     assert.deepEqual(await Effect.runPromise(readAllSdkLines(folder)), {
       lines: [],
       unreadable: [],

@@ -15,14 +15,13 @@ import {
   Exit,
   Fiber,
   Layer,
-  Option,
   Scope,
   Stream,
 } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { ProcessTokens } from '../access/index.js';
-import { AgentSessionArtifacts, HarnessAdapterRegistry } from '../harnesses/index.js';
+import { HarnessLaunchers } from '../harnesses/index.js';
 import { InternalEvents } from '../platform/events/index.js';
 import { LaunchEnvironment } from '../pty-processes/index.js';
 import {
@@ -67,11 +66,14 @@ export interface LiveFluidcastSession {
   readonly speechFormat: 'opus' | 'mp3' | 'wav';
 }
 
-/** The session's SDK execution as observation sees it: live until its worker faults. */
+/**
+ * The session's SDK execution as observation and attention see it: live, with the worker's latest status, until its
+ * worker faults.
+ */
 export interface FluidcastExecution {
   readonly since: string;
   readonly worker:
-    | { readonly state: 'live' }
+    | { readonly state: 'live'; readonly status: 'idle' | 'working' | 'failed' }
     | { readonly state: 'ended'; readonly reason: string };
 }
 
@@ -87,7 +89,7 @@ export type FluidcastSessionBuilder = (
 ) => Effect.Effect<
   BuiltFluidcastSession,
   FluidcastSessionUnreadable | FluidcastStartFailed,
-  Scope.Scope | HarnessAdapterRegistry | LaunchEnvironment | ProcessTokens
+  Scope.Scope | HarnessLaunchers | LaunchEnvironment | ProcessTokens
 >;
 
 interface Entry {
@@ -135,11 +137,10 @@ export const makeFluidcastSessions = (
     // Read once: changes to the section, and to the variables its keys name, take effect after a
     // restart.
     const state = yield* resolveKeys((yield* (yield* RuntimeConfig).get).fluidcast);
-    const artifacts = yield* AgentSessionArtifacts;
     const events = yield* InternalEvents;
     const tokens = yield* ProcessTokens;
     const buildContext = yield* Effect.context<
-      HarnessAdapterRegistry | LaunchEnvironment | ProcessTokens
+      HarnessLaunchers | LaunchEnvironment | ProcessTokens
     >();
     const layerScope = yield* Effect.scope;
     const entries = new Map<FluidcastSessionId, Entry>();
@@ -166,31 +167,24 @@ export const makeFluidcastSessions = (
       }),
     );
 
-    /** The first native ID the worker reports, persisted for a session that started without one. */
-    const recordNativeId = (entry: Entry) =>
-      entry.live.worker.status.pipe(
-        Stream.filter((summary) => summary.sessionId !== null),
-        Stream.runHead,
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.void,
-            onSome: (summary) =>
-              artifacts.writeHarnessSessionId({
-                agentSessionId: entry.live.agentSessionId,
-                harnessSessionId: summary.sessionId!,
-              }),
-          }),
-        ),
-        // The observer and Claude's own hook still record it; this only makes it earlier.
-        Effect.catch((error) =>
-          Effect.logWarning('fluidcast native session id not recorded').pipe(
-            Effect.annotateLogs({
-              agentSessionId: entry.live.agentSessionId,
-              fluidcastSessionId: entry.live.fluidcastSessionId,
-              reason: error.code,
-            }),
-          ),
-        ),
+    /**
+     * Keeps the worker's latest status and publishes `agent_session_changed` when it changes, so voice attention
+     * reaches the pane and rail. `WorkerSummary` emits its current value first, then only real changes.
+     */
+    const watchStatus = (entry: Entry) =>
+      Stream.runForEach(entry.live.worker.status, (summary) =>
+        Effect.gen(function* () {
+          const worker = entry.execution.worker;
+          if (worker.state !== 'live' || worker.status === summary.status) return;
+          entry.execution = {
+            since: entry.execution.since,
+            worker: { state: 'live', status: summary.status },
+          };
+          yield* events.publish({
+            type: 'agent_session_changed',
+            agentSessionId: entry.live.agentSessionId,
+          });
+        }),
       );
 
     const watchHealth = (entry: Entry) =>
@@ -295,10 +289,10 @@ export const makeFluidcastSessions = (
             },
             scope,
             ended,
-            execution: { since, worker: { state: 'live' } },
+            execution: { since, worker: { state: 'live', status: 'idle' } },
           };
           entries.set(fluidcastSessionId, entry);
-          if (input.harnessSessionId === null) yield* Effect.forkIn(recordNativeId(entry), scope);
+          yield* Effect.forkIn(watchStatus(entry), scope);
           yield* Effect.forkIn(watchHealth(entry), scope);
           yield* Effect.logInfo('fluidcast session started').pipe(
             Effect.annotateLogs({ agentSessionId: input.agentSessionId, fluidcastSessionId }),
@@ -312,19 +306,15 @@ export const makeFluidcastSessions = (
       fluidcastSessionId: FluidcastSessionId,
     ) {
       const entry = entries.get(fluidcastSessionId);
-      if (entry === undefined) return { harnessSessionId: null };
+      if (entry === undefined) return;
       entries.delete(fluidcastSessionId);
       yield* Deferred.succeed(entry.ended, undefined);
       // Harness finalizers first, then the worker's (Claude closes its query; Codex ends stdin,
-      // then SIGTERM after 3 s).
+      // then SIGTERM after 3 s). Once closed, every event the worker emitted is recorded.
       yield* Scope.close(entry.scope, Exit.void);
-      // Read only now: the worker's ID is final once its reader has stopped, which includes a
-      // `SessionStarted` the native-ID fiber had not yet persisted.
-      const harnessSessionId = yield* entry.live.worker.sessionId;
       yield* Effect.logInfo('fluidcast session stopped').pipe(
         Effect.annotateLogs({ agentSessionId: entry.live.agentSessionId, fluidcastSessionId }),
       );
-      return { harnessSessionId };
     }, Effect.uninterruptible);
 
     return FluidcastSessions.of({
@@ -353,8 +343,8 @@ export class FluidcastSessions extends Context.Service<
     /** From config, read once at startup. */
     readonly availability: FluidcastAvailability;
     /**
-     * Starts a session for an agent. The caller has already checked the harness (`SdkHarness`)
-     * and holds the agent's lock.
+     * Starts a session for an agent. The caller has already checked the harness (`hasSdkDriver`),
+     * decided its resume plan and holds the agent's lock.
      */
     readonly start: (
       input: FluidcastStartInput,
@@ -362,13 +352,8 @@ export class FluidcastSessions extends Context.Service<
       { readonly fluidcastSessionId: FluidcastSessionId; readonly since: string },
       FluidcastUnavailable | FluidcastSessionUnreadable | FluidcastStartFailed
     >;
-    /**
-     * Closes the session and returns the worker's final native ID, read after its scope closed,
-     * or `null` when no native session exists. Stopping an unknown session is a no-op.
-     */
-    readonly stop: (
-      fluidcastSessionId: FluidcastSessionId,
-    ) => Effect.Effect<{ readonly harnessSessionId: string | null }>;
+    /** Closes the session; stopping an unknown session is a no-op. */
+    readonly stop: (fluidcastSessionId: FluidcastSessionId) => Effect.Effect<void>;
     /** The live session behind a per-instance route; a stopped or unknown ID is not found. */
     readonly current: (
       fluidcastSessionId: string,
@@ -386,8 +371,7 @@ export class FluidcastSessions extends Context.Service<
   // directory) stay open, as in the other module layers.
   static readonly layer = FluidcastSessions.layerNoDeps.pipe(
     Layer.provide([
-      HarnessAdapterRegistry.layer,
-      AgentSessionArtifacts.layer,
+      HarnessLaunchers.layer,
       LaunchEnvironment.layer,
       InternalEvents.layer,
       ProcessTokens.layer,

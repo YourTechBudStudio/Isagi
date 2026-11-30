@@ -1,12 +1,13 @@
 import { Context, Data, Effect, Layer, Ref, Semaphore } from 'effect';
 
-import type {
-  AgentHarness,
-  ControlPlaneSnapshot,
-  DocsReconciliationResult,
-  EditorProvisioningState,
-  HarnessLaunchBlockReason,
-  HarnessPolicy,
+import {
+  agentHarnesses,
+  type AgentHarness,
+  type ControlPlaneSnapshot,
+  type DocsReconciliationResult,
+  type EditorProvisioningState,
+  type HarnessLaunchBlockReason,
+  type HarnessPolicy,
 } from '@isagi/shared/contracts';
 
 import { EditorProvisioning } from '../../editor/index.js';
@@ -19,9 +20,9 @@ import {
   type RuntimeHarnessPolicy,
   type RuntimeHarnessPolicyState,
 } from '../../runtime-config/index.js';
-import { supportedHarnesses } from '../definitions.js';
 import { HostInventory } from '../inventory/service.js';
 import { executableAvailability, type HostInventoryState } from '../inventory/types.js';
+import { isImplemented } from '../roster.js';
 import { docsReconciliationFingerprint, reconcileDocs } from './docs-reconciler.js';
 import { harnessLaunchDecision } from './launch-decision.js';
 
@@ -229,7 +230,15 @@ function snapshotOf(
             environment:
               inventory.inventory.environment._tag === 'Available' ? 'trusted' : 'probe_failed',
           },
-    harnesses: supportedHarnesses.map((harness) => {
+    harnesses: agentHarnesses.map((harness) => {
+      if (!isImplemented(harness)) {
+        return {
+          harness,
+          availability: 'unavailable',
+          policy: policyState.policy[harness],
+          launch: { status: 'blocked', reason: 'harness_unavailable' },
+        } as const;
+      }
       const decision = harnessLaunchDecision(policyState, inventory, harness);
       return {
         harness,

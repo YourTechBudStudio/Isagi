@@ -16,7 +16,6 @@ import {
 } from './docs-reconciler.js';
 const probes = {
   pi: { _tag: 'Missing', command: 'pi' },
-  opencode: { _tag: 'Missing', command: 'opencode' },
   claude: { _tag: 'Missing', command: 'claude' },
   codex: { _tag: 'Missing', command: 'codex' },
 } as const;
@@ -69,7 +68,7 @@ test('Docs installation follows intent despite missing executables and replaces 
   }
 });
 
-test('every selected harness receives an independent complete skill package', async () => {
+test('every selected implemented harness receives an independent complete skill package', async () => {
   const root = mkdtempSync(join(tmpdir(), 'isagi-docs-all-harnesses-'));
   try {
     const home = join(root, 'home');
@@ -90,7 +89,6 @@ test('every selected harness receives an independent complete skill package', as
 
     const destinations = [
       join(home, '.pi', 'agent', 'skills', 'isagi-docs'),
-      join(home, '.config', 'opencode', 'skills', 'isagi-docs'),
       join(home, '.claude', 'skills', 'isagi-docs'),
       join(home, '.codex', 'skills', 'isagi-docs'),
     ];
@@ -130,12 +128,15 @@ test('Pi installs and replaces a complete native skill while retiring the reserv
   }
 });
 
-test('OpenCode installs a complete native skill while retiring the reserved legacy command', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'isagi-docs-opencode-migration-'));
+test('an unavailable harness is outside reconciliation: its installed copy is left untouched', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'isagi-docs-opencode-unavailable-'));
   try {
     const home = join(root, 'home');
+    const installed = join(home, '.config', 'opencode', 'skills', 'isagi-docs', 'SKILL.md');
     const legacy = join(home, '.config', 'opencode', 'commands', 'isagi-docs.md');
+    mkdirSync(join(installed, '..'), { recursive: true });
     mkdirSync(join(legacy, '..'), { recursive: true });
+    writeFileSync(installed, 'an older isagi-docs');
     writeFileSync(legacy, 'legacy command');
     const result = await Effect.runPromise(
       reconcileDocs({
@@ -152,11 +153,12 @@ test('OpenCode installs a complete native skill while retiring the reserved lega
         },
       }),
     );
-    const current = join(home, '.config', 'opencode', 'skills', 'isagi-docs');
-    assert.equal(result.results.find((entry) => entry.harness === 'opencode')?.action, 'installed');
-    assert.equal(existsSync(legacy), false);
-    assert.match(readFileSync(join(current, 'SKILL.md'), 'utf8'), /name: isagi-docs/);
-    assert.equal(existsSync(join(current, 'references', 'workflow-package.md')), true);
+    assert.equal(
+      result.results.some((entry) => entry.harness === 'opencode'),
+      false,
+    );
+    assert.equal(readFileSync(installed, 'utf8'), 'an older isagi-docs');
+    assert.equal(readFileSync(legacy, 'utf8'), 'legacy command');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

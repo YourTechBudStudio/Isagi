@@ -7,11 +7,11 @@ import test from 'node:test';
 import { Effect } from 'effect';
 
 import { makeLogCapture } from '../../../test/test-support.js';
-import type { HarnessObservationRecord } from '../projection.js';
+import type { AgentSessionHarnessJsonlRecord } from '../ledger.js';
 import {
   nativeClaudeTranscriptPath,
   parseClaudeTranscript,
-  readClaudeConversation,
+  readClaudeLatestConversation,
 } from './conversation.js';
 
 test('Claude transcript parser skips tool-result user carriers and merges assistant text per turn', () => {
@@ -342,7 +342,7 @@ test('Claude transcript parser falls back to linear parsing when the active leaf
   ]);
 });
 
-test('Claude conversation reads transcript paths across streams and dedupes stable uuids', async () => {
+test("Claude's latest conversation reads only the current conversation's hook transcript paths", async () => {
   const root = mkdtempSync(join(tmpdir(), 'isagi-claude-transcript-'));
   try {
     const first = join(root, 'first.jsonl');
@@ -388,7 +388,7 @@ test('Claude conversation reads transcript paths across streams and dedupes stab
     );
 
     const history = await Effect.runPromise(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         streams: [
           ['claude-1', [stopRecord(0, first)]],
@@ -397,12 +397,15 @@ test('Claude conversation reads transcript paths across streams and dedupes stab
       }),
     );
 
-    assert.deepEqual(history, [
-      { role: 'user', parts: [{ type: 'text', text: 'first prompt' }] },
-      { role: 'assistant', parts: [{ type: 'text', text: 'first answer' }] },
-      { role: 'user', parts: [{ type: 'text', text: 'second prompt' }] },
-      { role: 'assistant', parts: [{ type: 'text', text: 'kept without uuid' }] },
-    ]);
+    // The identity tracker's latest conversation is `claude-2`; an earlier conversation's transcript is not read.
+    assert.equal(
+      history.some((message) => message.parts.some((part) => part.text === 'first answer')),
+      false,
+    );
+    assert.deepEqual(history.at(-1), {
+      role: 'assistant',
+      parts: [{ type: 'text', text: 'kept without uuid' }],
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -456,7 +459,7 @@ test('Claude conversation prefers native session transcript over stale hook tran
     );
 
     const history = await Effect.runPromise(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         cwd: '/repo/isagi',
         harnessSessionId: 'claude-session-1',
@@ -501,7 +504,7 @@ test('Claude conversation appends the terminal Stop message when the native tran
     );
 
     const history = await Effect.runPromise(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         streams: [
           [
@@ -560,7 +563,7 @@ test('Claude conversation does not duplicate a terminal message already in the t
     );
 
     const history = await Effect.runPromise(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         streams: [
           [
@@ -623,7 +626,7 @@ test('Claude conversation does not attach a prior terminal message to a newer ac
     );
 
     const history = await Effect.runPromise(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         streams: [
           [
@@ -668,7 +671,7 @@ test('Claude conversation does not reconcile a non-terminal background-work Stop
     );
 
     const history = await Effect.runPromise(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         streams: [
           [
@@ -730,7 +733,7 @@ test('Claude conversation finds native transcript by session id when stored unde
     );
 
     const history = await Effect.runPromise(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         cwd: '/repo/stale-cwd',
         harnessSessionId: 'claude-session-1',
@@ -752,7 +755,7 @@ test('Claude conversation warns and returns empty for unreadable transcript path
   const logs = makeLogCapture();
   const history = await Effect.runPromise(
     Effect.scoped(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         streams: [['claude-1', [stopRecord(0, '/missing/transcript.jsonl')]]],
       }).pipe(Effect.provide(logs.layer)),
@@ -781,7 +784,7 @@ test('Claude conversation reads raw Stop transcript_path records', async () => {
       'utf8',
     );
     const history = await Effect.runPromise(
-      readClaudeConversation({
+      readLatest({
         agentSessionId: 10,
         streams: [
           [
@@ -808,7 +811,7 @@ function stopRecord(
   seq: number,
   transcriptPath: string,
   event: Record<string, unknown> = {},
-): HarnessObservationRecord {
+): TestRecord {
   return {
     recordedAt: `2026-06-18T00:00:0${seq}.000Z`,
     seq,
@@ -823,7 +826,7 @@ function stopRecord(
   };
 }
 
-function promptRecord(seq: number, transcriptPath: string): HarnessObservationRecord {
+function promptRecord(seq: number, transcriptPath: string): TestRecord {
   return {
     recordedAt: `2026-06-18T00:00:0${seq}.000Z`,
     seq,
@@ -839,4 +842,44 @@ function promptRecord(seq: number, transcriptPath: string): HarnessObservationRe
 
 function entry(value: Record<string, unknown>) {
   return JSON.stringify(value);
+}
+
+type TestRecord = Pick<
+  AgentSessionHarnessJsonlRecord,
+  'recordedAt' | 'harness' | 'nativeEvent' | 'event'
+> & {
+  readonly seq: number;
+  readonly incarnation: 'pty:20';
+};
+
+/**
+ * The latest-conversation read, fed the way these cases describe it: hook records per native ID. The conversation is
+ * `harnessSessionId`, or the last stream's (the identity tracker's latest), and only its records count.
+ */
+function readLatest(input: {
+  readonly agentSessionId: number;
+  readonly cwd?: string | null | undefined;
+  readonly harnessSessionId?: string | null | undefined;
+  readonly claudeDirectory?: string | undefined;
+  readonly streams: readonly (readonly [string, readonly TestRecord[]])[];
+}) {
+  return readClaudeLatestConversation({
+    agentSessionId: input.agentSessionId,
+    cwd: input.cwd ?? '/repo/isagi',
+    conversation: input.harnessSessionId ?? input.streams.at(-1)?.[0] ?? null,
+    claudeDirectory: input.claudeDirectory,
+    records: input.streams.flatMap(([harnessSessionId, records]) =>
+      records.map((record): AgentSessionHarnessJsonlRecord => ({
+        schemaVersion: 1,
+        recordedAt: record.recordedAt,
+        agentSessionId: input.agentSessionId,
+        harnessSessionId,
+        ptyProcessId: 20,
+        sdkExecutionId: null,
+        harness: record.harness,
+        nativeEvent: record.nativeEvent,
+        event: record.event,
+      })),
+    ),
+  });
 }

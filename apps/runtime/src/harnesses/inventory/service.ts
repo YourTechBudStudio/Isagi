@@ -1,18 +1,19 @@
 import { Clock, Context, Deferred, Effect, Layer, Ref } from 'effect';
 
 import { UserShell, type UserShellCommandResult } from '../../platform/process/index.js';
-import {
-  approvedHostEnvironmentKeys,
-  type ApprovedHostEnvironment,
-  type HarnessProbeDefinition,
-} from '../definition-types.js';
-import { harnessDefinitions } from '../definitions.js';
+import { approvedHostEnvironmentKeys, type ApprovedHostEnvironment } from '../docs-targets.js';
+import { harnesses, implementedHarnesses, type ImplementedHarness } from '../roster.js';
 import type {
   ExecutableProbeResult,
   HostEnvironmentResult,
   HostInventory as HostInventorySnapshot,
   HostInventoryState,
 } from './types.js';
+
+interface HarnessProbe {
+  readonly command: string;
+  readonly args: readonly string[];
+}
 
 const probeTimeoutMs = 5_000;
 const probeOutputLimitBytes = 16 * 1024;
@@ -97,23 +98,24 @@ export class HostInventory extends Context.Service<
 
 function collectHostInventory(shell: UserShell['Service']) {
   return Effect.gen(function* () {
-    const [pi, opencode, claude, codex] = yield* Effect.all(
-      [
-        probeVersion(shell, harnessDefinitions.pi.probe),
-        probeVersion(shell, harnessDefinitions.opencode.probe),
-        probeVersion(shell, harnessDefinitions.claude.probe),
-        probeVersion(shell, harnessDefinitions.codex.probe),
-      ],
+    const probes = yield* Effect.forEach(
+      implementedHarnesses,
+      (harness) =>
+        Effect.map(
+          probeVersion(shell, harnesses[harness].detect),
+          (result) => [harness, result] as const,
+        ),
       { concurrency: 'unbounded' },
     );
     return {
       environment: approvedEnvironmentResult(shell.environment),
-      harnesses: { pi, opencode, claude, codex },
+      // `Object.fromEntries` cannot carry key types; the entries come from `implementedHarnesses`.
+      harnesses: Object.fromEntries(probes) as Record<ImplementedHarness, ExecutableProbeResult>,
     } satisfies HostInventorySnapshot;
   });
 }
 
-function probeVersion(shell: UserShell['Service'], probe: HarnessProbeDefinition) {
+function probeVersion(shell: UserShell['Service'], probe: HarnessProbe) {
   return runProbe(shell, probe).pipe(
     Effect.map((result): ExecutableProbeResult => {
       const failure = probeFailure(probe.command, result);
@@ -125,7 +127,7 @@ function probeVersion(shell: UserShell['Service'], probe: HarnessProbeDefinition
   );
 }
 
-function runProbe(shell: UserShell['Service'], probe: HarnessProbeDefinition) {
+function runProbe(shell: UserShell['Service'], probe: HarnessProbe) {
   return shell.run({ ...probe, timeoutMs: probeTimeoutMs, maxOutputBytes: probeOutputLimitBytes });
 }
 

@@ -18,7 +18,7 @@ const startInput = {
   agentSessionId: 7,
   harness: 'claude',
   cwd: '/repo',
-  harnessSessionId: null,
+  resume: { _tag: 'Fresh' },
 } as const;
 
 interface Harness {
@@ -52,68 +52,40 @@ const eventually = (condition: () => boolean, ms = 2_000) =>
     }
   });
 
-test('a new session records the native ID its worker reports', async () => {
+test("the worker's latest status is kept, and each change publishes agent_session_changed", async () => {
   const fake = fakeBuiltSession();
   await withSessions({ fakes: [fake] }, ({ sessions, fixture }) =>
     Effect.gen(function* () {
-      yield* sessions.start(startInput);
-      fake.reportNativeId('native-9');
-      yield* eventually(() => fixture.writes.length > 0);
-      assert.deepEqual(fixture.writes, [{ agentSessionId: 7, harnessSessionId: 'native-9' }]);
+      const { fluidcastSessionId, since } = yield* sessions.start(startInput);
+      // The summary's first value is the current `idle`: no change, nothing published.
+      yield* Effect.sleep('20 millis');
+      assert.deepEqual(fixture.events, []);
+      fake.reportStatus('working');
+      yield* eventually(() => fixture.events.length === 1);
+      assert.deepEqual(sessions.execution(fluidcastSessionId), {
+        since,
+        worker: { state: 'live', status: 'working' },
+      });
+      fake.reportStatus('idle');
+      yield* eventually(() => fixture.events.length === 2);
+      assert.deepEqual(fixture.events, [
+        { type: 'agent_session_changed', agentSessionId: 7 },
+        { type: 'agent_session_changed', agentSessionId: 7 },
+      ]);
     }),
   );
 });
 
-test('a resumed session does not rewrite its native ID', async () => {
+test('a reported native ID writes nothing: the SDK recorder holds identity', async () => {
   const fake = fakeBuiltSession();
   await withSessions({ fakes: [fake] }, ({ sessions, fixture }) =>
-    Effect.gen(function* () {
-      yield* sessions.start({ ...startInput, harnessSessionId: 'native-1' });
-      fake.reportNativeId('native-1');
-      yield* Effect.sleep('30 millis');
-      assert.deepEqual(fixture.writes, []);
-    }),
-  );
-});
-
-test('a failed native-ID write is a warning and leaves the session live', async () => {
-  const fake = fakeBuiltSession();
-  await withSessions({ fakes: [fake], writeFails: true }, ({ sessions, logs }) =>
     Effect.gen(function* () {
       const { fluidcastSessionId } = yield* sessions.start(startInput);
       fake.reportNativeId('native-9');
-      yield* eventually(() =>
-        logs.some(
-          (line) =>
-            line.level === 'Warn' && line.message.includes('native session id not recorded'),
-        ),
-      );
-      assert.equal(sessions.execution(fluidcastSessionId)?.worker.state, 'live');
-    }),
-  );
-});
-
-test('stop returns the final native ID, including one reported just before the stop', async () => {
-  const fresh = fakeBuiltSession();
-  const resumed = fakeBuiltSession();
-  const silent = fakeBuiltSession();
-  await withSessions({ fakes: [fresh, resumed, silent] }, ({ sessions }) =>
-    Effect.gen(function* () {
-      const never = yield* sessions.start(startInput);
-      assert.deepEqual(yield* sessions.stop(never.fluidcastSessionId), { harnessSessionId: null });
-
-      const known = yield* sessions.start({ ...startInput, harnessSessionId: 'native-1' });
-      resumed.reportNativeIdSilently('native-1');
-      assert.deepEqual(yield* sessions.stop(known.fluidcastSessionId), {
-        harnessSessionId: 'native-1',
-      });
-
-      // Reported to the worker, but its status (and so the native-ID fiber) has not caught up.
-      const late = yield* sessions.start(startInput);
-      silent.reportNativeIdSilently('native-late');
-      assert.deepEqual(yield* sessions.stop(late.fluidcastSessionId), {
-        harnessSessionId: 'native-late',
-      });
+      // `working` arrives with the ID: only the status change is published.
+      yield* eventually(() => fixture.events.length === 1);
+      assert.deepEqual(fixture.events, [{ type: 'agent_session_changed', agentSessionId: 7 }]);
+      assert.equal(yield* sessions.stop(fluidcastSessionId), undefined);
     }),
   );
 });
@@ -125,7 +97,7 @@ test('a worker fault ends the execution and publishes a health change', async ()
       const { fluidcastSessionId, since } = yield* sessions.start(startInput);
       assert.deepEqual(sessions.execution(fluidcastSessionId), {
         since,
-        worker: { state: 'live' },
+        worker: { state: 'live', status: 'idle' },
       });
       fake.faultWith('ClaudeExited');
       yield* eventually(() => fixture.events.length > 0);
@@ -166,7 +138,7 @@ test('stop ends the session streams, closes its scope and forgets it', async () 
       const after = yield* Effect.flip(sessions.current(fluidcastSessionId));
       assert.ok(after instanceof FluidcastSessionNotFound);
       // Stopping again is a no-op.
-      assert.deepEqual(yield* sessions.stop(fluidcastSessionId), { harnessSessionId: null });
+      assert.equal(yield* sessions.stop(fluidcastSessionId), undefined);
     }),
   );
 });

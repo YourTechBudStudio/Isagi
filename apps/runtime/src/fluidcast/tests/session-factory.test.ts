@@ -14,6 +14,7 @@ import {
 import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
 import { Effect, Exit, Layer, Option, Schedule, Stream } from 'effect';
 
+import { resumePlanForTest } from '../../harnesses/testing.js';
 import type { FluidcastConfig } from '../../runtime-config/index.js';
 import { continueCallLabel, continueMessage } from '../continuation.js';
 import { FluidcastSessionUnreadable, FluidcastStartFailed } from '../errors.js';
@@ -33,7 +34,7 @@ import {
   type FakeReply,
   recordingHttpClient,
   recordingWorkers,
-  stubRegistry,
+  testLaunchers,
   withLaunchEnvironment,
   type FakeWorkerOptions,
 } from './support.js';
@@ -52,15 +53,16 @@ const baseInput: FluidcastSessionInput = {
   fluidcastSessionId: 'fluidcast-1' as FluidcastSessionId,
   harness: 'claude',
   cwd: '/repo',
-  harnessSessionId: 'native-1',
+  resume: resumePlanForTest('native-1'),
 };
+
+const fresh = { resume: { _tag: 'Fresh' } } as const;
 
 interface Scenario {
   readonly input?: Partial<FluidcastSessionInput>;
   readonly worker?: FakeWorkerOptions;
   readonly structuredOutput?: boolean;
   readonly withClaude?: boolean;
-  readonly instrumentationFails?: boolean;
 }
 
 /**
@@ -89,15 +91,7 @@ function scenario<A>(
           );
           return yield* body(built, http);
         }),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            http.layer,
-            launchEnvironment,
-            stubRegistry({ fails: options.instrumentationFails ?? false }),
-          ),
-        ),
-      ),
+      ).pipe(Effect.provide(Layer.mergeAll(http.layer, launchEnvironment, testLaunchers()))),
     );
     return {
       exit,
@@ -187,8 +181,8 @@ test('a native session without an answer opens on the composer', async () => {
   assert.deepEqual(result.calls.attach, ['native-1']);
 });
 
-test('without a native ID nothing is attached and no start waits', async () => {
-  const result = await scenario({ input: { harnessSessionId: null } }, (built) =>
+test('a fresh plan attaches nothing and no start waits', async () => {
+  const result = await scenario({ input: fresh }, (built) =>
     Effect.map(firstSnapshot(built), (state) => state.start),
   );
   assert.ok(Exit.isSuccess(result.exit));
@@ -197,49 +191,39 @@ test('without a native ID nothing is attached and no start waits', async () => {
   assert.equal(result.calls.connect, 0, 'the worker connects only on the first forward');
 });
 
-test('Claude runs the resolved executable, instrumented, in auto mode, with no model or effort', async () => {
-  const result = await scenario({ input: { harnessSessionId: null } }, () => Effect.void);
+test('Claude runs the resolved executable, with no hook settings, in auto mode, with no model or effort', async () => {
+  const result = await scenario({ input: fresh }, () => Effect.void);
   assert.ok(Exit.isSuccess(result.exit));
   const [options] = result.given.claude;
   assert.ok(options);
   assert.equal(options.executable, join(result.bin, 'claude'));
   assert.equal(options.cwd, '/repo');
   assert.equal(options.permissionMode, 'auto');
-  assert.equal(options.settings, '/data/claude/settings.json');
+  assert.equal(options.settings, undefined);
   assert.equal(options.model, undefined);
   assert.equal(options.effort, undefined);
-  // The launch base, with the harness's per-invocation overlay on top.
+  // The process environment alone: no `ISAGI_*` hook variables, because SDK workers run no hooks.
   assert.equal(options.environment?.HOME, '/home/dev');
-  assert.equal(options.environment?.ISAGI_AGENT_SESSION_ID, '7');
-  assert.equal(options.environment?.ISAGI_SDK_EXECUTION_ID, 'fluidcast-1');
+  assert.deepEqual(isagiVariables(options.environment), []);
 });
 
-test('Codex keeps the bare executable and takes the instrumentation args and thread options', async () => {
+test('Codex keeps the bare executable with no hook args or thread options', async () => {
   const result = await scenario(
-    { input: { harness: 'codex', harnessSessionId: null }, withClaude: false },
+    { input: { harness: 'codex', ...fresh }, withClaude: false },
     () => Effect.void,
   );
   assert.ok(Exit.isSuccess(result.exit));
   const [options] = result.given.codex;
   assert.ok(options);
   assert.equal(options.executable, undefined);
-  assert.deepEqual(options.args, {
-    beforeSubcommand: ['--enable', 'hooks'],
-    appServer: ['-c', 'x=1'],
-  });
-  assert.deepEqual(options.thread, {
-    config: { bypass_hook_trust: true },
-    sessionStartSource: 'startup',
-  });
+  assert.equal(options.args, undefined);
+  assert.equal(options.thread, undefined);
   assert.equal(options.model, undefined);
   assert.equal(options.effort, undefined);
-  assert.equal(options.environment?.ISAGI_SDK_EXECUTION_ID, 'fluidcast-1');
+  assert.deepEqual(isagiVariables(options.environment), []);
 });
 
-/**
- * Isagi's per-invocation instrumentation in a worker's options: none of it may reach the probe. The
- * process token is CLI access, not instrumentation: the probe shares the worker's.
- */
+/** Isagi's hook variables in a worker's options. The process token is CLI access, not a hook variable. */
 const isagiVariables = (environment: Readonly<Record<string, string | undefined>> | undefined) =>
   Object.keys(environment ?? {}).filter(
     (name) => name.startsWith('ISAGI_') && name !== 'ISAGI_RUNTIME_TOKEN',
@@ -247,53 +231,35 @@ const isagiVariables = (environment: Readonly<Record<string, string | undefined>
 
 const skills = [{ name: 'review', description: 'Review the diff' }];
 
-test("Claude's skills are listed by an uninstrumented probe beside the instrumented worker", async () => {
-  const result = await scenario(
-    { input: { harnessSessionId: null }, worker: { skills } },
-    (built) => Effect.orDie(built.worker.skills),
+test("Claude's skills are listed by the worker itself, with one token for the execution", async () => {
+  const result = await scenario({ input: fresh, worker: { skills } }, (built) =>
+    Effect.orDie(built.worker.skills),
   );
   assert.ok(Exit.isSuccess(result.exit));
   assert.deepEqual(result.exit.value, skills);
   const [conversation, probe] = result.given.claude;
-  assert.ok(conversation && probe);
-  assert.deepEqual(isagiVariables(conversation.environment), [
-    'ISAGI_AGENT_SESSION_ID',
-    'ISAGI_SDK_EXECUTION_ID',
-  ]);
-  assert.equal(conversation.settings, '/data/claude/settings.json');
-  // The probe: same directory and executable, the process environment alone (the worker's token
-  // included: one token per SDK execution), no hook settings.
-  const token = conversation.environment?.ISAGI_RUNTIME_TOKEN;
-  assert.match(token ?? '', /^[0-9a-f]{64}$/);
-  assert.deepEqual(probe, {
-    cwd: '/repo',
-    executable: join(result.bin, 'claude'),
-    environment: { HOME: '/home/dev', PATH: result.bin, ISAGI_RUNTIME_TOKEN: token },
-  });
-  assert.deepEqual(result.listed, [{ harness: 'claude', index: 1 }]);
+  assert.ok(conversation);
+  assert.equal(probe, undefined, 'no separate probe: the worker is already uninstrumented');
+  assert.match(conversation.environment?.ISAGI_RUNTIME_TOKEN ?? '', /^[0-9a-f]{64}$/);
+  assert.deepEqual(result.listed, [{ harness: 'claude', index: 0 }]);
   assert.deepEqual(result.calls.listSkills, ['/repo']);
 });
 
-test("Codex's skills are listed by an uninstrumented probe beside the instrumented worker", async () => {
+test("Codex's skills are listed by the worker itself", async () => {
   const result = await scenario(
-    { input: { harness: 'codex', harnessSessionId: null }, withClaude: false, worker: { skills } },
+    { input: { harness: 'codex', ...fresh }, withClaude: false, worker: { skills } },
     (built) => Effect.orDie(built.worker.skills),
   );
   assert.ok(Exit.isSuccess(result.exit));
   assert.deepEqual(result.exit.value, skills);
-  const [conversation, probe] = result.given.codex;
-  assert.ok(conversation && probe);
-  assert.ok(conversation.args && conversation.thread);
-  assert.equal(isagiVariables(conversation.environment).length, 2);
-  // The probe: same directory, the process environment alone (the worker's token included), no
-  // hook args or thread.
-  const token = conversation.environment?.ISAGI_RUNTIME_TOKEN;
-  assert.match(token ?? '', /^[0-9a-f]{64}$/);
-  assert.deepEqual(probe, {
-    cwd: '/repo',
-    environment: { HOME: '/home/dev', PATH: result.bin, ISAGI_RUNTIME_TOKEN: token },
-  });
-  assert.deepEqual(result.listed, [{ harness: 'codex', index: 1 }]);
+  assert.equal(result.given.codex.length, 1);
+  assert.deepEqual(result.listed, [{ harness: 'codex', index: 0 }]);
+});
+
+test("a resume plan is passed through as the Forward tool's session", async () => {
+  const result = await scenario({ worker: answered }, () => Effect.void);
+  assert.ok(Exit.isSuccess(result.exit));
+  assert.deepEqual(result.calls.attach, ['native-1']);
 });
 
 test('an unreadable native session fails with its reason and builds nothing', async () => {
@@ -309,19 +275,13 @@ test('an unreadable native session fails with its reason and builds nothing', as
   }
 });
 
-test('a missing Claude executable and an instrumentation failure fail the start', async () => {
+test('a missing Claude executable fails the start', async () => {
   const missing = await scenario({ withClaude: false }, () => Effect.void);
   const missingError = Exit.isFailure(missing.exit) && Exit.findErrorOption(missing.exit);
   assert.ok(missingError && Option.isSome(missingError));
   assert.ok(missingError.value instanceof FluidcastStartFailed);
   assert.equal(missingError.value.reason, 'executable_not_found');
   assert.equal(missing.given.claude.length, 0);
-
-  const uninstrumented = await scenario({ instrumentationFails: true }, () => Effect.void);
-  const error = Exit.isFailure(uninstrumented.exit) && Exit.findErrorOption(uninstrumented.exit);
-  assert.ok(error && Option.isSome(error));
-  assert.ok(error.value instanceof FluidcastStartFailed);
-  assert.equal(error.value.reason, 'instrumentation_failed');
 });
 
 test("with structured output only the voice's requests carry the session's JSON Schema", async () => {
@@ -413,7 +373,7 @@ async function roleScenario<A>(
             speech: silentSpeech,
           };
           const built = yield* buildFluidcastSession(
-            { ...baseInput, harnessSessionId: null },
+            { ...baseInput, ...fresh },
             { config, models, workers: recording.workers },
           );
           let latest: SessionState | undefined;
@@ -441,7 +401,7 @@ async function roleScenario<A>(
           return { value: yield* body({ built, prompts, stateWhere }), prompts };
         }),
       ).pipe(
-        Effect.provide(Layer.mergeAll(launchEnvironment, stubRegistry())),
+        Effect.provide(Layer.mergeAll(launchEnvironment, testLaunchers())),
         options.progressSchedule === undefined
           ? (effect) => effect
           : Effect.provideService(FluidcastSessionSettings, {

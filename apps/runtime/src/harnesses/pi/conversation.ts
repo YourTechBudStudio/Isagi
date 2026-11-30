@@ -5,33 +5,8 @@ import { join } from 'node:path';
 import { Effect } from 'effect';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
-import type { HarnessConversationTurn } from '../definition-types.js';
 import { inReplyWindow, type ReplyWindow } from '../observation/reply-window.js';
-import type { HarnessObservationRecord } from '../projection.js';
 import type { ConversationMessage } from '../types.js';
-
-export function readPiConversation(input: {
-  readonly turn?: HarnessConversationTurn | undefined;
-  readonly agentSessionId: number;
-  readonly cwd?: string | null | undefined;
-  readonly harnessSessionId?: string | null | undefined;
-  readonly piDirectory?: string | undefined;
-  readonly streams: readonly [
-    harnessSessionId: string,
-    records: readonly HarnessObservationRecord[],
-  ][];
-}): Effect.Effect<readonly ConversationMessage[]> {
-  return Effect.gen(function* () {
-    const nativeEntries = yield* readPiEntriesFromPaths({
-      agentSessionId: input.agentSessionId,
-      paths: yield* nativePiTranscriptPaths(input),
-      missingIsExpected: true,
-      fence: turnFence(input.turn),
-    });
-    if (nativeEntries.foundReadable) return conversationFromPiEntries(nativeEntries.entries);
-    return [];
-  });
-}
 
 export function parsePiTranscript(raw: string): readonly ConversationMessage[] {
   return conversationFromPiEntries(activePiTranscriptEntries(parsePiTranscriptEntries(raw)));
@@ -163,14 +138,6 @@ function isPiTranscriptFile(name: string, harnessSessionId: string) {
 interface PiEntryFence {
   readonly through: (timestamp: string) => boolean;
   readonly from: (timestamp: string) => boolean;
-}
-
-function turnFence(turn: HarnessConversationTurn | undefined): PiEntryFence | undefined {
-  if (!turn) return undefined;
-  return {
-    through: (timestamp) => timestamp <= turn.completedAt,
-    from: (timestamp) => timestamp >= turn.startedAt,
-  };
 }
 
 function readPiEntriesFromPaths(input: {
@@ -350,8 +317,7 @@ function isMissingFileError(error: unknown) {
   );
 }
 
-// ---- Harness contract readers (program design §9.5, §9.7) -----------------------------------------------------
-// Added beside `readPiConversation`, which the running observer still calls; phase 03 deletes the old entry point.
+// ---- Readers (program design §9.5, §9.7) -----------------------------------------------------------------------
 
 /**
  * A conversation's messages, fenced by native entry timestamps: inside the turn's reply window, or the whole

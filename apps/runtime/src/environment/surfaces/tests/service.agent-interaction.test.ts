@@ -106,7 +106,7 @@ test('a Fluidcast-mode pane reports its session, and its status and rail attenti
         agentSessionId,
         harness: 'claude',
         cwd: '/repo/isagi',
-        harnessSessionId: null,
+        resume: { _tag: 'Fresh' },
       });
       interaction.setFluidcast(agentSessionId, started);
       const live = yield* paneAgent(surfaceId);
@@ -164,7 +164,7 @@ test('a failed switch projects its failure and generation, offers no terminal, a
         agentSessionId,
         harness: 'claude',
         cwd: '/repo/isagi',
-        harnessSessionId: null,
+        resume: { _tag: 'Fresh' },
       });
       interaction.setFluidcast(agentSessionId, started);
       interaction.setTerminal(agentSessionId);
@@ -246,7 +246,7 @@ test('a pane carries the incarnation of its live terminal process, and none with
         agentSessionId,
         harness: 'claude',
         cwd: '/repo/isagi',
-        harnessSessionId: null,
+        resume: { _tag: 'Fresh' },
       });
       (yield* AgentSessionInteraction).setFluidcast(agentSessionId, started);
       const fluidcastMode = yield* paneAgent(surfaceId);
@@ -315,7 +315,7 @@ test('a claim made under an earlier controller is refused before it binds, displ
         agentSessionId,
         harness: 'claude',
         cwd: '/repo/isagi',
-        harnessSessionId: null,
+        resume: { _tag: 'Fresh' },
       });
       interaction.setFluidcast(agentSessionId, started);
       interaction.setTerminal(agentSessionId);

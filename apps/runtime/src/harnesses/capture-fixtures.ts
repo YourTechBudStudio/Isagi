@@ -45,10 +45,7 @@ export function fixtureInputs(harness: 'claude' | 'codex' | 'pi', scenario: stri
     .map((line) => JSON.parse(line) as { readonly sentAt: string; readonly action?: string });
 }
 
-export const unusedFolder: SessionFolder = sessionFolder({
-  directory: '/nonexistent/isagi-fixture-session',
-  metadataPath: '/nonexistent/isagi-fixture-session/harness.json',
-});
+export const unusedFolder: SessionFolder = sessionFolder('/nonexistent/isagi-fixture-session');
 
 export interface Replay {
   readonly result: ObservationResult;
@@ -98,14 +95,14 @@ export function temporarySessionFolder(): {
 } {
   const directory = mkdtempSync(join(tmpdir(), 'isagi-harness-session-'));
   return {
-    folder: sessionFolder({ directory, metadataPath: join(directory, 'harness.json') }),
+    folder: sessionFolder(directory),
     cleanup: () => rmSync(directory, { recursive: true, force: true }),
   };
 }
 
 /** Appends one hook-ledger record (labelled synthetic by the caller) to its native ID's file. */
 export function appendHookRecord(
-  folder: SessionFolder,
+  folder: Pick<SessionFolder, 'directory'>,
   record: {
     readonly harness: 'claude' | 'codex' | 'pi';
     readonly harnessSessionId: string;

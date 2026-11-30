@@ -115,7 +115,7 @@ export const retry = Effect.fn('workflows.retry')(function* (
   const agentWait =
     result?.type === 'suspend' && result.wait.kind === 'agent_turn' ? result.wait : null;
   if (agentWait) {
-    yield* rt.deps.agents.turnEdges(agentWait.target.agentSessionId, true).pipe(
+    yield* rt.deps.agents.turns(agentWait.target.agentSessionId, true).pipe(
       Effect.mapError(
         (cause) =>
           new WorkflowEngineError({

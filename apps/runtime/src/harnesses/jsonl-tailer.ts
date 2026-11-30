@@ -15,14 +15,14 @@ import { Data, Effect } from 'effect';
 import { describeSafely, type SafeDiagnostic } from '../platform/diagnostics/index.js';
 
 /**
- * Small filesystem boundary for the polling observer. It intentionally exposes
- * only discovery, identity, and byte-range reads; higher-level lifecycle state
- * stays in the observer.
+ * Small filesystem boundary for agent observation's tails. It intentionally exposes
+ * only discovery, identity, and byte-range reads; higher-level state stays in
+ * the readers built on it.
  *
  * The filesystem calls are synchronous on purpose: every read is a bounded
- * `lstat` or byte range, repeated every observer poll, and an async round trip
+ * `lstat` or byte range, repeated every observation poll, and an async round trip
  * per call would cost more than the read. Each entry point is one `Effect.try`,
- * so a source the observer cannot read is a typed, recoverable failure.
+ * so a source observation cannot read is a typed, recoverable failure.
  */
 export interface JsonlFileState {
   readonly path: string;
@@ -31,7 +31,7 @@ export interface JsonlFileState {
 }
 
 /**
- * An observation source the observer could not read: it is a symbolic link or
+ * An observation source that could not be read: it is a symbolic link or
  * not a regular file/directory, it vanished between two calls, or the
  * filesystem refused the read.
  */
@@ -43,7 +43,7 @@ export class HarnessSourceUnreadable
   }>
   implements SafeDiagnostic
 {
-  // The path is deliberately left out: it is user data, and the observer logs it as its own field.
+  // The path is deliberately left out: it is user data, and observation logs it as its own field.
   [describeSafely]() {
     return { label: `Harness observation source unreadable (${this.reason})`, cause: this.cause };
   }

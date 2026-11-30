@@ -18,10 +18,9 @@ import {
 } from '../runtime-config/index.js';
 import { registerHarnessesRoutes } from './api.js';
 import { ControlPlaneNotReady, HarnessControlPlane } from './control-plane/service.js';
-import type { SdkHarness } from './definitions.js';
-import { AgentSessionArtifacts } from './ledger.js';
-import { HarnessLedgerObserver } from './observer.service.js';
-import { HarnessAdapterRegistry } from './registry.js';
+import { HarnessLaunchers } from './launchers.js';
+import { AgentSessionArtifacts, sessionFolder } from './ledger.js';
+import { AgentObservations } from './observation/service.js';
 
 const policyBody = {
   expectedPolicyRevision: 'revision-1',
@@ -36,13 +35,9 @@ const policyBody = {
 function routesOver(acceptPolicy: HarnessControlPlane['Service']['acceptPolicy']) {
   return Layer.mergeAll(
     Layer.mock(HarnessControlPlane)({ acceptPolicy }),
-    Layer.mock(HarnessLedgerObserver)({}),
-    Layer.mock(HarnessAdapterRegistry)({
-      supportsSdk: (_harness): _harness is SdkHarness => false,
-    }),
-    Layer.mock(AgentSessionArtifacts)({
-      paths: () => ({ directory: '/unused', metadataPath: '/unused/harness.json' }),
-    }),
+    Layer.mock(AgentObservations)({}),
+    Layer.mock(HarnessLaunchers)({}),
+    Layer.mock(AgentSessionArtifacts)({ paths: () => sessionFolder('/unused') }),
   );
 }
 

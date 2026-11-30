@@ -486,7 +486,7 @@ test('every production consumer shares the one AgentSessionInteraction instance'
         }),
       ),
     );
-    // The targets layer (the harness observer's port) sees the SDK execution.
+    // The targets layer (agent observation's port) sees the SDK execution.
     assert.equal(result.execution?.kind, 'sdk');
     assert.equal(result.execution?.incarnation, `sdk:${result.fluidcastSessionId}`);
     // Surfaces sees Fluidcast control; no session runs, so the worker reads as ended.

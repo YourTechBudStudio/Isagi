@@ -1,14 +1,13 @@
 /** Pi on the harness contract (program design §9.5). Pi has no SDK driver. */
 import { Effect } from 'effect';
 
-import { conversationUnavailable, type Harness } from '../contract.js';
+import { conversationUnavailable, type Harness, type HeadlessLaunchContext } from '../contract.js';
 import { resolveDocsTarget } from '../docs-targets.js';
 import { extractPiHeadlessOutput, piHeadlessSemanticError } from '../headless-output.js';
 import { bracketedPrompt, rawNewline } from '../input.js';
 import { nativeValue } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
-import { buildPiHeadlessLaunch } from './adapter.js';
-import { piIdentityExtensionSource } from './artifacts.js';
+import { piExtensionSource } from './artifacts.js';
 import { readPiConversationIn } from './conversation.js';
 import { piIdentityTracker } from './identity.js';
 import { piExtensionPath, piTerminalDriver } from './terminal.js';
@@ -71,7 +70,7 @@ export const piHarness = {
     );
   },
   headless: {
-    launch: (context) => buildPiHeadlessLaunch({ ...context, harness: 'pi' }),
+    launch: (context) => buildPiHeadlessLaunch(context),
     parse: (raw) => ({
       reply: extractPiHeadlessOutput(raw),
       sessionId: null,
@@ -81,6 +80,28 @@ export const piHarness = {
   },
   drivers: { terminal: piTerminalDriver },
   runtimeArtifacts: (dataRoot) => [
-    { path: piExtensionPath(dataRoot), content: piIdentityExtensionSource() },
+    { path: piExtensionPath(dataRoot), content: piExtensionSource() },
   ],
 } as const satisfies Harness;
+
+const buildPiHeadlessLaunch = Effect.fn('harnesses.buildPiHeadlessLaunch')(function* (
+  input: HeadlessLaunchContext,
+) {
+  yield* Effect.logInfo('Pi headless launch envelope prepared').pipe(
+    Effect.annotateLogs({ cwd: input.cwd, model: input.model, effort: input.effort }),
+  );
+  return {
+    command: 'pi',
+    args: [
+      '--print',
+      '--mode',
+      'json',
+      '--no-session',
+      ...(input.model ? ['--model', input.model] : []),
+      ...(input.effort ? ['--thinking', input.effort] : []),
+      input.prompt,
+    ],
+    cwd: input.cwd,
+    launchMode: 'user_shell' as const,
+  };
+});

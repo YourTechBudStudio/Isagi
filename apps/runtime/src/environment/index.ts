@@ -25,7 +25,7 @@ export type {
   SplitSurfacePaneOutput,
 } from './surfaces/types.js';
 export type { AgentSessionRow, PaneSessionBinding, TerminalSessionRow } from './sessions/types.js';
-// The harness observer's `HarnessObservationTargets` port, implemented over agent sessions. Only the
+// Observation's `HarnessObservationTargets` port, implemented over agent sessions. Only the
 // composition root wires it.
 export { HarnessObservationTargetsLayer } from './agent-sessions/observation-targets.js';
 export { AgentSessionAttentionProjection } from './agent-sessions/attention.js';

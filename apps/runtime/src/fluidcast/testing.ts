@@ -36,10 +36,6 @@ export function makeFakeFluidcastSessions(
       | undefined;
     /** Runs inside `stop` before the session ends: hold it with a `Deferred`. */
     readonly onStop?: ((fluidcastSessionId: FluidcastSessionId) => Effect.Effect<void>) | undefined;
-    /** The worker's final native ID that `stop` reports; by default the one it started with. */
-    readonly finalHarnessSessionId?:
-      | ((fluidcastSessionId: FluidcastSessionId, input: FluidcastStartInput) => string | null)
-      | undefined;
     /** A shared log the test also writes to, so it can assert order across fakes. */
     readonly log?: string[] | undefined;
   } = {},
@@ -62,7 +58,7 @@ export function makeFakeFluidcastSessions(
         const since = new Date(yield* Clock.currentTimeMillis).toISOString();
         sessions.set(fluidcastSessionId, {
           input,
-          execution: { since, worker: { state: 'live' } },
+          execution: { since, worker: { state: 'live', status: 'idle' } },
         });
         return { fluidcastSessionId, since };
       }),
@@ -71,14 +67,7 @@ export function makeFakeFluidcastSessions(
         calls.push({ kind: 'stop', fluidcastSessionId });
         options.log?.push(`fluidcast.stop:${fluidcastSessionId}`);
         if (options.onStop) yield* options.onStop(fluidcastSessionId);
-        const session = sessions.get(fluidcastSessionId);
-        if (session === undefined) return { harnessSessionId: null };
         sessions.delete(fluidcastSessionId);
-        return {
-          harnessSessionId: options.finalHarnessSessionId
-            ? options.finalHarnessSessionId(fluidcastSessionId, session.input)
-            : session.input.harnessSessionId,
-        };
       }),
     current: () => Effect.die('FluidcastSessions.current is not used by this fake'),
     execution: (fluidcastSessionId) => sessions.get(fluidcastSessionId)?.execution,
@@ -90,6 +79,12 @@ export function makeFakeFluidcastSessions(
     calls,
     /** Live session IDs, in start order. */
     live: () => [...sessions.keys()],
+    /** Sets a live worker's status as its `WorkerSummary` would; publishing is the test's job. */
+    setStatus: (fluidcastSessionId: FluidcastSessionId, status: 'idle' | 'working' | 'failed') => {
+      const session = sessions.get(fluidcastSessionId);
+      if (session !== undefined && session.execution.worker.state === 'live')
+        session.execution = { since: session.execution.since, worker: { state: 'live', status } };
+    },
     /** Ends a session's worker as a fault would; publishing `health` is the test's job. */
     fault: (fluidcastSessionId: FluidcastSessionId, reason: string) => {
       const session = sessions.get(fluidcastSessionId);

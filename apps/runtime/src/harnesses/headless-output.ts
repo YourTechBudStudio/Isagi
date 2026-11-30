@@ -88,40 +88,6 @@ export function piHeadlessSemanticError(raw: string): string | null {
   return null;
 }
 
-export function extractOpenCodeHeadlessOutput(raw: string) {
-  const clean = stripAnsi(raw);
-  const records = parseJsonLines(clean);
-  const textByMessage = new Map<string, string[]>();
-  const completedMessageIds: string[] = [];
-  for (const record of records) {
-    const part =
-      objectAt(record, ['event', 'properties', 'part']) ??
-      objectAt(record, ['properties', 'part']) ??
-      objectAt(record, ['part']);
-    const messageId = stringAt(part, ['messageID']) ?? stringAt(part, ['messageId']);
-    const text = stringAt(part, ['text']);
-    if (messageId && text) {
-      const existing = textByMessage.get(messageId) ?? [];
-      existing.push(text);
-      textByMessage.set(messageId, existing);
-    }
-    const info =
-      objectAt(record, ['event', 'properties', 'info']) ??
-      objectAt(record, ['properties', 'info']) ??
-      objectAt(record, ['info']);
-    const id = stringAt(info, ['id']);
-    const role = stringAt(info, ['role']);
-    if (id && role === 'assistant') completedMessageIds.push(id);
-    const direct = stringAt(record, ['text']) ?? stringAt(record, ['message', 'text']);
-    if (direct) {
-      textByMessage.set('__direct__', [direct]);
-      completedMessageIds.push('__direct__');
-    }
-  }
-  const lastId = completedMessageIds.at(-1);
-  return lastId ? (textByMessage.get(lastId) ?? []).join('').trim() : clean.trim();
-}
-
 function textFromLastAssistantMessage(messages: readonly unknown[] | null) {
   if (!messages) return null;
   for (let index = messages.length - 1; index >= 0; index -= 1) {

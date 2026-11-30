@@ -10,7 +10,7 @@ import type {
 
 import { editorContextRow, type EditorContextRow } from '../../editor/index.js';
 import { editorContexts } from '../../editor/tables.js';
-import { AgentSessionArtifacts } from '../../harnesses/index.js';
+import { AgentObservations } from '../../harnesses/index.js';
 import {
   DatabaseError,
   RuntimeDatabase,
@@ -119,7 +119,7 @@ function worktreeMissing(worktreeId: number) {
 
 const make = Effect.gen(function* () {
   const database = yield* RuntimeDatabase;
-  const artifacts = yield* AgentSessionArtifacts;
+  const observations = yield* AgentObservations;
   const ptyColumns = getTableColumns(ptyProcesses);
 
   return SurfaceRepository.of({
@@ -177,13 +177,14 @@ const make = Effect.gen(function* () {
           .map(paneRow),
       ),
     listAgentSessionsForPanes: (paneIds) =>
-      listAgentSessionsForPanes(artifacts, database, ptyColumns, paneIds),
+      listAgentSessionsForPanes(observations.view, database, ptyColumns, paneIds),
     listTerminalSessionsForPanes: (paneIds) =>
       listTerminalSessionsForPanes(database, ptyColumns, paneIds),
     listEditorContextsForPanes: (paneIds) =>
       listEditorContextsForPanes(database, ptyColumns, paneIds),
     listPaneSessionBindings: listPaneSessionBindings(database),
-    listSessionsBoundTo: (panes) => listSessionsBoundTo(artifacts, database, ptyColumns, panes),
+    listSessionsBoundTo: (panes) =>
+      listSessionsBoundTo(observations.view, database, ptyColumns, panes),
     findPaneForSession: (input) =>
       database.use('find_pane_for_session', (db) => {
         const row = db
@@ -656,7 +657,7 @@ export class SurfaceRepository extends Context.Service<SurfaceRepository, Surfac
 ) {
   static readonly layerNoDeps = Layer.effect(SurfaceRepository, make);
   static readonly layer = SurfaceRepository.layerNoDeps.pipe(
-    Layer.provide(AgentSessionArtifacts.layer),
+    Layer.provide(AgentObservations.layer),
   );
 }
 
@@ -730,7 +731,7 @@ function moveSurfaceOrderInTransaction(
 }
 
 const listAgentSessionsForPanes = Effect.fnUntraced(function* (
-  artifacts: AgentSessionArtifacts['Service'],
+  view: AgentObservations['Service']['view'],
   database: RuntimeDatabase['Service'],
   ptyColumns: ReturnType<typeof getTableColumns<typeof ptyProcesses>>,
   paneIds: readonly number[],
@@ -747,11 +748,11 @@ const listAgentSessionsForPanes = Effect.fnUntraced(function* (
       )
       .all();
   });
-  return yield* Effect.all(rows.map((row) => agentSessionRow(artifacts, row.session, row.process)));
+  return yield* Effect.all(rows.map((row) => agentSessionRow(view, row.session, row.process)));
 });
 
 function listSessionsBoundTo(
-  artifacts: AgentSessionArtifacts['Service'],
+  view: AgentObservations['Service']['view'],
   database: RuntimeDatabase['Service'],
   ptyColumns: ReturnType<typeof getTableColumns<typeof ptyProcesses>>,
   panes: readonly SurfacePaneRow[],
@@ -786,7 +787,7 @@ function listSessionsBoundTo(
     }));
     return {
       agents: yield* Effect.all(
-        rows.agents.map((row) => agentSessionRow(artifacts, row.session, row.process)),
+        rows.agents.map((row) => agentSessionRow(view, row.session, row.process)),
       ),
       terminals: rows.terminals,
     };

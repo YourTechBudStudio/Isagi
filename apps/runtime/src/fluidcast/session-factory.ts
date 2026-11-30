@@ -15,29 +15,22 @@ import {
   defaultProgressSchedule,
   forwardAgentTool,
   type WorkerHandle,
-  type WorkerType,
 } from '@yourtechbudstudio/fluidcast-tool-agent';
-import {
-  claudeWorker,
-  type ClaudeWorkerOptions,
-} from '@yourtechbudstudio/fluidcast-tool-agent/claude';
-import {
-  codexWorker,
-  type CodexWorkerOptions,
-} from '@yourtechbudstudio/fluidcast-tool-agent/codex';
+import { claudeWorker } from '@yourtechbudstudio/fluidcast-tool-agent/claude';
+import { codexWorker } from '@yourtechbudstudio/fluidcast-tool-agent/codex';
 import { askTool } from '@yourtechbudstudio/fluidcast-tool-ask';
 import { showTool } from '@yourtechbudstudio/fluidcast-tool-show';
 import { Context, Effect, Layer, type Schedule, type Scope } from 'effect';
 import { LanguageModel } from 'effect/ai';
 
+import type { AgentHarness } from '@isagi/shared/contracts';
+
 import { ProcessTokens } from '../access/index.js';
 import {
-  harnessDefinition,
-  HarnessAdapterRegistry,
-  type SdkHarness,
-  type SdkInstrumentation,
+  HarnessLaunchers,
+  type LaunchablePlan,
+  type SdkWorkerFactories,
 } from '../harnesses/index.js';
-import { resolveExecutableOnPath } from '../platform/process/index.js';
 import { LaunchEnvironment } from '../pty-processes/index.js';
 import type { FluidcastConfig } from '../runtime-config/index.js';
 import { continueStart } from './continuation.js';
@@ -48,11 +41,12 @@ import type { FluidcastModels } from './models.js';
 export interface FluidcastSessionInput {
   readonly agentSessionId: number;
   readonly fluidcastSessionId: FluidcastSessionId;
-  readonly harness: SdkHarness;
+  /** A harness with an SDK driver: the caller checked `hasSdkDriver`. */
+  readonly harness: AgentHarness;
   /** Where a new worker runs; an attached session runs in its own recorded directory. */
   readonly cwd: string;
-  /** The agent's native session to continue, or `null` for a new one. */
-  readonly harnessSessionId: string | null;
+  /** The plan the agent-session service decided: resume the native session, or start a new one. */
+  readonly resume: LaunchablePlan;
 }
 
 export interface BuiltFluidcastSession {
@@ -64,10 +58,7 @@ export interface BuiltFluidcastSession {
  * How a worker type is made for each harness. Production uses the SDK's workers; the module's
  * tests pass fakes. Internal: not exported from the module index.
  */
-export interface FluidcastWorkers {
-  readonly claude: (options: ClaudeWorkerOptions) => WorkerType;
-  readonly codex: (options: CodexWorkerOptions) => WorkerType;
-}
+export type FluidcastWorkers = SdkWorkerFactories;
 
 export const sdkWorkers: FluidcastWorkers = { claude: claudeWorker, codex: codexWorker };
 
@@ -93,8 +84,8 @@ export interface FluidcastSessionDependencies {
  * Builds one Fluidcast session in the caller's scope, which owns everything it starts: the worker
  * first, then the Harness, so the Harness is torn down first.
  *
- * The worker is the harness's own SDK worker, instrumented per invocation exactly as the PTY is
- * (ADR 0007), in the environment Isagi gives every launched process. With a native session ID the
+ * The worker is the harness's own SDK driver's worker, with no hook settings, args or thread, in the environment
+ * Isagi gives every launched process; every event it emits is recorded for observation. With a resume plan the
  * worker attaches to that conversation; if the conversation has an answer, the session opens on a
  * continuation start that waits for a tap, and otherwise on the composer. Without an ID the first
  * forward starts a new native session. No model or effort is passed: the agent keeps its own. Isagi
@@ -108,18 +99,11 @@ export const buildFluidcastSession = (
 ): Effect.Effect<
   BuiltFluidcastSession,
   FluidcastSessionUnreadable | FluidcastStartFailed,
-  Scope.Scope | HarnessAdapterRegistry | LaunchEnvironment | ProcessTokens
+  Scope.Scope | HarnessLaunchers | LaunchEnvironment | ProcessTokens
 > =>
   Effect.gen(function* () {
     const { config, models, workers } = dependencies;
-    const registry = yield* HarnessAdapterRegistry;
-    const instrumentation = yield* registry
-      .buildSdkInstrumentation({
-        agentSessionId: input.agentSessionId,
-        harness: input.harness,
-        executionId: input.fluidcastSessionId,
-      })
-      .pipe(Effect.mapError(() => new FluidcastStartFailed({ reason: 'instrumentation_failed' })));
+    const launchers = yield* HarnessLaunchers;
     // One token for this SDK execution, shared by the worker and the probe. Issuance and release
     // registration happen together, so an interruption of this (interruptible) build cannot land
     // between them and leave the token live; `watchHealth` also releases it on an observed fault.
@@ -129,19 +113,23 @@ export const buildFluidcastSession = (
       (yield* LaunchEnvironment).forProcess(holder),
       () => tokens.release(holder),
     );
-    const environment = { ...processEnvironment, ...instrumentation.environment };
-    const worker = yield* workerType(
-      input,
-      instrumentation,
-      { processEnvironment, environment },
-      workers,
-    );
+    const { worker, forward } = yield* launchers
+      .sdkWorker({
+        session: { id: input.agentSessionId, harness: input.harness, cwd: input.cwd },
+        executionId: input.fluidcastSessionId,
+        resume: input.resume,
+        environment: processEnvironment,
+        workers,
+      })
+      .pipe(
+        // The only failure an SDK driver reports is its executable missing (an unavailable driver is refused before
+        // a handoff starts), so it keeps that reason.
+        Effect.mapError(() => new FluidcastStartFailed({ reason: 'executable_not_found' })),
+      );
 
     const tool = yield* forwardAgentTool({
       worker,
-      ...(input.harnessSessionId === null
-        ? {}
-        : { session: { sessionId: input.harnessSessionId } }),
+      ...forward,
       progress: {
         schedule: (yield* FluidcastSessionSettings).progressSchedule,
         prompt: guidedWalkthroughProgressPrompt,
@@ -201,56 +189,3 @@ export const buildFluidcastSession = (
     );
     return { session: Context.get(context, Session), worker: tool.worker };
   });
-
-/**
- * The harness's worker, instrumented per invocation, with its skill listing served by an
- * uninstrumented probe of the same kind. Listing skills starts a short-lived query or app-server
- * that is a probe, not a conversation (ADR 0007): built from the process environment with no hook
- * settings, args or thread, it cannot write to the agent session's hook ledger or disturb native
- * session ID capture. Skills, `isagi-docs` included, live in the harness's user directory, so the
- * probe still sees them.
- */
-function workerType(
-  input: FluidcastSessionInput,
-  instrumentation: SdkInstrumentation,
-  environments: {
-    readonly processEnvironment: NodeJS.ProcessEnv;
-    readonly environment: NodeJS.ProcessEnv;
-  },
-  workers: FluidcastWorkers,
-): Effect.Effect<WorkerType, FluidcastStartFailed> {
-  const { processEnvironment, environment } = environments;
-  switch (instrumentation.harness) {
-    case 'claude':
-      // The SDK needs an absolute path, and must never fall back to its bundled Claude Code.
-      return resolveExecutableOnPath(harnessDefinition('claude').executable, environment.PATH).pipe(
-        Effect.mapError(() => new FluidcastStartFailed({ reason: 'executable_not_found' })),
-        Effect.map((executable) => ({
-          ...workers.claude({
-            cwd: input.cwd,
-            executable,
-            permissionMode: 'auto',
-            environment,
-            settings: instrumentation.settingsPath,
-          }),
-          listSkills: workers.claude({
-            cwd: input.cwd,
-            executable,
-            environment: processEnvironment,
-          }).listSkills,
-        })),
-      );
-    case 'codex':
-      // A bare name: the worker resolves it on the environment's PATH when it launches. The probe
-      // reads the user's plain Codex config, where their skills live; it needs no hook trust.
-      return Effect.succeed({
-        ...workers.codex({
-          cwd: input.cwd,
-          environment,
-          args: instrumentation.args,
-          thread: instrumentation.thread,
-        }),
-        listSkills: workers.codex({ cwd: input.cwd, environment: processEnvironment }).listSkills,
-      });
-  }
-}

@@ -18,7 +18,8 @@ import { Effect, Exit, Layer, Scope } from 'effect';
 import { TestClock } from 'effect/testing';
 
 import { makeLogCapture } from '../../../test/test-support.js';
-import { AgentSessionArtifacts } from '../../harnesses/index.js';
+import { AgentObservations, AgentSessionArtifacts } from '../../harnesses/index.js';
+import { observationViewForTest } from '../../harnesses/testing.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { EntityLock } from '../../platform/locks/index.js';
 import {
@@ -50,7 +51,7 @@ test('the session GC tick deletes orphan agent folders and keeps live, young and
       Effect.gen(function* () {
         yield* seedWorktree();
         yield* seedAgentSession(11, new Date().toISOString());
-        for (const id of [10, 11, 12, 13]) yield* artifacts.initializeMetadata(id);
+        for (const id of [10, 11, 12, 13]) yield* artifacts.initializeMarker(id);
         backdateFolder(join(root, '10'));
         backdateFolder(join(root, '11'));
         backdateFolder(join(root, '13'));
@@ -77,7 +78,7 @@ test('deleting an agent session removes its row and leaves its folder to the col
       Effect.gen(function* () {
         yield* seedWorktree();
         yield* seedAgentSession(10, new Date().toISOString());
-        yield* artifacts.initializeMetadata(10);
+        yield* artifacts.initializeMarker(10);
 
         yield* agents.delete(10);
         assert.equal(yield* agents.find(10), null);
@@ -277,9 +278,9 @@ function fakeAgentRow(id: number, worktreeId: number): AgentSessionRow {
     worktreeId,
     harness: 'pi',
     cwd: '/repo/isagi',
-    harnessSessionId: null,
-    harnessMetadataStatus: 'valid',
-    harnessMetadataDiagnostic: null,
+    marker: { status: 'valid', diagnostic: null },
+    resumeHint: { _tag: 'fresh' },
+    nativeSessionIdForDiagnostics: null,
     activePtyProcessId: null,
     createdAt: oldDate.toISOString(),
     updatedAt: oldDate.toISOString(),
@@ -316,8 +317,12 @@ function runWithSessionGc<E>(
       return wrapArtifacts(yield* AgentSessionArtifacts);
     }),
   ).pipe(Layer.provide(AgentSessionArtifacts.layer.pipe(Layer.provide(directory))));
+  // Rows map through observation; these cases read no observed field, so a fixed view is enough.
+  const observations = Layer.mock(AgentObservations)({
+    view: () => Effect.succeed(observationViewForTest()),
+  });
   const layer = Layer.mergeAll(
-    AgentSessionRepository.layerNoDeps,
+    AgentSessionRepository.layerNoDeps.pipe(Layer.provide(observations)),
     TerminalSessionRepository.layer,
     SessionLifecycle.layerNoDeps.pipe(Layer.provide(EntityLock.layer)),
     InternalEvents.layer,

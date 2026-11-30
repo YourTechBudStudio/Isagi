@@ -43,12 +43,8 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 import { apiBasePath } from '@isagi/shared/contracts';
 
 import { ProcessTokens } from '../../access/index.js';
-import {
-  AgentSessionArtifacts,
-  HarnessAdapterError,
-  HarnessAdapterRegistry,
-} from '../../harnesses/index.js';
-import { AgentSessionArtifactError } from '../../harnesses/testing.js';
+import { harnessLaunchersTestLayer } from '../../harnesses/testing.js';
+import type { InternalEvents } from '../../platform/events/index.js';
 import { publishOnlyRecordingEventBus } from '../../platform/events/testing.js';
 import { withListeningServer } from '../../platform/http/testing.js';
 import { LaunchEnvironment } from '../../pty-processes/index.js';
@@ -279,37 +275,16 @@ export function recordingWorkers(worker: WorkerType) {
   return { workers, given, listed };
 }
 
-/** Instrumentation as the real adapters shape it, without touching a data root. */
-export function stubRegistry(options: { readonly fails?: boolean } = {}) {
-  return Layer.succeed(
-    HarnessAdapterRegistry,
-    HarnessAdapterRegistry.of({
-      buildLaunch: () => Effect.die('not used'),
-      buildHeadlessLaunch: () => Effect.die('not used'),
-      supportsSdk: (harness): harness is 'claude' | 'codex' =>
-        harness === 'claude' || harness === 'codex',
-      buildSdkInstrumentation: (input) => {
-        if (options.fails) {
-          return Effect.fail(
-            new HarnessAdapterError('artifact_write_failed', 'instrumentation failed'),
-          );
-        }
-        const environment = {
-          ISAGI_AGENT_SESSION_ID: String(input.agentSessionId),
-          ISAGI_SDK_EXECUTION_ID: input.executionId,
-        };
-        return Effect.succeed(
-          input.harness === 'claude'
-            ? { harness: 'claude', environment, settingsPath: '/data/claude/settings.json' }
-            : {
-                harness: 'codex',
-                environment,
-                args: { beforeSubcommand: ['--enable', 'hooks'], appServer: ['-c', 'x=1'] },
-                thread: { config: { bypass_hook_trust: true }, sessionStartSource: 'startup' },
-              },
-        );
-      },
-    }),
+/**
+ * The real `HarnessLaunchers` over a temporary data root: SDK workers come from the harnesses' own drivers, so a test
+ * sees exactly the options a driver passes, and every worker event is recorded. `events` receives the recorder's
+ * internal events (a publish-only recording bus by default).
+ */
+export function testLaunchers(events?: Layer.Layer<InternalEvents>) {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-fluidcast-launchers-'));
+  return harnessLaunchersTestLayer(
+    dataRoot,
+    events ?? publishOnlyRecordingEventBus('HarnessLaunchers does not subscribe').layer,
   );
 }
 
@@ -464,6 +439,9 @@ export function fakeBuiltSession() {
       ),
     /** Records the ID without publishing it, like a `SessionStarted` whose status update has not run yet. */
     reportNativeIdSilently: (id: string) => Effect.runSync(Ref.set(nativeId, id)),
+    /** Publishes a status change, as the worker's `WorkerSummary` does. */
+    reportStatus: (next: 'idle' | 'working' | 'failed') =>
+      Effect.runSync(SubscriptionRef.update(status, (summary) => ({ ...summary, status: next }))),
     /** Publishes one transcript message, as the worker does on each change. */
     appendTranscript: (message: TranscriptMessage) =>
       Effect.runSync(SubscriptionRef.set(transcript, message)),
@@ -498,7 +476,7 @@ export function serveFakeSession(run: (served: ServedFakeSession) => Promise<voi
           agentSessionId: 7,
           harness: 'codex',
           cwd: '/repo',
-          harnessSessionId: null,
+          resume: { _tag: 'Fresh' },
         });
         yield* Effect.promise(() =>
           withListeningServer(
@@ -542,14 +520,12 @@ export function fakeSessionsLayer(options: {
   /** Builds every session instead of `fakes`, for tests that need a real Harness. */
   readonly builder?: FluidcastSessionBuilder;
   readonly state?: FluidcastConfigState;
-  readonly writeFails?: boolean;
   /** The launch environment that `env.NAME` keys resolve against; empty by default. */
   readonly environment?: NodeJS.ProcessEnv;
   /** Replaces the 60 s build bound, so a hung build can time out within a test. */
   readonly buildTimeout?: Duration.Input;
 }) {
   const events = publishOnlyRecordingEventBus('FluidcastSessions does not subscribe');
-  const writes: Array<{ agentSessionId: number; harnessSessionId: string }> = [];
   const built: FluidcastSessionInput[] = [];
   let next = 0;
   const build: FluidcastSessionBuilder = (input) =>
@@ -582,27 +558,13 @@ export function fakeSessionsLayer(options: {
         }),
         acceptHarnessPolicy: () => Effect.die('not used'),
       }),
-      Layer.mock(AgentSessionArtifacts)({
-        paths: () => ({ directory: '/data', metadataPath: '/data/metadata.json' }),
-        writeHarnessSessionId: (input) =>
-          options.writeFails
-            ? Effect.fail(
-                new AgentSessionArtifactError({
-                  code: 'metadata_write_failed',
-                  agentSessionId: input.agentSessionId,
-                  path: '/data/metadata.json',
-                  cause: new Error('disk full'),
-                }),
-              )
-            : Effect.sync(() => void writes.push(input)),
-      }),
       events.layer,
-      stubRegistry(),
+      testLaunchers(),
     ]),
     // Merged, so a test can read the tokens the sessions issue and release.
     Layer.provideMerge(fakeLaunchEnvironment(options.environment ?? {})),
   );
-  return { layer, events: events.events, writes, built };
+  return { layer, events: events.events, built };
 }
 
 /**

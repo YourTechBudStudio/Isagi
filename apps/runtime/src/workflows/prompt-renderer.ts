@@ -5,7 +5,7 @@ import type {
 } from '@yourtechbudstudio/isagi-workflow-sdk';
 import { Data, Effect } from 'effect';
 
-import { harnessDefinition } from '../harnesses/index.js';
+import { harnessInput } from '../harnesses/index.js';
 
 export type WorkflowPromptOperation =
   | 'spawn_agent_session'
@@ -38,12 +38,15 @@ export function renderWorkflowPrompt(input: {
     });
   }
 
-  const definition = harnessDefinition(input.harness);
-  const tokens = modifiers.map((modifier) =>
-    modifier.kind === 'skill'
-      ? definition.prompt.renderSkillToken(modifier.name)
-      : definition.prompt.renderCommandToken(modifier.name),
-  );
+  const encoding = harnessInput(input.harness);
+  if (encoding === null && modifiers.length > 0) {
+    throw promptError(input, {
+      reason: 'invalid_modifier',
+      message:
+        'The agent harness is not available in this version, so its modifiers cannot be rendered.',
+    });
+  }
+  const tokens = modifiers.map((modifier) => encoding!.promptToken(modifier.kind, modifier.name));
   if (!promptIsPresent) return tokens.join(' ');
   return tokens.length === 0 ? prompt : `${tokens.join(' ')} ${prompt}`;
 }

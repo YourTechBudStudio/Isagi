@@ -11,7 +11,7 @@ import type { Effect, Stream } from 'effect';
 import type { AgentHarness, WorkflowOperationUsage } from '@isagi/shared/contracts';
 
 import type { LaunchPtyProcessInput } from '../pty-processes/index.js';
-import type { ApprovedHostEnvironment, HarnessDocsTargetResolution } from './definition-types.js';
+import type { ApprovedHostEnvironment, HarnessDocsTargetResolution } from './docs-targets.js';
 import type { Incarnation } from './incarnation.js';
 import type { HarnessInput } from './input.js';
 import type { SessionFolder } from './ledger.js';

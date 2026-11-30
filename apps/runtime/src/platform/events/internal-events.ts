@@ -12,12 +12,12 @@ type SurfaceChangedPayload = SurfaceChangedEvent['payload'];
  */
 export type InternalEvent =
   | {
-      /** publishers: environment (session GC), workspace (cascade delete); subscribers: environment (projection). */
+      /** publishers: environment (session GC), workspace (cascade delete); subscribers: environment (projection), harnesses (observations). */
       readonly type: 'durable_session_deleted';
       readonly identity: DurableSessionIdentity;
     }
   | {
-      /** publishers: environment, harnesses (observer); subscribers: environment (projection). */
+      /** publishers: environment, harnesses (observations), fluidcast; subscribers: environment (projection). */
       readonly type: 'agent_session_changed';
       readonly agentSessionId: number;
     }
@@ -32,7 +32,7 @@ export type InternalEvent =
        * replaced the old controller, and a `since` read before that execution existed. `health`
        * means the active execution's liveness changed without a switch.
        *
-       * publishers: environment (switched), fluidcast (health); subscribers: harnesses (observer).
+       * publishers: environment (switched), fluidcast (health); subscribers: harnesses (observations).
        */
       readonly type: 'agent_session_execution_changed';
       readonly agentSessionId: number;
@@ -47,27 +47,24 @@ export type InternalEvent =
         | { readonly _tag: 'health' };
     }
   | {
-      /** publishers: harnesses (observer); subscribers: workflows. */
+      /** `seq` is the turn's per-session number (its `TurnRef`). publishers: harnesses (observations); subscribers: workflows. */
       readonly type: 'turn_started';
       readonly agentSessionId: number;
-      readonly harnessSessionId: string;
       readonly seq: number;
       readonly recordedAt: string;
     }
   | {
-      /** publishers: harnesses (observer); subscribers: workflows. */
+      /** publishers: harnesses (observations); subscribers: workflows. */
       readonly type: 'turn_ended';
       readonly agentSessionId: number;
-      readonly harnessSessionId: string;
       readonly seq: number;
       readonly recordedAt: string;
     }
   | {
-      /** publishers: harnesses (observer); subscribers: workflows. */
+      /** publishers: harnesses (observations); subscribers: workflows. */
       readonly type: 'turn_failed';
       readonly agentSessionId: number;
-      readonly harnessSessionId: string;
-      readonly seq: number | null;
+      readonly seq: number;
       readonly recordedAt: string;
       readonly reason: 'session_died' | 'harness_error' | 'new_start_supersedes';
     }
@@ -146,7 +143,7 @@ export type InternalEvent =
        * A program-status line (report or gap) was appended to this process's record file. The PTY layer does not
        * interpret it; the launcher that chose the record path reads it.
        *
-       * publishers: pty-processes; subscribers: none yet.
+       * publishers: pty-processes; subscribers: harnesses (observations).
        */
       readonly type: 'pty_program_status_recorded';
       readonly ptyProcessId: number;
@@ -156,7 +153,7 @@ export type InternalEvent =
        * A program-status report could not be appended at `at` (runtime time); the next successful append is preceded
        * by a gap line.
        *
-       * publishers: pty-processes; subscribers: none yet.
+       * publishers: pty-processes; subscribers: harnesses (observations).
        */
       readonly type: 'pty_program_status_capture_failed';
       readonly ptyProcessId: number;
@@ -166,7 +163,7 @@ export type InternalEvent =
       /**
        * A Fluidcast worker event (or a gap line before it) was appended to this agent session's `sdk-events.jsonl`.
        *
-       * publishers: harnesses (SDK recorder); subscribers: none yet (phase 03 adds harnesses (observations)).
+       * publishers: harnesses (SDK recorder); subscribers: harnesses (observations).
        */
       readonly type: 'agent_session_sdk_event_recorded';
       readonly agentSessionId: number;
@@ -176,7 +173,7 @@ export type InternalEvent =
        * A worker event of this SDK execution could not be appended at `at` (runtime time); the next successful append,
        * or the end of the connection, writes a gap line first.
        *
-       * publishers: harnesses (SDK recorder); subscribers: none yet (phase 03 adds harnesses (observations)).
+       * publishers: harnesses (SDK recorder); subscribers: harnesses (observations).
        */
       readonly type: 'agent_session_sdk_capture_failed';
       readonly agentSessionId: number;
@@ -184,13 +181,13 @@ export type InternalEvent =
       readonly at: string;
     }
   | {
-      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observer), workflows, environment (projection). */
+      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observations), workflows, environment (projection). */
       readonly type: 'pty_process_started';
       readonly ptyProcessId: number;
       readonly status: SessionStatus;
     }
   | {
-      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observer), workflows, environment (projection), access (process tokens). */
+      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observations), workflows, environment (projection), access (process tokens). */
       readonly type: 'pty_process_exited';
       readonly ptyProcessId: number;
       readonly status: SessionStatus;
@@ -198,26 +195,26 @@ export type InternalEvent =
       readonly signal: string | null;
     }
   | {
-      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observer), workflows, environment (projection), access (process tokens). */
+      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observations), workflows, environment (projection), access (process tokens). */
       readonly type: 'pty_process_failed';
       readonly ptyProcessId: number;
       readonly status: SessionStatus;
       readonly statusReason: string | null;
     }
   | {
-      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observer), workflows, environment (projection), access (process tokens). */
+      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observations), workflows, environment (projection), access (process tokens). */
       readonly type: 'pty_process_killed';
       readonly ptyProcessId: number;
       readonly status: SessionStatus;
       readonly statusReason: string | null;
     }
   | {
-      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observer), workflows, environment (projection). */
+      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observations), workflows, environment (projection). */
       readonly type: 'pty_foreground_command_started';
       readonly ptyProcessId: number;
     }
   | {
-      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observer), workflows, environment (projection). */
+      /** publishers: pty-processes; subscribers: editor, commands, harnesses (observations), workflows, environment (projection). */
       readonly type: 'pty_foreground_command_ended';
       readonly ptyProcessId: number;
     };

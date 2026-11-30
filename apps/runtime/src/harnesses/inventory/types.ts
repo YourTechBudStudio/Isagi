@@ -1,6 +1,5 @@
-import type { AgentHarness } from '@isagi/shared/contracts';
-
-import type { ApprovedHostEnvironment } from '../definition-types.js';
+import type { ApprovedHostEnvironment } from '../docs-targets.js';
+import type { ImplementedHarness } from '../roster.js';
 
 export type ExecutableProbeResult =
   | {
@@ -38,7 +37,8 @@ export type HostEnvironmentResult =
 
 export interface HostInventory {
   readonly environment: HostEnvironmentResult;
-  readonly harnesses: Readonly<Record<AgentHarness, ExecutableProbeResult>>;
+  /** Only harnesses with an implementation are probed; an unavailable one is never looked for. */
+  readonly harnesses: Readonly<Record<ImplementedHarness, ExecutableProbeResult>>;
 }
 
 export type HostInventoryState =

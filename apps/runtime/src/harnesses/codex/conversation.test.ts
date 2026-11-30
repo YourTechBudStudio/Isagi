@@ -7,8 +7,7 @@ import test from 'node:test';
 import BetterSqlite from 'better-sqlite3';
 import { Effect } from 'effect';
 
-import type { HarnessObservationRecord } from '../projection.js';
-import { parseCodexTranscript, readCodexConversation } from './conversation.js';
+import { parseCodexTranscript, readCodexLatestConversation } from './conversation.js';
 
 test('Codex 0.149.1 transcript projects completed messages and merges assistant output by turn', () => {
   assert.deepEqual(
@@ -81,18 +80,13 @@ test('Codex native transcript lookup uses session id and ignores stale hook hist
 
   assert.deepEqual(
     await Effect.runPromise(
-      readCodexConversation({
+      readCodexLatestConversation({
         agentSessionId: 41,
-        harnessSessionId: 'codex-session-1',
+        conversation: 'codex-session-1',
         codexDirectory: root,
-        streams: [
-          [
-            'codex-session-1',
-            [
-              record('UserPromptSubmit', 0, { prompt: 'stale prompt' }),
-              record('Stop', 1, { last_assistant_message: 'stale answer' }),
-            ],
-          ],
+        records: [
+          record('codex-session-1', 'UserPromptSubmit', { prompt: 'stale prompt' }),
+          record('codex-session-1', 'Stop', { last_assistant_message: 'stale answer' }),
         ],
       }),
     ),
@@ -131,11 +125,11 @@ test('Codex same-thread resume reads the indexed page without appending the old 
       database.close();
     }
     const history = await Effect.runPromise(
-      readCodexConversation({
+      readCodexLatestConversation({
         agentSessionId: 41,
-        harnessSessionId: id,
+        conversation: id,
         codexDirectory: root,
-        streams: [[id, [record('SessionStart', 0, { transcript_path: oldPath })]]],
+        records: [record(id, 'SessionStart', { transcript_path: oldPath })],
       }),
     );
     assert.deepEqual(history, [
@@ -147,17 +141,10 @@ test('Codex same-thread resume reads the indexed page without appending the old 
   }
 });
 
-function record(
-  nativeEvent: string,
-  seq: number,
-  input: Record<string, unknown>,
-): HarnessObservationRecord {
+function record(harnessSessionId: string, nativeEvent: string, input: Record<string, unknown>) {
   return {
-    recordedAt: `2026-06-18T00:00:0${seq}.000Z`,
-    seq,
-    incarnation: 'pty:20' as const,
-    harness: 'codex',
-    nativeEvent,
+    harness: 'codex' as const,
+    harnessSessionId,
     event: { hook_event_name: nativeEvent, ...input },
   };
 }

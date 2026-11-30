@@ -1,7 +1,13 @@
 import type { AgentHarness } from '@isagi/shared/contracts';
 
-import { harnessDefinition } from './definitions.js';
+const displayNames = {
+  pi: 'Pi',
+  opencode: 'OpenCode',
+  claude: 'Claude',
+  codex: 'Codex',
+} satisfies Record<AgentHarness, string>;
 
+/** Every harness's name, including one that is not available in this version. */
 export function displayNameForHarness(harness: AgentHarness) {
-  return harnessDefinition(harness).displayName;
+  return displayNames[harness];
 }
