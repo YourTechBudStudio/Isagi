@@ -16,6 +16,12 @@ import {
 /** The fixture runtime binds every stream to one process incarnation that never changes. */
 export const FIXTURE_PROCESS_INCARNATION = 'pty:1';
 
+/**
+ * The composer newline the runtime's agent-session projection carries for Claude, Codex and Pi.
+ * The fixture has no projection, so agent panes use this value as the projection would give it.
+ */
+export const FIXTURE_AGENT_NEWLINE = '\n';
+
 export interface FixtureCounters {
   readonly claimAttempts: number;
   readonly terminalsCreated: number;

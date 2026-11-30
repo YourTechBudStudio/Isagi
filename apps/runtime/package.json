@@ -14,7 +14,7 @@
     "db:generate": "cross-env NODE_OPTIONS=--conditions=import drizzle-kit generate",
     "prepare:source": "pnpm workspace-deps && node scripts/sync-runtime-assets.mjs",
     "test": "pnpm prepare:source && pnpm test:built",
-    "test:built": "node scripts/test-shards.mjs",
+    "test:built": "node scripts/check-harness-boundaries.mjs && node scripts/test-shards.mjs",
     "typecheck": "pnpm workspace-deps && pnpm typecheck:built",
     "typecheck:built": "tsc --noEmit -p tsconfig.json",
     "workspace-deps": "pnpm -C ../../packages/workflow-sdk build && pnpm -C ../../packages/workflow-verifier build"

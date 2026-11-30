@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { Clock, Effect, Fiber, Result } from 'effect';
@@ -8,6 +11,15 @@ import type { SurfaceDetail } from '@isagi/shared/contracts';
 
 import { AgentSessionError, type StopUnlessPlacedOutcome } from '../../environment/testing.js';
 import {
+  AgentObservations,
+  type HarnessObservationTarget,
+  type ObservedTurn,
+  type TerminalAdmission,
+} from '../../harnesses/index.js';
+import { agentObservationsTestLayer, observationViewForTest } from '../../harnesses/testing.js';
+import { PtyWriteError, type ProgramStatusSnapshot } from '../../pty-processes/index.js';
+import {
+  admitPrompt,
   makeAgentPort,
   sendAgentPrompt,
   spawnAgentSession,
@@ -58,6 +70,8 @@ function spawnWith(outcome: StopUnlessPlacedOutcome) {
     },
     agents: {
       ensureActivePtyProcess: () => Effect.succeed(42),
+      requireTerminalMode: () => Effect.succeed(1),
+      get: () => Effect.succeed({ cwd: '/repo' }),
       stopUnlessPlaced: (input: {
         readonly agentSessionId: number;
         readonly ptyProcessId: number;
@@ -116,89 +130,216 @@ test('a stop that fails is reported as a failure, not as a stop', async () => {
   assert.doesNotMatch(String(result.failure), /was stopped/);
 });
 
-/**
- * A send into a session whose controller is a generation counter: `switchTo` moves it, as a mode
- * change would. The observer reports the agent ready after `observerWaits` empty reads.
- */
-function sendWorld(options: { readonly terminal: boolean; readonly observerWaits?: number }) {
-  const log: string[] = [];
-  const state = { terminal: options.terminal, generation: 4 };
-  let waits = options.observerWaits ?? 0;
-  const refuse = (code: 'not_in_terminal_mode' | 'interaction_changed') =>
-    Effect.fail(new AgentSessionError(code, `refused: ${code}`));
-  const requireTerminalMode = (_id: number, expected?: number) =>
-    Effect.suspend(() => {
-      log.push('requireTerminalMode');
-      if (!state.terminal) return refuse('not_in_terminal_mode');
-      if (expected !== undefined && expected !== state.generation)
-        return refuse('interaction_changed');
-      return Effect.succeed(state.generation);
-    });
-  const deps = {
-    agents: {
-      requireTerminalMode,
-      withRunningTerminal: <A, E, R>(
-        id: number,
-        generation: number,
-        use: (ptyProcessId: number) => Effect.Effect<A, E, R>,
-      ) =>
-        requireTerminalMode(id, generation).pipe(
-          Effect.andThen(Effect.sync(() => log.push(`locked:${generation}`))),
-          Effect.andThen(use(42)),
-        ),
-    },
-    observer: {
-      getProjection: () =>
-        Effect.sync(() => {
-          log.push('observer');
-          if (waits === 0) return {};
-          waits -= 1;
-          // The pane switches away and back while the send waits for observation.
-          state.generation += 2;
-          return undefined;
-        }),
-      getTurnEdges: () => Effect.succeed([]),
-    },
-    pty: {
-      writeInput: (input: { readonly ptyProcessId: number; readonly data: string }) =>
-        Effect.sync(() => void log.push(`write:${input.ptyProcessId}`)),
-    },
-  } as unknown as AgentDeps;
-  const send = sendAgentPrompt(deps, { agentSessionId: 5, prompt: 'Next step.' });
-  return { log, send };
-}
-
-test('a send to an agent not in terminal mode is refused before observation or writing', async () => {
-  const { log, send } = sendWorld({ terminal: false });
-  const result = await Effect.runPromise(Effect.result(send));
-  assert.ok(Result.isFailure(result));
-  assert.ok(result.failure instanceof AgentSessionError);
-  assert.equal(result.failure.code, 'not_in_terminal_mode');
-  assert.deepEqual(log, ['requireTerminalMode']);
+const snapshot = (version: number): ProgramStatusSnapshot => ({
+  version,
+  durableBytes: version * 10,
+  pendingLoss: 0,
+  at: '2026-11-29T21:00:00.000Z',
 });
 
-test('a send writes under the generation it was admitted at, and is refused once that changed', async () => {
-  const current = sendWorld({ terminal: true });
-  const sent = await Effect.runPromise(current.send);
-  assert.equal(sent.agentSessionId, 5);
-  assert.deepEqual(current.log, [
-    'requireTerminalMode',
-    'observer',
-    'requireTerminalMode',
-    'locked:4',
-    'write:42',
-    'write:42',
-  ]);
+const ready = (
+  activity: TerminalAdmission['live']['activity'],
+  at: ProgramStatusSnapshot | null = snapshot(1),
+): TerminalAdmission => ({ snapshot: at, live: { ready: true, activity } });
 
-  const changed = sendWorld({ terminal: true, observerWaits: 1 });
-  const result = await Effect.runPromise(Effect.result(changed.send));
+const notReady = (activity: TerminalAdmission['live']['activity']): TerminalAdmission => ({
+  snapshot: snapshot(1),
+  live: { ready: false, activity },
+});
+
+/**
+ * Admission over fakes: `admissions` answers each `terminalAdmission` read in turn (the last one repeats), every
+ * write is recorded with whether it was conditional, and `captureAdvanced` fails the conditional write.
+ */
+function admissionWorld(options: {
+  readonly admissions: readonly TerminalAdmission[];
+  readonly captureAdvanced?: boolean;
+  readonly generation?: { current: number };
+}) {
+  const log: string[] = [];
+  const reads: number[] = [];
+  const writes: { readonly data: string; readonly conditional: boolean }[] = [];
+  const generation = options.generation ?? { current: 4 };
+  let read = 0;
+  const deps = {
+    agents: {
+      requireTerminalMode: () => Effect.succeed(generation.current),
+      get: () => Effect.succeed({ id: 5, harness: 'claude', cwd: '/repo' }),
+      withRunningTerminal: <A, E, R>(
+        _id: number,
+        expected: number,
+        use: (ptyProcessId: number) => Effect.Effect<A, E, R>,
+      ) =>
+        expected === generation.current
+          ? Effect.suspend(() => {
+              log.push('lock');
+              return use(42);
+            })
+          : Effect.fail(
+              new AgentSessionError('interaction_changed', 'refused: interaction_changed'),
+            ),
+    },
+    observations: {
+      terminalAdmission: (_session: unknown, ptyProcessId: number) =>
+        Effect.sync(() => {
+          reads.push(ptyProcessId);
+          const answer = options.admissions[Math.min(read, options.admissions.length - 1)]!;
+          read += 1;
+          return answer;
+        }),
+    },
+    pty: {
+      writeInput: (input: {
+        readonly ptyProcessId: number;
+        readonly data: string;
+        readonly ifCaptureAt?: ProgramStatusSnapshot;
+      }) =>
+        Effect.suspend(() => {
+          if (input.ifCaptureAt !== undefined && options.captureAdvanced)
+            return Effect.fail(
+              new PtyWriteError({
+                ptyProcessId: input.ptyProcessId,
+                reason: 'capture_advanced',
+                cause: null,
+              }),
+            );
+          writes.push({ data: input.data, conditional: input.ifCaptureAt !== undefined });
+          log.push('write');
+          return Effect.void;
+        }),
+    },
+  } as unknown as AgentDeps;
+  return { deps, log, reads, writes };
+}
+
+/** Runs `effect` on the test clock, advancing it in 100 ms steps up to `ms`. */
+function onTestClock<A, E>(effect: Effect.Effect<A, E>, ms = 35_000) {
+  return Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(Effect.result(effect));
+    for (let elapsed = 0; elapsed <= ms; elapsed += 100) yield* TestClock.adjust('100 millis');
+    return yield* Fiber.join(fiber);
+  }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+}
+
+const admit = (deps: AgentDeps, deadline = 30_000) =>
+  admitPrompt(deps, {
+    agentSessionId: 5,
+    generation: 4,
+    harness: 'claude',
+    cwd: '/repo',
+    text: 'Next step.',
+    deadline,
+  });
+
+const refusal = (result: Result.Result<unknown, unknown>) =>
+  Result.isFailure(result) ? String(result.failure) : 'admitted';
+
+test('an idle, ready agent gets one bracketed paste, a pause, then Enter, with only the first write conditional', async () => {
+  const world = admissionWorld({ admissions: [ready('idle')] });
+  const result = await onTestClock(admit(world.deps), 1_000);
+  assert.ok(Result.isSuccess(result), refusal(result));
+  assert.equal(result.success.incarnation, 'pty:42');
+  assert.deepEqual(world.writes, [
+    { data: '\x1b[200~Next step.\x1b[201~', conditional: true },
+    { data: '\r', conditional: false },
+  ]);
+  // Only the receiving PTY's capture was read.
+  assert.ok(world.reads.every((id) => id === 42));
+});
+
+test('a busy agent is refused at once: working, or blocked on a question', async () => {
+  for (const activity of ['working', 'blocked'] as const) {
+    const world = admissionWorld({ admissions: [ready(activity)] });
+    const result = await onTestClock(admit(world.deps), 1_000);
+    assert.match(refusal(result), /\(agent_busy\)/, activity);
+    assert.deepEqual(world.writes, [], activity);
+  }
+});
+
+test('lost status refuses as capture_gap, and a PTY with no capture as program_status_unreported', async () => {
+  const gap = admissionWorld({ admissions: [ready('unknown')] });
+  assert.match(refusal(await onTestClock(admit(gap.deps), 1_000)), /\(capture_gap\)/);
+  const none = admissionWorld({ admissions: [ready('idle', null)] });
+  assert.match(
+    refusal(await onTestClock(admit(none.deps), 1_000)),
+    /\(program_status_unreported\)/,
+  );
+  assert.deepEqual([...gap.writes, ...none.writes], []);
+});
+
+test('a capture that advanced between the decision and the write is agent_busy, once, with no retry', async () => {
+  const world = admissionWorld({ admissions: [ready('idle')], captureAdvanced: true });
+  const result = await onTestClock(admit(world.deps), 1_000);
+  assert.match(refusal(result), /\(agent_busy\)/);
+  assert.deepEqual(world.writes, []);
+  // One readiness read and one decision read: nothing was retried.
+  assert.equal(world.reads.length, 2);
+});
+
+test('admission waits for readiness, holding the lock only for each read', async () => {
+  const world = admissionWorld({
+    admissions: [notReady('unknown'), notReady('idle'), notReady('idle'), ready('idle')],
+  });
+  const result = await onTestClock(admit(world.deps), 2_000);
+  assert.ok(Result.isSuccess(result), refusal(result));
+  assert.deepEqual(world.log, ['lock', 'lock', 'lock', 'lock', 'lock', 'write', 'write']);
+});
+
+test('an agent never ready by the deadline is refused: agent_not_ready after a report, else unreported', async () => {
+  const reported = admissionWorld({ admissions: [notReady('idle')] });
+  assert.match(
+    refusal(await onTestClock(admit(reported.deps, 1_000), 2_000)),
+    /\(agent_not_ready\)/,
+  );
+  const silent = admissionWorld({ admissions: [notReady('unknown')] });
+  assert.match(
+    refusal(await onTestClock(admit(silent.deps, 1_000), 2_000)),
+    /\(program_status_unreported\)/,
+  );
+});
+
+test('a send after an interrupt is accepted: interrupted reads as idle activity', async () => {
+  // The reducer keeps an interrupted turn open, but the receiving PTY's latest report is `idle`.
+  const world = admissionWorld({ admissions: [ready('idle')] });
+  const result = await onTestClock(admit(world.deps), 1_000);
+  assert.ok(Result.isSuccess(result), refusal(result));
+});
+
+test('a controller change while admission waits refuses the send with interaction_changed', async () => {
+  const generation = { current: 4 };
+  const world = admissionWorld({ admissions: [notReady('idle')], generation });
+  const fiber = Effect.gen(function* () {
+    const running = yield* Effect.forkChild(Effect.result(admit(world.deps)));
+    yield* TestClock.adjust('100 millis');
+    generation.current = 6;
+    for (let step = 0; step < 5; step += 1) yield* TestClock.adjust('100 millis');
+    return yield* Fiber.join(running);
+  }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+  const result = await fiber;
   assert.ok(Result.isFailure(result));
   assert.ok(result.failure instanceof AgentSessionError);
   assert.equal(result.failure.code, 'interaction_changed');
-  assert.equal(
-    changed.log.some((entry) => entry.startsWith('write')),
-    false,
+  assert.deepEqual(world.writes, []);
+});
+
+test('a send to an agent not in terminal mode is refused before any admission read', async () => {
+  const reads: number[] = [];
+  const deps = {
+    agents: {
+      requireTerminalMode: () =>
+        Effect.fail(new AgentSessionError('not_in_terminal_mode', 'refused: not_in_terminal_mode')),
+    },
+    observations: {
+      terminalAdmission: () => Effect.sync(() => void reads.push(1)),
+    },
+  } as unknown as AgentDeps;
+  const result = await Effect.runPromise(
+    Effect.result(sendAgentPrompt(deps, { agentSessionId: 5, prompt: 'Next step.' })),
   );
+  assert.ok(Result.isFailure(result));
+  assert.ok(result.failure instanceof AgentSessionError);
+  assert.equal(result.failure.code, 'not_in_terminal_mode');
+  assert.deepEqual(reads, []);
 });
 
 test("a workflow's liveness reads the agent's current controller", async () => {
@@ -212,20 +353,30 @@ test("a workflow's liveness reads the agent's current controller", async () => {
   assert.deepEqual(alive, [true, false, false]);
 });
 
+const turn = (incarnation: 'pty:42' | 'pty:41', startedAt: number): ObservedTurn => ({
+  ref: { agentSessionId: 5, seq: 1 },
+  incarnation,
+  startedAt: new Date(startedAt).toISOString(),
+  end: null,
+  interrupted: false,
+});
+
 /**
- * A healthy harness whose first startup output appears `startupMs` after launch (never, when
- * null), on the test clock. The pane holds the session until something deletes it; after that the
- * session domain's stop answers `stopAfterClose`. `stallPlacement` makes the placement check hang.
+ * A spawn on the test clock. The agent becomes ready `readyMs` after launch (never, when null); `turnsAfterSeed`
+ * gives the turns observation shows once the seed is written. The pane holds the session until something deletes
+ * it; after that the session domain's stop answers `stopAfterClose`. `stallPlacement` makes the placement check hang.
  */
 function slowStart(options: {
-  readonly startupMs: number | null;
+  readonly readyMs: number | null;
   readonly stallPlacement?: boolean;
   readonly stopAfterClose?: StopUnlessPlacedOutcome;
+  readonly turnsAfterSeed?: (sentAt: number) => readonly ObservedTurn[];
 }) {
   const deletedPanes: number[] = [];
   const stops: number[] = [];
   let surfaceReads = 0;
   let launchedAt = 0;
+  let seededAt: number | null = null;
   const deps = {
     surfaces: {
       getSurfaceDetail: () => Effect.succeed(surfaceReads++ === 0 ? emptySurface : placedSurface),
@@ -243,6 +394,13 @@ function slowStart(options: {
           launchedAt = now;
           return 42;
         }),
+      requireTerminalMode: () => Effect.succeed(1),
+      get: () => Effect.succeed({ id: 5, harness: 'claude', cwd: '/repo' }),
+      withRunningTerminal: <A, E, R>(
+        _id: number,
+        _generation: number,
+        use: (ptyProcessId: number) => Effect.Effect<A, E, R>,
+      ) => use(42),
       stopUnlessPlaced: (input: { readonly ptyProcessId: number }) =>
         Effect.suspend(() => {
           if (deletedPanes.length === 0)
@@ -253,21 +411,31 @@ function slowStart(options: {
           return Effect.succeed(options.stopAfterClose ?? { kind: 'stopped' });
         }),
     },
+    observations: {
+      terminalAdmission: () =>
+        Effect.map(Clock.currentTimeMillis, (now) =>
+          options.readyMs !== null && now - launchedAt >= options.readyMs
+            ? ready('idle')
+            : notReady('unknown'),
+        ),
+      view: () =>
+        Effect.sync(() =>
+          observationViewForTest({
+            turns:
+              seededAt === null
+                ? []
+                : (options.turnsAfterSeed ?? ((sentAt) => [turn('pty:42', sentAt)]))(seededAt),
+            description: { displayName: 'Claude', nativeSessionId: 'native-5' },
+          }),
+        ),
+    },
     pty: {
-      getAttachmentPlan: () =>
-        Effect.map(Clock.currentTimeMillis, (now) => ({
-          session: { logPath: null },
-          replayBytes: options.startupMs !== null && now - launchedAt >= options.startupMs ? 64 : 0,
-        })),
-      writeInput: () => Effect.void,
-    },
-    observer: {
-      getProjection: () => Effect.succeed({}),
-      getTurnEdges: () => Effect.succeed([]),
-    },
-    artifacts: {
-      readMetadata: () =>
-        Effect.succeed({ status: 'valid', metadata: { harnessSessionId: 'harness-5' } }),
+      writeInput: () =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          Effect.sync(() => {
+            seededAt ??= now;
+          }),
+        ),
     },
   } as unknown as AgentDeps;
 
@@ -289,19 +457,30 @@ function slowStart(options: {
   }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
 }
 
-test('a harness slow to start within the startup budget still spawns', async () => {
-  const { result, deletedPanes, stops } = await slowStart({ startupMs: 12_000 });
+test('a harness slow to become ready within the startup budget still spawns, and is picked up', async () => {
+  const { result, deletedPanes, stops } = await slowStart({ readyMs: 12_000 });
   assert.ok(Result.isSuccess(result), Result.isFailure(result) ? String(result.failure) : '');
+  assert.equal(result.success.harnessSessionId, 'native-5');
   assert.deepEqual(deletedPanes, []);
   assert.deepEqual(stops, []);
 });
 
-test('a spawn that runs out of startup budget closes its pane, stops its agent and says so', async () => {
-  const { result, deletedPanes, stops } = await slowStart({ startupMs: null });
+test('pickup ignores a turn in another incarnation and one opened before the seed', async () => {
+  const { result } = await slowStart({
+    readyMs: 0,
+    // A startup turn the harness opened before the seed, and a turn of an earlier process.
+    turnsAfterSeed: (sentAt) => [turn('pty:42', sentAt - 1), turn('pty:41', sentAt + 5)],
+  });
+  assert.ok(Result.isFailure(result));
+  assert.match(String(result.failure), /to start working on its prompt/);
+});
+
+test('an agent never ready within the startup budget is refused with its code, its pane closed and agent stopped', async () => {
+  const { result, deletedPanes, stops } = await slowStart({ readyMs: null });
   assert.ok(Result.isFailure(result));
   assert.match(
     String(result.failure),
-    /Timed out after 30s waiting for agent session 5 startup output\. Its pane 7 was closed and its agent stopped\./,
+    /agent session 5: the agent has not reported its status \(program_status_unreported\)\. Its pane 7 was closed and its agent stopped\./,
   );
   assert.deepEqual(deletedPanes, [7]);
   assert.deepEqual(stops, [42]);
@@ -309,7 +488,7 @@ test('a spawn that runs out of startup budget closes its pane, stops its agent a
 
 test('a placement check still undecided at the deadline leaves cleanup to the spawn', async () => {
   const { result, deletedPanes, stops } = await slowStart({
-    startupMs: 0,
+    readyMs: 0,
     stallPlacement: true,
   });
   assert.ok(Result.isFailure(result));
@@ -323,7 +502,7 @@ test('a placement check still undecided at the deadline leaves cleanup to the sp
 
 test('a closed pane is not reported as a stopped agent when the stop fails', async () => {
   const { result } = await slowStart({
-    startupMs: null,
+    readyMs: null,
     stopAfterClose: { kind: 'stop_failed', cause: new Error('the backend refused the signal') },
   });
   assert.ok(Result.isFailure(result));
@@ -332,4 +511,161 @@ test('a closed pane is not reported as a stopped agent when the stop fails', asy
     /Its pane 7 was closed, but its process 42 could not be stopped: the backend refused the signal/,
   );
   assert.doesNotMatch(String(result.failure), /agent stopped/);
+});
+
+test('a Codex seed is written only after a full second of quiet idle, and a report racing the write refuses it once as agent_busy', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'isagi-codex-admission-'));
+  const folder = join(root, 'sessions', 'agent-sessions', '5');
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(folder, 'harness.json'),
+    `${JSON.stringify({ schemaVersion: 2, createdAt: '2026-11-29T21:00:00.000Z' })}\n`,
+    { mode: 0o600 },
+  );
+  const base = Date.UTC(2026, 10, 29, 21);
+  const at = (seconds: number) => new Date(base + seconds * 1000).toISOString();
+  const recordPath = join(folder, 'program-status.jsonl');
+  const report = (seconds: number, payload: string) =>
+    appendFileSync(
+      recordPath,
+      `${JSON.stringify({ schemaVersion: 1, receivedAt: at(seconds), ptyProcessId: 1, report: payload })}\n`,
+    );
+  report(0, 'state=idle:app=codex');
+  // The capture's clock: 0.5 s for the first reads, then past the quiet second.
+  let snapshots = 0;
+  let version = 1;
+  let capturedAt = 0;
+  const target: HarnessObservationTarget = {
+    agentSessionId: 5,
+    harness: 'codex',
+    cwd: '/repo',
+    activeExecution: {
+      kind: 'pty',
+      incarnation: 'pty:1',
+      ptyProcessId: 1,
+      status: 'running',
+      statusReason: null,
+      since: at(0),
+    },
+  };
+  const attempts: { readonly capturedAt: number; readonly conditional: boolean }[] = [];
+  try {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const observations = yield* AgentObservations;
+        const deps = {
+          agents: {
+            withRunningTerminal: <A, E, R>(
+              _id: number,
+              _generation: number,
+              use: (ptyProcessId: number) => Effect.Effect<A, E, R>,
+            ) => use(1),
+          },
+          observations,
+          pty: {
+            writeInput: (input: { readonly ifCaptureAt?: { readonly version: number } }) =>
+              Effect.suspend(() => {
+                attempts.push({ capturedAt, conditional: input.ifCaptureAt !== undefined });
+                // Codex reports `working` between the decision and the write: the capture moved on.
+                report(1.3, 'state=working:app=codex');
+                version += 1;
+                return input.ifCaptureAt !== undefined && input.ifCaptureAt.version !== version
+                  ? Effect.fail(
+                      new PtyWriteError({
+                        ptyProcessId: 1,
+                        reason: 'capture_advanced',
+                        cause: null,
+                      }),
+                    )
+                  : Effect.void;
+              }),
+          },
+        } as unknown as AgentDeps;
+        return yield* Effect.result(
+          admitPrompt(deps, {
+            agentSessionId: 5,
+            generation: 1,
+            harness: 'codex',
+            cwd: '/repo',
+            text: 'Seed.',
+            deadline: Date.now() + 5_000,
+          }),
+        );
+      }).pipe(
+        Effect.provide(
+          agentObservationsTestLayer({
+            dataRoot: root,
+            targets: () => [target],
+            snapshot: () => {
+              snapshots += 1;
+              capturedAt = snapshots <= 3 ? 0.5 : 1.2;
+              return { version, durableBytes: 0, pendingLoss: 0, at: at(capturedAt) };
+            },
+          }),
+        ),
+        Effect.scoped,
+      ),
+    );
+    assert.ok(Result.isFailure(result));
+    assert.match(String(result.failure), /\(agent_busy\)/);
+    // One conditional attempt, made only once the capture had passed the quiet second; no retry, no Enter.
+    assert.deepEqual(attempts, [{ capturedAt: 1.2, conditional: true }]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a PTY swapped behind the same generation is decided on its own evidence, never the previous PTY's", async () => {
+  for (const nextReady of [false, true]) {
+    let running = 41;
+    const reads: number[] = [];
+    const writes: {
+      readonly ptyProcessId: number;
+      readonly ifCaptureAt?: ProgramStatusSnapshot;
+    }[] = [];
+    const deps = {
+      agents: {
+        withRunningTerminal: <A, E, R>(
+          _id: number,
+          _generation: number,
+          use: (ptyProcessId: number) => Effect.Effect<A, E, R>,
+        ) => Effect.suspend(() => use(running)),
+      },
+      observations: {
+        terminalAdmission: (_session: unknown, ptyProcessId: number) =>
+          Effect.sync(() => {
+            reads.push(ptyProcessId);
+            // PTY A is ready during the wait; the session's running PTY becomes B before the decision.
+            if (ptyProcessId === 41) {
+              running = 42;
+              return ready('idle', snapshot(1));
+            }
+            return nextReady ? ready('idle', snapshot(7)) : notReady('unknown');
+          }),
+      },
+      pty: {
+        writeInput: (input: {
+          readonly ptyProcessId: number;
+          readonly ifCaptureAt?: ProgramStatusSnapshot;
+        }) => Effect.sync(() => void writes.push(input)),
+      },
+    } as unknown as AgentDeps;
+    const result = await onTestClock(admit(deps), 1_000);
+    assert.deepEqual(reads, [41, 42]);
+    if (!nextReady) {
+      assert.match(refusal(result), /\(agent_not_ready\)/);
+      assert.deepEqual(writes, []);
+    } else {
+      assert.ok(Result.isSuccess(result), refusal(result));
+      assert.equal(result.success.incarnation, 'pty:42');
+      // Every write went to B, and the conditional one on B's own snapshot.
+      assert.deepEqual(
+        writes.map((write) => [write.ptyProcessId, write.ifCaptureAt?.version ?? null]),
+        [
+          [42, 7],
+          [42, null],
+        ],
+      );
+    }
+  }
 });

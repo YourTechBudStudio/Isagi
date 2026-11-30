@@ -2,7 +2,26 @@ import { join } from 'node:path';
 
 import type { AgentHarness } from '@isagi/shared/contracts';
 
-import type { ApprovedHostEnvironment, HarnessDocsTargetResolution } from './definition-types.js';
+/** The host environment variables the harness inventory may read: home and PATH, and each harness's config root. */
+export const approvedHostEnvironmentKeys = [
+  'HOME',
+  'PATH',
+  'PI_CODING_AGENT_DIR',
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
+] as const;
+
+export type ApprovedHostEnvironmentKey = (typeof approvedHostEnvironmentKeys)[number];
+export type ApprovedHostEnvironment = Readonly<Partial<Record<ApprovedHostEnvironmentKey, string>>>;
+
+/** Where a harness's `isagi-docs` copy goes, or why that cannot be decided. */
+export type HarnessDocsTargetResolution =
+  | { readonly _tag: 'Resolved'; readonly path: string }
+  | {
+      readonly _tag: 'MissingEnvironmentRoot';
+      readonly harness: AgentHarness;
+      readonly required: 'HOME';
+    };
 
 export function resolveDocsTarget(input: {
   readonly harness: AgentHarness;
@@ -24,35 +43,4 @@ export function resolveDocsTarget(input: {
     _tag: 'Resolved',
     path: join(home, ...input.defaultSegments, ...input.targetSegments),
   };
-}
-
-function resolveOpenCodeDocsPath(
-  environment: ApprovedHostEnvironment,
-  targetSegments: readonly string[],
-): HarnessDocsTargetResolution {
-  const configuredRoot = environment.OPENCODE_CONFIG_DIR;
-  if (configuredRoot) {
-    return { _tag: 'Resolved', path: join(configuredRoot, ...targetSegments) };
-  }
-  const configRoot = environment.XDG_CONFIG_HOME;
-  if (configRoot) {
-    return {
-      _tag: 'Resolved',
-      path: join(configRoot, 'opencode', ...targetSegments),
-    };
-  }
-  const home = environment.HOME;
-  if (!home) return { _tag: 'MissingEnvironmentRoot', harness: 'opencode', required: 'HOME' };
-  return {
-    _tag: 'Resolved',
-    path: join(home, '.config', 'opencode', ...targetSegments),
-  };
-}
-
-export function resolveOpenCodeDocsTarget(environment: ApprovedHostEnvironment) {
-  return resolveOpenCodeDocsPath(environment, ['skills', 'isagi-docs']);
-}
-
-export function resolveOpenCodeDocsLegacyTarget(environment: ApprovedHostEnvironment) {
-  return resolveOpenCodeDocsPath(environment, ['commands', 'isagi-docs.md']);
 }

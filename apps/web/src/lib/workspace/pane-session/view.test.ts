@@ -15,6 +15,7 @@ import {
   claimInputForSession,
   derivePaneAttachmentIntent,
   derivePaneView,
+  isLaunchBlockCode,
   ptyPaneSession,
   type PaneConnectionSnapshot,
   type PtyPaneSession,
@@ -44,6 +45,7 @@ function agentSession(overrides: {
     statusReason: null,
     recoveryAction: overrides.recoveryAction,
     interaction: { mode: 'terminal', generation: 0, fluidcast: 'unavailable' },
+    newline: '\n',
     status: overrides.status,
     processIncarnation: null,
     diagnosticCode: overrides.diagnosticCode ?? null,
@@ -223,8 +225,12 @@ describe('derivePaneView', () => {
       );
     });
 
-    it('routes onboarding and config blocks to the close-only state too', () => {
-      for (const reason of ['onboarding_incomplete', 'config_invalid'] as const) {
+    it('routes onboarding, config and unavailable-harness blocks to the close-only state too', () => {
+      for (const reason of [
+        'onboarding_incomplete',
+        'config_invalid',
+        'harness_unavailable',
+      ] as const) {
         assert.deepEqual(
           derivePaneView(
             agentSession({ status: 'failed', recoveryAction: 'relaunch_fresh' }),
@@ -420,5 +426,14 @@ describe('claimInputForSession', () => {
       expectedInteractionGeneration: 6,
       expectedProcessIncarnation: 'pty:4',
     });
+  });
+});
+
+describe('isLaunchBlockCode', () => {
+  it('recognises every contract launch-block reason, including harness_unavailable', () => {
+    assert.equal(isLaunchBlockCode('harness_unavailable'), true);
+    assert.equal(isLaunchBlockCode('harness_disabled'), true);
+    assert.equal(isLaunchBlockCode('session_not_found'), false);
+    assert.equal(isLaunchBlockCode(null), false);
   });
 });

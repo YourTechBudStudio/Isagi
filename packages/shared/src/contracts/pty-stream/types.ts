@@ -54,6 +54,7 @@ export const ptyStreamKnownErrorCodeSchema = Schema.Literals([
   'harness_missing',
   'harness_incompatible',
   'harness_probe_failed',
+  'harness_unavailable',
   'session_already_attached',
   'session_attachment_moved',
   'stream_superseded',

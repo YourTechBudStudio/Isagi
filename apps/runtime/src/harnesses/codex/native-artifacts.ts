@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import BetterSqlite from 'better-sqlite3';
 import { Effect } from 'effect';
 
+import type { AgentHarness } from '@isagi/shared/contracts';
+
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
-import type { HarnessObservationRecord } from '../projection.js';
 
 /**
  * The owning agent session, for a support log, or nothing.
@@ -70,7 +71,10 @@ export function locateCodexRolloutPaths(input: {
 }
 
 export function hookCodexRolloutPaths(
-  streams: readonly [harnessSessionId: string, records: readonly HarnessObservationRecord[]][],
+  streams: readonly [
+    harnessSessionId: string,
+    records: readonly { readonly harness: AgentHarness; readonly event: unknown }[],
+  ][],
 ) {
   const paths: CodexRolloutPath[] = [];
   const seen = new Set<string>();

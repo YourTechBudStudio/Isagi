@@ -13,6 +13,7 @@ import { PaneTerminal } from '../../src/routes/workspace/PaneTerminal.js';
 import type { AnsiRecipe } from './ansi.js';
 import {
   createInstrumentedEnvironment,
+  FIXTURE_AGENT_NEWLINE,
   FIXTURE_PROCESS_INCARNATION,
   type FixtureTerminalState,
 } from './instrumentation.js';
@@ -364,7 +365,12 @@ function FixtureTerminal(input: {
     },
     onStaleProjection: () => undefined,
     onMilestone: instrumentation.observeMilestone,
-    ...(identityKind === 'agent_session' ? { onCustomKey: sendAgentComposerNewline } : {}),
+    ...(identityKind === 'agent_session'
+      ? {
+          onCustomKey: (event: KeyboardEvent, sendInput: (data: string) => void) =>
+            sendAgentComposerNewline(event, sendInput, FIXTURE_AGENT_NEWLINE),
+        }
+      : {}),
   });
   return (
     <article

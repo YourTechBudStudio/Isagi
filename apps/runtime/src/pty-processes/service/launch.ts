@@ -34,6 +34,7 @@ import {
   type PtyPendingExits,
   type PtyReservations,
 } from './lifecycle.js';
+import { createProgramStatusCapture, type ProgramStatusCapture } from './program-status.js';
 import type { PtyPersistenceRetry } from './retry.js';
 import { prepareShellIntegration } from './shell-integration.js';
 import type { ShellIntegrationConfig } from './shell-integration.js';
@@ -67,6 +68,11 @@ export interface PtyLaunchDependencies {
    * succeeds and removed when the process's supervisor ends, so no filter outlives its incarnation.
    */
   readonly terminalQueryFilters: Map<number, TerminalQueryFilter>;
+  /**
+   * Each live process's OSC 7501 capture, for a launch that set `programStatus`. Registered and removed exactly like
+   * its filter, so `programStatusSnapshot` is null once the incarnation ends.
+   */
+  readonly programStatusCaptures: Map<number, ProgramStatusCapture>;
 }
 
 type PtyAllocationPhase = 'allocated' | 'starting' | 'settled' | 'abandoned';
@@ -210,9 +216,13 @@ function startAllocation(
 
       const terminalQueries = createTerminalQueryFilter(
         terminalPalette[(yield* deps.config.get).appearance.theme],
+        { programStatus: input.programStatus !== undefined },
       );
+      const programStatus = input.programStatus
+        ? createProgramStatusCapture({ ptyProcessId, recordPath: input.programStatus.recordPath })
+        : null;
       const spawned = yield* restore(
-        spawnBackendProcess(prepared.success, metadata, terminalQueries),
+        spawnBackendProcess(prepared.success, metadata, terminalQueries, programStatus),
       ).pipe(
         Effect.result,
         Effect.onInterrupt(() => cleanupCancelledSpawn(deps, ptyProcessId)),
@@ -225,6 +235,7 @@ function startAllocation(
       // Uninterruptible since the spawn returned, so a live process always gets its supervisor, and the supervisor's
       // end always removes the filter registered here. Events the process produced before this point wait in its queue.
       deps.terminalQueryFilters.set(ptyProcessId, terminalQueries);
+      if (programStatus) deps.programStatusCaptures.set(ptyProcessId, programStatus);
       yield* superviseProcess(deps, ptyProcessId, spawned.success.events);
 
       // Past this point nothing is load-bearing for ownership: the process is
@@ -286,6 +297,9 @@ function prepareLaunch(
       ...input.envOverrides,
       ...(input.envForProcess ? yield* input.envForProcess({ ptyProcessId }) : {}),
     };
+    // Last, so neither the login-shell baseline nor an override can reintroduce a removed name. This governs only the
+    // environment handed to spawn; a login shell's own profile could still export it.
+    for (const name of input.envRemove ?? []) delete processEnvironment[name];
     const backendCommand = shellLaunchCommand({ launch: input, env: processEnvironment });
     if (backendCommand.fallback) {
       yield* Effect.logWarning('User-shell PTY launch fell back to a direct command').pipe(
@@ -359,6 +373,7 @@ function spawnBackendProcess(
   prepared: PreparedLaunch,
   metadata: PtyProcessLaunchMetadata,
   terminalQueries: TerminalQueryFilter,
+  programStatus: ProgramStatusCapture | null,
 ): Effect.Effect<LaunchedBackendSession, PtyStartError> {
   return prepared.backend.launch({
     ptyProcessId: metadata.ptyProcessId,
@@ -371,6 +386,7 @@ function spawnBackendProcess(
     rows: defaultRows,
     logPath: prepared.logPath,
     terminalQueries,
+    programStatus,
   });
 }
 
@@ -396,6 +412,27 @@ function superviseProcess(
         return yield* Effect.logWarning('Failed to append PTY output').pipe(
           Effect.annotateLogs({ cause: describeOperationalCause(event.cause) }),
         );
+      case 'ProgramStatusRecorded':
+        return yield* deps.eventBus.publish({ type: 'pty_program_status_recorded', ptyProcessId });
+      case 'ProgramStatusCaptureFailed':
+        // Logged once per run of losses (the first after a successful append), not per lost report: a broken record
+        // path would otherwise warn on every report. The gap line carries the run's count.
+        if (event.pendingLoss === 1) {
+          yield* Effect.logWarning('Could not record PTY program-status reports').pipe(
+            Effect.annotateLogs({
+              at: event.at,
+              reason: event.reason,
+              ...(event.reason === 'append_failed'
+                ? { cause: describeOperationalCause(event.cause) }
+                : {}),
+            }),
+          );
+        }
+        return yield* deps.eventBus.publish({
+          type: 'pty_program_status_capture_failed',
+          ptyProcessId,
+          at: event.at,
+        });
       case 'Exited':
         yield* deps.foreground.clear(ptyProcessId);
         return yield* handleExit(
@@ -417,7 +454,12 @@ function superviseProcess(
       Stream.runForEach(onProcessEvent),
       // The stream ends after `Exited`, or without one when the process was killed; shutdown interrupts it. Each is
       // the end of this incarnation, so its filter goes with it.
-      Effect.ensuring(Effect.sync(() => deps.terminalQueryFilters.delete(ptyProcessId))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          deps.terminalQueryFilters.delete(ptyProcessId);
+          deps.programStatusCaptures.delete(ptyProcessId);
+        }),
+      ),
       Effect.annotateLogs({ ptyProcessId }),
     ),
   ).pipe(Effect.asVoid);

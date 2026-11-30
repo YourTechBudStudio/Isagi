@@ -5,8 +5,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { eq } from 'drizzle-orm';
-import { Effect, Fiber, Result } from 'effect';
+import { Effect, Fiber, Result, Schema } from 'effect';
 
+import { surfaceDetailSchema } from '@isagi/shared/contracts';
+
+import { AgentObservations } from '../../../harnesses/index.js';
 import { RuntimeDatabase } from '../../../platform/persistence/index.js';
 import type { AgentSessionService } from '../../agent-sessions/service.js';
 import { SurfaceError, SurfaceService } from '../../index.js';
@@ -461,3 +464,78 @@ function insertOrphanTerminalSession(worktreeId: number) {
     });
   });
 }
+
+test('an OpenCode session row maps and renders: valid marker, resumable, idle, and its pane projection decodes', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-opencode-row-'));
+  try {
+    const output = await Effect.runPromise(
+      Effect.gen(function* () {
+        const worktreeId = yield* insertWorktree('/repo/isagi');
+        const surfaces = yield* SurfaceService;
+        const surface = yield* surfaces.createSinglePaneSurface({
+          worktreeId,
+          titleBase: 'OpenCode',
+        });
+        const agentSessionId = yield* insertAgentSessionForWorktree({
+          worktreeId,
+          paneId: surface.paneId,
+          harness: 'opencode',
+        });
+        const observations = yield* AgentObservations;
+        const view = yield* observations.view(agentSessionId);
+        const conversation = yield* Effect.flip(
+          observations.readConversation({
+            id: agentSessionId,
+            harness: 'opencode',
+            cwd: '/repo/isagi',
+          }),
+        );
+        const [row] = yield* (yield* SurfaceRepository).listAgentSessionsForPanes([surface.paneId]);
+        const detail = yield* surfaces.getSurfaceDetail(surface.surfaceId);
+        return { view, conversation, row, detail };
+      }).pipe(Effect.provide(testLayer(dataRoot))),
+    );
+
+    assert.deepEqual(
+      {
+        marker: output.view.marker.status,
+        resumeHint: output.view.resumeHint,
+        attention: output.view.attention,
+        ready: output.view.ready,
+        turns: output.view.turns,
+        gaps: output.view.gaps,
+      },
+      {
+        marker: 'valid',
+        resumeHint: { _tag: 'resume' },
+        attention: 'idle',
+        ready: false,
+        turns: [],
+        gaps: [],
+      },
+    );
+    assert.equal(output.conversation.reason, 'harness_unavailable');
+    // The pane's projection decodes against the shared contract.
+    const decoded = Schema.decodeUnknownSync(surfaceDetailSchema)(
+      JSON.parse(JSON.stringify(output.detail)),
+    );
+    const session = decoded.panes[0]?.session;
+    assert.equal(session?.kind, 'agent_session');
+    assert.equal(session?.kind === 'agent_session' && session.agentSession.harness, 'opencode');
+    // The session row the projection is mapped from.
+    assert.deepEqual(
+      {
+        marker: output.row?.marker,
+        resumeHint: output.row?.resumeHint,
+        nativeSessionId: output.row?.nativeSessionIdForDiagnostics,
+      },
+      {
+        marker: { status: 'valid', diagnostic: null },
+        resumeHint: { _tag: 'resume' },
+        nativeSessionId: null,
+      },
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});

@@ -1,21 +1,21 @@
-import { statSync } from 'node:fs';
-
 import { Cause, Effect } from 'effect';
 
 import type { SplitPaneDirection, SurfaceLayoutNode } from '@isagi/shared/contracts';
 
 import type { AgentSessionService, SurfaceService } from '../../environment/index.js';
 import {
-  getConversationHistory as readConversationHistory,
-  HarnessLedgerObserver,
-  type AgentSessionArtifacts,
+  harnessInput,
+  ptyIncarnation,
+  type AgentObservations,
+  type Incarnation,
+  type TurnRef,
 } from '../../harnesses/index.js';
-import type { HarnessConversationTurn } from '../../harnesses/index.js';
 import { describeOperationalCause, diagnosticPhase } from '../../platform/diagnostics/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import type { PtyService } from '../../pty-processes/index.js';
 import type {
   AgentPort,
+  AgentTurnHistory,
   AgentReadError,
   AgentSendError,
   AgentSpawnError,
@@ -23,40 +23,30 @@ import type {
 import { WorkflowOperationFailed, type WorkflowEngineError } from '../errors.js';
 import { errorMessage } from '../state/pure.js';
 import type { WorkflowAgentHarness, WorkflowConversationMessage } from '../types.js';
-import { hasInFlightTurn } from '../waits/latest-turn.js';
 
 /**
  * The agent-session side effects a node function can perform: spawn a session in a new pane, send
  * it a prompt, close a pane, read its conversation.
  *
- * Owner calls only. The operation log around them lives in `context.ts`. The seed timing constants
- * are load-bearing against real harness TUIs and are unchanged from the original implementation.
+ * Owner calls only. The operation log around them lives in `context.ts`. A prompt is admitted only
+ * when the receiving terminal is ready and not busy (A §11.2): no fixed delay, no re-sent submit.
  */
 
 export interface AgentDeps {
   readonly agents: AgentSessionService['Service'];
   readonly surfaces: SurfaceService['Service'];
   readonly pty: PtyService['Service'];
-  readonly artifacts: AgentSessionArtifacts['Service'];
-  readonly observer: HarnessLedgerObserver['Service'];
+  readonly observations: AgentObservations['Service'];
 }
 
-/** How long a spawn may take from launching its agent to the harness accepting the seed prompt. */
+/** How long a spawn may take from launching its agent to the harness picking up the seed prompt. */
 export const spawnStartupTimeoutMs = 30_000;
-const metadataInitialDelayMs = 100;
-const metadataMaxDelayMs = 1_000;
-// Seed-prompt timing uses fixed delays rather than waiting for the TUI to quiesce: animated harness
-// TUIs never go quiet. Wait for the first startup output, let the TUI settle, send the seed, then
-// submit. A too-early submit fails loudly: the harness session id never appears and the spawn times
-// out.
-const startupPollMs = 100;
-const startupSettleMs = 500;
-const spawnSeedPromptDelayMs = 500;
-const promptSubmitDelayMs = 250;
-const submitRetryIntervalMs = 1_500;
-const submitRetryLimit = 2;
+/** How long a send waits for its agent to become ready before refusing. */
+export const sendReadyTimeoutMs = 30_000;
+/** How often admission and pickup re-read observation while they wait. */
+const pollMs = 100;
 
-/** The live agent port: owner calls into agent sessions, surfaces, PTYs and the harness observer. */
+/** The live agent port: owner calls into agent sessions, surfaces, PTYs and observation. */
 export function makeAgentPort(deps: AgentDeps): AgentPort {
   return {
     spawn: (input) => spawnAgentSession(deps, input),
@@ -65,10 +55,11 @@ export function makeAgentPort(deps: AgentDeps): AgentPort {
     harnessOf: (agentSessionId) =>
       Effect.map(deps.agents.get(agentSessionId), (session) => session.harness),
     conversation: (agentSessionId, turn) => conversationHistory(deps, agentSessionId, turn),
-    turnEdges: (agentSessionId, refresh) =>
-      refresh
-        ? deps.observer.refreshTurnEdges(agentSessionId)
-        : deps.observer.getTurnEdges(agentSessionId),
+    turns: (agentSessionId, refresh) =>
+      (refresh
+        ? deps.observations.refresh(agentSessionId)
+        : deps.observations.view(agentSessionId)
+      ).pipe(Effect.map((view): AgentTurnHistory => ({ turns: view.turns, gaps: view.gaps }))),
     isAlive: (agentSessionId) =>
       deps.agents.isControllerLive(agentSessionId).pipe(Effect.orElseSucceed(() => false)),
   };
@@ -99,7 +90,7 @@ export function spawnAgentSession(
     readonly agentSessionId: number;
     readonly paneId: number;
     readonly sentAt: string;
-    readonly harnessSessionId: string;
+    readonly harnessSessionId: string | null;
   },
   AgentSpawnError
 > {
@@ -180,21 +171,13 @@ export function spawnAgentSession(
   });
 }
 
-type SpawnPhase =
-  | 'record_session'
-  | 'launch'
-  | 'observer'
-  | 'startup_output'
-  | 'seed'
-  | 'harness_session_id';
+type SpawnPhase = 'record_session' | 'launch' | 'seed' | 'pickup';
 
 const spawnPhaseWait: Record<SpawnPhase, string> = {
   record_session: 'to be recorded',
   launch: 'to start',
-  observer: 'to be observed',
-  startup_output: 'startup output',
-  seed: 'to receive its prompt',
-  harness_session_id: 'to accept its prompt',
+  seed: 'to become ready for its prompt',
+  pickup: 'to start working on its prompt',
 };
 
 /**
@@ -223,6 +206,7 @@ function startSpawnedSession(
 ) {
   return Effect.gen(function* () {
     const { agentSessionId, paneId } = session;
+    const startedAt = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
     yield* input.onCreated({ paneId, agentSessionId });
 
     ownership.phase = 'launch';
@@ -246,38 +230,30 @@ function startSpawnedSession(
       ownership.state = 'decided';
     });
 
-    ownership.phase = 'observer';
-    yield* waitForObserverInitialization(deps.observer, agentSessionId);
-    ownership.phase = 'startup_output';
-    yield* diagnosticPhase(
-      'workflow.spawn.await_startup_output',
-      { ...session, ptyProcessId },
-      waitForPtyStartupOutput(deps.pty, ptyProcessId),
-    );
     ownership.phase = 'seed';
-    yield* Effect.sleep(`${spawnSeedPromptDelayMs} millis`);
-    if (yield* isTurnInFlight(deps.observer, agentSessionId)) {
-      return yield* Effect.fail(
-        new WorkflowOperationFailed({
-          message: `Cannot seed agent session ${agentSessionId}: a turn is already in flight.`,
-        }),
-      );
-    }
-    // Captured immediately before the PTY write: the latest-turn rule looks for turns that started
-    // at or after this instant.
-    const sentAt = new Date().toISOString();
-    yield* diagnosticPhase(
+    const generation = yield* deps.agents.requireTerminalMode(agentSessionId);
+    const { cwd } = yield* deps.agents.get(agentSessionId);
+    const admitted = yield* diagnosticPhase(
       'workflow.spawn.inject_seed',
       { ...session, ptyProcessId },
-      writePromptToPty(deps.pty, ptyProcessId, input.prompt),
+      admitPrompt(deps, {
+        agentSessionId,
+        generation,
+        harness: session.harness,
+        cwd,
+        text: input.prompt,
+        // Just inside the spawn's own budget, so a never-ready agent is refused with its code
+        // (`agent_not_ready` or `program_status_unreported`) rather than a bare timeout.
+        deadline: startedAt + spawnStartupTimeoutMs - 2 * pollMs,
+      }),
     );
-    ownership.phase = 'harness_session_id';
+    ownership.phase = 'pickup';
     const harnessSessionId = yield* diagnosticPhase(
-      'workflow.spawn.await_harness_session_id',
+      'workflow.spawn.await_pickup',
       { ...session, ptyProcessId },
-      waitForHarnessSessionId(deps, { ptyProcessId, agentSessionId }),
+      waitForPickup(deps, agentSessionId, admitted),
     );
-    return { agentSessionId, paneId, sentAt, harnessSessionId };
+    return { agentSessionId, paneId, sentAt: admitted.sentAt, harnessSessionId };
   });
 }
 
@@ -393,38 +369,158 @@ function requireSpawnPlacement(
 }
 
 /**
- * Sends a prompt into an existing session's terminal. Refused while a turn is in flight, and while
- * the agent is not in terminal mode (Fluidcast controls it, or its switch to Fluidcast failed).
+ * Sends a prompt into an existing session's terminal, through admission: refused while the agent
+ * is busy, and while it is not in terminal mode (Fluidcast controls it, or its switch to Fluidcast
+ * failed). There is no pickup wait: the wait that follows finds the turn (A §11.2).
  */
 export function sendAgentPrompt(
   deps: AgentDeps,
   input: { readonly agentSessionId: number; readonly prompt: string },
 ): Effect.Effect<{ readonly agentSessionId: number; readonly sentAt: string }, AgentSendError> {
   return Effect.gen(function* () {
-    // The unsupported-mode gate: before observer waiting, the PTY lookup and writing.
+    // The unsupported-mode gate: before admission reads anything.
     const generation = yield* deps.agents.requireTerminalMode(input.agentSessionId);
-    yield* waitForObserverInitialization(deps.observer, input.agentSessionId);
-    if (yield* isTurnInFlight(deps.observer, input.agentSessionId)) {
-      return yield* Effect.fail(
-        new WorkflowOperationFailed({
-          message: `Cannot send a prompt into agent session ${input.agentSessionId}: a turn is already in flight.`,
-        }),
-      );
-    }
-    // The lookup and both writes under the agent's lock, refused if the controller changed
-    // meanwhile, so a switch can never land between them.
-    const sentAt = yield* deps.agents.withRunningTerminal(
-      input.agentSessionId,
+    const session = yield* deps.agents.get(input.agentSessionId);
+    const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+    const admitted = yield* admitPrompt(deps, {
+      agentSessionId: input.agentSessionId,
       generation,
+      harness: session.harness,
+      cwd: session.cwd,
+      text: input.prompt,
+      deadline: now + sendReadyTimeoutMs,
+    });
+    return { agentSessionId: input.agentSessionId, sentAt: admitted.sentAt };
+  });
+}
+
+export type AdmissionRefusal =
+  | 'agent_not_ready'
+  | 'agent_busy'
+  | 'capture_gap'
+  | 'program_status_unreported'
+  | 'harness_unavailable';
+
+const refusalReasons: Record<AdmissionRefusal, string> = {
+  agent_not_ready: 'the agent has not become ready for input',
+  agent_busy: 'the agent is working',
+  capture_gap: "part of the agent's status was lost, so whether it is busy is unknown",
+  program_status_unreported: 'the agent has not reported its status',
+  harness_unavailable: 'its agent harness is not available in this version',
+};
+
+function admissionRefused(agentSessionId: number, code: AdmissionRefusal) {
+  return new WorkflowOperationFailed({
+    message: `Cannot send a prompt into agent session ${agentSessionId}: ${refusalReasons[code]} (${code}).`,
+  });
+}
+
+/**
+ * Admission (program design §13.2). Waits for readiness only, polling with the agent lock held for
+ * each short read, then decides and writes in one step under the lock, from the receiving PTY's own
+ * lines: a busy agent (`working` or `blocked`) is refused at once, never queued. The first write is
+ * conditional on the capture not having advanced since the decision; if it has, that is `agent_busy`,
+ * with no retry. Returns the runtime-clock `sentAt` and the receiving incarnation.
+ */
+export function admitPrompt(
+  deps: AgentDeps,
+  input: {
+    readonly agentSessionId: number;
+    readonly generation: number;
+    readonly harness: WorkflowAgentHarness;
+    readonly cwd: string;
+    readonly text: string;
+    /** Epoch milliseconds after which a not-yet-ready agent is refused. */
+    readonly deadline: number;
+  },
+): Effect.Effect<{ readonly sentAt: string; readonly incarnation: Incarnation }, AgentSendError> {
+  const session = { id: input.agentSessionId, harness: input.harness, cwd: input.cwd };
+  const read = (ptyProcessId: number) => deps.observations.terminalAdmission(session, ptyProcessId);
+  const awaitReady = (sawReport: boolean): Effect.Effect<void, AgentSendError> =>
+    Effect.gen(function* () {
+      const admission = yield* deps.agents.withRunningTerminal(
+        input.agentSessionId,
+        input.generation,
+        read,
+      );
+      if (admission.live.ready) return;
+      const reported = sawReport || admission.live.activity !== 'unknown';
+      const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+      if (now >= input.deadline) {
+        return yield* admissionRefused(
+          input.agentSessionId,
+          reported ? 'agent_not_ready' : 'program_status_unreported',
+        );
+      }
+      yield* Effect.sleep(`${pollMs} millis`);
+      return yield* awaitReady(reported);
+    });
+
+  return Effect.gen(function* () {
+    yield* awaitReady(false);
+    return yield* deps.agents.withRunningTerminal(
+      input.agentSessionId,
+      input.generation,
       (ptyProcessId) =>
         Effect.gen(function* () {
-          // Captured immediately before the write, as the turn's lower bound.
-          const writeStartedAt = new Date().toISOString();
-          yield* writePromptToPty(deps.pty, ptyProcessId, input.prompt);
-          return writeStartedAt;
+          const { snapshot, live } = yield* read(ptyProcessId);
+          if (snapshot === null)
+            return yield* admissionRefused(input.agentSessionId, 'program_status_unreported');
+          if (!live.ready) return yield* admissionRefused(input.agentSessionId, 'agent_not_ready');
+          if (live.activity === 'working' || live.activity === 'blocked')
+            return yield* admissionRefused(input.agentSessionId, 'agent_busy');
+          if (live.activity === 'unknown')
+            return yield* admissionRefused(input.agentSessionId, 'capture_gap');
+          const encoding = harnessInput(input.harness);
+          if (encoding === null)
+            return yield* admissionRefused(input.agentSessionId, 'harness_unavailable');
+          const [first, ...rest] = encoding.prepareInput(input.text);
+          // The runtime's clock, captured just before the first write: the lower bound of the turn.
+          const sentAt = new Date(
+            yield* Effect.clockWith((clock) => clock.currentTimeMillis),
+          ).toISOString();
+          if (first !== undefined && 'write' in first) {
+            yield* deps.pty
+              .writeInput({ ptyProcessId, data: first.write, ifCaptureAt: snapshot })
+              .pipe(
+                // The capture moved between the decision and the write: something reported, so the
+                // agent may be busy. Refused once, with no retry.
+                Effect.mapError((error) =>
+                  error._tag === 'PtyWriteError' && error.reason === 'capture_advanced'
+                    ? admissionRefused(input.agentSessionId, 'agent_busy')
+                    : error,
+                ),
+              );
+          }
+          for (const step of rest) {
+            if ('pauseMs' in step) yield* Effect.sleep(`${step.pauseMs} millis`);
+            else yield* deps.pty.writeInput({ ptyProcessId, data: step.write });
+          }
+          return { sentAt, incarnation: ptyIncarnation(ptyProcessId) };
         }),
     );
-    return { agentSessionId: input.agentSessionId, sentAt };
+  });
+}
+
+/**
+ * Pickup (program design §13.3): the seed is picked up once a turn starts in the receiving
+ * incarnation at or after `sentAt`. A turn a report opened before the seed never counts. Returns the
+ * diagnostic native session ID, which may still be null.
+ */
+function waitForPickup(
+  deps: AgentDeps,
+  agentSessionId: number,
+  admitted: { readonly sentAt: string; readonly incarnation: Incarnation },
+): Effect.Effect<string | null> {
+  const sentAt = Date.parse(admitted.sentAt);
+  return Effect.gen(function* () {
+    const view = yield* deps.observations.view(agentSessionId);
+    const picked = view.turns.some(
+      (turn) => turn.incarnation === admitted.incarnation && Date.parse(turn.startedAt) >= sentAt,
+    );
+    if (picked) return view.description.nativeSessionId;
+    yield* Effect.sleep(`${pollMs} millis`);
+    return yield* waitForPickup(deps, agentSessionId, admitted);
   });
 }
 
@@ -435,19 +531,24 @@ export function closePane(
   return deps.surfaces.deleteSurfacePane(input).pipe(Effect.asVoid);
 }
 
-/** The session's conversation: its latest one, or one turn's when `turn` is given. */
+/** The session's conversation: its latest one, or one turn's reply when `turn` is given. */
 export function conversationHistory(
   deps: AgentDeps,
   agentSessionId: number,
-  turn?: HarnessConversationTurn,
+  turn?: TurnRef,
 ): Effect.Effect<readonly WorkflowConversationMessage[], AgentReadError> {
   return Effect.gen(function* () {
     const session = yield* deps.agents.get(agentSessionId);
-    const harnessSessionId =
-      turn?.harnessSessionId ?? (yield* harnessSessionIdOf(deps.artifacts, agentSessionId));
-    return yield* readConversationHistory({ ...session, harnessSessionId }, turn).pipe(
-      Effect.provideService(HarnessLedgerObserver, deps.observer),
-    );
+    return yield* deps.observations
+      .readConversation({ id: session.id, harness: session.harness, cwd: session.cwd }, turn)
+      .pipe(
+        Effect.mapError(
+          (unavailable) =>
+            new WorkflowOperationFailed({
+              message: `The conversation of agent session ${agentSessionId} could not be read (${unavailable.reason}).`,
+            }),
+        ),
+      );
   });
 }
 
@@ -478,100 +579,4 @@ function lastLeafPaneId(layout: SurfaceLayoutNode): number {
   const last = layout.children.at(-1);
   if (!last) throw new Error('Cannot choose a spawn split from an empty layout split.');
   return lastLeafPaneId(last);
-}
-
-function writePromptToPty(pty: PtyService['Service'], ptyProcessId: number, text: string) {
-  return Effect.gen(function* () {
-    const normalized = text.replace(/\r\n/g, '\n');
-    yield* pty.writeInput({
-      ptyProcessId,
-      data: `\x1b[200~${normalized}\x1b[201~`,
-    });
-    yield* Effect.sleep(`${promptSubmitDelayMs} millis`);
-    yield* pty.writeInput({ ptyProcessId, data: '\r' });
-  });
-}
-
-function isTurnInFlight(observer: HarnessLedgerObserver['Service'], agentSessionId: number) {
-  return Effect.map(observer.getTurnEdges(agentSessionId), hasInFlightTurn);
-}
-
-function waitForObserverInitialization(
-  observer: HarnessLedgerObserver['Service'],
-  agentSessionId: number,
-): Effect.Effect<void> {
-  return Effect.gen(function* () {
-    if ((yield* observer.getProjection(agentSessionId)) !== undefined) return;
-    yield* Effect.sleep(`${startupPollMs} millis`);
-    return yield* waitForObserverInitialization(observer, agentSessionId);
-  });
-}
-
-function waitForPtyStartupOutput(
-  pty: PtyService['Service'],
-  ptyProcessId: number,
-): Effect.Effect<void, Effect.Error<ReturnType<PtyService['Service']['getAttachmentPlan']>>> {
-  return Effect.gen(function* () {
-    const plan = yield* pty.getAttachmentPlan({ ptyProcessId });
-    const bytes = plan.session.logPath
-      ? yield* Effect.try({
-          try: () => statSync(plan.session.logPath ?? '').size,
-          catch: () => 0,
-        }).pipe(Effect.orElseSucceed(() => 0))
-      : (plan.replayBytes ?? 0);
-    if (bytes > 0) {
-      yield* Effect.sleep(`${startupSettleMs} millis`);
-      return;
-    }
-    yield* Effect.sleep(`${startupPollMs} millis`);
-    return yield* waitForPtyStartupOutput(pty, ptyProcessId);
-  });
-}
-
-function harnessSessionIdOf(artifacts: AgentSessionArtifacts['Service'], agentSessionId: number) {
-  return artifacts.readMetadata(agentSessionId).pipe(
-    Effect.flatMap((metadata) =>
-      metadata.status === 'valid' && metadata.metadata.harnessSessionId
-        ? Effect.succeed(metadata.metadata.harnessSessionId)
-        : Effect.fail(
-            new WorkflowOperationFailed({
-              message: `Agent session ${agentSessionId} has no captured harness session id yet.`,
-            }),
-          ),
-    ),
-  );
-}
-
-/**
- * Poll for the harness session id, re-sending the submit key within bounds. Its appearance is the
- * harness acknowledging the seed prompt.
- */
-function waitForHarnessSessionId(
-  deps: AgentDeps,
-  input: { readonly ptyProcessId: number; readonly agentSessionId: number },
-  delayMs = metadataInitialDelayMs,
-  elapsedMs = 0,
-  retries = 0,
-): Effect.Effect<string, Effect.Error<ReturnType<PtyService['Service']['writeInput']>>> {
-  return Effect.gen(function* () {
-    const metadata = yield* deps.artifacts.readMetadata(input.agentSessionId);
-    if (metadata.status === 'valid' && metadata.metadata.harnessSessionId) {
-      return metadata.metadata.harnessSessionId;
-    }
-    yield* Effect.sleep(`${delayMs} millis`);
-    const elapsed = elapsedMs + delayMs;
-    const retry = retries < submitRetryLimit && elapsed >= (retries + 1) * submitRetryIntervalMs;
-    if (retry)
-      yield* deps.pty.writeInput({
-        ptyProcessId: input.ptyProcessId,
-        data: '\r',
-      });
-    return yield* waitForHarnessSessionId(
-      deps,
-      input,
-      Math.min(delayMs * 2, metadataMaxDelayMs),
-      elapsed,
-      retry ? retries + 1 : retries,
-    );
-  });
 }

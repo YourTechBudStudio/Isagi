@@ -6,7 +6,7 @@ import type {
   TerminalSessionStatusReason,
 } from '@isagi/shared/contracts';
 
-import { ptyIncarnation, type Incarnation } from '../../harnesses/index.js';
+import { ptyIncarnation, type Incarnation, type ResumeHint } from '../../harnesses/index.js';
 import { exitDetail } from '../../pty-processes/index.js';
 import type { AgentControl } from '../agent-sessions/interaction.js';
 import type { DerivedAgentSessionState, DerivedTerminalSessionState } from '../surfaces/types.js';
@@ -21,16 +21,16 @@ export function deriveAgentSessionState(
   control: AgentControl,
 ): DerivedAgentSessionState {
   const process = session.activePtyProcess;
-  if (session.harnessMetadataStatus === 'invalid') {
+  if (session.marker.status === 'invalid') {
     return agentState(
       'failed',
       'harness_metadata_invalid',
       'harness_metadata_invalid',
-      session.harnessMetadataDiagnostic ?? 'Harness metadata is invalid.',
+      session.marker.diagnostic ?? 'Harness metadata is invalid.',
       'create_replacement',
     );
   }
-  if (session.harnessMetadataStatus === 'missing') {
+  if (session.marker.status === 'missing') {
     return agentState(
       'failed',
       'harness_metadata_missing',
@@ -53,46 +53,44 @@ export function deriveAgentSessionState(
   if (!session.activePtyProcessId) {
     return agentState('starting', null, null, null, 'connect_existing');
   }
+  if (process?.status === 'starting' || process?.status === 'running') {
+    return agentState(process.status, null, null, null, 'connect_existing');
+  }
+  // A process that is not running is recovered by a relaunch, which needs a plan: a hint that cannot give one fails
+  // the session with its code. A running or starting session is never failed by its hint.
+  if (session.resumeHint._tag === 'unknown') {
+    return agentState(
+      'failed',
+      session.resumeHint.code,
+      session.resumeHint.code,
+      unknownHintDetail(session.resumeHint.code),
+      'create_replacement',
+    );
+  }
+  const recovery = recoveryFor(session.resumeHint);
   if (!process) {
-    return session.harnessSessionId
-      ? agentState(
-          'failed',
-          'pty_process_missing',
-          'pty_process_missing',
-          'No active PTY process exists for this agent session.',
-          'resume_existing',
-        )
-      : agentState(
-          'failed',
-          'pty_process_missing',
-          'pty_process_missing',
-          'No active PTY process exists for this agent session.',
-          'relaunch_fresh',
-        );
+    return agentState(
+      'failed',
+      'pty_process_missing',
+      'pty_process_missing',
+      'No active PTY process exists for this agent session.',
+      recovery,
+    );
   }
   switch (process.status) {
-    case 'starting':
-    case 'running':
-      return agentState(process.status, null, null, null, 'connect_existing');
     case 'killed':
       return agentState(
         'killed',
         process.statusReason === 'runtime_shutdown' ? 'runtime_shutdown' : 'harness_process_killed',
         null,
         null,
-        session.harnessSessionId ? 'resume_existing' : 'relaunch_fresh',
+        recovery,
       );
     case 'exited':
-      return agentState(
-        'exited',
-        'harness_process_exited',
-        null,
-        exitDetail(process),
-        session.harnessSessionId ? 'resume_existing' : 'relaunch_fresh',
-      );
+      return agentState('exited', 'harness_process_exited', null, exitDetail(process), recovery);
     case 'failed':
       if (process.statusReason === 'backend_launch_failed')
-        return session.harnessSessionId
+        return recovery === 'resume_existing'
           ? agentState(
               'failed',
               'harness_resume_failed',
@@ -113,35 +111,45 @@ export function deriveAgentSessionState(
           'process_attach_failed',
           'pty_process_attach_failed',
           exitDetail(process),
-          session.harnessSessionId ? 'resume_existing' : 'relaunch_fresh',
+          recovery,
         );
       if (
         process.statusReason === 'backend_process_missing' ||
         process.statusReason === 'runtime_ephemeral_lost'
       )
-        return session.harnessSessionId
-          ? agentState(
-              'failed',
-              'pty_process_missing',
-              'pty_process_missing',
-              exitDetail(process),
-              'resume_existing',
-            )
-          : agentState(
-              'failed',
-              'pty_process_missing',
-              'pty_process_missing',
-              exitDetail(process),
-              'relaunch_fresh',
-            );
+        return agentState(
+          'failed',
+          'pty_process_missing',
+          'pty_process_missing',
+          exitDetail(process),
+          recovery,
+        );
       return agentState(
         'failed',
         'harness_process_exited',
         'pty_process_not_running',
         exitDetail(process),
-        session.harnessSessionId ? 'resume_existing' : 'relaunch_fresh',
+        recovery,
       );
   }
+}
+
+/** How a stopped session is recovered under its resume hint. */
+export function recoveryFor(hint: ResumeHint): AgentSessionRecoveryAction {
+  switch (hint._tag) {
+    case 'resume':
+      return 'resume_existing';
+    case 'fresh':
+      return 'relaunch_fresh';
+    case 'unknown':
+      return 'create_replacement';
+  }
+}
+
+function unknownHintDetail(code: 'harness_metadata_missing' | 'harness_metadata_invalid') {
+  return code === 'harness_metadata_missing'
+    ? 'Harness metadata is missing.'
+    : "The agent's native session could not be determined from its records.";
 }
 
 /**

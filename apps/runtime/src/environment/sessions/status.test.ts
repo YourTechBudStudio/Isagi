@@ -30,9 +30,9 @@ function switchedAgent(overrides: Partial<AgentSessionRow> = {}): AgentSessionRo
     worktreeId: 1,
     harness: 'claude',
     cwd: '/repo',
-    harnessSessionId: 'claude-session',
-    harnessMetadataStatus: 'valid',
-    harnessMetadataDiagnostic: null,
+    marker: { status: 'valid', diagnostic: null },
+    resumeHint: { _tag: 'resume' },
+    nativeSessionIdForDiagnostics: 'claude-session',
     activePtyProcessId: 99,
     createdAt: now,
     updatedAt: now,
@@ -43,13 +43,16 @@ function switchedAgent(overrides: Partial<AgentSessionRow> = {}): AgentSessionRo
 }
 
 test('a Fluidcast-controlled agent with a live worker is running, whatever the stopped PTY says', () => {
-  assert.deepEqual(deriveAgentSessionState(switchedAgent(), fluidcastControl({ state: 'live' })), {
-    status: 'running',
-    statusReason: null,
-    diagnosticCode: null,
-    diagnosticDetail: null,
-    recoveryAction: 'connect_existing',
-  });
+  assert.deepEqual(
+    deriveAgentSessionState(switchedAgent(), fluidcastControl({ state: 'live', status: 'idle' })),
+    {
+      status: 'running',
+      statusReason: null,
+      diagnosticCode: null,
+      diagnosticDetail: null,
+      recoveryAction: 'connect_existing',
+    },
+  );
 });
 
 test('a Fluidcast-controlled agent whose worker ended is failed with agent_worker_failed', () => {
@@ -74,23 +77,23 @@ test('the same stopped PTY reads as killed in terminal mode', () => {
 
 test('invalid harness metadata still wins over Fluidcast control', () => {
   const state = deriveAgentSessionState(
-    switchedAgent({ harnessMetadataStatus: 'invalid', harnessMetadataDiagnostic: 'bad json' }),
-    fluidcastControl({ state: 'live' }),
+    switchedAgent({ marker: { status: 'invalid', diagnostic: 'bad json' } }),
+    fluidcastControl({ state: 'live', status: 'idle' }),
   );
   assert.equal(state.status, 'failed');
   assert.equal(state.statusReason, 'harness_metadata_invalid');
 });
 
-test('fresh never-launched agent sessions project as attachable instead of missing harness id', () => {
+test('fresh never-launched agent sessions project as attachable', () => {
   const state = deriveAgentSessionState(
     {
       id: 1,
       worktreeId: 1,
       harness: 'pi',
       cwd: '/repo',
-      harnessSessionId: null,
-      harnessMetadataStatus: 'valid',
-      harnessMetadataDiagnostic: null,
+      marker: { status: 'valid', diagnostic: null },
+      resumeHint: { _tag: 'fresh' },
+      nativeSessionIdForDiagnostics: null,
       activePtyProcessId: null,
       createdAt: now,
       updatedAt: now,
@@ -109,16 +112,16 @@ test('fresh never-launched agent sessions project as attachable instead of missi
   });
 });
 
-test('agent sessions with a missing previous process and no observed harness id relaunch fresh', () => {
+test('agent sessions with a missing previous process and a fresh resume hint relaunch fresh', () => {
   const state = deriveAgentSessionState(
     {
       id: 1,
       worktreeId: 1,
       harness: 'pi',
       cwd: '/repo',
-      harnessSessionId: null,
-      harnessMetadataStatus: 'valid',
-      harnessMetadataDiagnostic: null,
+      marker: { status: 'valid', diagnostic: null },
+      resumeHint: { _tag: 'fresh' },
+      nativeSessionIdForDiagnostics: null,
       activePtyProcessId: 99,
       createdAt: now,
       updatedAt: now,
@@ -134,16 +137,16 @@ test('agent sessions with a missing previous process and no observed harness id 
   assert.equal(state.recoveryAction, 'relaunch_fresh');
 });
 
-test('agent sessions with a dead previous process and no observed harness id relaunch fresh', () => {
+test('agent sessions with a dead previous process and a fresh resume hint relaunch fresh', () => {
   const state = deriveAgentSessionState(
     {
       id: 1,
       worktreeId: 1,
       harness: 'opencode',
       cwd: '/repo',
-      harnessSessionId: null,
-      harnessMetadataStatus: 'valid',
-      harnessMetadataDiagnostic: null,
+      marker: { status: 'valid', diagnostic: null },
+      resumeHint: { _tag: 'fresh' },
+      nativeSessionIdForDiagnostics: null,
       activePtyProcessId: 99,
       createdAt: now,
       updatedAt: now,
@@ -176,16 +179,16 @@ test('agent sessions with a dead previous process and no observed harness id rel
   assert.equal(state.recoveryAction, 'relaunch_fresh');
 });
 
-test('agent sessions killed before observing a harness id relaunch fresh', () => {
+test('agent sessions killed with a fresh resume hint relaunch fresh', () => {
   const state = deriveAgentSessionState(
     {
       id: 1,
       worktreeId: 1,
       harness: 'opencode',
       cwd: '/repo',
-      harnessSessionId: null,
-      harnessMetadataStatus: 'valid',
-      harnessMetadataDiagnostic: null,
+      marker: { status: 'valid', diagnostic: null },
+      resumeHint: { _tag: 'fresh' },
+      nativeSessionIdForDiagnostics: null,
       activePtyProcessId: 99,
       createdAt: now,
       updatedAt: now,
@@ -201,16 +204,16 @@ test('agent sessions killed before observing a harness id relaunch fresh', () =>
   assert.equal(state.recoveryAction, 'relaunch_fresh');
 });
 
-test('agent sessions with a failed previous launch and no observed harness id relaunch fresh', () => {
+test('agent sessions with a failed previous launch and a fresh resume hint relaunch fresh', () => {
   const state = deriveAgentSessionState(
     {
       id: 1,
       worktreeId: 1,
       harness: 'opencode',
       cwd: '/repo',
-      harnessSessionId: null,
-      harnessMetadataStatus: 'valid',
-      harnessMetadataDiagnostic: null,
+      marker: { status: 'valid', diagnostic: null },
+      resumeHint: { _tag: 'fresh' },
+      nativeSessionIdForDiagnostics: null,
       activePtyProcessId: 99,
       createdAt: now,
       updatedAt: now,
@@ -230,16 +233,16 @@ test('agent sessions with a failed previous launch and no observed harness id re
   assert.equal(state.recoveryAction, 'relaunch_fresh');
 });
 
-test('agent sessions with a dead previous process and observed harness id require manual resume', () => {
+test('agent sessions with a dead previous process and a resumable identity resume', () => {
   const state = deriveAgentSessionState(
     {
       id: 1,
       worktreeId: 1,
       harness: 'opencode',
       cwd: '/repo',
-      harnessSessionId: 'opencode-session-1',
-      harnessMetadataStatus: 'valid',
-      harnessMetadataDiagnostic: null,
+      marker: { status: 'valid', diagnostic: null },
+      resumeHint: { _tag: 'resume' },
+      nativeSessionIdForDiagnostics: 'opencode-session-1',
       activePtyProcessId: 99,
       createdAt: now,
       updatedAt: now,
@@ -279,9 +282,9 @@ test('agent sessions with invalid harness metadata require replacement', () => {
       worktreeId: 1,
       harness: 'pi',
       cwd: '/repo',
-      harnessSessionId: null,
-      harnessMetadataStatus: 'invalid',
-      harnessMetadataDiagnostic: 'Invalid harness metadata: bad json',
+      marker: { status: 'invalid', diagnostic: 'Invalid harness metadata: bad json' },
+      resumeHint: { _tag: 'fresh' },
+      nativeSessionIdForDiagnostics: null,
       activePtyProcessId: null,
       createdAt: now,
       updatedAt: now,
@@ -304,9 +307,9 @@ test('agent sessions with missing harness metadata require replacement', () => {
       worktreeId: 1,
       harness: 'pi',
       cwd: '/repo',
-      harnessSessionId: null,
-      harnessMetadataStatus: 'missing',
-      harnessMetadataDiagnostic: 'Harness metadata file is missing.',
+      marker: { status: 'missing', diagnostic: 'Harness metadata file is missing.' },
+      resumeHint: { _tag: 'fresh' },
+      nativeSessionIdForDiagnostics: null,
       activePtyProcessId: null,
       createdAt: now,
       updatedAt: now,
@@ -320,6 +323,44 @@ test('agent sessions with missing harness metadata require replacement', () => {
   assert.equal(state.statusReason, 'harness_metadata_missing');
   assert.equal(state.diagnosticCode, 'harness_metadata_missing');
   assert.equal(state.recoveryAction, 'create_replacement');
+});
+
+test('an unknown resume hint fails a stopped session with its code, and asks for a replacement', () => {
+  for (const code of ['harness_metadata_missing', 'harness_metadata_invalid'] as const) {
+    const state = deriveAgentSessionState(
+      switchedAgent({ resumeHint: { _tag: 'unknown', code } }),
+      terminal,
+    );
+    assert.equal(state.status, 'failed');
+    assert.equal(state.statusReason, code);
+    assert.equal(state.diagnosticCode, code);
+    assert.equal(state.recoveryAction, 'create_replacement');
+  }
+});
+
+test('an unknown resume hint never fails a running or starting session', () => {
+  for (const status of ['running', 'starting'] as const) {
+    const state = deriveAgentSessionState(
+      switchedAgent({
+        resumeHint: { _tag: 'unknown', code: 'harness_metadata_invalid' },
+        activePtyProcess: ptyProcess({ id: 99, status }),
+      }),
+      terminal,
+    );
+    assert.equal(state.status, status);
+    assert.equal(state.recoveryAction, 'connect_existing');
+  }
+});
+
+test('a failed launch with a resumable identity is a failed resume', () => {
+  const state = deriveAgentSessionState(
+    switchedAgent({
+      activePtyProcess: ptyProcess({ status: 'failed', statusReason: 'backend_launch_failed' }),
+    }),
+    terminal,
+  );
+  assert.equal(state.statusReason, 'harness_resume_failed');
+  assert.equal(state.recoveryAction, 'resume_existing');
 });
 
 test('fresh never-launched terminal sessions project as attachable', () => {
@@ -404,9 +445,12 @@ test('an agent under Fluidcast has no terminal process incarnation', () => {
     activePtyProcessId: 100,
     activePtyProcess: ptyProcess({ id: 100, status: 'running' }),
   });
-  assert.equal(sessionProcessIncarnation(live, fluidcastControl({ state: 'live' })), null);
   assert.equal(
-    sessionProcessIncarnation(switchedAgent(), fluidcastControl({ state: 'live' })),
+    sessionProcessIncarnation(live, fluidcastControl({ state: 'live', status: 'idle' })),
+    null,
+  );
+  assert.equal(
+    sessionProcessIncarnation(switchedAgent(), fluidcastControl({ state: 'live', status: 'idle' })),
     null,
   );
 });

@@ -50,7 +50,7 @@ test('inventory distinguishes missing, nonzero, malformed, and bounded output', 
   const shell = fakeShell(
     (input) => {
       if (input.command === 'pi') return { ...success('bad'), exitCode: 2, stderr: 'bad flag' };
-      if (input.command === 'opencode') return success('no version here');
+      if (input.command === 'opencode') throw new Error('an unavailable harness is never probed');
       if (input.command === 'claude') return { ...success(''), exitCode: 127, stderr: 'not found' };
       return { ...success('huge'), outputTruncated: true };
     },
@@ -68,12 +68,25 @@ test('inventory distinguishes missing, nonzero, malformed, and bounded output', 
   );
   assert.equal(snapshot.environment['_tag'], 'ProbeFailed');
   assert.deepEqual(tagAndReason(snapshot.harnesses.pi), ['ProbeFailed', 'nonzero_exit']);
-  assert.deepEqual(tagAndReason(snapshot.harnesses.opencode), ['ProbeFailed', 'malformed_output']);
+  // OpenCode has no implementation in this version, so it is not looked for at all.
+  assert.equal('opencode' in snapshot.harnesses, false);
   assert.equal(snapshot.harnesses.claude['_tag'], 'Missing');
   assert.deepEqual(tagAndReason(snapshot.harnesses.codex), [
     'ProbeFailed',
     'output_limit_exceeded',
   ]);
+});
+
+test('a version line without a version is malformed output', async () => {
+  const shell = fakeShell((input) =>
+    input.command === 'pi' ? success('no version here') : success(`${input.command} 1.0.0`),
+  );
+  const snapshot = await Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* (yield* HostInventory).refresh;
+    }).pipe(Effect.provide(HostInventory.layer), Effect.provide(Layer.succeed(UserShell, shell))),
+  );
+  assert.deepEqual(tagAndReason(snapshot.harnesses.pi), ['ProbeFailed', 'malformed_output']);
 });
 
 test('concurrent refreshes are single-flight and keep the previous ready snapshot readable', async () => {
@@ -94,7 +107,7 @@ test('concurrent refreshes are single-flight and keep the previous ready snapsho
         concurrency: 'unbounded',
       });
       assert.deepEqual(firstPair[0], firstPair[1]);
-      assert.equal(calls, 4);
+      assert.equal(calls, 3, 'one probe per implemented harness');
 
       generation = 2;
       const refreshFiber = yield* Effect.forkChild(inventory.refresh);

@@ -49,6 +49,7 @@ import {
   reportOrphanPtyLogs,
   type PtyLogTail,
 } from './service/logs.js';
+import type { ProgramStatusCapture, ProgramStatusSnapshot } from './service/program-status.js';
 import { makePersistenceRetry } from './service/retry.js';
 import type { TerminalQueryFilter } from './service/terminal-queries.js';
 import {
@@ -124,6 +125,8 @@ const make = Effect.gen(function* () {
   // Each live process's terminal-query filter: launch registers it, the process's supervisor removes it when the
   // incarnation ends, and attach switches its state-query forwarding (see `service/terminal-queries.ts`).
   const terminalQueryFilters = new Map<number, TerminalQueryFilter>();
+  // Each live process's OSC 7501 capture, when its launch asked for one; registered and removed with its filter.
+  const programStatusCaptures = new Map<number, ProgramStatusCapture>();
   const pendingAttachments = new Set<number>();
   const pinnedPtyProcessIds = new Set<number>();
   // Two windows, one bundle: a termination attempt and a pending launch can
@@ -176,6 +179,7 @@ const make = Effect.gen(function* () {
     launchEnvironment,
     config,
     terminalQueryFilters,
+    programStatusCaptures,
   };
 
   const terminateWithReason = (
@@ -299,8 +303,10 @@ const make = Effect.gen(function* () {
       }
       const ref = yield* decodeBackendRef(plan.session);
       const backend = yield* catalog.forBackend(plan.session.backend);
-      yield* backend.writeInput({ ref, data: input.data });
+      yield* backend.writeInput({ ref, data: input.data, ifCaptureAt: input.ifCaptureAt });
     }),
+    programStatusSnapshot: (input) =>
+      Effect.sync(() => programStatusCaptures.get(input.ptyProcessId)?.snapshot() ?? null),
     resize: Effect.fn('PtyService.resize')(function* (input) {
       const active = yield* requireActiveAttachment(
         activeAttachments,
@@ -398,10 +404,19 @@ interface PtyServiceShape {
     readonly attachmentId: symbol | null;
     readonly data: string;
   }) => Effect.Effect<void, PtyInputError>;
+  /**
+   * Writes to a running process without an attachment. With `ifCaptureAt`, writes only while the process's
+   * program-status capture is still at that snapshot; otherwise fails with `PtyWriteError` `capture_advanced`.
+   */
   readonly writeInput: (input: {
     readonly ptyProcessId: number;
     readonly data: string;
+    readonly ifCaptureAt?: ProgramStatusSnapshot | undefined;
   }) => Effect.Effect<void, PtyInputError>;
+  /** The live process's program-status capture position, or null when it has none or is no longer live. */
+  readonly programStatusSnapshot: (input: {
+    readonly ptyProcessId: number;
+  }) => Effect.Effect<ProgramStatusSnapshot | null>;
   readonly resize: (input: {
     readonly ptyProcessId: number;
     readonly attachmentId: symbol | null;

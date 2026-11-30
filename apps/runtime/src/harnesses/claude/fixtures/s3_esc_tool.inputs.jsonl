@@ -1,0 +1,8 @@
+{"sentAt":"2026-11-29T21:00:06.023Z","action":"paste \"Use the Bash tool to run exactly this command (it is a test fixture, do not change it): python3 -c 'import time; time.sleep(30)'   then reply done.\""}
+{"sentAt":"2026-11-29T21:00:06.337Z","action":"report matched 'state=working'"}
+{"sentAt":"2026-11-29T21:00:12.348Z","action":"key Esc"}
+{"sentAt":"2026-11-29T21:00:20.358Z","action":"paste 'reply with the word ok'"}
+{"sentAt":"2026-11-29T21:00:21.194Z","action":"report matched 'state=(done|idle)'"}
+{"sentAt":"2026-11-29T21:00:26.210Z","action":"key type /exit"}
+{"sentAt":"2026-11-29T21:00:26.718Z","action":"key enter"}
+{"sentAt":"2026-11-29T21:00:26.957Z","exit":0}

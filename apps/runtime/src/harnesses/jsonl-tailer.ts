@@ -15,14 +15,14 @@ import { Data, Effect } from 'effect';
 import { describeSafely, type SafeDiagnostic } from '../platform/diagnostics/index.js';
 
 /**
- * Small filesystem boundary for the polling observer. It intentionally exposes
- * only discovery, identity, and byte-range reads; higher-level lifecycle state
- * stays in the observer.
+ * Small filesystem boundary for agent observation's tails. It intentionally exposes
+ * only discovery, identity, and byte-range reads; higher-level state stays in
+ * the readers built on it.
  *
  * The filesystem calls are synchronous on purpose: every read is a bounded
- * `lstat` or byte range, repeated every observer poll, and an async round trip
+ * `lstat` or byte range, repeated every observation poll, and an async round trip
  * per call would cost more than the read. Each entry point is one `Effect.try`,
- * so a source the observer cannot read is a typed, recoverable failure.
+ * so a source observation cannot read is a typed, recoverable failure.
  */
 export interface JsonlFileState {
   readonly path: string;
@@ -31,7 +31,7 @@ export interface JsonlFileState {
 }
 
 /**
- * An observation source the observer could not read: it is a symbolic link or
+ * An observation source that could not be read: it is a symbolic link or
  * not a regular file/directory, it vanished between two calls, or the
  * filesystem refused the read.
  */
@@ -43,7 +43,7 @@ export class HarnessSourceUnreadable
   }>
   implements SafeDiagnostic
 {
-  // The path is deliberately left out: it is user data, and the observer logs it as its own field.
+  // The path is deliberately left out: it is user data, and observation logs it as its own field.
   [describeSafely]() {
     return { label: `Harness observation source unreadable (${this.reason})`, cause: this.cause };
   }
@@ -179,4 +179,64 @@ function errorCode(error: unknown) {
   return typeof error === 'object' && error !== null && 'code' in error
     ? (error as { readonly code?: unknown }).code
     : undefined;
+}
+
+/** One complete line a tail read, with the byte offset it starts at. */
+export interface TailedLine {
+  readonly text: string;
+  readonly offset: number;
+}
+
+/**
+ * An append-only reader of one JSONL file: each `read` returns the complete lines appended since the last one. A
+ * replaced or truncated file is `rebased` and read again from the start; a missing file reads as empty.
+ */
+export interface JsonlTail {
+  readonly path: string;
+  readonly read: Effect.Effect<
+    { readonly lines: readonly TailedLine[]; readonly rebased: boolean; readonly size: number },
+    HarnessSourceUnreadable
+  >;
+}
+
+export function jsonlTail(path: string): JsonlTail {
+  let identity: string | null = null;
+  let offset = 0;
+  let trailing: Buffer = Buffer.alloc(0);
+  const reset = () => {
+    identity = null;
+    offset = 0;
+    trailing = Buffer.alloc(0);
+  };
+  return {
+    path,
+    read: Effect.gen(function* () {
+      const file = yield* jsonlFileState(path);
+      if (file === null) {
+        const rebased = identity !== null;
+        reset();
+        return { lines: [], rebased, size: 0 };
+      }
+      let rebased = false;
+      if (identity !== null && (identity !== file.identity || file.size < offset)) {
+        rebased = true;
+        reset();
+      }
+      identity = file.identity;
+      const bytes = yield* readJsonlBytes(path, offset, file.size - offset);
+      const start = offset - trailing.length;
+      const { completeLines, trailingBytes } = splitCompleteJsonlLines(
+        Buffer.concat([trailing, bytes]),
+      );
+      offset += bytes.length;
+      trailing = Buffer.from(trailingBytes);
+      const lines: TailedLine[] = [];
+      let cursor = start;
+      for (const text of completeLines) {
+        lines.push({ text, offset: cursor });
+        cursor += Buffer.byteLength(text, 'utf8') + 1;
+      }
+      return { lines, rebased, size: offset };
+    }),
+  };
 }

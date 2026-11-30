@@ -4,6 +4,7 @@ import test from 'node:test';
 import { Context, type Duration, Effect, Fiber, Layer } from 'effect';
 
 import { ProcessTokens } from '../../access/index.js';
+import { resumePlanForTest } from '../../harnesses/testing.js';
 import { LaunchEnvironment } from '../../pty-processes/index.js';
 import { FluidcastStartFailed } from '../errors.js';
 import { buildFluidcastModels } from '../models.js';
@@ -28,7 +29,7 @@ const startInput = {
   agentSessionId: 7,
   harness: 'claude',
   cwd: '/repo',
-  harnessSessionId: null,
+  resume: { _tag: 'Fresh' },
 } as const;
 
 /** Polls `condition` until it holds, or dies after `ms`. */
@@ -109,7 +110,7 @@ test('a build that hangs past its environment and times out releases the token',
     ({ sessions, tokens, token }) =>
       Effect.gen(function* () {
         const error = yield* Effect.flip(
-          sessions.start({ ...startInput, harnessSessionId: 'native-1' }),
+          sessions.start({ ...startInput, resume: resumePlanForTest('native-1') }),
         );
         assert.ok(error instanceof FluidcastStartFailed);
         assert.equal(error.reason, 'session_build_failed');
@@ -126,7 +127,7 @@ test('a build interrupted by its caller releases the token', async () => {
     ({ sessions, tokens, token }) =>
       Effect.gen(function* () {
         const starting = yield* Effect.forkChild(
-          sessions.start({ ...startInput, harnessSessionId: 'native-1' }),
+          sessions.start({ ...startInput, resume: resumePlanForTest('native-1') }),
         );
         yield* eventually(() => token() !== undefined);
         const issued = token()!;

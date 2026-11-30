@@ -2,10 +2,11 @@ import type { Effect, FiberMap } from 'effect';
 
 import type { AgentSessionService, SurfaceService } from '../../environment/index.js';
 import type {
-  HarnessAdapterRegistry,
+  AgentObservationRefreshError,
   HarnessControlPlane,
-  HarnessConversationTurn,
-  HarnessLedgerObserver,
+  HarnessLaunchers,
+  ObservedTurn,
+  TurnRef,
 } from '../../harnesses/index.js';
 import type { InternalEvents } from '../../platform/events/index.js';
 import type { GitCommandError } from '../../platform/git/index.js';
@@ -20,7 +21,6 @@ import type { Db } from '../store/rows.js';
 import type { LoadedWorkflowArtifact, WorkflowLoadError } from '../structure/loader.js';
 import type { WorkflowRegistry } from '../structure/registry.js';
 import type { WorkflowAgentHarness, WorkflowConversationMessage } from '../types.js';
-import type { TurnEdge } from '../waits/latest-turn.js';
 import type { AuthorBridge } from './author-bridge.js';
 
 /**
@@ -65,7 +65,7 @@ export interface EngineRuntime {
   readonly headlessTimers: FiberMap.FiberMap<number>;
   /**
    * Runs whose next agent-turn check refreshes the session's observation first: set by Resume,
-   * Retry and startup, where the observer may not have caught up with the harness's own records.
+   * Retry and startup, where observation may not have caught up with the records yet.
    */
   readonly freshChecks: Set<number>;
   /** Headless processes this process launched, by PTY process id. Lost on restart, by design. */
@@ -154,7 +154,7 @@ export type AgentSpawnError =
   | WorkflowEngineError
   | Fails<Surfaces['getSurfaceDetail' | 'startPane' | 'splitPane']>
   | Fails<AgentSessions['ensureActivePtyProcess' | 'stopUnlessPlaced']>
-  | Fails<Pty['getAttachmentPlan' | 'writeInput']>;
+  | Fails<Pty['writeInput']>;
 
 export type AgentSendError =
   | WorkflowOperationFailed
@@ -165,9 +165,13 @@ export type AgentSendError =
 
 export type AgentReadError = WorkflowOperationFailed | Fails<AgentSessions['get']>;
 
-export type AgentTurnEdgesError = Fails<
-  HarnessLedgerObserver['Service']['refreshTurnEdges' | 'getTurnEdges']
->;
+/** A session's turns and gaps, as observation holds them. */
+export interface AgentTurnHistory {
+  readonly turns: readonly ObservedTurn[];
+  readonly gaps: readonly string[];
+}
+
+export type AgentTurnHistoryError = AgentObservationRefreshError;
 
 export interface AgentPort {
   readonly spawn: (input: {
@@ -186,7 +190,8 @@ export interface AgentPort {
       readonly agentSessionId: number;
       readonly paneId: number;
       readonly sentAt: string;
-      readonly harnessSessionId: string;
+      /** A diagnostic copy of the native session ID; null when observation has none yet. */
+      readonly harnessSessionId: string | null;
     },
     AgentSpawnError
   >;
@@ -202,22 +207,23 @@ export interface AgentPort {
   readonly harnessOf: (
     agentSessionId: number,
   ) => Effect.Effect<WorkflowAgentHarness, Fails<AgentSessions['get']>>;
+  /** The session's latest conversation, or one turn's reply when `turn` is given. */
   readonly conversation: (
     agentSessionId: number,
-    turn?: HarnessConversationTurn,
+    turn?: TurnRef,
   ) => Effect.Effect<readonly WorkflowConversationMessage[], AgentReadError>;
-  /** The observer's turn edges; `refresh` re-reads the harness records first and can fail. */
-  readonly turnEdges: (
+  /** The session's turns and gaps; `refresh` re-reads every source first and can fail. */
+  readonly turns: (
     agentSessionId: number,
     refresh: boolean,
-  ) => Effect.Effect<readonly TurnEdge[], AgentTurnEdgesError>;
+  ) => Effect.Effect<AgentTurnHistory, AgentTurnHistoryError>;
   /** Whether the session still has a live process. */
   readonly isAlive: (agentSessionId: number) => Effect.Effect<boolean>;
 }
 
 export type HeadlessStartError =
   | Fails<HarnessControlPlane['Service']['assertCanCreateProcess']>
-  | Fails<HarnessAdapterRegistry['Service']['buildHeadlessLaunch']>
+  | Fails<HarnessLaunchers['Service']['headless']>
   | Fails<Pty['launch' | 'pin']>;
 
 export interface HeadlessPort {

@@ -157,10 +157,11 @@ export function usePaneSession({
     [registry, surfaceId],
   );
 
+  const composerNewline = session?.kind === 'agent_session' ? session.newline : null;
   const handleCustomKey = useCallback(
     (event: KeyboardEvent, sendInput: (data: string) => void) =>
-      session?.kind === 'agent_session' && sendAgentComposerNewline(event, sendInput),
-    [session?.kind],
+      sendAgentComposerNewline(event, sendInput, composerNewline),
+    [composerNewline],
   );
   const attachment = useTerminalAttachmentResource({
     identity: session ? { kind: session.kind, sessionId: session.id } : null,

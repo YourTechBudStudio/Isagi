@@ -1,0 +1,185 @@
+/**
+ * Shared helpers over recorded Fluidcast `WorkerEvent`s (program design §9.4): Isagi's own SDK wrapper format, one for
+ * every SDK driver. The package exports `WorkerEvent` as a type only, so events are decoded structurally by `_tag`.
+ */
+import { Effect } from 'effect';
+
+import type {
+  Degraded,
+  GroupedSdkLine,
+  IncarnationObserver,
+  IncarnationSources,
+  Observation,
+  ObservationResult,
+  RecordedSdkLine,
+} from '../contract.js';
+import type { Incarnation } from '../incarnation.js';
+import { nativeRef, type NativeRef } from '../native-ref.js';
+import { compareTimes } from './reduce.js';
+
+export const sdkEventsSource = 'sdk-events.jsonl';
+
+type DecodedEvent =
+  | { readonly _tag: 'TurnStart' }
+  | { readonly _tag: 'TurnEnd'; readonly outcome: string }
+  | { readonly _tag: 'Settled' }
+  | { readonly _tag: 'SessionStarted'; readonly sessionId: string }
+  | { readonly _tag: 'Ignored' }
+  | { readonly _tag: 'Unrecognised' };
+
+function decode(event: unknown): DecodedEvent {
+  if (event === null || typeof event !== 'object') return { _tag: 'Unrecognised' };
+  const value = event as Record<string, unknown>;
+  switch (value._tag) {
+    case 'Consumed':
+      return { _tag: 'TurnStart' };
+    case 'Entry': {
+      const entry = value.entry;
+      if (entry === null || typeof entry !== 'object') return { _tag: 'Unrecognised' };
+      const fields = entry as Record<string, unknown>;
+      // Child entries (a subagent's) are not the main agent's turn.
+      if (fields.parentToolUseId !== null) return { _tag: 'Ignored' };
+      return fields._tag === 'turnEnd'
+        ? { _tag: 'TurnEnd', outcome: typeof fields.outcome === 'string' ? fields.outcome : '' }
+        : { _tag: 'TurnStart' };
+    }
+    case 'Settled':
+      return { _tag: 'Settled' };
+    case 'BackgroundTasks':
+      return { _tag: 'Ignored' };
+    case 'SessionStarted':
+      return typeof value.sessionId === 'string' && value.sessionId
+        ? { _tag: 'SessionStarted', sessionId: value.sessionId }
+        : { _tag: 'Unrecognised' };
+    default:
+      return { _tag: 'Unrecognised' };
+  }
+}
+
+/** The SDK turn rows of A §7, for one incarnation's lines. */
+export function sdkObservations(lines: readonly RecordedSdkLine[]): {
+  readonly observations: readonly Observation[];
+  readonly degraded: readonly Degraded[];
+} {
+  const observations: Observation[] = [];
+  const degraded: Degraded[] = [];
+  let open = false;
+  let turnEnd: string | null = null;
+  for (const { receivedAt: at, line } of lines) {
+    if (line._tag === 'Gap') {
+      open = false;
+      turnEnd = null;
+      observations.push({ _tag: 'Gap', at, lost: line.lost });
+      continue;
+    }
+    const event = decode(line.event);
+    switch (event._tag) {
+      case 'TurnStart':
+      case 'TurnEnd':
+        if (!open) {
+          open = true;
+          observations.push({ _tag: 'Activity', at, state: 'working', turnStart: 'eligible' });
+        }
+        if (event._tag === 'TurnEnd') turnEnd = event.outcome;
+        break;
+      case 'Settled':
+        if (open) {
+          // A period with no `turnEnd` completes successfully, as Fluidcast decides.
+          const failed = turnEnd !== null && turnEnd !== 'success';
+          observations.push({ _tag: 'Activity', at, state: failed ? 'error' : 'done' });
+        } else {
+          observations.push({ _tag: 'Activity', at, state: 'idle' });
+        }
+        open = false;
+        turnEnd = null;
+        break;
+      case 'SessionStarted':
+      case 'Ignored':
+        break;
+      case 'Unrecognised':
+        degraded.push({
+          code: 'unrecognised_record',
+          source: sdkEventsSource,
+          detail: `unrecognised worker event at ${at}`,
+        });
+        break;
+    }
+  }
+  return { observations, degraded };
+}
+
+export interface SdkIdentityEvidence {
+  readonly timeline: readonly { readonly native: NativeRef; readonly at: string }[];
+  readonly current: boolean;
+  readonly lost: boolean;
+  readonly unreadable: readonly string[];
+}
+
+/**
+ * A §9.1's SDK identity rule, applied only here: a `SessionStarted` counts as identity only when its incarnation also
+ * has a turn start. A gap in the incarnation carrying the latest counted ID, or in a later incarnation that reported
+ * an ID, means records that could change the answer were lost.
+ */
+export function sdkIdentityEvidence(
+  lines: readonly GroupedSdkLine[] | 'unreadable',
+): SdkIdentityEvidence {
+  if (lines === 'unreadable') {
+    return { timeline: [], current: false, lost: false, unreadable: [sdkEventsSource] };
+  }
+  const byIncarnation = new Map<
+    Incarnation,
+    {
+      turnStart: boolean;
+      gap: boolean;
+      started: { readonly sessionId: string; readonly at: string }[];
+    }
+  >();
+  for (const { incarnation, receivedAt, line } of lines) {
+    let facts = byIncarnation.get(incarnation);
+    if (!facts) {
+      facts = { turnStart: false, gap: false, started: [] };
+      byIncarnation.set(incarnation, facts);
+    }
+    if (line._tag === 'Gap') {
+      facts.gap = true;
+      continue;
+    }
+    const event = decode(line.event);
+    if (event._tag === 'TurnStart' || event._tag === 'TurnEnd') facts.turnStart = true;
+    if (event._tag === 'SessionStarted') {
+      facts.started.push({ sessionId: event.sessionId, at: receivedAt });
+    }
+  }
+  const timeline: { native: NativeRef; at: string; incarnation: Incarnation }[] = [];
+  for (const [incarnation, facts] of byIncarnation) {
+    if (!facts.turnStart) continue;
+    for (const started of facts.started) {
+      timeline.push({ native: nativeRef(started.sessionId), at: started.at, incarnation });
+    }
+  }
+  timeline.sort((left, right) => compareTimes(left.at, right.at));
+  const latest = timeline.at(-1);
+  let lost = false;
+  for (const [incarnation, facts] of byIncarnation) {
+    if (!facts.gap) continue;
+    if (latest?.incarnation === incarnation) lost = true;
+    if (facts.started.some((started) => !latest || compareTimes(started.at, latest.at) >= 0)) {
+      lost = true;
+    }
+  }
+  return {
+    timeline: timeline.map(({ native, at }) => ({ native, at })),
+    current: !lost,
+    lost,
+    unreadable: [],
+  };
+}
+
+/** The SDK observer every SDK driver uses: recorded worker events only, no native source. */
+export const sdkObserver = (): IncarnationObserver => ({
+  poll: Effect.succeed({
+    changed: false,
+    unreadable: [],
+    observe: (sources: IncarnationSources): ObservationResult => sdkObservations(sources.sdk),
+  }),
+});

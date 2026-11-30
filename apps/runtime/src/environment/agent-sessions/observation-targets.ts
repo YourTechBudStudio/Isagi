@@ -14,10 +14,10 @@ import { agentSessions } from '../tables.js';
 import { AgentSessionInteraction, type AgentControl } from './interaction.js';
 
 /**
- * The environment's answer to the harness observer's port: every agent session with its active
+ * The environment's answer to the observation targets port: every agent session with its active
  * execution. A Fluidcast-mode agent reports its SDK execution, whatever the stale PTY pointer says;
  * any other agent reports the PTY its pointer names. Imported only by the composition root (and
- * tests that build the observer).
+ * tests that build observation).
  */
 export const HarnessObservationTargetsLayerNoDeps = Layer.effect(
   HarnessObservationTargets,
@@ -26,11 +26,12 @@ export const HarnessObservationTargetsLayerNoDeps = Layer.effect(
     const interaction = yield* AgentSessionInteraction;
     return HarnessObservationTargets.of({
       list: (input) =>
-        database.use(`harness_observer_inventory_${input.mode}`, (db) => {
+        database.use(`harness_observation_targets_${input.mode}`, (db) => {
           const base = db
             .select({
               agentSessionId: agentSessions.id,
               harness: agentSessions.harness,
+              cwd: agentSessions.cwd,
               activePtyProcessId: agentSessions.activePtyProcessId,
               status: ptyProcesses.status,
               statusReason: ptyProcesses.statusReason,
@@ -55,6 +56,7 @@ export const HarnessObservationTargetsLayerNoDeps = Layer.effect(
           return rows.map((row): HarnessObservationTarget => ({
             agentSessionId: row.agentSessionId,
             harness: row.harness,
+            cwd: row.cwd,
             activeExecution: activeExecution(row, interaction.control(row.agentSessionId)),
           }));
         }),

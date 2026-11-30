@@ -1,11 +1,11 @@
 import type { AgentHarness } from '@isagi/shared/contracts';
 
-export function commandHookSource(
-  harness: 'claude' | 'codex',
-  options: { readonly persistHarnessSessionId?: boolean } = {},
-) {
-  const persistHarnessSessionId = options.persistHarnessSessionId ?? true;
-  return String.raw`${writeHarnessMetadataSource()}
+/**
+ * A command hook script (Claude, Codex): appends each hook payload, enveloped, to the session's hook ledger. It
+ * decides nothing; each harness's identity tracker reads the ledger.
+ */
+export function commandHookSource(harness: 'claude' | 'codex') {
+  return String.raw`${hookEnvironmentSource()}
 ${appendHarnessEventSource(harness)}
 
 async function readStdinJson() {
@@ -33,58 +33,24 @@ if (!stdin.ok) {
   if (!sessionId || !nativeEvent) {
     console.error("[isagi] Harness observation skipped: malformed hook input.");
   } else {
-    if (${JSON.stringify(persistHarnessSessionId)}) await writeHarnessMetadata(sessionId);
     await appendHarnessEvent(sessionId, nativeEvent, safeJsonValue(stdin.input));
   }
 }
 `;
 }
 
-export function writeHarnessMetadataSource(options: { readonly typescript?: boolean } = {}) {
-  const params = options.typescript
-    ? 'harnessSessionId: string | null | undefined'
-    : 'harnessSessionId';
-  return String.raw`const metadataPath = process.env.ISAGI_HARNESS_METADATA_PATH;
-const harnessArtifactDirectory = process.env.ISAGI_HARNESS_ARTIFACT_DIRECTORY;
-const agentSessionId = Number(process.env.ISAGI_AGENT_SESSION_ID ?? "");
-const ptyProcessId = Number(process.env.ISAGI_PTY_PROCESS_ID ?? "");
-
-async function writeHarnessMetadata(${params}) {
-  if (
-    !metadataPath ||
-    !harnessSessionId ||
-    !Number.isSafeInteger(agentSessionId) ||
-    agentSessionId <= 0
-  ) {
-    return;
-  }
-  try {
-    const fs = await import("node:fs/promises");
-    if (!(await ensureSecureArtifactDirectory(fs))) return;
-    const file = await openSecureArtifactFile(fs, metadataPath, "w");
-    if (!file) return;
-    try {
-      await file.writeFile(
-        JSON.stringify(
-          {
-            schemaVersion: 1,
-            harnessSessionId,
-            updatedAt: new Date().toISOString(),
-          },
-          null,
-          2,
-        ) + "\n",
-        "utf8",
-      );
-    } finally {
-      await file.close();
-    }
-  } catch {
-    // Observation must never block or fail the user's harness interaction.
-  }
+/** The hook environment and the secure file helpers every hook script and extension starts with. */
+export function hookEnvironmentSource() {
+  return `${hookEnvironmentConstantsSource}
+${secureArtifactHelpersSource}`;
 }
 
-async function ensureSecureArtifactDirectory(fs) {
+const hookEnvironmentConstantsSource = String.raw`const harnessArtifactDirectory = process.env.ISAGI_HARNESS_ARTIFACT_DIRECTORY;
+const agentSessionId = Number(process.env.ISAGI_AGENT_SESSION_ID ?? "");
+const ptyProcessId = Number(process.env.ISAGI_PTY_PROCESS_ID ?? "");
+`;
+
+const secureArtifactHelpersSource = String.raw`async function ensureSecureArtifactDirectory(fs) {
   if (!harnessArtifactDirectory) return false;
   try {
     await fs.mkdir(harnessArtifactDirectory, { recursive: true, mode: 0o700 });
@@ -127,15 +93,14 @@ async function openSecureArtifactFile(fs, path, mode) {
   }
 }
 `;
-}
 
 // Single source of truth for the harness JSONL record shape. Every harness hook
 // (command-based and plugin-based) emits this same `appendHarnessEvent` plus its
 // `safeJsonValue`/`harnessSessionLogFileName` helpers, so the on-disk record
 // schema and the log-file naming live in exactly one place. The reader in
 // `harnesses/ledger.ts` (`parseJsonlRecord`) must stay in lockstep, including
-// the execution marker: `ptyProcessId` for a PTY, `sdkExecutionId` for an SDK
-// worker, and `null` for whichever is absent.
+// the execution marker: `ptyProcessId` for a PTY, and `sdkExecutionId`, which no
+// launch sets any more (SDK workers run no hooks), so it is `null`.
 export function appendHarnessEventSource(harness: AgentHarness) {
   return String.raw`function safeJsonValue(value) {
   try {

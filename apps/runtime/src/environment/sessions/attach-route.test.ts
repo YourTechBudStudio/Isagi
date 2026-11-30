@@ -1080,6 +1080,7 @@ function fakePtyService(input: {
     unpin: () => Effect.void,
     cleanupProcess: () => Effect.die('pty cleanupProcess is not used'),
     isPinned: () => Effect.succeed(false),
+    programStatusSnapshot: () => Effect.succeed(null),
   } satisfies PtyService['Service'];
 }
 

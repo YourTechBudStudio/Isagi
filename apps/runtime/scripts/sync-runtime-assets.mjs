@@ -53,7 +53,7 @@ function syncAssets(assetRoot) {
   // Every Markdown file ships except the directory's own agent instructions.
   const skillContentRoot = resolve(runtimeRoot, 'src', 'harnesses', 'skill-content');
   for (const name of readdirSync(skillContentRoot)) {
-    if (!name.endsWith('.md') || name === 'AGENTS.md' || name === 'CLAUDE.md') continue;
+    if (!name.endsWith('.md') || name === 'AGENTS.md') continue;
     copyFile(resolve(skillContentRoot, name), resolve(assetRoot, 'isagi-docs', name));
   }
 

@@ -36,6 +36,7 @@ function agentPane(id: number, interaction: AgentSessionInteraction): SurfacePan
         statusReason: null,
         recoveryAction: 'connect_existing',
         interaction,
+        newline: '\n',
         status: 'running',
         processIncarnation: interaction.mode === 'terminal' ? `pty:${id}` : null,
         diagnosticCode: null,

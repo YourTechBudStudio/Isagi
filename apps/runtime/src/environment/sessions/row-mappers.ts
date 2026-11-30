@@ -1,10 +1,7 @@
 import { type InferSelectModel } from 'drizzle-orm';
 import { Effect } from 'effect';
 
-import {
-  type AgentSessionHarnessMetadataRead,
-  type AgentSessionArtifacts,
-} from '../../harnesses/index.js';
+import type { AgentObservations, MarkerRead } from '../../harnesses/index.js';
 import { ptyProcessRow } from '../../pty-processes/index.js';
 import { ptyProcesses } from '../../pty-processes/tables.js';
 import { agentSessions, terminalSessions } from '../tables.js';
@@ -14,15 +11,21 @@ type PtyProcessRecord = InferSelectModel<typeof ptyProcesses>;
 type AgentSessionRecord = InferSelectModel<typeof agentSessions>;
 type TerminalSessionRecord = InferSelectModel<typeof terminalSessions>;
 
-/** Joins a session row with its harness metadata file and active process. Runs once per row read: untraced. */
+/**
+ * Joins a session row with its observation view (marker, resume hint, diagnostic native ID) and active process. The
+ * view builds a missing entry from disk first, so a just-created session maps correctly. Runs once per row read:
+ * untraced.
+ */
 export const agentSessionRow = Effect.fnUntraced(function* (
-  artifacts: AgentSessionArtifacts['Service'],
+  view: AgentObservations['Service']['view'],
   row: AgentSessionRecord,
   process: PtyProcessRecord | null,
 ): Effect.fn.Return<AgentSessionRow> {
-  const metadata = yield* artifacts.readMetadata(row.id);
+  const observed = yield* view(row.id);
   return {
-    ...agentMetadataFields(metadata),
+    marker: markerFields(observed.marker),
+    resumeHint: observed.resumeHint,
+    nativeSessionIdForDiagnostics: observed.description.nativeSessionId,
     id: row.id,
     worktreeId: row.worktreeId,
     harness: row.harness,
@@ -35,26 +38,14 @@ export const agentSessionRow = Effect.fnUntraced(function* (
   };
 });
 
-function agentMetadataFields(metadata: AgentSessionHarnessMetadataRead) {
-  switch (metadata.status) {
+function markerFields(marker: MarkerRead): AgentSessionRow['marker'] {
+  switch (marker.status) {
     case 'valid':
-      return {
-        harnessSessionId: metadata.metadata.harnessSessionId,
-        harnessMetadataStatus: 'valid' as const,
-        harnessMetadataDiagnostic: null,
-      };
+      return { status: 'valid', diagnostic: null };
     case 'missing':
-      return {
-        harnessSessionId: null,
-        harnessMetadataStatus: 'missing' as const,
-        harnessMetadataDiagnostic: `Harness metadata file is missing: ${metadata.metadataPath}`,
-      };
+      return { status: 'missing', diagnostic: `Harness metadata file is missing: ${marker.path}` };
     case 'invalid':
-      return {
-        harnessSessionId: null,
-        harnessMetadataStatus: 'invalid' as const,
-        harnessMetadataDiagnostic: metadata.diagnostic,
-      };
+      return { status: 'invalid', diagnostic: marker.diagnostic };
   }
 }
 

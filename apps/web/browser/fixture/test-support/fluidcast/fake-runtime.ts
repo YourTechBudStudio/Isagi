@@ -564,6 +564,7 @@ function agentProjection(
     statusReason: null,
     recoveryAction: terminal ? 'create_replacement' : 'connect_existing',
     interaction,
+    newline: '\n',
     status: terminal ? 'exited' : 'running',
     processIncarnation: null,
     diagnosticCode: null,

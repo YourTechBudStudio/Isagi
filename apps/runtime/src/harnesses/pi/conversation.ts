@@ -5,32 +5,8 @@ import { join } from 'node:path';
 import { Effect } from 'effect';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
-import type { HarnessConversationTurn } from '../definition-types.js';
-import type { HarnessObservationRecord } from '../projection.js';
+import { inReplyWindow, type ReplyWindow } from '../observation/reply-window.js';
 import type { ConversationMessage } from '../types.js';
-
-export function readPiConversation(input: {
-  readonly turn?: HarnessConversationTurn | undefined;
-  readonly agentSessionId: number;
-  readonly cwd?: string | null | undefined;
-  readonly harnessSessionId?: string | null | undefined;
-  readonly piDirectory?: string | undefined;
-  readonly streams: readonly [
-    harnessSessionId: string,
-    records: readonly HarnessObservationRecord[],
-  ][];
-}): Effect.Effect<readonly ConversationMessage[]> {
-  return Effect.gen(function* () {
-    const nativeEntries = yield* readPiEntriesFromPaths({
-      agentSessionId: input.agentSessionId,
-      paths: yield* nativePiTranscriptPaths(input),
-      missingIsExpected: true,
-      turn: input.turn,
-    });
-    if (nativeEntries.foundReadable) return conversationFromPiEntries(nativeEntries.entries);
-    return [];
-  });
-}
 
 export function parsePiTranscript(raw: string): readonly ConversationMessage[] {
   return conversationFromPiEntries(activePiTranscriptEntries(parsePiTranscriptEntries(raw)));
@@ -158,8 +134,14 @@ function isPiTranscriptFile(name: string, harnessSessionId: string) {
   return name.endsWith(`_${harnessSessionId}.jsonl`);
 }
 
+/** Which native entries a read keeps: through the turn's end before branch reconstruction, then from its start. */
+interface PiEntryFence {
+  readonly through: (timestamp: string) => boolean;
+  readonly from: (timestamp: string) => boolean;
+}
+
 function readPiEntriesFromPaths(input: {
-  readonly turn?: HarnessConversationTurn | undefined;
+  readonly fence?: PiEntryFence | undefined;
   readonly agentSessionId: number;
   readonly paths: readonly PiTranscriptPath[];
   readonly missingIsExpected: boolean;
@@ -180,19 +162,19 @@ function readPiEntriesFromPaths(input: {
       if (raw === null) continue;
       foundReadable = true;
       const parsed = parsePiTranscriptEntries(raw);
-      const turn = input.turn;
+      const fence = input.fence;
       // Cut before branch reconstruction: a later branch must not replace the
       // response selected by Retry. Native entry timestamps fence transcript IO.
-      const throughCompletion = turn
+      const throughCompletion = fence
         ? parsed.filter(
-            (entry) => typeof entry.timestamp === 'string' && entry.timestamp <= turn.completedAt,
+            (entry) => typeof entry.timestamp === 'string' && fence.through(entry.timestamp),
           )
         : parsed;
       const active = activePiTranscriptEntries(throughCompletion);
       entries.push(
-        ...(turn
+        ...(fence
           ? active.filter(
-              (entry) => typeof entry.timestamp === 'string' && entry.timestamp >= turn.startedAt,
+              (entry) => typeof entry.timestamp === 'string' && fence.from(entry.timestamp),
             )
           : active),
       );
@@ -333,4 +315,43 @@ function isMissingFileError(error: unknown) {
     'code' in error &&
     (error as { readonly code?: unknown }).code === 'ENOENT'
   );
+}
+
+// ---- Readers (program design §9.5, §9.7) -----------------------------------------------------------------------
+
+/**
+ * A conversation's messages, fenced by native entry timestamps: inside the turn's reply window, or the whole
+ * conversation when no window is given (the latest read).
+ */
+export function readPiConversationIn(input: {
+  readonly agentSessionId: number;
+  readonly cwd: string;
+  readonly conversation: string;
+  readonly window?: ReplyWindow | undefined;
+  readonly piDirectory?: string | undefined;
+}): Effect.Effect<readonly ConversationMessage[]> {
+  return Effect.gen(function* () {
+    const window = input.window;
+    const read = yield* readPiEntriesFromPaths({
+      agentSessionId: input.agentSessionId,
+      paths: yield* nativePiTranscriptPaths({
+        agentSessionId: input.agentSessionId,
+        cwd: input.cwd,
+        harnessSessionId: input.conversation,
+        piDirectory: input.piDirectory,
+      }),
+      missingIsExpected: true,
+      fence: window
+        ? {
+            through: (timestamp) =>
+              inReplyWindow(
+                { ...window, lo: new Date(0).toISOString(), loInclusive: true },
+                timestamp,
+              ),
+            from: (timestamp) => inReplyWindow(window, timestamp),
+          }
+        : undefined,
+    });
+    return read.foundReadable ? conversationFromPiEntries(read.entries) : [];
+  });
 }

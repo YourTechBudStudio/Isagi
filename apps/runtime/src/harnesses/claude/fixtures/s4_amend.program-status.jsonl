@@ -1,0 +1,7 @@
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:00.313Z","ptyProcessId":1,"report":"state=idle:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:06.357Z","ptyProcessId":1,"report":"state=working:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:07.582Z","ptyProcessId":1,"report":"state=blocked:app=claude-code:kind=permission:msg=YXBwcm92ZSBCYXNoOiB0b3VjaCBwZXJtLWFtZW5kLnR4dA=="}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:11.169Z","ptyProcessId":1,"report":"state=working:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:11.794Z","ptyProcessId":1,"report":"state=done:app=claude-code"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:26.667Z","ptyProcessId":1,"report":"state=clear"}
+{"schemaVersion":1,"receivedAt":"2026-11-29T21:00:26.672Z","ptyProcessId":1,"report":"state=clear"}

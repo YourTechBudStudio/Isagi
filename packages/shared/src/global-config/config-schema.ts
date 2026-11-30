@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 
 import { Schema } from 'effect';
 
-import { terminalSettingsBounds } from '../contracts/index.js';
+import { terminalSettingsBounds, type AgentHarness } from '../contracts/index.js';
 
 function optionalBoundedInteger(maximum: number, description: string) {
   return Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum }))).annotate({
@@ -26,12 +26,19 @@ export const runtimeHarnessPolicyEntrySchema = Schema.Struct({
   }),
 });
 
+const optionalHarnessPolicyEntry = Schema.optional(runtimeHarnessPolicyEntrySchema);
+
+// A struct, not a record over the roster, so this shipped schema names every key it accepts; `satisfies` fails
+// typecheck if the keys drift from the roster in either direction.
 export const runtimeHarnessPolicySchema = Schema.Struct({
-  pi: Schema.optional(runtimeHarnessPolicyEntrySchema),
-  opencode: Schema.optional(runtimeHarnessPolicyEntrySchema),
-  claude: Schema.optional(runtimeHarnessPolicyEntrySchema),
-  codex: Schema.optional(runtimeHarnessPolicyEntrySchema),
-}).annotate({
+  pi: optionalHarnessPolicyEntry,
+  opencode: Schema.optional(runtimeHarnessPolicyEntrySchema).annotate({
+    description:
+      'OpenCode. Accepted so saved configuration keeps loading, but OpenCode is not available in this version of Isagi: enabling it starts no sessions, and Isagi Docs is not installed for it.',
+  }),
+  claude: optionalHarnessPolicyEntry,
+  codex: optionalHarnessPolicyEntry,
+} satisfies Record<AgentHarness, typeof optionalHarnessPolicyEntry>).annotate({
   description:
     'Per-harness process-creation and Isagi Docs installation policy. Missing harness entries default both settings to false. A present empty object completes onboarding with no enabled harnesses.',
 });

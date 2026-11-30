@@ -1,18 +1,19 @@
 /**
- * Shift+Enter in an agent harness means "newline in my composer", not "submit". A bare `\n`
- * would be indistinguishable from Enter, so the newline is wrapped in bracketed paste: that is
- * how a terminal says the byte is text the program should insert rather than a key it should
- * act on.
+ * Shift+Enter in an agent harness means "newline in my composer", not "submit". The bytes for
+ * that newline belong to the harness (ADR 0007), which the runtime's agent-session projection
+ * carries as `newline`, so the web never chooses harness bytes. `null` (an unavailable harness)
+ * leaves the key to the terminal.
  *
  * Returns whether the key was consumed, matching the controller's custom-key contract.
  */
 export function sendAgentComposerNewline(
   event: KeyboardEvent,
   sendInput: (data: string) => void,
+  newline: string | null,
 ): boolean {
-  if (event.key !== 'Enter' || !event.shiftKey) return false;
+  if (newline === null || event.key !== 'Enter' || !event.shiftKey) return false;
   event.preventDefault();
   event.stopPropagation();
-  sendInput('\x1b[200~\n\x1b[201~');
+  sendInput(newline);
   return true;
 }

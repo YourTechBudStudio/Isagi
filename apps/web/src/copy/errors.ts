@@ -53,6 +53,7 @@ const harnessLaunchBlockCopy = {
   harness_missing: 'This harness is not installed in the runtime environment.',
   harness_incompatible: 'This harness version is not compatible with Isagi.',
   harness_probe_failed: 'Isagi could not determine whether this harness is available.',
+  harness_unavailable: 'This harness is not available in this version of Isagi.',
 } as const;
 
 interface CodeCopy {

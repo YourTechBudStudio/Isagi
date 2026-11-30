@@ -47,6 +47,7 @@ test('session launch rejection reasons map to specific HTTP copy', () => {
     'harness_missing',
     'harness_incompatible',
     'harness_probe_failed',
+    'harness_unavailable',
   ] as const;
 
   for (const reason of reasons) {

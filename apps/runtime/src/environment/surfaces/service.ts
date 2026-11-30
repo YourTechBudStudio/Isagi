@@ -35,7 +35,7 @@ import {
 } from '../../editor/index.js';
 import { FluidcastSessions } from '../../fluidcast/index.js';
 import type { HarnessAdapterError, HarnessLaunchBlocked } from '../../harnesses/index.js';
-import { displayNameForHarness, HarnessAdapterRegistry } from '../../harnesses/index.js';
+import { displayNameForHarness, harnessInput, hasSdkDriver } from '../../harnesses/index.js';
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { EntityLock, type EntityLockHeld } from '../../platform/locks/index.js';
@@ -96,7 +96,6 @@ const make = Effect.gen(function* () {
   const editors = yield* EditorContextService;
   const interaction = yield* AgentSessionInteraction;
   const fluidcast = yield* FluidcastSessions;
-  const harnesses = yield* HarnessAdapterRegistry;
   // The same module-scoped lock value `SessionLifecycle` and
   // `EditorContextService` are built on, so placement and the editor's own
   // lifecycle genuinely serialize against each other.
@@ -212,7 +211,7 @@ const make = Effect.gen(function* () {
               // The launch gate stays out of this read: a harness that cannot launch already shows
               // the blocked view, and the switch itself re-checks the gate.
               fluidcastAvailable: (harness) =>
-                harnesses.supportsSdk(harness) && fluidcast.availability === 'ready',
+                hasSdkDriver(harness) && fluidcast.availability === 'ready',
             },
             pane,
           ),
@@ -548,7 +547,6 @@ export class SurfaceService extends Context.Service<SurfaceService, SurfaceServi
       EditorContextService.layer,
       EntityLock.layer,
       FluidcastSessions.layer,
-      HarnessAdapterRegistry.layer,
       InternalEvents.layer,
       PtyService.layer,
       SessionLifecycle.layer,
@@ -1353,7 +1351,8 @@ function sessionForPane(
         worktreeId: agent.worktreeId,
         harness: agent.harness,
         cwd: agent.cwd,
-        harnessSessionId: agent.harnessSessionId,
+        // A diagnostic copy (A §9.4): nothing decides behaviour from it.
+        harnessSessionId: agent.nativeSessionIdForDiagnostics,
         status: state.status,
         statusReason: state.statusReason,
         recoveryAction: state.recoveryAction,
@@ -1361,6 +1360,7 @@ function sessionForPane(
         interaction: projectInteraction(control, () =>
           sources.fluidcastAvailable(agent.harness) ? 'available' : 'unavailable',
         ),
+        newline: harnessInput(agent.harness)?.newline ?? null,
         diagnosticCode: state.diagnosticCode,
         diagnosticDetail: state.diagnosticDetail,
         createdAt: agent.createdAt,

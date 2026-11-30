@@ -4,69 +4,12 @@ import { join } from 'node:path';
 
 import { Effect } from 'effect';
 
+import type { AgentHarness } from '@isagi/shared/contracts';
+
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
-import type { HarnessConversationTurn } from '../definition-types.js';
-import type { HarnessObservationRecord } from '../projection.js';
+import type { AgentSessionHarnessJsonlRecord as HarnessHookRecord } from '../ledger.js';
+import { inReplyWindow, type ReplyWindow } from '../observation/reply-window.js';
 import type { ConversationMessage } from '../types.js';
-import { reduceClaudeLifecycle } from './lifecycle.js';
-
-export function readClaudeConversation(input: {
-  readonly turn?: HarnessConversationTurn | undefined;
-  readonly agentSessionId: number;
-  readonly cwd?: string | null | undefined;
-  readonly harnessSessionId?: string | null | undefined;
-  readonly claudeDirectory?: string | undefined;
-  readonly streams: readonly [
-    harnessSessionId: string,
-    records: readonly HarnessObservationRecord[],
-  ][];
-}): Effect.Effect<readonly ConversationMessage[]> {
-  return Effect.gen(function* () {
-    if (input.turn) return completedClaudeTurn(input.streams, input.turn);
-    const nativePaths = directNativeTranscriptPaths(input);
-    const nativeEntries = yield* readClaudeEntriesFromPaths({
-      agentSessionId: input.agentSessionId,
-      paths: nativePaths,
-      missingIsExpected: true,
-    });
-    const fallbackNativeEntries = nativeEntries.foundReadable
-      ? nativeEntries
-      : yield* readClaudeEntriesFromPaths({
-          agentSessionId: input.agentSessionId,
-          paths: yield* discoverNativeTranscriptPaths(input),
-          missingIsExpected: true,
-        });
-    const transcriptRead = fallbackNativeEntries.foundReadable
-      ? fallbackNativeEntries
-      : yield* readClaudeEntriesFromPaths({
-          agentSessionId: input.agentSessionId,
-          paths: stopHookTranscriptPaths(input.streams),
-          missingIsExpected: false,
-        });
-    return reconcileLatestTerminalMessage(
-      conversationFromClaudeEntries(transcriptRead.entries),
-      latestTerminalMessage(input.streams),
-    );
-  });
-}
-
-function completedClaudeTurn(
-  streams: readonly [string, readonly HarnessObservationRecord[]][],
-  turn: HarnessConversationTurn,
-): readonly ConversationMessage[] {
-  if (!turn.completedAt) return [];
-  const records = streams.find(([id]) => id === turn.harnessSessionId)?.[1] ?? [];
-  const terminal = reduceClaudeLifecycle(records).terminalEdges.find(
-    (edge) =>
-      edge.type === 'turn_ended' && edge.seq === turn.seq && edge.recordedAt === turn.completedAt,
-  );
-  if (!terminal) return [];
-  const stop = records.find(
-    (record) => record.nativeEvent === 'Stop' && record.recordedAt === terminal.recordedAt,
-  );
-  const text = stringField(stop?.event, 'last_assistant_message');
-  return text?.trim() ? [{ role: 'assistant', parts: [{ type: 'text', text }] }] : [];
-}
 
 export function parseClaudeTranscript(raw: string): readonly ConversationMessage[] {
   return conversationFromClaudeEntries(
@@ -207,7 +150,14 @@ function claudeProjectDirectoryName(cwd: string) {
 }
 
 function stopHookTranscriptPaths(
-  streams: readonly [harnessSessionId: string, records: readonly HarnessObservationRecord[]][],
+  streams: readonly [
+    harnessSessionId: string,
+    records: readonly {
+      readonly harness: AgentHarness;
+      readonly nativeEvent: string;
+      readonly event: unknown;
+    }[],
+  ][],
 ) {
   const paths: ClaudeTranscriptPath[] = [];
   const seen = new Set<string>();
@@ -222,25 +172,6 @@ function stopHookTranscriptPaths(
     }
   }
   return paths;
-}
-
-function latestTerminalMessage(
-  streams: readonly [harnessSessionId: string, records: readonly HarnessObservationRecord[]][],
-): string | null {
-  const records = streams.at(-1)?.[1];
-  if (!records) return null;
-  const lifecycle = reduceClaudeLifecycle(records);
-  if (lifecycle.activeTurn) return null;
-  const terminal = lifecycle.terminalEdges.at(-1);
-  if (!terminal || terminal.type !== 'turn_ended') return null;
-  const stop = records.findLast(
-    (record) =>
-      record.harness === 'claude' &&
-      record.nativeEvent === 'Stop' &&
-      record.recordedAt === terminal.recordedAt,
-  );
-  const message = stringField(stop?.event, 'last_assistant_message');
-  return message?.trim() ? message : null;
 }
 
 function reconcileLatestTerminalMessage(
@@ -471,4 +402,136 @@ function isMissingFileError(error: unknown) {
     'code' in error &&
     (error as { readonly code?: unknown }).code === 'ENOENT'
   );
+}
+
+// ---- Readers (program design §9.2, §9.7) -----------------------------------------------------------------------
+
+/**
+ * A turn's reply, from the turn's own completion records: those of its conversation inside the reply window, after the
+ * turn's own `UserPromptSubmit` (the last one in the window at or before the turn's end).
+ *
+ * - The last completion record decides. A `Stop` gives its `last_assistant_message`. It is the last, not the first,
+ *   because a turn held open by a background shell or monitor ends one model reply per `Stop` before its follow-up
+ *   reply ends the turn, so earlier `Stop`s are progress.
+ * - A `StopFailure` as the last completion record, or no completion record, falls back to the last assistant message
+ *   of the native transcript inside the window and after the turn's prompt.
+ * - Anchoring on the prompt keeps a previous turn's late `Stop`, recorded just after that turn's `done` and so inside
+ *   this window, from answering for a turn that has no `Stop` of its own.
+ *
+ * Neither found is `null` (reply not found).
+ */
+export function readClaudeTurnReply(input: {
+  readonly agentSessionId: number;
+  readonly cwd: string;
+  readonly conversation: string;
+  readonly records: readonly HarnessHookRecord[];
+  readonly window: ReplyWindow;
+  /** The turn's end (runtime clock): the next turn's prompt can fall inside the window before the next turn starts. */
+  readonly endedAt: string;
+  readonly claudeDirectory?: string | undefined;
+}): Effect.Effect<readonly ConversationMessage[] | null> {
+  return Effect.gen(function* () {
+    const inWindow = input.records.filter(
+      (record) =>
+        record.harnessSessionId === input.conversation &&
+        inReplyWindow(input.window, record.recordedAt),
+    );
+    const promptIndex = inWindow.findLastIndex(
+      (record) =>
+        record.nativeEvent === 'UserPromptSubmit' &&
+        Date.parse(record.recordedAt) <= Date.parse(input.endedAt),
+    );
+    const promptAt = promptIndex < 0 ? null : (inWindow[promptIndex]?.recordedAt ?? null);
+    const completion = inWindow
+      .slice(promptIndex + 1)
+      .findLast((record) => record.nativeEvent === 'Stop' || record.nativeEvent === 'StopFailure');
+    const stopText =
+      completion?.nativeEvent === 'Stop'
+        ? stringField(completion.event, 'last_assistant_message')
+        : null;
+    if (stopText?.trim()) return [{ role: 'assistant', parts: [{ type: 'text', text: stopText }] }];
+    const read = yield* readClaudeEntriesFromPaths({
+      agentSessionId: input.agentSessionId,
+      paths: directNativeTranscriptPaths({
+        cwd: input.cwd,
+        harnessSessionId: input.conversation,
+        claudeDirectory: input.claudeDirectory,
+      }),
+      missingIsExpected: true,
+    });
+    const entries = read.entries.filter((entry) => {
+      const timestamp = stringField(entry, 'timestamp');
+      return (
+        timestamp !== null &&
+        inReplyWindow(input.window, timestamp) &&
+        (promptAt === null || Date.parse(timestamp) >= Date.parse(promptAt))
+      );
+    });
+    const assistant = conversationFromClaudeEntries(entries).findLast(
+      (message) => message.role === 'assistant',
+    );
+    return assistant ? [assistant] : null;
+  });
+}
+
+/** The latest conversation's history, reconciled with its latest completed `Stop`, as today's latest read. */
+export function readClaudeLatestConversation(input: {
+  readonly agentSessionId: number;
+  readonly cwd: string;
+  readonly conversation: string | null;
+  readonly records: readonly HarnessHookRecord[];
+  readonly claudeDirectory?: string | undefined;
+}): Effect.Effect<readonly ConversationMessage[]> {
+  return Effect.gen(function* () {
+    if (input.conversation === null) return [];
+    const conversation = input.conversation;
+    const records = input.records.filter((record) => record.harnessSessionId === conversation);
+    const streams: readonly [string, readonly HarnessHookRecord[]][] = [[conversation, records]];
+    const pathsInput = {
+      agentSessionId: input.agentSessionId,
+      cwd: input.cwd,
+      harnessSessionId: conversation,
+      claudeDirectory: input.claudeDirectory,
+    };
+    const direct = yield* readClaudeEntriesFromPaths({
+      agentSessionId: input.agentSessionId,
+      paths: directNativeTranscriptPaths(pathsInput),
+      missingIsExpected: true,
+    });
+    const discovered = direct.foundReadable
+      ? direct
+      : yield* readClaudeEntriesFromPaths({
+          agentSessionId: input.agentSessionId,
+          paths: yield* discoverNativeTranscriptPaths(pathsInput),
+          missingIsExpected: true,
+        });
+    const transcript = discovered.foundReadable
+      ? discovered
+      : yield* readClaudeEntriesFromPaths({
+          agentSessionId: input.agentSessionId,
+          paths: stopHookTranscriptPaths(streams),
+          missingIsExpected: false,
+        });
+    return reconcileLatestTerminalMessage(
+      conversationFromClaudeEntries(transcript.entries),
+      latestCompletedStopMessage(records),
+    );
+  });
+}
+
+/**
+ * The latest `Stop` reply, when no prompt was submitted after it and it left no background task running: a `Stop`
+ * with live background work is progress, not the turn's answer (the turn stays open until that work exits).
+ */
+function latestCompletedStopMessage(records: readonly HarnessHookRecord[]): string | null {
+  const lastStop = records.findLastIndex((record) => record.nativeEvent === 'Stop');
+  if (lastStop < 0) return null;
+  if (records.slice(lastStop + 1).some((record) => record.nativeEvent === 'UserPromptSubmit')) {
+    return null;
+  }
+  const event = records[lastStop]?.event;
+  const background = eventObject(event).background_tasks;
+  if (Array.isArray(background) && background.length > 0) return null;
+  const message = stringField(event, 'last_assistant_message');
+  return message?.trim() ? message : null;
 }

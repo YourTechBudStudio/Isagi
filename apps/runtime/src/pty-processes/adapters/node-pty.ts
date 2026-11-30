@@ -7,6 +7,7 @@ import { Context, Deferred, Effect, Exit, Layer, Queue, Stream, type Cause } fro
 import * as nodePty from 'node-pty';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
+import type { ProgramStatusCapture, ProgramStatusSnapshot } from '../service/program-status.js';
 import {
   createShellIntegrationParser,
   foregroundStateFromEvent,
@@ -37,6 +38,8 @@ interface LiveNodePtyProcess {
   readonly ptyProcessId: number;
   readonly process: nodePty.IPty;
   readonly logPath: string | null;
+  /** This process's OSC 7501 capture, or null when its launch asked for none. */
+  readonly programStatus: ProgramStatusCapture | null;
   attachment: NodePtyAttachmentSink | null;
   running: boolean;
   suppressExitCallback: boolean;
@@ -144,8 +147,11 @@ const make = Effect.gen(function* () {
           );
         }
         return Effect.try({
-          try: () => live.process.write(input.data),
-          catch: (cause) => new PtyWriteError({ ptyProcessId: ref.ptyProcessId, cause }),
+          try: () => conditionalWrite(live, input.data, input.ifCaptureAt),
+          catch: (cause) =>
+            cause instanceof PtyWriteError
+              ? cause
+              : new PtyWriteError({ ptyProcessId: ref.ptyProcessId, cause }),
         });
       });
     },
@@ -291,6 +297,7 @@ function startNodePtyProcess(
     ptyProcessId: input.ptyProcessId,
     process: pty,
     logPath: input.logPath,
+    programStatus: input.programStatus,
     attachment: null,
     running: true,
     suppressExitCallback: false,
@@ -305,6 +312,20 @@ function startNodePtyProcess(
         state: foregroundStateFromEvent(event),
       }),
   });
+  input.programStatus?.listen((notice) =>
+    Queue.offerUnsafe(
+      events,
+      notice._tag === 'Recorded'
+        ? { _tag: 'ProgramStatusRecorded' }
+        : {
+            _tag: 'ProgramStatusCaptureFailed',
+            at: notice.at,
+            reason: notice.reason,
+            cause: notice.cause,
+            pendingLoss: notice.pendingLoss,
+          },
+    ),
+  );
   const filter = input.terminalQueries;
   // One parse: the shell-integration parser strips only Isagi's own markers (which the query filter passes through
   // anyway), so its visible output goes through the filter, and the filter's `log` and `live` outputs go to the log and
@@ -321,6 +342,8 @@ function startNodePtyProcess(
   pty.onData((data) => {
     const visible = parser.push(data);
     if (visible.length === 0) return;
+    // Observes only: what the filter, the log and the attachment receive is unchanged.
+    live.programStatus?.observe(visible);
     const output = filter.push(visible);
     for (const reply of output.replies) live.process.write(reply);
     appendLog(output.log);
@@ -340,10 +363,14 @@ function startNodePtyProcess(
     // Release any bytes the parser and then the filter were holding back as a potential partial
     // marker or query prefix, so a mid-escape exit doesn't drop them from the log/replay
     // No reply is written: the process has exited.
-    const trailing = filter.push(parser.flush());
+    const held = parser.flush();
+    live.programStatus?.observe(held);
+    const trailing = filter.push(held);
     const released = filter.flush();
     appendLog(trailing.log + released);
     deliverLive(trailing.live + released);
+    // Before `Exited`, so a reader that sees the exit also sees any pending gap line.
+    live.programStatus?.close();
     const exit = {
       exitCode: event.exitCode ?? null,
       signal: event.signal ? String(event.signal) : null,
@@ -359,6 +386,29 @@ function startNodePtyProcess(
     ptyProcessId: input.ptyProcessId,
     pid: pty.pid,
   } satisfies NodePtyBackendRef;
+}
+
+/**
+ * The conditional input write. The version compare and the write are one synchronous step, so no `onData` (and so no
+ * new report) can land between them. Pane keystrokes use the attachment `write`, which never involves the capture.
+ */
+function conditionalWrite(
+  live: LiveNodePtyProcess,
+  data: string,
+  ifCaptureAt: ProgramStatusSnapshot | undefined,
+): void {
+  const capture = live.programStatus;
+  if (
+    ifCaptureAt !== undefined &&
+    (capture === null || capture.snapshot().version !== ifCaptureAt.version)
+  ) {
+    throw new PtyWriteError({
+      ptyProcessId: live.ptyProcessId,
+      reason: 'capture_advanced',
+      cause: null,
+    });
+  }
+  live.process.write(data);
 }
 
 export function spawnNodePty(

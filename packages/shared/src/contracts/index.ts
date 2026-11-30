@@ -491,6 +491,7 @@ export {
   terminalSessionPtyWebSocketEndpoint,
 } from './surfaces/api.js';
 export {
+  agentHarnesses,
   agentHarnessSchema,
   agentSessionInteractionSchema,
   agentSessionMetadataSchema,

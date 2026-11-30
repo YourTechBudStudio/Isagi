@@ -13,7 +13,6 @@ const render = (
 test('renders harness-native skill and command tokens', () => {
   const cases = [
     ['pi', '/skill:isagi-docs', '/isagi-docs'],
-    ['opencode', '/isagi-docs', '/isagi-docs'],
     ['claude', '/isagi-docs', '/isagi-docs'],
     ['codex', '$isagi-docs', '$isagi-docs'],
   ] as const;
@@ -40,10 +39,21 @@ test('composes ordered skills and preserves a present prompt verbatim', () => {
   assert.equal(render('codex', { prompt: '\t task  ' }), '\t task  ');
 });
 
-test('treats omitted modifiers as empty and whitespace-only prompts as absent', () => {
+test('an unavailable harness renders a plain prompt and refuses modifiers', () => {
   assert.equal(render('opencode', { prompt: 'task' }), 'task');
+  assert.throws(
+    () => render('opencode', { modifiers: [{ kind: 'skill', name: 'review' }] }),
+    (error) =>
+      error instanceof WorkflowPromptInputError &&
+      error.reason === 'invalid_modifier' &&
+      /not available in this version/.test(error.message),
+  );
+});
+
+test('treats omitted modifiers as empty and whitespace-only prompts as absent', () => {
+  assert.equal(render('claude', { prompt: 'task' }), 'task');
   assert.equal(
-    render('opencode', {
+    render('claude', {
       modifiers: [{ kind: 'skill', name: 'review' }],
       prompt: ' \n\t ',
     }),

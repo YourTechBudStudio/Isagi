@@ -10,19 +10,21 @@ import {
   FluidcastSessions,
   FluidcastUnavailable,
   type FluidcastSessionId,
-  type FluidcastSessionUnreadable,
+  FluidcastSessionUnreadable,
   type FluidcastStartFailed,
 } from '../../fluidcast/index.js';
 import {
-  AgentSessionArtifacts,
+  AgentObservations,
   HarnessControlPlane,
   type HarnessLaunchBlocked,
-  HarnessAdapterRegistry,
+  HarnessLaunchers,
   HarnessAdapterError,
+  hasSdkDriver,
   type HarnessLaunchOptions,
   type Incarnation,
+  type LaunchablePlan,
+  type ObservedSession,
   ptyIncarnation,
-  type SdkHarness,
   sdkIncarnation,
 } from '../../harnesses/index.js';
 import {
@@ -123,11 +125,11 @@ export class AgentTerminalStopFailed extends Data.TaggedError('AgentTerminalStop
 const make = Effect.gen(function* () {
   const repository = yield* AgentSessionRepository;
   const pty = yield* PtyService;
-  const harnesses = yield* HarnessAdapterRegistry;
+  const launchers = yield* HarnessLaunchers;
   const eventBus = yield* InternalEvents;
   const lifecycle = yield* SessionLifecycle;
   const controlPlane = yield* HarnessControlPlane;
-  const artifacts = yield* AgentSessionArtifacts;
+  const observations = yield* AgentObservations;
   const interaction = yield* AgentSessionInteraction;
   const fluidcast = yield* FluidcastSessions;
 
@@ -274,14 +276,35 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * The plan a relaunch continues with: the launch gate first, so an unavailable harness is refused before any plan
+   * (A §13.1), then a fresh `resumePlan`. An `Unknown` plan is refused with its code, as missing or invalid harness
+   * metadata always was.
+   */
+  const planOrFail = Effect.fnUntraced(function* (session: AgentSessionRow) {
+    yield* controlPlane.assertCanCreateProcess(session.harness);
+    const plan = yield* observations.resumePlan(observedSession(session));
+    if (plan._tag !== 'Unknown') return plan;
+    yield* Effect.logWarning(
+      plan.code === 'harness_metadata_missing'
+        ? 'Agent session restoration blocked: missing harness metadata'
+        : 'Agent session restoration blocked: its native session could not be determined',
+    ).pipe(Effect.annotateLogs({ agentSessionId: session.id, harness: session.harness }));
+    return yield* unknownPlanError(session.id, plan.code);
+  });
+
   const launchProcessForSession = Effect.fnUntraced(function* (
     session: AgentSessionRow,
+    plan: LaunchablePlan,
     options?: HarnessLaunchOptions,
   ) {
     yield* controlPlane.assertCanCreateProcess(session.harness);
-    const launch = yield* agentLaunchEnvelope(harnesses, session, options);
-    // Read before the process exists: a lower bound on anything it writes, which Codex rollout
-    // attribution relies on.
+    const launch = yield* launchers.terminal({
+      session: observedSession(session),
+      resume: plan,
+      options,
+    });
+    // Read before the process exists: the start of its execution interval.
     const since = new Date(yield* Clock.currentTimeMillis).toISOString();
     const process = yield* pty.launch(launch);
     yield* repository.setActivePtyProcess({
@@ -311,35 +334,40 @@ const make = Effect.gen(function* () {
     // Admission: every refusal happens before anything stops and leaves the state as it is,
     // including a `fluidcast_failed` record.
     yield* assertMayCreateController(session);
-    yield* validateHarnessMetadata(session);
     if (fluidcast.availability !== 'ready')
       return yield* new FluidcastUnavailable({
         reason: fluidcast.availability === 'invalid' ? 'invalid_config' : 'disabled',
       });
-    const harness = session.harness;
-    if (!harnesses.supportsSdk(harness))
+    // The launch gate before the SDK check, so an unavailable harness reads as `harness_unavailable`, not as voice
+    // being unsupported.
+    yield* controlPlane.assertCanCreateProcess(session.harness);
+    if (!hasSdkDriver(session.harness))
       return yield* new FluidcastUnavailable({ reason: 'harness_unsupported' });
-    yield* controlPlane.assertCanCreateProcess(harness);
-    return yield* handOffToFluidcast(session, harness).pipe(recordHandoffFailure(agentSessionId));
+    return yield* handOffToFluidcast(session).pipe(recordHandoffFailure(agentSessionId));
   });
 
   /** Cleanup, then the replacement. Every failure from here on is recorded as `fluidcast_failed`. */
-  const handOffToFluidcast = Effect.fnUntraced(function* (
-    session: AgentSessionRow,
-    harness: SdkHarness,
-  ) {
+  const handOffToFluidcast = Effect.fnUntraced(function* (session: AgentSessionRow) {
     // A stop that reports an error ends the handoff here: starting Fluidcast over a terminal that
     // may still be running would knowingly create a second writer.
     if (session.activePtyProcessId !== null && isLive(session.activePtyProcess))
       yield* stopTerminalForHandoff(session.id, session.activePtyProcessId);
-    // Re-read: the terminal may have persisted its native ID while stopping. A known ID always
-    // attaches; neither Isagi nor the SDK falls back to a new conversation for it.
-    const latest = yield* findAgentSessionOrFail(repository, session.id);
+    // Asked only now, after the stop: the terminal's final hooks may have recorded its identity. A known identity
+    // always attaches; neither Isagi nor the SDK falls back to a new conversation for it.
+    const plan = yield* observations.resumePlan(observedSession(session));
+    // The handoff-failure contract names only `SessionNotFound` and `SessionUnreadable`; the plan's code is logged.
+    if (plan._tag === 'Unknown')
+      return yield* Effect.logWarning('agent session voice handoff has no resume plan').pipe(
+        Effect.annotateLogs({ agentSessionId: session.id, code: plan.code }),
+        Effect.andThen(
+          Effect.fail(new FluidcastSessionUnreadable({ reason: 'SessionUnreadable' })),
+        ),
+      );
     const started = yield* fluidcast.start({
       agentSessionId: session.id,
-      harness,
-      cwd: latest.cwd,
-      harnessSessionId: latest.harnessSessionId,
+      harness: session.harness,
+      cwd: session.cwd,
+      resume: plan,
     });
     interaction.setFluidcast(session.id, started);
     yield* publishSwitched(session.id, sdkIncarnation(started.fluidcastSessionId), started.since);
@@ -348,13 +376,12 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Keeps a live PTY; otherwise launches one with the stored native ID (a resume, or fresh when
-   * none was recorded). Whether it launched, so the caller decides what to publish.
+   * Keeps a live PTY; otherwise launches one under the session's resume plan. Whether it launched, so the caller
+   * decides what to publish.
    */
   const ensureTerminalRunning = Effect.fnUntraced(function* (session: AgentSessionRow) {
     if (isLive(session.activePtyProcess)) return false;
-    yield* validateHarnessMetadata(session);
-    yield* launchProcessForSession(session);
+    yield* launchProcessForSession(session, yield* planOrFail(session));
     return true;
   });
 
@@ -380,25 +407,12 @@ const make = Effect.gen(function* () {
       return terminalResult;
     }
     interaction.setTerminal(agentSessionId);
-    // Final once the worker's scope has closed: no `SessionStarted` can arrive later.
-    const stopped = yield* fluidcast.stop(control.fluidcastSessionId);
+    // Final once the worker's scope has closed: every `SessionStarted` it saw is already recorded, so the plan asked
+    // next resumes the conversation the worker was in.
+    yield* fluidcast.stop(control.fluidcastSessionId);
     yield* Effect.gen(function* () {
       const latest = yield* findAgentSessionOrFail(repository, agentSessionId);
-      // The worker may have created the native session without the ID being persisted yet (or
-      // at all): resume it anyway, so the terminal continues the same conversation.
-      const known = latest.harnessSessionId ?? stopped.harnessSessionId;
-      if (latest.harnessSessionId === null && known !== null)
-        yield* artifacts
-          .writeHarnessSessionId({ agentSessionId, harnessSessionId: known })
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logWarning('agent native session id not recorded').pipe(
-                Effect.annotateLogs({ agentSessionId, reason: error.code }),
-              ),
-            ),
-          );
-      yield* validateHarnessMetadata(latest);
-      yield* launchProcessForSession({ ...latest, harnessSessionId: known });
+      yield* launchProcessForSession(latest, yield* planOrFail(latest));
     }).pipe(
       // The Fluidcast session is already gone and nothing replaced it.
       Effect.tapError(() => publishControllerEnded(agentSessionId)),
@@ -488,7 +502,6 @@ const make = Effect.gen(function* () {
             const session = yield* findAgentSessionOrFail(repository, agentSessionId);
             if (options?.expectedIncarnation !== undefined)
               return yield* expectLiveIncarnation(session, options.expectedIncarnation);
-            yield* validateHarnessMetadata(session);
             const process = session.activePtyProcess;
             const replaceEphemeralProcess = options?.replaceEphemeralProcess === true;
             const canReuseActiveProcess =
@@ -498,7 +511,7 @@ const make = Effect.gen(function* () {
             if (canReuseActiveProcess) {
               return session.activePtyProcessId;
             }
-            return yield* launchProcessForSession(session, options);
+            return yield* launchProcessForSession(session, yield* planOrFail(session), options);
           }),
         );
       },
@@ -633,11 +646,11 @@ export class AgentSessionService extends Context.Service<
   static readonly layerNoDeps = Layer.effect(AgentSessionService, make);
   static readonly layer = AgentSessionService.layerNoDeps.pipe(
     Layer.provide([
-      AgentSessionArtifacts.layer,
+      AgentObservations.layer,
       AgentSessionInteraction.layer,
       AgentSessionRepository.layer,
       FluidcastSessions.layer,
-      HarnessAdapterRegistry.layer,
+      HarnessLaunchers.layer,
       HarnessControlPlane.layer,
       InternalEvents.layer,
       PtyService.layer,
@@ -744,43 +757,23 @@ const findAgentSessionOrFail = Effect.fnUntraced(function* (
   return session;
 });
 
-/** Restoring a session whose harness metadata is missing or invalid would lose its resume identity, so it is refused. */
-const validateHarnessMetadata = Effect.fnUntraced(function* (session: AgentSessionRow) {
-  if (session.harnessMetadataStatus === 'valid') return;
-  const missing = session.harnessMetadataStatus === 'missing';
-  yield* Effect.logWarning(
-    missing
-      ? 'Agent session restoration blocked: missing harness metadata'
-      : 'Agent session restoration blocked: invalid harness metadata',
-  ).pipe(
-    Effect.annotateLogs({
-      agentSessionId: session.id,
-      harness: session.harness,
-      diagnostic: session.harnessMetadataDiagnostic,
-    }),
-  );
-  return yield* missing
+/** The session facts every harness driver and tracker needs. */
+function observedSession(session: AgentSessionRow): ObservedSession {
+  return { id: session.id, harness: session.harness, cwd: session.cwd };
+}
+
+/** An `Unknown` plan, refused with the codes and copy missing or invalid harness metadata always had. */
+function unknownPlanError(
+  agentSessionId: number,
+  code: 'harness_metadata_missing' | 'harness_metadata_invalid',
+) {
+  return code === 'harness_metadata_missing'
     ? new AgentSessionError(
-        'harness_metadata_missing',
-        `Agent session ${session.id} cannot be restored because harness metadata is missing.`,
+        code,
+        `Agent session ${agentSessionId} cannot be restored because harness metadata is missing.`,
       )
     : new AgentSessionError(
-        'harness_metadata_invalid',
-        `Agent session ${session.id} cannot be restored because harness metadata is invalid.`,
+        code,
+        `Agent session ${agentSessionId} cannot be restored because harness metadata is invalid.`,
       );
-});
-
-function agentLaunchEnvelope(
-  harnesses: HarnessAdapterRegistry['Service'],
-  session: AgentSessionRow,
-  options?: HarnessLaunchOptions,
-) {
-  return harnesses.buildLaunch({
-    agentSessionId: session.id,
-    harness: session.harness,
-    cwd: session.cwd,
-    latestHarnessSessionId: session.harnessSessionId,
-    model: options?.model,
-    effort: options?.effort,
-  });
 }

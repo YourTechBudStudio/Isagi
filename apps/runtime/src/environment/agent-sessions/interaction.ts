@@ -29,8 +29,9 @@ export type AgentControl = Generation &
         readonly mode: 'fluidcast';
         readonly fluidcastSessionId: FluidcastSessionId;
         readonly since: string;
+        /** The worker's liveness and, while live, its latest reported status. */
         readonly worker:
-          | { readonly state: 'live' }
+          | { readonly state: 'live'; readonly status: 'idle' | 'working' | 'failed' }
           | { readonly state: 'ended'; readonly reason: string };
       }
     | { readonly mode: 'fluidcast_failed'; readonly failure: FluidcastHandoffFailure }

@@ -3,7 +3,7 @@ import { Context, Effect, Layer } from 'effect';
 
 import type { AgentHarness } from '@isagi/shared/contracts';
 
-import { AgentSessionArtifacts } from '../../harnesses/index.js';
+import { AgentObservations, AgentSessionArtifacts } from '../../harnesses/index.js';
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { DatabaseError, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { worktrees } from '../../projects/tables.js';
@@ -15,6 +15,7 @@ import { agentSessions, surfacePanes } from '../tables.js';
 const make = Effect.gen(function* () {
   const database = yield* RuntimeDatabase;
   const artifacts = yield* AgentSessionArtifacts;
+  const observations = yield* AgentObservations;
   return AgentSessionRepository.of({
     create: Effect.fn('AgentSessionRepository.create')(function* (input) {
       const agentSessionId = yield* database.use('create_agent_session', (db) => {
@@ -33,10 +34,10 @@ const make = Effect.gen(function* () {
           .returning({ id: agentSessions.id })
           .get().id;
       });
-      // A session without its metadata file still exists: restoring it later reports the missing metadata.
-      yield* artifacts.initializeMetadata(agentSessionId).pipe(
+      // A session without its marker still exists: launching it later reports the missing metadata.
+      yield* artifacts.initializeMarker(agentSessionId).pipe(
         Effect.catch((error) =>
-          Effect.logWarning('Agent session metadata initialization failed').pipe(
+          Effect.logWarning('Agent session marker initialization failed').pipe(
             Effect.annotateLogs({
               agentSessionId,
               path: error.path,
@@ -64,7 +65,7 @@ const make = Effect.gen(function* () {
           .where(eq(agentSessions.id, agentSessionId))
           .get(),
       );
-      return row ? yield* agentSessionRow(artifacts, row.session, row.process) : null;
+      return row ? yield* agentSessionRow(observations.view, row.session, row.process) : null;
     }),
     findByActivePtyProcessId: Effect.fn('AgentSessionRepository.findByActivePtyProcessId')(
       function* (ptyProcessId) {
@@ -76,7 +77,7 @@ const make = Effect.gen(function* () {
             .where(eq(agentSessions.activePtyProcessId, ptyProcessId))
             .get(),
         );
-        return row ? yield* agentSessionRow(artifacts, row.session, row.process) : null;
+        return row ? yield* agentSessionRow(observations.view, row.session, row.process) : null;
       },
     ),
     listOrphans: Effect.fn('AgentSessionRepository.listOrphans')(function* (input) {
@@ -96,7 +97,7 @@ const make = Effect.gen(function* () {
           .all(),
       );
       return yield* Effect.all(
-        rows.map((row) => agentSessionRow(artifacts, row.session, row.process)),
+        rows.map((row) => agentSessionRow(observations.view, row.session, row.process)),
       );
     }),
     listIds: database.use(
@@ -176,6 +177,6 @@ export class AgentSessionRepository extends Context.Service<
 >()('isagi/runtime/environment/AgentSessionRepository') {
   static readonly layerNoDeps = Layer.effect(AgentSessionRepository, make);
   static readonly layer = AgentSessionRepository.layerNoDeps.pipe(
-    Layer.provide(AgentSessionArtifacts.layer),
+    Layer.provide([AgentSessionArtifacts.layer, AgentObservations.layer]),
   );
 }

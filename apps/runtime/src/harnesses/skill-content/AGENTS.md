@@ -2,12 +2,11 @@
 
 Every `.md` here except `AGENTS.md` and its `CLAUDE.md` symlink ships in the `isagi-docs` skill: `SKILL.md` at the root, the rest under `references/`, next to the two config schemas and the `minimal-workflow` scaffold. `{{DATA_ROOT}}`, `{{SDK_VERSION}}`, `{{VERIFIER_VERSION}}` and `{{BUILDER_VERSION}}` are substituted at install time.
 
-Readers are capable agents that read schemas, types and examples well. Write for what they cannot infer.
+Readers are capable agents that drive Isagi without the UI or the source, and read schemas, types and examples well. Write for what they cannot infer. [ADR 0013](../../../../../docs/adrs/0013-isagi-docs-skill-scope.md) decides the skill's scope, what it owns versus the schemas, SDK TSDoc and CLI help, and which changes must update it; this file covers how to write it.
 
 ## Principles
 
 - **Route by task.** Each reference serves one task or domain a user asks about, not one config file or module. `SKILL.md` routes by task, holds every path an agent must get right, and can point straight at a schema when the schema is enough.
-- **Schemas and types are the reference.** Fields, defaults, ranges, enum values and per-field rules live in schema descriptions and SDK TSDoc. When a fact about one field is missing, add it there. Prose carries only what they cannot: which option to choose when, interactions across fields or files, lifecycle, and gotchas that cause wrong edits.
 - **Earn every sentence.** Keep a sentence only if an agent would act differently without it. Common sense and anything visible in the schema or an example get no prose.
 - **One home per fact.** Link to it instead of restating it. Rules live in the topic files; recipes show shapes and link to the rules.
 - **Minimal, real examples.** Show only the sections a task needs, so an agent that copies an example changes nothing else. Base examples on real configs and workflows rather than invented ones.

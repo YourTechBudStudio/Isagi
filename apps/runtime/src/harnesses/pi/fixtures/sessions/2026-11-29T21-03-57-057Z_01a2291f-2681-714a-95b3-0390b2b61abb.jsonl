@@ -1,0 +1,3 @@
+{"type":"session","version":3,"id":"01a2291f-2681-714a-95b3-0390b2b61abb","timestamp":"2026-11-29T21:03:57.057Z","cwd":"<CAPTURE_SANDBOX>"}
+{"type":"message","id":"a77551df","parentId":"09715639","timestamp":"2026-11-29T21:04:05.301Z","message":{"role":"user","content":[{"type":"text","text":"reply ok"}]}}
+{"type":"message","id":"35e5cf70","parentId":"a77551df","timestamp":"2026-11-29T21:04:06.776Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}

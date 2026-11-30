@@ -4,11 +4,15 @@ import { Effect, Layer, Logger, References } from 'effect';
 import { EditorContextService } from '../../editor/index.js';
 import { makeFakeFluidcastSessions, type FakeFluidcastSessions } from '../../fluidcast/testing.js';
 import {
+  AgentObservations,
   AgentSessionArtifacts,
-  HarnessAdapterRegistry,
-  type SdkHarness,
+  HarnessLaunchers,
 } from '../../harnesses/index.js';
-import { AllowAllHarnessControlPlaneLayer } from '../../harnesses/testing.js';
+import {
+  AgentObservationsWithInternalsLayerNoDeps,
+  AllowAllHarnessControlPlaneLayer,
+  resumedIdForTest,
+} from '../../harnesses/testing.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { EntityLock } from '../../platform/locks/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
@@ -18,6 +22,7 @@ import type { LaunchPtyProcessInput } from '../../pty-processes/index.js';
 import { ptyProcesses } from '../../pty-processes/tables.js';
 import { fakeTerminateMany } from '../../pty-processes/testing.js';
 import { AgentSessionInteraction } from '../agent-sessions/interaction.js';
+import { HarnessObservationTargetsLayerNoDeps } from '../agent-sessions/observation-targets.js';
 import { AgentSessionRepository } from '../agent-sessions/repository.js';
 import { AgentSessionService } from '../agent-sessions/service.js';
 import { EnvironmentDeletionParticipant, SurfaceService } from '../index.js';
@@ -54,9 +59,10 @@ export const paneBoundRestoreLayer = Layer.effectDiscard(
   }),
 );
 
-/** What the fake harness adapter observed when a launch envelope was built. */
+/** What the recording launchers saw when a terminal launch envelope was built. */
 export interface HarnessLaunchRecord {
   readonly agentSessionId: number;
+  /** The native session the plan resumed, or null for a fresh launch. */
   readonly latest: string | null;
   readonly cwd: string;
   readonly args: readonly string[];
@@ -79,6 +85,8 @@ export interface SessionWorldOptions {
   readonly allocatePtyProcessId?: ((input: LaunchPtyProcessInput) => number) | undefined;
   /** The Fluidcast sessions behind the agents' interaction; disabled by default. */
   readonly fluidcast?: FakeFluidcastSessions | undefined;
+  /** Every agent session id a resume plan was asked for, in call order. */
+  readonly resumePlans?: number[] | undefined;
 }
 
 /**
@@ -98,39 +106,63 @@ export function sessionWorldLayers(dataRoot: string, options: SessionWorldOption
   const entityLock = EntityLock.layer;
   const sessionLifecycle = SessionLifecycle.layerNoDeps.pipe(Layer.provide(entityLock));
 
-  const surfaceRepository = SurfaceRepository.layerNoDeps.pipe(
-    Layer.provide(database),
-    Layer.provide(artifacts),
-  );
-  const agentRepository = AgentSessionRepository.layerNoDeps.pipe(
-    Layer.provide(database),
-    Layer.provide(artifacts),
-  );
-  const terminalRepository = TerminalSessionRepository.layer.pipe(Layer.provide(database));
-
   const pty = Layer.effect(
     PtyService,
     Effect.map(RuntimeDatabase, (db) => recordingPtyService(db, options)),
   ).pipe(Layer.provide(database));
 
-  const harnessRegistry = Layer.succeed(
-    HarnessAdapterRegistry,
-    recordingHarnessRegistry(options.harnessLaunches),
-  );
+  const launchers = Layer.succeed(HarnessLaunchers, recordingLaunchers(options.harnessLaunches));
 
   // Off unless a test asks: restore and creation never switch an agent's controller.
   const fluidcast = (options.fluidcast ?? makeFakeFluidcastSessions({ availability: 'disabled' }))
     .layer;
   const interaction = AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(fluidcast));
 
+  // Real observation over the real records, so a launch asks the real resume plan.
+  const realObservations = AgentObservationsWithInternalsLayerNoDeps.pipe(
+    Layer.provide(
+      HarnessObservationTargetsLayerNoDeps.pipe(
+        Layer.provide(database),
+        Layer.provide(interaction),
+      ),
+    ),
+    Layer.provide(artifacts),
+    Layer.provide(events),
+    Layer.provide(pty),
+  );
+  // The real service, with each resume plan it is asked for recorded.
+  const observations = Layer.effect(
+    AgentObservations,
+    Effect.map(AgentObservations, (service) =>
+      AgentObservations.of({
+        ...service,
+        resumePlan: (session) =>
+          Effect.sync(() => options.resumePlans?.push(session.id)).pipe(
+            Effect.andThen(service.resumePlan(session)),
+          ),
+      }),
+    ),
+  ).pipe(Layer.provide(realObservations));
+
+  const surfaceRepository = SurfaceRepository.layerNoDeps.pipe(
+    Layer.provide(database),
+    Layer.provide(observations),
+  );
+  const agentRepository = AgentSessionRepository.layerNoDeps.pipe(
+    Layer.provide(database),
+    Layer.provide(artifacts),
+    Layer.provide(observations),
+  );
+  const terminalRepository = TerminalSessionRepository.layer.pipe(Layer.provide(database));
+
   const agentService = AgentSessionService.layerNoDeps.pipe(
     Layer.provide(AllowAllHarnessControlPlaneLayer),
-    Layer.provide(artifacts),
+    Layer.provide(observations),
     Layer.provide(interaction),
     Layer.provide(fluidcast),
     Layer.provide(agentRepository),
     Layer.provide(pty),
-    Layer.provide(harnessRegistry),
+    Layer.provide(launchers),
     Layer.provide(sessionLifecycle),
     Layer.provide(events),
   );
@@ -153,7 +185,8 @@ export function sessionWorldLayers(dataRoot: string, options: SessionWorldOption
     agentService,
     interaction,
     fluidcast,
-    harnessRegistry,
+    launchers,
+    observations,
     terminalService,
     pty,
   } as const;
@@ -213,7 +246,6 @@ export function sessionCreationLayerFor(world: ReturnType<typeof sessionWorldLay
     Layer.provide(world.entityLock),
     Layer.provide(world.interaction),
     Layer.provide(world.fluidcast),
-    Layer.provide(world.harnessRegistry),
   );
   return Layer.mergeAll(
     world.database,
@@ -306,36 +338,26 @@ export function recordingPtyService(
     unpin: () => Effect.void,
     cleanupProcess: () => Effect.die('pty cleanupProcess is not used'),
     isPinned: () => Effect.succeed(false),
+    programStatusSnapshot: () => Effect.succeed(null),
   } satisfies PtyService['Service'];
 }
 
 /**
- * A harness adapter that records the envelope it was asked to build and echoes
- * the resume identity into its arguments, so a test can assert that a stored
- * identity reached both the adapter and the resulting launch specification.
+ * Launchers that record the resume plan each terminal launch was given and echo it into the arguments, so a test
+ * can assert that a recorded identity reached both the plan and the resulting launch specification.
  */
-export function recordingHarnessRegistry(
-  launches: HarnessLaunchRecord[],
-): HarnessAdapterRegistry['Service'] {
+export function recordingLaunchers(launches: HarnessLaunchRecord[]): HarnessLaunchers['Service'] {
   return {
-    buildLaunch: (input) =>
+    terminal: (input) =>
       Effect.sync(() => {
-        const args = input.latestHarnessSessionId
-          ? ['--session', input.latestHarnessSessionId]
-          : [];
-        launches.push({
-          agentSessionId: input.agentSessionId,
-          latest: input.latestHarnessSessionId,
-          cwd: input.cwd,
-          args,
-        });
-        return { command: 'pi', args, cwd: input.cwd };
+        const latest = resumedIdForTest(input.resume);
+        const args = latest ? ['--session', latest] : [];
+        launches.push({ agentSessionId: input.session.id, latest, cwd: input.session.cwd, args });
+        return { command: 'pi', args, cwd: input.session.cwd };
       }),
-    buildHeadlessLaunch: () => Effect.die('headless launch is not used'),
-    // As the real definitions say; only a switch to Fluidcast asks.
-    supportsSdk: (harness): harness is SdkHarness => harness === 'claude' || harness === 'codex',
-    buildSdkInstrumentation: () => Effect.die('SDK instrumentation is not used'),
-  } satisfies HarnessAdapterRegistry['Service'];
+    headless: () => Effect.die('headless launch is not used'),
+    sdkWorker: () => Effect.die('SDK workers are not used'),
+  } satisfies HarnessLaunchers['Service'];
 }
 
 const dyingEditorContextService: EditorContextService['Service'] = {

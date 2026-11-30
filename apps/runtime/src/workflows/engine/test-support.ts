@@ -15,7 +15,7 @@ import type {
 } from '@isagi/shared/contracts';
 
 import { notInTerminalMode } from '../../environment/testing.js';
-import { HarnessObserverRefreshError } from '../../harnesses/index.js';
+import { AgentObservationRefreshError, type ObservedTurn } from '../../harnesses/index.js';
 import { InternalEvents, type RuntimeEvents } from '../../platform/events/index.js';
 import { Git } from '../../platform/git/index.js';
 import {
@@ -45,7 +45,6 @@ import {
 } from '../structure/loader.js';
 import type { DiscoveredWorkflowEntry, WorkflowRegistry } from '../structure/registry.js';
 import type { WorkflowAgentHarness, WorkflowConversationMessage } from '../types.js';
-import type { TurnEdge } from '../waits/latest-turn.js';
 import type {
   AgentPort,
   AgentSendError,
@@ -611,7 +610,10 @@ interface FakeSession {
   alive: boolean;
   /** Set while the agent's pane is not in terminal mode: a send is refused as the runtime does. */
   sendRefusal: 'fluidcast' | 'fluidcast_failed' | null;
-  readonly edges: TurnEdge[];
+  /** The session's turns as observation holds them. */
+  readonly turns: ObservedTurn[];
+  /** Times observation lost part of the agent's status. */
+  readonly gaps: string[];
   readonly replies: Map<number, string>;
   nextSeq: number;
   openSeq: number | null;
@@ -645,7 +647,8 @@ export class FakeAgents {
       harness,
       alive: true,
       sendRefusal: null,
-      edges: [],
+      turns: [],
+      gaps: [],
       replies: new Map(),
       nextSeq: 1,
       openSeq: null,
@@ -662,7 +665,8 @@ export class FakeAgents {
             harness: input.harness,
             alive: true,
             sendRefusal: null,
-            edges: [],
+            turns: [],
+            gaps: [],
             replies: new Map(),
             nextSeq: 1,
             openSeq: null,
@@ -702,43 +706,42 @@ export class FakeAgents {
             : [...(session?.replies.values() ?? [])].at(-1);
           return text === undefined ? [] : [{ role: 'assistant', parts: [{ type: 'text', text }] }];
         }),
-      turnEdges: (agentSessionId, refresh) =>
+      turns: (agentSessionId, refresh) =>
         refresh && this.refreshFails
           ? Effect.fail(
-              new HarnessObserverRefreshError({
+              new AgentObservationRefreshError({
                 agentSessionId,
-                failedSources: [],
-                failedOperations: [],
-                message: 'The harness records could not be read.',
+                unreadable: ['program-status.jsonl'],
+                message: 'The agent records could not be read.',
               }),
             )
-          : Effect.succeed([...(this.sessions.get(agentSessionId)?.edges ?? [])]),
+          : Effect.sync(() => {
+              const session = this.sessions.get(agentSessionId);
+              return {
+                turns: (session?.turns ?? []).map((turn) => ({ ...turn })),
+                gaps: [...(session?.gaps ?? [])],
+              };
+            }),
       isAlive: (agentSessionId) =>
         Effect.succeed(this.sessions.get(agentSessionId)?.alive ?? false),
     };
   }
 
-  /** A turn starting in the session, as the harness observer would report it. */
+  /** A turn starting in the session, as observation would report it. */
   async startTurn(agentSessionId: number): Promise<number> {
     const session = this.require(agentSessionId);
     const seq = session.nextSeq++;
     session.openSeq = seq;
     const recordedAt = this.clock.now();
-    session.edges.push({
-      type: 'turn_started',
-      agentSessionId,
-      harnessSessionId: 'h1',
-      seq,
-      recordedAt,
+    session.turns.push({
+      ref: { agentSessionId, seq },
+      incarnation: 'pty:1',
+      startedAt: recordedAt,
+      end: null,
+      interrupted: false,
     });
     await Effect.runPromise(
-      this.bus.publish({
-        type: 'turn_started',
-        agentSessionId,
-        harnessSessionId: 'h1',
-        seq,
-        recordedAt,
-      }),
+      this.bus.publish({ type: 'turn_started', agentSessionId, seq, recordedAt }),
     );
     return seq;
   }
@@ -753,47 +756,35 @@ export class FakeAgents {
     session.openSeq = null;
     if (reply !== null) session.replies.set(seq, reply);
     const recordedAt = this.clock.now();
-    session.edges.push({
-      type: 'turn_ended',
-      agentSessionId,
-      harnessSessionId: 'h1',
-      seq,
-      recordedAt,
-    });
+    this.close(session, seq, { at: recordedAt, outcome: 'ended' });
     await Effect.runPromise(
-      this.bus.publish({
-        type: 'turn_ended',
-        agentSessionId,
-        harnessSessionId: 'h1',
-        seq,
-        recordedAt,
-      }),
+      this.bus.publish({ type: 'turn_ended', agentSessionId, seq, recordedAt }),
     );
   }
 
-  async failTurn(agentSessionId: number, reason = 'harness_error' as const): Promise<void> {
+  async failTurn(
+    agentSessionId: number,
+    reason: 'harness_error' | 'session_died' = 'harness_error',
+  ): Promise<void> {
     const session = this.require(agentSessionId);
     const seq = session.openSeq ?? (await this.startTurn(agentSessionId));
     session.openSeq = null;
     const recordedAt = this.clock.now();
-    session.edges.push({
-      type: 'turn_failed',
-      agentSessionId,
-      harnessSessionId: 'h1',
-      seq,
-      recordedAt,
-      reason,
-    });
+    this.close(session, seq, { at: recordedAt, outcome: 'failed', reason });
     await Effect.runPromise(
-      this.bus.publish({
-        type: 'turn_failed',
-        agentSessionId,
-        harnessSessionId: 'h1',
-        seq,
-        recordedAt,
-        reason,
-      }),
+      this.bus.publish({ type: 'turn_failed', agentSessionId, seq, recordedAt, reason }),
     );
+  }
+
+  /** Observation lost part of the agent's status now: a gap, with no event (only a later edge kicks a wait). */
+  loseStatus(agentSessionId: number): void {
+    this.require(agentSessionId).gaps.push(this.clock.now());
+  }
+
+  private close(session: FakeSession, seq: number, end: NonNullable<ObservedTurn['end']>) {
+    const index = session.turns.findIndex((turn) => turn.ref.seq === seq);
+    const turn = session.turns[index];
+    if (turn !== undefined) session.turns[index] = { ...turn, end };
   }
 
   private require(agentSessionId: number): FakeSession {

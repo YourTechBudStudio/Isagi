@@ -49,6 +49,7 @@ test('node-pty backend launch boundary passes structured args to spawn', () => {
       rows: 24,
       logPath: null,
       terminalQueries: testTerminalQueries(),
+      programStatus: null,
     },
     ((command, args, options) => {
       calls.push({ command, args: Array.isArray(args) ? args : [args], options });
@@ -122,6 +123,7 @@ test('node-pty terminate affirms a kill when it signalled a live handle', async 
         rows: 24,
         logPath: null,
         terminalQueries: testTerminalQueries(),
+        programStatus: null,
       });
       const terminated = yield* backend.terminate({ ref, gracefulTimeoutMs: 20 });
       // The handle is gone afterwards, so a second attempt is honest absence.
@@ -150,6 +152,7 @@ test('node-pty terminate ends its grace as soon as the process tree honours SIGT
         rows: 24,
         logPath: null,
         terminalQueries: testTerminalQueries(),
+        programStatus: null,
       });
       const startedAt = Date.now();
       const terminated = yield* backend.terminate({ ref, gracefulTimeoutMs: 10_000 });
@@ -180,6 +183,7 @@ function shellLaunch(
     rows: 24,
     logPath,
     terminalQueries: testTerminalQueries(),
+    programStatus: null,
   };
 }
 

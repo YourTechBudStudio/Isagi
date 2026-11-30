@@ -1,5 +1,7 @@
 import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
+import { agentHarnesses } from '@isagi/shared/contracts';
+
 import { worktrees } from '../projects/tables.js';
 import { ptyProcesses } from '../pty-processes/tables.js';
 
@@ -35,7 +37,7 @@ export const agentSessions = sqliteTable('agent_sessions', {
   worktreeId: integer('worktree_id')
     .notNull()
     .references(() => worktrees.id, { onDelete: 'cascade' }),
-  harness: text('harness', { enum: ['pi', 'opencode', 'claude', 'codex'] }).notNull(),
+  harness: text('harness', { enum: agentHarnesses }).notNull(),
   cwd: text('cwd').notNull(),
   activePtyProcessId: integer('active_pty_process_id').references(() => ptyProcesses.id),
   createdAt: text('created_at').notNull(),

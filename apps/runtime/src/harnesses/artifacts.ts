@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 
 import { Effect } from 'effect';
 
-import { supportedHarnesses, harnessDefinition } from './definitions.js';
+import { harnesses, implementedHarnesses } from './roster.js';
 import { HarnessAdapterError } from './types.js';
 
 export const prepareHarnessIntegrationArtifacts = Effect.fn(
@@ -14,8 +14,9 @@ export const prepareHarnessIntegrationArtifacts = Effect.fn(
     try: () => {
       rmSync(retiredSharedSkillRoot, { recursive: true, force: true });
       const written: string[] = [];
-      for (const harness of supportedHarnesses) {
-        for (const artifact of harnessDefinition(harness).observation.runtimeArtifacts(dataRoot)) {
+      // An unavailable harness's generated files are left as they are; nothing launches it to read them.
+      for (const harness of implementedHarnesses) {
+        for (const artifact of harnesses[harness].runtimeArtifacts(dataRoot)) {
           writeArtifact(artifact.path, artifact.content);
           written.push(artifact.path);
         }

@@ -1,6 +1,7 @@
 import { Schema } from 'effect';
 
 import {
+  harnessLaunchBlockReasonSchema,
   ptyWebSocketErrorCodeSchema,
   type AgentSessionMetadata,
   type AgentSessionRecoveryAction,
@@ -51,17 +52,8 @@ export const isPtyWebSocketErrorCode: (code: unknown) => code is PtyWebSocketErr
   ptyWebSocketErrorCodeSchema,
 );
 
-const isHarnessLaunchBlockCode = Schema.is(
-  Schema.Literals([
-    'onboarding_incomplete',
-    'config_invalid',
-    'inventory_pending',
-    'harness_disabled',
-    'harness_missing',
-    'harness_incompatible',
-    'harness_probe_failed',
-  ]),
-);
+// Derived from the contract for the same reason as above.
+const isHarnessLaunchBlockCode = Schema.is(harnessLaunchBlockReasonSchema);
 
 /**
  * Whether a launch-block code should move a pane out of its stale blocker on the
@@ -90,7 +82,8 @@ export type PaneView =
   | { readonly kind: 'unsupported' }
   /**
    * Recovering this pane would create a process, but harness policy forbids it
-   * (disabled, or the config/onboarding is not in a launchable state). Terminal
+   * (disabled, or the config/onboarding is not in a launchable state), or this
+   * version of Isagi does not ship the harness. Terminal
    * and close-only — retry-in-place would just fail for the same reason. It clears
    * itself when policy makes the harness launchable again.
    */
@@ -214,7 +207,9 @@ function blockedView(reason: HarnessLaunchBlockReason): PaneView {
   if (
     reason === 'harness_disabled' ||
     reason === 'onboarding_incomplete' ||
-    reason === 'config_invalid'
+    reason === 'config_invalid' ||
+    // This version of Isagi does not ship the harness: rechecking cannot change that.
+    reason === 'harness_unavailable'
   ) {
     return { kind: 'blocked', reason };
   }

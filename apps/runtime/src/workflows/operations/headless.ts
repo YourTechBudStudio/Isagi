@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { Cause, Duration, Effect, FiberMap } from 'effect';
 
 import {
-  harnessDefinition,
+  parseHeadless,
   type HarnessControlPlane,
-  type HarnessAdapterRegistry,
+  type HarnessLaunchers,
 } from '../../harnesses/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import type { PtyService } from '../../pty-processes/index.js';
@@ -296,7 +296,7 @@ function stopTracked(
 
 /** The live port: harness launch envelopes, PTY processes and their logs. */
 export function makeHeadlessPort(deps: {
-  readonly harnesses: HarnessAdapterRegistry['Service'];
+  readonly launchers: HarnessLaunchers['Service'];
   readonly controlPlane: HarnessControlPlane['Service'];
   readonly pty: PtyService['Service'];
 }): HeadlessPort {
@@ -304,7 +304,7 @@ export function makeHeadlessPort(deps: {
     start: (input) =>
       Effect.gen(function* () {
         yield* deps.controlPlane.assertCanCreateProcess(input.harness);
-        const launch = yield* deps.harnesses.buildHeadlessLaunch(input);
+        const launch = yield* deps.launchers.headless(input);
         const metadata = yield* deps.pty.launch(launch);
         yield* deps.pty.pin({ ptyProcessId: metadata.ptyProcessId });
         return { ptyProcessId: metadata.ptyProcessId };
@@ -328,13 +328,18 @@ export function makeHeadlessPort(deps: {
           try: () => readFileSync(logPath, 'utf8'),
           catch: (cause) => new WorkflowOperationFailed({ message: errorMessage(cause), cause }),
         });
-        const launch = harnessDefinition(input.harness).launch;
-        const provenance = launch.extractHeadlessProvenance?.(raw);
+        const parsed = parseHeadless(input.harness, raw);
+        // Unreachable: `start` passed the launch gate, which refuses an unavailable harness.
+        if (parsed === null) {
+          return yield* new WorkflowOperationFailed({
+            message: `Headless process ${input.ptyProcessId} ran a harness that is not available in this version (harness_unavailable).`,
+          });
+        }
         return {
-          output: launch.extractHeadlessOutput(raw),
-          semanticError: launch.semanticHeadlessError?.(raw) ?? null,
-          harnessSessionId: provenance?.harnessSessionId ?? null,
-          usage: provenance?.usage ?? null,
+          output: parsed.reply,
+          semanticError: parsed.error,
+          harnessSessionId: parsed.sessionId,
+          usage: parsed.usage,
         };
       }),
     terminate: (ptyProcessId) =>

@@ -151,3 +151,27 @@ test('Resume keeps waiting on an agent whose controller is live, and delivers se
     );
   });
 });
+
+test('a dead agent with lost status since the prompt keeps the wait waiting, until a turn it can trust answers', async () => {
+  await withEngine(async (harness) => {
+    const seen: NodeEvent[] = [];
+    harness.registry.publish('agent', spawnAndWait(seen));
+    const runId = await harness.launch('agent');
+
+    // Status was lost after the prompt: a turn may have started unseen, so a dead process proves nothing.
+    harness.agents.loseStatus(1);
+    harness.agents.sessions.get(1)!.alive = false;
+    await harness.run(harness.engine.pause(runId));
+    await harness.run(harness.engine.resume(runId));
+    assert.equal(runRow(harness, runId).status, 'waiting');
+    assert.equal(seen.length, 0);
+
+    // A clean turn after the gap is trusted, and answers.
+    await harness.agents.endTurn(1, 'Recovered.');
+    await harness.settle();
+    assert.deepEqual(
+      seen.map((event) => (event.kind === 'agent_turn' ? event.outcome : event.kind)),
+      ['ended'],
+    );
+  });
+});

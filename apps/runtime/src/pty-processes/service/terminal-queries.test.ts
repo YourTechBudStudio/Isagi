@@ -28,7 +28,7 @@ function run(filter: TerminalQueryFilter, chunks: readonly string[]) {
   return { replies, live: live + trailing, log: log + trailing };
 }
 
-const darkFilter = () => createTerminalQueryFilter(terminalPalette.dark);
+const darkFilter = () => createTerminalQueryFilter(terminalPalette.dark, { programStatus: false });
 
 test('identity queries are answered as xterm.js 6 would and replaced by ST in live and log', () => {
   const cases: ReadonlyArray<readonly [string, string]> = [
@@ -40,7 +40,9 @@ test('identity queries are answered as xterm.js 6 would and replaced by ST in li
   ];
   for (const theme of themes) {
     for (const [query, reply] of cases) {
-      const output = createTerminalQueryFilter(terminalPalette[theme]).push(`a${query}b`);
+      const output = createTerminalQueryFilter(terminalPalette[theme], {
+        programStatus: false,
+      }).push(`a${query}b`);
       const ab = `a${removed}b`;
       assert.deepEqual(output, { replies: [reply], live: ab, log: ab }, `${theme} ${query}`);
     }
@@ -54,7 +56,7 @@ test('colour queries are answered from the theme palette with either terminator,
   };
   for (const theme of themes) {
     for (const terminator of [BEL, ST]) {
-      const filter = createTerminalQueryFilter(terminalPalette[theme]);
+      const filter = createTerminalQueryFilter(terminalPalette[theme], { programStatus: false });
       assert.deepEqual(filter.push(`${ESC}]10;?${terminator}`), {
         replies: [`${ESC}]10;${expected[theme].fg}${ST}`],
         live: removed,
@@ -209,4 +211,74 @@ test('a query that interrupts an unfinished sequence still ends that sequence, i
       }
     }
   }
+});
+
+const programStatusSupport = `${ESC}]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth`;
+const programStatusFilter = () =>
+  createTerminalQueryFilter(terminalPalette.dark, { programStatus: true });
+
+test('the OSC 7501 support query is answered with its own terminator, in one chunk or split', () => {
+  for (const terminator of [BEL, ST]) {
+    const query = `${ESC}]7501;?${terminator}`;
+    const reply = `${programStatusSupport}${terminator}`;
+    assert.deepEqual(programStatusFilter().push(`a${query}b`), {
+      replies: [reply],
+      live: `a${removed}b`,
+      log: `a${removed}b`,
+    });
+    for (let split = 1; split < query.length; split++) {
+      const output = run(programStatusFilter(), [
+        `a${query.slice(0, split)}`,
+        `${query.slice(split)}b`,
+      ]);
+      assert.deepEqual(
+        output,
+        { replies: [reply], live: `a${removed}b`, log: `a${removed}b` },
+        `split ${split}`,
+      );
+    }
+  }
+});
+
+test('the support reply precedes a DA1 reply later in the stream', () => {
+  const output = run(programStatusFilter(), [`${ESC}]7501;?${BEL}`, `x${ESC}[c`]);
+  assert.deepEqual(output.replies, [`${programStatusSupport}${BEL}`, `${ESC}[?1;2c`]);
+});
+
+test('without programStatus the support query passes through unanswered', () => {
+  for (const terminator of [BEL, ST]) {
+    const query = `${ESC}]7501;?${terminator}`;
+    assert.deepEqual(run(darkFilter(), [`a${query}b`]), {
+      replies: [],
+      live: `a${query}b`,
+      log: `a${query}b`,
+    });
+  }
+});
+
+test('program-status reports share only the prefix and pass through unchanged, even split after it', () => {
+  const report = `${ESC}]7501;state=working:app=claude-code${BEL}`;
+  const prefix = `${ESC}]7501;`;
+  assert.deepEqual(run(programStatusFilter(), [`a${report}b`]), {
+    replies: [],
+    live: `a${report}b`,
+    log: `a${report}b`,
+  });
+  const split = run(programStatusFilter(), [`a${prefix}`, `${report.slice(prefix.length)}b`]);
+  assert.deepEqual(split, { replies: [], live: `a${report}b`, log: `a${report}b` });
+});
+
+// Captured bytes (scratch/story walkthrough captures): Claude Code 2.1.332 writes its BEL query beside DA1, and Pi
+// 1.6.1 writes its ST query in the same write as DA1. Pi enables reporting only if the 7501 reply arrives first.
+test('captured Claude and Pi query writes yield the 7501 reply before the DA1 reply', () => {
+  const claude = `${ESC}[?u${ESC}]7501;?${BEL}${ESC}[c`;
+  assert.deepEqual(programStatusFilter().push(claude).replies, [
+    `${programStatusSupport}${BEL}`,
+    `${ESC}[?1;2c`,
+  ]);
+  const pi = `${ESC}[>7u${ESC}[?u${ESC}]7501;?${ST}${ESC}[c`;
+  assert.deepEqual(programStatusFilter().push(pi).replies, [
+    `${programStatusSupport}${ST}`,
+    `${ESC}[?1;2c`,
+  ]);
 });

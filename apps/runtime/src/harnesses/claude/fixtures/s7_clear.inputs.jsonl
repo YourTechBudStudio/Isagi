@@ -1,0 +1,12 @@
+{"sentAt":"2026-11-29T21:00:06.026Z","action":"paste 'reply with the word ok'"}
+{"sentAt":"2026-11-29T21:00:07.252Z","action":"report matched 'state=(done|idle)'"}
+{"sentAt":"2026-11-29T21:00:09.263Z","note":"focus out / in"}
+{"sentAt":"2026-11-29T21:00:09.263Z","action":"key focus out"}
+{"sentAt":"2026-11-29T21:00:11.270Z","action":"key focus in"}
+{"sentAt":"2026-11-29T21:00:13.280Z","note":"sending /clear"}
+{"sentAt":"2026-11-29T21:00:13.281Z","action":"key type /clear"}
+{"sentAt":"2026-11-29T21:00:13.783Z","action":"key enter"}
+{"sentAt":"2026-11-29T21:00:19.791Z","note":"sending /exit"}
+{"sentAt":"2026-11-29T21:00:19.791Z","action":"key type /exit"}
+{"sentAt":"2026-11-29T21:00:20.292Z","action":"key enter"}
+{"sentAt":"2026-11-29T21:00:20.492Z","exit":0}

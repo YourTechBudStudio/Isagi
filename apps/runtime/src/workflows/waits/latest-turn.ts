@@ -1,144 +1,69 @@
+import type { TurnRef } from '../../harnesses/index.js';
+import type { AgentTurnHistory } from '../engine/runtime.js';
 import type { AgentTurnEvent, AgentTurnTarget } from '../types.js';
 
 /**
- * The latest-turn rule: which agent turn answers an agent-turn wait.
+ * The latest-turn rule (ADR 0009, A §12.1): which agent turn answers an agent-turn wait.
  *
  * ```text
- * turns in session S that started at or after sentAt → take the LATEST
- *   running → keep waiting;  ended → deliver "ended";  failed → deliver "failed"
+ * turns that started at or after sentAt → take the LATEST
+ *   open, ambiguous, or followed by lost status → keep waiting
+ *   ended → deliver "ended";  failed → deliver "failed" or "interrupted/session_died"
  * ```
  *
- * One rule for waiting, Resume and Retry. A newer turn always wins, so a turn the person started by
- * hand after a failure is what a Retry picks up. `sentAt` is the runtime's clock, captured just
- * before the prompt reached the PTY, and turn starts carry the harness's clock; the comparison is
- * `>=`, and a clock skew between the two is a known limitation.
+ * One rule for waiting, Resume and Retry. A newer turn always wins, so a turn the person started by hand after a
+ * failure is what a Retry picks up. `sentAt` and every turn time are the runtime's own clock (capture receipt
+ * times), so the `>=` comparison has no clock skew.
  *
- * Pure: it classifies the harness observer's turn edges and nothing else.
+ * Strict gap rule (user decision): when observation lost part of the agent's status at or after the latest turn's
+ * start, the wait keeps waiting until a turn it can trust answers.
+ *
+ * Pure: it classifies observation's turns and gaps and nothing else.
  */
-
-export type TurnEdge =
-  | {
-      readonly type: 'turn_started';
-      readonly agentSessionId: number;
-      readonly harnessSessionId: string;
-      readonly seq?: number | null | undefined;
-      readonly recordedAt: string;
-    }
-  | {
-      readonly type: 'turn_ended' | 'turn_failed';
-      readonly agentSessionId: number;
-      readonly harnessSessionId: string;
-      readonly seq?: number | null | undefined;
-      readonly recordedAt: string;
-      readonly reason?: string | undefined;
-    };
-
-type StartEdge = Extract<TurnEdge, { readonly type: 'turn_started' }>;
-type TerminalEdge = Exclude<TurnEdge, StartEdge>;
-
-/** The turn a wait resolved to, with what the conversation reader needs to find its reply. */
-export interface LatestTurn {
-  readonly event: AgentTurnEvent;
-  readonly turn: {
-    readonly harnessSessionId: string;
-    readonly seq: number;
-    readonly startedAt: string;
-    readonly completedAt: string;
-  } | null;
-}
-
 export type LatestTurnResult =
   | { readonly kind: 'waiting'; readonly started: boolean }
-  | ({ readonly kind: 'delivered' } & LatestTurn);
+  | { readonly kind: 'delivered'; readonly event: AgentTurnEvent; readonly turn: TurnRef };
 
-export function latestTurn(target: AgentTurnTarget, edges: readonly TurnEdge[]): LatestTurnResult {
-  const starts = edges
+export function latestTurn(target: AgentTurnTarget, history: AgentTurnHistory): LatestTurnResult {
+  const sentAt = Date.parse(target.sentAt);
+  const latest = history.turns
     .filter(
-      (edge): edge is StartEdge =>
-        edge.type === 'turn_started' &&
-        edge.agentSessionId === target.agentSessionId &&
-        edge.recordedAt >= target.sentAt,
+      (turn) =>
+        turn.ref.agentSessionId === target.agentSessionId && Date.parse(turn.startedAt) >= sentAt,
     )
-    .sort(byRecordedAt);
-  const latest = starts.at(-1);
-  if (!latest) return { kind: 'waiting', started: false };
-
-  const terminal = terminalFor(latest, edges);
-  if (!terminal) return { kind: 'waiting', started: true };
-  const turn =
-    typeof latest.seq === 'number'
-      ? {
-          harnessSessionId: latest.harnessSessionId,
-          seq: latest.seq,
-          startedAt: latest.recordedAt,
-          completedAt: terminal.recordedAt,
-        }
-      : null;
-  return { kind: 'delivered', event: turnEvent(terminal), turn };
-}
-
-/**
- * Whether the session's latest turn is still open: a send into a busy session is refused.
- *
- * The same latest-turn rule as waits. Older turns never count, so a turn the harness never ended in
- * a conversation the person has since replaced (an interrupt, then `/clear`) cannot hold the
- * session busy.
- */
-export function hasInFlightTurn(edges: readonly TurnEdge[]): boolean {
-  const latest = edges
-    .filter((edge): edge is StartEdge => edge.type === 'turn_started')
-    .sort(byRecordedAt)
+    .toSorted(
+      (left, right) =>
+        Date.parse(left.startedAt) - Date.parse(right.startedAt) || left.ref.seq - right.ref.seq,
+    )
     .at(-1);
-  return latest !== undefined && terminalFor(latest, edges) === null;
-}
-
-/**
- * The terminal edge that closes a start: the same stream and sequence, or, for a terminal with no
- * sequence (a session death), the first one recorded after the start.
- */
-function terminalFor(start: StartEdge, edges: readonly TurnEdge[]): TerminalEdge | null {
-  return (
-    edges
-      .filter(
-        (edge): edge is TerminalEdge =>
-          edge.type !== 'turn_started' &&
-          edge.agentSessionId === start.agentSessionId &&
-          edge.harnessSessionId === start.harnessSessionId &&
-          (typeof edge.seq === 'number' && typeof start.seq === 'number'
-            ? edge.seq === start.seq
-            : edge.recordedAt >= start.recordedAt),
-      )
-      .sort(byRecordedAt)[0] ?? null
-  );
-}
-
-export function turnEvent(terminal: {
-  readonly type: 'turn_ended' | 'turn_failed';
-  readonly recordedAt: string;
-  readonly reason?: string | undefined;
-}): AgentTurnEvent {
-  if (terminal.type === 'turn_ended') {
-    return { kind: 'agent_turn', outcome: 'ended', recordedAt: terminal.recordedAt };
+  if (latest === undefined) return { kind: 'waiting', started: false };
+  const startedAt = Date.parse(latest.startedAt);
+  if (history.gaps.some((gap) => Date.parse(gap) >= startedAt)) {
+    return { kind: 'waiting', started: true };
   }
-  if (terminal.reason === 'session_died') {
+  const end = latest.end;
+  if (end === null || end.outcome === 'ambiguous') {
+    return { kind: 'waiting', started: true };
+  }
+  if (end.outcome === 'ended') {
     return {
-      kind: 'agent_turn',
-      outcome: 'interrupted',
-      recordedAt: terminal.recordedAt,
-      reason: 'session_died',
+      kind: 'delivered',
+      event: { kind: 'agent_turn', outcome: 'ended', recordedAt: end.at },
+      turn: latest.ref,
     };
   }
   return {
-    kind: 'agent_turn',
-    outcome: 'failed',
-    recordedAt: terminal.recordedAt,
-    reason: terminal.reason ?? 'harness_error',
+    kind: 'delivered',
+    event:
+      end.reason === 'session_died'
+        ? { kind: 'agent_turn', outcome: 'interrupted', recordedAt: end.at, reason: 'session_died' }
+        : { kind: 'agent_turn', outcome: 'failed', recordedAt: end.at, reason: end.reason },
+    turn: latest.ref,
   };
 }
 
-function byRecordedAt(
-  left: { readonly recordedAt: string },
-  right: { readonly recordedAt: string },
-) {
-  return left.recordedAt.localeCompare(right.recordedAt);
+/** Whether lost status lies at or after `at`: the dead-process rule then has nothing it can trust. */
+export function hasGapSince(history: AgentTurnHistory, at: string): boolean {
+  const since = Date.parse(at);
+  return history.gaps.some((gap) => Date.parse(gap) >= since);
 }

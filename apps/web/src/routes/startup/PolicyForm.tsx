@@ -157,7 +157,8 @@ export function PolicyForm({
 
         {SUPPORTED_HARNESSES.map((harness) => {
           const enabled = draft.enabled[harness];
-          const detected = availabilityByHarness.get(harness) === 'available';
+          const availability = availabilityByHarness.get(harness);
+          const detected = availability === 'available';
           const outcome = attention ? outcomeByHarness.get(harness) : undefined;
           return (
             <div key={harness}>
@@ -184,7 +185,11 @@ export function PolicyForm({
                   <span
                     className={`text-[11.5px] ${detected ? 'text-green/78' : 'text-fg-subtle'}`}
                   >
-                    {detected ? onboardingCopy.detected : onboardingCopy.notDetected}
+                    {detected
+                      ? onboardingCopy.detected
+                      : availability === 'unavailable'
+                        ? onboardingCopy.unavailable
+                        : onboardingCopy.notDetected}
                   </span>
                 )}
               </button>

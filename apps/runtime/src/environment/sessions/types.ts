@@ -1,5 +1,6 @@
 import type { AgentHarness } from '@isagi/shared/contracts';
 
+import type { ResumeHint } from '../../harnesses/index.js';
 // Read-side composition only: a session row carries the process the runtime
 // joined onto it. The PTY domain owns the row itself (ADR 0005/0008).
 import type { PtyProcessRow } from '../../pty-processes/index.js';
@@ -23,9 +24,15 @@ export interface AgentSessionRow {
   readonly worktreeId: number;
   readonly harness: AgentHarness;
   readonly cwd: string;
-  readonly harnessSessionId: string | null;
-  readonly harnessMetadataStatus: 'valid' | 'missing' | 'invalid';
-  readonly harnessMetadataDiagnostic: string | null;
+  /** The session's `harness.json`: present and decodable, or why not. */
+  readonly marker: {
+    readonly status: 'valid' | 'missing' | 'invalid';
+    readonly diagnostic: string | null;
+  };
+  /** How a relaunch would continue, from observation's cached identity (the launch itself asks fresh). */
+  readonly resumeHint: ResumeHint;
+  /** A diagnostic copy of the native session ID; nothing decides behaviour from it (A §9.4). */
+  readonly nativeSessionIdForDiagnostics: string | null;
   readonly activePtyProcessId: number | null;
   readonly createdAt: string;
   readonly updatedAt: string;

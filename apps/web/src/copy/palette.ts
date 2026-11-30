@@ -265,7 +265,7 @@ export const harnessRefreshCopy = {
   label: 'Refresh agent harnesses',
   running: {
     title: 'Checking agent harnesses…',
-    hint: 'Looking for claude, codex, pi and opencode.',
+    hint: 'Looking for a supported agent.',
   },
   ready: {
     title: 'Agent harnesses rechecked.',

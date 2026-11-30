@@ -70,6 +70,8 @@ export const onboardingCopy = {
   body: 'Isagi launches agents through these harnesses. Turn on the ones you want — you can change this later.',
   detected: 'detected',
   notDetected: 'not detected',
+  // The runtime knows the harness but this version of Isagi does not ship it.
+  unavailable: 'not in this version',
   keyboardWhisper: '// ↑↓ move · space toggles · enter saves',
   docs: {
     label: 'install isagi-docs skill',
