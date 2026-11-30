@@ -13,6 +13,7 @@ import { AgentSessionError, type StopUnlessPlacedOutcome } from '../../environme
 import {
   AgentObservations,
   type HarnessObservationTarget,
+  type HarnessPrompt,
   type ObservedTurn,
   type TerminalAdmission,
 } from '../../harnesses/index.js';
@@ -89,7 +90,7 @@ function spawnWith(outcome: StopUnlessPlacedOutcome) {
         worktreeId: 1,
         surfaceId: 3,
         harness: 'claude',
-        prompt: 'Review the change.',
+        prompt: { invocations: [], text: 'Review the change.' },
         onCreated: () => Effect.void,
       }),
     ),
@@ -221,13 +222,17 @@ function onTestClock<A, E>(effect: Effect.Effect<A, E>, ms = 35_000) {
   }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
 }
 
-const admit = (deps: AgentDeps, deadline = 30_000) =>
+const admit = (
+  deps: AgentDeps,
+  deadline = 30_000,
+  prompt: HarnessPrompt = { invocations: [], text: 'Next step.' },
+) =>
   admitPrompt(deps, {
     agentSessionId: 5,
     generation: 4,
     harness: 'claude',
     cwd: '/repo',
-    text: 'Next step.',
+    prompt,
     deadline,
   });
 
@@ -245,6 +250,27 @@ test('an idle, ready agent gets one bracketed paste, a pause, then Enter, with o
   ]);
   // Only the receiving PTY's capture was read.
   assert.ok(world.reads.every((id) => id === 42));
+});
+
+test('invocations are pasted one by one before the text, with only the first write conditional', async () => {
+  const world = admissionWorld({ admissions: [ready('idle')] });
+  const result = await onTestClock(
+    admit(world.deps, 30_000, {
+      invocations: [
+        { kind: 'skill', name: 'review' },
+        { kind: 'skill', name: 'isagi-docs' },
+      ],
+      text: 'Next step.',
+    }),
+    1_000,
+  );
+  assert.ok(Result.isSuccess(result), refusal(result));
+  assert.deepEqual(world.writes, [
+    { data: '\x1b[200~/review \x1b[201~', conditional: true },
+    { data: '\x1b[200~/isagi-docs \x1b[201~', conditional: false },
+    { data: '\x1b[200~Next step.\x1b[201~', conditional: false },
+    { data: '\r', conditional: false },
+  ]);
 });
 
 test('a busy agent is refused at once: working, or blocked on a question', async () => {
@@ -334,7 +360,9 @@ test('a send to an agent not in terminal mode is refused before any admission re
     },
   } as unknown as AgentDeps;
   const result = await Effect.runPromise(
-    Effect.result(sendAgentPrompt(deps, { agentSessionId: 5, prompt: 'Next step.' })),
+    Effect.result(
+      sendAgentPrompt(deps, { agentSessionId: 5, prompt: { invocations: [], text: 'Next step.' } }),
+    ),
   );
   assert.ok(Result.isFailure(result));
   assert.ok(result.failure instanceof AgentSessionError);
@@ -446,7 +474,7 @@ function slowStart(options: {
           worktreeId: 1,
           surfaceId: 3,
           harness: 'claude',
-          prompt: 'Review the change.',
+          prompt: { invocations: [], text: 'Review the change.' },
           onCreated: () => Effect.void,
         }),
       ),
@@ -587,7 +615,7 @@ test('a Codex seed is written only after a full second of quiet idle, and a repo
             generation: 1,
             harness: 'codex',
             cwd: '/repo',
-            text: 'Seed.',
+            prompt: { invocations: [], text: 'Seed.' },
             deadline: Date.now() + 5_000,
           }),
         );

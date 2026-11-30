@@ -50,8 +50,18 @@ test('terminal launch: --session only for Resume; no environment switch; program
 
 test('Pi has no SDK driver; tokens and parse', () => {
   assert.equal('sdk' in piHarness.drivers, false);
-  assert.equal(piHarness.input.promptToken('skill', 'isagi-docs'), '/skill:isagi-docs');
-  assert.equal(piHarness.input.promptToken('command', 'review'), '/review');
+  const skill = { invocations: [{ kind: 'skill', name: 'isagi-docs' }], text: 'task' } as const;
+  assert.equal(piHarness.input.promptText(skill), '/skill:isagi-docs task');
+  assert.deepEqual(piHarness.input.prepareInput(skill)[0], {
+    write: '\x1b[200~/skill:isagi-docs \x1b[201~',
+  });
+  assert.equal(
+    piHarness.input.promptText({
+      invocations: [{ kind: 'command', name: 'review' }],
+      text: undefined,
+    }),
+    '/review',
+  );
   const parsed = piHarness.headless.parse('');
   assert.equal(parsed.sessionId, null);
   assert.equal(parsed.usage, null);

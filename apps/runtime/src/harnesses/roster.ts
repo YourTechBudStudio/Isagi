@@ -9,7 +9,7 @@ import { agentHarnesses, type AgentHarness } from '@isagi/shared/contracts';
 import { claudeHarness } from './claude/harness.js';
 import { codexHarness } from './codex/harness.js';
 import type { Harness, HeadlessParse } from './contract.js';
-import type { HarnessInput } from './input.js';
+import type { HarnessInput, HarnessPrompt } from './input.js';
 import { piHarness } from './pi/harness.js';
 
 export const harnesses = {
@@ -42,6 +42,14 @@ export function hasSdkDriver(harness: AgentHarness): boolean {
 
 export function harnessInput(harness: AgentHarness): HarnessInput | null {
   return implementation(harness)?.input ?? null;
+}
+
+/**
+ * The prompt as one string, where only a string fits (a headless argument, the operation log). A harness that
+ * is unavailable has no invocation tokens, so its prompt is its text alone.
+ */
+export function harnessPromptText(harness: AgentHarness, prompt: HarnessPrompt): string {
+  return harnessInput(harness)?.promptText(prompt) ?? prompt.text ?? '';
 }
 
 export function parseHeadless(harness: AgentHarness, raw: string): HeadlessParse | null {

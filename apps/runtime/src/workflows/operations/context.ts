@@ -1,5 +1,6 @@
 import { Effect } from 'effect';
 
+import { harnessPromptText, type HarnessPrompt } from '../../harnesses/index.js';
 import type { EngineRuntime } from '../engine/runtime.js';
 import { WorkflowOperationFailed } from '../errors.js';
 import { renderWorkflowPromptEffect, type WorkflowPromptOperation } from '../prompt-renderer.js';
@@ -113,7 +114,7 @@ export function makeOperationContext(
               model: input.model ?? null,
               effort: input.effort ?? null,
             },
-            requestOf(input, prompt),
+            requestOf(input, input.harness, prompt),
           );
           const spawned = yield* logged(
             operation,
@@ -160,7 +161,7 @@ export function makeOperationContext(
               model: null,
               effort: null,
             },
-            requestOf(input, prompt),
+            requestOf(input, harness, prompt),
           );
           const sent = yield* logged(
             operation,
@@ -211,14 +212,14 @@ export function makeOperationContext(
               model: input.model ?? null,
               effort: input.effort ?? null,
             },
-            { ...requestOf(input, prompt), timeoutMs: input.timeoutMs ?? null },
+            { ...requestOf(input, input.harness, prompt), timeoutMs: input.timeoutMs ?? null },
           );
           yield* startHeadless(rt, {
             runId: run.id,
             operationId: operation.id,
             cwd: where.worktreePath,
             harness: input.harness,
-            prompt,
+            prompt: harnessPromptText(input.harness, prompt),
             model: input.model,
             effort: input.effort,
             timeoutMs: input.timeoutMs,
@@ -281,7 +282,10 @@ function render(
   return renderWorkflowPromptEffect({ harness, promptInput: input, operation });
 }
 
-/** What was asked for: the rendered prompt as sent, and the author's own input beside it. */
+/**
+ * What was asked for: the prompt as one string in the harness's own form (as a headless run receives it),
+ * and the author's own input beside it.
+ */
 function requestOf(
   input: WorkflowPromptInput & {
     readonly harness?: WorkflowAgentHarness | undefined;
@@ -289,10 +293,11 @@ function requestOf(
     readonly effort?: string | undefined;
     readonly agentSessionId?: number | undefined;
   },
-  prompt: string,
+  harness: WorkflowAgentHarness,
+  prompt: HarnessPrompt,
 ) {
   return {
-    prompt,
+    prompt: harnessPromptText(harness, prompt),
     ...(input.prompt === undefined ? {} : { authoredPrompt: input.prompt }),
     ...(input.modifiers === undefined ? {} : { modifiers: input.modifiers }),
     ...(input.harness === undefined ? {} : { harness: input.harness }),

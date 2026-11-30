@@ -15,7 +15,11 @@ import type {
 } from '@isagi/shared/contracts';
 
 import { notInTerminalMode } from '../../environment/testing.js';
-import { AgentObservationRefreshError, type ObservedTurn } from '../../harnesses/index.js';
+import {
+  AgentObservationRefreshError,
+  harnessPromptText,
+  type ObservedTurn,
+} from '../../harnesses/index.js';
 import { InternalEvents, type RuntimeEvents } from '../../platform/events/index.js';
 import { Git } from '../../platform/git/index.js';
 import {
@@ -673,7 +677,12 @@ export class FakeAgents {
           });
           yield* input.onCreated({ paneId: 1000 + agentSessionId, agentSessionId });
           const sentAt = this.clock.now();
-          this.prompts.push({ kind: 'spawn', agentSessionId, prompt: input.prompt, sentAt });
+          this.prompts.push({
+            kind: 'spawn',
+            agentSessionId,
+            prompt: harnessPromptText(input.harness, input.prompt),
+            sentAt,
+          });
           return { agentSessionId, paneId: 1000 + agentSessionId, sentAt, harnessSessionId: 'h1' };
         }),
       send: (input) =>
@@ -690,7 +699,7 @@ export class FakeAgents {
           this.prompts.push({
             kind: 'send',
             agentSessionId: input.agentSessionId,
-            prompt: input.prompt,
+            prompt: harnessPromptText(session.harness, input.prompt),
             sentAt,
           });
           return Effect.succeed({ sentAt });
