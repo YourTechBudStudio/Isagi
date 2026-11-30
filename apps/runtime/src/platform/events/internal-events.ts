@@ -163,6 +163,27 @@ export type InternalEvent =
       readonly at: string;
     }
   | {
+      /**
+       * A Fluidcast worker event (or a gap line before it) was appended to this agent session's `sdk-events.jsonl`.
+       *
+       * publishers: harnesses (SDK recorder); subscribers: none yet (phase 03 adds harnesses (observations)).
+       */
+      readonly type: 'agent_session_sdk_event_recorded';
+      readonly agentSessionId: number;
+    }
+  | {
+      /**
+       * A worker event of this SDK execution could not be appended at `at` (runtime time); the next successful append,
+       * or the end of the connection, writes a gap line first.
+       *
+       * publishers: harnesses (SDK recorder); subscribers: none yet (phase 03 adds harnesses (observations)).
+       */
+      readonly type: 'agent_session_sdk_capture_failed';
+      readonly agentSessionId: number;
+      readonly sdkExecutionId: string;
+      readonly at: string;
+    }
+  | {
       /** publishers: pty-processes; subscribers: editor, commands, harnesses (observer), workflows, environment (projection). */
       readonly type: 'pty_process_started';
       readonly ptyProcessId: number;

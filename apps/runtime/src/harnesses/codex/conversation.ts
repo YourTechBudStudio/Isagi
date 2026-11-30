@@ -1,6 +1,8 @@
 import { Effect } from 'effect';
 
 import type { HarnessConversationTurn } from '../definition-types.js';
+import type { AgentSessionHarnessJsonlRecord } from '../ledger.js';
+import { inReplyWindow, type ReplyWindow } from '../observation/reply-window.js';
 import type { HarnessObservationRecord } from '../projection.js';
 import type { ConversationMessage } from '../types.js';
 import {
@@ -134,4 +136,98 @@ function stringValue(value: unknown) {
 
 function numberValue(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+// ---- Harness contract readers (program design §9.3, §9.7) -----------------------------------------------------
+// Added beside `readCodexConversation`, which the running observer still calls; phase 03 deletes the old entry point.
+
+type HookRecord = Pick<AgentSessionHarnessJsonlRecord, 'harness' | 'event' | 'harnessSessionId'>;
+
+/**
+ * A turn's reply: the first `task_started` of the conversation's rollout inside the reply window, through the
+ * `task_complete` with the same `turn_id`, which must also lie at or before the window's end. `null` when either is
+ * missing (reply not found).
+ */
+export function readCodexTurnReply(input: {
+  readonly agentSessionId: number;
+  readonly conversation: string;
+  readonly records: readonly HookRecord[];
+  readonly window: ReplyWindow;
+  readonly codexDirectory?: string | undefined;
+}): Effect.Effect<readonly ConversationMessage[] | null> {
+  return Effect.map(conversationEntries(input), (entries) => {
+    const start = entries.findIndex(
+      (entry) =>
+        entry.type === 'event_msg' &&
+        object(entry.payload).type === 'task_started' &&
+        typeof entry.timestamp === 'string' &&
+        inReplyWindow(input.window, entry.timestamp),
+    );
+    if (start < 0) return null;
+    const turnId = object(entries[start]?.payload).turn_id;
+    if (typeof turnId !== 'string') return null;
+    const end = entries.findIndex(
+      (entry, index) =>
+        index > start &&
+        entry.type === 'event_msg' &&
+        object(entry.payload).type === 'task_complete' &&
+        object(entry.payload).turn_id === turnId,
+    );
+    if (end < 0) return null;
+    const completedAt = entries[end]?.timestamp;
+    const hi = Date.parse(input.window.hi);
+    const completed = typeof completedAt === 'string' ? Date.parse(completedAt) : Number.NaN;
+    if (Number.isNaN(completed) || (input.window.hiInclusive ? completed > hi : completed >= hi)) {
+      return null;
+    }
+    return conversationFromCodexEntries(entries.slice(start, end + 1));
+  });
+}
+
+/** The latest conversation's full history, as today's latest read. */
+export function readCodexLatestConversation(input: {
+  readonly agentSessionId: number;
+  readonly conversation: string | null;
+  readonly records: readonly HookRecord[];
+  readonly codexDirectory?: string | undefined;
+}): Effect.Effect<readonly ConversationMessage[]> {
+  if (input.conversation === null) return Effect.succeed([]);
+  return Effect.map(
+    conversationEntries({ ...input, conversation: input.conversation }),
+    conversationFromCodexEntries,
+  );
+}
+
+function conversationEntries(input: {
+  readonly agentSessionId: number;
+  readonly conversation: string;
+  readonly records: readonly HookRecord[];
+  readonly codexDirectory?: string | undefined;
+}) {
+  return Effect.gen(function* () {
+    const native = yield* readCodexConversationEntries({
+      agentSessionId: input.agentSessionId,
+      paths: yield* locateCodexRolloutPaths({
+        agentSessionId: input.agentSessionId,
+        harnessSessionId: input.conversation,
+        codexDirectory: input.codexDirectory,
+      }),
+      codexDirectory: input.codexDirectory,
+      missingIsExpected: true,
+    });
+    if (native.foundReadable) return native.entries;
+    const streams: readonly [string, readonly HookRecord[]][] = [
+      [
+        input.conversation,
+        input.records.filter((record) => record.harnessSessionId === input.conversation),
+      ],
+    ];
+    const hooked = yield* readCodexConversationEntries({
+      agentSessionId: input.agentSessionId,
+      paths: hookCodexRolloutPaths(streams),
+      codexDirectory: input.codexDirectory,
+      missingIsExpected: false,
+    });
+    return hooked.entries;
+  });
 }

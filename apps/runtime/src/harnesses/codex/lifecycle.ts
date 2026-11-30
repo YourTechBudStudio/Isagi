@@ -1,22 +1,12 @@
-import type { Incarnation } from '../incarnation.js';
 import type {
   ActiveHarnessTurn,
   HarnessLifecycleDiagnostic,
   HarnessLifecycleResult,
 } from '../lifecycle.js';
-import type { CodexRolloutEntry } from './native-artifacts.js';
+import { eventMessage, type CodexRolloutLifecycleRecord } from './interrupts.js';
 
-/** A native rollout entry as the observer stores it. Codex writes no Isagi marker into it. */
-export interface CodexRolloutRecord {
-  readonly seq: number;
-  readonly recordedAt: string;
-  readonly entry: CodexRolloutEntry;
-}
-
-/** A rollout record attributed to an execution at projection time (`attributeCodexRecords`). */
-export interface CodexRolloutLifecycleRecord extends CodexRolloutRecord {
-  readonly incarnation: Incarnation | null;
-}
+// The record types and `eventMessage` moved to `interrupts.ts`; phase 03 deletes this module.
+export type { CodexRolloutLifecycleRecord, CodexRolloutRecord } from './interrupts.js';
 
 export function reduceCodexRolloutLifecycle(
   records: readonly CodexRolloutLifecycleRecord[],
@@ -93,12 +83,4 @@ export function reduceCodexRolloutLifecycle(
     state.activeTurn = null;
   }
   return { activeTurn: state.activeTurn, terminalEdges, attention, diagnostics };
-}
-
-function eventMessage(entry: CodexRolloutEntry): Record<string, unknown> | null {
-  if (entry.type !== 'event_msg') return null;
-  const payload = entry.payload;
-  return payload && typeof payload === 'object' && !Array.isArray(payload)
-    ? (payload as Record<string, unknown>)
-    : null;
 }

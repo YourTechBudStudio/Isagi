@@ -180,3 +180,63 @@ function errorCode(error: unknown) {
     ? (error as { readonly code?: unknown }).code
     : undefined;
 }
+
+/** One complete line a tail read, with the byte offset it starts at. */
+export interface TailedLine {
+  readonly text: string;
+  readonly offset: number;
+}
+
+/**
+ * An append-only reader of one JSONL file: each `read` returns the complete lines appended since the last one. A
+ * replaced or truncated file is `rebased` and read again from the start; a missing file reads as empty.
+ */
+export interface JsonlTail {
+  readonly path: string;
+  readonly read: Effect.Effect<
+    { readonly lines: readonly TailedLine[]; readonly rebased: boolean; readonly size: number },
+    HarnessSourceUnreadable
+  >;
+}
+
+export function jsonlTail(path: string): JsonlTail {
+  let identity: string | null = null;
+  let offset = 0;
+  let trailing: Buffer = Buffer.alloc(0);
+  const reset = () => {
+    identity = null;
+    offset = 0;
+    trailing = Buffer.alloc(0);
+  };
+  return {
+    path,
+    read: Effect.gen(function* () {
+      const file = yield* jsonlFileState(path);
+      if (file === null) {
+        const rebased = identity !== null;
+        reset();
+        return { lines: [], rebased, size: 0 };
+      }
+      let rebased = false;
+      if (identity !== null && (identity !== file.identity || file.size < offset)) {
+        rebased = true;
+        reset();
+      }
+      identity = file.identity;
+      const bytes = yield* readJsonlBytes(path, offset, file.size - offset);
+      const start = offset - trailing.length;
+      const { completeLines, trailingBytes } = splitCompleteJsonlLines(
+        Buffer.concat([trailing, bytes]),
+      );
+      offset += bytes.length;
+      trailing = Buffer.from(trailingBytes);
+      const lines: TailedLine[] = [];
+      let cursor = start;
+      for (const text of completeLines) {
+        lines.push({ text, offset: cursor });
+        cursor += Buffer.byteLength(text, 'utf8') + 1;
+      }
+      return { lines, rebased, size: offset };
+    }),
+  };
+}

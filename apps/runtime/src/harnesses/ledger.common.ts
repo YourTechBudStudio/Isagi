@@ -2,10 +2,18 @@ import type { AgentHarness } from '@isagi/shared/contracts';
 
 export function commandHookSource(
   harness: 'claude' | 'codex',
-  options: { readonly persistHarnessSessionId?: boolean } = {},
+  options: {
+    readonly persistHarnessSessionId?: boolean;
+    /** False: no `harness.json` writer at all; the hook only appends the native payload. */
+    readonly metadataWriter?: boolean;
+  } = {},
 ) {
+  const metadataWriter = options.metadataWriter ?? true;
   const persistHarnessSessionId = options.persistHarnessSessionId ?? true;
-  return String.raw`${writeHarnessMetadataSource()}
+  const persist = metadataWriter
+    ? `\n    if (${JSON.stringify(persistHarnessSessionId)}) await writeHarnessMetadata(sessionId);`
+    : '';
+  return String.raw`${metadataWriter ? writeHarnessMetadataSource() : hookEnvironmentSource()}
 ${appendHarnessEventSource(harness)}
 
 async function readStdinJson() {
@@ -32,8 +40,7 @@ if (!stdin.ok) {
   const nativeEvent = typeof stdin.input.hook_event_name === "string" && stdin.input.hook_event_name ? stdin.input.hook_event_name : null;
   if (!sessionId || !nativeEvent) {
     console.error("[isagi] Harness observation skipped: malformed hook input.");
-  } else {
-    if (${JSON.stringify(persistHarnessSessionId)}) await writeHarnessMetadata(sessionId);
+  } else {${persist}
     await appendHarnessEvent(sessionId, nativeEvent, safeJsonValue(stdin.input));
   }
 }
@@ -44,12 +51,29 @@ export function writeHarnessMetadataSource(options: { readonly typescript?: bool
   const params = options.typescript
     ? 'harnessSessionId: string | null | undefined'
     : 'harnessSessionId';
-  return String.raw`const metadataPath = process.env.ISAGI_HARNESS_METADATA_PATH;
-const harnessArtifactDirectory = process.env.ISAGI_HARNESS_ARTIFACT_DIRECTORY;
+  return `${metadataPathSource}${hookEnvironmentConstantsSource}
+${writeHarnessMetadataFunctionSource(params)}${secureArtifactHelpersSource}`;
+}
+
+/**
+ * The hook environment and the secure file helpers without the `harness.json` writer: what a hook script or extension
+ * needs once identity is decided by the runtime's identity trackers (program design §9.2, §9.5).
+ */
+export function hookEnvironmentSource() {
+  return `${hookEnvironmentConstantsSource}
+${secureArtifactHelpersSource}`;
+}
+
+const metadataPathSource = String.raw`const metadataPath = process.env.ISAGI_HARNESS_METADATA_PATH;
+`;
+
+const hookEnvironmentConstantsSource = String.raw`const harnessArtifactDirectory = process.env.ISAGI_HARNESS_ARTIFACT_DIRECTORY;
 const agentSessionId = Number(process.env.ISAGI_AGENT_SESSION_ID ?? "");
 const ptyProcessId = Number(process.env.ISAGI_PTY_PROCESS_ID ?? "");
+`;
 
-async function writeHarnessMetadata(${params}) {
+function writeHarnessMetadataFunctionSource(params: string) {
+  return String.raw`async function writeHarnessMetadata(${params}) {
   if (
     !metadataPath ||
     !harnessSessionId ||
@@ -84,7 +108,10 @@ async function writeHarnessMetadata(${params}) {
   }
 }
 
-async function ensureSecureArtifactDirectory(fs) {
+`;
+}
+
+const secureArtifactHelpersSource = String.raw`async function ensureSecureArtifactDirectory(fs) {
   if (!harnessArtifactDirectory) return false;
   try {
     await fs.mkdir(harnessArtifactDirectory, { recursive: true, mode: 0o700 });
@@ -127,7 +154,6 @@ async function openSecureArtifactFile(fs, path, mode) {
   }
 }
 `;
-}
 
 // Single source of truth for the harness JSONL record shape. Every harness hook
 // (command-based and plugin-based) emits this same `appendHarnessEvent` plus its

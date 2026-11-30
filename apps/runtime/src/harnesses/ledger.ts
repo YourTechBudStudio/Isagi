@@ -493,3 +493,84 @@ function diagnosticForInvalidMetadata(error: unknown) {
     ? `Invalid harness metadata: ${error.message}`
     : 'Invalid harness metadata.';
 }
+
+/**
+ * Every file of one agent session's folder, by role. Each harness tails its own `*.harness.jsonl` files under
+ * `directory`; the PTY capture and the SDK recorder append the two runtime files.
+ */
+export interface SessionFolder {
+  readonly directory: string;
+  readonly markerPath: string;
+  readonly programStatusPath: string;
+  readonly sdkEventsPath: string;
+}
+
+export function sessionFolder(paths: AgentSessionArtifactPaths): SessionFolder {
+  return {
+    directory: paths.directory,
+    markerPath: paths.metadataPath,
+    programStatusPath: join(paths.directory, 'program-status.jsonl'),
+    sdkEventsPath: join(paths.directory, 'sdk-events.jsonl'),
+  };
+}
+
+/** `harness.json`, read: v2 is written at creation and carries no identity; v1 may carry a legacy native ID. */
+export type MarkerRead =
+  | { readonly status: 'valid'; readonly version: 2 }
+  | { readonly status: 'valid'; readonly version: 1; readonly legacySeed: string | null }
+  | { readonly status: 'missing'; readonly path: string }
+  | { readonly status: 'invalid'; readonly path: string; readonly diagnostic: string };
+
+const markerV2Schema = Schema.Struct({
+  schemaVersion: Schema.Literal(2),
+  createdAt: Schema.NonEmptyString,
+});
+
+/** The v2 marker's text. Session creation writes it once (from phase 03). */
+export function encodeMarkerV2(createdAt: string): string {
+  return `${JSON.stringify({ schemaVersion: 2, createdAt }, null, 2)}\n`;
+}
+
+/** Decodes a marker's text as v2, else as v1 with the same diagnostics `decodeHarnessMetadata` gives. */
+export function decodeMarker(
+  raw: string,
+  path: string,
+): Exclude<MarkerRead, { readonly status: 'missing' }> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return { status: 'invalid', path, diagnostic: diagnosticForInvalidMetadata(error) };
+  }
+  if (
+    parsed !== null &&
+    typeof parsed === 'object' &&
+    (parsed as { readonly schemaVersion?: unknown }).schemaVersion === 2
+  ) {
+    return Schema.is(markerV2Schema)(parsed)
+      ? { status: 'valid', version: 2 }
+      : { status: 'invalid', path, diagnostic: 'Invalid harness metadata: Invalid createdAt.' };
+  }
+  const v1 = decodeHarnessMetadata(raw);
+  return v1.status === 'valid'
+    ? { status: 'valid', version: 1, legacySeed: v1.metadata.harnessSessionId }
+    : { status: 'invalid', path, diagnostic: v1.diagnostic };
+}
+
+/** Reads a session's marker from disk with the same path checks as `readMetadata`. */
+export function readMarkerFile(folder: SessionFolder): MarkerRead {
+  let raw: string;
+  try {
+    assertSecureArtifactPath(folder.directory, 'directory');
+    assertSecureArtifactPath(folder.markerPath, 'file');
+    raw = readFileSync(folder.markerPath, 'utf8');
+  } catch (error) {
+    if (isMissingFileError(error)) return { status: 'missing', path: folder.markerPath };
+    return {
+      status: 'invalid',
+      path: folder.markerPath,
+      diagnostic: diagnosticForInvalidMetadata(error),
+    };
+  }
+  return decodeMarker(raw, folder.markerPath);
+}
