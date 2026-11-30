@@ -431,6 +431,7 @@ const agentSurface = (interaction: AgentSessionInteraction): SurfaceDetail => ({
           statusReason: null,
           recoveryAction: 'connect_existing',
           interaction,
+          newline: '\n',
           status: 'running',
           processIncarnation: interaction.mode === 'terminal' ? 'pty:801' : null,
           diagnosticCode: null,

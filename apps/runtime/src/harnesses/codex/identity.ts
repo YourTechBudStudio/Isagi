@@ -12,9 +12,10 @@ import { lifecycleType } from './interrupts.js';
 import { codexRollouts, codexThreadsOf } from './rollouts.js';
 
 /**
- * Codex's identity tracker. A `SessionStart` candidate becomes an identity only when its thread's rollout has a
- * `task_started` at or after it, at that `task_started`'s time (deliberately tighter than today: a thread is known
- * only once it took a prompt). A `SessionStart` with `source: "clear"` is a reset. A `SessionStart` for a different
+ * Codex's identity tracker. A `SessionStart` candidate becomes an identity only when its thread took a prompt
+ * (deliberately tighter than today): its rollout has a turn still open when the hook ran (its latest lifecycle
+ * record before the hook is a `task_started`), at the hook's time, or else a `task_started` at or after it, at that
+ * `task_started`'s time. A `SessionStart` with `source: "clear"` is a reset. A `SessionStart` for a different
  * thread after the latest identity, with no `task_started` yet, leaves the identity not current.
  */
 export function codexIdentityTracker(
@@ -33,14 +34,24 @@ export function codexIdentityTracker(
     }),
     read: (input) => {
       const starts = codexSessionStarts(ledger.records());
-      const confirmation = (start: CodexSessionStart) =>
-        rollouts
+      const confirmation = (start: CodexSessionStart) => {
+        const lifecycle = rollouts
           .records(start.thread)
-          .find(
+          .filter((record) => lifecycleType(record.entry) !== null);
+        // Codex runs `SessionStart` inside the thread's first turn (observed with 0.172: after that turn's
+        // `task_started`), so a turn still open when the hook ran confirms the thread, at the hook's time.
+        const before = lifecycle.findLast(
+          (record) => compareTimes(record.recordedAt, start.at) < 0,
+        );
+        if (before !== undefined && lifecycleType(before.entry) === 'task_started') return start.at;
+        return (
+          lifecycle.find(
             (record) =>
               lifecycleType(record.entry) === 'task_started' &&
               compareTimes(record.recordedAt, start.at) >= 0,
-          )?.recordedAt ?? null;
+          )?.recordedAt ?? null
+        );
+      };
       const identities = identityChanges(
         starts
           .flatMap((start) => {

@@ -520,3 +520,27 @@ function ready(
 function dataPaths(root: string): IsagiDataDirectory {
   return makeTestDataDirectory(root).paths;
 }
+
+test('a launch block names the harness and its reason in its message, which a workflow operation records', () => {
+  assert.equal(
+    new HarnessLaunchBlocked({
+      harness: 'opencode',
+      reason: 'harness_unavailable',
+      diagnostic: null,
+    }).message,
+    'OpenCode is not available in this version of Isagi (harness_unavailable).',
+  );
+  assert.equal(
+    new HarnessLaunchBlocked({ harness: 'claude', reason: 'harness_disabled', diagnostic: null })
+      .message,
+    'Claude cannot be launched (harness_disabled).',
+  );
+  assert.equal(
+    new HarnessLaunchBlocked({
+      harness: 'codex',
+      reason: 'harness_missing',
+      diagnostic: 'codex not found',
+    }).message,
+    'Codex cannot be launched (harness_missing): codex not found.',
+  );
+});

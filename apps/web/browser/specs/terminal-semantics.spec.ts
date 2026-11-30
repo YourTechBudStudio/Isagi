@@ -351,10 +351,11 @@ test('pi repaints inline and sends Shift+Enter through the production composer-n
   await expect
     .poll(async () => inputPayloads(await readCounters(page)).length)
     .toBeGreaterThan(sentBefore);
-  // The composer newline must arrive bracketed and alone: an unbracketed `\r` here is a
-  // submitted prompt, which is the exact defect this handler exists to prevent.
+  // The composer newline must arrive as the harness's bytes as the projection carries them (a
+  // fixture constant here), unchanged and alone: the harness owns them (a raw `\n` for Pi), and a
+  // `\r` here would be a submitted prompt, which is the exact defect this handler exists to prevent.
   const sent = inputPayloads(await readCounters(page)).slice(sentBefore);
-  expect(sent.join('')).toBe('\u001b[200~\n\u001b[201~');
+  expect(sent.join('')).toBe('\n');
 
   await page.locator('[data-action="recipe-exit"]').click();
   await expect

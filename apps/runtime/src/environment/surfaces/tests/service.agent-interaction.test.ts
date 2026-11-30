@@ -88,6 +88,22 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
   }
 });
 
+test("a pane carries its harness's composer newline, and none for an unavailable harness", async () => {
+  const cases: ReadonlyArray<readonly [AgentSessionMetadata['harness'], string | null]> = [
+    ['claude', '\n'],
+    ['codex', '\n'],
+    ['pi', '\n'],
+    ['opencode', null],
+  ];
+  for (const [harness, expected] of cases) {
+    const agent = await withSurfaces(
+      {},
+      Effect.flatMap(agentPane(harness), ({ surfaceId }) => paneAgent(surfaceId)),
+    );
+    assert.equal(agent.newline, expected, harness);
+  }
+});
+
 test('a Fluidcast-mode pane reports its session, and its status and rail attention agree', async () => {
   const fluidcast = makeFakeFluidcastSessions();
   const result = await withSurfaces(

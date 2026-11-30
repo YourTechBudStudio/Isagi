@@ -232,6 +232,71 @@ test('Codex: a SessionStart becomes identity only once its rollout has a task_st
     assert.equal(plan(prompted)._tag, 'Resume');
   }));
 
+const taskComplete = (second: number) =>
+  `${JSON.stringify({ timestamp: at(second), type: 'event_msg', payload: { type: 'task_complete', turn_id: `t${second}` } })}\n`;
+
+test('Codex: a SessionStart run inside an open turn confirms its thread at the hook time', () =>
+  withFolder(async (folder) => {
+    // Codex 0.172 creates the rollout at the first prompt and runs SessionStart inside that turn (phase 04 capture).
+    const tracker = codexIdentityTracker(session('codex'), folder);
+    const rolloutPath = join(folder.directory, 'rollout-thread-1.jsonl');
+    writeFileSync(rolloutPath, taskStarted(1));
+    codexStart(folder, 'thread-1', 3, 'startup');
+    const confirmed = await read(tracker);
+    assert.equal(latestId(confirmed), 'thread-1');
+    assert.equal(confirmed.latest?.at, at(3));
+    assert.equal(confirmed.current, true);
+    assert.equal(plan(confirmed)._tag, 'Resume');
+  }));
+
+test('Codex: a turn that ended before the SessionStart confirms nothing', () =>
+  withFolder(async (folder) => {
+    const tracker = codexIdentityTracker(session('codex'), folder);
+    const rolloutPath = join(folder.directory, 'rollout-thread-1.jsonl');
+    writeFileSync(rolloutPath, taskStarted(1) + taskComplete(2));
+    codexStart(folder, 'thread-1', 3, 'startup');
+    assert.equal((await read(tracker)).latest, null);
+    appendFileSync(rolloutPath, taskStarted(5));
+    assert.equal((await read(tracker)).latest?.at, at(5));
+  }));
+
+test('Codex: /clear plus one prompt, with the clear hook inside that turn, resumes the new thread', () =>
+  withFolder(async (folder) => {
+    // Codex 0.172: the clear SessionStart runs inside the new thread's first turn, after its task_started, so one
+    // record carries both the reset and the new thread's confirmation (phase 04 capture).
+    const tracker = codexIdentityTracker(session('codex'), folder);
+    writeFileSync(join(folder.directory, 'rollout-thread-1.jsonl'), taskStarted(1));
+    codexStart(folder, 'thread-1', 2, 'startup', 1);
+    appendFileSync(join(folder.directory, 'rollout-thread-1.jsonl'), taskComplete(3));
+    writeFileSync(join(folder.directory, 'rollout-thread-2.jsonl'), taskStarted(10));
+    codexStart(folder, 'thread-2', 11, 'clear', 1);
+    appendFileSync(join(folder.directory, 'rollout-thread-2.jsonl'), taskComplete(13));
+    const identity = await read(tracker);
+    assert.equal(latestId(identity), 'thread-2');
+    assert.equal(identity.latest?.at, at(11));
+    assert.equal(identity.resetSinceLatest, false);
+    assert.equal(identity.current, true);
+    assert.equal(plan(identity)._tag, 'Resume');
+    // The turn (program status: done at 13) ends in the current conversation, so an idle pane shows waiting.
+    assert.equal(identity.conversationSince, at(11));
+    assert.ok(at(13) >= identity.conversationSince!);
+    assert.equal(nativeValue(identity.conversationAt(at(13))!), 'thread-2');
+    // Before the hook, the earlier turn belongs to the first thread.
+    assert.equal(nativeValue(identity.conversationAt(at(3))!), 'thread-1');
+  }));
+
+test('Codex: a same-process /side SessionStart still changes nothing after a lazily confirmed thread', () =>
+  withFolder(async (folder) => {
+    const tracker = codexIdentityTracker(session('codex'), folder);
+    writeFileSync(join(folder.directory, 'rollout-thread-1.jsonl'), taskStarted(1));
+    codexStart(folder, 'thread-1', 2, 'startup', 1);
+    codexStart(folder, 'side-1', 8, 'startup', 1);
+    const forked = await read(tracker);
+    assert.equal(latestId(forked), 'thread-1');
+    assert.equal(forked.current, true);
+    assert.equal(plan(forked)._tag, 'Resume');
+  }));
+
 test('Codex: /clear is a reset with no identity until the new thread takes a prompt', () =>
   withFolder(async (folder) => {
     const tracker = codexIdentityTracker(session('codex'), folder);

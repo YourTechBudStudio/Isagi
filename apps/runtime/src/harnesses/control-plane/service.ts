@@ -20,6 +20,7 @@ import {
   type RuntimeHarnessPolicy,
   type RuntimeHarnessPolicyState,
 } from '../../runtime-config/index.js';
+import { displayNameForHarness } from '../display.js';
 import { HostInventory } from '../inventory/service.js';
 import { executableAvailability, type HostInventoryState } from '../inventory/types.js';
 import { isImplemented } from '../roster.js';
@@ -33,7 +34,16 @@ export class HarnessLaunchBlocked extends Data.TaggedError('HarnessLaunchBlocked
   readonly harness: AgentHarness;
   readonly reason: HarnessLaunchBlockReason;
   readonly diagnostic: string | null;
-}> {}
+}> {
+  /** Names the harness and reason, so a workflow operation that records only the message still says why. */
+  override get message() {
+    const name = displayNameForHarness(this.harness);
+    const detail = this.diagnostic === null ? '' : `: ${this.diagnostic}`;
+    return this.reason === 'harness_unavailable'
+      ? `${name} is not available in this version of Isagi (harness_unavailable).`
+      : `${name} cannot be launched (${this.reason})${detail}.`;
+  }
+}
 export class ControlPlaneNotReady extends Data.TaggedError('ControlPlaneNotReady')<{
   readonly reason: 'inventory_unavailable';
 }> {}

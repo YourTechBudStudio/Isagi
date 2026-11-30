@@ -226,6 +226,12 @@ export const agentSessionMetadataSchema = Schema.Struct({
    * launch gate is still checked when the switch is made.
    */
   interaction: agentSessionInteractionSchema,
+  /**
+   * The bytes that insert a newline in this harness's composer (Shift+Enter), chosen by the
+   * harness and sent by the client unchanged. `null` for an unavailable harness, whose pane runs
+   * no process.
+   */
+  newline: Schema.NullOr(Schema.String),
   ...sessionProjectionFields,
 });
 

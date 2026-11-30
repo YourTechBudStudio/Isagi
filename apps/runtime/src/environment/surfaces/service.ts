@@ -35,7 +35,7 @@ import {
 } from '../../editor/index.js';
 import { FluidcastSessions } from '../../fluidcast/index.js';
 import type { HarnessAdapterError, HarnessLaunchBlocked } from '../../harnesses/index.js';
-import { displayNameForHarness, hasSdkDriver } from '../../harnesses/index.js';
+import { displayNameForHarness, harnessInput, hasSdkDriver } from '../../harnesses/index.js';
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { EntityLock, type EntityLockHeld } from '../../platform/locks/index.js';
@@ -1360,6 +1360,7 @@ function sessionForPane(
         interaction: projectInteraction(control, () =>
           sources.fluidcastAvailable(agent.harness) ? 'available' : 'unavailable',
         ),
+        newline: harnessInput(agent.harness)?.newline ?? null,
         diagnosticCode: state.diagnosticCode,
         diagnosticDetail: state.diagnosticDetail,
         createdAt: agent.createdAt,

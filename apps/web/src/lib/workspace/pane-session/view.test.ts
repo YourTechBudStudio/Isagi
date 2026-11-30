@@ -45,6 +45,7 @@ function agentSession(overrides: {
     statusReason: null,
     recoveryAction: overrides.recoveryAction,
     interaction: { mode: 'terminal', generation: 0, fluidcast: 'unavailable' },
+    newline: '\n',
     status: overrides.status,
     processIncarnation: null,
     diagnosticCode: overrides.diagnosticCode ?? null,

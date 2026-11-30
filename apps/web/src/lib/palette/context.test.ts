@@ -192,6 +192,7 @@ function surfaceDetail(input: {
                   statusReason: null,
                   recoveryAction: 'resume_existing',
                   interaction: { mode: 'terminal', generation: 0, fluidcast: 'unavailable' },
+                  newline: '\n',
                   diagnosticCode: null,
                   diagnosticDetail: null,
                   createdAt: '2026-06-18T00:00:00.000Z',

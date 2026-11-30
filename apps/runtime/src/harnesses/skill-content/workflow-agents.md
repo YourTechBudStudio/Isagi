@@ -33,7 +33,7 @@ Close panes the workflow created once their work is accepted ([check, then close
 
 Send one prompt per controlled turn and let it settle before the next prompt or a harness conversation reset or switch. The latest turn that started at or after the prompt answers the wait: while it runs the wait keeps waiting, an ended turn delivers `ended`, a failed one `failed`, and a dead session `interrupted` with `session_died`. A newer turn replaces an older one, so if the person finishes the agent by hand after a failure, re-arming `wait.agentTurn` on the same target picks up their turn, also on Resume and Retry. Re-arming without a new turn finds the same failed turn again.
 
-If Isagi lost part of an agent's status, the wait keeps waiting until a turn it can trust answers; a new prompt or Continue gives it one. In Claude, a background shell or monitor keeps the turn open until it exits, so prompt workflow agents to avoid long-lived background work.
+If Isagi lost part of an agent's status, the wait keeps waiting until a turn it can trust answers; the next turn may not count, so prompt or Continue again. In Claude, a background shell or monitor keeps the turn open until it exits, so prompt workflow agents to avoid long-lived background work.
 
 `sendAgentPrompt` types into the agent's terminal, so it fails while the pane is in Fluidcast mode; switch the pane back to the terminal and Retry. A prompt sent before the pane switched away keeps waiting; cancel the run to get out.
 

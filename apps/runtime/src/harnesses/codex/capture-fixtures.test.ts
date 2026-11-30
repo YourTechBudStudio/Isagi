@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { fixtureReports, replayTerminal } from '../capture-fixtures.js';
+import { Effect } from 'effect';
+
+import {
+  appendHookRecord,
+  fixtureReports,
+  fixturesDirectory,
+  replayTerminal,
+  temporarySessionFolder,
+} from '../capture-fixtures.js';
 import type { RecordedReport } from '../contract.js';
 import { sessionFolder } from '../ledger.js';
+import { nativeValue } from '../native-ref.js';
 import { reduceIncarnation } from '../observation/reduce.js';
+import { codexIdentityTracker } from './identity.js';
 import { codexPreReadyInterrupt } from './interrupts.js';
 import { codexTerminalDriver } from './terminal.js';
 
@@ -158,5 +168,40 @@ test('observe reads the SessionStart ledger and the rollout and emits the pre-re
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('hooked_first_turn: the SessionStart Codex runs inside the first turn confirms the thread for that turn', async () => {
+  // Observed live through Isagi's runtime (Codex 0.172.0): the rollout is created at the first prompt and the hook
+  // runs inside that turn, after its `task_started`.
+  const { folder, cleanup } = temporarySessionFolder();
+  try {
+    const fixtures = fixturesDirectory('codex');
+    const rolloutPath = join(folder.directory, 'rollout-hooked_first_turn.jsonl');
+    writeFileSync(rolloutPath, readFileSync(join(fixtures, 'hooked_first_turn.rollout.jsonl')));
+    const hook = JSON.parse(
+      readFileSync(join(fixtures, 'hooked_first_turn.hooks.jsonl'), 'utf8').replace(
+        '<ROLLOUT>',
+        rolloutPath.replaceAll('\\', '\\\\'),
+      ),
+    ) as { recordedAt: string; harnessSessionId: string; event: unknown };
+    appendHookRecord(folder, { ...hook, harness: 'codex', nativeEvent: 'SessionStart' });
+    const tracker = codexIdentityTracker(session, folder);
+    await Effect.runPromise(tracker.poll);
+    const identity = tracker.read({ legacySeed: null, sdk: [] });
+    assert.equal(identity.latest && nativeValue(identity.latest.native), hook.harnessSessionId);
+    assert.equal(identity.latest?.at, hook.recordedAt);
+    assert.equal(identity.current, true);
+    // The turn belongs to that conversation, so its reply is read from this thread and a restart resumes it.
+    const done = fixtureReports('codex', 'hooked_first_turn').at(-1)!;
+    assert.deepEqual(done.line, { _tag: 'Report', payload: 'state=done:app=codex' });
+    assert.ok(identity.conversationSince !== null && done.receivedAt >= identity.conversationSince);
+    assert.equal(
+      identity.conversationAt(done.receivedAt) &&
+        nativeValue(identity.conversationAt(done.receivedAt)!),
+      hook.harnessSessionId,
+    );
+  } finally {
+    cleanup();
   }
 });
