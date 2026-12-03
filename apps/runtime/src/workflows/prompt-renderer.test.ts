@@ -3,19 +3,17 @@ import test from 'node:test';
 
 import type { WorkflowPromptInput } from '@yourtechbudstudio/isagi-workflow-sdk';
 
+import type { AgentHarness } from '@isagi/shared/contracts';
+
 import { harnessPromptText } from '../harnesses/index.js';
 import { renderWorkflowPrompt, WorkflowPromptInputError } from './prompt-renderer.js';
 
-const structured = (
-  harness: 'pi' | 'opencode' | 'claude' | 'codex',
-  promptInput: WorkflowPromptInput,
-) => renderWorkflowPrompt({ harness, promptInput, operation: 'send_agent_prompt' });
+const structured = (harness: AgentHarness, promptInput: WorkflowPromptInput) =>
+  renderWorkflowPrompt({ harness, promptInput, operation: 'send_agent_prompt' });
 
 // The one-string form a headless run and the operation log receive.
-const render = (
-  harness: 'pi' | 'opencode' | 'claude' | 'codex',
-  promptInput: WorkflowPromptInput,
-) => harnessPromptText(harness, structured(harness, promptInput));
+const render = (harness: AgentHarness, promptInput: WorkflowPromptInput) =>
+  harnessPromptText(harness, structured(harness, promptInput));
 
 test('hands invocations to the harness apart from the text', () => {
   assert.deepEqual(
@@ -48,6 +46,7 @@ test('renders harness-native skill and command tokens', () => {
     ['pi', '/skill:isagi-docs', '/isagi-docs'],
     ['claude', '/isagi-docs', '/isagi-docs'],
     ['codex', '$isagi-docs', '$isagi-docs'],
+    ['antigravity', '/isagi-docs', '/isagi-docs'],
   ] as const;
   for (const [harness, skill, command] of cases) {
     assert.equal(render(harness, { modifiers: [{ kind: 'skill', name: 'isagi-docs' }] }), skill);
@@ -70,6 +69,16 @@ test('composes ordered skills and preserves a present prompt verbatim', () => {
     '/skill:plugin:first /skill:second   task\nnext  ',
   );
   assert.equal(render('codex', { prompt: '\t task  ' }), '\t task  ');
+  assert.equal(
+    render('antigravity', {
+      modifiers: [
+        { kind: 'skill', name: 'review' },
+        { kind: 'skill', name: 'ship' },
+      ],
+      prompt: 'task',
+    }),
+    '/review /ship task',
+  );
 });
 
 test('an unavailable harness renders a plain prompt and refuses modifiers', () => {

@@ -170,10 +170,7 @@ export function ptyProcess(overrides: Partial<PtyProcessRow> = {}): PtyProcessRo
   };
 }
 
-export async function seedActiveAgentSession(
-  dataRoot: string,
-  harness: 'pi' | 'claude' | 'codex' | 'opencode' = 'pi',
-) {
+export async function seedActiveAgentSession(dataRoot: string, harness: AgentHarness = 'pi') {
   await Effect.runPromise(
     Effect.gen(function* () {
       const database = yield* RuntimeDatabase;

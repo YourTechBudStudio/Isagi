@@ -18,6 +18,7 @@ const probes = {
   pi: { _tag: 'Missing', command: 'pi' },
   claude: { _tag: 'Missing', command: 'claude' },
   codex: { _tag: 'Missing', command: 'codex' },
+  antigravity: { _tag: 'Missing', command: 'agy' },
 } as const;
 
 function piInput(root: string, installIsagiDocs: boolean) {

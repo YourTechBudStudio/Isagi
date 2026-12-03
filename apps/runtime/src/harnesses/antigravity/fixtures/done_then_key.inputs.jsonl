@@ -1,0 +1,15 @@
+{"sentAt":"2026-11-30T22:18:26.465Z","action":"note spawn (t=0)"}
+{"sentAt":"2026-11-30T22:18:27.118Z","action":"report matched /state=idle/"}
+{"sentAt":"2026-11-30T22:18:28.619Z","action":"paste \"Reply with the single word: ok.\""}
+{"sentAt":"2026-11-30T22:18:28.871Z","action":"key enter"}
+{"sentAt":"2026-11-30T22:18:30.958Z","action":"report matched /state=(done|error)/"}
+{"sentAt":"2026-11-30T22:18:33.961Z","action":"key type x"}
+{"sentAt":"2026-11-30T22:18:35.461Z","action":"key backspace"}
+{"sentAt":"2026-11-30T22:18:36.964Z","action":"paste \"Reply with the single word: ok.\""}
+{"sentAt":"2026-11-30T22:18:37.216Z","action":"key enter"}
+{"sentAt":"2026-11-30T22:18:41.955Z","action":"report matched /state=(done|error)/"}
+{"sentAt":"2026-11-30T22:18:43.956Z","action":"key esc while done (empty composer)"}
+{"sentAt":"2026-11-30T22:18:45.458Z","action":"key focus in"}
+{"sentAt":"2026-11-30T22:18:46.961Z","action":"key ctrl-d"}
+{"sentAt":"2026-11-30T22:18:47.463Z","action":"key ctrl-d"}
+{"sentAt":"2026-11-30T22:18:47.525Z","exit":0}

@@ -9,6 +9,8 @@ import test from 'node:test';
 
 import { Effect } from 'effect';
 
+import type { AgentHarness } from '@isagi/shared/contracts';
+
 import { appendHookRecord, temporarySessionFolder } from './capture-fixtures.js';
 import { claudeIdentityTracker } from './claude/identity.js';
 import { codexIdentityTracker } from './codex/identity.js';
@@ -41,7 +43,7 @@ const plan = (identity: Awaited<ReturnType<typeof read>>) =>
 const latestId = (identity: Awaited<ReturnType<typeof read>>) =>
   identity.latest === null ? null : nativeValue(identity.latest.native);
 
-const session = (harness: 'claude' | 'codex' | 'pi') => ({ id: 1, harness, cwd: '/work' });
+const session = (harness: AgentHarness) => ({ id: 1, harness, cwd: '/work' });
 
 // ---- Claude -----------------------------------------------------------------------------------------------------
 

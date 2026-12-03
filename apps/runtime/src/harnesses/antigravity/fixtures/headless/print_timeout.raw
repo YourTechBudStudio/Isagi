@@ -1,0 +1,4 @@
+[>c[agy] print timeout after 4s with turn in progress; returning partial output
+error: print timeout after 4s with the turn still in progress; the response is partial
+AGY_ERROR: {"short_error":"print timeout after 4s with the turn still in progress; the response is partial","status":"DEADLINE_EXCEEDED","retryable":false,"reason":"print_timeout"}
+{"conversation_id":"d3481feb-6301-4fea-a098-d5118ab92023","status":"ERROR","response":"<redacted partial story>","error":"print timeout after 4s with the turn still in progress; the response is partial","duration_seconds":0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"print_timeout"}

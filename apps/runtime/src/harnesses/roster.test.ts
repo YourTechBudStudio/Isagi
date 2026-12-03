@@ -13,23 +13,21 @@ import {
   parseHeadless,
 } from './roster.js';
 
-test('implementedHarnesses excludes OpenCode and Antigravity, in roster order', () => {
-  assert.deepEqual(implementedHarnesses, ['pi', 'claude', 'codex']);
+test('implementedHarnesses excludes OpenCode, in roster order', () => {
+  assert.deepEqual(implementedHarnesses, ['pi', 'claude', 'codex', 'antigravity']);
   assert.deepEqual(
-    agentHarnesses.filter((harness) => harness !== 'opencode' && harness !== 'antigravity'),
+    agentHarnesses.filter((harness) => harness !== 'opencode'),
     implementedHarnesses,
   );
 });
 
-for (const unavailable of ['opencode', 'antigravity'] as const) {
-  test(`implementation('${unavailable}') is null and every narrow answer refuses it`, () => {
-    assert.equal(implementation(unavailable), null);
-    assert.equal(isImplemented(unavailable), false);
-    assert.equal(hasSdkDriver(unavailable), false);
-    assert.equal(harnessInput(unavailable), null);
-    assert.equal(parseHeadless(unavailable, ''), null);
-  });
-}
+test("implementation('opencode') is null and every narrow answer refuses it", () => {
+  assert.equal(implementation('opencode'), null);
+  assert.equal(isImplemented('opencode'), false);
+  assert.equal(hasSdkDriver('opencode'), false);
+  assert.equal(harnessInput('opencode'), null);
+  assert.equal(parseHeadless('opencode', ''), null);
+});
 
 test('a harness ID the roster does not know reads as unavailable, including a prototype key', () => {
   for (const unknown of ['gemini', 'toString'] as unknown as readonly AgentHarness[]) {

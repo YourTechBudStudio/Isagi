@@ -513,7 +513,7 @@ function ready(
       environment: environmentFailed
         ? { _tag: 'ProbeFailed', values: { HOME: '/fallback' }, diagnostic: 'capture failed' }
         : { _tag: 'Available', values: { HOME: '/home/test' } },
-      harnesses: { pi, claude: missing, codex: missing },
+      harnesses: { pi, claude: missing, codex: missing, antigravity: missing },
     },
   };
 }

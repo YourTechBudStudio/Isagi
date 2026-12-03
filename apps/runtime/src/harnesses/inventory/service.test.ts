@@ -8,6 +8,7 @@ import {
   type UserShellCommand,
   type UserShellCommandResult,
 } from '../../platform/process/index.js';
+import { implementedHarnesses } from '../roster.js';
 import { HostInventory } from './service.js';
 
 const success = (stdout: string, stderr = ''): UserShellCommandResult => ({
@@ -107,7 +108,7 @@ test('concurrent refreshes are single-flight and keep the previous ready snapsho
         concurrency: 'unbounded',
       });
       assert.deepEqual(firstPair[0], firstPair[1]);
-      assert.equal(calls, 3, 'one probe per implemented harness');
+      assert.equal(calls, implementedHarnesses.length, 'one probe per implemented harness');
 
       generation = 2;
       const refreshFiber = yield* Effect.forkChild(inventory.refresh);

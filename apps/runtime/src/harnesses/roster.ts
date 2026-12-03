@@ -7,6 +7,7 @@ import type { WorkflowAgentHarness } from '@yourtechbudstudio/isagi-workflow-sdk
 
 import { agentHarnesses, type AgentHarness } from '@isagi/shared/contracts';
 
+import { antigravityHarness } from './antigravity/harness.js';
 import { claudeHarness } from './claude/harness.js';
 import { codexHarness } from './codex/harness.js';
 import type { Harness, HeadlessParse } from './contract.js';
@@ -18,7 +19,7 @@ export const harnesses = {
   opencode: null,
   claude: claudeHarness,
   codex: codexHarness,
-  antigravity: null,
+  antigravity: antigravityHarness,
 } satisfies Record<AgentHarness, Harness | null>;
 
 export type ImplementedHarness = {

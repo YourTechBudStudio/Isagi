@@ -1,0 +1,14 @@
+{"sentAt":"2026-11-30T22:20:52.678Z","action":"note spawn (t=0)"}
+{"sentAt":"2026-11-30T22:20:53.354Z","action":"report matched /state=idle/"}
+{"sentAt":"2026-11-30T22:20:54.854Z","action":"key shift+tab (cycle mode)"}
+{"sentAt":"2026-11-30T22:20:55.557Z","action":"note mode line: [\"> Plan mode: research & plan only (shift+tab to cycle)\",\"────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\",\"? for shortcuts                                                                            plan · Gemini 3.8 Flash · low\"]"}
+{"sentAt":"2026-11-30T22:20:55.557Z","action":"key shift+tab (cycle mode)"}
+{"sentAt":"2026-11-30T22:20:56.258Z","action":"note mode line: [\">\",\"────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\",\"? for shortcuts                                                                                   Gemini 3.8 Flash · low\"]"}
+{"sentAt":"2026-11-30T22:20:56.258Z","action":"paste \"Run the shell command `touch perm-probe.txt` in the current directory. Do nothing else.\""}
+{"sentAt":"2026-11-30T22:20:56.511Z","action":"key enter"}
+{"sentAt":"2026-11-30T22:20:58.628Z","action":"report matched /state=(blocked|done|error)/"}
+{"sentAt":"2026-11-30T22:21:00.131Z","action":"key key 4"}
+{"sentAt":"2026-11-30T22:22:30.637Z","action":"timeout waiting report /state=(done|idle|error|blocked)/"}
+{"sentAt":"2026-11-30T22:22:35.640Z","action":"key ctrl-d"}
+{"sentAt":"2026-11-30T22:22:36.141Z","action":"key ctrl-d"}
+{"sentAt":"2026-11-30T22:22:36.239Z","exit":0}

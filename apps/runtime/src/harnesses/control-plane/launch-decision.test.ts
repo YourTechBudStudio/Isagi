@@ -27,7 +27,7 @@ const inventory: HostInventoryState = {
   refreshedAt: '2026-12-03T00:00:00.000Z',
   inventory: {
     environment: { _tag: 'Available', values: { HOME: '/home/test' } },
-    harnesses: { pi: available, claude: available, codex: available },
+    harnesses: { pi: available, claude: available, codex: available, antigravity: available },
   },
 };
 
@@ -35,8 +35,14 @@ test('an implemented, enabled, detected harness is launchable', () => {
   assert.deepEqual(harnessLaunchDecision(policy, inventory, 'pi'), { status: 'launchable' });
 });
 
-test('Antigravity is refused as unavailable while it has no implementation', () => {
+test('Antigravity is launchable when it is enabled and detected', () => {
   assert.deepEqual(harnessLaunchDecision(policy, inventory, 'antigravity'), {
+    status: 'launchable',
+  });
+});
+
+test('OpenCode is refused as unavailable while it has no implementation', () => {
+  assert.deepEqual(harnessLaunchDecision(policy, inventory, 'opencode'), {
     status: 'blocked',
     reason: 'harness_unavailable',
     diagnostic: null,

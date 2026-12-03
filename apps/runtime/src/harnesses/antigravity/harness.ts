@@ -1,0 +1,58 @@
+/**
+ * Antigravity (`agy`) on the harness contract (program design §3.2). Terminal driver only, so no Live Voice; hookless,
+ * so nothing is generated at startup.
+ */
+import { join } from 'node:path';
+
+import { Effect } from 'effect';
+
+import { conversationUnavailable, type Harness } from '../contract.js';
+import { pastedPrompt, rawNewline } from '../input.js';
+import { nativeValue } from '../native-ref.js';
+import { readAntigravityConversation } from './conversation.js';
+import { buildAntigravityHeadlessLaunch, parseAntigravityHeadless } from './headless.js';
+import { antigravityIdentityTracker } from './identity.js';
+import { antigravityTerminalDriver } from './terminal.js';
+
+export const antigravityHarness = {
+  id: 'antigravity',
+  displayName: 'Antigravity',
+  detect: { command: 'agy', args: ['--version'] },
+  docsTarget: {
+    // agy has no config-root variable; it discovers global skills in `~/.gemini/config/skills/<name>/SKILL.md`.
+    resolveTarget: (environment) =>
+      environment.HOME
+        ? {
+            _tag: 'Resolved',
+            path: join(environment.HOME, '.gemini', 'config', 'skills', 'isagi-docs'),
+          }
+        : { _tag: 'MissingEnvironmentRoot', harness: 'antigravity', required: 'HOME' },
+    resolveLegacyTargets: () => [],
+  },
+  // agy has no custom commands besides skills, so both kinds of invocation are `/<name>`.
+  input: { newline: rawNewline, ...pastedPrompt(({ name }) => `/${name}`) },
+  identity: antigravityIdentityTracker,
+  describe: (native) => ({
+    displayName: 'Antigravity',
+    nativeSessionId: native === null ? null : nativeValue(native),
+  }),
+  readConversation: (session, _folder, turn) => {
+    if ('latest' in turn) {
+      return turn.latest === null
+        ? Effect.succeed([])
+        : readAntigravityConversation({
+            agentSessionId: session.id,
+            conversation: nativeValue(turn.latest),
+          });
+    }
+    if (turn.conversation === null) return Effect.fail(conversationUnavailable('reply_not_found'));
+    return readAntigravityConversation({
+      agentSessionId: session.id,
+      conversation: nativeValue(turn.conversation),
+      turn: { startedAt: turn.startedAt, endedAt: turn.endedAt },
+    });
+  },
+  headless: { launch: buildAntigravityHeadlessLaunch, parse: parseAntigravityHeadless },
+  drivers: { terminal: antigravityTerminalDriver },
+  runtimeArtifacts: () => [],
+} as const satisfies Harness;
