@@ -38,6 +38,7 @@ export const runtimeHarnessPolicySchema = Schema.Struct({
   }),
   claude: optionalHarnessPolicyEntry,
   codex: optionalHarnessPolicyEntry,
+  antigravity: optionalHarnessPolicyEntry,
 } satisfies Record<AgentHarness, typeof optionalHarnessPolicyEntry>).annotate({
   description:
     'Per-harness process-creation and Isagi Docs installation policy. Missing harness entries default both settings to false. A present empty object completes onboarding with no enabled harnesses.',

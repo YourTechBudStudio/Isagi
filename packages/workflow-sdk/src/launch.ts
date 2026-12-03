@@ -8,7 +8,7 @@ export const workflowInputKinds = ['text', 'select', 'multi-select', 'confirm'] 
 
 export type WorkflowInputKind = (typeof workflowInputKinds)[number];
 
-export type WorkflowAgentHarness = 'pi' | 'opencode' | 'claude' | 'codex';
+export type WorkflowAgentHarness = 'pi' | 'opencode' | 'claude' | 'codex' | 'antigravity';
 
 export interface WorkflowSkillModifier {
   readonly kind: 'skill';

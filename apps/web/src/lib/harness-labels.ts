@@ -10,6 +10,7 @@ export const HARNESS_LABELS: Record<AgentHarness, string> = {
   opencode: 'OpenCode',
   claude: 'Claude',
   codex: 'Codex',
+  antigravity: 'Antigravity',
 };
 
 export function harnessLabel(harness: AgentHarness): string {

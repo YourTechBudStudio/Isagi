@@ -8,6 +8,8 @@ import { join } from 'node:path';
 
 import { Effect } from 'effect';
 
+import type { AgentHarness } from '@isagi/shared/contracts';
+
 import type {
   IncarnationSources,
   LiveState,
@@ -24,10 +26,10 @@ import { liveStateFromReports } from './observation/program-status.js';
 import { decodeProgramStatusLine } from './observation/records.js';
 import { reduceIncarnation, type IncarnationState } from './observation/reduce.js';
 
-export const fixturesDirectory = (harness: 'claude' | 'codex' | 'pi') =>
+export const fixturesDirectory = (harness: AgentHarness) =>
   join(import.meta.dirname, harness, 'fixtures');
 
-export function fixtureReports(harness: 'claude' | 'codex' | 'pi', scenario: string) {
+export function fixtureReports(harness: AgentHarness, scenario: string) {
   return readFileSync(join(fixturesDirectory(harness), `${scenario}.program-status.jsonl`), 'utf8')
     .split('\n')
     .filter((line) => line.trim())
@@ -38,7 +40,7 @@ export function fixtureReports(harness: 'claude' | 'codex' | 'pi', scenario: str
     });
 }
 
-export function fixtureInputs(harness: 'claude' | 'codex' | 'pi', scenario: string) {
+export function fixtureInputs(harness: AgentHarness, scenario: string) {
   return readFileSync(join(fixturesDirectory(harness), `${scenario}.inputs.jsonl`), 'utf8')
     .split('\n')
     .filter((line) => line.trim())
@@ -104,7 +106,7 @@ export function temporarySessionFolder(): {
 export function appendHookRecord(
   folder: Pick<SessionFolder, 'directory'>,
   record: {
-    readonly harness: 'claude' | 'codex' | 'pi';
+    readonly harness: AgentHarness;
     readonly harnessSessionId: string;
     readonly nativeEvent: string;
     readonly recordedAt: string;

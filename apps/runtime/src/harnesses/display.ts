@@ -5,6 +5,7 @@ const displayNames = {
   opencode: 'OpenCode',
   claude: 'Claude',
   codex: 'Codex',
+  antigravity: 'Antigravity',
 } satisfies Record<AgentHarness, string>;
 
 /** Every harness's name, including one that is not available in this version. */

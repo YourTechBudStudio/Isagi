@@ -76,7 +76,13 @@ test('every selected implemented harness receives an independent complete skill 
     const result = await Effect.runPromise(
       reconcileDocs({
         dataRoot: root,
-        policy: { pi: enabled, opencode: enabled, claude: enabled, codex: enabled },
+        policy: {
+          pi: enabled,
+          opencode: enabled,
+          claude: enabled,
+          codex: enabled,
+          antigravity: enabled,
+        },
         policyRevision: 'r1',
         inventoryGeneration: 1,
         inventory: {

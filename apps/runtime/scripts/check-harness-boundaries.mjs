@@ -1,21 +1,26 @@
 #!/usr/bin/env node
 // Fails when a module reaches past the harness contract (program design §18, ADR 0007):
 //
-// - a file outside `src/harnesses/` imports a harness folder (`claude/`, `codex/`, `pi/`) or `native-ref`;
+// - a file outside `src/harnesses/` imports a harness folder or `native-ref`;
 // - a file outside `src/harnesses/` imports `roster`, or names `implementation` or `harnesses` in an import from the
 //   harnesses module;
 // - a file under `src/harnesses/observation/` imports a harness folder.
 //
+// A harness folder is any directory directly under `src/harnesses/` that contains a `harness.ts`, so a new harness is
+// covered without editing this script.
+//
 // Only import and export specifiers are read, so a local variable that happens to share a name trips nothing. Tests
 // are held to the same rules; a test outside `harnesses/` that needs fixtures or internals uses `harnesses/testing.ts`.
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const harnesses = join(source, 'harnesses');
-const harnessFolders = ['claude', 'codex', 'pi'];
+const harnessFolders = readdirSync(harnesses, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && existsSync(join(harnesses, entry.name, 'harness.ts')))
+  .map((entry) => entry.name);
 
 function* sourceFiles(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
