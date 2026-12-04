@@ -1,0 +1,63 @@
+name: Publish workflow SDK
+
+on:
+  push:
+    tags:
+      - 'workflow-sdk/v*'
+
+concurrency:
+  group: publish-workflow-sdk-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish @yourtechbudstudio/isagi-workflow-sdk
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # No `registry-url`: it sets NODE_AUTH_TOKEN, which overrides the trusted publishing (OIDC) exchange.
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # Trusted publishing needs npm 11.5.1 or later (https://docs.npmjs.com/trusted-publishers/).
+      - name: Install an npm CLI with trusted publishing
+        run: npm install --global npm@11.5.1
+      - name: Verify tag matches package version and skip if already on npm
+        id: published
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          TAG_VERSION="${TAG_NAME#workflow-sdk/v}"
+          VERSION="$(node -p "require('./packages/workflow-sdk/package.json').version")"
+          if [ "$TAG_VERSION" != "$VERSION" ]; then
+            echo "::error::Tag ${TAG_NAME} (${TAG_VERSION}) does not match packages/workflow-sdk/package.json version (${VERSION})."
+            exit 1
+          fi
+          echo "tarball=.generated/npm-package/yourtechbudstudio-isagi-workflow-sdk-${VERSION}.tgz" >> "$GITHUB_OUTPUT"
+          if npm view "@yourtechbudstudio/isagi-workflow-sdk@${VERSION}" version >/dev/null 2>&1; then
+            echo "::notice::@yourtechbudstudio/isagi-workflow-sdk@${VERSION} is already on npm; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Enable Corepack
+        if: steps.published.outputs.skip != 'true'
+        run: corepack enable
+      - name: Install dependencies
+        if: steps.published.outputs.skip != 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Build, test, and check package
+        if: steps.published.outputs.skip != 'true'
+        run: pnpm --filter @yourtechbudstudio/isagi-workflow-sdk check
+      - name: Pack tarball
+        if: steps.published.outputs.skip != 'true'
+        run: pnpm -C packages/workflow-sdk pack --pack-destination "$PWD/.generated/npm-package"
+      - name: Publish the packed tarball
+        if: steps.published.outputs.skip != 'true'
+        run: npm publish "${{ steps.published.outputs.tarball }}" --access public
