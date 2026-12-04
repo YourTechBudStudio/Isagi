@@ -8,7 +8,7 @@ import type { SessionFolder } from '../ledger.js';
 export const agyLogPath = (folder: Pick<SessionFolder, 'directory'>) =>
   join(folder.directory, 'agy.log');
 
-/** The Isagi-owned identity record (ADR 0007 as amended): `Streaming conversation` lines copied from `agy.log`. */
+/** The Isagi-owned identity record (ADR 0007): `Streaming conversation` lines copied from `agy.log`. */
 export const agyIdentityRecordPath = (folder: Pick<SessionFolder, 'directory'>) =>
   join(folder.directory, 'agy-identity.jsonl');
 

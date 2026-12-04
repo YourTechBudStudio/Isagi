@@ -1,5 +1,5 @@
 /**
- * Antigravity's identity tracker (program design §3.5, ADR 0007 as amended). agy names its conversation only in its
+ * Antigravity's identity tracker (program design §3.5, ADR 0007). agy names its conversation only in its
  * own log, `Streaming conversation <uuid>`, and wipes that log at every launch. So each poll reads the whole current
  * `agy.log`, copies every such line not yet recorded into the Isagi-owned `agy-identity.jsonl` in the session folder,
  * stamped with the runtime clock, and answers identity from that record alone.

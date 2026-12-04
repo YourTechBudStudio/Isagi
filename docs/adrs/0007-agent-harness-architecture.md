@@ -2,7 +2,6 @@
 
 status: accepted
 date: 2026-11-26
-amended: 2026-12-03 (identity copied from a harness-wiped file)
 supersedes: 0007-per-invocation-harness-integration (2026-06-15, updated 2026-10-13)
 
 ## Decision
@@ -44,7 +43,7 @@ Each driver chooses its sources for reliability:
 
 Hooks are not avoided for their own sake. Where program-status reports exist they are the primary source of live state, and other sources supply what they lack: identity, turn outcomes and reply text.
 
-Records Isagi captures (program-status reports, hook events, SDK events) are stored as received, inside Isagi's envelope with the runtime's timestamp, in the agent session's runtime-owned folder. Native artifacts are read in place and never copied or modified. One exception: when a harness's only identity-bearing native source is a file the harness itself wipes (Antigravity's log, for example), the harness may copy each identity-bearing line it reads from that file into an Isagi-owned record in the agent session folder, kept as read inside Isagi's envelope with the runtime's timestamp. That record, not the wiped file, is the harness's identity source, and only that harness writes and reads it. All interpretation happens at read time, inside the harness, so a faulty interpreter can be fixed without losing history.
+Records Isagi captures (program-status reports, hook events, SDK events) are stored as received, inside Isagi's envelope with the runtime's timestamp, in the agent session's runtime-owned folder. Native artifacts are read in place and never copied or modified, except that when a harness's only identity source is a native file the harness itself wipes (such as Antigravity's log), its identity lines are copied as they are read and kept as captured records. All interpretation happens at read time, inside the harness, so a faulty interpreter can be fixed without losing history.
 
 ### Turns and attention
 
@@ -60,7 +59,7 @@ Attention behaves the same inside and outside workflows. ADR 0009 decides which 
 
 ### Native session identity
 
-The native session ID belongs to the harness. It is captured after the first prompt for every harness, even one that could accept a pre-assigned ID, and it follows switches inside the agent (`/clear`, `/new`, forks). Other modules get answers instead of the ID: whether and how the session can resume, opaque turn references for reading a turn's reply, and diagnostics. A copy may be recorded for diagnostics, such as on a workflow operation; nothing outside the harness decides behavior from it.
+The native session ID belongs to the harness. It is captured after the first prompt for every harness, even one that could accept a pre-assigned ID, and it follows switches inside the agent (`/clear`, `/new`, forks). Other modules get answers instead of the ID: whether and how the session can resume, opaque turn references for reading a turn's reply, and diagnostics. A copy may be recorded for diagnostics, such as on a workflow operation; nothing decides behavior from it.
 
 ### Input
 
