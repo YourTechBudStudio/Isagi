@@ -192,7 +192,15 @@ export interface HeadlessOperationHandle {
 
 export interface WorkflowHeadlessAgentInput extends WorkflowPromptInput {
   readonly harness: WorkflowAgentHarness;
+  /**
+   * Base model name for the chosen harness, without effort folded into it. Isagi passes it using
+   * that harness's own flags; omit for the harness default.
+   */
   readonly model?: string | undefined;
+  /**
+   * Reasoning effort for the chosen harness. Pass it here rather than folding it into `model`;
+   * Isagi prepares the appropriate flags for each harness. Omit for the harness default.
+   */
   readonly effort?: string | undefined;
   readonly timeoutMs?: number | undefined;
 }
@@ -234,7 +242,15 @@ export interface OperationContext {
   readonly spawnAgentSession: (
     input: WorkflowPromptInput & {
       readonly harness: WorkflowAgentHarness;
+      /**
+       * Base model name for the chosen harness, without effort folded into it. Isagi passes it
+       * using that harness's own flags; omit for the harness default.
+       */
       readonly model?: string | undefined;
+      /**
+       * Reasoning effort for the chosen harness. Pass it here rather than folding it into `model`;
+       * Isagi prepares the appropriate flags for each harness. Omit for the harness default.
+       */
       readonly effort?: string | undefined;
     },
   ) => Promise<AgentSessionHandle>;
