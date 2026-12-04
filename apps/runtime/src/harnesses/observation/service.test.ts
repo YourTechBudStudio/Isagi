@@ -543,7 +543,11 @@ test('lines admission filed while refusing agent_not_ready reach the view at the
       const before = w.events.length;
       const admission = yield* observations.terminalAdmission(codex, 1);
       assert.deepEqual(admission.live, { ready: false, activity: 'working' });
-      assert.equal((yield* view).activity, 'idle', 'admission reduces and publishes nothing');
+      assert.equal(
+        (yield* view).activity,
+        'idle',
+        'admission publishes nothing: the view changes at the next refresh',
+      );
       assert.deepEqual(w.events.slice(before), []);
       yield* poll;
       const current = yield* view;
@@ -648,6 +652,34 @@ test('a poll pass re-reads its target under the lock: a stale live row never reo
       const current = yield* view;
       assert.equal(current.turns[0]?.end?.outcome, 'failed', 'the dead turn stays dead');
       assert.equal(current.activity, 'idle');
+      assert.deepEqual(
+        edges(w.events).filter(([type]) => type === 'turn_failed'),
+        [['turn_failed', 1, 'session_died']],
+      );
+    }),
+  );
+});
+
+test('an admission that lands after its PTY died never leaves a live result cached for the dead incarnation', async () => {
+  const w = world({ poll: false });
+  w.report(1, 1, 'state=idle:app=claude-code');
+  w.report(1, 2, 'state=working:app=claude-code');
+  w.setTarget(w.pty(1));
+  await w.run(
+    Effect.gen(function* () {
+      const observations = yield* AgentObservations;
+      assert.equal((yield* view).turns[0]?.end, null);
+      // The caller saw the PTY running; it exited, and the exit's pass ran before admission took the lock.
+      w.setTarget(w.pty(1, 'exited'));
+      yield* poll;
+      assert.equal((yield* view).turns[0]?.end?.outcome, 'failed');
+      // Admission observes the incarnation as live, as it must for a PTY it is about to write to.
+      yield* observations.terminalAdmission(session, 1);
+      // The next pass observes it as dead again, rather than keeping admission's live result.
+      yield* poll;
+      const current = yield* view;
+      assert.equal(current.turns[0]?.end?.outcome, 'failed', 'the dead turn stays dead');
+      assert.notEqual(current.activity, 'working');
       assert.deepEqual(
         edges(w.events).filter(([type]) => type === 'turn_failed'),
         [['turn_failed', 1, 'session_died']],

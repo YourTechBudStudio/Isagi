@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, describe } from 'node:test';
@@ -36,6 +36,25 @@ test('user-shell runner preserves arguments containing spaces', async () => {
   );
   assert.equal(result.exitCode, 0);
   assert.equal(result.stdout, 'path with spaces');
+});
+
+test("user-shell runner runs in the given working directory, else the runtime's own", async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'isagi-user-shell-cwd-'));
+  after(() => rmSync(directory, { recursive: true, force: true }));
+  const pwd = (cwd?: string) =>
+    Effect.runPromise(
+      Effect.scoped(
+        runUserShellCommand(
+          { command: 'pwd', args: ['-P'], timeoutMs: 2_000, maxOutputBytes: 1024, cwd },
+          environment,
+        ),
+      ),
+    );
+  const given = await pwd(directory);
+  assert.equal(given.exitCode, 0);
+  assert.equal(given.stdout.trim(), realpathSync(directory));
+  const absent = await pwd();
+  assert.equal(absent.stdout.trim(), realpathSync(process.cwd()));
 });
 
 test('a command name the shell cannot take runs directly and logs why', async () => {
