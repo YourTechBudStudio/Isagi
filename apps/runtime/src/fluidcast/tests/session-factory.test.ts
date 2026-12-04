@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -62,7 +64,8 @@ interface Scenario {
   readonly input?: Partial<FluidcastSessionInput>;
   readonly worker?: FakeWorkerOptions;
   readonly structuredOutput?: boolean;
-  readonly withClaude?: boolean;
+  /** The executables on the launch `PATH`. Default: `claude`. */
+  readonly executables?: readonly string[];
 }
 
 /**
@@ -80,28 +83,31 @@ function scenario<A>(
   const fake = fakeWorkerType(options.worker);
   const recording = recordingWorkers(fake.worker);
   const config = fluidcastConfig({ structuredOutput: options.structuredOutput ?? false });
-  return withLaunchEnvironment(options.withClaude ?? true, async (launchEnvironment, bin) => {
-    const exit = await Effect.runPromiseExit(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const models = yield* buildFluidcastModels(config);
-          const built = yield* buildFluidcastSession(
-            { ...baseInput, ...options.input },
-            { config, models, workers: recording.workers },
-          );
-          return yield* body(built, http);
-        }),
-      ).pipe(Effect.provide(Layer.mergeAll(http.layer, launchEnvironment, testLaunchers()))),
-    );
-    return {
-      exit,
-      calls: fake.calls,
-      given: recording.given,
-      listed: recording.listed,
-      http,
-      bin,
-    };
-  });
+  return withLaunchEnvironment(
+    options.executables ?? ['claude'],
+    async (launchEnvironment, bin) => {
+      const exit = await Effect.runPromiseExit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const models = yield* buildFluidcastModels(config);
+            const built = yield* buildFluidcastSession(
+              { ...baseInput, ...options.input },
+              { config, models, workers: recording.workers },
+            );
+            return yield* body(built, http);
+          }),
+        ).pipe(Effect.provide(Layer.mergeAll(http.layer, launchEnvironment, testLaunchers()))),
+      );
+      return {
+        exit,
+        calls: fake.calls,
+        given: recording.given,
+        listed: recording.listed,
+        http,
+        bin,
+      };
+    },
+  );
 }
 
 const firstSnapshot = (built: BuiltFluidcastSession) =>
@@ -209,7 +215,7 @@ test('Claude runs the resolved executable, with no hook settings, in auto mode, 
 
 test('Codex keeps the bare executable with no hook args or thread options', async () => {
   const result = await scenario(
-    { input: { harness: 'codex', ...fresh }, withClaude: false },
+    { input: { harness: 'codex', ...fresh }, executables: [] },
     () => Effect.void,
   );
   assert.ok(Exit.isSuccess(result.exit));
@@ -231,6 +237,55 @@ const isagiVariables = (environment: Readonly<Record<string, string | undefined>
 
 const skills = [{ name: 'review', description: 'Review the diff' }];
 
+const antigravity = { harness: 'antigravity', ...fresh } as const;
+
+test('Antigravity runs the resolved agy in the canonical directory, with no hook variables, model or effort', async () => {
+  const cwd = realpathSync.native(tmpdir());
+  const result = await scenario(
+    { input: { ...antigravity, cwd }, executables: ['agy'] },
+    () => Effect.void,
+  );
+  assert.ok(Exit.isSuccess(result.exit), String(Exit.isFailure(result.exit) && result.exit.cause));
+  const [options] = result.given.antigravity;
+  assert.ok(options);
+  assert.deepEqual(Object.keys(options).sort(), ['cwd', 'environment', 'executable']);
+  assert.equal(options.executable, join(result.bin, 'agy'));
+  assert.equal(options.cwd, cwd);
+  assert.equal(options.environment.HOME, '/home/dev');
+  assert.deepEqual(isagiVariables(options.environment), []);
+  assert.equal(result.given.claude.length + result.given.codex.length, 0);
+});
+
+test('a missing agy fails the Antigravity start before any worker is built', async () => {
+  const result = await scenario({ input: antigravity, executables: ['claude'] }, () => Effect.void);
+  const error = Exit.isFailure(result.exit) && Exit.findErrorOption(result.exit);
+  assert.ok(error && Option.isSome(error));
+  assert.ok(error.value instanceof FluidcastStartFailed);
+  assert.equal(error.value.reason, 'executable_not_found');
+  assert.equal(result.given.antigravity.length, 0);
+});
+
+test('an Antigravity conversation with an answer is attached and opens on a continuation start', async () => {
+  const result = await scenario(
+    { input: { harness: 'antigravity' }, executables: ['agy'], worker: answered },
+    (built) => Effect.map(firstSnapshot(built), (state) => JSON.stringify(state.start)),
+  );
+  assert.ok(Exit.isSuccess(result.exit), String(Exit.isFailure(result.exit) && result.exit.cause));
+  assert.match(result.exit.value, /The plan has three steps\./);
+  assert.deepEqual(result.calls.attach, ['native-1']);
+  assert.equal(result.calls.connect, 0, 'the worker connects only on the first forward');
+});
+
+test("Antigravity's skills are listed by the worker itself", async () => {
+  const result = await scenario(
+    { input: antigravity, executables: ['agy'], worker: { skills } },
+    (built) => Effect.orDie(built.worker.skills),
+  );
+  assert.ok(Exit.isSuccess(result.exit));
+  assert.deepEqual(result.exit.value, skills);
+  assert.deepEqual(result.listed, [{ harness: 'antigravity', index: 0 }]);
+});
+
 test("Claude's skills are listed by the worker itself, with one token for the execution", async () => {
   const result = await scenario({ input: fresh, worker: { skills } }, (built) =>
     Effect.orDie(built.worker.skills),
@@ -247,7 +302,7 @@ test("Claude's skills are listed by the worker itself, with one token for the ex
 
 test("Codex's skills are listed by the worker itself", async () => {
   const result = await scenario(
-    { input: { harness: 'codex', ...fresh }, withClaude: false, worker: { skills } },
+    { input: { harness: 'codex', ...fresh }, executables: [], worker: { skills } },
     (built) => Effect.orDie(built.worker.skills),
   );
   assert.ok(Exit.isSuccess(result.exit));
@@ -276,7 +331,7 @@ test('an unreadable native session fails with its reason and builds nothing', as
 });
 
 test('a missing Claude executable fails the start', async () => {
-  const missing = await scenario({ withClaude: false }, () => Effect.void);
+  const missing = await scenario({ executables: [] }, () => Effect.void);
   const missingError = Exit.isFailure(missing.exit) && Exit.findErrorOption(missing.exit);
   assert.ok(missingError && Option.isSome(missingError));
   assert.ok(missingError.value instanceof FluidcastStartFailed);
@@ -359,7 +414,7 @@ async function roleScenario<A>(
     ...fluidcastConfig(),
     ...(options.history === undefined ? {} : { history: options.history }),
   };
-  return withLaunchEnvironment(true, async (launchEnvironment) =>
+  return withLaunchEnvironment(['claude'], async (launchEnvironment) =>
     Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {

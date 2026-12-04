@@ -4,6 +4,9 @@
  * 1.5.24 sent when probed; contents are synthetic. Nothing here starts agy or reads the real `~/.gemini`.
  */
 import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { ToolError, ToolFault } from '@yourtechbudstudio/fluidcast-harness';
@@ -30,7 +33,7 @@ import {
   antigravityWorker,
   composeMessage,
   type AcpTransport,
-  type AntigravityWorkerOptions,
+  type AntigravityWorkerSettings,
 } from './fluidcast-worker.js';
 import { agyBrainPaths } from './paths.js';
 
@@ -82,9 +85,9 @@ const scriptedAgy = (script: Script, exit?: AcpProcessExit) => {
 
 const workerOptions = (
   home: string,
-  open: AntigravityWorkerOptions['open'],
-  extra: Partial<AntigravityWorkerOptions> = {},
-): AntigravityWorkerOptions => ({
+  open: AntigravityWorkerSettings['open'],
+  extra: Partial<AntigravityWorkerSettings> = {},
+): AntigravityWorkerSettings => ({
   cwd: '/work/fresh',
   open,
   home,
@@ -122,7 +125,7 @@ const failureOf = <E>(exit: Exit.Exit<unknown, E>): E => {
 
 /** Connects, sends `messages`, and collects events through the first `Settled`. */
 const connectUntilSettled = (
-  options: AntigravityWorkerOptions | WorkerType,
+  options: AntigravityWorkerSettings | WorkerType,
   worker: { readonly cwd: string; readonly resume: string | undefined },
   messages: readonly WorkerMessage[],
 ) =>
@@ -411,6 +414,28 @@ const oneTurn = answerPrompts((peer, request) =>
   }),
 );
 
+test('executable: the worker runs the agy it is given, as `agy acp`, in its environment', async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'isagi-agy-exec-'));
+  try {
+    const record = join(bin, 'argv');
+    const agy = join(bin, 'resolved-agy');
+    // Records its arguments and environment, then exits without speaking ACP, so the listing fails.
+    writeFileSync(agy, `#!/bin/sh\necho "$@ $MARKER" > "${record}"\n`, 'utf8');
+    chmodSync(agy, 0o755);
+    const exit = await Effect.runPromiseExit(
+      antigravityWorker({
+        cwd: bin,
+        executable: agy,
+        environment: { PATH: '/usr/bin:/bin', MARKER: 'given-env' },
+      }).listSkills(bin),
+    );
+    assert.ok(Exit.isFailure(exit));
+    assert.equal(readFileSync(record, 'utf8').trim(), 'acp given-env');
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
 test('connect, new session: SessionStarted, auto mode, whole texts, one thinking marker, calls, turnEnd, Settled', () =>
   withHome(async (home) => {
     const agy = scriptedAgy(oneTurn);
@@ -522,6 +547,27 @@ test('connect, resumed after attach: earlier subagent steps are not repeated; wo
     assert.equal(described.at(-1), 'Settled');
     assert.ok(!described.includes('text@call_A:Child text.'), 'attached steps are not repeated');
     assert.ok(!described.some((item) => item.startsWith('BackgroundTasks:')), described.join('\n'));
+  }));
+
+test('connect, resumed with no attach on this worker: subagent steps already on disk are not replayed', () =>
+  withHome(async (home) => {
+    // Found live: a resumed connection replayed a finished subagent's whole transcript ahead of the first Consumed.
+    spawned(home, stored, childA, 'call_A');
+    steps(home, childA, [
+      { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Child text.' },
+    ]);
+    message(home, { inbox: stored, sender: childA });
+    const agy = scriptedAgy((peer) => oneTurn(peer));
+    const worker = antigravityWorker(workerOptions(home, agy.open));
+    const { events, exit } = await run(
+      connectUntilSettled(worker, { cwd: '/work/x', resume: stored }, [
+        { id: 'm1', text: 'Again.' },
+      ]),
+    );
+    assert.ok(Exit.isSuccess(exit));
+    const described = events.map(describe);
+    assert.equal(described.at(-1), 'Settled');
+    assert.ok(!described.some((item) => item.includes('@call_A')), described.join('\n'));
   }));
 
 test('connect: the process ending logs its exit code and signal', () =>
@@ -810,7 +856,10 @@ const unusedModel = LanguageModel.make({
 });
 
 /** The Forward tool over the worker: forwards one call (`handle`) and returns its result. */
-const forwardTool = (options: AntigravityWorkerOptions, session?: { readonly sessionId: string }) =>
+const forwardTool = (
+  options: AntigravityWorkerSettings,
+  session?: { readonly sessionId: string },
+) =>
   Effect.gen(function* () {
     const model = yield* unusedModel;
     const tool = yield* forwardAgentTool({

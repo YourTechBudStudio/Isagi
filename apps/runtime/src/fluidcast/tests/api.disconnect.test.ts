@@ -26,7 +26,7 @@ test('a client that disconnects mid-command does not leave the command half appl
   const http = hangingHttpClient(300);
   const config = fluidcastConfig();
   const workers = recordingWorkers(fakeWorkerType().worker).workers;
-  await withLaunchEnvironment(true, (launchEnvironment) => {
+  await withLaunchEnvironment(['claude'], (launchEnvironment) => {
     const fixture = fakeSessionsLayer({
       fakes: [],
       builder: (input) =>

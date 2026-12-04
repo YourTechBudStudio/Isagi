@@ -72,7 +72,7 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
     ['claude', 'ready', 'available'],
     ['codex', 'ready', 'available'],
     ['pi', 'ready', 'unavailable'],
-    ['antigravity', 'ready', 'unavailable'],
+    ['antigravity', 'ready', 'available'],
     ['claude', 'disabled', 'unavailable'],
     ['claude', 'invalid', 'unavailable'],
   ];

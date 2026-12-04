@@ -1,18 +1,33 @@
 /** The `antigravityHarness` value (program design §3.2, §3.4, §3.7, §3.8). */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Effect, Exit } from 'effect';
+import type { WorkerType } from '@yourtechbudstudio/fluidcast-tool-agent';
+import { Effect, Exit, Stream } from 'effect';
 
 import { makeLogCapture } from '../../../test/test-support.js';
 import { unusedFolder } from '../capture-fixtures.js';
-import type { ConversationTurn, LaunchablePlan } from '../contract.js';
-import { ptyIncarnation } from '../incarnation.js';
+import type {
+  AntigravityWorkerOptions,
+  ConversationTurn,
+  LaunchablePlan,
+  SdkWorkerFactories,
+} from '../contract.js';
+import { ptyIncarnation, sdkIncarnation } from '../incarnation.js';
 import type { HarnessPrompt } from '../input.js';
 import { nativeRef } from '../native-ref.js';
+import { sdkObservations } from '../observation/sdk-events.js';
 import { antigravityHarness } from './harness.js';
 
 const conversation = '0c5587cf-81fd-42ee-8037-779266a9db13';
@@ -191,7 +206,7 @@ test('docs target: ~/.gemini/config/skills/isagi-docs, or a missing HOME; no leg
   assert.deepEqual(antigravityHarness.docsTarget.resolveLegacyTargets(), []);
 });
 
-test('detection, description, no SDK driver (no Live Voice), and nothing generated at startup', () => {
+test('detection, description, and nothing generated at startup', () => {
   assert.equal(antigravityHarness.id, 'antigravity');
   assert.deepEqual(antigravityHarness.detect, { command: 'agy', args: ['--version'] });
   assert.deepEqual(antigravityHarness.describe(null), {
@@ -202,8 +217,111 @@ test('detection, description, no SDK driver (no Live Voice), and nothing generat
     displayName: 'Antigravity',
     nativeSessionId: conversation,
   });
-  assert.equal('sdk' in antigravityHarness.drivers, false);
   assert.deepEqual(antigravityHarness.runtimeArtifacts(), []);
+});
+
+/** A fake worker factory recording each option it is given. */
+const recordingWorkers = () => {
+  const options: AntigravityWorkerOptions[] = [];
+  const worker: WorkerType = {
+    cwd: '/',
+    composeMessage: (prompt) => prompt,
+    attach: () => Effect.die('unused'),
+    connect: () => Stream.die('unused'),
+    listSkills: () => Effect.succeed([]),
+  };
+  const unused = () => assert.fail('only the Antigravity factory may be used');
+  const factories: SdkWorkerFactories = {
+    claude: unused,
+    codex: unused,
+    antigravity: (option) => {
+      options.push(option);
+      return worker;
+    },
+  };
+  return { options, factories };
+};
+
+/** A directory holding an executable `agy`. */
+const withAgyOnPath = async (run: (bin: string) => Promise<void>) => {
+  const bin = mkdtempSync(join(tmpdir(), 'isagi-agy-bin-'));
+  try {
+    writeFileSync(join(bin, 'agy'), '#!/bin/sh\n', 'utf8');
+    chmodSync(join(bin, 'agy'), 0o755);
+    await run(bin);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+};
+
+const sdkWorker = (
+  cwd: string,
+  resume: LaunchablePlan,
+  environment: NodeJS.ProcessEnv,
+  workers: SdkWorkerFactories,
+) =>
+  antigravityHarness.drivers.sdk.worker(
+    { id: 7, harness: 'antigravity', cwd },
+    { resume, environment, workers },
+  );
+
+test('SDK worker: a missing agy fails as executable_not_found before any worker is built', async () => {
+  const { options, factories } = recordingWorkers();
+  const exit = await Effect.runPromiseExit(
+    sdkWorker('/work', { _tag: 'Fresh' }, { PATH: '/nonexistent-bin' }, factories),
+  );
+  assert.ok(Exit.isFailure(exit));
+  const error = exit.cause.reasons[0]?._tag === 'Fail' ? exit.cause.reasons[0].error : null;
+  assert.equal(error?.code, 'unsupported_harness');
+  assert.equal(error?.message, 'executable_not_found');
+  assert.equal(options.length, 0);
+});
+
+test('SDK worker: the resolved agy, the canonical cwd and the given environment only; forward resumes only a Resume', () =>
+  withAgyOnPath((bin) =>
+    withLinkedDirectory(async (linked, canonical) => {
+      const { options, factories } = recordingWorkers();
+      const environment = { PATH: bin, HOME: '/home/dev' };
+      const resumed = await Effect.runPromise(
+        sdkWorker(
+          linked,
+          { _tag: 'Resume', native: nativeRef(conversation) },
+          environment,
+          factories,
+        ),
+      );
+      assert.deepEqual(resumed.forward, { session: { sessionId: conversation } });
+      assert.deepEqual(options, [{ cwd: canonical, executable: join(bin, 'agy'), environment }]);
+      const fresh = await Effect.runPromise(
+        sdkWorker(linked, { _tag: 'Fresh' }, environment, factories),
+      );
+      assert.deepEqual(fresh.forward, {});
+      assert.equal(options.length, 2);
+    }),
+  ));
+
+test('SDK observation: recorded worker events only, no native source', async () => {
+  const session = { id: 7, harness: 'antigravity' as const, cwd: '/work' };
+  const poll = await Effect.runPromise(
+    antigravityHarness.drivers.sdk.observe(session, sdkIncarnation('voice-1'), unusedFolder).poll,
+  );
+  assert.equal(poll.changed, false);
+  assert.deepEqual(poll.unreadable, []);
+  const sdk = [
+    {
+      receivedAt: '2026-12-04T10:00:00.000Z',
+      line: { _tag: 'Event' as const, event: { _tag: 'Consumed' } },
+    },
+  ];
+  const sources = {
+    programStatus: [],
+    sdk,
+    live: true,
+    capture: { pendingLoss: 0, capturedAt: null },
+    folder: unusedFolder,
+  };
+  assert.deepEqual(poll.observe(sources), sdkObservations(sdk));
+  assert.equal(poll.observe(sources).observations.length, 1);
 });
 
 test('reply reads that need no transcript: no latest conversation, and a turn with no conversation', async () => {

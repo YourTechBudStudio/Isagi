@@ -36,7 +36,12 @@ import {
   type Scope,
 } from 'effect';
 
-import { openAcpProcess, type AcpLineTransport, type AcpProcessExit } from './acp-process.js';
+import {
+  defaultAcpLaunch,
+  openAcpProcess,
+  type AcpLineTransport,
+  type AcpProcessExit,
+} from './acp-process.js';
 import {
   AcpRpcClosed,
   AcpRpcFailure,
@@ -71,9 +76,12 @@ export const listSkillsTimeoutMs = 10_000;
 /** One skill or command per message, as Fluidcast's Claude Code and Codex workers. */
 const maxModifiers = 1;
 
-export interface AntigravityWorkerOptions {
+/** The SDK driver's options (`AntigravityWorkerOptions` in `contract.ts`), with defaults and test seams. */
+export interface AntigravityWorkerSettings {
   /** Where a new worker runs. */
   readonly cwd: string;
+  /** The `agy` binary to run as `agy acp`. Default: `agy` on the environment's `PATH`. */
+  readonly executable?: string | undefined;
   /** agy's complete environment. Default: the runtime's. */
   readonly environment?: NodeJS.ProcessEnv | undefined;
   /** Test seam: opens one ACP transport for a process working in `cwd`. Default: `agy acp`. */
@@ -177,10 +185,14 @@ class ListingEnded extends Data.TaggedError('ListingEnded')<{}> {}
 
 type LoopInput = TurnInput | { readonly _tag: 'Ended'; readonly fault: ToolFault };
 
+/** A new session holds no earlier work: no dormant subagents and no stale wake. */
+const freshBaseline = { dormantSubagents: new Map<string, number>(), staleWake: false } as const;
+
 /** The Antigravity worker type. */
-export const antigravityWorker = (options: AntigravityWorkerOptions): WorkerType => {
+export const antigravityWorker = (options: AntigravityWorkerSettings): WorkerType => {
   const environment = options.environment ?? process.env;
-  const open = options.open ?? ((cwd: string) => openAcpProcess({ environment, cwd }));
+  const launch = { ...defaultAcpLaunch, command: options.executable ?? defaultAcpLaunch.command };
+  const open = options.open ?? ((cwd: string) => openAcpProcess({ environment, cwd, launch }));
   const brain = { home: options.home };
   /**
    * The subagent steps `attach` read, by session: a resumed `connect` streams only what came after, however long
@@ -291,14 +303,17 @@ export const antigravityWorker = (options: AntigravityWorkerOptions): WorkerType
             ),
           );
         const rootSessionId = session.sessionId;
-        const resumeAfter =
-          worker.resume === undefined ? undefined : attachedCursors.get(worker.resume);
-        const baseline =
-          worker.resume === undefined
-            ? { dormantSubagents: new Map<string, number>(), staleWake: false }
-            : yield* connectBaseline(rootSessionId);
+        const resume = worker.resume;
+        const { baseline, resumeAfter } =
+          resume === undefined
+            ? { baseline: freshBaseline, resumeAfter: undefined }
+            : yield* Effect.map(connectBaseline(rootSessionId), ({ cursor, ...held }) => ({
+                baseline: held,
+                // Steps `attach` read are not repeated, nor, with no `attach` on this worker, any already on disk.
+                resumeAfter: attachedCursors.get(resume) ?? cursor,
+              }));
         const started: Stream.Stream<WorkerEvent> =
-          worker.resume === undefined
+          resume === undefined
             ? Stream.make({ _tag: 'SessionStarted', sessionId: rootSessionId })
             : Stream.empty;
         return Stream.concat(
@@ -311,7 +326,8 @@ export const antigravityWorker = (options: AntigravityWorkerOptions): WorkerType
   /**
    * What a resumed session already holds on disk: subagents left unfinished (with their highest step index), whose
    * process may be gone with the TUI that ran them, and a wake already pending. Neither may hold this connection's
-   * turns until it changes (see `dormantSubagents` and `staleWake` in the tracker).
+   * turns until it changes (see `dormantSubagents` and `staleWake` in the tracker). `cursor` is every subagent's
+   * highest step index then.
    */
   const connectBaseline = (rootSessionId: string) =>
     Effect.gen(function* () {
@@ -334,7 +350,7 @@ export const antigravityWorker = (options: AntigravityWorkerOptions): WorkerType
           }),
         );
       }
-      return { dormantSubagents, staleWake };
+      return { dormantSubagents, staleWake, cursor };
     });
 
   /**

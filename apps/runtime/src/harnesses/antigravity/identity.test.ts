@@ -23,10 +23,12 @@ import { TestClock } from 'effect/testing';
 
 import { makeLogCapture } from '../../../test/test-support.js';
 import { fixturesDirectory, temporarySessionFolder } from '../capture-fixtures.js';
-import type { IdentityInput, IdentityRead, IdentityTracker } from '../contract.js';
+import type { GroupedSdkLine, IdentityInput, IdentityRead, IdentityTracker } from '../contract.js';
+import { sdkIncarnation } from '../incarnation.js';
 import type { SessionFolder } from '../ledger.js';
 import { nativeValue } from '../native-ref.js';
 import { decideResumePlan } from '../observation/resume.js';
+import { sdkForward } from '../sdk-forward.js';
 import {
   antigravityIdentityTracker,
   encodeIdentityRecordLine,
@@ -367,4 +369,43 @@ test('resume plan over the tracker: Fresh, Resume, Unknown while appends fail, R
     const fresh = antigravityIdentityTracker(session, folder);
     const relaunch = plan((await pollAt(fresh, 5)).read);
     assert.equal(relaunch._tag === 'Resume' ? nativeValue(relaunch.native) : null, gamma);
+  }));
+
+const sdkLine = (second: number, event: unknown): GroupedSdkLine => ({
+  incarnation: sdkIncarnation('voice-1'),
+  receivedAt: iso(second),
+  line: { _tag: 'Event', event },
+});
+/** A Voice session's recorded start of `id` and its first prompt (`Consumed`). */
+const voiceTurn = (id: string, second: number) => [
+  sdkLine(second, { _tag: 'SessionStarted', sessionId: id }),
+  sdkLine(second, { _tag: 'Consumed' }),
+];
+const resumed = (identity: IdentityRead) => {
+  const decided = plan(identity);
+  return decided._tag === 'Resume' ? nativeValue(decided.native) : decided._tag;
+};
+
+test('handoff Voice to Terminal: a Voice conversation with a turn is the one the terminal resumes', () =>
+  withFolder(async (folder) => {
+    const tracker = antigravityIdentityTracker(session, folder);
+    const read = (await pollAt(tracker, 1, { legacySeed: null, sdk: voiceTurn(alpha, 1) })).read;
+    assert.equal(resumed(read), alpha);
+    // A Voice session that started but never took a prompt is no identity.
+    const unused = [sdkLine(1, { _tag: 'SessionStarted', sessionId: alpha })];
+    assert.equal(resumed(tracker.read({ legacySeed: null, sdk: unused })), 'Fresh');
+  }));
+
+test('handoff Terminal to Voice: the terminal conversation is resumed, and the Voice worker attaches to it', () =>
+  withFolder(async (folder) => {
+    const tracker = antigravityIdentityTracker(session, folder);
+    rewriteLog(folder, logPrefix('A1-fresh', 12));
+    const read = (await pollAt(tracker, 2)).read;
+    const decided = plan(read);
+    assert.equal(decided._tag === 'Resume' ? nativeValue(decided.native) : null, alpha);
+    assert.ok(decided._tag === 'Resume');
+    assert.deepEqual(sdkForward(decided), { session: { sessionId: alpha } });
+    // Back to the terminal after a Voice turn in a new conversation: the later one wins.
+    const back = tracker.read({ legacySeed: null, sdk: voiceTurn(gamma, 30) });
+    assert.equal(resumed(back), gamma);
   }));

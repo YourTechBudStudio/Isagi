@@ -56,7 +56,7 @@ function withRealBuilds(
   const config = fluidcastConfig();
   const recording = recordingWorkers(fakeWorkerType(options.worker).worker);
   const http = recordingHttpClient();
-  return withLaunchEnvironment(true, (_layer, bin) => {
+  return withLaunchEnvironment(['claude'], (_layer, bin) => {
     const fixture = fakeSessionsLayer({
       fakes: [],
       environment: { HOME: '/home/dev', PATH: bin },

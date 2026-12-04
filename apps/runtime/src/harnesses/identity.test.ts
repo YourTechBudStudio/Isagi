@@ -154,7 +154,7 @@ test('Claude: a legacy v1 seed is the earliest identity and stays current', () =
     assert.equal(plan(identity)._tag, 'Resume');
   }));
 
-// ---- SDK identity, shared by Claude and Codex --------------------------------------------------------------------
+// ---- SDK identity, shared by Claude, Codex and Antigravity -------------------------------------------------------
 
 const sdkLine = (incarnation: `sdk:${string}`, second: number, event: unknown): GroupedSdkLine => ({
   incarnation,

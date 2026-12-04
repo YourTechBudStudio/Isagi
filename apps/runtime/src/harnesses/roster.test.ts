@@ -37,8 +37,8 @@ test('a harness ID the roster does not know reads as unavailable, including a pr
   }
 });
 
-test('each implemented harness has its own id; only Claude and Codex have an SDK driver', () => {
+test('each implemented harness has its own id; only Claude, Codex and Antigravity have an SDK driver', () => {
   for (const harness of implementedHarnesses) assert.equal(implementation(harness)?.id, harness);
-  assert.deepEqual(implementedHarnesses.filter(hasSdkDriver), ['claude', 'codex']);
+  assert.deepEqual(implementedHarnesses.filter(hasSdkDriver), ['claude', 'codex', 'antigravity']);
   assert.equal(harnessInput('claude')?.newline, '\n');
 });
