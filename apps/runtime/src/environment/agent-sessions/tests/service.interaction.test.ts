@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { Cause, Deferred, Effect, Fiber, Layer, Scope, Exit } from 'effect';
 
-import type { AgentSessionInteractionOrigin } from '@isagi/shared/contracts';
+import type { AgentHarness, AgentSessionInteractionOrigin } from '@isagi/shared/contracts';
 
 import { makeLogCapture } from '../../../../test/test-support.js';
 import {
@@ -465,6 +465,14 @@ test('every refusal happens before anything stops, and leaves the terminal runni
       },
     },
     {
+      name: 'OpenCode, which has no SDK worker',
+      options: { agents: [{ id: 10, harness: 'opencode' }] },
+      check: (error) => {
+        assert.ok(error instanceof FluidcastUnavailable);
+        assert.equal(error.reason, 'harness_unsupported');
+      },
+    },
+    {
       name: 'a blocked launch',
       options: { controlPlane: blockedHarnessControlPlaneLayer('harness_disabled') },
       check: (error) => {
@@ -606,7 +614,10 @@ test('a voice handoff with no resume plan fails as unreadable after the stop, an
 });
 
 test('a voice handoff for an unavailable harness is refused harness_unavailable before anything stops', async () => {
-  const { world, fluidcast, run } = makeWorld({ agents: [{ id: 10, harness: 'opencode' }] });
+  // Every roster harness is implemented, so the unavailable path is reached through an ID the roster does not know.
+  const { world, fluidcast, run } = makeWorld({
+    agents: [{ id: 10, harness: 'gemini' as unknown as AgentHarness }],
+  });
   const error = await run(Effect.flip(toFluidcast()));
   assert.ok(error instanceof HarnessLaunchBlocked);
   assert.equal(error.reason, 'harness_unavailable');

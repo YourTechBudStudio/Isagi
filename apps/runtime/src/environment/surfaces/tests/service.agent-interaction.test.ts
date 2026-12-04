@@ -72,6 +72,7 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
     ['claude', 'ready', 'available'],
     ['codex', 'ready', 'available'],
     ['pi', 'ready', 'unavailable'],
+    ['opencode', 'ready', 'unavailable'],
     ['antigravity', 'ready', 'unavailable'],
     ['claude', 'disabled', 'unavailable'],
     ['claude', 'invalid', 'unavailable'],
@@ -95,7 +96,9 @@ test("a pane carries its harness's composer newline, and none for an unavailable
     ['codex', '\n'],
     ['pi', '\n'],
     ['antigravity', '\n'],
-    ['opencode', null],
+    ['opencode', '\n'],
+    // Every roster harness is implemented, so the unavailable case uses an ID the roster does not know.
+    ['gemini' as unknown as AgentSessionMetadata['harness'], null],
   ];
   for (const [harness, expected] of cases) {
     const agent = await withSurfaces(

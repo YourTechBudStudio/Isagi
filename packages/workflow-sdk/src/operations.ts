@@ -190,10 +190,30 @@ export interface HeadlessOperationHandle {
   readonly operationId: string;
 }
 
+/** Launch options only OpenCode reads. Passing them with any other harness refuses the call. */
+export interface WorkflowOpenCodeOptions {
+  /**
+   * The OpenCode agent the session or run uses, by its ID: `build`, `plan`, or one defined in the user's or the
+   * project's OpenCode configuration. Defaults to `build`. `spawnAgentSession` refuses an agent that does not
+   * exist, is a subagent or is hidden; `runHeadlessAgent` fails with OpenCode's "Agent not found".
+   */
+  readonly agent?: string | undefined;
+}
+
 export interface WorkflowHeadlessAgentInput extends WorkflowPromptInput {
   readonly harness: WorkflowAgentHarness;
+  /**
+   * The model the agent runs, in the harness's own form. For OpenCode, `provider/model` (for example
+   * `openai/gpt-5`), with no `#effort`; it wins over the agent's own model and over what OpenCode remembers.
+   */
   readonly model?: string | undefined;
+  /**
+   * The reasoning effort the agent runs with, in the harness's own form. For OpenCode, the model's variant (for
+   * example `high`); it requires `model`, and a launch with an effort but no model is refused. It wins over the
+   * effort OpenCode remembers for that model.
+   */
   readonly effort?: string | undefined;
+  readonly opencode?: WorkflowOpenCodeOptions | undefined;
   readonly timeoutMs?: number | undefined;
 }
 
@@ -234,8 +254,18 @@ export interface OperationContext {
   readonly spawnAgentSession: (
     input: WorkflowPromptInput & {
       readonly harness: WorkflowAgentHarness;
+      /**
+       * The model the agent runs, in the harness's own form. For OpenCode, `provider/model` (for example
+       * `openai/gpt-5`), with no `#effort`; it wins over the agent's own model and over what OpenCode remembers.
+       */
       readonly model?: string | undefined;
+      /**
+       * The reasoning effort the agent runs with, in the harness's own form. For OpenCode, the model's variant (for
+       * example `high`); it requires `model`, and a launch with an effort but no model is refused. It wins over the
+       * effort OpenCode remembers for that model.
+       */
       readonly effort?: string | undefined;
+      readonly opencode?: WorkflowOpenCodeOptions | undefined;
     },
   ) => Promise<AgentSessionHandle>;
   readonly sendAgentPrompt: (

@@ -8,6 +8,8 @@ Use interactive agent sessions (`spawnAgentSession`, `sendAgentPrompt`, then `wa
 
 Use `runHeadlessAgent` only for classification: a short, unattended judgment over text the workflow hands it, such as routing a reply as `approved`, `revise` or `needs-human`. A headless agent should not change files or run tools with external effects. When a check can be deterministic (a file exists, a schema validates), check it in an operation instead of asking a model.
 
+An OpenCode headless run cannot ask for permission, so OpenCode refuses any request that needs it; the run still succeeds and its reply explains the refusal. Check the reply, not only the status.
+
 ## Choosing an agent per task
 
 Give each prompt one objective, then decide whether it goes to an existing session or a fresh one by asking whether the next task gains from what the session already holds.
@@ -25,15 +27,13 @@ Give each prompt one objective, then decide whether it goes to an existing sessi
 | The agent the workflow was launched from | Read `origin.agentSessionId` in `parse`. The workflow does not own its pane; never close it. |
 | A step the person drives | Spawn the session, then `wait.userContinue` while the person works with it. |
 
-OpenCode is temporarily unavailable: spawning, prompting or running it headlessly fails, so choose another harness.
-
 Close panes the workflow created once their work is accepted ([check, then close](workflow-recipes.md#smaller-shapes)); leave a pane open when its step fails so the person can look. Persist Isagi handles, never provider-native session IDs.
 
 ## Which turn answers a wait
 
 Send one prompt per controlled turn and let it settle before the next prompt or a harness conversation reset or switch. The latest turn that started at or after the prompt answers the wait: while it runs the wait keeps waiting, an ended turn delivers `ended`, a failed one `failed`, and a dead session `interrupted` with `session_died`. A newer turn replaces an older one, so if the person finishes the agent by hand after a failure, re-arming `wait.agentTurn` on the same target picks up their turn, also on Resume and Retry. Re-arming without a new turn finds the same failed turn again.
 
-If Isagi lost part of an agent's status, the wait keeps waiting until a turn it can trust answers; the next turn may not count, so prompt or Continue again. In Claude, a background shell or monitor keeps the turn open until it exits, so prompt workflow agents to avoid long-lived background work.
+If Isagi lost part of an agent's status, the wait keeps waiting until a turn it can trust answers; the next turn may not count, so prompt or Continue again. In Claude and OpenCode, a background command or shell started in a turn keeps that turn open and the agent busy until it ends: the wait answers with the agent's follow-up, and prompts are refused meanwhile. That includes a Claude monitor and a command OpenCode moved to the background after its 2-minute timeout. Prompt workflow agents to avoid long-lived background work.
 
 `sendAgentPrompt` types into the agent's terminal, so it fails while the pane is in Fluidcast mode; switch the pane back to the terminal and Retry. A prompt sent before the pane switched away keeps waiting; cancel the run to get out.
 

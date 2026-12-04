@@ -465,7 +465,7 @@ function insertOrphanTerminalSession(worktreeId: number) {
   });
 }
 
-test('an OpenCode session row maps and renders: valid marker, resumable, idle, and its pane projection decodes', async () => {
+test('an OpenCode session row with no recorded native session maps and renders: valid marker, fresh, idle, and its pane projection decodes', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-opencode-row-'));
   try {
     const output = await Effect.runPromise(
@@ -483,13 +483,11 @@ test('an OpenCode session row maps and renders: valid marker, resumable, idle, a
         });
         const observations = yield* AgentObservations;
         const view = yield* observations.view(agentSessionId);
-        const conversation = yield* Effect.flip(
-          observations.readConversation({
-            id: agentSessionId,
-            harness: 'opencode',
-            cwd: '/repo/isagi',
-          }),
-        );
+        const conversation = yield* observations.readConversation({
+          id: agentSessionId,
+          harness: 'opencode',
+          cwd: '/repo/isagi',
+        });
         const [row] = yield* (yield* SurfaceRepository).listAgentSessionsForPanes([surface.paneId]);
         const detail = yield* surfaces.getSurfaceDetail(surface.surfaceId);
         return { view, conversation, row, detail };
@@ -507,14 +505,16 @@ test('an OpenCode session row maps and renders: valid marker, resumable, idle, a
       },
       {
         marker: 'valid',
-        resumeHint: { _tag: 'resume' },
+        // The harness's identity found no native session, so the view relaunches fresh whatever the row held.
+        resumeHint: { _tag: 'fresh' },
         attention: 'idle',
         ready: false,
         turns: [],
         gaps: [],
       },
     );
-    assert.equal(output.conversation.reason, 'harness_unavailable');
+    // No native session has been recorded yet, so the latest conversation is empty; no OpenCode store is read.
+    assert.deepEqual(output.conversation, []);
     // The pane's projection decodes against the shared contract.
     const decoded = Schema.decodeUnknownSync(surfaceDetailSchema)(
       JSON.parse(JSON.stringify(output.detail)),
@@ -531,7 +531,7 @@ test('an OpenCode session row maps and renders: valid marker, resumable, idle, a
       },
       {
         marker: { status: 'valid', diagnostic: null },
-        resumeHint: { _tag: 'resume' },
+        resumeHint: { _tag: 'fresh' },
         nativeSessionId: null,
       },
     );

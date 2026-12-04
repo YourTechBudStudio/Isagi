@@ -6,6 +6,7 @@ import {
   parseHeadless,
   type HarnessControlPlane,
   type HarnessLaunchers,
+  type OpenCodeLaunchOptions,
 } from '../../harnesses/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import type { PtyService } from '../../pty-processes/index.js';
@@ -52,6 +53,7 @@ export function startHeadless(
     readonly prompt: string;
     readonly model?: string | undefined;
     readonly effort?: string | undefined;
+    readonly opencode?: OpenCodeLaunchOptions | undefined;
     readonly timeoutMs?: number | undefined;
   },
 ): Effect.Effect<void, HeadlessStartError | HeadlessWriteError> {
@@ -62,6 +64,7 @@ export function startHeadless(
       prompt: input.prompt,
       model: input.model,
       effort: input.effort,
+      opencode: input.opencode,
     });
     yield* FiberMap.run(
       rt.headlessTimers,
