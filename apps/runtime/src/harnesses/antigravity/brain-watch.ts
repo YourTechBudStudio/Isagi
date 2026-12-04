@@ -198,13 +198,24 @@ export function readAntigravitySubagents(
   options: BrainReadOptions = {},
 ): Effect.Effect<readonly AgySubagentWithSteps[]> {
   return Effect.gen(function* () {
-    const subagents = yield* makeBrainReader(rootSessionId, options).subagents;
+    const subagents = yield* readAntigravitySubagentStates(rootSessionId, options);
     return yield* Effect.forEach(subagents, (subagent) =>
       readAgyTranscript({ conversation: subagent.conversationId, home: options.home }).pipe(
         Effect.map((steps) => ({ ...subagent, steps })),
       ),
     );
   });
+}
+
+/**
+ * Every subagent under `rootSessionId` with its link and whether it finished, without its transcript: a cheap read of
+ * the records and inboxes, for a caller that must know the current state before the watcher's next poll.
+ */
+export function readAntigravitySubagentStates(
+  rootSessionId: string,
+  options: BrainReadOptions = {},
+): Effect.Effect<readonly AgySubagent[]> {
+  return makeBrainReader(rootSessionId, options).subagents;
 }
 
 /**

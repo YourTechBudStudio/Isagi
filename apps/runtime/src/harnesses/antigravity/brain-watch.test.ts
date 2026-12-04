@@ -3,15 +3,7 @@
  * from real files; contents are synthetic). Nothing here reads the real `~/.gemini`.
  */
 import assert from 'node:assert/strict';
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
@@ -19,10 +11,12 @@ import { Effect, Fiber, Stream } from 'effect';
 
 import { makeFiberProbe, makeLogCapture } from '../../../test/test-support.js';
 import { classifyUpstreamError, endsOnPendingWake, goDurationMs } from './brain-records.js';
+import { message, spawned, steps, subagent, withHome, writeJson } from './brain-testing.js';
 import {
   currentParentStepIndex,
   hasPendingHighPriorityWake,
   readAntigravitySubagents,
+  readAntigravitySubagentStates,
   readParentErrorAfterStep,
   subagentStepCursor,
   watchAntigravityBrain,
@@ -36,73 +30,6 @@ const childA = '21827784-720f-4149-8bc7-7a40f18ba9ce';
 const childB = '033557b9-a12b-4779-a4ce-65ebaa9fe8ea';
 const grandchild = 'cb1db909-0000-4000-8000-000000000001';
 const killed = 'fe5185c2-0000-4000-8000-000000000002';
-
-const withHome = async (run: (home: string) => Promise<void>) => {
-  const home = mkdtempSync(join(tmpdir(), 'isagi-agy-brain-'));
-  try {
-    await run(home);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-};
-
-const writeJson = (path: string, value: unknown) => {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(value));
-};
-
-const subagent = (home: string, parent: string, child: string, state = 'SUBAGENT_STATE_ALIVE') =>
-  writeJson(join(agyBrainPaths(parent, home).subagents, `${child}.json`), {
-    conversationId: child,
-    subagentDescriptor: { typeName: 'research', role: `Role ${child.slice(0, 4)}` },
-    state,
-    spawnStepIndex: 2,
-    workspaceUris: ['file:///work'],
-  });
-
-let messageCounter = 0;
-const message = (
-  home: string,
-  input: {
-    readonly inbox: string;
-    readonly sender: string;
-    readonly priority?: string;
-    readonly toolCall?: { readonly id: string; readonly name: string };
-    readonly id?: string;
-  },
-) => {
-  const id = input.id ?? `00000000-0000-4000-8000-${String(++messageCounter).padStart(12, '0')}`;
-  writeJson(join(agyBrainPaths(input.inbox, home).messages, `${id}.json`), {
-    id,
-    recipient: input.inbox,
-    sender: input.sender,
-    priority: input.priority ?? 'MESSAGE_PRIORITY_HIGH',
-    timestamp: '2026-12-04T05:36:46.426490Z',
-    content: 'synthetic',
-    sourceMetadata:
-      input.toolCall === undefined
-        ? {}
-        : { tool: { conversationId: input.sender, stepIndex: 2, toolCall: input.toolCall } },
-  });
-  return id;
-};
-
-const steps = (home: string, conversation: string, records: readonly Record<string, unknown>[]) => {
-  const paths = agyTranscriptPaths(conversation, home);
-  mkdirSync(dirname(paths.transcript), { recursive: true });
-  const text = records.map((record) => `${JSON.stringify(record)}\n`).join('');
-  appendFileSync(paths.transcript, text);
-  appendFileSync(paths.full, text);
-};
-
-const spawned = (home: string, parent: string, child: string, callId: string) => {
-  subagent(home, parent, child);
-  message(home, {
-    inbox: child,
-    sender: parent,
-    toolCall: { id: callId, name: 'invoke_subagent' },
-  });
-};
 
 test('subagents: linked to the spawning call, finished on report-back or kill, nested, cycles and junk skipped', () =>
   withHome(async (home) => {
@@ -147,6 +74,13 @@ test('subagents: linked to the spawning call, finished on report-back or kill, n
       ].sort((left, right) => left.id.localeCompare(right.id)),
     );
     assert.equal(found.find((entry) => entry.conversationId === childA)?.role, 'Role 2182');
+    // The states alone: the same subagents, without their transcripts.
+    const states = await Effect.runPromise(readAntigravitySubagentStates(root, { home }));
+    assert.deepEqual(
+      states.map((entry) => [entry.conversationId, entry.finished]),
+      found.map((entry) => [entry.conversationId, entry.finished]),
+    );
+    assert.ok(states.every((entry) => !('steps' in entry)));
   }));
 
 test('subagents: a missing brain folder or a non-ID root reads as none', () =>

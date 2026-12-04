@@ -341,6 +341,27 @@ test('sendPrompt does not serialize: a steering prompt runs while the first is i
     }),
   ));
 
+test('beginPrompt writes before answering; received counts every update routed to updates', () =>
+  run(
+    Effect.gen(function* () {
+      const peer = yield* makeFakeAcpPeer;
+      const connection = yield* connect(peer);
+      assert.equal(yield* connection.received, 0);
+      const answer = yield* connection.beginPrompt({ sessionId: sessionA, text: 'go' });
+      const [prompt] = peer.requests();
+      assert.equal(prompt?.method, 'session/prompt');
+      yield* peer.update(sessionA, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'hi' },
+      });
+      yield* peer.update(sessionB, { sessionUpdate: 'usage_update', used: 1, size: 2 });
+      yield* peer.reply(prompt!.id, { stopReason: 'end_turn' });
+      assert.deepEqual(yield* answer, { stopReason: 'end_turn' });
+      // Both updates preceded the answer, so both are counted once it is in hand.
+      assert.equal(yield* connection.received, 2);
+    }),
+  ));
+
 test('cancel sends a session/cancel notification', () =>
   run(
     Effect.gen(function* () {

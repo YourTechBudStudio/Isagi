@@ -114,10 +114,23 @@ export interface AcpConnection {
     readonly sessionId: string;
     readonly text: string;
   }) => Effect.Effect<AcpPromptResult, AcpRpcError>;
+  /**
+   * `sendPrompt` in two steps: completes once the prompt is written, with the wait for its turn's end. A caller that
+   * steers (several prompts in flight) uses it to keep their writes in order.
+   */
+  readonly beginPrompt: (input: {
+    readonly sessionId: string;
+    readonly text: string;
+  }) => Effect.Effect<Effect.Effect<AcpPromptResult, AcpRpcError>, AcpRpcError>;
   /** Asks agy to stop the session's running turn (`session/cancel` notification). */
   readonly cancel: (sessionId: string) => Effect.Effect<void>;
   /** Every `session/update` not captured by a load, in arrival order; ends when the process closes. Consume once. */
   readonly updates: Stream.Stream<AcpSessionNotification>;
+  /**
+   * How many updates have entered `updates` so far. An answer is routed after every update agy sent before it, so a
+   * consumer that has taken this many updates has seen everything that preceded an answer it already holds.
+   */
+  readonly received: Effect.Effect<number>;
   /** Completes once the transport has closed. */
   readonly closed: Effect.Effect<void>;
 }
@@ -137,6 +150,7 @@ export const makeAcpConnection = (
     const live = yield* Queue.unbounded<AcpSessionNotification, Cause.Done>();
     /** Replay buffers of the loads in flight, by session ID. */
     const loading = new Map<string, AcpSessionUpdate[]>();
+    let received = 0;
 
     const rpc = yield* makeAcpRpc(transport, {
       onServerRequest: options.onServerRequest,
@@ -153,6 +167,7 @@ export const makeAcpConnection = (
           replay.push(decoded.update);
           return Effect.void;
         }
+        received++;
         return Effect.asVoid(Queue.offer(live, decoded));
       },
     });
@@ -213,6 +228,14 @@ export const makeAcpConnection = (
         () => Effect.sync(() => loading.delete(input.sessionId)),
       );
 
+    const beginPrompt = (input: { readonly sessionId: string; readonly text: string }) =>
+      rpc
+        .begin('session/prompt', {
+          sessionId: input.sessionId,
+          prompt: [{ type: 'text', text: input.text }],
+        })
+        .pipe(Effect.map((answer) => Effect.map(answer, decodePromptResult)));
+
     return {
       initialize: (clientInfo = defaultAcpClientInfo) =>
         rpc
@@ -260,15 +283,11 @@ export const makeAcpConnection = (
               });
         return Effect.asVoid(request);
       },
-      sendPrompt: (input) =>
-        rpc
-          .request('session/prompt', {
-            sessionId: input.sessionId,
-            prompt: [{ type: 'text', text: input.text }],
-          })
-          .pipe(Effect.map(decodePromptResult)),
+      sendPrompt: (input) => Effect.flatten(beginPrompt(input)),
+      beginPrompt,
       cancel: (sessionId) => rpc.notify('session/cancel', { sessionId }),
       updates: Stream.fromQueue(live),
+      received: Effect.sync(() => received),
       closed: rpc.closed,
     } satisfies AcpConnection;
   });

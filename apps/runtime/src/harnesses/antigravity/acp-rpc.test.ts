@@ -222,3 +222,26 @@ test('classify: requests, notifications and responses follow JSON-RPC rules', ()
   assert.equal(classifyAcpMessage({ id: 1, result: null })._tag, 'Response');
   assert.equal(classifyAcpMessage({ result: 1 })._tag, 'Invalid');
 });
+
+test('begin completes once the request is written, with the wait for its answer; a closed client refuses', () =>
+  run(
+    Effect.gen(function* () {
+      const peer = yield* makeFakeAcpPeer;
+      const rpc = yield* makeAcpRpc(peer.transport, noHandlers);
+      const first = yield* rpc.begin('first', {});
+      const second = yield* rpc.begin('second', {});
+      // Both are written, in order, before either is answered.
+      assert.deepEqual(
+        peer.requests().map((request) => request.method),
+        ['first', 'second'],
+      );
+      const [a, b] = peer.requests();
+      yield* peer.reply(b!.id, 'two');
+      yield* peer.reply(a!.id, 'one');
+      assert.equal(yield* second, 'two');
+      assert.equal(yield* first, 'one');
+      yield* peer.close;
+      yield* rpc.closed;
+      assert.ok(failureOf(yield* Effect.exit(rpc.begin('late', {}))) instanceof AcpRpcClosed);
+    }),
+  ));

@@ -54,6 +54,14 @@ export interface AcpRpcHandlers {
 
 export interface AcpRpc {
   readonly request: (method: string, params: unknown) => Effect.Effect<unknown, AcpRpcError>;
+  /**
+   * Writes a request and completes once it is written, with the wait for its answer. Lets a caller order several
+   * requests' writes while their answers are still out; interrupting the wait drops only that request.
+   */
+  readonly begin: (
+    method: string,
+    params: unknown,
+  ) => Effect.Effect<Effect.Effect<unknown, AcpRpcError>, AcpRpcClosed>;
   readonly notify: (method: string, params: unknown) => Effect.Effect<void>;
   /** Completes once the transport has closed and every pending request has failed with `AcpRpcClosed`. */
   readonly closed: Effect.Effect<void>;
@@ -202,21 +210,23 @@ export const makeAcpRpc = (
       Effect.forkScoped,
     );
 
-    const request = (method: string, params: unknown) =>
+    const begin = (method: string, params: unknown) =>
       Effect.suspend(() => {
         if (isClosed) return Effect.fail(new AcpRpcClosed({ method }));
         const id = ++nextId;
         const reply = Deferred.makeUnsafe<unknown, AcpRpcError>();
         pending.set(id, { method, reply });
+        // An interrupted caller stops waiting; a late answer is then dropped as unknown.
+        const forget = Effect.sync(() => pending.delete(id));
         return send({ id, method, params }).pipe(
-          Effect.andThen(Deferred.await(reply)),
-          // An interrupted caller stops waiting; a late answer is then dropped as unknown.
-          Effect.onInterrupt(() => Effect.sync(() => pending.delete(id))),
+          Effect.onInterrupt(() => forget),
+          Effect.as(Deferred.await(reply).pipe(Effect.onInterrupt(() => forget))),
         );
       });
 
     return {
-      request,
+      request: (method, params) => Effect.flatten(begin(method, params)),
+      begin,
       notify: (method, params) => (isClosed ? Effect.void : send({ method, params })),
       closed: Deferred.await(closed),
     } satisfies AcpRpc;
