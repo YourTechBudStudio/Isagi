@@ -20,11 +20,13 @@ import { parseProgramStatusReport, reportObservations } from '../observation/pro
 import { agyLogPath } from './paths.js';
 
 /**
- * How long a startup `blocked:auth` with nothing after it is held before it counts. agy 1.5.20 reports it at every
- * launch, signed in or not, and replaces it with `idle` 16–51 ms later when keyring sign-in succeeds; signed out, it
- * stays for as long as agy waits for a sign-in.
+ * How long a startup `blocked:auth` with nothing after it is held before it counts. agy (1.5.20, 1.5.23) reports it at
+ * every launch, signed in or not, and replaces it with `idle` once keyring sign-in succeeds: 16–52 ms later with a
+ * valid token, but 1064 ms later when the hourly token had expired and agy refreshed it and called its backend first
+ * (`split_paste_skill` fixture), and longer on a slow network. Signed out, it stays for as long as agy waits for a
+ * sign-in, so a real sign-out still reads as needs you once this grace passes.
  */
-export const antigravityAuthGraceMs = 1000;
+export const antigravityAuthGraceMs = 5000;
 
 const reportState = (line: RecordedReport) =>
   line.line._tag === 'Report' ? parseProgramStatusReport(line.line.payload) : null;

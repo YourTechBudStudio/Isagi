@@ -1,4 +1,4 @@
-/** agy 1.5.20 capture replays through the terminal driver, the shared reducer and admission (program design §4.2). */
+/** agy 1.5.20 and 1.5.23 capture replays through the terminal driver, the shared reducer and admission (program design §4.2). */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -9,6 +9,7 @@ import {
   replayTerminal,
 } from '../capture-fixtures.js';
 import type { ProgramStatusCaptureView, RecordedReport } from '../contract.js';
+import { antigravityHarness } from './harness.js';
 import {
   antigravityAuthGraceMs,
   antigravityReadiness,
@@ -216,4 +217,76 @@ test('quit_ctrl_d: one idle at quit and no clear; nothing opens a turn or degrad
   assert.deepEqual(quit.state.turns, []);
   assert.deepEqual(quit.result.degraded, []);
   assert.equal(quit.state.attention, 'idle');
+});
+
+for (const scenario of ['split_paste_skill', 'split_paste_long']) {
+  test(`${scenario}: the prepared input (invocation paste, 100 ms, text paste, 250 ms, Enter) starts and ends exactly one turn`, () => {
+    const reports = lines(scenario);
+    const firstPaste = inputAt(scenario, /^paste "\/probe-review "$/);
+    const atSend = replay(linesThrough(reports, firstPaste), {
+      capture: captureAt(Date.parse(firstPaste)),
+    });
+    assert.deepEqual(atSend.live, { ready: true, activity: 'idle' }, scenario);
+    const payloadAt = (state: string) =>
+      reports.find((line) => line.line._tag === 'Report' && line.line.payload.startsWith(state))
+        ?.receivedAt;
+    const full = replay(reports, { live: false });
+    assert.deepEqual(
+      full.state.turns,
+      [
+        {
+          startedAt: payloadAt('state=working'),
+          end: { at: payloadAt('state=done'), outcome: 'ended' },
+          interrupted: false,
+        },
+      ],
+      scenario,
+    );
+    assert.deepEqual(blockedKinds(reports), [], scenario);
+    assert.deepEqual(full.result.degraded, [], scenario);
+  });
+}
+
+test('split_paste_skill: an expired-token sign-in held the auth report 1064 ms, still inside the grace', () => {
+  const reports = lines('split_paste_skill');
+  const [blip, idle] = reports;
+  assert.ok(blip && idle);
+  const gap = Date.parse(idle.receivedAt) - Date.parse(blip.receivedAt);
+  assert.ok(gap > 1000 && gap < antigravityAuthGraceMs, `gap ${gap} ms`);
+  // A live pass just before the `idle` arrived: the blip is still held, so the badge never flashes needs you.
+  const justBefore = replay([blip], { capture: captureAt(Date.parse(idle.receivedAt) - 1) });
+  assert.equal(
+    justBefore.result.recheckAt,
+    new Date(Date.parse(blip.receivedAt) + antigravityAuthGraceMs).toISOString(),
+  );
+  assert.equal(justBefore.state.attention, 'idle');
+  assert.deepEqual(blockedKinds([blip], captureAt(Date.parse(idle.receivedAt) - 1)), []);
+});
+
+test('split_paste_skill: the recorded writes are the shipped prepareInput encoding', () => {
+  const steps = antigravityHarness.input.prepareInput({
+    invocations: [{ kind: 'skill', name: 'probe-review' }],
+    text: 'say hi in one short sentence',
+  });
+  // The fixture records each paste decoded (without the bracketed-paste markers) and Enter as `key enter`.
+  const expected = steps.flatMap((step) =>
+    'write' in step
+      ? [step.write === '\r' ? 'key enter' : `paste ${JSON.stringify(step.write.slice(6, -6))}`]
+      : [],
+  );
+  const recorded = fixtureInputs('antigravity', 'split_paste_skill').filter((entry) =>
+    /^(paste |key enter$)/.test(entry.action ?? ''),
+  );
+  assert.deepEqual(
+    recorded.map((entry) => entry.action),
+    expected,
+  );
+  const pauses = steps.flatMap((step) => ('pauseMs' in step ? [step.pauseMs] : []));
+  recorded.slice(1).forEach((entry, index) => {
+    const gap = Date.parse(entry.sentAt) - Date.parse(recorded[index]?.sentAt ?? '');
+    assert.ok(
+      gap >= (pauses[index] ?? 0),
+      `write ${index + 1} came ${gap} ms after the previous one`,
+    );
+  });
 });
