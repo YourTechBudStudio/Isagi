@@ -3,7 +3,10 @@ import test from 'node:test';
 
 import { fixtureReports, replayTerminal } from '../capture-fixtures.js';
 import { noCapture, type RecordedReport } from '../contract.js';
-import { liveStateFromReports, parseProgramStatusReport } from '../observation/program-status.js';
+import {
+  liveStateFromObservations,
+  parseProgramStatusReport,
+} from '../observation/program-status.js';
 import { codexQuietIdleMs, codexReadiness, codexTerminalDriver } from './terminal.js';
 
 const at = (ms: number) => new Date(Date.UTC(2026, 10, 29, 21, 0, 0) + ms).toISOString();
@@ -109,8 +112,8 @@ test('observe and admission agree on the same lines and capture', () => {
       capture,
       session: { id: 1, harness: 'codex', cwd: '/x' },
     });
-    const admission = liveStateFromReports(
-      lines,
+    const admission = liveStateFromObservations(
+      replay.result.observations,
       capture,
       codexTerminalDriver.readiness(lines, capture),
     );

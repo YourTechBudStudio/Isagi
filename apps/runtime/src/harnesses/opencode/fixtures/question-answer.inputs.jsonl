@@ -1,0 +1,4 @@
+{"sentAt":"2026-12-03T19:53:24.201Z","action":"paste","text":"MOCK:TOOL question {\"questions\":[{\"question\":\"Pick a colour\",\"header\":\"Colour\",\"options\":[{\"label\":\"red\",\"description\":\"warm\"},{\"label\":\"blue\",\"description\":\"cool\"}]}]}"}
+{"sentAt":"2026-12-03T19:53:24.453Z","action":"key enter \\r"}
+{"sentAt":"2026-12-03T19:53:26.126Z","action":"key enter (pick first option)"}
+{"sentAt":"2026-12-03T19:53:29.632Z","action":"key ctrl+c"}

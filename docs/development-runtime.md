@@ -34,7 +34,7 @@ When the Electron bridge is present, host ownership always takes precedence and 
 
 ## Release process
 
-Releasing is one sequence with exactly one manual trigger. Nothing runs when a tag is pushed; the release pipeline starts when a draft GitHub release is published.
+Releasing the Isagi desktop app and `@yourtechbudstudio/isagi` CLI is one sequence with exactly one manual trigger. Nothing runs when a `v*` app tag is pushed; the app release pipeline starts when a draft GitHub release is published.
 
 1. Run `pnpm versions:sync -- MAJOR.MINOR.PATCH` on `main`, review the manifest changes, commit them, and push the commit.
 2. Create a draft GitHub release for `v<version>` at that commit and review its title and notes.
@@ -44,6 +44,11 @@ Releasing is one sequence with exactly one manual trigger. Nothing runs when a t
 If a run fails, fix the cause and rerun it. The final upload uses GitHub's clobber behavior, so a rerun replaces generated assets with the same names and leaves unrelated release assets alone.
 
 If a release must be abandoned, delete both the release and its tag before retrying the same version.
+
+The independently versioned workflow packages (`@yourtechbudstudio/isagi-workflow-sdk` and `@yourtechbudstudio/isagi-workflow-verifier`) publish on their own dedicated Git tags instead of GitHub releases:
+
+1. Pushing `workflow-sdk/v<version>` triggers `.github/workflows/publish-workflow-sdk.yml`, which checks that `<version>` matches `packages/workflow-sdk/package.json`, skips if that version is already on npm, runs `pnpm --filter @yourtechbudstudio/isagi-workflow-sdk check`, packs the tarball with `pnpm pack`, and publishes it via npm trusted publishing.
+2. Pushing `workflow-verifier/v<version>` triggers `.github/workflows/publish-workflow-verifier.yml`, which checks that `<version>` matches `packages/workflow-verifier/package.json`, skips if that version is already on npm, builds workspace dependencies, runs `pnpm --filter @yourtechbudstudio/isagi-workflow-verifier check`, packs the tarball with `pnpm pack`, and publishes it via npm trusted publishing.
 
 ## Desktop application identity
 

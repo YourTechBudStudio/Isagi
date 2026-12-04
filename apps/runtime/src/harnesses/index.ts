@@ -36,6 +36,7 @@ export {
   type ConversationPart,
   type ConversationRole,
   type HarnessLaunchOptions,
+  type OpenCodeLaunchOptions,
 } from './types.js';
 export { registerHarnessesRoutes } from './api.js';
 export { HarnessControlPlane, HarnessLaunchBlocked } from './control-plane/service.js';

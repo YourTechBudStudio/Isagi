@@ -3,3 +3,6 @@
 *.otf binary
 *.woff binary
 *.woff2 binary
+
+# Raw PTY capture fixtures intentionally preserve CRLF bytes.
+*.pty.out -text -whitespace

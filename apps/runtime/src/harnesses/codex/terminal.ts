@@ -14,7 +14,7 @@ import { hookLedger } from '../hook-ledger.js';
 import { ledgerIncarnation } from '../incarnation.js';
 import { shellQuote } from '../ledger.common.js';
 import { nativeValue } from '../native-ref.js';
-import { parseProgramStatusReport, reportObservations } from '../observation/program-status.js';
+import { quietReportReadiness, reportObservations } from '../observation/program-status.js';
 import { codexPreReadyInterrupt } from './interrupts.js';
 import { codexHookPath } from './paths.js';
 import { codexRollouts, codexThreadsOf } from './rollouts.js';
@@ -26,37 +26,18 @@ import { codexRollouts, codexThreadsOf } from './rollouts.js';
 export const codexQuietIdleMs = 1000;
 
 /**
- * Codex readiness (program design §9.3). A candidate is an `idle`, `done` or `error` report at `i`; any later line at
- * or before `i + W` breaks it; a later line after `i + W`, or a live capture read at or after `i + W` with no pending
- * loss, settles it. `readyAt` is `i + W` of the first settled candidate, so it is latched; while the latest candidate
- * is undecided, `recheckAt` is `i + W`.
+ * Codex readiness (program design §9.3): the shared quiet-report rule with a window of `codexQuietIdleMs`, where an
+ * `idle`, `done` or `error` report is a candidate.
  */
 export function codexReadiness(
   lines: readonly RecordedReport[],
   capture: ProgramStatusCaptureView,
 ): Readiness {
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (line === undefined || line.line._tag !== 'Report') continue;
-    const state = parseProgramStatusReport(line.line.payload)?.state;
-    if (state !== 'idle' && state !== 'done' && state !== 'error') continue;
-    const deadline = Date.parse(line.receivedAt) + codexQuietIdleMs;
-    const deadlineAt = new Date(deadline).toISOString();
-    const next = lines[index + 1];
-    if (next !== undefined) {
-      if (Date.parse(next.receivedAt) > deadline) return { readyAt: deadlineAt };
-      continue;
-    }
-    if (
-      capture.capturedAt !== null &&
-      capture.pendingLoss === 0 &&
-      Date.parse(capture.capturedAt) >= deadline
-    ) {
-      return { readyAt: deadlineAt };
-    }
-    return { readyAt: null, recheckAt: deadlineAt };
-  }
-  return { readyAt: null };
+  return quietReportReadiness(lines, capture, {
+    quietMs: codexQuietIdleMs,
+    isCandidate: (report) =>
+      report.state === 'idle' || report.state === 'done' || report.state === 'error',
+  });
 }
 
 export const codexTerminalDriver: TerminalDriver = {

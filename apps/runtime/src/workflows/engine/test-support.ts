@@ -18,6 +18,7 @@ import { notInTerminalMode } from '../../environment/testing.js';
 import {
   AgentObservationRefreshError,
   harnessPromptText,
+  type HarnessLaunchOptions,
   type ObservedTurn,
 } from '../../harnesses/index.js';
 import { InternalEvents, type RuntimeEvents } from '../../platform/events/index.js';
@@ -636,6 +637,8 @@ export class FakeAgents {
     readonly sentAt: string;
   }[] = [];
   readonly closedPanes: number[] = [];
+  /** The launch options each spawn was given, in order. */
+  readonly launchOptions: HarnessLaunchOptions[] = [];
   refreshFails = false;
   private nextSession = 1;
 
@@ -665,6 +668,11 @@ export class FakeAgents {
       spawn: (input) =>
         Effect.gen({ self: this }, function* () {
           const agentSessionId = this.nextSession++;
+          this.launchOptions.push({
+            model: input.model,
+            effort: input.effort,
+            opencode: input.opencode,
+          });
           this.sessions.set(agentSessionId, {
             harness: input.harness,
             alive: true,
@@ -810,6 +818,8 @@ export class FakeHeadless {
     readonly prompt: string;
     readonly harness: WorkflowAgentHarness;
   }[] = [];
+  /** The launch options each start was given, in order. */
+  readonly launchOptions: HarnessLaunchOptions[] = [];
   readonly terminated: number[] = [];
   terminateFails = false;
   captureFails = false;
@@ -827,6 +837,11 @@ export class FakeHeadless {
         Effect.promise(async () => {
           const ptyProcessId = this.nextProcess++;
           this.started.push({ ptyProcessId, prompt: input.prompt, harness: input.harness });
+          this.launchOptions.push({
+            model: input.model,
+            effort: input.effort,
+            opencode: input.opencode,
+          });
           await this.launchGate;
           return { ptyProcessId };
         }),

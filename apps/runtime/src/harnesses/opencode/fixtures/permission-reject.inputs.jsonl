@@ -1,0 +1,6 @@
+{"sentAt":"2026-11-30T23:13:19.651Z","action":"paste","text":"MOCK:TOOL shell {\"command\":\"echo isagi-probe\",\"description\":\"echo probe\"}"}
+{"sentAt":"2026-11-30T23:13:19.904Z","action":"key enter \\r"}
+{"sentAt":"2026-11-30T23:13:21.554Z","action":"key right"}
+{"sentAt":"2026-11-30T23:13:22.156Z","action":"key right"}
+{"sentAt":"2026-11-30T23:13:22.757Z","action":"key enter (Reject)"}
+{"sentAt":"2026-11-30T23:13:26.763Z","action":"key ctrl+c"}

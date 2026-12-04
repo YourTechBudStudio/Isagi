@@ -12,6 +12,8 @@ export interface UserShellCommand {
   readonly args: readonly string[];
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
+  /** The working directory; the runtime's own when absent. */
+  readonly cwd?: string | undefined;
 }
 
 /**
@@ -99,7 +101,11 @@ export function resolveUserShellEnvironment(
   );
 }
 
-/** Exported for tests; production code calls `UserShell.run`, which supplies the probed environment. */
+/**
+ * Runs one command through the user's shell with an explicit environment. Production code calls `UserShell.run`, which
+ * supplies the probed environment; a caller with no service context (the OpenCode agent check) calls this directly
+ * with an explicit environment.
+ */
 export const runUserShellCommand = Effect.fnUntraced(function* (
   input: UserShellCommand,
   environment: NodeJS.ProcessEnv,
@@ -126,7 +132,7 @@ export const runUserShellCommand = Effect.fnUntraced(function* (
       const group = yield* spawnProcessGroup({
         command: launch.command,
         args: launch.args,
-        cwd: process.cwd(),
+        cwd: input.cwd ?? process.cwd(),
         env: environment,
         onOutput: output.append,
       });

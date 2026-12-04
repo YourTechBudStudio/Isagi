@@ -245,7 +245,10 @@ export interface TerminalDriver {
     lines: readonly RecordedReport[],
     capture: ProgramStatusCaptureView,
   ) => Readiness;
-  /** Pure. Reports that are not the main agent's status; observe and admission both drop them. */
+  /**
+   * Pure. Reports that are not the main agent's status; `observe` drops them. Admission reads the observations, so it
+   * never sees them either.
+   */
   readonly ignoreReport?: (report: ParsedReport) => boolean;
 }
 

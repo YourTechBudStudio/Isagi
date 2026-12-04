@@ -1,0 +1,14 @@
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:21.097Z","ptyProcessId":1,"report":"state=idle:app=opencode"}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:24.505Z","ptyProcessId":1,"report":"state=working:app=opencode:title=TmV3IHNlc3Npb24gLSAyMDI2LTEyLTAzVDE5OjUzOjIyLjg2OFo="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:24.507Z","ptyProcessId":1,"report":"state=working:id=ses_dc288054cffer9qoZAIqpiJ47Q:app=opencode:title=TmV3IHNlc3Npb24gLSAyMDI2LTEyLTAzVDE5OjUzOjIyLjg2OFo="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:24.507Z","ptyProcessId":1,"report":"state=working:app=opencode:title=TmV3IHNlc3Npb24gLSAyMDI2LTEyLTAzVDE5OjUzOjIyLjg3NVo="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:24.507Z","ptyProcessId":1,"report":"state=working:id=ses_dc288054cffer9qoZAIqpiJ47Q:app=opencode:title=TmV3IHNlc3Npb24gLSAyMDI2LTEyLTAzVDE5OjUzOjIyLjg3NVo="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:24.590Z","ptyProcessId":1,"report":"state=working:app=opencode:title=TW9jayB0aXRsZQ=="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:24.590Z","ptyProcessId":1,"report":"state=working:id=ses_dc288054cffer9qoZAIqpiJ47Q:app=opencode:title=TW9jayB0aXRsZQ=="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:24.623Z","ptyProcessId":1,"report":"state=blocked:kind=question:app=opencode:title=TW9jayB0aXRsZQ==:msg=SW5wdXQgbmVlZHMgcmVzcG9uc2U="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:24.624Z","ptyProcessId":1,"report":"state=blocked:id=ses_dc288054cffer9qoZAIqpiJ47Q:kind=question:app=opencode:title=TW9jayB0aXRsZQ==:msg=SW5wdXQgbmVlZHMgcmVzcG9uc2U="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:26.165Z","ptyProcessId":1,"report":"state=working:app=opencode:title=TW9jayB0aXRsZQ=="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:26.165Z","ptyProcessId":1,"report":"state=working:id=ses_dc288054cffer9qoZAIqpiJ47Q:app=opencode:title=TW9jayB0aXRsZQ=="}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:26.227Z","ptyProcessId":1,"report":"state=clear:id=ses_dc288054cffer9qoZAIqpiJ47Q"}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:26.227Z","ptyProcessId":1,"report":"state=idle:app=opencode"}
+{"schemaVersion":1,"receivedAt":"2026-12-03T19:53:29.675Z","ptyProcessId":1,"report":"state=clear"}

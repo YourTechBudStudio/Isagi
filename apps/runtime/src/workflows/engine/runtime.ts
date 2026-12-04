@@ -7,6 +7,7 @@ import type {
   HarnessLaunchers,
   HarnessPrompt,
   ObservedTurn,
+  OpenCodeLaunchOptions,
   TurnRef,
 } from '../../harnesses/index.js';
 import type { InternalEvents } from '../../platform/events/index.js';
@@ -181,6 +182,7 @@ export interface AgentPort {
     readonly harness: WorkflowAgentHarness;
     readonly model?: string | undefined;
     readonly effort?: string | undefined;
+    readonly opencode?: OpenCodeLaunchOptions | undefined;
     readonly prompt: HarnessPrompt;
     readonly onCreated: (created: {
       readonly paneId: number;
@@ -235,6 +237,7 @@ export interface HeadlessPort {
     readonly prompt: string;
     readonly model?: string | undefined;
     readonly effort?: string | undefined;
+    readonly opencode?: OpenCodeLaunchOptions | undefined;
   }) => Effect.Effect<{ readonly ptyProcessId: number }, HeadlessStartError>;
   /** Null while the process runs; its exit once it has ended. */
   readonly exitOf: (

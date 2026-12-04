@@ -6,7 +6,11 @@ import test from 'node:test';
 
 import { Deferred, Effect, Fiber, Layer, Ref, Tracer } from 'effect';
 
-import { appearanceSettingsDefaults, terminalSettingsDefaults } from '@isagi/shared/contracts';
+import {
+  appearanceSettingsDefaults,
+  terminalSettingsDefaults,
+  type AgentHarness,
+} from '@isagi/shared/contracts';
 
 import type { EditorProvisioning } from '../../editor/index.js';
 import {
@@ -277,30 +281,17 @@ test('the snapshot launch projection mirrors the enforced decision per harness',
   assert.deepEqual(byHarness.pi?.launch, { status: 'launchable' });
   assert.deepEqual(byHarness.opencode?.launch, {
     status: 'blocked',
-    reason: 'harness_unavailable',
+    reason: 'harness_disabled',
   });
 });
 
-test('an unavailable harness is unavailable and refused first, whatever its policy and the inventory', async () => {
-  // Enabled by policy, and the inventory not even ready: neither is consulted for OpenCode.
-  const openCodeEnabled = {
-    ...disabledPolicy,
-    opencode: { enabled: true, installIsagiDocs: true },
-  };
-  const snapshot = await runControlPlane(
-    policyState('valid', openCodeEnabled),
-    { _tag: 'Pending' },
-    (service) => service.snapshot,
-  );
-  const opencode = snapshot.harnesses.find((entry) => entry.harness === 'opencode');
-  assert.deepEqual(
-    { availability: opencode?.availability, launch: opencode?.launch },
-    { availability: 'unavailable', launch: { status: 'blocked', reason: 'harness_unavailable' } },
-  );
+test('a harness the roster does not know is refused as unavailable, whatever its policy and the inventory', async () => {
+  // Every roster harness is implemented, so the generic unavailable path is reached through an unknown ID.
+  const unknown = 'gemini' as unknown as AgentHarness;
   const refused = await runControlPlane(
-    policyState('valid', openCodeEnabled),
+    policyState('valid', enabledPolicy()),
     ready(available),
-    (service) => Effect.flip(service.assertCanCreateProcess('opencode')),
+    (service) => Effect.flip(service.assertCanCreateProcess(unknown)),
   );
   assert.equal(refused.reason, 'harness_unavailable');
 });
@@ -513,7 +504,7 @@ function ready(
       environment: environmentFailed
         ? { _tag: 'ProbeFailed', values: { HOME: '/fallback' }, diagnostic: 'capture failed' }
         : { _tag: 'Available', values: { HOME: '/home/test' } },
-      harnesses: { pi, claude: missing, codex: missing, antigravity: missing },
+      harnesses: { pi, opencode: missing, claude: missing, codex: missing, antigravity: missing },
     },
   };
 }
@@ -525,11 +516,11 @@ function dataPaths(root: string): IsagiDataDirectory {
 test('a launch block names the harness and its reason in its message, which a workflow operation records', () => {
   assert.equal(
     new HarnessLaunchBlocked({
-      harness: 'opencode',
+      harness: 'pi',
       reason: 'harness_unavailable',
       diagnostic: null,
     }).message,
-    'OpenCode is not available in this version of Isagi (harness_unavailable).',
+    'Pi is not available in this version of Isagi (harness_unavailable).',
   );
   assert.equal(
     new HarnessLaunchBlocked({ harness: 'claude', reason: 'harness_disabled', diagnostic: null })

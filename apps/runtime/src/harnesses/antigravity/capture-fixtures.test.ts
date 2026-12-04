@@ -61,7 +61,8 @@ test('a trailing pre-ready auth report is held for the grace on the live capture
   assert.equal(held.result.recheckAt, new Date(at + antigravityAuthGraceMs).toISOString());
   assert.equal(held.state.attention, 'idle');
   assert.equal(held.state.readyAt, null);
-  assert.deepEqual(held.live, { ready: false, activity: 'blocked' });
+  // Admission reads the observations: while the report is held there is none yet, so the activity is unknown.
+  assert.deepEqual(held.live, { ready: false, activity: 'unknown' });
 });
 
 test('past the grace, a lone auth report is kept and reads as needs you (signed out)', () => {

@@ -10,7 +10,7 @@ import { harnessLaunchDecision } from './launch-decision.js';
 const enabled = { enabled: true, installIsagiDocs: false };
 const available = { _tag: 'Available', command: 'agent', version: '1.0.0' } as const;
 
-// Every known harness enabled, and every implemented one detected: only availability can refuse a launch here.
+// Every known harness enabled and detected: only availability can refuse a launch here.
 const policy: RuntimeHarnessPolicyState = {
   status: 'valid',
   onboardingComplete: true,
@@ -27,7 +27,13 @@ const inventory: HostInventoryState = {
   refreshedAt: '2026-12-03T00:00:00.000Z',
   inventory: {
     environment: { _tag: 'Available', values: { HOME: '/home/test' } },
-    harnesses: { pi: available, claude: available, codex: available, antigravity: available },
+    harnesses: {
+      pi: available,
+      opencode: available,
+      claude: available,
+      codex: available,
+      antigravity: available,
+    },
   },
 };
 
@@ -41,11 +47,9 @@ test('Antigravity is launchable when it is enabled and detected', () => {
   });
 });
 
-test('OpenCode is refused as unavailable while it has no implementation', () => {
+test('OpenCode is launchable when it is enabled and detected', () => {
   assert.deepEqual(harnessLaunchDecision(policy, inventory, 'opencode'), {
-    status: 'blocked',
-    reason: 'harness_unavailable',
-    diagnostic: null,
+    status: 'launchable',
   });
 });
 
