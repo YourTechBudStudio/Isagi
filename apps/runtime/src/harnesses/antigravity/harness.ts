@@ -1,6 +1,6 @@
 /**
- * Antigravity (`agy`) on the harness contract (program design §3.2). Terminal driver only, so no Live Voice; hookless,
- * so nothing is generated at startup.
+ * Antigravity (`agy`) on the harness contract (program design §3.2). A terminal driver and a Live Voice driver over
+ * `agy acp`; hookless, so nothing is generated at startup.
  */
 import { join } from 'node:path';
 
@@ -12,6 +12,7 @@ import { nativeValue } from '../native-ref.js';
 import { readAntigravityConversation } from './conversation.js';
 import { buildAntigravityHeadlessLaunch, parseAntigravityHeadless } from './headless.js';
 import { antigravityIdentityTracker } from './identity.js';
+import { antigravitySdkDriver } from './sdk.js';
 import { antigravityTerminalDriver } from './terminal.js';
 
 export const antigravityHarness = {
@@ -53,6 +54,6 @@ export const antigravityHarness = {
     });
   },
   headless: { launch: buildAntigravityHeadlessLaunch, parse: parseAntigravityHeadless },
-  drivers: { terminal: antigravityTerminalDriver },
+  drivers: { terminal: antigravityTerminalDriver, sdk: antigravitySdkDriver },
   runtimeArtifacts: () => [],
 } as const satisfies Harness;

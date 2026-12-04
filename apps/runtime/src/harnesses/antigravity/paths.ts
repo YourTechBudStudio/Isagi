@@ -19,18 +19,33 @@ export const agyConversationIdPattern =
 export const isAgyConversationId = (value: string) => agyConversationIdPattern.test(value);
 
 /**
- * A conversation's transcript files in agy's data directory on this host. `transcript.jsonl` trims fields over about
- * 4 KB; `transcript_full.jsonl` holds them whole. The caller checks `isAgyConversationId` first.
+ * A conversation's agy-generated folders in agy's data directory on this host: its subagent records, its inbox of
+ * agent messages (`<messageId>.json` plus `read.json`) and its step logs. agy writes these for the TUI and for
+ * `agy acp` alike; Isagi only reads them. The caller checks `isAgyConversationId` first.
  */
-export function agyTranscriptPaths(conversation: string, home: string = homedir()) {
-  const logs = join(
+export function agyBrainPaths(conversation: string, home: string = homedir()) {
+  const generated = join(
     home,
     '.gemini',
     'antigravity-cli',
     'brain',
     conversation,
     '.system_generated',
-    'logs',
   );
+  const messages = join(generated, 'messages');
+  return {
+    subagents: join(generated, 'subagents'),
+    messages,
+    readMarkers: join(messages, 'read.json'),
+    logs: join(generated, 'logs'),
+  };
+}
+
+/**
+ * A conversation's transcript files in agy's data directory on this host. `transcript.jsonl` trims fields over about
+ * 4 KB; `transcript_full.jsonl` holds them whole. The caller checks `isAgyConversationId` first.
+ */
+export function agyTranscriptPaths(conversation: string, home: string = homedir()) {
+  const { logs } = agyBrainPaths(conversation, home);
   return { transcript: join(logs, 'transcript.jsonl'), full: join(logs, 'transcript_full.jsonl') };
 }

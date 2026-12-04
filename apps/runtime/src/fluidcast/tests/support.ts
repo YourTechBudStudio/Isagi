@@ -250,17 +250,22 @@ export function fakeWorkerType(options: FakeWorkerOptions = {}) {
   return { worker, calls };
 }
 
+/** The options Isagi's Antigravity driver gives its worker. */
+type AntigravityWorkerOptions = Parameters<NonNullable<FluidcastWorkers['antigravity']>>[0];
+
 /**
  * Workers that record the options each harness was given and return `worker`. `listed` records
  * which made worker served each skill listing, by its index in `given`.
  */
 export function recordingWorkers(worker: WorkerType) {
-  const given: { claude: ClaudeWorkerOptions[]; codex: CodexWorkerOptions[] } = {
-    claude: [],
-    codex: [],
-  };
-  const listed: Array<{ readonly harness: 'claude' | 'codex'; readonly index: number }> = [];
-  const made = (harness: 'claude' | 'codex', index: number): WorkerType => ({
+  const given: {
+    claude: ClaudeWorkerOptions[];
+    codex: CodexWorkerOptions[];
+    antigravity: AntigravityWorkerOptions[];
+  } = { claude: [], codex: [], antigravity: [] };
+  type Recorded = keyof typeof given;
+  const listed: Array<{ readonly harness: Recorded; readonly index: number }> = [];
+  const made = (harness: Recorded, index: number): WorkerType => ({
     ...worker,
     listSkills: (cwd) =>
       Effect.suspend(() => {
@@ -271,6 +276,7 @@ export function recordingWorkers(worker: WorkerType) {
   const workers: FluidcastWorkers = {
     claude: (options) => made('claude', given.claude.push(options) - 1),
     codex: (options) => made('codex', given.codex.push(options) - 1),
+    antigravity: (options) => made('antigravity', given.antigravity.push(options) - 1),
   };
   return { workers, given, listed };
 }
@@ -311,15 +317,15 @@ export function fakeLaunchEnvironment(
   ).pipe(Layer.provideMerge(ProcessTokens.layer));
 }
 
-/** A launch environment whose `PATH` holds an executable `claude` unless `withClaude` is false. */
+/** A launch environment whose `PATH` holds an executable stub for each of `executables`, such as `claude` or `agy`. */
 export function withLaunchEnvironment<A>(
-  withClaude: boolean,
+  executables: readonly string[],
   run: (layer: Layer.Layer<LaunchEnvironment | ProcessTokens>, binDirectory: string) => Promise<A>,
 ): Promise<A> {
   const bin = mkdtempSync(join(tmpdir(), 'isagi-fluidcast-bin-'));
-  if (withClaude) {
-    writeFileSync(join(bin, 'claude'), '#!/bin/sh\n', 'utf8');
-    chmodSync(join(bin, 'claude'), 0o755);
+  for (const name of executables) {
+    writeFileSync(join(bin, name), '#!/bin/sh\n', 'utf8');
+    chmodSync(join(bin, name), 0o755);
   }
   const layer = fakeLaunchEnvironment({ HOME: '/home/dev', PATH: bin });
   return run(layer, bin).finally(() => rmSync(bin, { recursive: true, force: true }));

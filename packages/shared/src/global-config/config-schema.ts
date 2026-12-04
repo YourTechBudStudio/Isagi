@@ -337,7 +337,7 @@ export const runtimeFluidcastSchema = Schema.Struct({
   ).annotate({ description: "How the voice's conversation history is kept." }),
 }).annotate({
   description:
-    'Fluidcast voice mode for Claude Code and Codex agent panes. Disabled unless enabled is true. An invalid section never stops Isagi from starting; voice mode is then unavailable. Changes require restarting Isagi.',
+    'Fluidcast voice mode for Claude Code, Codex and Antigravity agent panes. Disabled unless enabled is true. An invalid section never stops Isagi from starting; voice mode is then unavailable. Changes require restarting Isagi.',
 });
 
 export const runtimeConfigSchema = Schema.Struct({

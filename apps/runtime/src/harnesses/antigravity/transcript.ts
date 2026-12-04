@@ -1,0 +1,179 @@
+/**
+ * agy's per-conversation step log, `brain/<id>/.system_generated/logs/transcript.jsonl`, parsed faithfully: one record
+ * per step, in file order. `transcript.jsonl` trims long fields (named in `truncated_fields`); `transcript_full.jsonl`
+ * has the same steps whole, so reading hydrates trimmed fields from it. The redundant `logs/chunks/` copies are never
+ * read. Shared by the reply reader (`conversation.ts`) and the `brain/` observer (`brain-watch.ts`).
+ */
+import { readFile } from 'node:fs/promises';
+
+import { Effect } from 'effect';
+
+import { describeOperationalCause } from '../../platform/diagnostics/index.js';
+import { agyTranscriptPaths, isAgyConversationId } from './paths.js';
+
+/** One tool call a `PLANNER_RESPONSE` made. agy records no call ID here (ACP and `messages/*.json` carry it). */
+export interface AgyToolCall {
+  readonly name: string;
+  readonly args: unknown;
+}
+
+/**
+ * One transcript record. `type` is open (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `SYSTEM_MESSAGE`,
+ * `ERROR_MESSAGE`, `CHECKPOINT`, …) and so is `status` (`DONE`, `RUNNING`, `ERROR`, `CANCELED`, …).
+ */
+export interface AgyTranscriptStep {
+  readonly stepIndex: number | null;
+  readonly type: string;
+  readonly status: string | null;
+  /** `USER_EXPLICIT`, `MODEL`, `SYSTEM`, `SYSTEM_SDK`, … */
+  readonly source: string | null;
+  /** Epoch ms of the whole-second `created_at`; null when unparseable. */
+  readonly createdAt: number | null;
+  readonly content: string | null;
+  readonly thinking: string | null;
+  readonly toolCalls: readonly AgyToolCall[];
+  /** A failed step's error text (`GENERIC` tool results, `ERROR_MESSAGE`). */
+  readonly error: string | null;
+  /** Fields still trimmed after hydration (`content`, `thinking`, `tool_calls`). */
+  readonly truncatedFields: readonly string[];
+}
+
+/** One transcript line as a step, or null for a blank or malformed line or a record without a string `type`. */
+export function parseAgyTranscriptLine(line: string): AgyTranscriptStep | null {
+  if (!line.trim()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.type !== 'string') return null;
+  const createdAt =
+    typeof record.created_at === 'string' ? Date.parse(record.created_at) : Number.NaN;
+  return {
+    stepIndex: typeof record.step_index === 'number' ? record.step_index : null,
+    type: record.type,
+    status: stringOrNull(record.status),
+    source: stringOrNull(record.source),
+    createdAt: Number.isNaN(createdAt) ? null : createdAt,
+    content: stringOrNull(record.content),
+    thinking: stringOrNull(record.thinking),
+    toolCalls: toolCallsOf(record.tool_calls),
+    error: stringOrNull(record.error),
+    truncatedFields: Array.isArray(record.truncated_fields)
+      ? record.truncated_fields.filter((field): field is string => typeof field === 'string')
+      : [],
+  };
+}
+
+/** The steps of a transcript file, in file order, skipping lines `parseAgyTranscriptLine` rejects. */
+export function parseAgyTranscript(raw: string): readonly AgyTranscriptStep[] {
+  const steps: AgyTranscriptStep[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const step = parseAgyTranscriptLine(line);
+    if (step !== null) steps.push(step);
+  }
+  return steps;
+}
+
+/** The fields `hydrateAgySteps` can restore, by their `truncated_fields` name. */
+const hydratable = {
+  content: (from: AgyTranscriptStep) => from.content !== null && { content: from.content },
+  thinking: (from: AgyTranscriptStep) => from.thinking !== null && { thinking: from.thinking },
+  tool_calls: (from: AgyTranscriptStep) => ({ toolCalls: from.toolCalls }),
+} as const satisfies Record<
+  string,
+  (from: AgyTranscriptStep) => Partial<AgyTranscriptStep> | false
+>;
+
+/** `steps` with each trimmed field replaced from the same `stepIndex` in `full`, where `full` has it untrimmed. */
+export function hydrateAgySteps(
+  steps: readonly AgyTranscriptStep[],
+  full: readonly AgyTranscriptStep[],
+): readonly AgyTranscriptStep[] {
+  if (!steps.some((step) => step.truncatedFields.length > 0)) return steps;
+  const byIndex = new Map<number, AgyTranscriptStep>();
+  for (const step of full) if (step.stepIndex !== null) byIndex.set(step.stepIndex, step);
+  return steps.map((step) => {
+    if (step.truncatedFields.length === 0 || step.stepIndex === null) return step;
+    const whole = byIndex.get(step.stepIndex);
+    if (whole === undefined) return step;
+    let hydrated: AgyTranscriptStep = step;
+    const remaining: string[] = [];
+    for (const field of step.truncatedFields) {
+      const restore = field in hydratable ? hydratable[field as keyof typeof hydratable] : null;
+      const patch =
+        restore === null || whole.truncatedFields.includes(field) ? false : restore(whole);
+      if (patch === false) remaining.push(field);
+      else hydrated = { ...hydrated, ...patch };
+    }
+    return { ...hydrated, truncatedFields: remaining };
+  });
+}
+
+/** A transcript file's text, or null when it is missing or unreadable (the latter logged with `annotations`). */
+export function readAgyTranscriptFile(
+  path: string,
+  annotations: Readonly<Record<string, unknown>>,
+): Effect.Effect<string | null> {
+  return Effect.tryPromise({
+    try: () => readFile(path, 'utf8'),
+    catch: (cause) => cause,
+  }).pipe(
+    Effect.catch((cause) =>
+      isMissing(cause)
+        ? Effect.succeed(null)
+        : Effect.logWarning('Antigravity transcript could not be read').pipe(
+            Effect.annotateLogs({ ...annotations, path, cause: describeOperationalCause(cause) }),
+            Effect.as(null),
+          ),
+    ),
+  );
+}
+
+/**
+ * A conversation's steps, hydrated from `transcript_full.jsonl` where trimmed. Empty for anything but a conversation
+ * ID (never joined into a path) and for a missing transcript.
+ */
+export function readAgyTranscript(input: {
+  readonly conversation: string;
+  readonly home?: string | undefined;
+  /** Identifiers for the warning an unreadable file logs; `conversation` is always included. */
+  readonly annotations?: Readonly<Record<string, unknown>> | undefined;
+}): Effect.Effect<readonly AgyTranscriptStep[]> {
+  return Effect.gen(function* () {
+    if (!isAgyConversationId(input.conversation)) return [];
+    const annotations = { ...input.annotations, conversation: input.conversation };
+    const paths = agyTranscriptPaths(input.conversation, input.home);
+    const raw = yield* readAgyTranscriptFile(paths.transcript, annotations);
+    if (raw === null) return [];
+    const steps = parseAgyTranscript(raw);
+    if (!steps.some((step) => step.truncatedFields.length > 0)) return steps;
+    const fullRaw = yield* readAgyTranscriptFile(paths.full, annotations);
+    return fullRaw === null ? steps : hydrateAgySteps(steps, parseAgyTranscript(fullRaw));
+  });
+}
+
+function toolCallsOf(value: unknown): readonly AgyToolCall[] {
+  if (!Array.isArray(value)) return [];
+  const calls: AgyToolCall[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.name === 'string') calls.push({ name: record.name, args: record.args });
+  }
+  return calls;
+}
+
+const stringOrNull = (value: unknown) => (typeof value === 'string' ? value : null);
+
+export function isMissing(error: unknown) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { readonly code?: unknown }).code === 'ENOENT'
+  );
+}

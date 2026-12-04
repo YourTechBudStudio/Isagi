@@ -1,0 +1,634 @@
+/**
+ * The Antigravity worker's turn tracker: one pure step per input, linearised by the worker's single queue. Inputs are
+ * the session's ACP updates, prompt dispatches and answers, `brain/` watcher events, and the results of the effectful
+ * reads and timers the tracker asks for. Outputs are Fluidcast `WorkerEvent`s plus commands for the worker's loop.
+ *
+ * - Text: streamed `agent_message_chunk`s are buffered into one complete `text` per message, flushed at every boundary
+ *   (a thought, a tool call, `usage_update`, the turn's end), since every top-level `text` is one forward message.
+ * - Thinking: one empty marker per stretch per `parentToolUseId`.
+ * - Steering: each prompt is `Consumed` when sent; a superseded prompt's answer (agy answers it at once with
+ *   `end_turn` when a newer one steers the turn) yields no `turnEnd`. The turn ends with the last prompt in flight.
+ * - Turn end: `end_turn` and `refusal` check the root transcript for an unrecovered upstream `ERROR_MESSAGE` (agy
+ *   reports quota and API failures as an ordinary end); `refusal` is agy's quota stop and reads as `usage_limit`.
+ * - Background work: unfinished subagents, plus non-daemon commands and schedules still running when the last
+ *   prompt is answered (agy backgrounds them and wakes the agent when they finish). Other open calls are dropped then,
+ *   so a lost update can never hold the worker. Command-only waits end after a long silence.
+ * - Settling: a seen result, no prompt in flight, no background work, no reply under way and no pending wake. After
+ *   background work ends or a wake reply ends, a short grace lets agy start its reply first.
+ */
+import type { TranscriptEntry, WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
+
+import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
+import type { AgyUpstreamError } from './brain-records.js';
+import type { AgyBrainEvent, AgySubagent } from './brain-watch.js';
+import {
+  childStepsToEntries,
+  initialChildSteps,
+  isStepsCall,
+  isTerminalStatus,
+  mergeToolCall,
+  stepsStatus,
+  subagentAnchor,
+  thinkingMarker,
+  toolCallEntry,
+  toolResultEntry,
+  unplacedStatusParent,
+  unplacedSubagent,
+  type ChildStepsState,
+} from './fluidcast-transcript.js';
+
+/** How long the tracker waits after background work or a wake reply ends before it settles. */
+export const graceMs = 1000;
+/** Extra reads of the root transcript for a hidden upstream error, when a turn ended without any output. */
+export const upstreamRetries = 3;
+export const upstreamRetryMs = 250;
+/** How long a wait on background commands alone lasts with nothing at all reported. */
+export const defaultCommandSilenceMs = 30 * 60 * 1000;
+
+export type TurnInput =
+  | { readonly _tag: 'Update'; readonly update: AcpSessionUpdate }
+  /** A prompt is about to be written; `parentStep` is the root transcript's highest step index now. */
+  | { readonly _tag: 'PromptSent'; readonly id: string; readonly parentStep: number }
+  | { readonly _tag: 'PromptAnswered'; readonly stopReason: string | null }
+  | { readonly _tag: 'Brain'; readonly event: AgyBrainEvent }
+  | {
+      readonly _tag: 'UpstreamChecked';
+      readonly check: number;
+      readonly attempt: number;
+      readonly error: AgyUpstreamError | null;
+    }
+  /**
+   * A grace ran out: whether a wake is pending, and which subagents are unfinished on disk now (the watcher may not
+   * have polled a subagent spawned just before the turn ended).
+   */
+  | {
+      readonly _tag: 'GraceElapsed';
+      readonly grace: number;
+      readonly wakePending: boolean;
+      readonly unfinishedSubagents: readonly string[];
+    }
+  | { readonly _tag: 'SilenceElapsed'; readonly silence: number };
+
+export type TurnCommand =
+  /** Read the root transcript's unrecovered upstream error after `afterStep`, `delayMs` from now. */
+  | {
+      readonly _tag: 'CheckUpstream';
+      readonly check: number;
+      readonly attempt: number;
+      readonly afterStep: number;
+      readonly delayMs: number;
+    }
+  /** After `delayMs`, read pending wakes and unfinished subagents and report `GraceElapsed`. Replaces any earlier grace. */
+  | { readonly _tag: 'StartGrace'; readonly grace: number; readonly delayMs: number }
+  | { readonly _tag: 'CancelGrace' }
+  | { readonly _tag: 'StartSilence'; readonly silence: number; readonly delayMs: number }
+  | { readonly _tag: 'CancelSilence' };
+
+export type TurnOutput = WorkerEvent | TurnCommand;
+
+interface PendingCheck {
+  readonly check: number;
+  /** `end_turn`, `refusal`, or `wake` for a reply agy started on its own. */
+  readonly reason: 'end_turn' | 'refusal' | 'wake';
+  readonly retry: boolean;
+}
+
+/** The tracker's delays; tests shorten them. */
+export interface TurnTiming {
+  readonly graceMs: number;
+  readonly upstreamRetryMs: number;
+  readonly commandSilenceMs: number;
+}
+
+export const defaultTurnTiming: TurnTiming = {
+  graceMs,
+  upstreamRetryMs,
+  commandSilenceMs: defaultCommandSilenceMs,
+};
+
+export interface TurnState {
+  readonly rootSessionId: string;
+  readonly timing: TurnTiming;
+  readonly inFlight: number;
+  /** The root transcript's highest step index when the current busy stretch began. */
+  readonly parentStep: number;
+  /** The main agent's text not yet flushed. */
+  readonly text: string;
+  /** The tag of the last entry emitted per `parentToolUseId`, for one thinking marker per stretch. */
+  readonly lastTag: ReadonlyMap<string | null, TranscriptEntry['_tag']>;
+  /** The main agent's calls without a shown result, fields merged; a call leaves once its result is shown. */
+  readonly calls: ReadonlyMap<string, AcpToolCallFields>;
+  /** Calls shown, for good: a dropped call's late result is shown without showing the call again. */
+  readonly shown: ReadonlySet<string>;
+  /** Shown calls without a result, still part of the running turn. */
+  readonly open: ReadonlySet<string>;
+  /** Calls whose result (or `update_steps` status) was shown. */
+  readonly done: ReadonlySet<string>;
+  /** Commands and schedules still running after the last prompt was answered. */
+  readonly backgroundCalls: ReadonlySet<string>;
+  /** Unfinished subagents, as last read from `brain/`. */
+  readonly unfinishedSubagents: ReadonlySet<string>;
+  /**
+   * Subagents already unfinished when this connection began, with their highest step index then. Their process may be
+   * gone (the TUI was stopped mid-run), so they never report back: they count as background work only once they write
+   * a newer step.
+   */
+  readonly dormantSubagents: ReadonlyMap<string, number>;
+  /** Unfinished subagents that are not dormant: what holds the worker. */
+  readonly activeSubagents: number;
+  readonly reportedBackground: number;
+  readonly anchors: ReadonlyMap<string, string>;
+  readonly announced: ReadonlySet<string>;
+  readonly childSteps: ReadonlyMap<string, ChildStepsState>;
+  /** The main agent wrote text or made a call since the busy stretch began. */
+  readonly mainOutput: boolean;
+  /** agy is replying on its own (a wake), with no prompt in flight. */
+  readonly wakeReply: boolean;
+  /** A wake was already pending when this connection began: ignored until it is seen cleared. */
+  readonly staleWake: boolean;
+  readonly pendingCheck: PendingCheck | null;
+  /** The last upstream check issued; `pendingCheck` names the live one. */
+  readonly lastCheck: number;
+  /** A turn's result was seen and not settled yet. */
+  readonly resultSeen: boolean;
+  readonly settled: boolean;
+  /** The running grace's ID, or 0; `lastGrace` is the last one issued. */
+  readonly activeGrace: number;
+  readonly lastGrace: number;
+  /** The running command-silence timer's ID, or 0; `lastSilence` is the last one issued. */
+  readonly activeSilence: number;
+  readonly lastSilence: number;
+}
+
+export const initialTurnState = (input: {
+  readonly rootSessionId: string;
+  readonly timing?: Partial<TurnTiming> | undefined;
+  /** Subagents unfinished at connect, with their highest step index then (see `dormantSubagents`). */
+  readonly dormantSubagents?: ReadonlyMap<string, number> | undefined;
+  /** A wake was pending at connect (see `staleWake`). */
+  readonly staleWake?: boolean | undefined;
+}): TurnState => ({
+  rootSessionId: input.rootSessionId,
+  timing: { ...defaultTurnTiming, ...input.timing },
+  inFlight: 0,
+  parentStep: -1,
+  text: '',
+  lastTag: new Map(),
+  calls: new Map(),
+  shown: new Set(),
+  open: new Set(),
+  done: new Set(),
+  backgroundCalls: new Set(),
+  unfinishedSubagents: new Set(),
+  dormantSubagents: input.dormantSubagents ?? new Map(),
+  activeSubagents: 0,
+  reportedBackground: 0,
+  anchors: new Map(),
+  announced: new Set(),
+  childSteps: new Map(),
+  mainOutput: false,
+  wakeReply: false,
+  staleWake: input.staleWake ?? false,
+  pendingCheck: null,
+  lastCheck: 0,
+  resultSeen: false,
+  settled: false,
+  activeGrace: 0,
+  lastGrace: 0,
+  activeSilence: 0,
+  lastSilence: 0,
+});
+
+/** A non-daemon command or a schedule: agy backgrounds these and wakes the agent when they finish. */
+export const isBackgroundable = (call: AcpToolCallFields) => {
+  if (call.title === 'Run schedule' || call.title === 'Running schedule') return true;
+  if (call.kind !== 'execute') return false;
+  const input = call.rawInput;
+  const daemon =
+    typeof input === 'object' &&
+    input !== null &&
+    (input as { IsDaemon?: unknown }).IsDaemon === true;
+  return !daemon;
+};
+
+/** One step's working copy: the next state and the outputs, built in order. */
+class Step {
+  state: TurnState;
+  readonly outputs: TurnOutput[] = [];
+  entries = 0;
+
+  constructor(state: TurnState) {
+    this.state = state;
+  }
+
+  set(patch: Partial<TurnState>) {
+    this.state = { ...this.state, ...patch };
+  }
+
+  emit(entry: TranscriptEntry) {
+    if (entry.parentToolUseId === null && entry._tag !== 'text') this.flush();
+    const last = this.state.lastTag.get(entry.parentToolUseId);
+    if (entry._tag === 'thinking' && last === 'thinking') return;
+    this.set({ lastTag: new Map(this.state.lastTag).set(entry.parentToolUseId, entry._tag) });
+    this.outputs.push({ _tag: 'Entry', entry });
+    this.entries++;
+  }
+
+  flush() {
+    const text = this.state.text;
+    if (text === '') return;
+    this.set({ text: '' });
+    if (text.trim() !== '') this.emit({ _tag: 'text', parentToolUseId: null, text });
+  }
+
+  cancelGrace() {
+    if (this.state.activeGrace === 0) return;
+    this.set({ activeGrace: 0 });
+    this.outputs.push({ _tag: 'CancelGrace' });
+  }
+
+  startGrace(delayMs: number) {
+    const grace = this.state.lastGrace + 1;
+    this.set({ activeGrace: grace, lastGrace: grace });
+    this.outputs.push({ _tag: 'StartGrace', grace, delayMs });
+  }
+
+  /** Recounts the subagents that hold the worker from the unfinished and dormant sets. */
+  recountSubagents() {
+    const { unfinishedSubagents, dormantSubagents } = this.state;
+    const active = [...unfinishedSubagents].filter((id) => !dormantSubagents.has(id)).length;
+    this.set({ activeSubagents: active });
+  }
+
+  backgroundCount() {
+    return this.state.activeSubagents + this.state.backgroundCalls.size;
+  }
+
+  reportBackground() {
+    const count = this.backgroundCount();
+    if (count === this.state.reportedBackground) return;
+    this.set({ reportedBackground: count });
+    this.outputs.push({ _tag: 'BackgroundTasks', count });
+  }
+
+  /** Busy: anything that keeps the worker from settling. */
+  busy() {
+    const s = this.state;
+    return s.inFlight > 0 || s.pendingCheck !== null || s.wakeReply || this.backgroundCount() > 0;
+  }
+
+  /** Starts a grace (immediately, or after `graceMs`) when a seen result can settle; else cancels one. */
+  evaluate(delayed: boolean) {
+    if (!this.state.resultSeen || this.busy()) {
+      this.cancelGrace();
+      return;
+    }
+    if (this.state.activeGrace !== 0 && !delayed) return;
+    this.startGrace(delayed ? this.state.timing.graceMs : 0);
+  }
+}
+
+const updateStep = (s: Step, update: AcpSessionUpdate) => {
+  const idle = s.state.inFlight === 0 && s.state.pendingCheck === null;
+  const startsReply = () => {
+    if (!idle || s.state.wakeReply) return;
+    // agy replies on its own (a finished background command, timer or subagent woke it).
+    s.set({ wakeReply: true, settled: false, mainOutput: false });
+    s.cancelGrace();
+  };
+  switch (update.kind) {
+    case 'agent_message_chunk':
+      if (update.text === null || update.text === '') return;
+      startsReply();
+      s.set({ text: s.state.text + update.text, mainOutput: true });
+      return;
+    case 'agent_thought_chunk':
+      startsReply();
+      s.emit(thinkingMarker(null));
+      return;
+    case 'tool_call':
+    case 'tool_call_update': {
+      const id = update.toolCall.toolCallId;
+      if (s.state.done.has(id)) return;
+      const call = mergeToolCall(s.state.calls.get(id), update.toolCall);
+      s.set({ calls: new Map(s.state.calls).set(id, call) });
+      const known = s.state.shown.has(id);
+      if (!known) startsReply();
+      if (isStepsCall(call)) {
+        const status = stepsStatus(call, null);
+        if (status === null) return;
+        s.emit(status);
+        const calls = new Map(s.state.calls);
+        calls.delete(id);
+        s.set({ calls, done: new Set(s.state.done).add(id) });
+        return;
+      }
+      if (!known) {
+        s.emit(toolCallEntry(call, null));
+        s.set({
+          shown: new Set(s.state.shown).add(id),
+          open: new Set(s.state.open).add(id),
+          mainOutput: true,
+        });
+      }
+      if (!isTerminalStatus(call.status)) return;
+      s.emit(toolResultEntry(call, null));
+      const open = new Set(s.state.open);
+      open.delete(id);
+      const backgroundCalls = new Set(s.state.backgroundCalls);
+      const wasBackground = backgroundCalls.delete(id);
+      const calls = new Map(s.state.calls);
+      calls.delete(id);
+      s.set({ open, backgroundCalls, calls, done: new Set(s.state.done).add(id) });
+      if (wasBackground) {
+        s.reportBackground();
+        s.evaluate(true);
+      }
+      return;
+    }
+    case 'usage_update':
+      s.flush();
+      if (s.state.wakeReply && s.state.inFlight === 0) endWakeReply(s);
+      return;
+    case 'user_message_chunk':
+      // agy may echo a prompt; Fluidcast records what it sends itself.
+      s.flush();
+      return;
+    default:
+      return;
+  }
+};
+
+/** A reply agy started on its own ended: its `turnEnd` waits for one read of the root transcript. */
+const endWakeReply = (s: Step) => {
+  const check = s.state.lastCheck + 1;
+  s.set({
+    wakeReply: false,
+    lastCheck: check,
+    pendingCheck: { check, reason: 'wake', retry: false },
+  });
+  s.outputs.push({
+    _tag: 'CheckUpstream',
+    check,
+    attempt: 0,
+    afterStep: s.state.parentStep,
+    delayMs: 0,
+  });
+};
+
+const promptSent = (s: Step, id: string, parentStep: number) => {
+  // A new busy stretch starts a new message. A steering prompt does not: agy's answer to the superseded one marks
+  // where its text ends.
+  if (s.state.inFlight === 0) {
+    s.flush();
+    s.set({ parentStep, mainOutput: false });
+  }
+  s.set({
+    inFlight: s.state.inFlight + 1,
+    // A newer prompt supersedes any result or reply still being finished.
+    pendingCheck: null,
+    wakeReply: false,
+    resultSeen: false,
+    settled: false,
+  });
+  s.cancelGrace();
+  s.outputs.push({ _tag: 'Consumed', ids: [id] });
+};
+
+const promptAnswered = (s: Step, stopReason: string | null) => {
+  const inFlight = Math.max(0, s.state.inFlight - 1);
+  s.set({ inFlight });
+  // agy answers a superseded prompt when the steer takes effect: what it wrote before is one message.
+  s.flush();
+  // Superseded: a newer prompt steers the turn and its answer ends it.
+  if (inFlight > 0) return;
+  // Calls still open now are dropped, except commands and schedules agy carries on in the background.
+  const backgroundCalls = new Set(s.state.backgroundCalls);
+  const calls = new Map(s.state.calls);
+  for (const id of s.state.open) {
+    const call = calls.get(id);
+    if (call !== undefined && isBackgroundable(call) && !isTerminalStatus(call.status)) {
+      backgroundCalls.add(id);
+    } else {
+      // A dropped call's fields go; a late result is built from its own update.
+      calls.delete(id);
+    }
+  }
+  s.set({ open: new Set(), backgroundCalls, calls });
+  s.reportBackground();
+  const reason = stopReason ?? 'end_turn';
+  if (reason === 'end_turn' || reason === 'refusal') {
+    const check = s.state.lastCheck + 1;
+    s.set({
+      lastCheck: check,
+      pendingCheck: {
+        check,
+        reason,
+        retry: reason === 'end_turn' && !s.state.mainOutput,
+      },
+    });
+    s.outputs.push({
+      _tag: 'CheckUpstream',
+      check,
+      attempt: 0,
+      afterStep: s.state.parentStep,
+      delayMs: 0,
+    });
+    return;
+  }
+  endTurn(s, { outcome: reason });
+};
+
+const endTurn = (
+  s: Step,
+  end: { readonly outcome: string; readonly resetsAt?: number | null | undefined },
+) => {
+  s.flush();
+  s.emit({
+    _tag: 'turnEnd',
+    parentToolUseId: null,
+    outcome: end.outcome,
+    ...(end.resetsAt === undefined || end.resetsAt === null ? {} : { resetsAt: end.resetsAt }),
+  });
+  s.set({ pendingCheck: null, resultSeen: true });
+  s.evaluate(false);
+};
+
+const upstreamChecked = (s: Step, input: Extract<TurnInput, { _tag: 'UpstreamChecked' }>) => {
+  const pending = s.state.pendingCheck;
+  if (pending === null || pending.check !== input.check) return;
+  const { error } = input;
+  if (pending.reason === 'refusal') {
+    endTurn(s, { outcome: 'usage_limit', resetsAt: error?.resetsAt });
+    return;
+  }
+  if (error !== null) {
+    endTurn(s, { outcome: error.kind, resetsAt: error.resetsAt });
+    return;
+  }
+  if (pending.retry && input.attempt < upstreamRetries) {
+    s.outputs.push({
+      _tag: 'CheckUpstream',
+      check: pending.check,
+      attempt: input.attempt + 1,
+      afterStep: s.state.parentStep,
+      delayMs: s.state.timing.upstreamRetryMs,
+    });
+    return;
+  }
+  endTurn(s, { outcome: 'success' });
+};
+
+const subagentsChanged = (s: Step, subagents: readonly AgySubagent[]) => {
+  const anchors = new Map(s.state.anchors);
+  for (const subagent of subagents) {
+    anchors.set(
+      subagent.conversationId,
+      subagentAnchor(subagent, s.state.rootSessionId).parentToolUseId,
+    );
+  }
+  s.set({ anchors });
+  for (const subagent of subagents) {
+    if (s.state.announced.has(subagent.conversationId)) continue;
+    s.set({ announced: new Set(s.state.announced).add(subagent.conversationId) });
+    if (subagentAnchor(subagent, s.state.rootSessionId).placed) continue;
+    s.emit({
+      _tag: 'status',
+      parentToolUseId: unplacedStatusParent(subagent, (id) =>
+        id === s.state.rootSessionId ? undefined : anchors.get(id),
+      ),
+      text: unplacedSubagent,
+    });
+  }
+  const before = s.backgroundCount();
+  s.set({
+    unfinishedSubagents: new Set(
+      subagents.flatMap((subagent) => (subagent.finished ? [] : [subagent.conversationId])),
+    ),
+  });
+  s.recountSubagents();
+  s.reportBackground();
+  if (s.backgroundCount() > 0) s.cancelGrace();
+  else if (before > 0) s.evaluate(true);
+};
+
+const subagentSteps = (s: Step, event: Extract<AgyBrainEvent, { _tag: 'SubagentSteps' }>) => {
+  const { subagent } = event;
+  const parentToolUseId =
+    s.state.anchors.get(subagent.conversationId) ??
+    subagentAnchor(subagent, s.state.rootSessionId).parentToolUseId;
+  const known = event.rebased ? undefined : s.state.childSteps.get(subagent.conversationId);
+  const [next, entries] = childStepsToEntries(known ?? initialChildSteps, event.steps, {
+    conversationId: subagent.conversationId,
+    parentToolUseId,
+  });
+  s.set({ childSteps: new Map(s.state.childSteps).set(subagent.conversationId, next) });
+  for (const entry of entries) s.emit(entry);
+  // A dormant subagent that writes a newer step is running after all: it holds the worker from now on.
+  const dormantAt = s.state.dormantSubagents.get(subagent.conversationId);
+  if (
+    dormantAt !== undefined &&
+    (event.rebased || event.steps.some((item) => (item.stepIndex ?? -1) > dormantAt))
+  ) {
+    const dormantSubagents = new Map(s.state.dormantSubagents);
+    dormantSubagents.delete(subagent.conversationId);
+    s.set({ dormantSubagents });
+    s.recountSubagents();
+    s.reportBackground();
+    if (s.backgroundCount() > 0) s.cancelGrace();
+  }
+};
+
+const silence = (s: Step, activity: boolean) => {
+  const wanted =
+    s.state.backgroundCalls.size > 0 && s.state.activeSubagents === 0 && s.state.inFlight === 0;
+  if (!wanted) {
+    if (s.state.activeSilence !== 0) {
+      s.set({ activeSilence: 0 });
+      s.outputs.push({ _tag: 'CancelSilence' });
+    }
+    return;
+  }
+  if (s.state.activeSilence !== 0 && !activity) return;
+  const next = s.state.lastSilence + 1;
+  s.set({ activeSilence: next, lastSilence: next });
+  s.outputs.push({ _tag: 'StartSilence', silence: next, delayMs: s.state.timing.commandSilenceMs });
+};
+
+/**
+ * One input: the next state and its outputs, in order. Entries first within each change; `Settled` only from a
+ * grace that elapsed with nothing pending.
+ */
+export function step(
+  state: TurnState,
+  input: TurnInput,
+): readonly [TurnState, readonly TurnOutput[]] {
+  const s = new Step(state);
+  const wasSettled = state.settled;
+  let activity = false;
+  switch (input._tag) {
+    case 'Update':
+      activity = true;
+      updateStep(s, input.update);
+      break;
+    case 'PromptSent':
+      promptSent(s, input.id, input.parentStep);
+      break;
+    case 'PromptAnswered':
+      promptAnswered(s, input.stopReason);
+      break;
+    case 'UpstreamChecked':
+      upstreamChecked(s, input);
+      break;
+    case 'Brain':
+      activity = true;
+      if (input.event._tag === 'Subagents') {
+        subagentsChanged(s, input.event.subagents);
+      } else subagentSteps(s, input.event);
+      break;
+    case 'GraceElapsed':
+      if (input.grace === 0 || input.grace !== s.state.activeGrace) break;
+      s.set({ activeGrace: 0 });
+      const unseen = input.unfinishedSubagents.filter((id) => !s.state.unfinishedSubagents.has(id));
+      if (unseen.length > 0) {
+        // Subagents the watcher has not reported yet: they hold the worker until it reports them finished.
+        s.set({ unfinishedSubagents: new Set([...s.state.unfinishedSubagents, ...unseen]) });
+        s.recountSubagents();
+        s.reportBackground();
+      }
+      // A wake left pending from before this connection is not one agy will act on for it, until it clears.
+      if (!input.wakePending) s.set({ staleWake: false });
+      if (!s.state.resultSeen || s.busy()) break;
+      if (input.wakePending && !s.state.staleWake) {
+        // agy will wake the agent: wait for its reply, looking again after a grace.
+        s.startGrace(s.state.timing.graceMs);
+        break;
+      }
+      s.set({ resultSeen: false, settled: true });
+      s.outputs.push({ _tag: 'Settled' });
+      break;
+    case 'SilenceElapsed': {
+      if (input.silence === 0 || input.silence !== s.state.activeSilence) break;
+      s.set({ activeSilence: 0 });
+      const dropped = s.state.backgroundCalls.size;
+      if (dropped === 0 || s.state.activeSubagents > 0 || s.state.inFlight > 0) break;
+      s.set({ backgroundCalls: new Set() });
+      s.emit({
+        _tag: 'status',
+        parentToolUseId: null,
+        text: `Stopped waiting for ${dropped === 1 ? 'a background command' : `${dropped} background commands`}: agy reported nothing for ${Math.round(s.state.timing.commandSilenceMs / 60_000)} minutes.`,
+      });
+      s.reportBackground();
+      s.set({ resultSeen: true });
+      s.evaluate(false);
+      break;
+    }
+  }
+  // Entries after a settle (a subagent's late steps): settle again once nothing else is pending.
+  if (wasSettled && s.entries > 0 && !s.state.wakeReply) {
+    s.set({ settled: false, resultSeen: true });
+    s.evaluate(false);
+  }
+  silence(s, activity);
+  return [s.state, s.outputs];
+}

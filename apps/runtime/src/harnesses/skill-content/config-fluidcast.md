@@ -1,6 +1,6 @@
 # Fluidcast voice mode
 
-The `fluidcast` section of the global config lets a Claude Code or Codex agent pane switch from its terminal to Fluidcast, a voice-and-visual player that talks through the same native agent conversation. Providers, fields and limits are in the [schema](config-global.schema.ts).
+The `fluidcast` section of the global config lets a Claude Code, Codex or Antigravity agent pane switch from its terminal to Fluidcast, a voice-and-visual player that talks through the same native agent conversation. Providers, fields and limits are in the [schema](config-global.schema.ts).
 
 A hosted setup, with a cheaper model for summaries:
 
@@ -49,4 +49,4 @@ fluidcast:
 
 Model names are examples. Prefer `env.NAME` keys; Isagi reads them from the user's login-shell environment when it starts.
 
-The pane's harness must be enabled under `harnesses` and launchable. A voice session lives in runtime memory only: leaving a pane pauses it, and restarting Isagi ends every voice session and returns the pane to its terminal with the native conversation kept. For Claude Code, attaching reads Claude's session files with the runtime's own environment, so a `CLAUDE_CONFIG_DIR` set only in the login shell is not seen and continuing a conversation stored under it can fail.
+The pane's harness must be enabled under `harnesses` and launchable. A voice session lives in runtime memory only: leaving a pane pauses it, and restarting Isagi ends every voice session and returns the pane to its terminal with the native conversation kept. For Claude Code, attaching reads Claude's session files with the runtime's own environment, so a `CLAUDE_CONFIG_DIR` set only in the login shell is not seen and continuing a conversation stored under it can fail. For Antigravity, voice runs the user's own signed-in `agy` in `auto` mode, so a voice session fails to start when agy does not offer `auto` mode for the account; any approval or question agy still asks is declined.

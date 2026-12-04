@@ -252,10 +252,22 @@ export interface TerminalDriver {
   readonly ignoreReport?: (report: ParsedReport) => boolean;
 }
 
+/** What the Antigravity SDK driver gives its worker: Isagi's own worker type, so declared here rather than in the SDK. */
+export interface AntigravityWorkerOptions {
+  /** The canonical working directory. */
+  readonly cwd: string;
+  /** The resolved `agy` binary, run as `agy acp`. */
+  readonly executable: string;
+  /** agy's complete environment. */
+  readonly environment: NodeJS.ProcessEnv;
+}
+
 /** The Fluidcast worker factories, injected so tests can pass fakes. */
 export interface SdkWorkerFactories {
   readonly claude: typeof claudeWorker;
   readonly codex: typeof codexWorker;
+  /** Test seam: the Antigravity driver uses its own worker unless this is given. */
+  readonly antigravity?: ((options: AntigravityWorkerOptions) => WorkerType) | undefined;
 }
 
 export interface SdkWorkerContext {
