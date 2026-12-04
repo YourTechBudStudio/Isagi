@@ -1049,7 +1049,58 @@ test('a legacy v1 marker resumes its seed, and a v1 null seed relaunches fresh',
   assert.equal(await resumedAfterRestart('pi', ({ directory }) => writeV1(directory, null)), null);
 });
 
-test('restore leaves an OpenCode pane failed with harness_unavailable, asking no plan and launching nothing', async () => {
+test('restore leaves the pane of a harness the roster does not know failed with harness_unavailable, asking no plan and launching nothing', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-restore-unknown-harness-'));
+  const world = {
+    ptyLaunches: [] as LaunchPtyProcessInput[],
+    harnessLaunches: [] as HarnessLaunchRecord[],
+    resumePlans: [] as number[],
+  };
+  try {
+    // The integration fixture, with its restorable agent's harness one this runtime does not know: every roster
+    // harness is implemented, so this is how the generic unavailable path is reached.
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* seedRestoreIntegrationRows;
+        yield* (yield* RuntimeDatabase).use('test_make_agent_unknown_harness', (db) =>
+          db
+            .update(agentSessions)
+            .set({ harness: 'gemini' as unknown as AgentHarness })
+            .where(eq(agentSessions.id, 10))
+            .run(),
+        );
+      }).pipe(Effect.provide(sessionDataLayer(dataRoot))),
+    );
+    const logs = await captureStartupLogs(() =>
+      Effect.runPromise(
+        Effect.void.pipe(Effect.provide(realRestoreLayer(dataRoot, world)), Effect.scoped),
+      ),
+    );
+    const refused = logs.warn.find(
+      ([, data]) => (data as { readonly sessionId?: unknown }).sessionId === 10,
+    )?.[1] as Record<string, unknown> | undefined;
+    assert.equal(refused?.outcome, 'failed');
+    assert.equal(refused?.errorReason, 'harness_unavailable');
+    assert.match(String(refused?.message), /harness_unavailable/);
+    assert.equal(world.resumePlans.includes(10), false, 'refused before any plan');
+    assert.deepEqual(
+      world.harnessLaunches.map((launch) => launch.agentSessionId),
+      [],
+    );
+    // The terminal still restores, and restore completes with its summary.
+    assert.deepEqual(
+      world.ptyLaunches.map((launch) => launch.command),
+      ['bash'],
+    );
+    const summary = logs.info.at(-1)?.[1] as Record<string, number> | undefined;
+    assert.equal(summary?.failed, 1);
+    assert.equal(summary?.relaunched, 1);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('restore relaunches an OpenCode pane through the shared resume path', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-restore-opencode-'));
   const world = {
     ptyLaunches: [] as LaunchPtyProcessInput[],
@@ -1075,25 +1126,15 @@ test('restore leaves an OpenCode pane failed with harness_unavailable, asking no
         Effect.void.pipe(Effect.provide(realRestoreLayer(dataRoot, world)), Effect.scoped),
       ),
     );
-    const opencode = logs.warn.find(
-      ([, data]) => (data as { readonly sessionId?: unknown }).sessionId === 10,
-    )?.[1] as Record<string, unknown> | undefined;
-    assert.equal(opencode?.outcome, 'failed');
-    assert.equal(opencode?.errorReason, 'harness_unavailable');
-    assert.match(String(opencode?.message), /harness_unavailable/);
-    assert.equal(world.resumePlans.includes(10), false, 'refused before any plan');
+    assert.equal(
+      logs.warn.some(([, data]) => (data as { readonly sessionId?: unknown }).sessionId === 10),
+      false,
+    );
+    assert.equal(world.resumePlans.includes(10), true, 'asked for a resume plan');
     assert.deepEqual(
       world.harnessLaunches.map((launch) => launch.agentSessionId),
-      [],
+      [10],
     );
-    // The terminal still restores, and restore completes with its summary.
-    assert.deepEqual(
-      world.ptyLaunches.map((launch) => launch.command),
-      ['bash'],
-    );
-    const summary = logs.info.at(-1)?.[1] as Record<string, number> | undefined;
-    assert.equal(summary?.failed, 1);
-    assert.equal(summary?.relaunched, 1);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

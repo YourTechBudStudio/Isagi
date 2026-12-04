@@ -32,10 +32,7 @@ const optionalHarnessPolicyEntry = Schema.optional(runtimeHarnessPolicyEntrySche
 // typecheck if the keys drift from the roster in either direction.
 export const runtimeHarnessPolicySchema = Schema.Struct({
   pi: optionalHarnessPolicyEntry,
-  opencode: Schema.optional(runtimeHarnessPolicyEntrySchema).annotate({
-    description:
-      'OpenCode. Accepted so saved configuration keeps loading, but OpenCode is not available in this version of Isagi: enabling it starts no sessions, and Isagi Docs is not installed for it.',
-  }),
+  opencode: optionalHarnessPolicyEntry,
   claude: optionalHarnessPolicyEntry,
   codex: optionalHarnessPolicyEntry,
   antigravity: optionalHarnessPolicyEntry,

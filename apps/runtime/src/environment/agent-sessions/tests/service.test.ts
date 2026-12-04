@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import { Effect, Layer, Result } from 'effect';
 
+import type { AgentHarness } from '@isagi/shared/contracts';
+
 import { makeFakeFluidcastSessions } from '../../../fluidcast/testing.js';
 import {
   AgentObservations,
@@ -601,8 +603,10 @@ function ptyProcess(input: {
 }
 
 test('an unavailable harness is refused before any resume plan, and a new session for it is never created', async () => {
+  // Every roster harness is implemented, so the unavailable path is reached through an ID the roster does not know.
+  const unknown = 'gemini' as unknown as AgentHarness;
   const state = mutableAgentSession({ activePtyProcessId: null, activePtyProcess: null });
-  state.session = { ...state.session, harness: 'opencode' };
+  state.session = { ...state.session, harness: unknown };
   const launchInputs: RecordedLaunchInput[] = [];
   const ptyLaunches: Array<{ command: string; args: readonly string[]; cwd: string }> = [];
   const createCalls: number[] = [];
@@ -611,7 +615,7 @@ test('an unavailable harness is refused before any resume plan, and a new sessio
       const service = yield* AgentSessionService;
       const launch = yield* Effect.flip(service.ensureActivePtyProcess(10));
       const created = yield* Effect.flip(
-        service.startFresh({ worktreeId: 1, harness: 'opencode', cwd: '/repo/isagi' }),
+        service.startFresh({ worktreeId: 1, harness: unknown, cwd: '/repo/isagi' }),
       );
       return { launch, created };
     }).pipe(Effect.provide(testLayer({ state, launchInputs, ptyLaunches, createCalls }))),

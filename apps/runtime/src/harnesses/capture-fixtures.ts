@@ -1,6 +1,7 @@
 /**
  * Test support: replays the committed capture fixtures (`<harness>/fixtures/`) through a driver's `observe`, the
- * shared reducer and `liveStateFromReports`. Not exported from the module index.
+ * shared reducer and `liveStateFromObservations` (admission reads the same observations). Not exported from the module
+ * index.
  */
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ import type {
 import { noCapture } from './contract.js';
 import { ptyIncarnation } from './incarnation.js';
 import { sessionFolder, type SessionFolder } from './ledger.js';
-import { liveStateFromReports } from './observation/program-status.js';
+import { liveStateFromObservations } from './observation/program-status.js';
 import { decodeProgramStatusLine } from './observation/records.js';
 import { reduceIncarnation, type IncarnationState } from './observation/reduce.js';
 
@@ -76,12 +77,7 @@ export function replayTerminal(
   return {
     result,
     state: reduceIncarnation(result.observations, live),
-    live: liveStateFromReports(
-      lines,
-      capture,
-      driver.readiness(lines, capture),
-      driver.ignoreReport,
-    ),
+    live: liveStateFromObservations(result.observations, capture, driver.readiness(lines, capture)),
   };
 }
 
@@ -115,10 +111,7 @@ export function appendHookRecord(
   },
 ) {
   appendFileSync(
-    join(
-      folder.directory,
-      `${Buffer.from(record.harnessSessionId, 'utf8').toString('hex')}.harness.jsonl`,
-    ),
+    hookLedgerFile(folder, record.harnessSessionId),
     `${JSON.stringify({
       schemaVersion: 1,
       recordedAt: record.recordedAt,
@@ -130,5 +123,39 @@ export function appendHookRecord(
       nativeEvent: record.nativeEvent,
       event: record.event ?? {},
     })}\n`,
+  );
+}
+
+/**
+ * Appends every record of `<harness>/fixtures/<scenario>.harness.jsonl` (complete ledger envelopes, all sessions mixed,
+ * in capture order) to its native ID's ledger file in `folder`, unchanged, as the harness's hook or plugin would have.
+ */
+export function installFixtureLedger(
+  folder: Pick<SessionFolder, 'directory'>,
+  harness: AgentHarness,
+  scenario: string,
+) {
+  installLedgerFile(folder, join(fixturesDirectory(harness), `${scenario}.harness.jsonl`));
+}
+
+/** `installFixtureLedger` for any file of ledger envelopes; throws on a line with no `harnessSessionId`. */
+export function installLedgerFile(folder: Pick<SessionFolder, 'directory'>, path: string) {
+  const lines = readFileSync(path, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim());
+  for (const line of lines) {
+    const id = (JSON.parse(line) as { readonly harnessSessionId?: unknown }).harnessSessionId;
+    if (typeof id !== 'string' || id === '') {
+      throw new Error(`Ledger line has no harnessSessionId: ${line}`);
+    }
+    appendFileSync(hookLedgerFile(folder, id), `${line}\n`);
+  }
+}
+
+/** A native ID's hook-ledger file: `<hex(harnessSessionId)>.harness.jsonl`, as hook scripts and plugins name it. */
+function hookLedgerFile(folder: Pick<SessionFolder, 'directory'>, harnessSessionId: string) {
+  return join(
+    folder.directory,
+    `${Buffer.from(harnessSessionId, 'utf8').toString('hex')}.harness.jsonl`,
   );
 }

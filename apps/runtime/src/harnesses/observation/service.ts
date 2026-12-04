@@ -29,6 +29,7 @@ import {
   type Observation,
   type ObservationResult,
   type ObservedSession,
+  type Observe,
   type RecordedReport,
   type RecordedSdkLine,
   type ResumePlan,
@@ -42,7 +43,7 @@ import {
 } from '../observation-targets.js';
 import { implementation } from '../roster.js';
 import type { ConversationMessage } from '../types.js';
-import { liveStateFromReports } from './program-status.js';
+import { liveStateFromObservations } from './program-status.js';
 import { programStatusTail, readAllSdkLines, sdkEventsTail, type RuntimeTail } from './records.js';
 import { compareTimes, reduceIncarnation, type IncarnationState } from './reduce.js';
 import { decideResumePlan } from './resume.js';
@@ -99,6 +100,12 @@ interface IncarnationEntry {
   gapsChanged: boolean;
   /** How many of this incarnation's filed lines the cached state was computed from; -1 before the first. */
   observedLines: number;
+  /**
+   * The liveness the cached result and state were computed for. Admission observes as live and refresh as its target
+   * says, so the cache keys on this, not on `live`.
+   */
+  observedLive: boolean;
+  /** Whether the last refresh found this the live incarnation: drives wake-watching. Set only by refresh. */
   live: boolean;
   /** How many times `observe` ran: the cost a live refresh is meant to keep proportionate. */
   observeRuns: number;
@@ -343,6 +350,7 @@ export const makeAgentObservationsContextWith = (options: { readonly periodicPol
         inMemoryGaps: [],
         gapsChanged: false,
         observedLines: -1,
+        observedLive: false,
         live: false,
         observeRuns: 0,
       };
@@ -441,6 +449,84 @@ export const makeAgentObservationsContextWith = (options: { readonly periodicPol
       );
 
     /**
+     * The one way an incarnation is observed, shared by refresh and admission: polls its observer's native sources
+     * when anything could have changed, re-runs `observe` and the reducer when something did, and caches the result
+     * on `state`. `poll` is stateful (`changed` reports what changed since the previous poll), so every caller must
+     * keep what it observed here; publishing stays with refresh, which rebuilds the view from the cached state.
+     * `snapshot` is the live capture of a live terminal incarnation, else null. Returns the incarnation's degradations.
+     */
+    const observeIncarnation = (
+      entry: SessionEntry,
+      incarnation: Incarnation,
+      state: IncarnationEntry,
+      driver: { readonly observe: Observe },
+      input: {
+        readonly mode: 'live' | 'fresh';
+        readonly baseline: boolean;
+        readonly live: boolean;
+        readonly snapshot: ProgramStatusSnapshot | null;
+      },
+    ): Effect.Effect<readonly Degraded[]> =>
+      Effect.gen(function* () {
+        const { mode, baseline, live, snapshot } = input;
+        const currentMillis = yield* Clock.currentTimeMillis;
+        const pendingLoss = snapshot !== null ? snapshot.pendingLoss : 0;
+        const filed = filedLines(entry, incarnation);
+        const due =
+          state.result.recheckAt !== undefined &&
+          currentMillis >= Date.parse(state.result.recheckAt);
+        const mustPoll =
+          mode === 'fresh' ||
+          baseline ||
+          live ||
+          state.observedLive !== live ||
+          filed !== state.observedLines ||
+          state.woke ||
+          state.gapsChanged ||
+          due;
+        if (!mustPoll) return state.result.degraded;
+        state.observer ??= driver.observe(entry.session, incarnation, entry.folder);
+        const poll = yield* state.observer.poll;
+        const stale =
+          mode === 'fresh' ||
+          baseline ||
+          filed !== state.observedLines ||
+          poll.changed ||
+          JSON.stringify(poll.unreadable) !== JSON.stringify(state.unreadable) ||
+          pendingLoss !== state.pendingLoss ||
+          state.observedLive !== live ||
+          due ||
+          state.woke ||
+          state.gapsChanged;
+        state.unreadable = poll.unreadable;
+        state.woke = false;
+        if (stale) {
+          state.observeRuns += 1;
+          state.result = poll.observe({
+            programStatus: entry.reports.get(incarnation) ?? [],
+            sdk: entry.sdkLines.get(incarnation) ?? [],
+            live,
+            capture:
+              snapshot !== null
+                ? { pendingLoss: snapshot.pendingLoss, capturedAt: snapshot.at }
+                : noCapture,
+            folder: entry.folder,
+          });
+          const gaps: Observation[] = state.inMemoryGaps.map((gap) => ({
+            _tag: 'Gap',
+            at: gap.at,
+            lost: gap.lost,
+          }));
+          state.state = reduceIncarnation([...state.result.observations, ...gaps], live);
+          state.observedLines = filed;
+          state.observedLive = live;
+          state.gapsChanged = false;
+          state.pendingLoss = pendingLoss;
+        }
+        return state.result.degraded;
+      });
+
+    /**
      * One session's pass (program design §8.4). Runs under the session's semaphore, and reads its target there: a
      * target read before the lock may be older than a pass that ran meanwhile, and applying it would undo that pass.
      */
@@ -506,7 +592,6 @@ export const makeAgentObservationsContextWith = (options: { readonly periodicPol
         const baseline = !entry.initialized || entry.rebased;
 
         if (liveIncarnation !== null) incarnationFor(entry, liveIncarnation);
-        const currentMillis = yield* Clock.currentTimeMillis;
         const degraded: Degraded[] = [...entry.tailDegraded];
 
         for (const [incarnation, state] of entry.incarnations) {
@@ -521,62 +606,14 @@ export const makeAgentObservationsContextWith = (options: { readonly periodicPol
             });
             continue;
           }
-          const pendingLoss = live && snapshot !== null ? snapshot.pendingLoss : 0;
-          const filed = filedLines(entry, incarnation);
-          const due =
-            state.result.recheckAt !== undefined &&
-            currentMillis >= Date.parse(state.result.recheckAt);
-          const mustPoll =
-            mode === 'fresh' ||
-            baseline ||
-            live ||
-            state.live !== live ||
-            filed !== state.observedLines ||
-            state.woke ||
-            state.gapsChanged ||
-            due;
-          if (!mustPoll) {
-            degraded.push(...state.result.degraded);
-            continue;
-          }
-          state.observer ??= driver.observe(entry.session, incarnation, entry.folder);
-          const poll = yield* state.observer.poll;
-          const stale =
-            mode === 'fresh' ||
-            baseline ||
-            filed !== state.observedLines ||
-            poll.changed ||
-            JSON.stringify(poll.unreadable) !== JSON.stringify(state.unreadable) ||
-            pendingLoss !== state.pendingLoss ||
-            state.live !== live ||
-            due ||
-            state.woke ||
-            state.gapsChanged;
-          state.unreadable = poll.unreadable;
-          state.woke = false;
-          if (stale) {
-            state.observeRuns += 1;
-            state.result = poll.observe({
-              programStatus: entry.reports.get(incarnation) ?? [],
-              sdk: entry.sdkLines.get(incarnation) ?? [],
+          degraded.push(
+            ...(yield* observeIncarnation(entry, incarnation, state, driver, {
+              mode,
+              baseline,
               live,
-              capture:
-                live && snapshot !== null
-                  ? { pendingLoss: snapshot.pendingLoss, capturedAt: snapshot.at }
-                  : noCapture,
-              folder: entry.folder,
-            });
-            const gaps: Observation[] = state.inMemoryGaps.map((gap) => ({
-              _tag: 'Gap',
-              at: gap.at,
-              lost: gap.lost,
-            }));
-            state.state = reduceIncarnation([...state.result.observations, ...gaps], live);
-            state.observedLines = filed;
-            state.gapsChanged = false;
-            state.pendingLoss = pendingLoss;
-          }
-          degraded.push(...state.result.degraded);
+              snapshot: live ? snapshot : null,
+            })),
+          );
           state.live = live;
           if (live) yield* startWake(entry, state);
           else yield* stopWake(state);
@@ -863,21 +900,29 @@ export const makeAgentObservationsContextWith = (options: { readonly periodicPol
             } satisfies TerminalAdmission;
           }
           ownerByPty.set(ptyProcessId, session.id);
-          // Filing the lines is enough: they make their incarnation stale, so the next refresh re-observes and
-          // publishes them.
           yield* advanceProgramStatus(entry, snapshot?.durableBytes);
-          const lines = entry.reports.get(ptyIncarnation(ptyProcessId)) ?? [];
+          // Admission answers from the harness's observations (program design §3.2.8), through the same path as
+          // refresh. It caches what it observed and publishes nothing: the next refresh rebuilds the view from that
+          // cached state and publishes it. `state.live`, `initialized` and `rebased` stay refresh's to set.
+          const incarnation = ptyIncarnation(ptyProcessId);
+          const state = incarnationFor(entry, incarnation);
+          yield* observeIncarnation(entry, incarnation, state, terminal, {
+            mode: 'live',
+            baseline: !entry.initialized || entry.rebased,
+            live: true,
+            snapshot,
+          });
+          const lines = entry.reports.get(incarnation) ?? [];
           const capture =
             snapshot === null
               ? noCapture
               : { pendingLoss: snapshot.pendingLoss, capturedAt: snapshot.at };
           return {
             snapshot,
-            live: liveStateFromReports(
-              lines,
+            live: liveStateFromObservations(
+              state.result.observations,
               capture,
               terminal.readiness(lines, capture),
-              terminal.ignoreReport,
             ),
           } satisfies TerminalAdmission;
         }),
@@ -970,8 +1015,10 @@ export class AgentObservations extends Context.Service<
     /** Read fresh at launch time from the marker, `sdk-events.jsonl` and the harness's identity sources. */
     readonly resumePlan: (session: ObservedSession) => Effect.Effect<ResumePlan>;
     /**
-     * The receiving PTY's capture snapshot and live state, from that PTY's lines only. It reduces and publishes
-     * nothing; callers hold the agent lock, and this takes the session semaphore after it.
+     * The receiving PTY's capture snapshot and live state, from that PTY's incarnation only. Each call files its new
+     * lines, polls the harness observer's native sources and, when anything changed, re-observes and reduces the
+     * incarnation as live, caching the result for the next refresh; it publishes nothing. Callers hold the agent lock,
+     * and this takes the session semaphore after it. `admitPrompt` calls it every poll while it waits for readiness.
      */
     readonly terminalAdmission: (
       session: ObservedSession,

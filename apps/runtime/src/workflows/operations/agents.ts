@@ -9,6 +9,7 @@ import {
   type AgentObservations,
   type HarnessPrompt,
   type Incarnation,
+  type OpenCodeLaunchOptions,
   type TurnRef,
 } from '../../harnesses/index.js';
 import { describeOperationalCause, diagnosticPhase } from '../../platform/diagnostics/index.js';
@@ -79,6 +80,7 @@ export function spawnAgentSession(
     readonly harness: WorkflowAgentHarness;
     readonly model?: string | undefined;
     readonly effort?: string | undefined;
+    readonly opencode?: OpenCodeLaunchOptions | undefined;
     readonly prompt: HarnessPrompt;
     /** Called once the pane and session exist, so the operation log can name them early. */
     readonly onCreated: (created: {
@@ -217,6 +219,7 @@ function startSpawnedSession(
       deps.agents.ensureActivePtyProcess(agentSessionId, {
         model: input.model,
         effort: input.effort,
+        opencode: input.opencode,
       }),
     );
     ownership.ptyProcessId = ptyProcessId;

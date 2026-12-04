@@ -1,7 +1,7 @@
 /**
- * The runtime roster (program design §5.2): one entry per `AgentHarness`, `null` for a harness that is not
- * available in this version. An unavailable harness's ID, config and data stay decodable; every launch path refuses
- * it, and an ID this runtime does not know at all is refused the same way.
+ * The runtime roster (program design §5.2): one entry per `AgentHarness`, or `null` for a harness that is not
+ * available in this version. An unavailable harness's ID, config and data stay decodable while every launch path
+ * refuses it, and an ID this runtime does not know at all is refused the same way.
  */
 import type { WorkflowAgentHarness } from '@yourtechbudstudio/isagi-workflow-sdk';
 
@@ -12,11 +12,12 @@ import { claudeHarness } from './claude/harness.js';
 import { codexHarness } from './codex/harness.js';
 import type { Harness, HeadlessParse } from './contract.js';
 import type { HarnessInput, HarnessPrompt } from './input.js';
+import { openCodeHarness } from './opencode/harness.js';
 import { piHarness } from './pi/harness.js';
 
 export const harnesses = {
   pi: piHarness,
-  opencode: null,
+  opencode: openCodeHarness,
   claude: claudeHarness,
   codex: codexHarness,
   antigravity: antigravityHarness,

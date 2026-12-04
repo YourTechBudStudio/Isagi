@@ -58,8 +58,17 @@ const placedSurface = {
   ],
 } as unknown as SurfaceDetail;
 
-function spawnWith(outcome: StopUnlessPlacedOutcome) {
+function spawnWith(
+  outcome: StopUnlessPlacedOutcome,
+  launch: Pick<
+    Parameters<typeof spawnAgentSession>[1],
+    'harness' | 'model' | 'effort' | 'opencode'
+  > = {
+    harness: 'claude',
+  },
+) {
   const decisions: Array<{ readonly agentSessionId: number; readonly ptyProcessId: number }> = [];
+  const launches: Array<{ readonly agentSessionId: number; readonly options: unknown }> = [];
   const deletedPanes: number[] = [];
   const reads = [Effect.succeed(emptySurface), Effect.succeed(placedSurface)];
   const deps = {
@@ -70,7 +79,11 @@ function spawnWith(outcome: StopUnlessPlacedOutcome) {
         Effect.sync(() => deletedPanes.push(input.paneId)),
     },
     agents: {
-      ensureActivePtyProcess: () => Effect.succeed(42),
+      ensureActivePtyProcess: (agentSessionId: number, options: unknown) =>
+        Effect.sync(() => {
+          launches.push({ agentSessionId, options });
+          return 42;
+        }),
       requireTerminalMode: () => Effect.succeed(1),
       get: () => Effect.succeed({ cwd: '/repo' }),
       stopUnlessPlaced: (input: {
@@ -89,13 +102,26 @@ function spawnWith(outcome: StopUnlessPlacedOutcome) {
       spawnAgentSession(deps, {
         worktreeId: 1,
         surfaceId: 3,
-        harness: 'claude',
+        ...launch,
         prompt: { invocations: [], text: 'Review the change.' },
         onCreated: () => Effect.void,
       }),
     ),
-  ).then((result) => ({ result, decisions, deletedPanes }));
+  ).then((result) => ({ result, decisions, deletedPanes, launches }));
 }
+
+test("spawn launches the session's process with the model, effort and OpenCode options it was given", async () => {
+  const { launches } = await spawnWith(
+    { kind: 'stopped' },
+    { harness: 'opencode', model: 'openai/gpt-5', effort: 'high', opencode: { agent: 'plan' } },
+  );
+  assert.deepEqual(launches, [
+    {
+      agentSessionId: 5,
+      options: { model: 'openai/gpt-5', effort: 'high', opencode: { agent: 'plan' } },
+    },
+  ]);
+});
 
 test('spawn asks the session domain to stop its process unless the session is placed', async () => {
   const { decisions } = await spawnWith({ kind: 'stopped' });

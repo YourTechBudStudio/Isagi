@@ -1,0 +1,5 @@
+{"sentAt":"2026-12-03T17:17:40.614Z","action":"paste","text":"MOCK:TOOL shell {\"command\":\"sleep 10; echo done\",\"background\":true,\"description\":\"bg sleep\"}"}
+{"sentAt":"2026-12-03T17:17:40.866Z","action":"key enter \\r"}
+{"sentAt":"2026-12-03T17:17:41.662Z","action":"paste","text":"MOCK:TEXT second reply"}
+{"sentAt":"2026-12-03T17:17:41.914Z","action":"key enter \\r"}
+{"sentAt":"2026-12-03T17:17:55.201Z","action":"key ctrl+c"}

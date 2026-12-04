@@ -106,5 +106,6 @@ export {
   type SubgraphResult,
   type WaitDeclaration,
   type WorkflowHeadlessAgentInput,
+  type WorkflowOpenCodeOptions,
   type WorkflowWaitKind,
 } from './operations.js';

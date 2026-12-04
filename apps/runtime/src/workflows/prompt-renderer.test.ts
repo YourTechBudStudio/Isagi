@@ -82,13 +82,22 @@ test('composes ordered skills and preserves a present prompt verbatim', () => {
 });
 
 test('an unavailable harness renders a plain prompt and refuses modifiers', () => {
-  assert.equal(render('opencode', { prompt: 'task' }), 'task');
+  // Every roster harness is implemented, so the unavailable path is reached through an ID the roster does not know.
+  const unknown = 'gemini' as unknown as AgentHarness;
+  assert.equal(render(unknown, { prompt: 'task' }), 'task');
   assert.throws(
-    () => render('opencode', { modifiers: [{ kind: 'skill', name: 'review' }] }),
+    () => render(unknown, { modifiers: [{ kind: 'skill', name: 'review' }] }),
     (error) =>
       error instanceof WorkflowPromptInputError &&
       error.reason === 'invalid_modifier' &&
       /not available in this version/.test(error.message),
+  );
+});
+
+test('OpenCode renders skills and commands as slash invocations', () => {
+  assert.equal(
+    render('opencode', { modifiers: [{ kind: 'skill', name: 'review' }], prompt: 'task' }),
+    '/review task',
   );
 });
 

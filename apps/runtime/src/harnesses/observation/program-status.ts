@@ -149,35 +149,79 @@ export function reportObservations(
 }
 
 /**
- * A terminal's live state for admission (A §11.2): ready from the driver's readiness, activity from the latest
- * counted report. Ignored, `clear` and unparseable reports do not count; a later gap line or a pending loss makes the
- * activity unknown.
+ * A terminal's live state for admission, from its harness's observations (program design §3.2.8). `ready` comes from
+ * the driver's readiness. `activity` comes from the latest (`at` order, stable: on equal `at` the later one wins)
+ * `Activity`, `Blocked` or `Gap` observation: `working` → working, `idle`/`done`/`error` → idle, `Blocked` → blocked,
+ * `Gap` → unknown; none → unknown. `Interrupted` and `Ready` do not change it. A pending capture loss makes it unknown.
  */
-export function liveStateFromReports(
-  lines: readonly RecordedReport[],
+export function liveStateFromObservations(
+  observations: readonly Observation[],
   capture: ProgramStatusCaptureView,
   readiness: Readiness,
-  ignore?: (report: ParsedReport) => boolean,
 ): LiveState {
   const ready = readiness.readyAt !== null;
-  let latest: LiveState['activity'] = 'unknown';
-  for (const line of lines) {
-    if (line.line._tag === 'Gap') {
-      latest = 'unknown';
-      continue;
+  let latest: { readonly at: number; readonly activity: LiveState['activity'] } | null = null;
+  for (const observation of observations) {
+    let activity: LiveState['activity'];
+    switch (observation._tag) {
+      case 'Activity':
+        activity = observation.state === 'working' ? 'working' : 'idle';
+        break;
+      case 'Blocked':
+        activity = 'blocked';
+        break;
+      case 'Gap':
+        activity = 'unknown';
+        break;
+      default:
+        continue;
     }
-    const report = parseProgramStatusReport(line.line.payload);
-    if (report === null || report.state === 'clear' || ignore?.(report)) continue;
-    latest =
-      report.state === 'working' ? 'working' : report.state === 'blocked' ? 'blocked' : 'idle';
+    const at = Date.parse(observation.at);
+    if (latest === null || at >= latest.at) latest = { at, activity };
   }
-  return { ready, activity: capture.pendingLoss > 0 ? 'unknown' : latest };
+  return { ready, activity: capture.pendingLoss > 0 ? 'unknown' : (latest?.activity ?? 'unknown') };
 }
 
 /** Ready at the first recorded report (Claude, Pi). */
 export function firstReportReadiness(lines: readonly RecordedReport[]): Readiness {
   const first = lines.find((line) => line.line._tag === 'Report');
   return { readyAt: first?.receivedAt ?? null };
+}
+
+/**
+ * Ready once a candidate report has been followed by `quietMs` with no line at all (Codex, program design §3.2.6). A
+ * candidate at `c` is broken by any later line (report of any kind, or gap) at or before `c + quietMs`; settled by a
+ * later line after it, or by a live capture read at or after it with no pending loss. `readyAt` is `c + quietMs` of
+ * the first settled candidate, so it is latched; while the latest candidate is undecided, `recheckAt` is
+ * `c + quietMs`.
+ */
+export function quietReportReadiness(
+  lines: readonly RecordedReport[],
+  capture: ProgramStatusCaptureView,
+  rules: { readonly quietMs: number; readonly isCandidate: (report: ParsedReport) => boolean },
+): Readiness {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line === undefined || line.line._tag !== 'Report') continue;
+    const report = parseProgramStatusReport(line.line.payload);
+    if (report === null || !rules.isCandidate(report)) continue;
+    const deadline = Date.parse(line.receivedAt) + rules.quietMs;
+    const deadlineAt = new Date(deadline).toISOString();
+    const next = lines[index + 1];
+    if (next !== undefined) {
+      if (Date.parse(next.receivedAt) > deadline) return { readyAt: deadlineAt };
+      continue;
+    }
+    if (
+      capture.capturedAt !== null &&
+      capture.pendingLoss === 0 &&
+      Date.parse(capture.capturedAt) >= deadline
+    ) {
+      return { readyAt: deadlineAt };
+    }
+    return { readyAt: null, recheckAt: deadlineAt };
+  }
+  return { readyAt: null };
 }
 
 /**

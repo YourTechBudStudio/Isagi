@@ -51,7 +51,8 @@ test('inventory distinguishes missing, nonzero, malformed, and bounded output', 
   const shell = fakeShell(
     (input) => {
       if (input.command === 'pi') return { ...success('bad'), exitCode: 2, stderr: 'bad flag' };
-      if (input.command === 'opencode') throw new Error('an unavailable harness is never probed');
+      // OpenCode is probed through its `sh` detection script, which exits 127 below 2.x as when it is absent.
+      if (input.command === 'sh') return { ...success('1.1.49'), exitCode: 127 };
       if (input.command === 'claude') return { ...success(''), exitCode: 127, stderr: 'not found' };
       return { ...success('huge'), outputTruncated: true };
     },
@@ -69,8 +70,7 @@ test('inventory distinguishes missing, nonzero, malformed, and bounded output', 
   );
   assert.equal(snapshot.environment['_tag'], 'ProbeFailed');
   assert.deepEqual(tagAndReason(snapshot.harnesses.pi), ['ProbeFailed', 'nonzero_exit']);
-  // OpenCode has no implementation in this version, so it is not looked for at all.
-  assert.equal('opencode' in snapshot.harnesses, false);
+  assert.equal(snapshot.harnesses.opencode['_tag'], 'Missing');
   assert.equal(snapshot.harnesses.claude['_tag'], 'Missing');
   assert.deepEqual(tagAndReason(snapshot.harnesses.codex), [
     'ProbeFailed',

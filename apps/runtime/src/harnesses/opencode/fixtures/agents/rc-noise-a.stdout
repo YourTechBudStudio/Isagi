@@ -1,0 +1,84 @@
+[zshrc] loaded 3 plugins in 0.42s [ok] 2026-12-03
+[
+  {
+    "id": "build",
+    "name": "Build",
+    "description": "The default agent. Executes tools based on configured permissions.",
+    "mode": "primary",
+    "hidden": false
+  },
+  {
+    "id": "compaction",
+    "name": "Compaction",
+    "mode": "primary",
+    "hidden": true
+  },
+  {
+    "id": "explore",
+    "name": "Explore",
+    "description": "Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. \"src/compo\u2026[trimmed]",
+    "mode": "subagent",
+    "hidden": false
+  },
+  {
+    "id": "general",
+    "name": "General",
+    "description": "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multip\u2026[trimmed]",
+    "mode": "subagent",
+    "hidden": false
+  },
+  {
+    "id": "plan",
+    "name": "Plan",
+    "description": "Read-only agent for exploring the codebase and planning work before implementation.",
+    "mode": "primary",
+    "hidden": false
+  },
+  {
+    "id": "projagent",
+    "name": "projagent",
+    "description": "project primary agent",
+    "mode": "primary",
+    "hidden": false
+  },
+  {
+    "id": "projall",
+    "name": "projall",
+    "description": "project all-mode agent",
+    "mode": "all",
+    "hidden": false
+  },
+  {
+    "id": "projhidden",
+    "name": "projhidden",
+    "description": "project hidden agent",
+    "mode": "primary",
+    "hidden": true
+  },
+  {
+    "id": "projjson",
+    "name": "projjson",
+    "description": "project agent from opencode.json",
+    "mode": "all",
+    "hidden": false
+  },
+  {
+    "id": "projsub",
+    "name": "projsub",
+    "description": "project subagent",
+    "mode": "subagent",
+    "hidden": false
+  },
+  {
+    "id": "summary",
+    "name": "Summary",
+    "mode": "primary",
+    "hidden": true
+  },
+  {
+    "id": "title",
+    "name": "Title",
+    "mode": "primary",
+    "hidden": true
+  }
+]

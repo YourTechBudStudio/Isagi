@@ -1,4 +1,7 @@
+import type { WorkflowOperationUsage } from '@isagi/shared/contracts';
+
 import { stripAnsi } from '../platform/process/index.js';
+import type { HeadlessParse } from './contract.js';
 
 export function extractClaudeHeadlessOutput(raw: string) {
   const clean = stripAnsi(raw).trim();
@@ -88,6 +91,63 @@ export function piHeadlessSemanticError(raw: string): string | null {
   return null;
 }
 
+/**
+ * `opencode run --format json` output (program design §4.10): JSON event lines, possibly with CRLF and stderr notices
+ * under a PTY. The reply is the text of the message that finished with `stop` (else the last message with text);
+ * usage sums every `step_finish` (OpenCode's `output` excludes reasoning and `input` excludes cache reads, so nothing
+ * is counted twice); the error is the last `error` event. A permission request is rejected by OpenCode without an
+ * error, so such a run succeeds with the model's own account of the refusal.
+ */
+export function parseOpenCodeHeadlessOutput(raw: string): HeadlessParse {
+  const lines = stripAnsi(raw).replaceAll('\r', '').split('\n');
+  const events: Record<string, unknown>[] = [];
+  const other: string[] = [];
+  for (const line of lines) {
+    const event = objectAt(parseJson(line.trim()), []);
+    if (event) events.push(event);
+    else if (line.trim()) other.push(line.trim());
+  }
+  const texts = events.filter((event) => event['type'] === 'text');
+  const finishes = events.filter((event) => event['type'] === 'step_finish');
+  const stopped = finishes.findLast((event) => stringAt(event, ['part', 'reason']) === 'stop');
+  const replyMessage =
+    stringAt(stopped, ['part', 'messageID']) ?? stringAt(texts.at(-1), ['part', 'messageID']);
+  const reply =
+    texts.length === 0
+      ? other.join('\n').trim()
+      : texts
+          .filter((event) => stringAt(event, ['part', 'messageID']) === replyMessage)
+          .map((event) => stringAt(event, ['part', 'text']) ?? '')
+          .join('');
+  const lastError = events.findLast((event) => event['type'] === 'error');
+  const errorType = stringAt(lastError, ['error', 'type']);
+  const errorMessage = stringAt(lastError, ['error', 'message']);
+  return {
+    reply,
+    sessionId:
+      events
+        .map((event) => stringAt(event, ['sessionID']))
+        .find((id) => id !== null && id !== '') ?? null,
+    usage: openCodeUsage(finishes),
+    error: lastError === undefined ? null : `${errorType ?? 'error'}: ${errorMessage ?? ''}`,
+  };
+}
+
+function openCodeUsage(
+  finishes: readonly Record<string, unknown>[],
+): WorkflowOperationUsage | null {
+  if (finishes.length === 0) return null;
+  const sum = (path: readonly string[]) =>
+    finishes.reduce((total, event) => total + (numberAt(event, ['part', ...path]) ?? 0), 0);
+  return {
+    inputTokens: sum(['tokens', 'input']),
+    cacheReadInputTokens: sum(['tokens', 'cache', 'read']),
+    cacheCreationInputTokens: sum(['tokens', 'cache', 'write']),
+    outputTokens: sum(['tokens', 'output']) + sum(['tokens', 'reasoning']),
+    costUsd: sum(['cost']),
+  };
+}
+
 function textFromLastAssistantMessage(messages: readonly unknown[] | null) {
   if (!messages) return null;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -151,6 +211,11 @@ function parseJsonLines(value: string): unknown[] {
 function stringAt(value: unknown, path: readonly (string | number)[]): string | null {
   const found = unknownAt(value, path);
   return typeof found === 'string' ? found : null;
+}
+
+function numberAt(value: unknown, path: readonly (string | number)[]): number | null {
+  const found = unknownAt(value, path);
+  return typeof found === 'number' && Number.isFinite(found) ? found : null;
 }
 
 function objectAt(value: unknown, path: readonly (string | number)[]) {

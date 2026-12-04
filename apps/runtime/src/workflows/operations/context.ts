@@ -1,6 +1,11 @@
 import { Effect } from 'effect';
 
-import { harnessPromptText, type HarnessPrompt } from '../../harnesses/index.js';
+import {
+  harnessPromptText,
+  type HarnessLaunchOptions,
+  type HarnessPrompt,
+  type OpenCodeLaunchOptions,
+} from '../../harnesses/index.js';
 import type { EngineRuntime } from '../engine/runtime.js';
 import { WorkflowOperationFailed } from '../errors.js';
 import { renderWorkflowPromptEffect, type WorkflowPromptOperation } from '../prompt-renderer.js';
@@ -104,6 +109,7 @@ export function makeOperationContext(
     spawnAgentSession: (input) =>
       bridge.run(
         Effect.gen(function* () {
+          const options = yield* launchOptionsOf(input);
           const prompt = yield* render(input.harness, input, 'spawn_agent_session');
           const operation = yield* record(
             {
@@ -114,7 +120,7 @@ export function makeOperationContext(
               model: input.model ?? null,
               effort: input.effort ?? null,
             },
-            requestOf(input, input.harness, prompt),
+            requestOf(input, input.harness, prompt, options.opencode),
           );
           const spawned = yield* logged(
             operation,
@@ -122,8 +128,7 @@ export function makeOperationContext(
               worktreeId: where.worktreeId,
               surfaceId: where.surfaceId,
               harness: input.harness,
-              model: input.model,
-              effort: input.effort,
+              ...options,
               prompt,
               onCreated: (created) =>
                 rt.commit('workflow_operation_session', (db) =>
@@ -202,6 +207,7 @@ export function makeOperationContext(
     runHeadlessAgent: (input) =>
       bridge.run(
         Effect.gen(function* () {
+          const options = yield* launchOptionsOf(input);
           const prompt = yield* render(input.harness, input, 'run_headless_agent');
           const operation = yield* record(
             {
@@ -212,7 +218,10 @@ export function makeOperationContext(
               model: input.model ?? null,
               effort: input.effort ?? null,
             },
-            { ...requestOf(input, input.harness, prompt), timeoutMs: input.timeoutMs ?? null },
+            {
+              ...requestOf(input, input.harness, prompt, options.opencode),
+              timeoutMs: input.timeoutMs ?? null,
+            },
           );
           yield* startHeadless(rt, {
             runId: run.id,
@@ -220,8 +229,7 @@ export function makeOperationContext(
             cwd: where.worktreePath,
             harness: input.harness,
             prompt: harnessPromptText(input.harness, prompt),
-            model: input.model,
-            effort: input.effort,
+            ...options,
             timeoutMs: input.timeoutMs,
           }).pipe(
             Effect.tapError((cause) =>
@@ -283,8 +291,51 @@ function render(
 }
 
 /**
+ * The launch options a spawn or headless run passes on (program design §4.11). This is the one harness-named
+ * branch in workflows: only OpenCode reads `opencode`, and only OpenCode cannot express an effort without a model,
+ * so both are refused here, before any pane or operation row exists. OpenCode's agent defaults to `build`.
+ */
+function launchOptionsOf(input: {
+  readonly harness: WorkflowAgentHarness;
+  readonly model?: string | undefined;
+  readonly effort?: string | undefined;
+  // Unknown: a workflow bundle is plain JavaScript, so its shape is checked here rather than trusted.
+  readonly opencode?: unknown;
+}): Effect.Effect<HarnessLaunchOptions, WorkflowOperationFailed> {
+  const { harness, model, effort, opencode } = input;
+  const refuse = (message: string) => Effect.fail(new WorkflowOperationFailed({ message }));
+  if (harness !== 'opencode') {
+    return opencode === undefined
+      ? Effect.succeed({ model, effort })
+      : refuse(
+          `The opencode options apply only to the OpenCode harness; this ${harness} launch was refused.`,
+        );
+  }
+  const agent = openCodeAgentOf(opencode);
+  if (agent === null)
+    return refuse('`opencode.agent` must be an OpenCode agent ID, such as build.');
+  if (effort !== undefined && model === undefined) {
+    return refuse(
+      `An OpenCode effort needs a model: pass model as "provider/model" with effort "${effort}".`,
+    );
+  }
+  return Effect.succeed({ model, effort, opencode: { agent } });
+}
+
+/** The agent `opencode` resolves to, `build` when it names none, or null when it is not a valid options object. */
+function openCodeAgentOf(opencode: unknown): string | null {
+  if (opencode === undefined) return 'build';
+  if (typeof opencode !== 'object' || opencode === null || Array.isArray(opencode)) return null;
+  const prototype: unknown = Object.getPrototypeOf(opencode);
+  if (prototype !== Object.prototype && prototype !== null) return null;
+  const { agent } = opencode as { readonly agent?: unknown };
+  if (agent === undefined) return 'build';
+  return typeof agent === 'string' && /^\S+$/.test(agent) ? agent : null;
+}
+
+/**
  * What was asked for: the prompt as one string in the harness's own form (as a headless run receives it),
- * and the author's own input beside it.
+ * and the author's own input beside it, with the OpenCode agent the launch resolved.
  */
 function requestOf(
   input: WorkflowPromptInput & {
@@ -295,6 +346,7 @@ function requestOf(
   },
   harness: WorkflowAgentHarness,
   prompt: HarnessPrompt,
+  opencode?: OpenCodeLaunchOptions,
 ) {
   return {
     prompt: harnessPromptText(harness, prompt),
@@ -303,6 +355,7 @@ function requestOf(
     ...(input.harness === undefined ? {} : { harness: input.harness }),
     ...(input.model === undefined ? {} : { model: input.model }),
     ...(input.effort === undefined ? {} : { effort: input.effort }),
+    ...(opencode === undefined ? {} : { opencode }),
     ...(input.agentSessionId === undefined ? {} : { agentSessionId: input.agentSessionId }),
   };
 }

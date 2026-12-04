@@ -2,6 +2,7 @@
 
 status: accepted
 date: 2026-11-26
+revised: 2026-12-04
 supersedes: 0007-per-invocation-harness-integration (2026-06-15, updated 2026-10-13)
 
 ## Decision
@@ -55,7 +56,7 @@ Attention answers "what is the agent doing now"; turns answer "has the work a pr
 - A person's interrupt (including denying a permission) makes attention "needs you" at once but does not end the turn; the next turn supersedes it.
 - A turn whose process died ends as `session_died`.
 
-Attention behaves the same inside and outside workflows. ADR 0009 decides which turn answers a workflow wait.
+Attention behaves the same inside and outside workflows. Prompt admission reads the same observations rather than raw program-status lines, so a harness's observer decides when its agent is busy and admission agrees with the attention badge. ADR 0009 decides which turn answers a workflow wait.
 
 ### Native session identity
 
@@ -75,7 +76,7 @@ The sole global exception is the reserved `isagi-docs` skill. When the person en
 
 ### Honest degradation
 
-A missing or unreadable source, a resume that started a fresh conversation, an unsupported harness version or an unobservable state surfaces as degraded with stable codes and diagnostics, never as success or fabricated history. User-facing copy stays web-owned.
+A missing or unreadable source or an unobservable state surfaces as degraded with stable codes and diagnostics, never as success or fabricated history. Detection reports an unsupported harness version as not detected (such as OpenCode below 2.x) rather than carrying version logic in the shared contract, and a harness that cannot tell whether a resumed native session still exists (such as OpenCode) starts a fresh conversation without a degradation. User-facing copy stays web-owned.
 
 ## Motivation
 
@@ -87,7 +88,7 @@ Isagi will also drive agents through SDKs for a custom chat UI and for voice, wh
 
 - A new harness is one implementation of the interface plus one entry in the harness list; shared code does not change.
 - The PTY layer stays generic (ADR 0005): it answers the program-status support query, records reports as terminal facts, and never interprets them per harness.
-- Observations, turn edges and attention come from the harness; the shared reducer, workflow waits and attention badges never branch on a harness.
+- Attention, turn edges and prompt admission all derive from the harness's observations; the shared reducer, admission, workflow waits and attention badges never branch on a harness.
 - Switching an existing session from the terminal driver to voice interrupts any running turn; timing the switch is the person's responsibility.
 - Turn starts and `sentAt` share the runtime's clock, which removes ADR 0009's clock-skew limitation.
 - Read-side interpreters depend on harness-native formats and must parse defensively, tolerate version drift and be tested against captured native records.

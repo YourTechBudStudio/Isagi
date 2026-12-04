@@ -16,6 +16,7 @@ import {
 } from './docs-reconciler.js';
 const probes = {
   pi: { _tag: 'Missing', command: 'pi' },
+  opencode: { _tag: 'Missing', command: 'sh' },
   claude: { _tag: 'Missing', command: 'claude' },
   codex: { _tag: 'Missing', command: 'codex' },
   antigravity: { _tag: 'Missing', command: 'agy' },
@@ -96,6 +97,7 @@ test('every selected implemented harness receives an independent complete skill 
 
     const destinations = [
       join(home, '.pi', 'agent', 'skills', 'isagi-docs'),
+      join(home, '.config', 'opencode', 'skills', 'isagi-docs'),
       join(home, '.claude', 'skills', 'isagi-docs'),
       join(home, '.codex', 'skills', 'isagi-docs'),
     ];
@@ -135,15 +137,16 @@ test('Pi installs and replaces a complete native skill while retiring the reserv
   }
 });
 
-test('an unavailable harness is outside reconciliation: its installed copy is left untouched', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'isagi-docs-opencode-unavailable-'));
+test('OpenCode installs a complete native skill and retires the reserved legacy command', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'isagi-docs-opencode-'));
   try {
+    // Only HOME is approved, so the target resolves under this temporary home, never the real ~/.config/opencode.
     const home = join(root, 'home');
-    const installed = join(home, '.config', 'opencode', 'skills', 'isagi-docs', 'SKILL.md');
+    const current = join(home, '.config', 'opencode', 'skills', 'isagi-docs');
     const legacy = join(home, '.config', 'opencode', 'commands', 'isagi-docs.md');
-    mkdirSync(join(installed, '..'), { recursive: true });
+    mkdirSync(current, { recursive: true });
     mkdirSync(join(legacy, '..'), { recursive: true });
-    writeFileSync(installed, 'an older isagi-docs');
+    writeFileSync(join(current, 'SKILL.md'), 'an older isagi-docs');
     writeFileSync(legacy, 'legacy command');
     const result = await Effect.runPromise(
       reconcileDocs({
@@ -160,12 +163,12 @@ test('an unavailable harness is outside reconciliation: its installed copy is le
         },
       }),
     );
-    assert.equal(
-      result.results.some((entry) => entry.harness === 'opencode'),
-      false,
-    );
-    assert.equal(readFileSync(installed, 'utf8'), 'an older isagi-docs');
-    assert.equal(readFileSync(legacy, 'utf8'), 'legacy command');
+    assert.equal(result.outcome, 'succeeded');
+    assert.equal(result.results.find((entry) => entry.harness === 'opencode')?.action, 'replaced');
+    for (const [relativePath, content] of isagiDocsPackageFiles(root)) {
+      assert.equal(readFileSync(join(current, relativePath), 'utf8'), content);
+    }
+    assert.equal(existsSync(legacy), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
