@@ -27,6 +27,8 @@ Give each prompt one objective, then decide whether it goes to an existing sessi
 | The agent the workflow was launched from | Read `origin.agentSessionId` in `parse`. The workflow does not own its pane; never close it. |
 | A step the person drives | Spawn the session, then `wait.userContinue` while the person works with it. |
 
+Pass `model` and `effort` in their own fields on `spawnAgentSession` and `runHeadlessAgent`; omit either for the harness default. Keep them separate — pass the base model name in `model` and the reasoning level in `effort` rather than encoding effort into `model` (even when a harness's model listing shows effort-suffixed IDs, as `agy models` does) — and Isagi prepares the appropriate flags for each harness.
+
 Close panes the workflow created once their work is accepted ([check, then close](workflow-recipes.md#smaller-shapes)); leave a pane open when its step fails so the person can look. Persist Isagi handles, never provider-native session IDs.
 
 ## Which turn answers a wait

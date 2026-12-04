@@ -97,6 +97,65 @@ test('the npm job publishes, without an environment, the tarball it verified', (
   );
 });
 
+for (const spec of [
+  {
+    workflowPath: '.github/workflows/publish-workflow-sdk.yml',
+    tagPrefix: 'workflow-sdk/v',
+    packageDir: 'packages/workflow-sdk',
+    packageName: '@yourtechbudstudio/isagi-workflow-sdk',
+    tarballPrefix: 'yourtechbudstudio-isagi-workflow-sdk',
+    buildsWorkspaceDeps: false,
+  },
+  {
+    workflowPath: '.github/workflows/publish-workflow-verifier.yml',
+    tagPrefix: 'workflow-verifier/v',
+    packageDir: 'packages/workflow-verifier',
+    packageName: '@yourtechbudstudio/isagi-workflow-verifier',
+    tarballPrefix: 'yourtechbudstudio-isagi-workflow-verifier',
+    buildsWorkspaceDeps: true,
+  },
+]) {
+  test(`${spec.workflowPath} publishes ${spec.packageName} on ${spec.tagPrefix}* tags via trusted publishing`, () => {
+    const workflow = readFileSync(resolve(spec.workflowPath), 'utf8');
+    assert.match(
+      workflow,
+      new RegExp(`on:\\n  push:\\n    tags:\\n      - '${spec.tagPrefix}\\*'`, 'u'),
+    );
+    for (const use of workflow.matchAll(/uses:\s+([^\s#]+)/gu)) {
+      assert.match(use[1], /^[\w-]+\/[\w-]+@[a-f0-9]{40}$/u);
+    }
+    assert.match(workflow, /^permissions:\n  contents: read\n\njobs:/mu);
+    assert.equal(workflow.match(/id-token: write/gu)?.length, 1);
+    assert.doesNotMatch(workflow, /environment:|registry-url:|NODE_AUTH_TOKEN:/u);
+    assert.ok(workflow.includes(`TAG_VERSION="\${TAG_NAME#${spec.tagPrefix}}"`));
+    assert.ok(workflow.includes(`require('./${spec.packageDir}/package.json').version`));
+    assert.ok(workflow.includes(`npm view "${spec.packageName}@\${VERSION}" version`));
+    assert.ok(
+      workflow.includes(`tarball=.generated/npm-package/${spec.tarballPrefix}-\${VERSION}.tgz`),
+    );
+    const verifyTag = workflow.indexOf('if [ "$TAG_VERSION" != "$VERSION" ]; then');
+    const skip = workflow.indexOf(`npm view "${spec.packageName}@\${VERSION}" version`);
+    const check = workflow.indexOf(`run: pnpm --filter ${spec.packageName} check`);
+    const pack = workflow.indexOf(
+      `run: pnpm -C ${spec.packageDir} pack --pack-destination "$PWD/.generated/npm-package"`,
+    );
+    const publish = workflow.indexOf(
+      'run: npm publish "${{ steps.published.outputs.tarball }}" --access public',
+    );
+    assert.ok(
+      verifyTag > 0 && verifyTag < skip && skip < check && check < pack && pack < publish,
+      'verify tag, then skip check, then check package, then pack, then publish',
+    );
+    if (spec.buildsWorkspaceDeps) {
+      const buildDeps = workflow.indexOf(`run: pnpm --filter ${spec.packageName}... build`);
+      assert.ok(
+        buildDeps > skip && buildDeps < check,
+        'builds workspace dependencies before check',
+      );
+    }
+  });
+}
+
 function createAggregateFixture() {
   const root = mkdtempSync(resolve(tmpdir(), 'isagi-release-aggregate-'));
   const linux = resolve(root, 'linux');

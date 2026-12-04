@@ -203,14 +203,17 @@ export interface WorkflowOpenCodeOptions {
 export interface WorkflowHeadlessAgentInput extends WorkflowPromptInput {
   readonly harness: WorkflowAgentHarness;
   /**
-   * The model the agent runs, in the harness's own form. For OpenCode, `provider/model` (for example
-   * `openai/gpt-5`), with no `#effort`; it wins over the agent's own model and over what OpenCode remembers.
+   * Base model name for the chosen harness, without effort folded into it. Isagi passes it using
+   * that harness's own flags; omit for the harness default. For OpenCode, pass `provider/model`
+   * (for example `openai/gpt-5`) with no `#effort`; it wins over the agent's own model and over
+   * what OpenCode remembers.
    */
   readonly model?: string | undefined;
   /**
-   * The reasoning effort the agent runs with, in the harness's own form. For OpenCode, the model's variant (for
-   * example `high`); it requires `model`, and a launch with an effort but no model is refused. It wins over the
-   * effort OpenCode remembers for that model.
+   * Reasoning effort for the chosen harness. Pass it here rather than folding it into `model`;
+   * Isagi prepares the appropriate flags for each harness, and omitting it uses the harness
+   * default. For OpenCode, pass the model's variant (for example `high`); it requires `model` (an
+   * effort without a model is refused) and wins over the effort OpenCode remembers for that model.
    */
   readonly effort?: string | undefined;
   readonly opencode?: WorkflowOpenCodeOptions | undefined;
@@ -255,14 +258,18 @@ export interface OperationContext {
     input: WorkflowPromptInput & {
       readonly harness: WorkflowAgentHarness;
       /**
-       * The model the agent runs, in the harness's own form. For OpenCode, `provider/model` (for example
-       * `openai/gpt-5`), with no `#effort`; it wins over the agent's own model and over what OpenCode remembers.
+       * Base model name for the chosen harness, without effort folded into it. Isagi passes it
+       * using that harness's own flags; omit for the harness default. For OpenCode, pass
+       * `provider/model` (for example `openai/gpt-5`) with no `#effort`; it wins over the agent's
+       * own model and over what OpenCode remembers.
        */
       readonly model?: string | undefined;
       /**
-       * The reasoning effort the agent runs with, in the harness's own form. For OpenCode, the model's variant (for
-       * example `high`); it requires `model`, and a launch with an effort but no model is refused. It wins over the
-       * effort OpenCode remembers for that model.
+       * Reasoning effort for the chosen harness. Pass it here rather than folding it into `model`;
+       * Isagi prepares the appropriate flags for each harness, and omitting it uses the harness
+       * default. For OpenCode, pass the model's variant (for example `high`); it requires `model`
+       * (an effort without a model is refused) and wins over the effort OpenCode remembers for that
+       * model.
        */
       readonly effort?: string | undefined;
       readonly opencode?: WorkflowOpenCodeOptions | undefined;
