@@ -29,6 +29,7 @@ const policyBody = {
     opencode: { enabled: false, installIsagiDocs: false },
     claude: { enabled: false, installIsagiDocs: false },
     codex: { enabled: false, installIsagiDocs: false },
+    antigravity: { enabled: false, installIsagiDocs: false },
   },
 };
 

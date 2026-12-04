@@ -1,11 +1,13 @@
 /**
- * The runtime roster (program design §5.2): one entry per `AgentHarness`, `null` for a harness that is temporarily
- * unavailable. OpenCode's ID, config and data stay decodable; every launch path refuses it.
+ * The runtime roster (program design §5.2): one entry per `AgentHarness`, `null` for a harness that is not
+ * available in this version. An unavailable harness's ID, config and data stay decodable; every launch path refuses
+ * it, and an ID this runtime does not know at all is refused the same way.
  */
 import type { WorkflowAgentHarness } from '@yourtechbudstudio/isagi-workflow-sdk';
 
 import { agentHarnesses, type AgentHarness } from '@isagi/shared/contracts';
 
+import { antigravityHarness } from './antigravity/harness.js';
 import { claudeHarness } from './claude/harness.js';
 import { codexHarness } from './codex/harness.js';
 import type { Harness, HeadlessParse } from './contract.js';
@@ -17,6 +19,7 @@ export const harnesses = {
   opencode: null,
   claude: claudeHarness,
   codex: codexHarness,
+  antigravity: antigravityHarness,
 } satisfies Record<AgentHarness, Harness | null>;
 
 export type ImplementedHarness = {
@@ -29,11 +32,12 @@ export const implementedHarnesses: readonly ImplementedHarness[] = agentHarnesse
 
 /** The whole harness. Private to `harnesses/`: other modules get the narrow answers below. */
 export function implementation(harness: AgentHarness): Harness | null {
-  return harnesses[harness];
+  // A harness ID from a newer client or workflow is not a key here; it reads as unavailable, not as a defect.
+  return Object.hasOwn(harnesses, harness) ? harnesses[harness] : null;
 }
 
 export function isImplemented(harness: AgentHarness): harness is ImplementedHarness {
-  return harnesses[harness] !== null;
+  return implementation(harness) !== null;
 }
 
 export function hasSdkDriver(harness: AgentHarness): boolean {

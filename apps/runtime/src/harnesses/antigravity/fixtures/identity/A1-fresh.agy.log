@@ -1,0 +1,38 @@
+I1130 15:13:00.816107       1 resolver.go:85] Model ID gemini-3.8-flash-low not in local config, defaulting to CCPA
+I1130 15:13:05.397574     901 conversation_manager.go:836] Starting new conversation (agent=false)
+I1130 15:13:05.405938     901 server.go:1269] Created conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (backend=BACKEND_TYPE_UNSPECIFIED)
+I1130 15:13:05.406262     901 server.go:3644] GetConversationDetail: found conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (active=true)
+I1130 15:13:05.407232     901 server.go:3644] GetConversationDetail: found conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (active=true)
+I1130 15:13:05.407667     901 conversation_manager.go:1282] Streaming conversation 0c5587cf-81fd-42ee-8037-779266a9db13
+I1130 15:13:05.407923     901 server.go:3644] GetConversationDetail: found conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (active=true)
+I1130 15:13:05.409910     901 server.go:1287] Starting conversation update stream for 0c5587cf-81fd-42ee-8037-779266a9db13
+I1130 15:13:05.411757     901 conversation_manager.go:1080] Forwarding user message to conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (items=1, media=0)
+I1130 15:13:05.411775     901 server.go:1901] Sending user message to conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (items=1, media=0)
+I1130 15:13:05.416377     901 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: map[active_user_state_latency_ms:0 blocking:false cascade_id:0c5587cf-81fd-42ee-8037-779266a9db13 cascade_send_latency_ms:1 hydrate_slash_commands_latency_ms:0 load_trajectory_latency_ms:0 media_count:0 media_summaries_latency_ms:0 message_origin:AGENT_MESSAGE_ORIGIN_UNSPECIFIED resolve_agent_config_latency_ms:1 save_media_latency_ms:0 saved_media_count:0 status:OK total_latency_ms:2 trajectory_id:797a1e2b-a240-4477-bc54-bdd305e6248e user_prompt_submit_hooks_latency_ms:0]
+I1130 15:13:08.591074    1332 conversation_manager.go:1080] Forwarding user message to conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (items=1, media=0)
+I1130 15:13:08.591158    1332 server.go:1901] Sending user message to conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (items=1, media=0)
+I1130 15:13:08.594141    1332 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: map[active_user_state_latency_ms:0 blocking:false cascade_id:0c5587cf-81fd-42ee-8037-779266a9db13 cascade_send_latency_ms:0 hydrate_slash_commands_latency_ms:0 load_trajectory_latency_ms:0 media_count:0 media_summaries_latency_ms:0 message_origin:AGENT_MESSAGE_ORIGIN_UNSPECIFIED resolve_agent_config_latency_ms:0 save_media_latency_ms:0 saved_media_count:0 status:OK total_latency_ms:1 trajectory_id:797a1e2b-a240-4477-bc54-bdd305e6248e user_prompt_submit_hooks_latency_ms:0]
+I1130 15:13:12.361051    1590 conversation_manager.go:836] Starting new conversation (agent=false)
+I1130 15:13:12.369191    1590 server.go:1269] Created conversation ffab981b-af41-4175-82e8-464f3c4b7d9e (backend=BACKEND_TYPE_UNSPECIFIED)
+I1130 15:13:12.370021    1590 server.go:3644] GetConversationDetail: found conversation ffab981b-af41-4175-82e8-464f3c4b7d9e (active=true)
+I1130 15:13:12.370081    1590 conversation_manager.go:1219] Stopping conversation stream
+I1130 15:13:12.370174     934 server.go:1351] Stream goroutine exited for 0c5587cf-81fd-42ee-8037-779266a9db13, sending completion signal
+I1130 15:13:12.371148    1590 server.go:3644] GetConversationDetail: found conversation ffab981b-af41-4175-82e8-464f3c4b7d9e (active=true)
+I1130 15:13:12.371323    1590 conversation_manager.go:1282] Streaming conversation ffab981b-af41-4175-82e8-464f3c4b7d9e
+I1130 15:13:12.371661    1590 server.go:3644] GetConversationDetail: found conversation ffab981b-af41-4175-82e8-464f3c4b7d9e (active=true)
+I1130 15:13:12.372824    1590 server.go:1287] Starting conversation update stream for ffab981b-af41-4175-82e8-464f3c4b7d9e
+I1130 15:13:15.616277    1735 conversation_manager.go:1080] Forwarding user message to conversation ffab981b-af41-4175-82e8-464f3c4b7d9e (items=1, media=0)
+I1130 15:13:15.616362    1735 server.go:1901] Sending user message to conversation ffab981b-af41-4175-82e8-464f3c4b7d9e (items=1, media=0)
+I1130 15:13:15.618177    1735 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: map[active_user_state_latency_ms:0 blocking:false cascade_id:ffab981b-af41-4175-82e8-464f3c4b7d9e cascade_send_latency_ms:0 hydrate_slash_commands_latency_ms:0 load_trajectory_latency_ms:0 media_count:0 media_summaries_latency_ms:0 message_origin:AGENT_MESSAGE_ORIGIN_UNSPECIFIED resolve_agent_config_latency_ms:0 save_media_latency_ms:0 saved_media_count:0 status:OK total_latency_ms:0 trajectory_id:a91d68ac-e858-4b23-92e3-130cb9d9a275 user_prompt_submit_hooks_latency_ms:0]
+I1130 15:13:23.597697    2251 server.go:3644] GetConversationDetail: found conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (active=true)
+I1130 15:13:23.597855    2251 conversation_manager.go:1219] Stopping conversation stream
+I1130 15:13:23.597913    1670 server.go:1351] Stream goroutine exited for ffab981b-af41-4175-82e8-464f3c4b7d9e, sending completion signal
+I1130 15:13:23.598363    2251 server.go:3644] GetConversationDetail: found conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (active=true)
+I1130 15:13:23.598492    2251 conversation_manager.go:1282] Streaming conversation 0c5587cf-81fd-42ee-8037-779266a9db13
+I1130 15:13:23.598650    2251 server.go:3644] GetConversationDetail: found conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (active=true)
+I1130 15:13:23.598941    2251 server.go:1287] Starting conversation update stream for 0c5587cf-81fd-42ee-8037-779266a9db13
+I1130 15:13:26.848289    2338 conversation_manager.go:1080] Forwarding user message to conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (items=1, media=0)
+I1130 15:13:26.848304    2338 server.go:1901] Sending user message to conversation 0c5587cf-81fd-42ee-8037-779266a9db13 (items=1, media=0)
+I1130 15:13:26.849050    2338 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: map[active_user_state_latency_ms:0 blocking:false cascade_id:0c5587cf-81fd-42ee-8037-779266a9db13 cascade_send_latency_ms:0 hydrate_slash_commands_latency_ms:0 load_trajectory_latency_ms:0 media_count:0 media_summaries_latency_ms:0 message_origin:AGENT_MESSAGE_ORIGIN_UNSPECIFIED resolve_agent_config_latency_ms:0 save_media_latency_ms:0 saved_media_count:0 status:OK total_latency_ms:0 trajectory_id:797a1e2b-a240-4477-bc54-bdd305e6248e user_prompt_submit_hooks_latency_ms:0]
+I1130 15:13:30.358746       1 conversation_manager.go:1219] Stopping conversation stream
+I1130 15:13:30.358845    2151 server.go:1351] Stream goroutine exited for 0c5587cf-81fd-42ee-8037-779266a9db13, sending completion signal

@@ -43,7 +43,7 @@ Each driver chooses its sources for reliability:
 
 Hooks are not avoided for their own sake. Where program-status reports exist they are the primary source of live state, and other sources supply what they lack: identity, turn outcomes and reply text.
 
-Records Isagi captures (program-status reports, hook events, SDK events) are stored as received, inside Isagi's envelope with the runtime's timestamp, in the agent session's runtime-owned folder. Native artifacts are read in place and never copied or modified. All interpretation happens at read time, inside the harness, so a faulty interpreter can be fixed without losing history.
+Records Isagi captures (program-status reports, hook events, SDK events) are stored as received, inside Isagi's envelope with the runtime's timestamp, in the agent session's runtime-owned folder. Native artifacts are read in place and never copied or modified, except that when a harness's only identity source is a native file the harness itself wipes (such as Antigravity's log), its identity lines are copied as they are read and kept as captured records. All interpretation happens at read time, inside the harness, so a faulty interpreter can be fixed without losing history.
 
 ### Turns and attention
 

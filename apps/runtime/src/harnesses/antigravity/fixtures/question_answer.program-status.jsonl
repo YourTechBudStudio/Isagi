@@ -1,0 +1,8 @@
+{"schemaVersion":1,"receivedAt":"2026-11-30T22:23:46.717Z","ptyProcessId":1,"report":"state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA=="}
+{"schemaVersion":1,"receivedAt":"2026-11-30T22:23:46.765Z","ptyProcessId":1,"report":"state=idle:app=antigravity"}
+{"schemaVersion":1,"receivedAt":"2026-11-30T22:23:48.548Z","ptyProcessId":1,"report":"state=working:app=antigravity"}
+{"schemaVersion":1,"receivedAt":"2026-11-30T22:23:50.867Z","ptyProcessId":1,"report":"state=blocked:kind=question:app=antigravity:msg=V2hpY2ggY29sb3IgZG8geW91IHByZWZlcj8="}
+{"schemaVersion":1,"receivedAt":"2026-11-30T22:23:52.392Z","ptyProcessId":1,"report":"state=working:app=antigravity"}
+{"schemaVersion":1,"receivedAt":"2026-11-30T22:24:06.508Z","ptyProcessId":1,"report":"state=done:app=antigravity:msg=VGhhbmsgeW91ISBZb3Ugc2VsZWN0ZWQgKipSZWQqKi4gSG93IGNhbiBJIGhlbHAgeW91IG5leHQ/"}
+{"schemaVersion":1,"receivedAt":"2026-11-30T22:24:11.512Z","ptyProcessId":1,"report":"state=idle:app=antigravity"}
+{"schemaVersion":1,"receivedAt":"2026-11-30T22:24:12.014Z","ptyProcessId":1,"report":"state=idle:app=antigravity"}

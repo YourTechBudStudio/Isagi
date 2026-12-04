@@ -33,6 +33,7 @@ const disabledPolicy: RuntimeHarnessPolicy = {
   opencode: { enabled: false, installIsagiDocs: false },
   claude: { enabled: false, installIsagiDocs: false },
   codex: { enabled: false, installIsagiDocs: false },
+  antigravity: { enabled: false, installIsagiDocs: false },
 };
 
 test('launch policy reports each fail-closed state and permits an available enabled harness', async () => {
@@ -512,7 +513,7 @@ function ready(
       environment: environmentFailed
         ? { _tag: 'ProbeFailed', values: { HOME: '/fallback' }, diagnostic: 'capture failed' }
         : { _tag: 'Available', values: { HOME: '/home/test' } },
-      harnesses: { pi, claude: missing, codex: missing },
+      harnesses: { pi, claude: missing, codex: missing, antigravity: missing },
     },
   };
 }

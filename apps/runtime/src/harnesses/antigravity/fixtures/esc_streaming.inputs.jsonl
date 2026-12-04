@@ -1,0 +1,12 @@
+{"sentAt":"2026-11-30T22:19:11.125Z","action":"note spawn (t=0)"}
+{"sentAt":"2026-11-30T22:19:11.782Z","action":"report matched /state=idle/"}
+{"sentAt":"2026-11-30T22:19:13.284Z","action":"paste \"Write a 400-word story about a lighthouse keeper.\""}
+{"sentAt":"2026-11-30T22:19:13.537Z","action":"key enter"}
+{"sentAt":"2026-11-30T22:19:13.555Z","action":"report matched /state=working/"}
+{"sentAt":"2026-11-30T22:19:17.055Z","action":"key esc"}
+{"sentAt":"2026-11-30T22:19:20.058Z","action":"paste \"Reply with the single word: gamma.\""}
+{"sentAt":"2026-11-30T22:19:20.310Z","action":"key enter"}
+{"sentAt":"2026-11-30T22:19:22.097Z","action":"report matched /state=(done|error)/"}
+{"sentAt":"2026-11-30T22:19:26.099Z","action":"key ctrl-d"}
+{"sentAt":"2026-11-30T22:19:26.602Z","action":"key ctrl-d"}
+{"sentAt":"2026-11-30T22:19:26.666Z","exit":0}

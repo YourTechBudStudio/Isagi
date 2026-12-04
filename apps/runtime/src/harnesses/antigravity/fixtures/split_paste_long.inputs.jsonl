@@ -1,0 +1,11 @@
+{"sentAt":"2026-12-03T21:40:54.652Z","action":"note spawn (t=0)"}
+{"sentAt":"2026-12-03T21:40:56.661Z","action":"report matched /state=idle/"}
+{"sentAt":"2026-12-03T21:40:56.661Z","action":"paste \"/probe-review \""}
+{"sentAt":"2026-12-03T21:40:56.764Z","action":"paste <7550 chars, 81 lines>"}
+{"sentAt":"2026-12-03T21:40:57.016Z","action":"key enter"}
+{"sentAt":"2026-12-03T21:40:57.017Z","action":"note composer after Enter=\"> /probe-review [Pasted text #1 +81 lines]\""}
+{"sentAt":"2026-12-03T21:40:57.345Z","action":"report matched /state=working/"}
+{"sentAt":"2026-12-03T21:41:00.507Z","action":"report matched /state=(done|error)/"}
+{"sentAt":"2026-12-03T21:41:03.008Z","action":"key ctrl-d"}
+{"sentAt":"2026-12-03T21:41:03.510Z","action":"key ctrl-d"}
+{"sentAt":"2026-12-03T21:41:03.569Z","exit":0}

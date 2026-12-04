@@ -1,0 +1,15 @@
+I1130 15:15:35.578804       1 resolver.go:85] Model ID gemini-3.8-flash-low not in local config, defaulting to CCPA
+I1130 15:15:35.614138       1 server.go:3654] GetConversationDetail: conversation bfebae85-3110-41d8-9666-64a12adfe443 not found locally, searching fallback import dirs
+W1130 15:15:35.614161       1 projectresolve.go:78] Conversation bfebae85-3110-41d8-9666-64a12adfe443 not found, ignoring --conversation flag
+I1130 15:15:39.167493     716 conversation_manager.go:836] Starting new conversation (agent=false)
+I1130 15:15:39.178200     716 server.go:1269] Created conversation 4c01cfab-3f25-48a1-9495-653752434e8f (backend=BACKEND_TYPE_UNSPECIFIED)
+I1130 15:15:39.178623     716 server.go:3644] GetConversationDetail: found conversation 4c01cfab-3f25-48a1-9495-653752434e8f (active=true)
+I1130 15:15:39.179323     716 server.go:3644] GetConversationDetail: found conversation 4c01cfab-3f25-48a1-9495-653752434e8f (active=true)
+I1130 15:15:39.179631     716 conversation_manager.go:1282] Streaming conversation 4c01cfab-3f25-48a1-9495-653752434e8f
+I1130 15:15:39.179799     716 server.go:3644] GetConversationDetail: found conversation 4c01cfab-3f25-48a1-9495-653752434e8f (active=true)
+I1130 15:15:39.180476     716 server.go:1287] Starting conversation update stream for 4c01cfab-3f25-48a1-9495-653752434e8f
+I1130 15:15:39.180749     716 conversation_manager.go:1080] Forwarding user message to conversation 4c01cfab-3f25-48a1-9495-653752434e8f (items=1, media=0)
+I1130 15:15:39.180803     716 server.go:1901] Sending user message to conversation 4c01cfab-3f25-48a1-9495-653752434e8f (items=1, media=0)
+I1130 15:15:39.182627     716 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: map[active_user_state_latency_ms:0 blocking:false cascade_id:4c01cfab-3f25-48a1-9495-653752434e8f cascade_send_latency_ms:0 hydrate_slash_commands_latency_ms:0 load_trajectory_latency_ms:0 media_count:0 media_summaries_latency_ms:0 message_origin:AGENT_MESSAGE_ORIGIN_UNSPECIFIED resolve_agent_config_latency_ms:0 save_media_latency_ms:0 saved_media_count:0 status:OK total_latency_ms:0 trajectory_id:f81f3e8c-17e8-486e-90ae-7fcd15b11382 user_prompt_submit_hooks_latency_ms:0]
+I1130 15:15:42.619329       1 conversation_manager.go:1219] Stopping conversation stream
+I1130 15:15:42.619436     876 server.go:1351] Stream goroutine exited for 4c01cfab-3f25-48a1-9495-653752434e8f, sending completion signal

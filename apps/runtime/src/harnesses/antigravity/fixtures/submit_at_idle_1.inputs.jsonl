@@ -1,0 +1,8 @@
+{"sentAt":"2026-11-30T22:27:11.698Z","action":"note spawn (t=0)"}
+{"sentAt":"2026-11-30T22:27:12.355Z","action":"report matched /state=idle/"}
+{"sentAt":"2026-11-30T22:27:12.355Z","action":"paste \"Reply with the single word: ok.\""}
+{"sentAt":"2026-11-30T22:27:12.605Z","action":"key enter"}
+{"sentAt":"2026-11-30T22:27:16.941Z","action":"report matched /state=(done|error)/"}
+{"sentAt":"2026-11-30T22:27:18.944Z","action":"key ctrl-d"}
+{"sentAt":"2026-11-30T22:27:19.447Z","action":"key ctrl-d"}
+{"sentAt":"2026-11-30T22:27:19.513Z","exit":0}

@@ -72,6 +72,7 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
     ['claude', 'ready', 'available'],
     ['codex', 'ready', 'available'],
     ['pi', 'ready', 'unavailable'],
+    ['antigravity', 'ready', 'unavailable'],
     ['claude', 'disabled', 'unavailable'],
     ['claude', 'invalid', 'unavailable'],
   ];
@@ -93,6 +94,7 @@ test("a pane carries its harness's composer newline, and none for an unavailable
     ['claude', '\n'],
     ['codex', '\n'],
     ['pi', '\n'],
+    ['antigravity', '\n'],
     ['opencode', null],
   ];
   for (const [harness, expected] of cases) {

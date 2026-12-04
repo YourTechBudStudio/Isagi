@@ -27,6 +27,7 @@ function policy(entries: Partial<Record<AgentHarness, Partial<Entry>>>): Harness
     opencode: { ...base, ...entries.opencode },
     claude: { ...base, ...entries.claude },
     codex: { ...base, ...entries.codex },
+    antigravity: { ...base, ...entries.antigravity },
   };
 }
 
@@ -72,9 +73,16 @@ test('onboardingDraft enables detected harnesses, disables undetected, and defau
       opencode: 'missing',
       claude: 'incompatible',
       codex: 'available',
+      antigravity: 'unavailable',
     }),
   );
-  assert.deepEqual(draft.enabled, { pi: true, opencode: false, claude: false, codex: true });
+  assert.deepEqual(draft.enabled, {
+    pi: true,
+    opencode: false,
+    claude: false,
+    codex: true,
+    antigravity: false,
+  });
   assert.equal(draft.docsIntent, 'yes');
 });
 

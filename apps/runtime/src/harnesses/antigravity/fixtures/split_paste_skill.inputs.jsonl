@@ -1,0 +1,11 @@
+{"sentAt":"2026-12-03T21:40:36.991Z","action":"note spawn (t=0)"}
+{"sentAt":"2026-12-03T21:40:38.920Z","action":"report matched /state=idle/"}
+{"sentAt":"2026-12-03T21:40:38.920Z","action":"paste \"/probe-review \""}
+{"sentAt":"2026-12-03T21:40:39.023Z","action":"paste \"say hi in one short sentence\""}
+{"sentAt":"2026-12-03T21:40:39.276Z","action":"key enter"}
+{"sentAt":"2026-12-03T21:40:39.276Z","action":"note composer after Enter=\"> /probe-review say hi in one short sentence\""}
+{"sentAt":"2026-12-03T21:40:39.304Z","action":"report matched /state=working/"}
+{"sentAt":"2026-12-03T21:40:41.352Z","action":"report matched /state=(done|error)/"}
+{"sentAt":"2026-12-03T21:40:43.855Z","action":"key ctrl-d"}
+{"sentAt":"2026-12-03T21:40:44.358Z","action":"key ctrl-d"}
+{"sentAt":"2026-12-03T21:40:44.422Z","exit":0}
