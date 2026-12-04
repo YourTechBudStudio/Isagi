@@ -1,0 +1,195 @@
+/**
+ * Pure parsing and classification of agy's `brain/` records: subagent records, inbox messages, `read.json`, wake
+ * markers in `SYSTEM_MESSAGE` steps and upstream `ERROR_MESSAGE` text. The filesystem reads and the live watcher
+ * built on these live in `brain-watch.ts`.
+ */
+import { isAgyConversationId } from './paths.js';
+import type { AgyTranscriptStep } from './transcript.js';
+
+export const subagentKilledState = 'SUBAGENT_STATE_KILLED';
+export const highMessagePriority = 'MESSAGE_PRIORITY_HIGH';
+const lowMessagePriority = 'MESSAGE_PRIORITY_LOW';
+/** The tools whose call spawns a subagent; the child's first inbox message names the call. */
+const spawningTools = new Set(['invoke_subagent', 'swarm']);
+
+export interface AgySubagentRecord {
+  readonly conversationId: string;
+  readonly typeName: string | null;
+  readonly role: string | null;
+  readonly state: string | null;
+  readonly spawnStepIndex: number | null;
+}
+
+/** A `subagents/<childId>.json` record, or null when malformed or its ID is not a conversation ID. */
+export function parseSubagentRecord(raw: string): AgySubagentRecord | null {
+  const record = parseJsonObject(raw);
+  if (record === null) return null;
+  const id = record.conversationId;
+  if (typeof id !== 'string' || !isAgyConversationId(id)) return null;
+  const descriptor = objectOf(record.subagentDescriptor);
+  return {
+    conversationId: id,
+    typeName: stringOrNull(descriptor.typeName),
+    role: stringOrNull(descriptor.role),
+    state: stringOrNull(record.state),
+    spawnStepIndex: typeof record.spawnStepIndex === 'number' ? record.spawnStepIndex : null,
+  };
+}
+
+export interface AgyAgentMessage {
+  readonly id: string;
+  readonly sender: string | null;
+  readonly recipient: string | null;
+  readonly priority: string | null;
+  /** The tool call that sent the message, when a tool did. */
+  readonly toolCall: { readonly id: string; readonly name: string | null } | null;
+}
+
+/** A `messages/<messageId>.json` record, or null when malformed. */
+export function parseAgentMessage(raw: string): AgyAgentMessage | null {
+  const record = parseJsonObject(raw);
+  if (record === null || typeof record.id !== 'string') return null;
+  const call = objectOf(objectOf(objectOf(record.sourceMetadata).tool).toolCall);
+  return {
+    id: record.id,
+    sender: stringOrNull(record.sender),
+    recipient: stringOrNull(record.recipient),
+    priority: stringOrNull(record.priority),
+    toolCall: typeof call.id === 'string' ? { id: call.id, name: stringOrNull(call.name) } : null,
+  };
+}
+
+/** `read.json`: the IDs of delivered messages. */
+export function parseReadMarkers(raw: string): ReadonlySet<string> {
+  const record = parseJsonObject(raw);
+  if (record === null) return new Set();
+  return new Set(Object.entries(record).flatMap(([id, read]) => (read === true ? [id] : [])));
+}
+
+/** The call ID of the parent's spawning tool call, from the child's inbox: its earliest-named spawn message. */
+export function spawningToolCallId(
+  childInbox: readonly AgyAgentMessage[],
+  parentConversationId: string,
+): string | null {
+  const fromParent = childInbox.filter(
+    (message) => message.sender === parentConversationId && message.toolCall !== null,
+  );
+  const spawn =
+    fromParent.find((message) => spawningTools.has(message.toolCall?.name ?? '')) ?? fromParent[0];
+  return spawn?.toolCall?.id ?? null;
+}
+
+/** `priority=MESSAGE_PRIORITY_*` markers in a `SYSTEM_MESSAGE` step's `[Message]` headers. */
+const priorityMarker = /priority=(MESSAGE_PRIORITY_[A-Z_]+)/g;
+
+/**
+ * Whether the transcript ends on a delivered wake the agent has not answered yet: a trailing `SYSTEM_MESSAGE` step
+ * whose `[Message]` headers carry a priority other than low. A step with no priority marker is not a wake.
+ */
+export function endsOnPendingWake(steps: readonly AgyTranscriptStep[]): boolean {
+  const last = steps.at(-1);
+  if (last === undefined || last.type !== 'SYSTEM_MESSAGE' || last.content === null) return false;
+  return [...last.content.matchAll(priorityMarker)].some(
+    (match) => match[1] !== lowMessagePriority,
+  );
+}
+
+/** An upstream failure agy logged as an `ERROR_MESSAGE` step and did not recover from. */
+export interface AgyUpstreamError {
+  readonly stepIndex: number | null;
+  /** `usage_limit` for quota and rate-limit failures (HTTP 429, `RESOURCE_EXHAUSTED`, `QUOTA_EXHAUSTED`). */
+  readonly kind: 'usage_limit' | 'api_error';
+  readonly httpStatus: number | null;
+  /** Epoch seconds when the quota resets, when the error says. */
+  readonly resetsAt: number | null;
+  /** agy's error text: protocol and upstream service text, never prompt or agent output. */
+  readonly message: string;
+}
+
+/**
+ * The last `ERROR_MESSAGE` after `afterStepIndex` that no `PLANNER_RESPONSE` (other than a failed one) follows. agy
+ * retries transient upstream errors itself ("API error (attempt 1)") and a retried turn goes on to a planner
+ * response, so an error with a response after it is not the turn's outcome.
+ */
+export function unrecoveredUpstreamError(
+  steps: readonly AgyTranscriptStep[],
+  afterStepIndex: number,
+  now: number,
+): AgyUpstreamError | null {
+  let latest: AgyTranscriptStep | null = null;
+  for (const step of steps) {
+    if (step.stepIndex === null || step.stepIndex <= afterStepIndex) continue;
+    if (step.type === 'ERROR_MESSAGE') latest = step;
+    else if (step.type === 'PLANNER_RESPONSE' && step.status !== 'ERROR') latest = null;
+  }
+  if (latest === null) return null;
+  const message = latest.error ?? latest.content ?? '';
+  return {
+    stepIndex: latest.stepIndex,
+    ...classifyUpstreamError(message, latest.createdAt ?? now),
+  };
+}
+
+/**
+ * Classifies agy's error text. The status comes from `HTTP nnn` or `code nnn`; the reset time from an ISO
+ * `quotaResetTimeStamp`, else a Go duration (`Resets in 1h2m3s`, `quotaResetDelay`, `retryDelay`) counted from
+ * `baseMs` (the error step's time).
+ */
+export function classifyUpstreamError(
+  message: string,
+  baseMs: number,
+): Omit<AgyUpstreamError, 'stepIndex'> {
+  const status = /\bHTTP (\d{3})\b/.exec(message)?.[1] ?? /\bcode (\d{3})\b/.exec(message)?.[1];
+  const httpStatus = status === undefined ? null : Number(status);
+  const quota =
+    httpStatus === 429 || /RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|quota|rate limit/i.test(message);
+  return {
+    kind: quota ? 'usage_limit' : 'api_error',
+    httpStatus,
+    resetsAt: resetTime(message, baseMs),
+    message,
+  };
+}
+
+function resetTime(message: string, baseMs: number): number | null {
+  const stamp = /quotaResetTimeStamp\W+(\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)/.exec(
+    message,
+  )?.[1];
+  if (stamp !== undefined) {
+    const at = Date.parse(stamp);
+    if (!Number.isNaN(at)) return Math.floor(at / 1000);
+  }
+  const delay =
+    /(?:Resets in|quotaResetDelay\W+|retryDelay\W+)\s*((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)/i.exec(
+      message,
+    )?.[1];
+  const ms = delay === undefined ? null : goDurationMs(delay);
+  return ms === null ? null : Math.floor((baseMs + ms) / 1000);
+}
+
+const unitMs: Readonly<Record<string, number>> = { h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
+
+/** A Go duration such as `1h2m3.5s` or `250ms`, in milliseconds; null when malformed. */
+export function goDurationMs(text: string): number | null {
+  const parts = [...text.matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/g)];
+  if (parts.length === 0 || parts.map((part) => part[0]).join('') !== text) return null;
+  return parts.reduce((total, part) => total + Number(part[1]) * (unitMs[part[2]!] ?? 0), 0);
+}
+
+function parseJsonObject(raw: string): Readonly<Record<string, unknown>> | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const emptyObject: Readonly<Record<string, unknown>> = Object.freeze({});
+const objectOf = (value: unknown): Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : emptyObject;
+const stringOrNull = (value: unknown) => (typeof value === 'string' ? value : null);

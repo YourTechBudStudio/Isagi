@@ -4,14 +4,11 @@
  * the next prompt. The shared reply window is not used: its lower bound is the previous turn's end, which after an
  * interrupted turn is this turn's own start, and agy stamps a prompt step only to the whole second.
  */
-import { readFile } from 'node:fs/promises';
-
 import { Effect } from 'effect';
 
-import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { conversationUnavailable, type ConversationUnavailable } from '../contract.js';
 import type { ConversationMessage } from '../types.js';
-import { agyTranscriptPaths, isAgyConversationId } from './paths.js';
+import { parseAgyTranscript, readAgyTranscript, type AgyTranscriptStep } from './transcript.js';
 
 /** One transcript record. `type` is open: `USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `SYSTEM_MESSAGE`, … */
 export interface AgyStep {
@@ -26,31 +23,16 @@ export interface AgyStep {
 
 /** The steps of a transcript file, skipping malformed lines and records without a string `type`. */
 export function parseAntigravityTranscript(raw: string): readonly AgyStep[] {
-  const steps: AgyStep[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== 'object' || parsed === null) continue;
-    const record = parsed as Record<string, unknown>;
-    if (typeof record.type !== 'string') continue;
-    const createdAt =
-      typeof record.created_at === 'string' ? Date.parse(record.created_at) : Number.NaN;
-    steps.push({
-      stepIndex: typeof record.step_index === 'number' ? record.step_index : null,
-      type: record.type,
-      createdAt: Number.isNaN(createdAt) ? null : createdAt,
-      content: typeof record.content === 'string' ? record.content : null,
-      truncated:
-        Array.isArray(record.truncated_fields) && record.truncated_fields.includes('content'),
-    });
-  }
-  return steps;
+  return parseAgyTranscript(raw).map(toAgyStep);
 }
+
+const toAgyStep = (step: AgyTranscriptStep): AgyStep => ({
+  stepIndex: step.stepIndex,
+  type: step.type,
+  createdAt: step.createdAt,
+  content: step.content,
+  truncated: step.truncatedFields.includes('content'),
+});
 
 /** A `created_at` stamp is the step start truncated to the second, so it stands for `[s, s + 1 s)`. */
 const stampMs = 1000;
@@ -109,58 +91,17 @@ export function messagesFromSteps(steps: readonly AgyStep[]): readonly Conversat
   return messages;
 }
 
-/** A transcript file's text, or null when it is missing or unreadable (the latter logged). */
-function readTranscriptFile(input: {
-  readonly agentSessionId: number;
-  readonly conversation: string;
-  readonly path: string;
-}): Effect.Effect<string | null> {
-  return Effect.tryPromise({
-    try: () => readFile(input.path, 'utf8'),
-    catch: (cause) => cause,
-  }).pipe(
-    Effect.catch((cause) =>
-      isMissing(cause)
-        ? Effect.succeed(null)
-        : Effect.logWarning('Antigravity transcript could not be read').pipe(
-            Effect.annotateLogs({
-              agentSessionId: input.agentSessionId,
-              conversation: input.conversation,
-              path: input.path,
-              cause: describeOperationalCause(cause),
-            }),
-            Effect.as(null),
-          ),
-    ),
-  );
-}
-
 /** A conversation's steps, with trimmed contents replaced from `transcript_full.jsonl` where it has them. */
 function readSteps(input: {
   readonly agentSessionId: number;
   readonly conversation: string;
   readonly home?: string | undefined;
 }): Effect.Effect<readonly AgyStep[]> {
-  return Effect.gen(function* () {
-    // Never join anything but a conversation ID into a path.
-    if (!isAgyConversationId(input.conversation)) return [];
-    const paths = agyTranscriptPaths(input.conversation, input.home);
-    const raw = yield* readTranscriptFile({ ...input, path: paths.transcript });
-    if (raw === null) return [];
-    const steps = parseAntigravityTranscript(raw);
-    if (!steps.some((step) => step.truncated)) return steps;
-    const fullRaw = yield* readTranscriptFile({ ...input, path: paths.full });
-    if (fullRaw === null) return steps;
-    const full = new Map<number, string>();
-    for (const step of parseAntigravityTranscript(fullRaw)) {
-      if (step.stepIndex !== null && step.content !== null) full.set(step.stepIndex, step.content);
-    }
-    return steps.map((step) => {
-      const content =
-        step.truncated && step.stepIndex !== null ? full.get(step.stepIndex) : undefined;
-      return content === undefined ? step : { ...step, content, truncated: false };
-    });
-  });
+  return readAgyTranscript({
+    conversation: input.conversation,
+    home: input.home,
+    annotations: { agentSessionId: input.agentSessionId },
+  }).pipe(Effect.map((steps) => steps.map(toAgyStep)));
 }
 
 /**
@@ -184,13 +125,4 @@ export function readAntigravityConversation(input: {
     }
     return messages;
   });
-}
-
-function isMissing(error: unknown) {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { readonly code?: unknown }).code === 'ENOENT'
-  );
 }
