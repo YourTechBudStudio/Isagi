@@ -1,6 +1,6 @@
 # @yourtechbudstudio/isagi
 
-Isagi gives you resumable, worktree-based development environments. This package is the `isagi` command: `isagi serve` runs an Isagi runtime, and `isagi workflows` talks to one.
+Isagi gives you resumable, worktree-based development environments. This package is the `isagi` command: `isagi serve` runs an Isagi runtime, and the other command groups (`workflows`, `workspace`, `projects`, `worktrees`, `commands`, `surfaces`, `panes`) talk to one.
 
 ## Install
 

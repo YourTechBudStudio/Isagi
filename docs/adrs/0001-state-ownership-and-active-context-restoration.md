@@ -2,6 +2,7 @@
 
 status: accepted
 date: 2026-06-05
+updated: 2026-12-05
 
 ## Decision
 
@@ -10,6 +11,8 @@ Isagi separates state ownership from persistence location and frontend tooling.
 How the web app reads, caches and holds state (the tooling) is ADR 0011, which supersedes this ADR's original React Query and Zustand clause; this ADR decides ownership only.
 
 `activeContext` is frontend-owned live workspace selection persisted by the runtime for restart restoration. The runtime may validate and store it through dedicated active-context persistence APIs. It is not part of the workspace snapshot and is not itself runtime operational scope.
+
+Active surface and active pane focus per worktree follow the same ownership rule: the frontend owns focus meaning and persists it explicitly through dedicated environment-focus APIs, while operational surface, pane, and session mutations (including session claims) never implicitly write focus.
 
 When a runtime API accepts a state transition, the runtime may publish a runtime-internal domain event describing that transition. Event publication does not transfer ownership of the underlying state fact: subscribers own their own operational decisions, and frontend-owned state remains frontend-owned even when its accepted transition is observable inside the runtime.
 
@@ -26,7 +29,7 @@ Mutations should return the minimal result needed for the client to update cache
 | path suggestions                      | runtime       | none                      | direct Effect call or query atom when useful |
 | activeContext/live worktree selection | frontend      | runtime restoration state | state atom + active-context persistence sync |
 | missing-project selection             | frontend      | none                      | transient state atom                         |
-| active surface                        | frontend      | none for now              | state atom                                   |
+| active surface / active pane          | frontend      | runtime restoration state | state atom + environment-focus sync          |
 | drawer/command selection/zen          | frontend      | none for now              | state atom                                   |
 | toasts                                | frontend      | none                      | state atom                                   |
 
@@ -57,7 +60,7 @@ Project relocation and project deletion are future explicit project-management A
 ## Consequences
 
 - Runtime remains the owner of operational state and Git/worktree facts.
-- Frontend selection can be optimistic without making the runtime state file a general execution scope.
+- Frontend selection and surface/pane focus can be optimistic without making runtime restoration state a general execution scope or letting background mutations steal UI focus.
 - Accepted state transitions may become runtime-internal domain events, but event payloads must carry explicit operational targets and subscribers own their own operational decisions.
 - Workspace snapshots have one purpose: known runtime project/worktree facts for the UI read model.
 - Future command, agent, process, and session APIs must name targets explicitly.
