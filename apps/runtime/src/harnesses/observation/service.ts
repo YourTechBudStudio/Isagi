@@ -149,6 +149,7 @@ const emptyIdentity: IdentityRead = {
 const emptyState: IncarnationState = {
   activity: 'idle',
   attention: 'idle',
+  blockedKind: null,
   turns: [],
   gaps: [],
   synced: true,
@@ -164,8 +165,11 @@ function minimalView(input: {
 }): AgentObservationView {
   return {
     marker: input.marker,
+    live: false,
+    observed: false,
     attention: 'idle',
     activity: 'idle',
+    blockedKind: null,
     ready: false,
     turns: [],
     gaps: [],
@@ -731,8 +735,14 @@ export const makeAgentObservationsContextWith = (options: { readonly periodicPol
 
     const pollOnce = Effect.gen(function* () {
       // The list only chooses which sessions to refresh; each pass re-reads its own target under its lock.
+      // Also sweep cached entries whose view still reports `live: true` so a missed exit event flips `live`
+      // to `false` on the next pass (re-observing the exited incarnation once via `observedLive !== live`).
       const live = yield* targets.list({ mode: 'live' });
-      yield* Effect.forEach(live, (target) => pollSession(target.agentSessionId), {
+      const ids = new Set<number>(live.map((target) => target.agentSessionId));
+      for (const [id, entry] of entries) {
+        if (entry.view.live) ids.add(id);
+      }
+      yield* Effect.forEach([...ids], pollSession, {
         concurrency: 4,
         discard: true,
       });

@@ -10,14 +10,17 @@ export {
   type ActiveExecution,
   type HarnessObservationTarget,
 } from './observation-targets.js';
-export type {
-  ConversationUnavailable,
-  LaunchablePlan,
-  NativeRef,
-  ObservedSession,
-  ResumePlan,
-  SdkWorkerFactories,
-  TurnRef,
+export {
+  conversationUnavailable,
+  type BlockedKind,
+  type ConversationUnavailable,
+  type ConversationUnavailableReason,
+  type LaunchablePlan,
+  type NativeRef,
+  type ObservedSession,
+  type ResumePlan,
+  type SdkWorkerFactories,
+  type TurnRef,
 } from './contract.js';
 export {
   hasSdkDriver,
@@ -25,10 +28,19 @@ export {
   harnessPromptText,
   implementedHarnesses,
   isImplemented,
+  normalizePromptForHarness,
   parseHeadless,
   type ImplementedHarness,
 } from './roster.js';
-export type { HarnessInput, HarnessPrompt, InputStep, PromptInvocation } from './input.js';
+export {
+  PromptInputError,
+  type HarnessInput,
+  type HarnessPrompt,
+  type InputStep,
+  type PromptInputErrorReason,
+  type PromptModifier,
+  type RawPromptInput,
+} from './input.js';
 export { displayNameForHarness } from './display.js';
 export {
   HarnessAdapterError,

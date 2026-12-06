@@ -52,20 +52,92 @@ export const apiEndpoints: ApiEndpoints = {
 };
 
 export {
+  agentBusyErrorSchema,
+  agentBusyReasonSchema,
+  agentConversationUnavailableReasonSchema,
+  agentInputWriteFailedErrorSchema,
+  agentInteractionChangedErrorSchema,
   agentInteractionModeApiErrorSchema,
+  agentNotReadyErrorSchema,
+  agentNotReadyReasonSchema,
+  agentNotRunningErrorSchema,
+  agentNotRunningReasonSchema,
   agentSessionActivityApiErrorSchema,
   agentSessionActivityUnavailableErrorSchema,
-  agentInteractionChangedErrorSchema,
+  agentSessionConversationApiErrorSchema,
   agentSessionDeletingErrorSchema,
   agentSessionMetadataUnusableErrorSchema,
   agentSessionNotFoundErrorSchema,
+  agentSessionStatusApiErrorSchema,
   agentSessionsEndpoints,
   agentTerminalStopFailedErrorSchema,
+  conversationUnavailableErrorSchema,
   fluidcastSessionUnreadableErrorSchema,
   fluidcastStartFailedErrorSchema,
   fluidcastUnavailableErrorSchema,
+  interruptAgentSessionApiErrorSchema,
+  invalidPromptInputErrorSchema,
+  invalidPromptInputReasonSchema,
+  notInTerminalModeErrorSchema,
+  sendAgentPromptApiErrorSchema,
 } from './agent-sessions/api.js';
-export type { AgentInteractionModeApiError } from './agent-sessions/api.js';
+export type {
+  AgentBusyError,
+  AgentBusyReason,
+  AgentConversationUnavailableReason,
+  AgentInputWriteFailedError,
+  AgentInteractionModeApiError,
+  AgentNotReadyError,
+  AgentNotReadyReason,
+  AgentNotRunningError,
+  AgentNotRunningReason,
+  AgentSessionConversationApiError,
+  AgentSessionStatusApiError,
+  ConversationUnavailableError,
+  InterruptAgentSessionApiError,
+  InvalidPromptInputError,
+  InvalidPromptInputReason,
+  NotInTerminalModeError,
+  SendAgentPromptApiError,
+} from './agent-sessions/api.js';
+export {
+  agentBlockedKindSchema,
+  agentConversationMessageSchema,
+  agentConversationRoleSchema,
+  agentLatestTurnSchema,
+  agentPromptModifierSchema,
+  agentPromptReadyTimeoutDefaultMs,
+  agentPromptReadyTimeoutMaxMs,
+  agentSessionActivitySchema,
+  agentSessionConversationOutputSchema,
+  agentSessionConversationQuerySchema,
+  agentSessionStatusOutputSchema,
+  agentSessionStatusQuerySchema,
+  agentSessionTurnSchema,
+  agentTurnEndSchema,
+  agentTurnFailedReasonSchema,
+  interruptAgentSessionOutputSchema,
+  sendAgentPromptInputSchema,
+  sendAgentPromptOutputSchema,
+} from './agent-sessions/control.js';
+export type {
+  AgentBlockedKind,
+  AgentConversationMessage,
+  AgentConversationRole,
+  AgentLatestTurn,
+  AgentPromptModifier,
+  AgentSessionActivity,
+  AgentSessionConversationOutput,
+  AgentSessionConversationQuery,
+  AgentSessionStatusOutput,
+  AgentSessionStatusQuery,
+  AgentSessionTurn,
+  AgentTurnEnd,
+  AgentTurnFailedReason,
+  InterruptAgentSessionOutput,
+  SendAgentPromptInput,
+  SendAgentPromptOutput,
+} from './agent-sessions/control.js';
 export {
   agentSessionActivityOutputSchema,
   agentSessionInteractionModeSchema,
@@ -337,7 +409,13 @@ export { healthEndpoint } from './health/api.js';
 export { healthOutputSchema } from './health/types.js';
 export type { HealthOutput } from './health/types.js';
 
-export { nonEmptyString, nonNegativeInteger, positiveInteger, queryTextSchema } from './scalars.js';
+export {
+  isoTimestampSchema,
+  nonEmptyString,
+  nonNegativeInteger,
+  positiveInteger,
+  queryTextSchema,
+} from './scalars.js';
 
 // The workflow surface is grouped into focused modules behind one barrel, so this index does not
 // have to enumerate every schema and DTO as the read model grows.

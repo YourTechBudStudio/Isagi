@@ -5,6 +5,7 @@
 import type { AttentionState } from '@isagi/shared/contracts';
 
 import type {
+  BlockedKind,
   Degraded,
   HarnessDescription,
   IdentityRead,
@@ -34,8 +35,12 @@ export interface ObservedTurn {
 
 export interface AgentObservationView {
   readonly marker: MarkerRead;
+  readonly live: boolean;
+  /** False only on `minimalView` / `absentView` fallbacks (target missing, target read failed, or harness unavailable). */
+  readonly observed: boolean;
   readonly attention: AttentionState;
   readonly activity: IncarnationState['activity'];
+  readonly blockedKind: BlockedKind | null;
   readonly ready: boolean;
   readonly turns: readonly ObservedTurn[];
   readonly gaps: readonly string[];
@@ -73,12 +78,15 @@ export function combineView(input: ViewInput): AgentObservationView {
   const liveAttention = live?.state.attention ?? 'idle';
   return {
     marker: input.marker,
+    live: live !== undefined,
+    observed: true,
     // The conversation rule promotes only a live incarnation's idle; with none live, attention is idle.
     attention:
       live !== undefined && liveAttention === 'idle' && conversationHasTurn
         ? 'waiting'
         : liveAttention,
     activity: live?.state.activity ?? 'idle',
+    blockedKind: live?.state.blockedKind ?? null,
     ready: live ? live.state.readyAt !== null : false,
     turns,
     gaps: [...new Set(input.incarnations.flatMap((incarnation) => incarnation.state.gaps))].sort(
@@ -144,5 +152,7 @@ export function viewMarker(view: AgentObservationView): string {
     view.description.nativeSessionId,
     [...new Set(view.degraded.map((degraded) => `${degraded.code}:${degraded.source}`))].sort(),
     [...view.unreadable].sort(),
+    view.live,
+    view.blockedKind,
   ]);
 }

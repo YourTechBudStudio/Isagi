@@ -4,7 +4,7 @@
  */
 import type { AttentionState } from '@isagi/shared/contracts';
 
-import type { Observation } from '../contract.js';
+import type { BlockedKind, Observation } from '../contract.js';
 
 export interface IncarnationTurn {
   readonly startedAt: string;
@@ -23,6 +23,8 @@ export interface IncarnationTurn {
 export interface IncarnationState {
   readonly activity: 'idle' | 'working' | 'blocked' | 'interrupted' | 'error' | 'unknown';
   readonly attention: AttentionState;
+  /** Non-null iff `activity === 'blocked'`. Held `null` during `holdInterrupted()`. */
+  readonly blockedKind: BlockedKind | null;
   readonly turns: readonly IncarnationTurn[];
   /** `at` of every `Gap`. */
   readonly gaps: readonly string[];
@@ -56,6 +58,7 @@ export function reduceIncarnation(
 ): IncarnationState {
   let activity: IncarnationState['activity'] = 'idle';
   let attention: AttentionState = 'idle';
+  let blockedKind: BlockedKind | null = null;
   let synced = true;
   let readyAt: string | null = null;
   const turns: MutableTurn[] = [];
@@ -74,6 +77,7 @@ export function reduceIncarnation(
   const holdInterrupted = () => {
     activity = 'interrupted';
     attention = 'waiting';
+    blockedKind = null;
   };
 
   for (const observation of observations.toSorted(byAt)) {
@@ -85,6 +89,7 @@ export function reduceIncarnation(
           case 'working':
             activity = 'working';
             attention = 'working';
+            blockedKind = null;
             if (observation.turnStart === 'ineligible') break;
             if (current === null) {
               if (synced) startTurn(at);
@@ -97,6 +102,7 @@ export function reduceIncarnation(
             if (current === null) {
               activity = 'idle';
               attention = 'idle';
+              blockedKind = null;
               synced = true;
             } else {
               current.interrupted = true;
@@ -107,6 +113,7 @@ export function reduceIncarnation(
             if (current === null) {
               activity = 'idle';
               attention = 'idle';
+              blockedKind = null;
               synced = true;
             } else if (current.interrupted) {
               holdInterrupted();
@@ -114,12 +121,14 @@ export function reduceIncarnation(
               endOpen({ at, outcome: 'ended' });
               activity = 'idle';
               attention = 'idle';
+              blockedKind = null;
             }
             break;
           case 'error':
             if (current === null) {
               activity = 'error';
               attention = 'error';
+              blockedKind = null;
               synced = true;
             } else if (current.interrupted) {
               holdInterrupted();
@@ -127,6 +136,7 @@ export function reduceIncarnation(
               endOpen({ at, outcome: 'failed', reason: 'harness_error' });
               activity = 'error';
               attention = 'error';
+              blockedKind = null;
             }
             break;
         }
@@ -137,6 +147,7 @@ export function reduceIncarnation(
         else {
           activity = 'blocked';
           attention = 'waiting';
+          blockedKind = observation.kind;
         }
         break;
       case 'Interrupted':
@@ -149,6 +160,7 @@ export function reduceIncarnation(
         synced = false;
         activity = 'unknown';
         attention = 'error';
+        blockedKind = null;
         break;
       case 'Ready':
         readyAt ??= observation.at;
@@ -164,6 +176,7 @@ export function reduceIncarnation(
   return {
     activity,
     attention,
+    blockedKind,
     turns: turns.map((turn) => ({ ...turn })),
     gaps,
     synced,

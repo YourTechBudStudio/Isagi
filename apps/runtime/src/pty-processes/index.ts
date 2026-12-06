@@ -2,7 +2,7 @@ export { PtyForegroundState } from './foreground-state.js';
 export { LaunchEnvironment } from './launch-environment.js';
 export { PtyService } from './service.js';
 export { PtyProcessesLayer } from './layer.js';
-export type { PtyAttachmentPlan, PtyLaunchError } from './service.js';
+export type { PtyAttachmentPlan, PtyInputError, PtyLaunchError } from './service.js';
 // The command domain names a durable termination reason when it asks for
 // generic cleanup; it stays PTY-layer vocabulary, exported rather than
 // re-spelled so the two cannot drift.

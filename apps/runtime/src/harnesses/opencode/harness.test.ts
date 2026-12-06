@@ -91,10 +91,15 @@ test('docs target: OPENCODE_CONFIG_DIR, then XDG_CONFIG_HOME/opencode, then HOME
   ]);
 });
 
-test('input: skills and commands are both /name pastes; raw newline', () => {
+test('input: skills and commands are both /name pastes; raw newline; double-Esc interrupt', () => {
   assert.equal(openCodeHarness.input.newline, '\n');
+  assert.deepEqual(openCodeHarness.input.interrupt, [
+    { write: '\x1b' },
+    { pauseMs: 200 },
+    { write: '\x1b' },
+  ]);
   const steps = openCodeHarness.input.prepareInput({
-    invocations: [
+    modifiers: [
       { kind: 'skill', name: 'review' },
       { kind: 'command', name: 'fix' },
     ],

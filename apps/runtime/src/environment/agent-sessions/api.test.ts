@@ -10,15 +10,24 @@ import {
   FluidcastUnavailable,
   type FluidcastSessionId,
 } from '../../fluidcast/index.js';
-import { HarnessAdapterError, HarnessLaunchBlocked } from '../../harnesses/index.js';
+import {
+  conversationUnavailable,
+  HarnessAdapterError,
+  HarnessLaunchBlocked,
+  PromptInputError,
+} from '../../harnesses/index.js';
 import { withApiServer } from '../../platform/http/testing.js';
 import { DatabaseError } from '../../platform/persistence/index.js';
 import { registerAgentSessionsApi } from './api.js';
 import { AgentSessionAttentionProjection } from './attention.js';
+import { AgentInputWriteError, PromptAdmissionError } from './prompt-admission.js';
 import {
   AgentSessionError,
   AgentSessionService,
   AgentTerminalStopFailed,
+  type InterruptAgentSessionError,
+  type ReadAgentConversationError,
+  type SendAgentPromptError,
   type SetInteractionModeError,
 } from './service.js';
 
@@ -335,4 +344,432 @@ test('agent session activity maps projection failures without leaking their caus
       assert.equal(JSON.stringify(failures).includes('/private/runtime.sqlite'), false);
     },
   );
+});
+
+function agentsLayer(overrides: Partial<AgentSessionService['Service']>) {
+  return Layer.mergeAll(
+    Layer.mock(AgentSessionAttentionProjection)({
+      terminalSessionAttention: () => assert.fail('terminalSessionAttention is not used'),
+      workingAgentCount: Effect.succeed(3),
+    }),
+    Layer.mock(AgentSessionService)(overrides),
+  );
+}
+
+const sampleStatus = {
+  agentSessionId: 7,
+  harness: 'claude' as const,
+  worktreeId: 2,
+  surfaceId: 5,
+  paneId: 9,
+  live: true,
+  activity: 'idle' as const,
+  attention: 'idle' as const,
+  blockedKind: null,
+  turns: [],
+  latestTurn: { status: 'none' as const },
+};
+
+test('GET /agent-sessions/activity, /agent-sessions/7, and /agent-sessions/nope coexist cleanly', () => {
+  const statusCalls: unknown[] = [];
+  return withApiServer(
+    agentsLayer({
+      getStatus: (input) => {
+        statusCalls.push(input);
+        return Effect.succeed(sampleStatus);
+      },
+    }),
+    registerAgentSessionsApi,
+    async (fastify) => {
+      const activity = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/agent-sessions/activity',
+      });
+      assert.equal(activity.statusCode, 200);
+      assert.deepEqual(activity.json().data, { workingAgentCount: 3 });
+
+      const status = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/agent-sessions/7?since=2026-12-06T00:00:00.000Z',
+      });
+      assert.equal(status.statusCode, 200);
+      assert.deepEqual(status.json().data, sampleStatus);
+      assert.deepEqual(statusCalls, [{ agentSessionId: 7, since: '2026-12-06T00:00:00.000Z' }]);
+
+      const invalidId = await fastify.inject({ method: 'GET', url: '/api/v1/agent-sessions/nope' });
+      assert.equal(invalidId.statusCode, 400);
+    },
+  );
+});
+
+test('GET /agent-sessions/:agentSessionId maps 404, 500 db, and dies on unreachable AgentSessionError codes', async () => {
+  for (const [failure, status, code] of [
+    [
+      new AgentSessionError('session_not_found', 'Agent session 7 was not found.'),
+      404,
+      'agent_session_not_found',
+    ],
+    [new AgentSessionError('not_in_terminal_mode', 'unreachable'), 500, 'api_unhandled_error'],
+    [
+      new DatabaseError({ operation: 'find', cause: new Error('/private/secret.db') }),
+      500,
+      'runtime_database_failed',
+    ],
+  ] as const) {
+    await withApiServer(
+      Layer.mergeAll(
+        agentsLayer({ getStatus: () => Effect.fail(failure) }),
+        makeLogCapture().layer,
+      ),
+      registerAgentSessionsApi,
+      async (fastify) => {
+        const response = await fastify.inject({ method: 'GET', url: '/api/v1/agent-sessions/7' });
+        assert.equal(response.statusCode, status);
+        assert.equal(response.json().error.code, code);
+        assert.equal(JSON.stringify(response.json()).includes('/private/secret.db'), false);
+      },
+    );
+  }
+});
+
+test('POST /agent-sessions/:agentSessionId/prompts passes payload through and maps every declared error', async () => {
+  const calls: unknown[] = [];
+  await withApiServer(
+    agentsLayer({
+      sendPrompt: (input) => {
+        calls.push(input);
+        return Effect.succeed({
+          agentSessionId: input.agentSessionId,
+          sentAt: '2026-12-06T00:00:00.000Z',
+        });
+      },
+    }),
+    registerAgentSessionsApi,
+    async (fastify) => {
+      const response = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/agent-sessions/7/prompts',
+        payload: {
+          prompt: 'hello',
+          modifiers: [{ kind: 'skill', name: 'review' }],
+          readyTimeoutMs: 5_000,
+        },
+      });
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(response.json().data, {
+        agentSessionId: 7,
+        sentAt: '2026-12-06T00:00:00.000Z',
+      });
+      assert.deepEqual(calls, [
+        {
+          agentSessionId: 7,
+          prompt: 'hello',
+          modifiers: [{ kind: 'skill', name: 'review' }],
+          readyTimeoutMs: 5_000,
+        },
+      ]);
+    },
+  );
+
+  const sendMappings: ReadonlyArray<{
+    readonly failure: SendAgentPromptError;
+    readonly status: number;
+    readonly code: string;
+    readonly data?: unknown;
+  }> = [
+    {
+      failure: new PromptInputError({
+        reason: 'invalid_modifier',
+        message: 'bad modifier',
+        modifierIndex: 0,
+        modifierKind: 'command',
+        modifierName: 'plan',
+      }),
+      status: 400,
+      code: 'invalid_prompt_input',
+      data: {
+        reason: 'invalid_modifier',
+        modifierIndex: 0,
+        modifierKind: 'command',
+        modifierName: 'plan',
+      },
+    },
+    {
+      failure: new AgentSessionError('session_not_found', 'missing'),
+      status: 404,
+      code: 'agent_session_not_found',
+    },
+    {
+      failure: new AgentSessionError('not_in_terminal_mode', 'fluidcast'),
+      status: 409,
+      code: 'not_in_terminal_mode',
+    },
+    {
+      failure: new AgentSessionError('interaction_changed', 'changed'),
+      status: 409,
+      code: 'agent_interaction_changed',
+    },
+    {
+      failure: new AgentSessionError('active_process_missing', 'missing pty'),
+      status: 409,
+      code: 'agent_not_running',
+      data: { reason: 'active_process_missing' },
+    },
+    {
+      failure: new AgentSessionError('active_process_not_running', 'dead pty'),
+      status: 409,
+      code: 'agent_not_running',
+      data: { reason: 'active_process_not_running' },
+    },
+    {
+      failure: new PromptAdmissionError({
+        agentSessionId: 7,
+        code: 'agent_not_ready',
+        reason: 'readiness_timeout',
+        message: 'not ready',
+      }),
+      status: 409,
+      code: 'agent_not_ready',
+      data: { reason: 'readiness_timeout' },
+    },
+    {
+      failure: new PromptAdmissionError({
+        agentSessionId: 7,
+        code: 'agent_busy',
+        reason: 'blocked',
+        message: 'blocked',
+      }),
+      status: 409,
+      code: 'agent_busy',
+      data: { reason: 'blocked' },
+    },
+    {
+      failure: new AgentInputWriteError({
+        agentSessionId: 7,
+        ptyProcessId: 42,
+        diagnostic: 'secret /private/pty/path',
+      }),
+      status: 500,
+      code: 'agent_input_write_failed',
+    },
+    {
+      failure: new AgentSessionError('session_deleting', 'unreachable'),
+      status: 500,
+      code: 'api_unhandled_error',
+    },
+    {
+      failure: new DatabaseError({ operation: 'find', cause: new Error('/private/db.sqlite') }),
+      status: 500,
+      code: 'runtime_database_failed',
+    },
+  ];
+
+  for (const mapping of sendMappings) {
+    await withApiServer(
+      Layer.mergeAll(
+        agentsLayer({ sendPrompt: () => Effect.fail(mapping.failure) }),
+        makeLogCapture().layer,
+      ),
+      registerAgentSessionsApi,
+      async (fastify) => {
+        const response = await fastify.inject({
+          method: 'POST',
+          url: '/api/v1/agent-sessions/7/prompts',
+          payload: { prompt: 'hello' },
+        });
+        const error = response.json().error;
+        assert.equal(response.statusCode, mapping.status, mapping.code);
+        assert.equal(error.code, mapping.code);
+        if (mapping.data !== undefined) assert.deepEqual(error.data, mapping.data);
+        assert.equal(JSON.stringify(error).includes('/private/'), false);
+      },
+    );
+  }
+});
+
+test('GET /agent-sessions/:agentSessionId/conversation validates query and maps errors', async () => {
+  await withApiServer(
+    agentsLayer({
+      readConversation: ({ agentSessionId, query }) =>
+        Effect.succeed(
+          query.scope === 'all'
+            ? {
+                agentSessionId,
+                scope: 'all' as const,
+                messages: [{ role: 'assistant' as const, text: 'hi' }],
+              }
+            : { agentSessionId, scope: 'latest' as const, reply: 'hi', turn: null },
+        ),
+    }),
+    registerAgentSessionsApi,
+    async (fastify) => {
+      const latest = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/agent-sessions/7/conversation?scope=latest',
+      });
+      assert.equal(latest.statusCode, 200);
+      assert.deepEqual(latest.json().data, {
+        agentSessionId: 7,
+        scope: 'latest',
+        reply: 'hi',
+        turn: null,
+      });
+
+      const all = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/agent-sessions/7/conversation?scope=all',
+      });
+      assert.equal(all.statusCode, 200);
+
+      const rejected = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/agent-sessions/7/conversation?scope=all&since=2026-12-06T00:00:00.000Z',
+      });
+      assert.equal(rejected.statusCode, 400);
+    },
+  );
+
+  const convMappings: ReadonlyArray<{
+    readonly failure: ReadAgentConversationError;
+    readonly status: number;
+    readonly code: string;
+    readonly data?: unknown;
+  }> = [
+    {
+      failure: new AgentSessionError('session_not_found', 'missing'),
+      status: 404,
+      code: 'agent_session_not_found',
+    },
+    {
+      failure: conversationUnavailable('turn_not_ended'),
+      status: 409,
+      code: 'conversation_unavailable',
+      data: { reason: 'turn_not_ended' },
+    },
+    {
+      failure: conversationUnavailable('reply_not_found'),
+      status: 409,
+      code: 'conversation_unavailable',
+      data: { reason: 'reply_not_found' },
+    },
+    {
+      failure: new AgentSessionError('active_process_missing', 'unreachable'),
+      status: 500,
+      code: 'api_unhandled_error',
+    },
+  ];
+
+  for (const mapping of convMappings) {
+    await withApiServer(
+      Layer.mergeAll(
+        agentsLayer({ readConversation: () => Effect.fail(mapping.failure) }),
+        makeLogCapture().layer,
+      ),
+      registerAgentSessionsApi,
+      async (fastify) => {
+        const response = await fastify.inject({
+          method: 'GET',
+          url: '/api/v1/agent-sessions/7/conversation?scope=latest',
+        });
+        assert.equal(response.statusCode, mapping.status);
+        assert.equal(response.json().error.code, mapping.code);
+        if (mapping.data !== undefined) assert.deepEqual(response.json().error.data, mapping.data);
+      },
+    );
+  }
+});
+
+test('POST /agent-sessions/:agentSessionId/interrupt returns interrupted: true and maps errors', async () => {
+  await withApiServer(
+    agentsLayer({
+      interrupt: (agentSessionId) => Effect.succeed({ agentSessionId, interrupted: true as const }),
+    }),
+    registerAgentSessionsApi,
+    async (fastify) => {
+      const response = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/agent-sessions/7/interrupt',
+      });
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(response.json().data, { agentSessionId: 7, interrupted: true });
+    },
+  );
+
+  const interruptMappings: ReadonlyArray<{
+    readonly failure: InterruptAgentSessionError;
+    readonly status: number;
+    readonly code: string;
+    readonly data?: unknown;
+  }> = [
+    {
+      failure: new AgentSessionError('session_not_found', 'missing'),
+      status: 404,
+      code: 'agent_session_not_found',
+    },
+    {
+      failure: new AgentSessionError('not_in_terminal_mode', 'fluidcast'),
+      status: 409,
+      code: 'not_in_terminal_mode',
+    },
+    {
+      failure: new AgentSessionError('interaction_changed', 'changed'),
+      status: 409,
+      code: 'agent_interaction_changed',
+    },
+    {
+      failure: new AgentSessionError('active_process_not_running', 'exited'),
+      status: 409,
+      code: 'agent_not_running',
+      data: { reason: 'active_process_not_running' },
+    },
+    {
+      failure: new PromptAdmissionError({
+        agentSessionId: 7,
+        code: 'agent_not_ready',
+        reason: 'harness_unavailable',
+        message: 'unavailable',
+      }),
+      status: 409,
+      code: 'agent_not_ready',
+      data: { reason: 'harness_unavailable' },
+    },
+    {
+      failure: new PromptAdmissionError({
+        agentSessionId: 7,
+        code: 'agent_busy',
+        reason: 'working',
+        message: 'unreachable on interrupt',
+      }),
+      status: 500,
+      code: 'api_unhandled_error',
+    },
+    {
+      failure: new AgentInputWriteError({
+        agentSessionId: 7,
+        ptyProcessId: null,
+        diagnostic: 'write failed',
+      }),
+      status: 500,
+      code: 'agent_input_write_failed',
+    },
+  ];
+
+  for (const mapping of interruptMappings) {
+    await withApiServer(
+      Layer.mergeAll(
+        agentsLayer({ interrupt: () => Effect.fail(mapping.failure) }),
+        makeLogCapture().layer,
+      ),
+      registerAgentSessionsApi,
+      async (fastify) => {
+        const response = await fastify.inject({
+          method: 'POST',
+          url: '/api/v1/agent-sessions/7/interrupt',
+        });
+        assert.equal(response.statusCode, mapping.status);
+        assert.equal(response.json().error.code, mapping.code);
+        if (mapping.data !== undefined) assert.deepEqual(response.json().error.data, mapping.data);
+      },
+    );
+  }
 });

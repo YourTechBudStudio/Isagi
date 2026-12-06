@@ -2,10 +2,14 @@ import { Cause, Effect } from 'effect';
 
 import type { SplitPaneDirection, SurfaceLayoutNode } from '@isagi/shared/contracts';
 
-import type { AgentSessionService, SurfaceService } from '../../environment/index.js';
 import {
-  harnessInput,
-  ptyIncarnation,
+  admitPrompt,
+  defaultSendReadyTimeoutMs,
+  PromptAdmissionError,
+  type AgentSessionService,
+  type SurfaceService,
+} from '../../environment/index.js';
+import {
   type AgentObservations,
   type HarnessPrompt,
   type Incarnation,
@@ -44,8 +48,8 @@ export interface AgentDeps {
 /** How long a spawn may take from launching its agent to the harness picking up the seed prompt. */
 export const spawnStartupTimeoutMs = 30_000;
 /** How long a send waits for its agent to become ready before refusing. */
-export const sendReadyTimeoutMs = 30_000;
-/** How often admission and pickup re-read observation while they wait. */
+export const sendReadyTimeoutMs = defaultSendReadyTimeoutMs;
+/** How often pickup re-reads observation while waiting for a spawned seed turn. */
 const pollMs = 100;
 
 /** The live agent port: owner calls into agent sessions, surfaces, PTYs and observation. */
@@ -249,7 +253,9 @@ function startSpawnedSession(
         // Just inside the spawn's own budget, so a never-ready agent is refused with its code
         // (`agent_not_ready` or `program_status_unreported`) rather than a bare timeout.
         deadline: startedAt + spawnStartupTimeoutMs - 2 * pollMs,
-      }),
+      }).pipe(
+        Effect.catchTag('PromptAdmissionError', (error) => Effect.fail(mapAdmissionError(error))),
+      ),
     );
     ownership.phase = 'pickup';
     const harnessSessionId = yield* diagnosticPhase(
@@ -393,7 +399,9 @@ export function sendAgentPrompt(
       cwd: session.cwd,
       prompt: input.prompt,
       deadline: now + sendReadyTimeoutMs,
-    });
+    }).pipe(
+      Effect.catchTag('PromptAdmissionError', (error) => Effect.fail(mapAdmissionError(error))),
+    );
     return { agentSessionId: input.agentSessionId, sentAt: admitted.sentAt };
   });
 }
@@ -413,97 +421,15 @@ const refusalReasons: Record<AdmissionRefusal, string> = {
   harness_unavailable: 'its agent harness is not available in this version',
 };
 
-function admissionRefused(agentSessionId: number, code: AdmissionRefusal) {
+function mapAdmissionError(error: PromptAdmissionError): WorkflowOperationFailed {
+  const code: AdmissionRefusal =
+    error.reason === 'working' || error.reason === 'blocked' || error.reason === 'capture_advanced'
+      ? 'agent_busy'
+      : error.reason === 'readiness_timeout'
+        ? 'agent_not_ready'
+        : error.reason;
   return new WorkflowOperationFailed({
-    message: `Cannot send a prompt into agent session ${agentSessionId}: ${refusalReasons[code]} (${code}).`,
-  });
-}
-
-/**
- * Admission (program design §13.2). Waits for readiness only, polling with the agent lock held for
- * each short read, then decides and writes in one step under the lock, from the receiving PTY's own
- * lines: a busy agent (`working` or `blocked`) is refused at once, never queued. The first write is
- * conditional on the capture not having advanced since the decision; if it has, that is `agent_busy`,
- * with no retry. Later writes (each further invocation, the text, Enter) are not conditional: refusing
- * midway would leave a half-filled composer. Returns the runtime-clock `sentAt` and the receiving incarnation.
- */
-export function admitPrompt(
-  deps: AgentDeps,
-  input: {
-    readonly agentSessionId: number;
-    readonly generation: number;
-    readonly harness: WorkflowAgentHarness;
-    readonly cwd: string;
-    readonly prompt: HarnessPrompt;
-    /** Epoch milliseconds after which a not-yet-ready agent is refused. */
-    readonly deadline: number;
-  },
-): Effect.Effect<{ readonly sentAt: string; readonly incarnation: Incarnation }, AgentSendError> {
-  const session = { id: input.agentSessionId, harness: input.harness, cwd: input.cwd };
-  const read = (ptyProcessId: number) => deps.observations.terminalAdmission(session, ptyProcessId);
-  const awaitReady = (sawReport: boolean): Effect.Effect<void, AgentSendError> =>
-    Effect.gen(function* () {
-      const admission = yield* deps.agents.withRunningTerminal(
-        input.agentSessionId,
-        input.generation,
-        read,
-      );
-      if (admission.live.ready) return;
-      const reported = sawReport || admission.live.activity !== 'unknown';
-      const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
-      if (now >= input.deadline) {
-        return yield* admissionRefused(
-          input.agentSessionId,
-          reported ? 'agent_not_ready' : 'program_status_unreported',
-        );
-      }
-      yield* Effect.sleep(`${pollMs} millis`);
-      return yield* awaitReady(reported);
-    });
-
-  return Effect.gen(function* () {
-    yield* awaitReady(false);
-    return yield* deps.agents.withRunningTerminal(
-      input.agentSessionId,
-      input.generation,
-      (ptyProcessId) =>
-        Effect.gen(function* () {
-          const { snapshot, live } = yield* read(ptyProcessId);
-          if (snapshot === null)
-            return yield* admissionRefused(input.agentSessionId, 'program_status_unreported');
-          if (!live.ready) return yield* admissionRefused(input.agentSessionId, 'agent_not_ready');
-          if (live.activity === 'working' || live.activity === 'blocked')
-            return yield* admissionRefused(input.agentSessionId, 'agent_busy');
-          if (live.activity === 'unknown')
-            return yield* admissionRefused(input.agentSessionId, 'capture_gap');
-          const encoding = harnessInput(input.harness);
-          if (encoding === null)
-            return yield* admissionRefused(input.agentSessionId, 'harness_unavailable');
-          const [first, ...rest] = encoding.prepareInput(input.prompt);
-          // The runtime's clock, captured just before the first write: the lower bound of the turn.
-          const sentAt = new Date(
-            yield* Effect.clockWith((clock) => clock.currentTimeMillis),
-          ).toISOString();
-          if (first !== undefined && 'write' in first) {
-            yield* deps.pty
-              .writeInput({ ptyProcessId, data: first.write, ifCaptureAt: snapshot })
-              .pipe(
-                // The capture moved between the decision and the write: something reported, so the
-                // agent may be busy. Refused once, with no retry.
-                Effect.mapError((error) =>
-                  error._tag === 'PtyWriteError' && error.reason === 'capture_advanced'
-                    ? admissionRefused(input.agentSessionId, 'agent_busy')
-                    : error,
-                ),
-              );
-          }
-          for (const step of rest) {
-            if ('pauseMs' in step) yield* Effect.sleep(`${step.pauseMs} millis`);
-            else yield* deps.pty.writeInput({ ptyProcessId, data: step.write });
-          }
-          return { sentAt, incarnation: ptyIncarnation(ptyProcessId) };
-        }),
-    );
+    message: `Cannot send a prompt into agent session ${error.agentSessionId}: ${refusalReasons[code]} (${code}).`,
   });
 }
 
@@ -555,19 +481,6 @@ export function conversationHistory(
         ),
       );
   });
-}
-
-/** The last thing the assistant said in a conversation, or null when it said nothing. */
-export function lastAssistantText(history: readonly WorkflowConversationMessage[]): string | null {
-  for (const message of [...history].reverse()) {
-    if (message.role !== 'assistant') continue;
-    const text = message.parts
-      .map((part) => part.text)
-      .join('\n')
-      .trim();
-    if (text.length > 0) return text;
-  }
-  return null;
 }
 
 export function chooseSpawnSplit(layout: SurfaceLayoutNode): {

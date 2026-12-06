@@ -1,4 +1,4 @@
-import { Writable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 
 import { Clock, Duration, Effect, Layer, Stream } from 'effect';
 
@@ -146,6 +146,8 @@ export async function runIsagi(
     readonly runtime?: ReturnType<typeof fakeRuntime>;
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly cwd?: string;
+    /** Replaces the default empty stdin stream. */
+    readonly stdin?: NodeJS.ReadableStream;
     /** Replaces the collected stdout, e.g. with one that fails like a closed pipe or a full disk. */
     readonly stdout?: NodeJS.WritableStream;
     readonly runtimeEntry?: RuntimeEntry;
@@ -162,6 +164,7 @@ export async function runIsagi(
   const code = await runCli(
     argv,
     {
+      stdin: options.stdin ?? Readable.from([]),
       stdout: options.stdout ?? stdout.stream,
       stderr: stderr.stream,
       cwd: options.cwd ?? process.cwd(),
@@ -283,4 +286,10 @@ export const minimalCommandLines: Readonly<Record<string, readonly string[]>> = 
   'panes start': ['7', '--agent', 'pi'],
   'panes split': ['12', '--direction', 'right', '--agent', 'pi'],
   'panes delete': ['12', '--surface', '7'],
+  'agents status': ['7'],
+  'agents send': ['7'],
+  'agents wait': ['7'],
+  'agents reply': ['7'],
+  'agents history': ['7'],
+  'agents interrupt': ['7'],
 };

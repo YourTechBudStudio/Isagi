@@ -30,6 +30,16 @@ export type { AgentSessionRow, PaneSessionBinding, TerminalSessionRow } from './
 export { HarnessObservationTargetsLayer } from './agent-sessions/observation-targets.js';
 export { AgentSessionAttentionProjection } from './agent-sessions/attention.js';
 export { AgentSessionService } from './agent-sessions/service.js';
+export {
+  admitPrompt,
+  defaultSendReadyTimeoutMs,
+  PromptAdmissionError,
+} from './agent-sessions/prompt-admission.js';
+export {
+  classifyLatestTurn,
+  hasGapSince,
+  lastAssistantText,
+} from './agent-sessions/latest-turn.js';
 export { EnvironmentLayer } from './layer.js';
 // The port through which deleting a surface or worktree ends the work other modules run there.
 // Only the composition root wires its implementation.

@@ -55,7 +55,7 @@ test('spawnAgentSession uses deferred boot on real SurfaceService and delivers m
             model: 'anthropic/claude-sonnet-4-5',
             effort: 'high',
             opencode: { agent: 'plan' },
-            prompt: { invocations: [], text: 'First prompt' },
+            prompt: { modifiers: [], text: 'First prompt' },
             onCreated: (info) =>
               Effect.sync(() => {
                 createdCallbacks.push(info);
@@ -87,7 +87,7 @@ test('spawnAgentSession uses deferred boot on real SurfaceService and delivers m
             model: 'openai/gpt-5',
             effort: 'medium',
             opencode: { agent: 'build' },
-            prompt: { invocations: [], text: 'Second prompt' },
+            prompt: { modifiers: [], text: 'Second prompt' },
             onCreated: (info) =>
               Effect.sync(() => {
                 createdCallbacks.push(info);

@@ -66,6 +66,26 @@ export function runtimeRecovery({ code, reason }: RuntimeErrorHintInput): string
       return sessionLaunchRecovery(reason);
     case 'workflow_rejected':
       return workflowRecovery(reason);
+    case 'invalid_prompt_input':
+      return invalidPromptInputRecovery(reason);
+    case 'agent_session_not_found':
+      return 'Run `isagi workspace show --json` and `isagi surfaces show <surfaceId> --json` to find a valid `agentSessionId`, or start one with `isagi panes start <surfaceId> --agent <harness> --json`.';
+    case 'not_in_terminal_mode':
+      return "Run `isagi agents status <agentSessionId> --json` to confirm session state; in the Isagi app, use the pane's **Switch to terminal** toggle (or **Back to terminal** if the Fluidcast switch failed), or start a new terminal agent with `isagi panes start <surfaceId> --agent <harness> --json`.";
+    case 'agent_interaction_changed':
+      return 'The agent session controller changed while the request was running. Run `isagi agents status <agentSessionId> --json` and retry.';
+    case 'agent_session_deleting':
+      return 'This agent session is being deleted with its worktree or project. Run `isagi workspace show --json` to target an active worktree and agent.';
+    case 'agent_not_running':
+      return 'The agent session has no running terminal process. Run `isagi agents status <agentSessionId> --json` to confirm, or create a new agent pane with `isagi panes start` / `isagi panes split`.';
+    case 'agent_not_ready':
+      return agentNotReadyRecovery(reason);
+    case 'agent_busy':
+      return agentBusyRecovery(reason);
+    case 'conversation_unavailable':
+      return conversationUnavailableRecovery(reason);
+    case 'agent_input_write_failed':
+      return 'Writing to the agent terminal failed. Run `isagi agents status <agentSessionId> --json` to check if the session is still live, then retry or report `requestId`.';
     case 'git_command_failed':
     case 'runtime_database_failed':
     case 'runtime_state_file_failed':
@@ -212,5 +232,51 @@ function workflowRecovery(reason: string | undefined): string {
       return 'Run `isagi workspace show --json` or `isagi surfaces show <surfaceId> --json` and correct `--origin` or placement flags.';
     default:
       return 'Inspect `reason` and `data`, or run `isagi workflows runs show <runId> --json`.';
+  }
+}
+
+function invalidPromptInputRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'empty_input':
+      return 'Pass prompt text, `@<path>`, `-` to read stdin, or at least one `--skill` / `--command` modifier (`isagi agents send --help`).';
+    case 'invalid_modifier':
+      return 'Fix `--skill` / `--command` names: omit leading `/` or `$`, avoid whitespace/control characters, and do not mix `--command` with other modifiers (`isagi agents send --help`).';
+    default:
+      return 'Check prompt and modifier values with `isagi agents send --help` and retry.';
+  }
+}
+
+function agentNotReadyRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'harness_unavailable':
+      return "This session's harness is unavailable in this runtime. Check harness enablement in global `config.yaml` or start a pane with another `--agent <harness>`.";
+    case 'capture_gap':
+      return 'Status capture lost events so readiness is uncertain. Run `isagi agents status <agentSessionId> --json` to inspect current activity before retrying.';
+    default:
+      return 'The agent has not become ready for input yet. Run `isagi agents status <agentSessionId> --json` and retry `isagi agents send` once it is ready.';
+  }
+}
+
+function agentBusyRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'working':
+      return 'The agent is working on a turn. Run `isagi agents wait <agentSessionId> --json` for it to finish, or run `isagi agents interrupt <agentSessionId> --json` followed by `isagi agents wait <agentSessionId> --json` to steer it.';
+    case 'blocked':
+      return 'The agent is waiting on a human prompt. Run `isagi agents status <agentSessionId> --json` to inspect `blockedKind`, or run `isagi agents interrupt <agentSessionId> --json` followed by `isagi agents wait <agentSessionId> --json` to dismiss/cancel it.';
+    default:
+      return 'The agent status changed right before input was written. Run `isagi agents status <agentSessionId> --json` or `isagi agents wait <agentSessionId> --json`, then retry `isagi agents send`.';
+  }
+}
+
+function conversationUnavailableRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'turn_not_ended':
+      return 'The latest turn has not ended yet. Run `isagi agents wait <agentSessionId> --json` until it settles, then retry `isagi agents reply`.';
+    case 'reply_not_found':
+      return 'No assistant reply was found for that turn or session. Run `isagi agents status <agentSessionId> --json` or `isagi agents history <agentSessionId> --json` to inspect what was recorded.';
+    case 'harness_unavailable':
+      return "Run `isagi agents status <agentSessionId> --json` to inspect the session's harness; enable it in global `config.yaml` and restart the runtime, or start a pane with an available harness via `isagi panes start <surfaceId> --agent <harness> --json`.";
+    default:
+      return 'The session observation or native transcript could not be read. Run `isagi agents status <agentSessionId> --json` and retry, or report `requestId`.';
   }
 }

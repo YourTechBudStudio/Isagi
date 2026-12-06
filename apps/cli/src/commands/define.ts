@@ -76,6 +76,8 @@ export function clientCommand<const Config extends Command.Command.Config>(
     readonly requires?: ReadonlyArray<readonly [keyof Config & string, keyof Config & string]>;
     /** Each group requires exactly one of its listed flags to be given. */
     readonly oneOf?: ReadonlyArray<ReadonlyArray<keyof Config & string>>;
+    /** Each group allows at most one of its listed flags to be given. */
+    readonly mutuallyExclusive?: ReadonlyArray<ReadonlyArray<keyof Config & string>>;
     /** Optional nested subcommands attached directly under this leaf command. */
     readonly subcommands?: ReadonlyArray<CommandNode>;
     readonly run: (
@@ -121,6 +123,20 @@ export function clientCommand<const Config extends Command.Command.Config>(
               {
                 context: { flags: givenFlags },
                 recovery: `Keep only one of ${givenFlags.join(', ')}.`,
+              },
+            );
+          }
+        }
+        for (const groupKeys of spec.mutuallyExclusive ?? []) {
+          const givenKeys = groupKeys.filter((key) => isGiven(values[key]));
+          if (givenKeys.length > 1) {
+            const givenFlags = givenKeys.map((key) => `--${kebab(key)}`);
+            return yield* CliFailure.of(
+              'cli_usage_invalid',
+              `Pass at most one of ${givenFlags.join(', ')}.`,
+              {
+                context: { flags: givenFlags },
+                recovery: `Keep at most one of ${givenFlags.join(', ')}.`,
               },
             );
           }
@@ -189,6 +205,7 @@ export function group(
 function isGiven(value: unknown): boolean {
   if (Option.isOption(value)) return Option.isSome(value);
   if (typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return value.length > 0;
   return value !== undefined;
 }
 

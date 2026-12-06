@@ -15,7 +15,7 @@ const structured = (harness: AgentHarness, promptInput: WorkflowPromptInput) =>
 const render = (harness: AgentHarness, promptInput: WorkflowPromptInput) =>
   harnessPromptText(harness, structured(harness, promptInput));
 
-test('hands invocations to the harness apart from the text', () => {
+test('hands modifiers to the harness apart from the text', () => {
   assert.deepEqual(
     structured('claude', {
       modifiers: [
@@ -25,7 +25,7 @@ test('hands invocations to the harness apart from the text', () => {
       prompt: 'task',
     }),
     {
-      invocations: [
+      modifiers: [
         { kind: 'skill', name: 'review' },
         { kind: 'skill', name: 'isagi-docs' },
       ],
@@ -35,7 +35,7 @@ test('hands invocations to the harness apart from the text', () => {
   assert.deepEqual(
     structured('claude', { modifiers: [{ kind: 'command', name: 'review' }], prompt: ' ' }),
     {
-      invocations: [{ kind: 'command', name: 'review' }],
+      modifiers: [{ kind: 'command', name: 'review' }],
       text: undefined,
     },
   );

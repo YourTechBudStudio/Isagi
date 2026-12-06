@@ -2,9 +2,9 @@
 
 `// a harness for the harness`
 
-Isagi is a meta-harness for building systems that prompt coding agents for you. Its workflows handle prompts, handoffs, waits, and branching, while resumable worktree rooms keep each line of work focused.
+Isagi is a meta-harness—the foundation for building AI software factories that are reliable, traceable, and empirically improvable. Durable TypeScript workflows handle prompts, handoffs, waits, retries, and human gates; every execution, reply, event, and checkpoint is recorded so you can inspect what happened, change the workflow, and see whether it actually got better; and resumable worktree rooms keep each line of work focused.
 
-It sits above the coding agents you already use instead of replacing them. You define the workflow; Isagi keeps the agents and their work organized around it. Nobody gets replaced here, least of all you.
+It sits above the coding agents you already use instead of replacing them. Run it as a desktop app, host it headless on a server with its bundled web UI, or drive it straight from the CLI. Isagi itself is built every day with its own workflows. Nobody gets replaced here, least of all you.
 
 ## Why Isagi?
 
@@ -12,7 +12,7 @@ Isagi is a character from the anime _Blue Lock_ whose defining ability is spatia
 
 Yes, it is an anime reference. It is also the most accurate description we had.
 
-## Installation
+## Desktop app (macOS & Linux)
 
 Download the latest build for your platform:
 
@@ -38,9 +38,26 @@ sh ./install-isagi-linux.sh
 
 The installer registers Isagi with your application menu and places the AppImage in a user-writable location so automatic updates can replace it. Do not run it with `sudo` — an auto-updater that cannot write to its own binary is just a notification.
 
+## CLI & server (macOS, Linux, Windows)
+
+To run Isagi headless, host it on a remote machine, or operate it from a terminal, install [`@yourtechbudstudio/isagi`](./apps/cli/README.md) (requires Node.js `^24 || ^26`):
+
+```sh
+npm install --global @yourtechbudstudio/isagi
+isagi serve
+```
+
+`isagi serve` starts the runtime, serves the bundled web UI, and prints `ISAGI_RUNTIME_READY` with the URL to open in your browser. Pass `--port 11299` for a fixed port or `--host 0.0.0.0` to listen on every interface (put HTTPS in front of it for remote access, such as `tailscale serve`).
+
+**Windows:** there is no Windows desktop installer yet. Install the CLI above, run `isagi serve`, and use Isagi in your browser.
+
+The same `isagi` binary also operates a running runtime (`workspace`, `projects`, `worktrees`, `commands`, `surfaces`, `panes`, `agents`, and `workflows`). See [`apps/cli/README.md`](./apps/cli/README.md) for `serve` options and CLI usage.
+
 ## Post-installation
 
-Get the recommended workflows and agent skills from [`coding-harness-config`](https://github.com/YourTechBud/coding-harness-config), then follow that repository's setup instructions. Isagi runs without them; it is just quieter about what it can do.
+Get the workflows and agent skills we use to build Isagi itself from [`coding-harness-config`](https://github.com/YourTechBud/coding-harness-config), then follow that repository's setup instructions. Isagi runs without them; it is just quieter about what it can do.
+
+Isagi also ships a built-in `isagi-docs` skill you can enable per harness in settings so your agents know how to configure Isagi, author workflows, and drive the CLI themselves.
 
 ## License
 

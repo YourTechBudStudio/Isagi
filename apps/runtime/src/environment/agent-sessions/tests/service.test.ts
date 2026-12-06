@@ -1,31 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Effect, Layer, Result } from 'effect';
+import { Deferred, Effect, Fiber, Layer, Result } from 'effect';
+import { TestClock } from 'effect/testing';
 
 import type { AgentHarness } from '@isagi/shared/contracts';
 
+import { makeLogCapture } from '../../../../test/test-support.js';
+import type { FluidcastSessionId } from '../../../fluidcast/index.js';
 import { makeFakeFluidcastSessions } from '../../../fluidcast/testing.js';
 import {
   AgentObservations,
   HarnessLaunchBlocked,
   HarnessLaunchers,
+  PromptInputError,
   type ResumePlan,
+  type TerminalAdmission,
 } from '../../../harnesses/index.js';
 import {
   AllowAllHarnessControlPlaneLayer,
   blockedHarnessControlPlaneLayer,
+  observationViewForTest,
   resumePlanForTest,
   resumedIdForTest,
 } from '../../../harnesses/testing.js';
 import { InternalEvents } from '../../../platform/events/index.js';
 import { EntityLock } from '../../../platform/locks/index.js';
-import { PtyService } from '../../../pty-processes/index.js';
+import { PtyService, PtyWriteError } from '../../../pty-processes/index.js';
 import type { PtyProcessRow } from '../../../pty-processes/index.js';
 import { fakeTerminateMany } from '../../../pty-processes/testing.js';
 import { SessionLifecycle } from '../../sessions/lifecycle.js';
 import type { AgentSessionRow } from '../../sessions/types.js';
 import { AgentSessionInteraction } from '../interaction.js';
+import { AgentInputWriteError } from '../prompt-admission.js';
 import { AgentSessionRepository } from '../repository.js';
 import { AgentSessionError, AgentSessionService } from '../service.js';
 
@@ -415,6 +422,10 @@ function testLayer(input: {
   readonly controlPlaneLayer?: ReturnType<typeof blockedHarnessControlPlaneLayer> | undefined;
   readonly placement?: { readonly surfaceId: number; readonly paneId: number } | null | undefined;
   readonly terminate?: PtyService['Service']['terminate'] | undefined;
+  readonly writeInput?: PtyService['Service']['writeInput'] | undefined;
+  readonly terminalAdmission?: AgentObservations['Service']['terminalAdmission'] | undefined;
+  readonly view?: AgentObservations['Service']['view'] | undefined;
+  readonly interactionLayer?: Layer.Layer<AgentSessionInteraction> | undefined;
 }) {
   return AgentSessionService.layerNoDeps.pipe(
     Layer.provide(
@@ -423,14 +434,26 @@ function testLayer(input: {
         fakeRepository(input.state, input.createCalls, input.placement),
       ),
     ),
-    Layer.provide(Layer.succeed(PtyService, fakePtyService(input.ptyLaunches, input.terminate))),
+    Layer.provide(
+      Layer.succeed(
+        PtyService,
+        fakePtyService(input.ptyLaunches, input.terminate, input.writeInput),
+      ),
+    ),
     Layer.provide(Layer.succeed(HarnessLaunchers, fakeLaunchers(input.launchInputs))),
-    Layer.provide(Layer.succeed(AgentObservations, fakeObservations(input.state))),
+    Layer.provide(
+      Layer.succeed(
+        AgentObservations,
+        fakeObservations(input.state, input.terminalAdmission, input.view),
+      ),
+    ),
     Layer.provide(SessionLifecycle.layerNoDeps.pipe(Layer.provide(EntityLock.layer))),
     Layer.provide(InternalEvents.layer),
     Layer.provide(input.controlPlaneLayer ?? AllowAllHarnessControlPlaneLayer),
-    // These cases never switch an agent's controller (`service.interaction.test.ts` does).
-    Layer.provide(AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(disabledFluidcast.layer))),
+    Layer.provide(
+      input.interactionLayer ??
+        AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(disabledFluidcast.layer)),
+    ),
     Layer.provide(disabledFluidcast.layer),
   );
 }
@@ -474,6 +497,7 @@ function fakeRepository(
 function fakePtyService(
   ptyLaunches: Array<{ command: string; args: readonly string[]; cwd: string }>,
   terminate: PtyService['Service']['terminate'] = () => Effect.die('terminate is not used'),
+  writeInput: PtyService['Service']['writeInput'] = () => Effect.die('writeInput is not used'),
 ): PtyService['Service'] {
   return {
     allocateLaunch: () => Effect.die('pty allocateLaunch is not used'),
@@ -493,7 +517,7 @@ function fakePtyService(
     attach: () => Effect.die('attach is not used'),
     replay: () => Effect.die('replay is not used'),
     write: () => Effect.die('write is not used'),
-    writeInput: () => Effect.die('writeInput is not used'),
+    writeInput,
     resize: () => Effect.die('resize is not used'),
     kill: () => Effect.die('kill is not used'),
     terminate,
@@ -531,16 +555,19 @@ function fakeLaunchers(launchInputs: RecordedLaunchInput[]): HarnessLaunchers['S
 /** Observation whose resume plan is the test state's; nothing else is read by these cases. */
 function fakeObservations(
   state: ReturnType<typeof mutableAgentSession>,
+  terminalAdmission: AgentObservations['Service']['terminalAdmission'] = () =>
+    Effect.die('terminalAdmission is not used'),
+  view: AgentObservations['Service']['view'] = () => Effect.die('view is not used'),
 ): AgentObservations['Service'] {
   return {
-    view: () => Effect.die('view is not used'),
+    view,
     refresh: () => Effect.die('refresh is not used'),
     resumePlan: () =>
       Effect.sync(() => {
         state.plansAsked += 1;
         return state.plan;
       }),
-    terminalAdmission: () => Effect.die('terminalAdmission is not used'),
+    terminalAdmission,
     readConversation: () => Effect.die('readConversation is not used'),
   } satisfies AgentObservations['Service'];
 }
@@ -628,4 +655,188 @@ test('an unavailable harness is refused before any resume plan, and a new sessio
   assert.deepEqual(launchInputs, []);
   assert.deepEqual(ptyLaunches, []);
   assert.deepEqual(createCalls, []);
+});
+
+const readyIdleAdmission: TerminalAdmission = {
+  snapshot: { version: 1, durableBytes: 0, pendingLoss: 0, at: '2026-12-06T00:00:00.000Z' },
+  live: { ready: true, activity: 'idle' },
+};
+
+test('sendPrompt enforces gate order: invalid modifier fails before not_in_terminal_mode, valid prompt fails not_in_terminal_mode in Fluidcast', async () => {
+  const state = mutableAgentSession({
+    activePtyProcessId: 20,
+    activePtyProcess: ptyProcess({ id: 20, status: 'running', statusReason: null }),
+  });
+  const fluidcastInteraction = Layer.succeed(AgentSessionInteraction, {
+    get: () => ({
+      mode: 'fluidcast',
+      generation: 1,
+      fluidcastSessionId: 'fc-1' as FluidcastSessionId,
+      since: '2026-12-06T00:00:00.000Z',
+    }),
+    control: () => ({
+      mode: 'fluidcast',
+      generation: 1,
+      fluidcastSessionId: 'fc-1' as FluidcastSessionId,
+      since: '2026-12-06T00:00:00.000Z',
+      worker: { state: 'live', status: 'idle' },
+    }),
+    setFluidcast: () => 1,
+    setTerminal: () => 2,
+    setFailed: () => 2,
+    fluidcastAgentIds: () => [10],
+    holdForDeletion: () => Effect.void,
+    isHeldForDeletion: () => false,
+  });
+
+  const layer = testLayer({
+    state,
+    launchInputs: [],
+    ptyLaunches: [],
+    interactionLayer: fluidcastInteraction,
+  });
+
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const service = yield* AgentSessionService;
+      const badModifier = yield* Effect.flip(
+        service.sendPrompt({
+          agentSessionId: 10,
+          modifiers: [{ kind: 'skill', name: '/bad' }],
+        }),
+      );
+      const fluidcastSend = yield* Effect.flip(
+        service.sendPrompt({ agentSessionId: 10, prompt: 'hello' }),
+      );
+      const fluidcastInterrupt = yield* Effect.flip(service.interrupt(10));
+      return { badModifier, fluidcastSend, fluidcastInterrupt };
+    }).pipe(Effect.provide(layer)),
+  );
+
+  assert.ok(result.badModifier instanceof PromptInputError);
+  assert.equal(result.badModifier.reason, 'invalid_modifier');
+  assert.ok(result.fluidcastSend instanceof AgentSessionError);
+  assert.equal(result.fluidcastSend.code, 'not_in_terminal_mode');
+  assert.ok(result.fluidcastInterrupt instanceof AgentSessionError);
+  assert.equal(result.fluidcastInterrupt.code, 'not_in_terminal_mode');
+});
+
+test('sendPrompt refuses a starting PTY immediately with active_process_not_running while isControllerLive reports true', async () => {
+  const state = mutableAgentSession({
+    activePtyProcessId: 20,
+    activePtyProcess: ptyProcess({ id: 20, status: 'starting', statusReason: null }),
+  });
+  const layer = testLayer({ state, launchInputs: [], ptyLaunches: [] });
+
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const service = yield* AgentSessionService;
+      const live = yield* service.isControllerLive(10);
+      const sendFailure = yield* Effect.flip(
+        service.sendPrompt({ agentSessionId: 10, prompt: 'hello' }),
+      );
+      return { live, sendFailure };
+    }).pipe(Effect.provide(layer)),
+  );
+
+  assert.equal(result.live, true);
+  assert.ok(result.sendFailure instanceof AgentSessionError);
+  assert.equal(result.sendFailure.code, 'active_process_not_running');
+});
+
+test('sendPrompt and interrupt wire PTY write failures through mapPtyInputFailure into AgentInputWriteError', async () => {
+  const state = mutableAgentSession({
+    activePtyProcessId: 20,
+    activePtyProcess: ptyProcess({ id: 20, status: 'running', statusReason: null }),
+  });
+  const logs = makeLogCapture();
+  const layer = Layer.mergeAll(
+    testLayer({
+      state,
+      launchInputs: [],
+      ptyLaunches: [],
+      terminalAdmission: () => Effect.succeed(readyIdleAdmission),
+      writeInput: () =>
+        Effect.fail(new PtyWriteError({ ptyProcessId: 20, cause: new Error('EPIPE') })),
+    }),
+    logs.layer,
+  );
+
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const service = yield* AgentSessionService;
+      const sendErr = yield* Effect.flip(
+        service.sendPrompt({ agentSessionId: 10, prompt: 'hello' }),
+      );
+      const interruptErr = yield* Effect.flip(service.interrupt(10));
+      return { sendErr, interruptErr };
+    }).pipe(Effect.provide(layer)),
+  );
+
+  assert.ok(result.sendErr instanceof AgentInputWriteError);
+  assert.equal(result.sendErr.ptyProcessId, 20);
+  assert.ok(result.interruptErr instanceof AgentInputWriteError);
+  assert.equal(result.interruptErr.ptyProcessId, 20);
+  assert.equal(
+    logs.lines.filter((line) => line.message === 'Agent session terminal input write failed')
+      .length,
+    2,
+  );
+});
+
+test('getStatus succeeds concurrently without lock contention while sendPrompt holds the restore lock', async () => {
+  const state = mutableAgentSession({
+    activePtyProcessId: 20,
+    activePtyProcess: ptyProcess({ id: 20, status: 'running', statusReason: null }),
+  });
+  const inLock = Deferred.makeUnsafe<void>();
+  const releaseLock = Deferred.makeUnsafe<void>();
+  const writes: string[] = [];
+
+  const layer = testLayer({
+    state,
+    launchInputs: [],
+    ptyLaunches: [],
+    placement: { surfaceId: 3, paneId: 8 },
+    terminalAdmission: () =>
+      Effect.gen(function* () {
+        Deferred.doneUnsafe(inLock, Effect.void);
+        yield* Deferred.await(releaseLock);
+        return readyIdleAdmission;
+      }),
+    view: () =>
+      Effect.succeed(
+        observationViewForTest({
+          live: true,
+          observed: true,
+          activity: 'idle',
+          blockedKind: null,
+        }),
+      ),
+    writeInput: (input) =>
+      Effect.sync(() => {
+        writes.push(input.data);
+      }),
+  });
+
+  const result = await Effect.gen(function* () {
+    const service = yield* AgentSessionService;
+    const sending = yield* Effect.forkChild(
+      service.sendPrompt({ agentSessionId: 10, prompt: 'ping' }),
+    );
+    yield* Deferred.await(inLock);
+    // `sendPrompt` is currently inside `withRunningTerminal` holding the restore lock.
+    const status = yield* service.getStatus({ agentSessionId: 10 });
+    Deferred.doneUnsafe(releaseLock, Effect.void);
+    yield* TestClock.adjust('300 millis');
+    const sent = yield* Fiber.join(sending);
+    return { status, sent };
+  }).pipe(Effect.provide(Layer.mergeAll(layer, TestClock.layer())), Effect.runPromise);
+
+  assert.equal(result.status.agentSessionId, 10);
+  assert.equal(result.status.surfaceId, 3);
+  assert.equal(result.status.paneId, 8);
+  assert.equal(result.status.live, true);
+  assert.equal(result.sent.agentSessionId, 10);
+  assert.equal(writes.length, 2);
 });

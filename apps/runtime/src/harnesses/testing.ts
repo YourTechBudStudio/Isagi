@@ -142,8 +142,11 @@ export function observationViewForTest(
 ): AgentObservationView {
   return {
     marker: { status: 'valid', version: 2 },
+    live: false,
+    observed: true,
     attention: 'idle',
     activity: 'idle',
+    blockedKind: null,
     ready: false,
     turns: [],
     gaps: [],

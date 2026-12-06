@@ -31,6 +31,7 @@ test('initial state: idle, synced, not ready, no turns', () => {
   assert.deepEqual(reduceIncarnation([], true), {
     activity: 'idle',
     attention: 'idle',
+    blockedKind: null,
     turns: [],
     gaps: [],
     synced: true,
@@ -198,4 +199,47 @@ test('an incarnation that is not live closes its open turn as session_died at it
       interrupted: true,
     },
   ]);
+  assert.equal(state.blockedKind, null);
+});
+
+test('blockedKind is non-null iff activity is blocked, unchanged on Ready, and cleared on other transitions', () => {
+  const blockedState = reduceIncarnation(
+    [working(1), { _tag: 'Blocked', at: at(2), kind: 'permission' }, { _tag: 'Ready', at: at(3) }],
+    true,
+  );
+  assert.equal(blockedState.activity, 'blocked');
+  assert.equal(blockedState.attention, 'waiting');
+  assert.equal(blockedState.blockedKind, 'permission');
+
+  const changedKind = reduceIncarnation(
+    [
+      working(1),
+      { _tag: 'Blocked', at: at(2), kind: 'permission' },
+      { _tag: 'Blocked', at: at(3), kind: 'question' },
+    ],
+    true,
+  );
+  assert.equal(changedKind.blockedKind, 'question');
+
+  for (const clearing of [
+    working(4),
+    activity(4, 'done'),
+    activity(4, 'error'),
+    interrupted(4),
+    gap(4),
+  ]) {
+    const cleared = reduceIncarnation(
+      [working(1), { _tag: 'Blocked', at: at(2), kind: 'auth' }, clearing],
+      true,
+    );
+    assert.equal(cleared.blockedKind, null, `expected null after ${clearing._tag}`);
+  }
+
+  // Blocked arriving during an already-interrupted turn holds interrupted with blockedKind === null.
+  const held = reduceIncarnation(
+    [working(1), interrupted(2), { _tag: 'Blocked', at: at(3), kind: 'permission' }],
+    true,
+  );
+  assert.equal(held.activity, 'interrupted');
+  assert.equal(held.blockedKind, null);
 });

@@ -728,3 +728,51 @@ test('an SDK capture loss is applied at once as a gap, and published', async () 
     }),
   );
 });
+
+test('pollOnce sweeps cached live entries after a missed exit, tailing final done atomically and never re-observing settled dead incarnations', async () => {
+  const w = world({ poll: false });
+  w.report(1, 1, 'state=idle:app=claude-code');
+  w.report(1, 2, 'state=working:app=claude-code');
+  w.setTarget(w.pty(1));
+  await w.run(
+    Effect.gen(function* () {
+      const internals = yield* AgentObservationsInternals;
+      const initial = yield* view;
+      assert.equal(initial.live, true);
+      assert.equal(initial.observed, true);
+      assert.equal(initial.turns[0]?.end, null);
+      const runsBeforeExit = internals.observeRuns(10)['pty:1'] ?? 0;
+
+      // The PTY writes a final `done` report and exits, but no exit event reaches the subscriber.
+      w.report(1, 3, 'state=done:app=claude-code');
+      w.setTarget(w.pty(1, 'exited'));
+
+      // pollOnce sweeps the cached live entry even though targets.list({ mode: 'live' }) is empty.
+      yield* internals.pollOnce;
+      const afterExit = yield* view;
+      assert.equal(afterExit.live, false);
+      assert.equal(afterExit.observed, true);
+      assert.equal(afterExit.turns[0]?.end?.outcome, 'ended');
+      const runsAfterExit = internals.observeRuns(10)['pty:1'] ?? 0;
+      assert.equal(runsAfterExit, runsBeforeExit + 1);
+
+      // Subsequent pollOnce passes drop the settled dead session and do not re-observe it.
+      yield* internals.pollOnce;
+      yield* internals.pollOnce;
+      assert.equal(internals.observeRuns(10)['pty:1'], runsAfterExit);
+    }),
+  );
+});
+
+test('absent view reports observed: false, live: false, and blockedKind: null', async () => {
+  const w = world({ poll: false });
+  await w.run(
+    Effect.gen(function* () {
+      const observations = yield* AgentObservations;
+      const missing = yield* observations.view(999);
+      assert.equal(missing.live, false);
+      assert.equal(missing.observed, false);
+      assert.equal(missing.blockedKind, null);
+    }),
+  );
+});

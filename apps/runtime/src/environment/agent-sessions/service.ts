@@ -1,9 +1,14 @@
-import { Clock, Context, Data, Effect, Layer, Result, type Scope } from 'effect';
+import { Clock, Context, Effect, Layer, Result, type Scope } from 'effect';
 
 import type {
   AgentHarness,
+  AgentSessionConversationOutput,
+  AgentSessionConversationQuery,
   AgentSessionInteractionOrigin,
+  AgentSessionStatusOutput,
   FluidcastHandoffFailure,
+  InterruptAgentSessionOutput,
+  SendAgentPromptOutput,
 } from '@isagi/shared/contracts';
 
 import {
@@ -16,6 +21,7 @@ import {
 import {
   AgentObservations,
   HarnessControlPlane,
+  type ConversationUnavailable,
   type HarnessLaunchBlocked,
   HarnessLaunchers,
   HarnessAdapterError,
@@ -23,25 +29,47 @@ import {
   type HarnessLaunchOptions,
   type Incarnation,
   type LaunchablePlan,
+  normalizePromptForHarness,
   type ObservedSession,
+  PromptInputError,
+  type PromptModifier,
   ptyIncarnation,
   sdkIncarnation,
 } from '../../harnesses/index.js';
-import {
-  describeOperationalCause,
-  describeSafely,
-  type SafeDescription,
-  type SafeDiagnostic,
-} from '../../platform/diagnostics/index.js';
+import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { DatabaseError } from '../../platform/persistence/index.js';
 import { PtyService, type PtyLaunchError } from '../../pty-processes/index.js';
 import { SessionLifecycle } from '../sessions/lifecycle.js';
 import { sessionProcessIncarnation } from '../sessions/status.js';
 import type { AgentSessionRow, StopUnlessPlacedOutcome } from '../sessions/types.js';
+import { readAgentSessionConversation } from './conversation.js';
+import {
+  AgentSessionError,
+  AgentTerminalStopFailed,
+  findAgentSessionOrFail,
+  interactionChanged,
+  notInTerminalMode,
+  type AgentSessionErrorCode,
+} from './errors.js';
 import { AgentSessionInteraction, type AgentControl } from './interaction.js';
+import {
+  AgentInputWriteError,
+  admitPrompt,
+  defaultSendReadyTimeoutMs,
+  interruptTerminal,
+  mapPtyInputFailure,
+  PromptAdmissionError,
+} from './prompt-admission.js';
 import { AgentSessionRepository } from './repository.js';
+import { getAgentSessionStatus, isControllerLiveForSession } from './status.js';
 
+export {
+  AgentSessionError,
+  AgentTerminalStopFailed,
+  notInTerminalMode,
+  type AgentSessionErrorCode,
+};
 export type { StopUnlessPlacedOutcome };
 
 export interface AgentSessionEnsureActiveOptions extends HarnessLaunchOptions {
@@ -57,23 +85,6 @@ export interface AgentSessionEnsureActiveOptions extends HarnessLaunchOptions {
    */
   readonly controllerGeneration?: number | undefined;
 }
-
-export type AgentSessionErrorCode =
-  | 'session_not_found'
-  | 'active_process_missing'
-  | 'active_process_not_running'
-  /** The incarnation an attach named is no longer the session's live process. */
-  | 'process_incarnation_stale'
-  | 'harness_metadata_missing'
-  | 'harness_metadata_invalid'
-  /** No pane holds the session any more, so it may not get a new controller. */
-  | 'session_not_placed'
-  /** A worktree or project delete holds the session's worktree or project. */
-  | 'session_deleting'
-  /** The agent is not in terminal mode: Fluidcast controls it, or a switch to Fluidcast failed. */
-  | 'not_in_terminal_mode'
-  /** The request was made under an earlier controller than the agent's current one. */
-  | 'interaction_changed';
 
 export interface InteractionModeResult {
   readonly mode: 'terminal' | 'fluidcast';
@@ -91,33 +102,23 @@ export type SetInteractionModeError =
   | FluidcastStartFailed
   | AgentTerminalStopFailed;
 
-/**
- * An agent session operation was refused. Constructed positionally (`new AgentSessionError(code, message)`), as it was
- * before it became a tagged error, so existing call sites keep their shape.
- */
-export class AgentSessionError
-  extends Data.TaggedError('AgentSessionError')<{
-    readonly code: AgentSessionErrorCode;
-    readonly message: string;
-  }>
-  implements SafeDiagnostic
-{
-  constructor(code: AgentSessionErrorCode, message: string) {
-    super({ code, message });
-  }
+export type SendAgentPromptError =
+  | DatabaseError
+  | AgentSessionError
+  | PromptInputError
+  | PromptAdmissionError
+  | AgentInputWriteError;
 
-  [describeSafely](): SafeDescription {
-    return { label: `Agent session refused ${this.code}`, cause: null };
-  }
-}
+export type InterruptAgentSessionError =
+  | DatabaseError
+  | AgentSessionError
+  | PromptAdmissionError
+  | AgentInputWriteError;
 
-/** The terminal stop that precedes a switch to Fluidcast reported an error, so Fluidcast was not started. */
-export class AgentTerminalStopFailed extends Data.TaggedError('AgentTerminalStopFailed')<{
-  readonly agentSessionId: number;
-  readonly ptyProcessId: number;
-  /** Rendered with `describeOperationalCause`, so it is safe to show and log. */
-  readonly diagnostic: string;
-}> {}
+export type ReadAgentConversationError =
+  | DatabaseError
+  | AgentSessionError
+  | ConversationUnavailable;
 
 const make = Effect.gen(function* () {
   const repository = yield* AgentSessionRepository;
@@ -450,6 +451,22 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const withRunningTerminal: AgentSessionService['Service']['withRunningTerminal'] = (
+    agentSessionId,
+    generation,
+    use,
+  ) =>
+    lifecycle
+      .withRestoreLock(
+        { kind: 'agent_session', sessionId: agentSessionId },
+        Effect.gen(function* () {
+          yield* requireTerminalMode(agentSessionId, generation);
+          const session = yield* findAgentSessionOrFail(repository, agentSessionId);
+          return yield* use(yield* runningPtyProcessId(session));
+        }),
+      )
+      .pipe(Effect.withSpan('AgentSessionService.withRunningTerminal'));
+
   return AgentSessionService.of({
     setInteractionMode: Effect.fn('AgentSessionService.setInteractionMode')(function* (input) {
       // Waiting for the lock stays interruptible, so a caller that has gone away does not run a
@@ -529,22 +546,61 @@ const make = Effect.gen(function* () {
       );
     }),
     requireTerminalMode,
-    withRunningTerminal: (agentSessionId, generation, use) =>
-      lifecycle
-        .withRestoreLock(
-          { kind: 'agent_session', sessionId: agentSessionId },
-          Effect.gen(function* () {
-            yield* requireTerminalMode(agentSessionId, generation);
-            const session = yield* findAgentSessionOrFail(repository, agentSessionId);
-            return yield* use(yield* runningPtyProcessId(session));
-          }),
-        )
-        .pipe(Effect.withSpan('AgentSessionService.withRunningTerminal')),
+    withRunningTerminal,
     isControllerLive: Effect.fn('AgentSessionService.isControllerLive')(function* (agentSessionId) {
       const control = interaction.control(agentSessionId);
       if (control.mode === 'fluidcast') return control.worker.state === 'live';
       const session = yield* findAgentSessionOrFail(repository, agentSessionId);
-      return Result.isSuccess(yield* Effect.result(runningPtyProcessId(session)));
+      return isControllerLiveForSession(session, control);
+    }),
+    getStatus: Effect.fn('AgentSessionService.getStatus')(function* (input) {
+      return yield* getAgentSessionStatus({ repository, interaction, observations }, input);
+    }),
+    sendPrompt: Effect.fn('AgentSessionService.sendPrompt')(function* (input) {
+      const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
+      const normalized = normalizePromptForHarness(session.harness, {
+        prompt: input.prompt,
+        modifiers: input.modifiers,
+      });
+      if (Result.isFailure(normalized)) return yield* Effect.fail(normalized.failure);
+      const generation = yield* requireTerminalMode(input.agentSessionId);
+      const nowMs = yield* Clock.currentTimeMillis;
+      const admitted = yield* admitPrompt(
+        { agents: { withRunningTerminal }, observations, pty },
+        {
+          agentSessionId: input.agentSessionId,
+          generation,
+          harness: session.harness,
+          cwd: session.cwd,
+          prompt: normalized.success,
+          deadline: nowMs + (input.readyTimeoutMs ?? defaultSendReadyTimeoutMs),
+        },
+      ).pipe(
+        Effect.catchTags({
+          PtyServiceError: (error) => mapPtyInputFailure(input.agentSessionId, error),
+          PtyWriteError: (error) => mapPtyInputFailure(input.agentSessionId, error),
+          PtyResizeError: (error) => mapPtyInputFailure(input.agentSessionId, error),
+        }),
+      );
+      return { agentSessionId: input.agentSessionId, sentAt: admitted.sentAt };
+    }),
+    readConversation: Effect.fn('AgentSessionService.readConversation')(function* (input) {
+      return yield* readAgentSessionConversation({ repository, observations }, input);
+    }),
+    interrupt: Effect.fn('AgentSessionService.interrupt')(function* (agentSessionId) {
+      const session = yield* findAgentSessionOrFail(repository, agentSessionId);
+      const generation = yield* requireTerminalMode(agentSessionId);
+      yield* interruptTerminal(
+        { agents: { withRunningTerminal }, pty },
+        { agentSessionId, generation, harness: session.harness },
+      ).pipe(
+        Effect.catchTags({
+          PtyServiceError: (error) => mapPtyInputFailure(agentSessionId, error),
+          PtyWriteError: (error) => mapPtyInputFailure(agentSessionId, error),
+          PtyResizeError: (error) => mapPtyInputFailure(agentSessionId, error),
+        }),
+      );
+      return { agentSessionId, interrupted: true as const };
     }),
   });
 });
@@ -593,11 +649,28 @@ export class AgentSessionService extends Context.Service<
     ) => Effect.Effect<A, E | DatabaseError | AgentSessionError, R>;
     /**
      * Whether the agent's current controller can still act: its Fluidcast worker in `fluidcast`
-     * mode, otherwise a running PTY.
+     * mode, otherwise a `starting` or `running` PTY.
      */
     readonly isControllerLive: (
       agentSessionId: number,
     ) => Effect.Effect<boolean, DatabaseError | AgentSessionError>;
+    readonly getStatus: (input: {
+      readonly agentSessionId: number;
+      readonly since?: string | undefined;
+    }) => Effect.Effect<AgentSessionStatusOutput, DatabaseError | AgentSessionError>;
+    readonly sendPrompt: (input: {
+      readonly agentSessionId: number;
+      readonly prompt?: string | undefined;
+      readonly modifiers?: readonly PromptModifier[] | undefined;
+      readonly readyTimeoutMs?: number | undefined;
+    }) => Effect.Effect<SendAgentPromptOutput, SendAgentPromptError>;
+    readonly readConversation: (input: {
+      readonly agentSessionId: number;
+      readonly query: AgentSessionConversationQuery;
+    }) => Effect.Effect<AgentSessionConversationOutput, ReadAgentConversationError>;
+    readonly interrupt: (
+      agentSessionId: number,
+    ) => Effect.Effect<InterruptAgentSessionOutput, InterruptAgentSessionError>;
     /**
      * Stops a process its launcher started, unless a pane holds the session. The
      * placement read and the stop happen under the session's lock, which a claim
@@ -671,27 +744,6 @@ function expectLiveIncarnation(session: AgentSessionRow, expected: Incarnation) 
       );
 }
 
-/**
- * The refusal of terminal work while the agent is not in terminal mode. A workflow author reads it
- * on a failed `send_prompt`, so it says what to do.
- */
-export function notInTerminalMode(
-  agentSessionId: number,
-  mode: 'fluidcast' | 'fluidcast_failed',
-): AgentSessionError {
-  return new AgentSessionError(
-    'not_in_terminal_mode',
-    `Agent session ${agentSessionId} isn't in terminal mode: ${mode === 'fluidcast' ? 'Fluidcast controls it' : 'its switch to Fluidcast failed'}. Switch its pane back to the terminal, then retry.`,
-  );
-}
-
-function interactionChanged(agentSessionId: number) {
-  return new AgentSessionError(
-    'interaction_changed',
-    `Agent session ${agentSessionId} changed controllers after this request was made.`,
-  );
-}
-
 /** Everything a handoff to Fluidcast can fail with once cleanup has begun. */
 type HandoffError =
   | AgentTerminalStopFailed
@@ -739,20 +791,6 @@ function runningPtyProcessId(session: AgentSessionRow) {
 function isLive(process: AgentSessionRow['activePtyProcess']) {
   return process?.status === 'starting' || process?.status === 'running';
 }
-
-const findAgentSessionOrFail = Effect.fnUntraced(function* (
-  repository: AgentSessionRepository['Service'],
-  agentSessionId: number,
-) {
-  const session = yield* repository.find(agentSessionId);
-  if (!session) {
-    return yield* new AgentSessionError(
-      'session_not_found',
-      `Agent session ${agentSessionId} was not found.`,
-    );
-  }
-  return session;
-});
 
 /** The session facts every harness driver and tracker needs. */
 function observedSession(session: AgentSessionRow): ObservedSession {

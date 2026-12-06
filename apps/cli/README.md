@@ -1,6 +1,8 @@
 # @yourtechbudstudio/isagi
 
-Isagi gives you resumable, worktree-based development environments. This package is the `isagi` command: `isagi serve` runs an Isagi runtime, and the other command groups (`workflows`, `workspace`, `projects`, `worktrees`, `commands`, `surfaces`, `panes`) talk to one.
+`// the whole pitch, from a terminal`
+
+Isagi gives you resumable, worktree-based rooms for coding agents. This package is the `isagi` CLI: it both operates a running Isagi runtime (worktrees, commands, surfaces, panes, interactive agent sessions, and workflows) and runs one (`isagi serve`). Built for shells, scripts, and agents calling plays in the background without stealing focus from the desktop app.
 
 ## Install
 
@@ -10,6 +12,46 @@ Requires Node.js ^24 || ^26.
 npm install --global @yourtechbudstudio/isagi
 ```
 
+Terminals and agents launched by Isagi already have `isagi` on `PATH` with `ISAGI_RUNTIME_URL` (and `ISAGI_RUNTIME_TOKEN` when login is on) set for you.
+
+## Command groups
+
+| Group       | What it does                                                              |
+| ----------- | ------------------------------------------------------------------------- |
+| `workspace` | Show the full workspace snapshot or reconcile projects against disk       |
+| `projects`  | Register, relocate, or unregister projects                                |
+| `worktrees` | List branches, trust setup hooks, and open or delete worktrees            |
+| `commands`  | List, run, restart, stop, and read logs for worktree commands             |
+| `surfaces`  | Create, inspect, rename, or delete worktree surfaces                      |
+| `panes`     | Start or split agent and terminal panes, or remove them                   |
+| `agents`    | Inspect, prompt, await, read, and interrupt interactive agent sessions    |
+| `workflows` | List, launch, wait on, control, and inspect workflow runs and checkpoints |
+| `serve`     | Run an Isagi runtime in the current process                               |
+
+Run `isagi --help` or `isagi <group> <command> --help` for exact flags and examples. If you are an agent driving Isagi, the bundled `isagi-docs` skill covers safe sequences and judgment.
+
+## A few plays
+
+```sh
+# Open a worktree, create a surface, and boot a background agent pane
+isagi worktrees open feat/cli --project 1 --base main --json
+isagi surfaces create --worktree 3 --title "Backend" --json
+isagi panes start 7 --agent codex --json
+
+# Prompt the agent, wait for the turn to settle, or interrupt and steer
+isagi agents send 9 "Summarize the failing tests" --wait --json
+isagi agents interrupt 9 --json
+isagi agents reply 9 --json
+
+# Run a worktree command or follow a workflow run
+isagi commands run dev --worktree 3 --json
+isagi workflows runs wait 42 --timeout 300 --json
+```
+
+## Targeting, output, and exit codes
+
+Client commands talk to `ISAGI_RUNTIME_URL` or `--runtime-url <url>`. Pass `--json` for single-line machine-readable results and structured errors (`{ "error": { code, message, recovery, ... } }`); every failure carries a concrete next step in `recovery`. Exit status is `0` on success, `1` on a runtime or local failure, and `2` on a refused command line.
+
 ## Run a runtime
 
 ```sh
@@ -18,7 +60,7 @@ isagi serve --port 11299
 isagi serve --host 0.0.0.0 --data-dir ~/isagi-server
 ```
 
-`isagi serve` runs until it is stopped (Ctrl-C or SIGTERM) and prints `ISAGI_RUNTIME_READY` with its URL once it listens.
+`isagi serve` runs until stopped (Ctrl-C or SIGTERM) and prints `ISAGI_RUNTIME_READY` with its URL once it listens.
 
 | Flag                           | Environment variable | Default                                                |
 | ------------------------------ | -------------------- | ------------------------------------------------------ |
@@ -28,8 +70,10 @@ isagi serve --host 0.0.0.0 --data-dir ~/isagi-server
 | `--allowed-origins <origin,…>` | —                    | none                                                   |
 | `--web-root <path>`            | —                    | the copy bundled with `isagi`; every runtime serves it |
 
-A flag beats its environment variable, which beats `config.yaml` in the data directory, which beats the default. Run `isagi --help` or `isagi serve --help` for every command and flag; add `--json` for machine-readable errors.
+A flag beats its environment variable, which beats `config.yaml` in the data directory, which beats the default.
 
 ## More
 
 https://github.com/YourTechBudStudio/Isagi
+
+`// built for developers who ship`

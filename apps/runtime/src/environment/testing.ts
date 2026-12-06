@@ -511,6 +511,11 @@ function fakeAgentSessionService(
       Effect.die('agent withRunningTerminal is not used by surface service tests'),
     isControllerLive: () =>
       Effect.die('agent isControllerLive is not used by surface service tests'),
+    getStatus: () => Effect.die('agent getStatus is not used by surface service tests'),
+    sendPrompt: () => Effect.die('agent sendPrompt is not used by surface service tests'),
+    readConversation: () =>
+      Effect.die('agent readConversation is not used by surface service tests'),
+    interrupt: () => Effect.die('agent interrupt is not used by surface service tests'),
     stopUnlessPlaced: () =>
       Effect.die('agent stopUnlessPlaced is not used by surface service tests'),
     setInteractionMode: () =>

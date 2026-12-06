@@ -8,7 +8,7 @@ import { Effect } from 'effect';
 import { conversationUnavailable, type Harness, type HeadlessLaunchContext } from '../contract.js';
 import { resolveDocsTarget, type ApprovedHostEnvironment } from '../docs-targets.js';
 import { parseOpenCodeHeadlessOutput } from '../headless-output.js';
-import { pastedPrompt, rawNewline } from '../input.js';
+import { doubleEscInterrupt, pastedPrompt, rawNewline } from '../input.js';
 import { nativeValue } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
 import { HarnessAdapterError } from '../types.js';
@@ -57,7 +57,11 @@ export const openCodeHarness = {
     ],
   },
   // OpenCode invokes skills and commands alike as `/<name>` (A D-9).
-  input: { newline: rawNewline, ...pastedPrompt(({ name }) => `/${name}`) },
+  input: {
+    newline: rawNewline,
+    ...pastedPrompt(({ name }) => `/${name}`),
+    interrupt: doubleEscInterrupt(200),
+  },
   identity: openCodeIdentityTracker,
   describe: (native) => ({
     displayName: 'OpenCode',

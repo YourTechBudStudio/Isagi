@@ -1,18 +1,18 @@
-import { Effect } from 'effect';
+import { Clock, Effect } from 'effect';
 
+import { classifyLatestTurn, lastAssistantText } from '../../environment/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import type { AgentTurnHistoryError, EngineRuntime } from '../engine/runtime.js';
-import { lastAssistantText } from '../operations/agents.js';
 import { settleExitedHeadless } from '../operations/headless.js';
 import { getOperation, listOperations } from '../store/operations.js';
 import { fromJson, type ExecutionRow, type OperationRow } from '../store/rows.js';
 import type {
+  AgentTurnEvent,
   AgentTurnTarget,
   HeadlessOperationResult,
   NodeEvent,
   WaitDeclaration,
 } from '../types.js';
-import { hasGapSince, latestTurn } from './latest-turn.js';
 
 /**
  * Whether a suspended execution's wait has been answered, and with what.
@@ -112,53 +112,80 @@ function checkAgentTurn(
     const refreshed = fresh
       ? yield* agents.turns(target.agentSessionId, true).pipe(Effect.option)
       : null;
-    const history =
-      refreshed?._tag === 'Some'
-        ? refreshed.value
-        : yield* agents.turns(target.agentSessionId, false);
-    const found = latestTurn(target, history);
+    const trustedObservation = refreshed?._tag === 'Some';
+    const history = trustedObservation
+      ? refreshed.value
+      : yield* agents.turns(target.agentSessionId, false);
+    const live = trustedObservation ? yield* agents.isAlive(target.agentSessionId) : true;
+    const now = new Date(yield* Clock.currentTimeMillis).toISOString();
+    const classified = classifyLatestTurn({
+      agentSessionId: target.agentSessionId,
+      turns: history.turns,
+      gaps: history.gaps,
+      since: target.sentAt,
+      live,
+      trustedObservation,
+      now,
+    });
 
-    if (found.kind === 'waiting') {
-      // With a trusted, fresh observation, a session whose process is gone and whose turn never
-      // started will never answer, unless status was lost since the prompt: then a turn may have
-      // started unseen, and the strict gap rule keeps waiting.
-      if (refreshed?._tag === 'Some' && !found.started && !hasGapSince(history, target.sentAt)) {
-        const alive = yield* agents.isAlive(target.agentSessionId);
-        if (!alive) {
-          return {
-            kind: 'delivered',
-            event: {
-              kind: 'agent_turn',
-              outcome: 'interrupted',
-              recordedAt: new Date().toISOString(),
-              reason: 'session_died',
-            },
-            reply: null,
-          } satisfies WaitCheck;
+    switch (classified.status) {
+      case 'none':
+      case 'gapped':
+      case 'open':
+      case 'ambiguous':
+        // Workflow wait policy (ADR 0009): stays open on `open` (including `interrupted: true`),
+        // `ambiguous`, `gapped`, and `none` so a person can steer and resume.
+        return { kind: 'waiting' } satisfies WaitCheck;
+      case 'died_before_start':
+        return {
+          kind: 'delivered',
+          event: {
+            kind: 'agent_turn',
+            outcome: 'interrupted',
+            recordedAt: classified.recordedAt,
+            reason: 'session_died',
+          },
+          reply: null,
+        } satisfies WaitCheck;
+      case 'ended':
+      case 'failed': {
+        const event: AgentTurnEvent =
+          classified.status === 'ended'
+            ? { kind: 'agent_turn', outcome: 'ended', recordedAt: classified.endedAt }
+            : classified.reason === 'session_died'
+              ? {
+                  kind: 'agent_turn',
+                  outcome: 'interrupted',
+                  recordedAt: classified.endedAt,
+                  reason: 'session_died',
+                }
+              : {
+                  kind: 'agent_turn',
+                  outcome: 'failed',
+                  recordedAt: classified.endedAt,
+                  reason: classified.reason,
+                };
+        const operation = yield* rt.read('workflow_find_prompt_operation', (db) =>
+          promptOperation(db, execution.runId, target),
+        );
+        let reply: AgentReply | null = null;
+        if (operation && event.outcome !== 'interrupted') {
+          const text = yield* agents.conversation(target.agentSessionId, classified.turn.ref).pipe(
+            Effect.map(lastAssistantText),
+            Effect.orElseSucceed(() => null),
+          );
+          reply = {
+            operationId: operation.id,
+            responseText: text,
+            unavailable:
+              text === null
+                ? `The reply of agent session ${target.agentSessionId} to operation ${operation.id} could not be read.`
+                : null,
+          };
         }
+        return { kind: 'delivered', event, reply } satisfies WaitCheck;
       }
-      return { kind: 'waiting' } satisfies WaitCheck;
     }
-
-    const operation = yield* rt.read('workflow_find_prompt_operation', (db) =>
-      promptOperation(db, execution.runId, target),
-    );
-    let reply: AgentReply | null = null;
-    if (operation && found.event.outcome !== 'interrupted') {
-      const text = yield* agents.conversation(target.agentSessionId, found.turn).pipe(
-        Effect.map(lastAssistantText),
-        Effect.orElseSucceed(() => null),
-      );
-      reply = {
-        operationId: operation.id,
-        responseText: text,
-        unavailable:
-          text === null
-            ? `The reply of agent session ${target.agentSessionId} to operation ${operation.id} could not be read.`
-            : null,
-      };
-    }
-    return { kind: 'delivered', event: found.event, reply } satisfies WaitCheck;
   });
 }
 

@@ -9,6 +9,7 @@ import { TestClock } from 'effect/testing';
 
 import type { SurfaceDetail } from '@isagi/shared/contracts';
 
+import { admitPrompt, PromptAdmissionError } from '../../environment/index.js';
 import { AgentSessionError, type StopUnlessPlacedOutcome } from '../../environment/testing.js';
 import {
   AgentObservations,
@@ -20,7 +21,6 @@ import {
 import { agentObservationsTestLayer, observationViewForTest } from '../../harnesses/testing.js';
 import { PtyWriteError, type ProgramStatusSnapshot } from '../../pty-processes/index.js';
 import {
-  admitPrompt,
   makeAgentPort,
   sendAgentPrompt,
   spawnAgentSession,
@@ -100,7 +100,7 @@ function spawnWith(
         worktreeId: 1,
         surfaceId: 3,
         ...launch,
-        prompt: { invocations: [], text: 'Review the change.' },
+        prompt: { modifiers: [], text: 'Review the change.' },
         onCreated: () => Effect.void,
       }),
     ),
@@ -249,7 +249,7 @@ function onTestClock<A, E>(effect: Effect.Effect<A, E>, ms = 35_000) {
 const admit = (
   deps: AgentDeps,
   deadline = 30_000,
-  prompt: HarnessPrompt = { invocations: [], text: 'Next step.' },
+  prompt: HarnessPrompt = { modifiers: [], text: 'Next step.' },
 ) =>
   admitPrompt(deps, {
     agentSessionId: 5,
@@ -276,11 +276,11 @@ test('an idle, ready agent gets one bracketed paste, a pause, then Enter, with o
   assert.ok(world.reads.every((id) => id === 42));
 });
 
-test('invocations are pasted one by one before the text, with only the first write conditional', async () => {
+test('modifiers are pasted one by one before the text, with only the first write conditional', async () => {
   const world = admissionWorld({ admissions: [ready('idle')] });
   const result = await onTestClock(
     admit(world.deps, 30_000, {
-      invocations: [
+      modifiers: [
         { kind: 'skill', name: 'review' },
         { kind: 'skill', name: 'isagi-docs' },
       ],
@@ -301,26 +301,35 @@ test('a busy agent is refused at once: working, or blocked on a question', async
   for (const activity of ['working', 'blocked'] as const) {
     const world = admissionWorld({ admissions: [ready(activity)] });
     const result = await onTestClock(admit(world.deps), 1_000);
-    assert.match(refusal(result), /\(agent_busy\)/, activity);
+    assert.ok(Result.isFailure(result), activity);
+    assert.ok(result.failure instanceof PromptAdmissionError, activity);
+    assert.equal(result.failure.code, 'agent_busy', activity);
+    assert.equal(result.failure.reason, activity, activity);
     assert.deepEqual(world.writes, [], activity);
   }
 });
 
 test('lost status refuses as capture_gap, and a PTY with no capture as program_status_unreported', async () => {
   const gap = admissionWorld({ admissions: [ready('unknown')] });
-  assert.match(refusal(await onTestClock(admit(gap.deps), 1_000)), /\(capture_gap\)/);
+  const gapResult = await onTestClock(admit(gap.deps), 1_000);
+  assert.ok(Result.isFailure(gapResult));
+  assert.ok(gapResult.failure instanceof PromptAdmissionError);
+  assert.equal(gapResult.failure.reason, 'capture_gap');
   const none = admissionWorld({ admissions: [ready('idle', null)] });
-  assert.match(
-    refusal(await onTestClock(admit(none.deps), 1_000)),
-    /\(program_status_unreported\)/,
-  );
+  const noneResult = await onTestClock(admit(none.deps), 1_000);
+  assert.ok(Result.isFailure(noneResult));
+  assert.ok(noneResult.failure instanceof PromptAdmissionError);
+  assert.equal(noneResult.failure.reason, 'program_status_unreported');
   assert.deepEqual([...gap.writes, ...none.writes], []);
 });
 
 test('a capture that advanced between the decision and the write is agent_busy, once, with no retry', async () => {
   const world = admissionWorld({ admissions: [ready('idle')], captureAdvanced: true });
   const result = await onTestClock(admit(world.deps), 1_000);
-  assert.match(refusal(result), /\(agent_busy\)/);
+  assert.ok(Result.isFailure(result));
+  assert.ok(result.failure instanceof PromptAdmissionError);
+  assert.equal(result.failure.code, 'agent_busy');
+  assert.equal(result.failure.reason, 'capture_advanced');
   assert.deepEqual(world.writes, []);
   // One readiness read and one decision read: nothing was retried.
   assert.equal(world.reads.length, 2);
@@ -337,15 +346,17 @@ test('admission waits for readiness, holding the lock only for each read', async
 
 test('an agent never ready by the deadline is refused: agent_not_ready after a report, else unreported', async () => {
   const reported = admissionWorld({ admissions: [notReady('idle')] });
-  assert.match(
-    refusal(await onTestClock(admit(reported.deps, 1_000), 2_000)),
-    /\(agent_not_ready\)/,
-  );
+  const reportedResult = await onTestClock(admit(reported.deps, 1_000), 2_000);
+  assert.ok(Result.isFailure(reportedResult));
+  assert.ok(reportedResult.failure instanceof PromptAdmissionError);
+  assert.equal(reportedResult.failure.code, 'agent_not_ready');
+  assert.equal(reportedResult.failure.reason, 'readiness_timeout');
   const silent = admissionWorld({ admissions: [notReady('unknown')] });
-  assert.match(
-    refusal(await onTestClock(admit(silent.deps, 1_000), 2_000)),
-    /\(program_status_unreported\)/,
-  );
+  const silentResult = await onTestClock(admit(silent.deps, 1_000), 2_000);
+  assert.ok(Result.isFailure(silentResult));
+  assert.ok(silentResult.failure instanceof PromptAdmissionError);
+  assert.equal(silentResult.failure.code, 'agent_not_ready');
+  assert.equal(silentResult.failure.reason, 'program_status_unreported');
 });
 
 test('a send after an interrupt is accepted: interrupted reads as idle activity', async () => {
@@ -385,7 +396,7 @@ test('a send to an agent not in terminal mode is refused before any admission re
   } as unknown as AgentDeps;
   const result = await Effect.runPromise(
     Effect.result(
-      sendAgentPrompt(deps, { agentSessionId: 5, prompt: { invocations: [], text: 'Next step.' } }),
+      sendAgentPrompt(deps, { agentSessionId: 5, prompt: { modifiers: [], text: 'Next step.' } }),
     ),
   );
   assert.ok(Result.isFailure(result));
@@ -511,7 +522,7 @@ function slowStart(options: {
           worktreeId: 1,
           surfaceId: 3,
           harness: 'claude',
-          prompt: { invocations: [], text: 'Review the change.' },
+          prompt: { modifiers: [], text: 'Review the change.' },
           onCreated: () => Effect.void,
         }),
       ),
@@ -652,7 +663,7 @@ test('a Codex seed is written only after a full second of quiet idle, and a repo
             generation: 1,
             harness: 'codex',
             cwd: '/repo',
-            prompt: { invocations: [], text: 'Seed.' },
+            prompt: { modifiers: [], text: 'Seed.' },
             deadline: Date.now() + 5_000,
           }),
         );
@@ -672,7 +683,9 @@ test('a Codex seed is written only after a full second of quiet idle, and a repo
       ),
     );
     assert.ok(Result.isFailure(result));
-    assert.match(String(result.failure), /\(agent_busy\)/);
+    assert.ok(result.failure instanceof PromptAdmissionError);
+    assert.equal(result.failure.code, 'agent_busy');
+    assert.equal(result.failure.reason, 'capture_advanced');
     // One conditional attempt, made only once the capture had passed the quiet second; no retry, no Enter.
     assert.deepEqual(attempts, [{ capturedAt: 1.2, conditional: true }]);
   } finally {
@@ -718,7 +731,10 @@ test("a PTY swapped behind the same generation is decided on its own evidence, n
     const result = await onTestClock(admit(deps), 1_000);
     assert.deepEqual(reads, [41, 42]);
     if (!nextReady) {
-      assert.match(refusal(result), /\(agent_not_ready\)/);
+      assert.ok(Result.isFailure(result));
+      assert.ok(result.failure instanceof PromptAdmissionError);
+      assert.equal(result.failure.code, 'agent_not_ready');
+      assert.equal(result.failure.reason, 'readiness_timeout');
       assert.deepEqual(writes, []);
     } else {
       assert.ok(Result.isSuccess(result), refusal(result));
@@ -732,5 +748,30 @@ test("a PTY swapped behind the same generation is decided on its own evidence, n
         ],
       );
     }
+  }
+});
+
+test('sendAgentPrompt maps shared PromptAdmissionError to WorkflowOperationFailed with preserved code tokens', async () => {
+  for (const [admission, expectedToken] of [
+    [ready('working'), '(agent_busy)'],
+    [ready('unknown'), '(capture_gap)'],
+    [notReady('idle'), '(agent_not_ready)'],
+  ] as const) {
+    const world = admissionWorld({ admissions: [admission] });
+    const deps = {
+      ...world.deps,
+      agents: {
+        ...world.deps.agents,
+        requireTerminalMode: () => Effect.succeed(4),
+        get: () => Effect.succeed({ id: 5, harness: 'claude', cwd: '/repo' }),
+      },
+    } as unknown as AgentDeps;
+    const result = await onTestClock(
+      sendAgentPrompt(deps, { agentSessionId: 5, prompt: { modifiers: [], text: 'Next.' } }),
+      35_000,
+    );
+    assert.ok(Result.isFailure(result), expectedToken);
+    assert.equal(result.failure._tag, 'WorkflowOperationFailed', expectedToken);
+    assert.ok(String(result.failure).includes(expectedToken), String(result.failure));
   }
 });
