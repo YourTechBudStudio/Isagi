@@ -235,7 +235,7 @@ test('an old root spelling is an unknown command pointing at all client namespac
     assert.equal(error.code, 'cli_usage_invalid');
     assert.ok(
       error.recovery.endsWith(
-        'Client commands live under `isagi workflows`, `isagi workspace`, `isagi projects`, `isagi worktrees`, `isagi commands`, `isagi surfaces`, and `isagi panes`.',
+        'Client commands live under `isagi workflows`, `isagi workspace`, `isagi projects`, `isagi worktrees`, `isagi commands`, `isagi surfaces`, `isagi panes`, and `isagi agents`.',
       ),
       error.recovery,
     );
@@ -248,6 +248,7 @@ test('an old root spelling is an unknown command pointing at all client namespac
       'commands',
       'surfaces',
       'panes',
+      'agents',
     ]);
   }
 });
@@ -543,8 +544,9 @@ test('serve without a runtime entry is a defect, not a user error', async () => 
 
 test('every command that is not composed issues exactly one request', async () => {
   const composed = new Set([
-    // Polling command.
+    // Polling commands.
     'workflows runs wait',
+    'agents wait',
     // Target/origin resolution reads the workspace snapshot unless explicit target flags are given.
     'workflows list',
     'workflows runs launch',

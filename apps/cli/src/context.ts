@@ -5,6 +5,7 @@ import { Context } from 'effect';
  * whole CLI in process.
  */
 export interface CliIo {
+  readonly stdin: NodeJS.ReadableStream;
   readonly stdout: NodeJS.WritableStream;
   readonly stderr: NodeJS.WritableStream;
   readonly cwd: string;

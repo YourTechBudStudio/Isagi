@@ -6,6 +6,7 @@
  */
 import { Command, Flag } from 'effect/cli';
 
+import { agentsGroup } from './agents.js';
 import { commandsGroup } from './commands.js';
 import { CommandRunner, type CatalogEntry } from './define.js';
 import { panesGroup } from './panes.js';
@@ -76,12 +77,13 @@ const clientGroups = [
   commandsGroup,
   surfacesGroup,
   panesGroup,
+  agentsGroup,
 ] as const;
 
 /** The root command. Without a command after it, a usage error listing `serve` and every client group. */
 export const isagi = Command.make('isagi').pipe(
   Command.withDescription(
-    'Isagi: run the runtime (`isagi serve`) or operate workflows, workspace, projects, worktrees, commands, surfaces, and panes.',
+    'Isagi: run the runtime (`isagi serve`) or operate workflows, workspace, projects, worktrees, commands, surfaces, panes, and agents.',
   ),
   Command.withExamples([
     { command: 'isagi serve', description: 'Run a runtime' },

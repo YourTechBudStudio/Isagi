@@ -20,6 +20,7 @@ const groups = new Set([
   'isagi commands',
   'isagi surfaces',
   'isagi panes',
+  'isagi agents',
 ]);
 
 async function refused(line: string) {
@@ -128,6 +129,14 @@ test('the postmortem and reconstruction command lines parse', async () => {
     'panes split 12 --direction right --terminal --worktree 3 --json',
     'panes split 12 --direction down --agent codex --model o3 --json',
     'panes delete 12 --surface 7 --json',
+    'agents status 7 --json',
+    'agents send 7 hello --json',
+    'agents send 7 @prompt.md --skill review --skill plan --wait --timeout 60 --json',
+    'agents send 7 - --command check --json',
+    'agents wait 7 --since 2026-12-05T20:00:00.000Z --timeout 300 --json',
+    'agents reply 7 --since 2026-12-05T20:00:00.000Z --json',
+    'agents history 7 --json',
+    'agents interrupt 7 --json',
     'serve',
     'serve --port 11299 --host 0.0.0.0 --data-dir /srv/isagi --json',
   ]) {
@@ -215,6 +224,9 @@ test('paired flags, oneOf/requires constraints, and delete subcommand grammar ar
     ['panes split 12 --direction right --model o3 --terminal', '--model requires --agent.'],
     ['workflows operations list --run', '--run needs a value.'],
     ['serve --host', '--host needs a value.'],
+    ['agents send 7 --timeout 30', '--timeout requires --wait.'],
+    ['agents send 7 --skill a --command b', 'Pass at most one of --skill, --command.'],
+    ['agents send 7 --command a --command b', '--command at most 1 value, got "2 occurrences".'],
   ] as const) {
     const error = await refused(line);
     assert.equal(error?.message, message, line);
@@ -234,6 +246,8 @@ test('paired flags, oneOf/requires constraints, and delete subcommand grammar ar
   await refused('worktrees open feat/cli --mode invalid');
   await refused('panes start 7 --agent unknown');
   await refused('panes split 12 --direction diagonal --terminal');
+  await refused('agents wait 7 --since not-a-date');
+  await refused('agents reply 7 --since 2026-12-05');
 });
 
 test('unknown commands, flags and extra arguments are usage errors', async () => {
@@ -247,6 +261,7 @@ test('unknown commands, flags and extra arguments are usage errors', async () =>
     'commands',
     'surfaces',
     'panes',
+    'agents',
     'nope list',
     'workflows runs nope',
     'workflows runs list --bogus',

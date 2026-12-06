@@ -15,6 +15,7 @@ export function runCliProcess(argv: readonly string[], options: RunCliOptions): 
   runCli(
     argv,
     {
+      stdin: process.stdin,
       stdout: process.stdout,
       stderr: process.stderr,
       cwd: process.cwd(),

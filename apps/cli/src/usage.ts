@@ -4,7 +4,7 @@ import { CliFailure } from './errors.js';
 
 /** Appended at the root, so an old root spelling (`isagi runs list`) points at the namespaces. */
 const rootPointer =
-  'Client commands live under `isagi workflows`, `isagi workspace`, `isagi projects`, `isagi worktrees`, `isagi commands`, `isagi surfaces`, and `isagi panes`.';
+  'Client commands live under `isagi workflows`, `isagi workspace`, `isagi projects`, `isagi worktrees`, `isagi commands`, `isagi surfaces`, `isagi panes`, and `isagi agents`.';
 
 /**
  * A command line `effect/cli` refused, as one `cli_usage_invalid` document.
@@ -77,7 +77,7 @@ export function usageFailure(
         ].join(' '),
       );
     }
-    case 'InvalidValue':
+    case 'InvalidValue': {
       // `effect/cli` reports a flag given without its value with the bare flag name and its
       // metavar as `expected`; the CLI's own value kinds always name `--flag` or `<argument>`.
       if (cause.kind === 'flag' && cause.value === '' && !cause.option.startsWith('-')) {
@@ -88,11 +88,13 @@ export function usageFailure(
           `Give ${flag} a value; ${seeHelp} shows an example.`,
         );
       }
+      const option = cause.kind === 'flag' ? flagName(cause.option) : cause.option;
       return fail(
-        `${cause.option} ${cause.expected}, got "${cause.value}".`,
-        { [cause.kind]: cause.option, value: cause.value, expected: cause.expected },
+        `${option} ${cause.expected}, got "${cause.value}".`,
+        { [cause.kind]: option, value: cause.value, expected: cause.expected },
         `Fix the value; ${seeHelp} shows the accepted values.`,
       );
+    }
     case 'MissingOption':
       return fail(
         `${flagName(cause.option)} is required.`,

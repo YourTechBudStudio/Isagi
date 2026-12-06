@@ -13,6 +13,7 @@ import { Argument, CliError, Flag } from 'effect/cli';
 import {
   agentHarnessSchema,
   commandLogsTailMaximum,
+  isoTimestampSchema,
   paginationQuerySchema,
   splitPaneDirectionSchema,
   workflowRunStatusSchema,
@@ -82,6 +83,17 @@ export const nonEmptyText = (metavar: string): ValueKind<string> => ({
   convert: (raw) =>
     raw.length > 0 ? { ok: true, value: raw } : { ok: false, problem: 'must not be empty' },
 });
+
+export const isoTimestamp: ValueKind<string> = {
+  metavar: 'iso',
+  convert: (raw) =>
+    Schema.is(isoTimestampSchema)(raw)
+      ? { ok: true, value: raw }
+      : {
+          ok: false,
+          problem: 'must be a valid ISO-8601 timestamp with UTC or offset designator',
+        },
+};
 
 export const pageLimit: ValueKind<number> = {
   metavar: 'n',
