@@ -1,0 +1,71 @@
+# Operate workspace, worktrees, commands, surfaces, and panes
+
+Use `isagi workspace`, `projects`, `worktrees`, `commands`, `surfaces`, and `panes` to operate Isagi in the background without stealing focus from an open workbench UI. For runtime targeting, `--json` output, exit codes, and CLI error codes, see [CLI basics](cli-investigate-runs.md#runtime-and-output). Run `isagi <group> <command> --help` for exact flags.
+
+## Target resolution and path rules
+
+Commands that accept `--project` or `--worktree` default to the project or worktree containing the current directory when omitted; pass the explicit ID when operating from outside a worktree or against a remote runtime. Two exceptions are deliberate: `isagi workspace reconcile` with no `--project` reconciles every registered project, and `isagi worktrees delete` (and `delete preflight`) always require explicit `--project` and `--worktree` IDs so destructive removal never guesses from `cwd`.
+
+`projects add <path>` and `projects relocate <projectId> <path>` resolve bare relative paths (`.`, `./repo`, `../other`) against the caller's current directory, while passing absolute paths and `~` / `~/...` paths verbatim so a remote runtime expands `~` on the runtime host. Quote `~` paths (for example `'~/code/my-repo'`) so the caller's shell does not expand `~` to a local path before `isagi` runs.
+
+## Workspace and projects
+
+```sh
+isagi workspace show --json
+isagi workspace reconcile --json
+isagi workspace reconcile --project 1 --json
+isagi projects add . --json
+isagi projects add '~/code/my-repo' --json
+isagi projects relocate 1 /new/path/to/repo --json
+isagi projects delete 1 --json
+```
+
+Start with `isagi workspace show --json` to read project, worktree, and surface IDs. Only projects whose status is `missing` after reconciliation can be relocated; `projects delete` unregisters the project from Isagi without deleting files on disk.
+
+## Worktrees and setup trust
+
+```sh
+isagi worktrees branches --project 1 --json
+isagi worktrees setup preflight --project 1 --json
+isagi worktrees setup trust --project 1 --hash sha256:abc --json
+isagi worktrees setup trust --project 1 --hash sha256:abc --always --json
+isagi worktrees setup trust --project 1 --disable --json
+isagi worktrees open feat/cli --project 1 --base main --json
+isagi worktrees open feat/cli --project 1 --base main --mode create_new --json
+isagi worktrees delete preflight --project 1 --worktree 3 --json
+isagi worktrees delete --project 1 --worktree 3 --json
+isagi worktrees delete --project 1 --worktree 3 --force --delete-branch --json
+```
+
+When `worktrees open` fails with `setup_trust_required` or `setup_trust_mismatch`, run `worktrees setup preflight --json` to inspect the configured hooks and hash, then run `worktrees setup trust --hash <hash>` (add `--always` to trust the project permanently, or pass `--disable` to skip hooks) before retrying `worktrees open`. For `--base`, pass a branch name, `branch:<ref>`, `commit:<40-hex-sha>`, or `detached-worktree:<worktreeId>`.
+
+Always place `preflight` immediately after `worktrees delete` (never put `--project` or `--worktree` before `preflight`). Run `delete preflight` first to check `isRoot` and `dirty`; root worktrees cannot be deleted (delete the project instead), and dirty checkouts require `--force`.
+
+## Commands and logs
+
+```sh
+isagi commands list --worktree 3 --json
+isagi commands run dev --worktree 3 --json
+isagi commands logs dev --worktree 3 --tail 100 --json
+isagi commands restart dev --worktree 3 --json
+isagi commands stop dev --worktree 3 --json
+```
+
+`commands logs` reads the command's trailing log lines remotely through the runtime (use `--tail` to adjust the line count).
+
+## Surfaces and panes
+
+```sh
+isagi surfaces create --worktree 3 --title "Backend" --json
+isagi panes start 7 --terminal --json
+isagi panes start 7 --agent codex --model o3 --effort high --json
+isagi panes split 12 --direction right --agent opencode --model anthropic/claude-sonnet-4-5 --worktree 3 --json
+isagi surfaces show 7 --json
+isagi surfaces rename 7 "Review" --json
+isagi panes delete 12 --surface 7 --json
+isagi surfaces delete 7 --json
+```
+
+`surfaces create` creates an empty surface (`paneId: null`) without changing UI focus. Populate it with `panes start <surfaceId>` and add panes with `panes split <paneId> --direction <left|right|up|down>`. Always put positional IDs before boolean flags (`--terminal`) so a numeric ID is never parsed as a boolean flag's value.
+
+Both `panes start` and `panes split` boot the underlying PTY eagerly before returning and return `{ worktreeId, surfaceId, paneId, title, agentSessionId, terminalSessionId }` without stealing UI focus. When passing `--model` or `--effort` with `--agent opencode`, `--model` must use `provider/model` format and `--effort` requires `--model` (OpenCode defaults its terminal agent to `build` when `--model` is set). An OS-level spawn failure still creates a recoverable `failed` session and returns exit status 0; run `isagi surfaces show <surfaceId> --json` to confirm the pane's session status is `running` rather than `failed`.

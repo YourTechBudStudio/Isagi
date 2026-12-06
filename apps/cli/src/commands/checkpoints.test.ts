@@ -188,8 +188,7 @@ test('an export the runtime refuses is its error document and exit 1', async () 
     error: {
       code: 'workflow_rejected',
       message: 'The commit is gone.',
-      recovery:
-        'Read `reason` and `data` for what the runtime refused; correct the request, or report `requestId`.',
+      recovery: 'Inspect `reason` and `data`, or run `isagi workflows runs show <runId> --json`.',
       context: { endpointId: 'workflows.exportCheckpoint', runtimeUrl },
       reason: 'workflow_checkpoint_commit_unavailable',
       requestId: 'r',

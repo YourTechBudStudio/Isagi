@@ -13,6 +13,13 @@ const groups = new Set([
   'isagi workflows executions',
   'isagi workflows operations',
   'isagi workflows checkpoints',
+  'isagi workspace',
+  'isagi projects',
+  'isagi worktrees',
+  'isagi worktrees setup',
+  'isagi commands',
+  'isagi surfaces',
+  'isagi panes',
 ]);
 
 async function refused(line: string) {
@@ -84,9 +91,43 @@ test('the postmortem and reconstruction command lines parse', async () => {
     'workflows checkpoints show 5 --json',
     'workflows checkpoints read 5 scratch/plan.md',
     'workflows checkpoints export 5 --output ../rebuilt --json',
-    'workflows list --worktree 3 --surface 9',
+    'workflows list --origin {"worktreeId":3,"surfaceId":9}',
     'workflows runs launch implement-story --inputs {"story":47} --json',
     'workflows runs launch k --worktree-placement existing:31 --surface-placement create:Experiment',
+    'workflows runs wait 42 --timeout 60 --json',
+    'workflows runs advance 42 --execution 137 --json',
+    'workflows runs advance 42 --execution 137 --answers {"approve":true} --json',
+    'workflows runs dismiss 42 --json',
+    'workspace show --json',
+    'workspace reconcile --json',
+    'workspace reconcile --project 1 --json',
+    'projects add . --json',
+    'projects relocate 1 /tmp/repo --json',
+    'projects delete 1 --json',
+    'worktrees branches --project 1 --json',
+    'worktrees open feat/cli --project 1 --base main --mode create_new --json',
+    'worktrees open feat/cli --base commit:0123456789abcdef0123456789abcdef01234567 --json',
+    'worktrees open feat/cli --base detached-worktree:5 --json',
+    'worktrees open feat/cli --base branch:origin/main --json',
+    'worktrees setup preflight --project 1 --json',
+    'worktrees setup trust --project 1 --hash sha256:abc --always --json',
+    'worktrees setup trust --project 1 --disable --json',
+    'worktrees delete preflight --project 1 --worktree 3 --json',
+    'worktrees delete --project 1 --worktree 3 --force --delete-branch --json',
+    'commands list --worktree 3 --json',
+    'commands run dev --worktree 3 --json',
+    'commands stop dev --worktree 3 --json',
+    'commands restart dev --worktree 3 --json',
+    'commands logs dev --worktree 3 --tail 100 --json',
+    'surfaces show 7 --json',
+    'surfaces create --worktree 3 --title Backend --json',
+    'surfaces rename 7 Review --json',
+    'surfaces delete 7 --json',
+    'panes start 7 --terminal --json',
+    'panes start 7 --agent opencode --model anthropic/claude-sonnet-4-5 --effort high --json',
+    'panes split 12 --direction right --terminal --worktree 3 --json',
+    'panes split 12 --direction down --agent codex --model o3 --json',
+    'panes delete 12 --surface 7 --json',
     'serve',
     'serve --port 11299 --host 0.0.0.0 --data-dir /srv/isagi --json',
   ]) {
@@ -148,7 +189,7 @@ test('placement values follow their grammar; a surface title keeps every colon',
   }
 });
 
-test('paired flags must be given together, --surface needs its --worktree, a flag needs its value', async () => {
+test('paired flags, oneOf/requires constraints, and delete subcommand grammar are enforced', async () => {
   for (const [line, message] of [
     [
       'workflows runs launch k --worktree-placement current',
@@ -158,28 +199,66 @@ test('paired flags must be given together, --surface needs its --worktree, a fla
       'workflows runs launch k --surface-placement current',
       '--surface-placement requires --worktree-placement.',
     ],
-    ['workflows list --surface 3', '--surface requires --worktree.'],
+    ['worktrees setup trust', 'Pass one of --hash, --disable.'],
+    ['worktrees setup trust --hash sha256:abc --disable', 'Pass only one of --hash, --disable.'],
+    ['worktrees setup trust --always', '--always requires --hash.'],
+    ['worktrees setup trust --always --disable', '--always requires --hash.'],
+    ['panes start 7', 'Pass one of --agent, --terminal.'],
+    ['panes start 7 --agent pi --terminal', 'Pass only one of --agent, --terminal.'],
+    ['panes start 7 --model o3 --terminal', '--model requires --agent.'],
+    ['panes start 7 --effort high --terminal', '--effort requires --agent.'],
+    ['panes split 12 --direction right', 'Pass one of --agent, --terminal.'],
+    [
+      'panes split 12 --direction right --agent pi --terminal',
+      'Pass only one of --agent, --terminal.',
+    ],
+    ['panes split 12 --direction right --model o3 --terminal', '--model requires --agent.'],
     ['workflows operations list --run', '--run needs a value.'],
     ['serve --host', '--host needs a value.'],
   ] as const) {
     const error = await refused(line);
-    assert.equal(error?.message, message);
+    assert.equal(error?.message, message, line);
   }
+  // Parent flags before `preflight` are rejected by effect/cli; `preflight` must come first.
+  await refused('worktrees delete --project 1 --worktree 3 preflight');
+  // Destructive deletes require explicit --project and --worktree.
+  await refused('worktrees delete --project 1');
+  await refused('worktrees delete --worktree 3');
+  await refused('worktrees delete preflight --project 1');
+  await refused('worktrees delete preflight --worktree 3');
+  // Tail bounds and base ref validation.
+  await refused('commands logs dev --tail 0');
+  await refused('commands logs dev --tail 2001');
+  await refused('worktrees open feat/cli --base commit:not-a-sha');
+  await refused('worktrees open feat/cli --base detached-worktree:0');
+  await refused('worktrees open feat/cli --mode invalid');
+  await refused('panes start 7 --agent unknown');
+  await refused('panes split 12 --direction diagonal --terminal');
 });
 
 test('unknown commands, flags and extra arguments are usage errors', async () => {
   for (const line of [
     'workflows',
     'workflows runs',
+    'workspace',
+    'projects',
+    'worktrees',
+    'worktrees setup',
+    'commands',
+    'surfaces',
+    'panes',
     'nope list',
     'workflows runs nope',
     'workflows runs list --bogus',
     'workflows runs show 1 2',
     'serve --runtime-url http://127.0.0.1:1',
     'workflows runs list --json=true',
-    // Not exposed on purpose.
-    'workflows runs dismiss 1',
-    'workflows runs advance 1',
+    // Replaced by --origin.
+    'workflows list --worktree 3',
+    'workflows list --surface 9',
+    'workflows runs launch k --worktree 3',
+    // Out of scope on purpose.
+    'workflows runs delete 1',
     // Removed: ids are global, and evidence, attempts, payloads and versions are gone.
     'workflows checkpoints show 5 --run 42',
     'workflows runs inspect 1',

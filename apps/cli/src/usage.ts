@@ -2,8 +2,9 @@ import type { CliError, HelpDoc } from 'effect/cli';
 
 import { CliFailure } from './errors.js';
 
-/** Appended at the root, so an old root spelling (`isagi runs list`) points at the namespace. */
-const rootPointer = 'Client commands live under `isagi workflows`.';
+/** Appended at the root, so an old root spelling (`isagi runs list`) points at the namespaces. */
+const rootPointer =
+  'Client commands live under `isagi workflows`, `isagi workspace`, `isagi projects`, `isagi worktrees`, `isagi commands`, `isagi surfaces`, and `isagi panes`.';
 
 /**
  * A command line `effect/cli` refused, as one `cli_usage_invalid` document.

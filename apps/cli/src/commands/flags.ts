@@ -1,6 +1,6 @@
 import { Flag } from 'effect/cli';
 
-import { flag, pageLimit, positiveInteger } from './values.js';
+import { flag, nonEmptyText, pageLimit, positiveInteger } from './values.js';
 
 /** Flags several client commands share, with one description each. */
 
@@ -18,14 +18,32 @@ export const limitFlag = flag(
 
 export const runFlag = flag('run', positiveInteger('runId'), 'The run the record belongs to.');
 
-export const originWorktreeFlag = flag(
-  'worktree',
-  positiveInteger('worktreeId'),
-  'Launch origin worktree. Defaults to the worktree containing the current directory. Without --surface the origin has no surface.',
+export const originFlag = flag(
+  'origin',
+  nonEmptyText('json|@file'),
+  'Launch origin as a JSON object ({"worktreeId":<id>,"surfaceId":<id|null>}) or @<path>. Defaults to the worktree containing the current directory.',
 ).pipe(Flag.optional);
 
-export const originSurfaceFlag = flag(
-  'surface',
-  positiveInteger('surfaceId'),
-  "Launch origin surface. Defaults to that worktree's focused surface, if any; give with --worktree.",
+export const projectFlag = flag(
+  'project',
+  positiveInteger('projectId'),
+  'Target project ID. Defaults to the project owning the current directory.',
 ).pipe(Flag.optional);
+
+export const worktreeFlag = flag(
+  'worktree',
+  positiveInteger('worktreeId'),
+  'Target worktree ID. Defaults to the worktree containing the current directory.',
+).pipe(Flag.optional);
+
+export const requiredProjectFlag = flag(
+  'project',
+  positiveInteger('projectId'),
+  'Target project ID (required).',
+);
+
+export const requiredWorktreeFlag = flag(
+  'worktree',
+  positiveInteger('worktreeId'),
+  'Target worktree ID (required).',
+);

@@ -66,13 +66,17 @@ Treat start and end times as elapsed time: look at waits and pauses before attri
 ## Controls
 
 ```sh
+isagi workflows runs wait 42 --timeout 300 --json
+isagi workflows runs advance 42 --execution 137 --json
+isagi workflows runs advance 42 --execution 137 --answers '{"approve":true}' --json
 isagi workflows runs pause 42 --json
 isagi workflows runs resume 42 --json
 isagi workflows runs retry 42 --json
 isagi workflows runs cancel 42 --json
+isagi workflows runs dismiss 42 --json
 ```
 
-Read [Run recovery](run-recovery.md) before choosing a control. Each returns `{ run }`, the run's summary after the control. Answering a wait and dismissing a run are not CLI commands; they happen in the Isagi app.
+Read [Run recovery](run-recovery.md) before choosing a control. `wait` polls every second until the run finishes, pauses, hits a `user_continue` or `user_input` wait, or reaches `--timeout` (returning `{ outcome, run }` with exit status 0; runtime errors exit 1 immediately). `advance` answers a `user_continue` wait (omit `--answers`) or a `user_input` wait (pass `--answers` matching `run.current.wait.questions`, inline JSON or `@file`). `pause`, `resume`, `retry`, `cancel`, `advance`, and `dismiss` each return `{ run }`, the run's summary after the control.
 
 ## Troubleshooting
 
@@ -84,7 +88,7 @@ Runtime failures keep their code, reason, request ID and diagnostic data, and ga
 | `runtime_unconfigured` | No runtime address: supply `--runtime-url` or use an Isagi terminal. |
 | `runtime_unreachable` | Nothing answered at `context.runtimeUrl`. For `workflows checkpoints read`, stdout may be truncated. |
 | `runtime_response_invalid` | The runtime answered in a shape this `isagi` does not understand, usually a version mismatch. |
-| `origin_unresolved` | The current directory is not in a known worktree: supply launch `--worktree` (and `--surface` if the origin needs one). |
+| `origin_unresolved` | The current directory is not in a known worktree: pass `--origin`, `--project`, or `--worktree` explicitly. Run `isagi workspace show --json` to list IDs. |
 | `filesystem_write_failed` | Writing to stdout failed; see `context.errno`. |
 | `runtime_load_failed` | `isagi serve` could not load the runtime, usually native modules built for another Node version. See [serve](cli-serve.md). |
 

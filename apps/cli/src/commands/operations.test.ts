@@ -1,0 +1,420 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, test } from 'node:test';
+
+import { fakeRuntime, onlyJsonDocument, runIsagi } from '../testing/cli-harness.js';
+import { resolveProjectPath } from './target-resolution.js';
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function workspaceSetup() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'isagi-cli-ops-')));
+  roots.push(root);
+  const repo = join(root, 'repo');
+  const feature = join(repo, '.wt', 'feat');
+  mkdirSync(join(feature, 'sub'), { recursive: true });
+
+  const snapshot = {
+    projects: [
+      {
+        id: 2,
+        rootPath: repo,
+        worktrees: [
+          { id: 20, path: repo, activeSurfaceId: null },
+          { id: 21, path: feature, activeSurfaceId: 7 },
+        ],
+      },
+    ],
+  };
+
+  const runtime = fakeRuntime({
+    'workspace.get': () => snapshot,
+    'workspace.reconcile': (body) => ({ reconciled: body }),
+    'projects.add': (body) => ({ project: body }),
+    'projects.relocate': (params, body) => ({ params, body }),
+    'projects.delete': (params) => ({ deleted: params }),
+    'worktrees.branches': (params) => ({ branches: [], params }),
+    'worktrees.open': (params, body) => ({ params, body }),
+    'worktrees.setupPreflight': (params) => ({ params }),
+    'worktrees.setupTrust': (params, body) => ({ params, body }),
+    'worktrees.deletePreflight': (params) => ({ params }),
+    'worktrees.delete': (params, body) => ({ params, body }),
+    'commands.listForWorktree': (params) => ({ params }),
+    'commands.run': (params, body) => ({ params, body }),
+    'commands.stop': (params, body) => ({ params, body }),
+    'commands.restart': (params, body) => ({ params, body }),
+    'commands.logs': (params, query) => ({ params, query }),
+    'surfaces.get': (params) => ({ params }),
+    'worktrees.createSurface': (params, body) => ({ params, body }),
+    'surfaces.rename': (params, body) => ({ params, body }),
+    'surfaces.delete': (params) => ({ params }),
+    'surfaces.startPane': (params, body) => ({ params, body }),
+    'worktrees.splitPane': (params, body) => ({ params, body }),
+    'surfaces.deletePane': (params) => ({ params }),
+  });
+
+  return { root, repo, feature, runtime };
+}
+
+test('resolveProjectPath resolves bare relative paths against cwd and keeps absolute and ~ paths verbatim', () => {
+  assert.equal(resolveProjectPath('/work/app', '.'), resolve('/work/app', '.'));
+  assert.equal(resolveProjectPath('/work/app', './repo'), resolve('/work/app', './repo'));
+  assert.equal(resolveProjectPath('/work/app', '../other'), resolve('/work/app', '../other'));
+  assert.equal(resolveProjectPath('/work/app', '~'), '~');
+  assert.equal(resolveProjectPath('/work/app', '~/code/repo'), '~/code/repo');
+  assert.equal(resolveProjectPath('/work/app', '/srv/repo'), '/srv/repo');
+  assert.equal(resolveProjectPath('/work/app', '  ~/trimmed  '), '~/trimmed');
+});
+
+test('workspace show and reconcile (whole-workspace default vs --project)', async () => {
+  const { runtime, feature } = workspaceSetup();
+
+  const show = await runIsagi(['workspace', 'show', '--json'], { runtime, cwd: feature });
+  assert.equal(show.code, 0, show.stdout);
+  assert.equal(runtime.calls[0]?.endpointId, 'workspace.get');
+
+  const all = await runIsagi(['workspace', 'reconcile', '--json'], { runtime, cwd: feature });
+  assert.equal(all.code, 0, all.stdout);
+  assert.deepEqual(runtime.calls[1], {
+    endpointId: 'workspace.reconcile',
+    args: [{ projectId: null }],
+  });
+
+  const one = await runIsagi(['workspace', 'reconcile', '--project', '2', '--json'], {
+    runtime,
+    cwd: feature,
+  });
+  assert.equal(one.code, 0, one.stdout);
+  assert.deepEqual(runtime.calls[2], {
+    endpointId: 'workspace.reconcile',
+    args: [{ projectId: 2 }],
+  });
+});
+
+test('projects add, relocate, and delete apply path rules cleanly', async () => {
+  const { runtime, feature } = workspaceSetup();
+
+  const addRel = await runIsagi(['projects', 'add', '.', '--json'], { runtime, cwd: feature });
+  assert.equal(addRel.code, 0, addRel.stdout);
+  assert.deepEqual(runtime.calls[0], {
+    endpointId: 'projects.add',
+    args: [{ path: feature }],
+  });
+
+  const addTilde = await runIsagi(['projects', 'add', '~/remote/repo', '--json'], {
+    runtime,
+    cwd: feature,
+  });
+  assert.equal(addTilde.code, 0, addTilde.stdout);
+  assert.deepEqual(runtime.calls[1], {
+    endpointId: 'projects.add',
+    args: [{ path: '~/remote/repo' }],
+  });
+
+  const relocate = await runIsagi(['projects', 'relocate', '2', '/new/path', '--json'], {
+    runtime,
+    cwd: feature,
+  });
+  assert.equal(relocate.code, 0, relocate.stdout);
+  assert.deepEqual(runtime.calls[2], {
+    endpointId: 'projects.relocate',
+    args: [{ projectId: 2 }, { path: '/new/path' }],
+  });
+
+  const del = await runIsagi(['projects', 'delete', '2', '--json'], { runtime, cwd: feature });
+  assert.equal(del.code, 0, del.stdout);
+  assert.deepEqual(runtime.calls[3], {
+    endpointId: 'projects.delete',
+    args: [{ projectId: 2 }],
+  });
+});
+
+test('worktrees branches, open, setup preflight/trust, and explicit delete [preflight]', async () => {
+  const { runtime, feature } = workspaceSetup();
+
+  // Cwd resolution picks projectId 2 via workspace.get.
+  const branches = await runIsagi(['worktrees', 'branches', '--json'], {
+    runtime,
+    cwd: join(feature, 'sub'),
+  });
+  assert.equal(branches.code, 0, branches.stdout);
+  assert.deepEqual(
+    runtime.calls.map((c) => c.endpointId),
+    ['workspace.get', 'worktrees.branches'],
+  );
+  assert.deepEqual(runtime.calls[1]?.args, [{ projectId: 2 }]);
+
+  // Explicit --project skips workspace.get.
+  const open = await runIsagi(
+    [
+      'worktrees',
+      'open',
+      'feat/x',
+      '--project',
+      '9',
+      '--base',
+      'commit:0123456789abcdef0123456789abcdef01234567',
+      '--mode',
+      'create_new',
+      '--json',
+    ],
+    { runtime, cwd: feature },
+  );
+  assert.equal(open.code, 0, open.stdout);
+  assert.deepEqual(runtime.calls[2], {
+    endpointId: 'worktrees.open',
+    args: [
+      { projectId: 9 },
+      {
+        branch: 'feat/x',
+        base: { kind: 'commit', commit: '0123456789abcdef0123456789abcdef01234567' },
+        mode: 'create_new',
+      },
+    ],
+  });
+
+  const preflight = await runIsagi(
+    ['worktrees', 'setup', 'preflight', '--project', '9', '--json'],
+    {
+      runtime,
+      cwd: feature,
+    },
+  );
+  assert.equal(preflight.code, 0);
+  assert.deepEqual(runtime.calls[3], {
+    endpointId: 'worktrees.setupPreflight',
+    args: [{ projectId: 9 }],
+  });
+
+  const trustOnce = await runIsagi(
+    ['worktrees', 'setup', 'trust', '--project', '9', '--hash', 'sha256:1', '--json'],
+    { runtime, cwd: feature },
+  );
+  assert.equal(trustOnce.code, 0);
+  assert.deepEqual(runtime.calls[4], {
+    endpointId: 'worktrees.setupTrust',
+    args: [{ projectId: 9 }, { action: 'trust_hook_config', hash: 'sha256:1' }],
+  });
+
+  const trustAlways = await runIsagi(
+    ['worktrees', 'setup', 'trust', '--project', '9', '--hash', 'sha256:1', '--always', '--json'],
+    { runtime, cwd: feature },
+  );
+  assert.equal(trustAlways.code, 0);
+  assert.deepEqual(runtime.calls[5], {
+    endpointId: 'worktrees.setupTrust',
+    args: [{ projectId: 9 }, { action: 'always_trust_project', hash: 'sha256:1' }],
+  });
+
+  const trustDisable = await runIsagi(
+    ['worktrees', 'setup', 'trust', '--project', '9', '--disable', '--json'],
+    { runtime, cwd: feature },
+  );
+  assert.equal(trustDisable.code, 0);
+  assert.deepEqual(runtime.calls[6], {
+    endpointId: 'worktrees.setupTrust',
+    args: [{ projectId: 9 }, { action: 'disable_hooks' }],
+  });
+
+  // Destructive delete and delete preflight require explicit IDs and make zero workspace.get calls.
+  const delPre = await runIsagi(
+    ['worktrees', 'delete', 'preflight', '--project', '2', '--worktree', '21', '--json'],
+    { runtime, cwd: feature },
+  );
+  assert.equal(delPre.code, 0);
+  assert.deepEqual(runtime.calls[7], {
+    endpointId: 'worktrees.deletePreflight',
+    args: [{ projectId: 2, worktreeId: 21 }],
+  });
+
+  const delNormal = await runIsagi(
+    ['worktrees', 'delete', '--project', '2', '--worktree', '21', '--json'],
+    { runtime, cwd: feature },
+  );
+  assert.equal(delNormal.code, 0);
+  assert.deepEqual(runtime.calls[8], {
+    endpointId: 'worktrees.delete',
+    args: [
+      { projectId: 2, worktreeId: 21 },
+      { checkoutRemovalMode: 'normal', branchRemovalMode: 'preserve' },
+    ],
+  });
+
+  const delForce = await runIsagi(
+    [
+      'worktrees',
+      'delete',
+      '--project',
+      '2',
+      '--worktree',
+      '21',
+      '--force',
+      '--delete-branch',
+      '--json',
+    ],
+    { runtime, cwd: feature },
+  );
+  assert.equal(delForce.code, 0);
+  assert.deepEqual(runtime.calls[9], {
+    endpointId: 'worktrees.delete',
+    args: [
+      { projectId: 2, worktreeId: 21 },
+      { checkoutRemovalMode: 'force', branchRemovalMode: 'delete_if_safe' },
+    ],
+  });
+
+  const missingFlag = await runIsagi(['worktrees', 'delete', '--project', '2', '--json'], {
+    runtime,
+    cwd: feature,
+  });
+  assert.equal(missingFlag.code, 2);
+  assert.equal(
+    (onlyJsonDocument(missingFlag.stdout) as { error: { code: string } }).error.code,
+    'cli_usage_invalid',
+  );
+  assert.equal(runtime.calls.length, 10);
+});
+
+test('commands, surfaces, and panes route payloads and target resolution accurately', async () => {
+  const { runtime, feature } = workspaceSetup();
+
+  // commands list (cwd -> worktree 21) and commands logs (explicit --worktree + --tail).
+  assert.equal((await runIsagi(['commands', 'list', '--json'], { runtime, cwd: feature })).code, 0);
+  assert.deepEqual(runtime.calls.slice(0, 2), [
+    { endpointId: 'workspace.get', args: [] },
+    { endpointId: 'commands.listForWorktree', args: [{ worktreeId: 21 }] },
+  ]);
+
+  assert.equal(
+    (
+      await runIsagi(['commands', 'logs', 'dev', '--worktree', '21', '--tail', '50', '--json'], {
+        runtime,
+        cwd: feature,
+      })
+    ).code,
+    0,
+  );
+  assert.deepEqual(runtime.calls[2], {
+    endpointId: 'commands.logs',
+    args: [{ worktreeId: 21 }, { commandName: 'dev', tail: 50 }],
+  });
+
+  for (const [verb, endpointId] of [
+    ['run', 'commands.run'],
+    ['stop', 'commands.stop'],
+    ['restart', 'commands.restart'],
+  ] as const) {
+    const res = await runIsagi(['commands', verb, 'dev', '--worktree', '21', '--json'], {
+      runtime,
+      cwd: feature,
+    });
+    assert.equal(res.code, 0, verb);
+    assert.deepEqual(runtime.calls.at(-1), {
+      endpointId,
+      args: [{ worktreeId: 21 }, { commandName: 'dev' }],
+    });
+  }
+
+  // surfaces create (always empty, optional title), show, rename, delete.
+  assert.equal(
+    (
+      await runIsagi(['surfaces', 'create', '--worktree', '21', '--title', 'BG', '--json'], {
+        runtime,
+        cwd: feature,
+      })
+    ).code,
+    0,
+  );
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'worktrees.createSurface',
+    args: [{ worktreeId: 21 }, { title: 'BG' }],
+  });
+
+  assert.equal((await runIsagi(['surfaces', 'show', '7', '--json'], { runtime })).code, 0);
+  assert.deepEqual(runtime.calls.at(-1), { endpointId: 'surfaces.get', args: [{ surfaceId: 7 }] });
+
+  assert.equal(
+    (await runIsagi(['surfaces', 'rename', '7', 'New Title', '--json'], { runtime })).code,
+    0,
+  );
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'surfaces.rename',
+    args: [{ surfaceId: 7 }, { title: 'New Title' }],
+  });
+
+  assert.equal((await runIsagi(['surfaces', 'delete', '7', '--json'], { runtime })).code, 0);
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'surfaces.delete',
+    args: [{ surfaceId: 7 }],
+  });
+
+  // panes start (agent with model/effort & terminal), split (cwd vs --worktree), delete.
+  assert.equal(
+    (
+      await runIsagi(
+        [
+          'panes',
+          'start',
+          '7',
+          '--agent',
+          'opencode',
+          '--model',
+          'anthropic/claude-sonnet-4-5',
+          '--effort',
+          'high',
+          '--json',
+        ],
+        { runtime },
+      )
+    ).code,
+    0,
+  );
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'surfaces.startPane',
+    args: [
+      { surfaceId: 7 },
+      {
+        newPane: {
+          kind: 'agent_session',
+          harness: 'opencode',
+          model: 'anthropic/claude-sonnet-4-5',
+          effort: 'high',
+        },
+      },
+    ],
+  });
+
+  assert.equal(
+    (
+      await runIsagi(['panes', 'split', '12', '--direction', 'right', '--terminal', '--json'], {
+        runtime,
+        cwd: feature,
+      })
+    ).code,
+    0,
+  );
+  assert.deepEqual(runtime.calls.slice(-2), [
+    { endpointId: 'workspace.get', args: [] },
+    {
+      endpointId: 'worktrees.splitPane',
+      args: [
+        { worktreeId: 21 },
+        { paneId: 12, direction: 'right', newPane: { kind: 'terminal_session' } },
+      ],
+    },
+  ]);
+
+  assert.equal(
+    (await runIsagi(['panes', 'delete', '12', '--surface', '7', '--json'], { runtime })).code,
+    0,
+  );
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'surfaces.deletePane',
+    args: [{ surfaceId: 7, paneId: 12 }],
+  });
+});

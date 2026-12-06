@@ -80,7 +80,7 @@ export function fromRuntimeError(
         document: {
           code,
           message,
-          recovery: runtimeRecovery(code),
+          recovery: runtimeRecovery({ code, reason }),
           context: { endpointId: context.endpointId },
           ...(reason === undefined ? {} : { reason }),
           requestId,

@@ -1,6 +1,6 @@
 import { Writable } from 'node:stream';
 
-import { Effect, Layer, Stream } from 'effect';
+import { Clock, Duration, Effect, Layer, Stream } from 'effect';
 
 import type { RuntimeLaunch } from '@isagi/runtime/launch';
 import {
@@ -114,6 +114,31 @@ export interface CliRun {
   readonly envAtLoad: Readonly<Record<string, string | undefined>> | undefined;
 }
 
+/** A fake `Clock.Clock` whose `sleep` advances its millisecond counter immediately and records durations. */
+export function makeWarpClock(initialMs = 0): {
+  readonly clock: Clock.Clock;
+  readonly sleeps: number[];
+  readonly nowMs: () => number;
+} {
+  let currentMs = initialMs;
+  const sleeps: number[] = [];
+  const clock: Clock.Clock = {
+    currentTimeMillisUnsafe: () => currentMs,
+    currentTimeMillis: Effect.sync(() => currentMs),
+    currentTimeNanosUnsafe: () => BigInt(currentMs) * 1_000_000n,
+    currentTimeNanos: Effect.sync(() => BigInt(currentMs) * 1_000_000n),
+    monotonicTimeNanosUnsafe: () => BigInt(currentMs) * 1_000_000n,
+    monotonicTimeNanos: Effect.sync(() => BigInt(currentMs) * 1_000_000n),
+    sleep: (duration) =>
+      Effect.sync(() => {
+        const ms = Duration.toMillis(duration);
+        sleeps.push(ms);
+        currentMs += ms;
+      }),
+  };
+  return { clock, sleeps, nowMs: () => currentMs };
+}
+
 /** Runs the whole CLI in process against a fake runtime (or none). */
 export async function runIsagi(
   argv: readonly string[],
@@ -124,6 +149,7 @@ export async function runIsagi(
     /** Replaces the collected stdout, e.g. with one that fails like a closed pipe or a full disk. */
     readonly stdout?: NodeJS.WritableStream;
     readonly runtimeEntry?: RuntimeEntry;
+    readonly clock?: Clock.Clock;
   } = {},
 ): Promise<CliRun> {
   const stdout = collector();
@@ -146,6 +172,7 @@ export async function runIsagi(
     },
     {
       ...(options.runtime ? { runtimeClient: options.runtime.layer } : {}),
+      ...(options.clock ? { clock: options.clock } : {}),
       ...(runtimeEntry
         ? {
             runtimeEntry: {
@@ -219,10 +246,13 @@ export const minimalCommandLines: Readonly<Record<string, readonly string[]>> = 
   'workflows runs show': ['7'],
   'workflows runs structure': ['7'],
   'workflows runs events': ['7'],
+  'workflows runs wait': ['7'],
+  'workflows runs advance': ['7', '--execution', '137'],
   'workflows runs pause': ['7'],
   'workflows runs resume': ['7'],
   'workflows runs retry': ['7'],
   'workflows runs cancel': ['7'],
+  'workflows runs dismiss': ['7'],
   'workflows executions show': ['7'],
   'workflows operations list': ['--run', '42'],
   'workflows operations show': ['7'],
@@ -230,4 +260,27 @@ export const minimalCommandLines: Readonly<Record<string, readonly string[]>> = 
   'workflows checkpoints show': ['7'],
   'workflows checkpoints read': ['7', 'scratch/plan.md'],
   'workflows checkpoints export': ['7', '--output', 'rebuilt'],
+  'workspace show': [],
+  'workspace reconcile': [],
+  'projects add': ['.'],
+  'projects relocate': ['1', '/tmp/repo'],
+  'projects delete': ['1'],
+  'worktrees branches': [],
+  'worktrees open': ['feat/cli'],
+  'worktrees setup preflight': [],
+  'worktrees setup trust': ['--hash', 'sha256:abc'],
+  'worktrees delete preflight': ['--project', '1', '--worktree', '3'],
+  'worktrees delete': ['--project', '1', '--worktree', '3'],
+  'commands list': [],
+  'commands run': ['dev'],
+  'commands stop': ['dev'],
+  'commands restart': ['dev'],
+  'commands logs': ['dev'],
+  'surfaces show': ['7'],
+  'surfaces create': [],
+  'surfaces rename': ['7', 'Review'],
+  'surfaces delete': ['7'],
+  'panes start': ['7', '--agent', 'pi'],
+  'panes split': ['12', '--direction', 'right', '--agent', 'pi'],
+  'panes delete': ['12', '--surface', '7'],
 };

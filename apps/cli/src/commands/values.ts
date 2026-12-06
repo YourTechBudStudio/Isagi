@@ -11,11 +11,18 @@ import { Effect, Schema } from 'effect';
 import { Argument, CliError, Flag } from 'effect/cli';
 
 import {
+  agentHarnessSchema,
+  commandLogsTailMaximum,
   paginationQuerySchema,
+  splitPaneDirectionSchema,
   workflowRunStatusSchema,
+  worktreeBaseRefSchema,
+  type AgentHarness,
+  type SplitPaneDirection,
   type WorkflowRunStatus,
   type WorkflowSurfaceChoiceDto,
   type WorkflowWorktreeChoiceDto,
+  type WorktreeBaseRef,
 } from '@isagi/shared/contracts';
 
 /** A conversion: the value, or what it must be (`must be a positive integer`). */
@@ -86,12 +93,78 @@ export const pageLimit: ValueKind<number> = {
   },
 };
 
-export const runStatus: ValueKind<WorkflowRunStatus> = {
-  metavar: 'status',
-  convert: (raw) =>
-    Schema.is(workflowRunStatusSchema)(raw)
-      ? { ok: true, value: raw }
-      : { ok: false, problem: `must be one of ${workflowRunStatusSchema.literals.join(', ')}` },
+function literalValue<const Literals extends readonly [string, ...string[]]>(
+  schema: Schema.Literals<Literals>,
+  metavar: string,
+): ValueKind<Literals[number]> {
+  return {
+    metavar,
+    convert: (raw) =>
+      Schema.is(schema)(raw)
+        ? { ok: true, value: raw }
+        : { ok: false, problem: `must be one of ${schema.literals.join(', ')}` },
+  };
+}
+
+export const runStatus: ValueKind<WorkflowRunStatus> = literalValue(
+  workflowRunStatusSchema,
+  'status',
+);
+
+export const agentHarness: ValueKind<AgentHarness> = literalValue(agentHarnessSchema, 'harness');
+
+export const splitDirection: ValueKind<SplitPaneDirection> = literalValue(
+  splitPaneDirectionSchema,
+  'direction',
+);
+
+const openWorktreeModeSchema = Schema.Literals(['open', 'create_new']);
+export type OpenWorktreeMode = typeof openWorktreeModeSchema.Type;
+
+export const openWorktreeMode: ValueKind<OpenWorktreeMode> = literalValue(
+  openWorktreeModeSchema,
+  'mode',
+);
+
+export const logTailLimit: ValueKind<number> = {
+  metavar: 'n',
+  convert: (raw) => {
+    const value = integerOf(raw);
+    return value !== undefined && value > 0 && value <= commandLogsTailMaximum
+      ? { ok: true, value }
+      : {
+          ok: false,
+          problem: `must be a whole number from 1 to ${commandLogsTailMaximum}`,
+        };
+  },
+};
+
+/**
+ * `commit:<40-lower-hex> | detached-worktree:<worktreeId> | branch:<ref> | <branch>`.
+ * Git forbids `:` in branch names, so explicit prefixes cannot collide with branch refs.
+ */
+export const worktreeBaseRef: ValueKind<WorktreeBaseRef> = {
+  metavar: 'ref',
+  convert: (raw) => {
+    const problem = {
+      ok: false,
+      problem:
+        'must be <branch>, branch:<ref>, commit:<40-hex-sha> or detached-worktree:<worktreeId>',
+    } as const;
+    let candidate: unknown;
+    if (raw.startsWith('commit:')) {
+      candidate = { kind: 'commit', commit: raw.slice('commit:'.length) };
+    } else if (raw.startsWith('detached-worktree:')) {
+      const worktreeId = integerOf(raw.slice('detached-worktree:'.length));
+      if (worktreeId === undefined) return problem;
+      candidate = { kind: 'detached_worktree', worktreeId };
+    } else if (raw.startsWith('branch:')) {
+      candidate = { kind: 'branch', ref: raw.slice('branch:'.length) };
+    } else {
+      candidate = { kind: 'branch', ref: raw };
+    }
+    return Schema.is(worktreeBaseRefSchema)(candidate) ? { ok: true, value: candidate } : problem;
+  },
 };
 
 /**
