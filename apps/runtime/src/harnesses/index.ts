@@ -10,16 +10,17 @@ export {
   type ActiveExecution,
   type HarnessObservationTarget,
 } from './observation-targets.js';
-export type {
-  BlockedKind,
-  ConversationUnavailable,
-  ConversationUnavailableReason,
-  LaunchablePlan,
-  NativeRef,
-  ObservedSession,
-  ResumePlan,
-  SdkWorkerFactories,
-  TurnRef,
+export {
+  conversationUnavailable,
+  type BlockedKind,
+  type ConversationUnavailable,
+  type ConversationUnavailableReason,
+  type LaunchablePlan,
+  type NativeRef,
+  type ObservedSession,
+  type ResumePlan,
+  type SdkWorkerFactories,
+  type TurnRef,
 } from './contract.js';
 export {
   hasSdkDriver,

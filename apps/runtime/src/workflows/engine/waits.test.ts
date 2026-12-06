@@ -16,7 +16,7 @@ import { eq } from 'drizzle-orm';
 
 import { WorkflowEngineError } from '../errors.js';
 import type { AnyWorkflowDefinition } from '../structure/loader.js';
-import { workflowExecutions, workflowRuns } from '../tables.js';
+import { workflowExecutions, workflowOperations, workflowRuns } from '../tables.js';
 import { withEngine, type EngineHarness } from './test-support.js';
 
 /** Agent-turn waits through the engine: the latest-turn rule for waiting, Resume and Retry. */
@@ -173,5 +173,67 @@ test('a dead agent with lost status since the prompt keeps the wait waiting, unt
       seen.map((event) => (event.kind === 'agent_turn' ? event.outcome : event.kind)),
       ['ended'],
     );
+  });
+});
+
+test('workflow wait stays open on an interrupted open turn until a later turn ends (D3 / ADR 0009)', async () => {
+  await withEngine(async (harness) => {
+    const seen: NodeEvent[] = [];
+    harness.registry.publish('agent', spawnAndWait(seen));
+    const runId = await harness.launch('agent');
+    assert.equal(runRow(harness, runId).status, 'waiting');
+
+    const seq = await harness.agents.startTurn(1);
+    const session = harness.agents.sessions.get(1)!;
+    const open = session.turns.find((turn) => turn.ref.seq === seq)!;
+    session.turns[session.turns.indexOf(open)] = { ...open, interrupted: true };
+
+    await harness.run(harness.engine.pause(runId));
+    await harness.run(harness.engine.resume(runId));
+    assert.equal(runRow(harness, runId).status, 'waiting');
+    assert.equal(seen.length, 0);
+
+    await harness.agents.endTurn(1, 'Steered to completion.');
+    await harness.settle();
+    assert.equal(runRow(harness, runId).status, 'completed');
+    assert.deepEqual(
+      seen.map((event) => (event.kind === 'agent_turn' ? event.outcome : event.kind)),
+      ['ended'],
+    );
+  });
+});
+
+test('workflow wait stays open on an open turn and records the reply on failed(harness_error)', async () => {
+  await withEngine(async (harness) => {
+    const seen: NodeEvent[] = [];
+    harness.registry.publish('agent', spawnAndWait(seen));
+    const runId = await harness.launch('agent');
+
+    // Open turn (e.g. blocked awaiting a human prompt) stays waiting rather than settling.
+    const seq = await harness.agents.startTurn(1);
+    await harness.settle();
+    assert.equal(runRow(harness, runId).status, 'waiting');
+    assert.equal(seen.length, 0);
+
+    // When that turn fails with harness_error, the workflow delivers `failed` and records its reply.
+    harness.agents.sessions.get(1)!.replies.set(seq, 'Partial diagnostic before error.');
+    await harness.agents.failTurn(1, 'harness_error');
+    await harness.settle();
+
+    assert.equal(runRow(harness, runId).status, 'failed');
+    assert.deepEqual(
+      seen.map((event) =>
+        event.kind === 'agent_turn' && event.outcome === 'failed'
+          ? [event.outcome, event.reason]
+          : event,
+      ),
+      [['failed', 'harness_error']],
+    );
+    const ops = harness.db
+      .select()
+      .from(workflowOperations)
+      .where(eq(workflowOperations.runId, runId))
+      .all();
+    assert.equal(ops[0]?.responseText, 'Partial diagnostic before error.');
   });
 });
