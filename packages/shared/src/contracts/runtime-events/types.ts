@@ -2,7 +2,7 @@ import { Schema } from 'effect';
 
 import { commandStatusSchema } from '../commands/types.js';
 import { sessionStatusSchema } from '../processes/types.js';
-import { positiveInteger } from '../scalars.js';
+import { nonEmptyString, positiveInteger } from '../scalars.js';
 import {
   agentSessionStatusReasonSchema,
   sessionDiagnosticCodeSchema,
@@ -61,6 +61,7 @@ export const runtimeEventTypeSchema = Schema.Literals([
   'workflow_run_event',
   'durable_session_deleted',
   'editor_context_changed',
+  'workspace_changed',
 ]);
 
 export const runtimeEventInputTypeSchema = Schema.Literals([
@@ -224,6 +225,13 @@ export const workflowRunEventSchema = Schema.Struct({
   payload: workflowEventSchema,
 });
 
+export const workspaceChangedEventSchema = Schema.Struct({
+  id: nonEmptyString,
+  type: Schema.Literal('workspace_changed'),
+  occurredAt: nonEmptyString,
+  payload: Schema.Struct({}),
+});
+
 export const runtimeEventSchema = Schema.Union([
   agentSessionChangedEventSchema,
   terminalSessionChangedEventSchema,
@@ -237,6 +245,7 @@ export const runtimeEventSchema = Schema.Union([
   workflowRunEventSchema,
   durableSessionDeletedEventSchema,
   editorContextChangedEventSchema,
+  workspaceChangedEventSchema,
 ]);
 
 export type AttentionState = typeof attentionStateSchema.Type;
@@ -260,3 +269,4 @@ export type WorkflowRunEvent = typeof workflowRunEventSchema.Type;
 export type RuntimeEvent = typeof runtimeEventSchema.Type;
 export type DurableSessionDeletedEvent = typeof durableSessionDeletedEventSchema.Type;
 export type EditorContextChangedEvent = typeof editorContextChangedEventSchema.Type;
+export type WorkspaceChangedEvent = typeof workspaceChangedEventSchema.Type;

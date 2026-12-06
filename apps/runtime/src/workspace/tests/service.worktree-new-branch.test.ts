@@ -8,7 +8,7 @@ import { Effect } from 'effect';
 
 import { CommandService } from '../../commands/index.js';
 import { AgentSessionService, SurfaceService } from '../../environment/index.js';
-import { InternalEvents } from '../../platform/events/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { branchPathHash, Git } from '../../platform/git/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
@@ -29,6 +29,7 @@ import {
   testCommandService,
   testDataDirectory,
   testInternalEvents,
+  testRuntimeEvents,
   testPtyService,
   testWorktreeDeleteDiagnostics,
   testAgentSessionService,
@@ -83,6 +84,7 @@ test('opening a missing branch without a base asks the client for base selection
           Effect.provideService(CommandService, testCommandService),
           Effect.provideService(PtyService, testPtyService),
           Effect.provideService(InternalEvents, testInternalEvents),
+          Effect.provideService(RuntimeEvents, testRuntimeEvents),
           Effect.provideService(ProjectRepository, repository),
           Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
           Effect.provideService(SurfaceService, testSurfaceService),
@@ -191,6 +193,7 @@ test('opening a missing branch creates it from a local branch base', async () =>
         Effect.provideService(CommandService, testCommandService),
         Effect.provideService(PtyService, testPtyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),
@@ -298,6 +301,7 @@ test('opening a missing branch can create it from the current detached worktree'
         Effect.provideService(CommandService, testCommandService),
         Effect.provideService(PtyService, testPtyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),
@@ -415,6 +419,7 @@ test('opening a missing branch rejects invalid detached worktree bases before ch
             Effect.provideService(CommandService, testCommandService),
             Effect.provideService(PtyService, testPtyService),
             Effect.provideService(InternalEvents, testInternalEvents),
+            Effect.provideService(RuntimeEvents, testRuntimeEvents),
             Effect.provideService(ProjectRepository, repository),
             Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
             Effect.provideService(SurfaceService, testSurfaceService),

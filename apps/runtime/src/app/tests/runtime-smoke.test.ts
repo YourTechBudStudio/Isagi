@@ -124,6 +124,7 @@ describe('runtime smoke', () => {
       body: { initialPane: { kind: 'terminal_session' } },
     });
     assert.equal(created.worktreeId, worktreeId);
+    assert.ok(created.paneId !== null, 'surface with initialPane returns a paneId');
     surfaceId = created.surfaceId;
     paneId = created.paneId;
 
@@ -266,6 +267,7 @@ describe('runtime smoke: shutdown with open sockets', () => {
       });
       const session = detail.panes[0]?.session;
       assert.ok(session?.kind === 'terminal_session');
+      assert.ok(created.paneId !== null, 'surface with initialPane returns a paneId');
       const attached = await claimAndAttachTerminal(runtime, {
         worktreeId: worktree.id,
         paneId: created.paneId,

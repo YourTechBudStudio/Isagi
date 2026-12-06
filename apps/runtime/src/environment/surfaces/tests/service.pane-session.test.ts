@@ -56,6 +56,7 @@ test('create pane session assigns a new agent session to the pane', async () => 
                   startFreshInput = input;
                   return { agentSessionId: 123 };
                 }),
+              ensureActivePtyProcess: () => Effect.succeed(456),
             },
           }),
         ),

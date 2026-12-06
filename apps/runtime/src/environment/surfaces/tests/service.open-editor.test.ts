@@ -53,8 +53,8 @@ test('opening an editor for a fresh worktree commits context, surface, pane, and
     // pane.
     assert.equal(output.state.panes[0]?.sessionKind, 'editor_context');
     assert.equal(output.state.panes[0]?.sessionId, output.opened.editorContextId);
-    // Focus is written by the same transaction.
-    assert.equal(output.focus.activePaneId, output.opened.paneId);
+    // Focus is owned by the client via explicit `setWorktreeEnvironmentFocus`.
+    assert.equal(output.focus.activePaneId, null);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

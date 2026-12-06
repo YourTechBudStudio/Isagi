@@ -25,19 +25,27 @@ test('parseOpenCodeModel: provider before the first slash, the rest is the model
   }
 });
 
-test('launch options: accepted shapes keep the agent, model and effort', () => {
+test('launch options: accepted shapes keep the agent, model and effort, defaulting terminal agent to build when model is set', () => {
   assert.deepEqual(openCodeLaunchRequest({}, 'terminal'), {
     _tag: 'Accepted',
     request: { agent: null, model: null, effort: null },
   });
+  assert.deepEqual(openCodeLaunchRequest({ model: 'openai/gpt-5' }, 'terminal'), {
+    _tag: 'Accepted',
+    request: { agent: 'build', model: { provider: 'openai', model: 'gpt-5' }, effort: null },
+  });
+  assert.deepEqual(openCodeLaunchRequest({ model: 'openai/gpt-5', effort: 'high' }, 'terminal'), {
+    _tag: 'Accepted',
+    request: { agent: 'build', model: { provider: 'openai', model: 'gpt-5' }, effort: 'high' },
+  });
   assert.deepEqual(
     openCodeLaunchRequest(
-      { model: 'openai/gpt-5', effort: 'high', opencode: { agent: 'build' } },
+      { model: 'openai/gpt-5', effort: 'high', opencode: { agent: 'plan' } },
       'terminal',
     ),
     {
       _tag: 'Accepted',
-      request: { agent: 'build', model: { provider: 'openai', model: 'gpt-5' }, effort: 'high' },
+      request: { agent: 'plan', model: { provider: 'openai', model: 'gpt-5' }, effort: 'high' },
     },
   );
   assert.deepEqual(openCodeLaunchRequest({ model: 'openai/gpt-5' }, 'headless'), {
@@ -55,9 +63,10 @@ test('launch options: refusals carry author-facing messages', () => {
         'OpenCode model "gpt-5#high" must be "provider/model", with the effort in its own field.',
     },
   );
-  assert.deepEqual(openCodeLaunchRequest({ model: 'openai/gpt-5' }, 'terminal'), {
+  assert.deepEqual(openCodeLaunchRequest({ model: 'bad-model' }, 'terminal'), {
     _tag: 'Refused',
-    message: 'An OpenCode model needs an agent to carry it.',
+    message:
+      'OpenCode model "bad-model" must be "provider/model", with the effort in its own field.',
   });
   for (const surface of ['terminal', 'headless'] as const) {
     assert.deepEqual(
@@ -68,6 +77,11 @@ test('launch options: refusals carry author-facing messages', () => {
           'An OpenCode effort needs a model: pass model as "provider/model" with effort "high".',
       },
     );
+    assert.deepEqual(openCodeLaunchRequest({ effort: 'high' }, surface), {
+      _tag: 'Refused',
+      message:
+        'An OpenCode effort needs a model: pass model as "provider/model" with effort "high".',
+    });
   }
 });
 

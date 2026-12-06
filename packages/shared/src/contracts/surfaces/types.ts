@@ -10,7 +10,7 @@ import {
   ptyStreamReplayStartMessageSchema,
   ptyStreamTransportErrorCodeSchema,
 } from '../pty-stream/types.js';
-import { nonNegativeInteger, positiveInteger } from '../scalars.js';
+import { nonEmptyString, nonNegativeInteger, positiveInteger } from '../scalars.js';
 
 /**
  * What is in a pane. This is the canonical declaration; `workspace/types.ts`
@@ -297,8 +297,19 @@ export const setWorktreeEnvironmentFocusInputSchema = Schema.Struct({
 export const createSurfaceOutputSchema = Schema.Struct({
   worktreeId: positiveInteger,
   surfaceId: positiveInteger,
+  paneId: Schema.NullOr(positiveInteger),
+  title: Schema.String,
+  agentSessionId: Schema.NullOr(positiveInteger),
+  terminalSessionId: Schema.NullOr(positiveInteger),
+});
+
+export const createPaneOutputSchema = Schema.Struct({
+  worktreeId: positiveInteger,
+  surfaceId: positiveInteger,
   paneId: positiveInteger,
   title: Schema.String,
+  agentSessionId: Schema.NullOr(positiveInteger),
+  terminalSessionId: Schema.NullOr(positiveInteger),
 });
 
 /**
@@ -314,6 +325,8 @@ export const paneSessionSpecSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('agent_session'),
     harness: agentHarnessSchema,
+    model: Schema.optional(nonEmptyString),
+    effort: Schema.optional(nonEmptyString),
   }),
   Schema.Struct({
     kind: Schema.Literal('terminal_session'),
@@ -321,7 +334,8 @@ export const paneSessionSpecSchema = Schema.Union([
 ]);
 
 export const createSurfaceInputSchema = Schema.Struct({
-  initialPane: paneSessionSpecSchema,
+  initialPane: Schema.optional(paneSessionSpecSchema),
+  title: Schema.optional(Schema.String),
 });
 
 /** Starts the first pane of an empty surface. A surface that has panes is refused. */
@@ -380,6 +394,8 @@ export const paneSessionCreateInputSchema = Schema.Union([
     kind: Schema.Literal('agent_session'),
     paneId: positiveInteger,
     harness: agentHarnessSchema,
+    model: Schema.optional(nonEmptyString),
+    effort: Schema.optional(nonEmptyString),
   }),
   Schema.Struct({
     kind: Schema.Literal('terminal_session'),
@@ -521,6 +537,7 @@ export type SetWorktreeEnvironmentFocusInput = typeof setWorktreeEnvironmentFocu
 export type PaneSessionSpec = typeof paneSessionSpecSchema.Type;
 export type CreateSurfaceInput = typeof createSurfaceInputSchema.Type;
 export type CreateSurfaceOutput = typeof createSurfaceOutputSchema.Type;
+export type CreatePaneOutput = typeof createPaneOutputSchema.Type;
 export type SplitPaneDirection = typeof splitPaneDirectionSchema.Type;
 export type SplitPaneInput = typeof splitPaneInputSchema.Type;
 export type StartPaneInput = typeof startPaneInputSchema.Type;

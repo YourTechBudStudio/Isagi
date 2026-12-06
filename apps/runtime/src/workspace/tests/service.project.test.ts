@@ -8,7 +8,7 @@ import { Effect } from 'effect';
 
 import { CommandService } from '../../commands/index.js';
 import { AgentSessionService, SurfaceService } from '../../environment/index.js';
-import { InternalEvents } from '../../platform/events/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { Git } from '../../platform/git/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
 import { ProjectRepository } from '../../projects/index.js';
@@ -29,6 +29,7 @@ import {
   testCommandService,
   testDataDirectory,
   testInternalEvents,
+  testRuntimeEvents,
   testPtyService,
   testWorktreeDeleteDiagnostics,
   testAgentSessionService,
@@ -63,6 +64,7 @@ test('project deletion does not touch frontend-owned active context persistence'
       Effect.provideService(CommandService, testCommandService),
       Effect.provideService(PtyService, testPtyService),
       Effect.provideService(InternalEvents, testInternalEvents),
+      Effect.provideService(RuntimeEvents, testRuntimeEvents),
       Effect.provideService(ProjectRepository, repository),
       Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
       Effect.provideService(SurfaceService, testSurfaceService),
@@ -103,6 +105,7 @@ test('project relocation rejects projects that are not missing before touching g
         Effect.provideService(CommandService, testCommandService),
         Effect.provideService(PtyService, testPtyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),
@@ -178,6 +181,7 @@ test('project relocation restores the same project id and reconciles discovered 
         Effect.provideService(CommandService, testCommandService),
         Effect.provideService(PtyService, testPtyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),
@@ -268,6 +272,7 @@ test('registering a new project reconciles the created row without a follow-up l
         Effect.provideService(CommandService, testCommandService),
         Effect.provideService(PtyService, testPtyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),

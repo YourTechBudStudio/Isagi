@@ -320,7 +320,6 @@ const make = Effect.gen(function* () {
               title: surface.title,
               initialSession: input.initialSession,
             });
-            focusSurfaceRows(db, input.worktreeId, surface.surfaceId, paneId);
             return { ...surface, paneId, cwd: worktree.path };
           },
         )
@@ -339,7 +338,6 @@ const make = Effect.gen(function* () {
           .get();
         if (!worktree) return abort(worktreeMissing(input.worktreeId));
         const surface = insertEmptySurfaceRow(db, input);
-        focusSurfaceRows(db, input.worktreeId, surface.surfaceId, null);
         return surface;
       }),
     startSurfacePane: (input) =>
@@ -380,7 +378,6 @@ const make = Effect.gen(function* () {
               title: input.titleBase,
               initialSession: input.initialSession,
             });
-            focusSurfaceRows(db, surface.worktreeId, surface.id, paneId);
             return {
               status: 'started',
               worktreeId: surface.worktreeId,
@@ -1048,31 +1045,6 @@ function insertRootPaneRows(
     .where(eq(worktreeSurfaces.id, input.surfaceId))
     .run();
   return pane.id;
-}
-
-function focusSurfaceRows(
-  db: RuntimeDatabaseConnection,
-  worktreeId: number,
-  surfaceId: number,
-  paneId: number | null,
-) {
-  const now = timestamp();
-  const focus = db
-    .select({ id: worktreeEnvironmentStates.id })
-    .from(worktreeEnvironmentStates)
-    .where(eq(worktreeEnvironmentStates.worktreeId, worktreeId))
-    .get();
-  const focusValues = { activeSurfaceId: surfaceId, activePaneId: paneId, updatedAt: now };
-  if (focus) {
-    db.update(worktreeEnvironmentStates)
-      .set(focusValues)
-      .where(eq(worktreeEnvironmentStates.id, focus.id))
-      .run();
-  } else {
-    db.insert(worktreeEnvironmentStates)
-      .values({ worktreeId, ...focusValues, createdAt: now })
-      .run();
-  }
 }
 
 function deleteTarget(surface: SurfaceRow, panes: readonly SurfacePaneRow[]): SurfaceDeleteTarget {

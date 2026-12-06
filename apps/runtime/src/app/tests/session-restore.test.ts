@@ -459,6 +459,7 @@ function fakeTerminalService(
     get: () => Effect.die('terminal get is not used'),
     ensureActivePtyProcess: () => Effect.die('terminal ensureActivePtyProcess is not configured'),
     activePtyProcessId: () => Effect.die('terminal activePtyProcessId is not used'),
+    stopUnlessPlaced: () => Effect.die('terminal stopUnlessPlaced is not used'),
     ...overrides,
   } satisfies TerminalSessionService['Service'];
 }

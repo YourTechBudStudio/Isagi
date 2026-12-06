@@ -23,6 +23,8 @@ function withTerminals(dataRoot: string) {
           nextTerminalSessionId += 1;
           return { terminalSessionId: nextTerminalSessionId };
         }),
+      ensureActivePtyProcess: (terminalSessionId) => Effect.succeed(600 + terminalSessionId),
+      stopUnlessPlaced: () => Effect.succeed({ kind: 'stopped' as const }),
     },
   });
 }
@@ -48,7 +50,7 @@ test('an empty surface has no panes and no layout, and is focused with no active
   }
 });
 
-test('starting a pane in an empty surface makes it the root leaf, binds its session, and focuses it', async () => {
+test('starting a pane in an empty surface makes it the root leaf, binds its session, and leaves focus untouched', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-start-pane-'));
   try {
     const output = await Effect.runPromise(
@@ -79,10 +81,12 @@ test('starting a pane in an empty surface makes it the root leaf, binds its sess
       surfaceId: output.created.surfaceId,
       paneId: output.started.paneId,
       title: 'Terminal',
+      agentSessionId: null,
+      terminalSessionId: 301,
     });
     assert.equal(output.pane?.sessionKind, 'terminal_session');
     assert.equal(output.pane?.sessionId, 301);
-    assert.equal(output.detail.activePaneId, output.started.paneId);
+    assert.equal(output.detail.activePaneId, null);
     assert.deepEqual(output.detail.layout, {
       kind: 'leaf',
       nodeId: `pane-${output.started.paneId}`,
@@ -140,6 +144,7 @@ test('a surface emptied by closing its last pane can start a pane again', async 
           worktreeId,
           initialPane: { kind: 'terminal_session' },
         });
+        assert.ok(surface.paneId !== null);
         yield* surfaces.deleteSurfacePane({ surfaceId: surface.surfaceId, paneId: surface.paneId });
         const started = yield* surfaces.startPane({
           surfaceId: surface.surfaceId,
@@ -263,6 +268,7 @@ test('concurrent deletes of both panes leave an empty surface that can start a p
           worktreeId,
           initialPane: { kind: 'terminal_session' },
         });
+        assert.ok(surface.paneId !== null);
         const split = yield* surfaces.splitPane({
           worktreeId,
           split: {
@@ -306,6 +312,7 @@ test('the repository plans each pane delete from current rows, so a stale view c
           worktreeId,
           initialPane: { kind: 'terminal_session' },
         });
+        assert.ok(surface.paneId !== null);
         const split = yield* surfaces.splitPane({
           worktreeId,
           split: {
@@ -358,12 +365,13 @@ test('opening a placed editor ignores a target surface that has since been close
   }
 });
 
-test('closing a surface while its first pane starts up leaves the new session unplaced for orphan GC and starts no process', async () => {
+test('closing a surface while its first pane starts up stops the unplaced booted PTY and leaves the session for orphan GC', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-close-during-start-'));
   // Startup is suspended after the durable session exists and before it is
   // bound: the window a close has to land in.
   const created = Effect.runSync(Deferred.make<number>());
   const resume = Effect.runSync(Deferred.make<void>());
+  const stoppedPtyIds: number[] = [];
   try {
     const output = await Effect.runPromise(
       Effect.gen(function* () {
@@ -402,6 +410,12 @@ test('closing a surface while its first pane starts up leaves the new session un
                       ),
                     ),
                   ),
+              ensureActivePtyProcess: () => Effect.succeed(777),
+              stopUnlessPlaced: (input) =>
+                Effect.sync(() => {
+                  stoppedPtyIds.push(input.ptyProcessId);
+                  return { kind: 'stopped' as const };
+                }),
             }),
           }),
         ),
@@ -413,13 +427,14 @@ test('closing a surface while its first pane starts up leaves the new session un
     assert.ok(output.started.failure instanceof SurfaceError);
     assert.equal(output.started.failure.code, 'pane_not_found');
     assert.ok(output.sessionId > 0);
+    assert.deepEqual(stoppedPtyIds, [777], 'the eagerly booted unplaced PTY was stopped');
     assert.deepEqual(
       output.rows.sessions.map((session) => session.id),
       [output.sessionId],
       'the unbound session is left for orphan GC',
     );
     assert.deepEqual(output.rows.panes, [], 'no pane points at it');
-    assert.deepEqual(output.rows.processes, [], 'no process was ever started for it');
+    assert.deepEqual(output.rows.processes, [], 'no live PTY row remains');
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

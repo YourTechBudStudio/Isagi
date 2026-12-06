@@ -7,7 +7,7 @@ import {
   ptyStreamReplayStartMessageSchema,
   ptyStreamTransportErrorCodeSchema,
 } from '../pty-stream/types.js';
-import { positiveInteger } from '../scalars.js';
+import { positiveInteger, queryTextSchema } from '../scalars.js';
 
 export const worktreeCommandsRouteParamsSchema = Schema.Struct({
   worktreeId: positiveInteger,
@@ -94,11 +94,25 @@ export const commandLogMetadataLatestRunSchema = Schema.Struct({
   diagnostic: Schema.NullOr(commandRunDiagnosticSchema),
 });
 
+export const commandLogsDefaultTail = 200;
+export const commandLogsTailMaximum = 2_000;
+
+export const worktreeCommandLogsQuerySchema = Schema.Struct({
+  commandName: queryTextSchema,
+  tail: Schema.optional(positiveInteger.check(Schema.isLessThanOrEqualTo(commandLogsTailMaximum))),
+});
+
 export const commandLogMetadataOutputSchema = Schema.Struct({
   worktreeId: positiveInteger,
   commandName: Schema.String.check(Schema.isMinLength(1)),
   status: commandStatusSchema,
   latestRun: Schema.NullOr(commandLogMetadataLatestRunSchema),
+});
+
+export const commandLogsOutputSchema = Schema.Struct({
+  ...commandLogMetadataOutputSchema.fields,
+  lines: Schema.Array(Schema.String),
+  truncated: Schema.Boolean,
 });
 
 export const commandLogStreamErrorCodeSchema = Schema.Union([
@@ -160,6 +174,7 @@ export const worktreeCommandsOutputSchema = Schema.Union([
 
 export type WorktreeCommandsRouteParams = typeof worktreeCommandsRouteParamsSchema.Type;
 export type WorktreeCommandQuery = typeof worktreeCommandQuerySchema.Type;
+export type WorktreeCommandLogsQuery = typeof worktreeCommandLogsQuerySchema.Type;
 export type WorktreeCommandActionInput = typeof worktreeCommandActionInputSchema.Type;
 export type CommandStatus = typeof commandStatusSchema.Type;
 export type CommandRunStatus = typeof commandRunStatusSchema.Type;
@@ -171,6 +186,7 @@ export type CommandRunDiagnosticReason = typeof commandRunDiagnosticReasonSchema
 export type CommandRunDiagnostic = typeof commandRunDiagnosticSchema.Type;
 export type CommandLogMetadataLatestRun = typeof commandLogMetadataLatestRunSchema.Type;
 export type CommandLogMetadataOutput = typeof commandLogMetadataOutputSchema.Type;
+export type CommandLogsOutput = typeof commandLogsOutputSchema.Type;
 export type CommandLogStreamErrorCode = typeof commandLogStreamErrorCodeSchema.Type;
 export type CommandLogStreamStateMessage = typeof commandLogStreamStateMessageSchema.Type;
 export type CommandLogStreamOutputMessage = typeof commandLogStreamOutputMessageSchema.Type;

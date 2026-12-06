@@ -9,8 +9,8 @@ import { Effect, Result } from 'effect';
 
 import { DatabaseError, RuntimeDatabase } from '../../../platform/persistence/index.js';
 import type { AgentSessionService } from '../../agent-sessions/service.js';
-import { SurfaceService } from '../../index.js';
-import { surfacePanes, worktreeSurfaces } from '../../tables.js';
+import { SurfaceError, SurfaceService } from '../../index.js';
+import { surfacePanes, worktreeEnvironmentStates, worktreeSurfaces } from '../../tables.js';
 import type { TerminalSessionService } from '../../terminal-sessions/service.js';
 import { insertWorktree, testLayer } from '../../testing.js';
 
@@ -54,9 +54,10 @@ test('single-pane surface creation persists duplicate-safe titles and one-leaf l
   }
 });
 
-test('create surface API slice creates and focuses an initial terminal session', async () => {
+test('create surface API slice creates and eagerly boots an initial terminal session without writing focus', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-create-api-'));
   let startFreshInput: Parameters<TerminalSessionService['Service']['startFresh']>[0] | null = null;
+  const bootedSessions: number[] = [];
   try {
     const output = await Effect.runPromise(
       Effect.gen(function* () {
@@ -66,12 +67,22 @@ test('create surface API slice creates and focuses an initial terminal session',
           worktreeId,
           initialPane: { kind: 'terminal_session' },
         });
+        assert.ok(created.paneId !== null);
+        const createdPaneId = created.paneId;
         const database = yield* RuntimeDatabase;
+        const focusBefore = yield* database.use('test_find_focus_before_explicit', (db) =>
+          db
+            .select()
+            .from(worktreeEnvironmentStates)
+            .where(eq(worktreeEnvironmentStates.worktreeId, worktreeId))
+            .get(),
+        );
         const pane = yield* database.use('test_find_created_terminal_pane', (db) =>
-          db.select().from(surfacePanes).where(eq(surfacePanes.id, created.paneId)).get(),
+          db.select().from(surfacePanes).where(eq(surfacePanes.id, createdPaneId)).get(),
         );
         return {
           created,
+          focusBefore,
           pane,
           focus: yield* surfaces.setWorktreeEnvironmentFocus({
             worktreeId,
@@ -88,6 +99,11 @@ test('create surface API slice creates and focuses an initial terminal session',
                   startFreshInput = input;
                   return { terminalSessionId: 123 };
                 }),
+              ensureActivePtyProcess: (terminalSessionId) =>
+                Effect.sync(() => {
+                  bootedSessions.push(terminalSessionId);
+                  return 700 + terminalSessionId;
+                }),
             },
           }),
         ),
@@ -95,6 +111,10 @@ test('create surface API slice creates and focuses an initial terminal session',
     );
 
     assert.equal(output.created.title, 'Terminal');
+    assert.equal(output.created.agentSessionId, null);
+    assert.equal(output.created.terminalSessionId, 123);
+    assert.equal(output.focusBefore, undefined);
+    assert.deepEqual(bootedSessions, [123]);
     assert.deepEqual(startFreshInput, {
       worktreeId: output.created.worktreeId,
       cwd: '/repo/isagi',
@@ -113,9 +133,10 @@ test('create surface API slice creates and focuses an initial terminal session',
   }
 });
 
-test('create surface uses harness display names with duplicate-safe titles', async () => {
+test('create surface uses harness display names with duplicate-safe titles and forwards model and effort to eager boot', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-launch-agent-'));
   const startFreshInputs: Parameters<AgentSessionService['Service']['startFresh']>[0][] = [];
+  const bootCalls: { readonly id: number; readonly options: unknown }[] = [];
   let nextAgentSessionId = 900;
   try {
     const output = await Effect.runPromise(
@@ -132,7 +153,12 @@ test('create surface uses harness display names with duplicate-safe titles', asy
         });
         const third = yield* surfaces.createSurface({
           worktreeId,
-          initialPane: { kind: 'agent_session', harness: 'opencode' },
+          initialPane: {
+            kind: 'agent_session',
+            harness: 'opencode',
+            model: 'anthropic/claude-sonnet-4-5',
+            effort: 'high',
+          },
         });
         const database = yield* RuntimeDatabase;
         const panes = yield* database.use('test_find_launched_agent_panes', (db) =>
@@ -149,6 +175,11 @@ test('create surface uses harness display names with duplicate-safe titles', asy
                   nextAgentSessionId += 1;
                   return { agentSessionId: nextAgentSessionId };
                 }),
+              ensureActivePtyProcess: (agentSessionId, options) =>
+                Effect.sync(() => {
+                  bootCalls.push({ id: agentSessionId, options });
+                  return 1_000 + agentSessionId;
+                }),
             },
           }),
         ),
@@ -160,9 +191,17 @@ test('create surface uses harness display names with duplicate-safe titles', asy
       ['Pi', 'Pi 2', 'OpenCode'],
     );
     assert.deepEqual(
+      [output.first.agentSessionId, output.second.agentSessionId, output.third.agentSessionId],
+      [901, 902, 903],
+    );
+    assert.deepEqual(
       startFreshInputs.map((input) => input.harness),
       ['pi', 'pi', 'opencode'],
     );
+    assert.deepEqual(bootCalls[2], {
+      id: 903,
+      options: { model: 'anthropic/claude-sonnet-4-5', effort: 'high' },
+    });
     assert.equal(output.panes.length, 3);
     assert.deepEqual(
       output.panes.map((pane) => pane.sessionId),
@@ -173,7 +212,60 @@ test('create surface uses harness display names with duplicate-safe titles', asy
   }
 });
 
-test('failed agent surface creation leaves the harness-titled empty surface visible', async () => {
+test('create surface supports empty surfaces and validates custom titles before allocating rows', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-empty-and-title-'));
+  try {
+    const output = await Effect.runPromise(
+      Effect.gen(function* () {
+        const worktreeId = yield* insertWorktree('/repo/isagi');
+        const surfaces = yield* SurfaceService;
+        const badEmpty = yield* surfaces
+          .createSurface({ worktreeId, title: '   ' })
+          .pipe(Effect.result);
+        const badSingle = yield* surfaces
+          .createSurface({
+            worktreeId,
+            title: 'x'.repeat(81),
+            initialPane: { kind: 'terminal_session' },
+          })
+          .pipe(Effect.result);
+        const emptyDefault = yield* surfaces.createSurface({ worktreeId });
+        const emptyCustom = yield* surfaces.createSurface({ worktreeId, title: '  Review  ' });
+        const database = yield* RuntimeDatabase;
+        const rows = yield* database.use('test_list_surfaces_after_empty_create', (db) =>
+          db
+            .select()
+            .from(worktreeSurfaces)
+            .where(eq(worktreeSurfaces.worktreeId, worktreeId))
+            .all(),
+        );
+        return { badEmpty, badSingle, emptyDefault, emptyCustom, rows };
+      }).pipe(Effect.provide(testLayer(dataRoot))),
+    );
+
+    assert.ok(Result.isFailure(output.badEmpty));
+    assert.ok(output.badEmpty.failure instanceof SurfaceError);
+    assert.equal(output.badEmpty.failure.code, 'invalid_surface_title');
+    assert.ok(Result.isFailure(output.badSingle));
+    assert.ok(output.badSingle.failure instanceof SurfaceError);
+    assert.equal(output.badSingle.failure.code, 'invalid_surface_title');
+    assert.deepEqual(output.emptyDefault, {
+      worktreeId: output.emptyDefault.worktreeId,
+      surfaceId: output.emptyDefault.surfaceId,
+      paneId: null,
+      title: 'Surface',
+      agentSessionId: null,
+      terminalSessionId: null,
+    });
+    assert.equal(output.emptyCustom.title, 'Review');
+    assert.equal(output.emptyCustom.paneId, null);
+    assert.equal(output.rows.length, 2);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('failed agent surface creation rolls back and deletes the surface', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-launch-agent-failed-'));
   try {
     const output = await Effect.runPromise(
@@ -184,18 +276,14 @@ test('failed agent surface creation leaves the harness-titled empty surface visi
           .createSurface({ worktreeId, initialPane: { kind: 'agent_session', harness: 'pi' } })
           .pipe(Effect.result);
         const database = yield* RuntimeDatabase;
-        const persistedSurface = yield* database.use('test_find_failed_launch_surface', (db) =>
+        const persistedSurfaces = yield* database.use('test_find_failed_launch_surface', (db) =>
           db
             .select()
             .from(worktreeSurfaces)
             .where(eq(worktreeSurfaces.worktreeId, worktreeId))
-            .get(),
+            .all(),
         );
-        assert.ok(persistedSurface);
-        return {
-          result,
-          detail: yield* surfaces.getSurfaceDetail(persistedSurface.id),
-        };
+        return { result, persistedSurfaces };
       }).pipe(
         Effect.provide(
           testLayer(dataRoot, {
@@ -214,10 +302,7 @@ test('failed agent surface creation leaves the harness-titled empty surface visi
     );
 
     assert.ok(Result.isFailure(output.result));
-    assert.equal(output.detail.title, 'Pi');
-    assert.equal(output.detail.panes.length, 1);
-    assert.equal(output.detail.panes[0]?.title, 'Pi');
-    assert.equal(output.detail.panes[0]?.session, null);
+    assert.deepEqual(output.persistedSurfaces, []);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

@@ -65,6 +65,20 @@ export function registerCommandsRoutes(
     ),
   );
 
+  registerApiEndpoint(fastify, runtime, apiEndpoints.commands.logs, (request) =>
+    CommandService.use((commands) =>
+      commands.readLogs({
+        worktreeId: request.params.worktreeId,
+        commandName: request.query.commandName,
+        tail: request.query.tail,
+      }),
+    ).pipe(
+      Effect.catchTags({
+        CommandError: (error) => request.reject(commandRejection(error)),
+      }),
+    ),
+  );
+
   registerApiEndpoint(fastify, runtime, apiEndpoints.commands.run, (request) =>
     CommandService.use((commands) =>
       commands.run({

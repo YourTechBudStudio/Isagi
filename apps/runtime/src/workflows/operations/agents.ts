@@ -113,6 +113,7 @@ export function spawnAgentSession(
           deps.surfaces.startPane({
             surfaceId: input.surfaceId,
             start: { newPane },
+            boot: 'deferred',
           }),
         )
       : diagnosticPhase(
@@ -129,11 +130,10 @@ export function spawnAgentSession(
               direction: split.direction,
               newPane,
             },
+            boot: 'deferred',
           }),
         );
-    const detail = yield* deps.surfaces.getSurfaceDetail(created.surfaceId);
-    const pane = detail.panes.find((candidate) => candidate.id === created.paneId);
-    if (!pane || pane.session?.kind !== 'agent_session') {
+    if (created.agentSessionId === null) {
       return yield* Effect.fail(
         new WorkflowOperationFailed({
           message: `Surface ${created.surfaceId} pane ${created.paneId} was created without an agent session.`,
@@ -143,7 +143,7 @@ export function spawnAgentSession(
     const spawned = {
       surfaceId: created.surfaceId,
       paneId: created.paneId,
-      agentSessionId: pane.session.agentSession.id,
+      agentSessionId: created.agentSessionId,
     };
     // From here until it returns, this spawn alone owns the pane, the session and (once launched)
     // the process. A failure of any kind releases them, so a failed spawn never leaves a live agent

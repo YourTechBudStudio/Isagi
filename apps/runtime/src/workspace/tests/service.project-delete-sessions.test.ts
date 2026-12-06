@@ -5,7 +5,7 @@ import { Effect } from 'effect';
 
 import { CommandService } from '../../commands/index.js';
 import { AgentSessionService, SurfaceService } from '../../environment/index.js';
-import { InternalEvents } from '../../platform/events/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { Git } from '../../platform/git/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
 import { ProjectRepository } from '../../projects/index.js';
@@ -28,6 +28,7 @@ import {
   testCommandService,
   testDataDirectory,
   testInternalEvents,
+  testRuntimeEvents,
   testPtyService,
   recordingAgentSessionService,
   testSurfaceService,
@@ -111,6 +112,7 @@ function deleteProjectWith(input: {
     Effect.provideService(CommandService, commandService),
     Effect.provideService(PtyService, ptyService),
     Effect.provideService(InternalEvents, testInternalEvents),
+    Effect.provideService(RuntimeEvents, testRuntimeEvents),
     Effect.provideService(ProjectRepository, repository),
     Effect.provideService(WorktreeDeleteDiagnosticsReader, diagnostics),
     Effect.provideService(SurfaceService, testSurfaceService),

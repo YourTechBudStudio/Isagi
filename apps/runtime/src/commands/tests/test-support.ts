@@ -70,6 +70,7 @@ export function commandService(
     listForWorktree: (worktreeId) =>
       Effect.succeed({ status: 'configured', worktreeId, commands: [], removedCommands: [] }),
     readLogMetadata: () => Effect.succeed(idleLogMetadata),
+    readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
     run: () => Effect.succeed(idleAction),
     stop: () => Effect.succeed(idleAction),
     restart: () => Effect.succeed(idleAction),

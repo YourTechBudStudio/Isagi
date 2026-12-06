@@ -11,7 +11,7 @@ import {
   SurfaceService,
 } from '../../environment/index.js';
 import { listDurableSessionInventory } from '../../environment/testing.js';
-import { InternalEvents } from '../../platform/events/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { Git } from '../../platform/git/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
@@ -27,6 +27,7 @@ import {
   stateFileWithWriteCounter,
   testInternalEvents,
   testPtyService,
+  testRuntimeEvents,
   testAgentSessionService,
   testSurfaceService,
   testWorktreeSetup,
@@ -60,6 +61,7 @@ export interface LiveWorkspaceOptions {
    * to look.
    */
   readonly internalEvents?: InternalEvents['Service'] | undefined;
+  readonly runtimeEvents?: RuntimeEvents['Service'] | undefined;
   /**
    * Replaces the `not_configured` trust stub. Setup outcomes are decided by trust state and hook
    * config, neither of which a real Git repository can express, so a test that wants `configured`
@@ -122,6 +124,7 @@ export const NoDeletionParticipants = Layer.mergeAll(
 const baseCommands = {
   listForWorktree: () => Effect.die('command list is not used by live workspace tests'),
   readLogMetadata: () => Effect.die('command log metadata is not used by live workspace tests'),
+  readLogs: () => Effect.die('command logs are not used by live workspace tests'),
   run: () => Effect.die('command run is not used by live workspace tests'),
   stop: () => Effect.die('command stop is not used by live workspace tests'),
   restart: () => Effect.die('command restart is not used by live workspace tests'),
@@ -219,6 +222,7 @@ export function liveWorkspaceLayer(dataRoot: string, options: LiveWorkspaceOptio
         Layer.succeed(CommandService, { ...baseCommands, ...options.commands }),
         Layer.succeed(PtyService, testPtyService),
         Layer.succeed(InternalEvents, options.internalEvents ?? testInternalEvents),
+        Layer.succeed(RuntimeEvents, options.runtimeEvents ?? testRuntimeEvents),
         surfaces,
         options.agentSessionsLayer ??
           Layer.succeed(AgentSessionService, options.agentSessions ?? testAgentSessionService),

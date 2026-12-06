@@ -533,6 +533,8 @@ function fakeTerminalSessionService(
       Effect.die('terminal ensureActivePtyProcess is not used by surface service tests'),
     activePtyProcessId: () =>
       Effect.die('terminal activePtyProcessId is not used by surface service tests'),
+    stopUnlessPlaced: () =>
+      Effect.die('terminal stopUnlessPlaced is not used by surface service tests'),
     ...overrides,
   } satisfies TerminalSessionService['Service'];
 }

@@ -290,6 +290,9 @@ export {
   commandActionOutputSchema,
   commandLogMetadataLatestRunSchema,
   commandLogMetadataOutputSchema,
+  commandLogsDefaultTail,
+  commandLogsOutputSchema,
+  commandLogsTailMaximum,
   commandLogStreamErrorCodeSchema,
   commandLogStreamErrorMessageSchema,
   commandLogStreamOutputMessageSchema,
@@ -302,6 +305,7 @@ export {
   commandStatusSchema,
   commandSummarySchema,
   worktreeCommandActionInputSchema,
+  worktreeCommandLogsQuerySchema,
   worktreeCommandQuerySchema,
   worktreeCommandsOutputSchema,
   worktreeCommandsRouteParamsSchema,
@@ -311,6 +315,7 @@ export type {
   CommandConfigDiagnostic,
   CommandLogMetadataLatestRun,
   CommandLogMetadataOutput,
+  CommandLogsOutput,
   CommandLogStreamErrorCode,
   CommandLogStreamOutputMessage,
   CommandLogStreamStateMessage,
@@ -322,6 +327,7 @@ export type {
   CommandStatus,
   CommandSummary,
   WorktreeCommandActionInput,
+  WorktreeCommandLogsQuery,
   WorktreeCommandQuery,
   WorktreeCommandsOutput,
   WorktreeCommandsRouteParams,
@@ -331,7 +337,7 @@ export { healthEndpoint } from './health/api.js';
 export { healthOutputSchema } from './health/types.js';
 export type { HealthOutput } from './health/types.js';
 
-export { nonEmptyString, nonNegativeInteger, positiveInteger } from './scalars.js';
+export { nonEmptyString, nonNegativeInteger, positiveInteger, queryTextSchema } from './scalars.js';
 
 // The workflow surface is grouped into focused modules behind one barrel, so this index does not
 // have to enumerate every schema and DTO as the read model grows.
@@ -418,6 +424,7 @@ export {
   runtimeEventTypeSchema,
   surfaceChangedEventSchema,
   terminalSessionChangedEventSchema,
+  workspaceChangedEventSchema,
 } from './runtime-events/types.js';
 export type {
   AgentSessionChangedEvent,
@@ -441,6 +448,7 @@ export type {
   WorkflowRunChangedEvent,
   WorkflowRunEvent,
   WorkflowRunSnapshotEvent,
+  WorkspaceChangedEvent,
 } from './runtime-events/types.js';
 export { editorEndpoints } from './editor/api.js';
 export {
@@ -498,6 +506,7 @@ export {
   agentSessionRecoveryActionSchema,
   agentSessionRouteParamsSchema,
   agentSessionStatusReasonSchema,
+  createPaneOutputSchema,
   createSurfaceInputSchema,
   createSurfaceOutputSchema,
   deleteSurfaceOutputSchema,
@@ -547,6 +556,7 @@ export type {
   AgentSessionRecoveryAction,
   AgentSessionRouteParams,
   AgentSessionStatusReason,
+  CreatePaneOutput,
   CreateSurfaceInput,
   CreateSurfaceOutput,
   DeleteSurfaceOutput,

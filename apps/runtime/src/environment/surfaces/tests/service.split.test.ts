@@ -12,7 +12,7 @@ import { SurfaceError, SurfaceService } from '../../index.js';
 import { surfacePanes } from '../../tables.js';
 import { addPaneToSurface, insertWorktree, testLayer } from '../../testing.js';
 
-test('split pane creates a sibling terminal pane, updates layout, assigns session, and focuses it', async () => {
+test('split pane creates a sibling terminal pane, updates layout, assigns session, and leaves focus untouched', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-split-terminal-'));
   let nextTerminalSessionId = 200;
   try {
@@ -24,6 +24,7 @@ test('split pane creates a sibling terminal pane, updates layout, assigns sessio
           worktreeId,
           initialPane: { kind: 'terminal_session' },
         });
+        assert.ok(surface.paneId !== null);
         const split = yield* surfaces.splitPane({
           worktreeId,
           split: {
@@ -51,6 +52,8 @@ test('split pane creates a sibling terminal pane, updates layout, assigns sessio
                   nextTerminalSessionId += 1;
                   return { terminalSessionId: nextTerminalSessionId };
                 }),
+              ensureActivePtyProcess: (terminalSessionId) =>
+                Effect.succeed(500 + terminalSessionId),
             },
           }),
         ),
@@ -62,10 +65,12 @@ test('split pane creates a sibling terminal pane, updates layout, assigns sessio
       surfaceId: output.surface.surfaceId,
       paneId: output.split.paneId,
       title: 'Terminal 2',
+      agentSessionId: null,
+      terminalSessionId: 202,
     });
     assert.equal(output.newPane?.sessionKind, 'terminal_session');
     assert.equal(output.newPane?.sessionId, 202);
-    assert.equal(output.detail.activePaneId, output.split.paneId);
+    assert.equal(output.detail.activePaneId, null);
     assert.equal(output.detail.panes.length, 2);
     assert.deepEqual(output.detail.layout, {
       kind: 'split',
@@ -93,7 +98,7 @@ test('split pane creates a sibling terminal pane, updates layout, assigns sessio
   }
 });
 
-test('failed split session creation leaves the split pane recoverable and sessionless', async () => {
+test('failed split session creation rolls back the split pane and restores the surviving leaf layout', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-surfaces-split-agent-failed-'));
   let startCount = 0;
   try {
@@ -105,6 +110,7 @@ test('failed split session creation leaves the split pane recoverable and sessio
           worktreeId,
           initialPane: { kind: 'agent_session', harness: 'pi' },
         });
+        assert.ok(surface.paneId !== null);
         const result = yield* surfaces
           .splitPane({
             worktreeId,
@@ -132,6 +138,7 @@ test('failed split session creation leaves the split pane recoverable and sessio
                     }),
                   );
                 }),
+              ensureActivePtyProcess: (agentSessionId) => Effect.succeed(1_000 + agentSessionId),
             },
           }),
         ),
@@ -139,31 +146,13 @@ test('failed split session creation leaves the split pane recoverable and sessio
     );
 
     assert.ok(Result.isFailure(output.result));
-    assert.equal(output.detail.panes.length, 2);
-    const splitPane = output.detail.panes.find((pane) => pane.id !== output.surface.paneId);
-    assert.ok(splitPane);
-    assert.equal(splitPane.title, 'Pi 2');
-    assert.equal(splitPane.session, null);
+    assert.equal(output.detail.panes.length, 1);
+    assert.equal(output.detail.panes[0]?.id, output.surface.paneId);
     assert.deepEqual(output.detail.layout, {
-      kind: 'split',
-      nodeId: `split-${splitPane.id}`,
-      axis: 'column',
-      sizing: 'manual',
-      children: [
-        {
-          kind: 'leaf',
-          nodeId: `pane-${output.surface.paneId}`,
-          paneId: output.surface.paneId,
-          collapsed: false,
-        },
-        {
-          kind: 'leaf',
-          nodeId: `pane-${splitPane.id}`,
-          paneId: splitPane.id,
-          collapsed: false,
-        },
-      ],
-      weights: [0.5, 0.5],
+      kind: 'leaf',
+      nodeId: `pane-${output.surface.paneId}`,
+      paneId: output.surface.paneId,
+      collapsed: false,
     });
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });

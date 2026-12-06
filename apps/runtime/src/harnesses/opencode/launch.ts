@@ -77,15 +77,15 @@ export type OpenCodeLaunchCheck =
   | { readonly _tag: 'Refused'; readonly message: string };
 
 /**
- * Refuses a model that is not `provider/model` and an effort without a model (W-3); `surface: 'terminal'` also
- * refuses a model without an agent, since only the agent's entry carries it. The workflow layer refuses the last two
- * first, so here they only keep the builder total.
+ * Refuses a model that is not `provider/model` and an effort without a model (W-3). On
+ * `surface: 'terminal'`, setting a model without an explicit OpenCode agent defaults `agent` to
+ * `'build'` so interactive panes carry the model in `OPENCODE_CONFIG_CONTENT` without requiring a
+ * harness-specific flag.
  */
 export function openCodeLaunchRequest(
   options: HarnessLaunchOptions,
   surface: 'terminal' | 'headless',
 ): OpenCodeLaunchCheck {
-  const agent = options.opencode?.agent ?? null;
   let model: OpenCodeModel | null = null;
   if (options.model) {
     model = parseOpenCodeModel(options.model);
@@ -95,10 +95,9 @@ export function openCodeLaunchRequest(
         message: `OpenCode model "${options.model}" must be "provider/model", with the effort in its own field.`,
       };
     }
-    if (surface === 'terminal' && agent === null) {
-      return { _tag: 'Refused', message: 'An OpenCode model needs an agent to carry it.' };
-    }
   }
+  const agent =
+    options.opencode?.agent ?? (surface === 'terminal' && model !== null ? 'build' : null);
   const effort = options.effort || null;
   if (effort !== null && model === null) {
     return {
