@@ -2,18 +2,18 @@
 
 status: accepted
 date: 2026-09-13
-revised: 2026-11-26
+revised: 2026-12-06
 
 ## Decision
 
-One rule decides which agent turn answers an agent-turn wait, and it applies the same way to ordinary waiting, to Resume and to Retry: **the latest turn wins**.
+One rule decides which agent turn answers an agent-turn wait, and it applies the same way to workflow waiting, Resume, Retry and interactive CLI waits: **the latest turn wins**.
 
 ```text
 turns in the target session that started at or after the prompt's sentAt → take the LATEST
   running → keep waiting;  ended → deliver "ended";  failed → deliver "failed"
 ```
 
-A newer turn always replaces an older one. If a harness fails and the person then continues the agent by hand (or the harness recovers on its own), the newer turn is what answers the wait. A Retry of an execution that waited on an agent turn therefore needs no replacement machinery: it refreshes the session's observation, re-checks the wait with the same rule, and delivers whatever the latest turn says. A session whose turn died with its process is delivered as `interrupted` with `session_died`. A person's interrupt does not end a turn (ADR 0007), so a wait stays open until the next turn answers it; the person can interrupt and steer.
+A newer turn always replaces an older one. If a harness fails and the person then continues the agent by hand (or the harness recovers on its own), the newer turn is what answers the wait. A Retry of an execution that waited on an agent turn therefore needs no replacement machinery: it refreshes the session's observation, re-checks the wait with the same rule, and delivers whatever the latest turn says. A session whose turn died with its process (or whose process died before any turn started, when observation is trusted and gap-free) is delivered as `interrupted` with `session_died`. A person's interrupt or a `blocked` state does not end a turn (ADR 0007), and consumers apply their own wait policy on top of the shared turn classification: a workflow wait stays open until the next turn answers it so the person can interrupt and steer, whereas an interactive CLI wait (`isagi agents wait` / `send --wait`) settles on `interrupted` and `blocked` so the caller can react.
 
 The reply is read from the turn that was delivered: when an ended or failed turn answers a wait, the runtime reads that turn's last assistant text and records it on the operation that sent the prompt. If it cannot be read, the operation records that the reply is unavailable and the run continues. `getConversationHistory` reads the session's latest conversation, with no restriction to a selected turn.
 
@@ -27,6 +27,6 @@ A harness may fail, then finish the task after automatic recovery or a human pre
 - Retry refreshes the targeted session's observation before re-checking, rather than trusting the last background poll. A refresh error refuses the Retry and leaves the failed run unchanged. Resume and startup also refresh first, falling back to the last observation if the refresh fails.
 - The rule can pick a turn the workflow did not cause, for example a turn the person started in the same session for another reason. The workflow sees that turn's outcome and reply. This is accepted: a person working in a workflow's agent session is taken to be working on the workflow's behalf.
 - `sentAt` is captured on the runtime's clock immediately before the prompt is written to the agent, and turn starts use the same clock (ADR 0007); the comparison is `>=`.
-- A person who interrupts and walks away leaves the wait open; Continue or a new prompt resolves it.
+- In workflows, a person who interrupts and walks away leaves the wait open; Continue or a new prompt resolves it. Interactive CLI waits settle on `interrupted` or `blocked` instead, while sharing the same runtime-owned latest-turn, gap and `session_died` classification.
 - Authors do not implement harness-specific recovery or store harness identities. Recovery that needs a person is authored in the graph: ask the user to continue the agent, then re-arm `wait.agentTurn` on the same target.
 - Historical failures stay in the execution and event history; a Retry adds a new execution and never rewrites the failed one as a success.

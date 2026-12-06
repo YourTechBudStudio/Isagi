@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-11-26
-revised: 2026-12-04
+revised: 2026-12-06
 supersedes: 0007-per-invocation-harness-integration (2026-06-15, updated 2026-10-13)
 
 ## Decision
@@ -27,7 +27,7 @@ A pane hosts an agent session. A controller is how the person interacts with it,
 
 Changing controller on the same driver keeps the agent running. Changing driver replaces the agent process and resumes the same native conversation; it is meant to happen between turns, and Isagi does not guard it.
 
-Workflows are not a controller. They inject prompts through the chat UI controller, on either driver, where the person can watch them. Voice does not accept injected prompts.
+Workflows and the CLI are not controllers. They inject prompts (and, from the CLI, interrupts) through the chat UI controller, where the person can watch them. Voice does not accept injected prompts or interrupts.
 
 ### Observation
 
@@ -56,7 +56,7 @@ Attention answers "what is the agent doing now"; turns answer "has the work a pr
 - A person's interrupt (including denying a permission) makes attention "needs you" at once but does not end the turn; the next turn supersedes it.
 - A turn whose process died ends as `session_died`.
 
-Attention behaves the same inside and outside workflows. Prompt admission reads the same observations rather than raw program-status lines, so a harness's observer decides when its agent is busy and admission agrees with the attention badge. ADR 0009 decides which turn answers a workflow wait.
+Attention behaves the same inside and outside workflows. Prompt admission and live status reads use the same observations rather than raw program-status lines, so a harness's observer decides when its agent is busy and admission agrees with the attention badge; all live agentic status (`live`, `activity`, `attention`, `blockedKind`, `turns`) is served from one atomic observation view rather than mixing cached observation state with separate SQLite liveness reads. ADR 0009 defines the shared latest-turn rule and how workflow waits and interactive CLI waits differ in settlement policy.
 
 ### Native session identity
 
@@ -64,9 +64,9 @@ The native session ID belongs to the harness. It is captured after the first pro
 
 ### Input
 
-The harness owns how text reaches its agent: how a prompt is encoded, how a newline is inserted and when the agent is ready to receive input. Callers never write harness-specific bytes.
+The harness owns how input reaches its agent: how a prompt is encoded, how a newline is inserted, how an active turn or block is interrupted without exiting the harness, and when the agent is ready to receive input. Callers never write harness-specific bytes.
 
-A prompt reaches the harness with its invocations (skills, commands) kept apart from its text, never pre-joined into one string. The harness decides how both reach its composer, for example as separate pastes so that a composer which collapses a long paste into a placeholder still sees each invocation, and how they flatten to one string where only a string fits (a headless argument, the operation log).
+A prompt reaches the harness with its modifiers (skills, commands) kept apart from its text, never pre-joined into one string. The harness decides how both reach its composer, for example as separate pastes so that a composer which collapses a long paste into a placeholder still sees each modifier, and how they flatten to one string where only a string fits (a headless argument, the operation log).
 
 ### Invocation boundary
 
