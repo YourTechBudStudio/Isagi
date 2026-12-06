@@ -95,7 +95,7 @@ test('hook script: no harness.json writer; parse; tokens', () => {
     usage: null,
     error: null,
   });
-  const prompt = { invocations: [{ kind: 'skill', name: 'isagi-docs' }], text: 'task' } as const;
+  const prompt = { modifiers: [{ kind: 'skill', name: 'isagi-docs' }], text: 'task' } as const;
   assert.equal(codexHarness.input.promptText(prompt), '$isagi-docs task');
   assert.deepEqual(codexHarness.input.prepareInput(prompt).slice(0, 3), [
     { write: '\x1b[200~$isagi-docs \x1b[201~' },
@@ -103,6 +103,7 @@ test('hook script: no harness.json writer; parse; tokens', () => {
     { write: '\x1b[200~task\x1b[201~' },
   ]);
   assert.equal(codexHarness.input.newline, '\n');
+  assert.deepEqual(codexHarness.input.interrupt, [{ write: '\x1b' }]);
 });
 
 // ---- Reply selection, over the captured turn1 rollout -------------------------------------------------------------

@@ -100,7 +100,7 @@ function spawnWith(
         worktreeId: 1,
         surfaceId: 3,
         ...launch,
-        prompt: { invocations: [], text: 'Review the change.' },
+        prompt: { modifiers: [], text: 'Review the change.' },
         onCreated: () => Effect.void,
       }),
     ),
@@ -249,7 +249,7 @@ function onTestClock<A, E>(effect: Effect.Effect<A, E>, ms = 35_000) {
 const admit = (
   deps: AgentDeps,
   deadline = 30_000,
-  prompt: HarnessPrompt = { invocations: [], text: 'Next step.' },
+  prompt: HarnessPrompt = { modifiers: [], text: 'Next step.' },
 ) =>
   admitPrompt(deps, {
     agentSessionId: 5,
@@ -276,11 +276,11 @@ test('an idle, ready agent gets one bracketed paste, a pause, then Enter, with o
   assert.ok(world.reads.every((id) => id === 42));
 });
 
-test('invocations are pasted one by one before the text, with only the first write conditional', async () => {
+test('modifiers are pasted one by one before the text, with only the first write conditional', async () => {
   const world = admissionWorld({ admissions: [ready('idle')] });
   const result = await onTestClock(
     admit(world.deps, 30_000, {
-      invocations: [
+      modifiers: [
         { kind: 'skill', name: 'review' },
         { kind: 'skill', name: 'isagi-docs' },
       ],
@@ -385,7 +385,7 @@ test('a send to an agent not in terminal mode is refused before any admission re
   } as unknown as AgentDeps;
   const result = await Effect.runPromise(
     Effect.result(
-      sendAgentPrompt(deps, { agentSessionId: 5, prompt: { invocations: [], text: 'Next step.' } }),
+      sendAgentPrompt(deps, { agentSessionId: 5, prompt: { modifiers: [], text: 'Next step.' } }),
     ),
   );
   assert.ok(Result.isFailure(result));
@@ -511,7 +511,7 @@ function slowStart(options: {
           worktreeId: 1,
           surfaceId: 3,
           harness: 'claude',
-          prompt: { invocations: [], text: 'Review the change.' },
+          prompt: { modifiers: [], text: 'Review the change.' },
           onCreated: () => Effect.void,
         }),
       ),
@@ -652,7 +652,7 @@ test('a Codex seed is written only after a full second of quiet idle, and a repo
             generation: 1,
             harness: 'codex',
             cwd: '/repo',
-            prompt: { invocations: [], text: 'Seed.' },
+            prompt: { modifiers: [], text: 'Seed.' },
             deadline: Date.now() + 5_000,
           }),
         );

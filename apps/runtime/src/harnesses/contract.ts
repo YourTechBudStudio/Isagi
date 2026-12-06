@@ -48,6 +48,8 @@ export interface TurnRef {
 
 // ---- Observation vocabulary -----------------------------------------------------------------------------------
 
+export type BlockedKind = 'permission' | 'question' | 'auth';
+
 /**
  * Per-incarnation live-state vocabulary, folded by the shared reducer. Identity is not an observation: each
  * harness's identity tracker owns it at session level.
@@ -63,7 +65,7 @@ export type Observation =
   | {
       readonly _tag: 'Blocked';
       readonly at: string;
-      readonly kind: 'permission' | 'question' | 'auth';
+      readonly kind: BlockedKind;
     }
   | { readonly _tag: 'Ready'; readonly at: string }
   | { readonly _tag: 'Gap'; readonly at: string; readonly lost: number }
@@ -213,12 +215,21 @@ export interface ConversationTurn {
   readonly conversation: NativeRef | null;
 }
 
+export type ConversationUnavailableReason =
+  | 'harness_unavailable'
+  | 'observation_unavailable'
+  | 'turn_not_ended'
+  | 'reply_not_found'
+  | 'native_source_unreadable';
+
 export interface ConversationUnavailable {
   readonly _tag: 'ConversationUnavailable';
-  readonly reason: string;
+  readonly reason: ConversationUnavailableReason;
 }
 
-export const conversationUnavailable = (reason: string): ConversationUnavailable => ({
+export const conversationUnavailable = (
+  reason: ConversationUnavailableReason,
+): ConversationUnavailable => ({
   _tag: 'ConversationUnavailable',
   reason,
 });

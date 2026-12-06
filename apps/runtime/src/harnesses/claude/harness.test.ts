@@ -163,16 +163,17 @@ test('parse composes the reply, the session ID and the usage', () => {
 
 test('input: text alone is one bracketed paste, 250 ms, Enter; raw newline', () => {
   assert.equal(claudeHarness.input.newline, '\n');
-  assert.deepEqual(claudeHarness.input.prepareInput({ invocations: [], text: 'a\r\nb' }), [
+  assert.deepEqual(claudeHarness.input.interrupt, [{ write: '\x1b' }]);
+  assert.deepEqual(claudeHarness.input.prepareInput({ modifiers: [], text: 'a\r\nb' }), [
     { write: '\x1b[200~a\nb\x1b[201~' },
     { pauseMs: 250 },
     { write: '\r' },
   ]);
 });
 
-test('input: each invocation is its own paste before the text, so a collapsed text paste leaves it intact', () => {
+test('input: each modifier is its own paste before the text, so a collapsed text paste leaves it intact', () => {
   const prompt = {
-    invocations: [
+    modifiers: [
       { kind: 'skill', name: 'review' },
       { kind: 'skill', name: 'isagi-docs' },
     ],
@@ -189,7 +190,7 @@ test('input: each invocation is its own paste before the text, so a collapsed te
   ]);
   assert.deepEqual(
     claudeHarness.input.prepareInput({
-      invocations: [{ kind: 'command', name: 'review' }],
+      modifiers: [{ kind: 'command', name: 'review' }],
       text: undefined,
     }),
     [{ write: '\x1b[200~/review \x1b[201~' }, { pauseMs: 250 }, { write: '\r' }],
@@ -197,7 +198,7 @@ test('input: each invocation is its own paste before the text, so a collapsed te
   assert.equal(claudeHarness.input.promptText(prompt), '/review /isagi-docs task');
   assert.equal(
     claudeHarness.input.promptText({
-      invocations: [{ kind: 'command', name: 'review' }],
+      modifiers: [{ kind: 'command', name: 'review' }],
       text: undefined,
     }),
     '/review',

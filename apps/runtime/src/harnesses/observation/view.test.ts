@@ -193,6 +193,38 @@ test('a change to conversationHasTurn changes the published marker', () => {
   );
 });
 
+test('combineView exposes atomic live, observed, and blockedKind and viewMarker tracks live and blockedKind', () => {
+  const livePermission = view([
+    incarnation('pty:1', [working(1), { _tag: 'Blocked', at: at(2), kind: 'permission' }], true),
+  ]);
+  const liveQuestion = view([
+    incarnation('pty:1', [working(1), { _tag: 'Blocked', at: at(2), kind: 'question' }], true),
+  ]);
+  const deadIdle = view([incarnation('pty:1', [activity(1, 'idle')], false)]);
+  const liveIdle = view([incarnation('pty:1', [activity(1, 'idle')], true)]);
+
+  assert.equal(livePermission.live, true);
+  assert.equal(livePermission.observed, true);
+  assert.equal(livePermission.blockedKind, 'permission');
+
+  assert.equal(liveQuestion.blockedKind, 'question');
+  assert.notEqual(
+    viewMarker(livePermission),
+    viewMarker(liveQuestion),
+    'transitioning blockedKind changes viewMarker',
+  );
+
+  assert.equal(deadIdle.live, false);
+  assert.equal(deadIdle.observed, true);
+  assert.equal(deadIdle.blockedKind, null);
+  assert.equal(liveIdle.live, true);
+  assert.notEqual(
+    viewMarker(liveIdle),
+    viewMarker(deadIdle),
+    'transitioning live changes viewMarker even when activity/attention stay idle',
+  );
+});
+
 for (const resumeCase of resumeCases) {
   test(`hint parity: ${resumeCase.name}`, () => {
     const hint = combineView({

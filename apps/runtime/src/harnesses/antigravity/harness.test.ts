@@ -163,25 +163,25 @@ test('headless launch: flags first, -p <prompt> last, and none of the interactiv
 const paste = (text: string) => ({ write: `\x1b[200~${text}\x1b[201~` });
 const skill = (name: string) => ({ kind: 'skill', name }) as const;
 
-test('input: each invocation is its own /name paste with a trailing space, then the text, then Enter', () => {
+test('input: each modifier is its own /name paste with a trailing space, then the text, then Enter', () => {
   const cases: readonly (readonly [HarnessPrompt, readonly unknown[], string])[] = [
     [
-      { invocations: [], text: 'fix it' },
+      { modifiers: [], text: 'fix it' },
       [paste('fix it'), { pauseMs: 250 }, { write: '\r' }],
       'fix it',
     ],
     [
-      { invocations: [skill('a')], text: 'say hi' },
+      { modifiers: [skill('a')], text: 'say hi' },
       [paste('/a '), { pauseMs: 100 }, paste('say hi'), { pauseMs: 250 }, { write: '\r' }],
       '/a say hi',
     ],
     [
-      { invocations: [skill('a'), skill('b')], text: undefined },
+      { modifiers: [skill('a'), skill('b')], text: undefined },
       [paste('/a '), { pauseMs: 100 }, paste('/b '), { pauseMs: 250 }, { write: '\r' }],
       '/a /b',
     ],
     [
-      { invocations: [{ kind: 'command', name: 'c' }], text: undefined },
+      { modifiers: [{ kind: 'command', name: 'c' }], text: undefined },
       [paste('/c '), { pauseMs: 250 }, { write: '\r' }],
       '/c',
     ],
@@ -191,6 +191,7 @@ test('input: each invocation is its own /name paste with a trailing space, then 
     assert.equal(antigravityHarness.input.promptText(prompt), text);
   }
   assert.equal(antigravityHarness.input.newline, '\n');
+  assert.deepEqual(antigravityHarness.input.interrupt, [{ write: '\x1b' }]);
 });
 
 test('docs target: ~/.gemini/config/skills/isagi-docs, or a missing HOME; no legacy targets', () => {

@@ -4,7 +4,7 @@ import { Effect } from 'effect';
 import { conversationUnavailable, type Harness, type HeadlessLaunchContext } from '../contract.js';
 import { resolveDocsTarget } from '../docs-targets.js';
 import { extractPiHeadlessOutput, piHeadlessSemanticError } from '../headless-output.js';
-import { pastedPrompt, rawNewline } from '../input.js';
+import { pastedPrompt, rawNewline, singleEscInterrupt } from '../input.js';
 import { nativeValue } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
 import { piExtensionSource } from './artifacts.js';
@@ -38,6 +38,7 @@ export const piHarness = {
   input: {
     newline: rawNewline,
     ...pastedPrompt(({ kind, name }) => (kind === 'skill' ? `/skill:${name}` : `/${name}`)),
+    interrupt: singleEscInterrupt,
   },
   identity: piIdentityTracker,
   describe: (native) => ({

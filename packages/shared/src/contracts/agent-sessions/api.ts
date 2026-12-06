@@ -6,7 +6,17 @@ import {
 } from '../api/errors.js';
 import { apiInfrastructureErrorSchema } from '../api/responses.js';
 import type { ApiEndpoint } from '../api/types.js';
+import { nonNegativeInteger } from '../scalars.js';
 import { agentSessionRouteParamsSchema } from '../surfaces/types.js';
+import {
+  agentSessionConversationOutputSchema,
+  agentSessionConversationQuerySchema,
+  agentSessionStatusOutputSchema,
+  agentSessionStatusQuerySchema,
+  interruptAgentSessionOutputSchema,
+  sendAgentPromptInputSchema,
+  sendAgentPromptOutputSchema,
+} from './control.js';
 import {
   agentSessionActivityOutputSchema,
   fluidcastSessionUnreadableReasonSchema,
@@ -107,6 +117,123 @@ export const agentInteractionModeApiErrorSchema = Schema.Union([
   agentTerminalStopFailedErrorSchema,
 ]);
 
+export const invalidPromptInputReasonSchema = Schema.Literals([
+  'empty_input',
+  'invalid_modifier',
+  'invalid_prompt',
+]);
+
+export const agentNotRunningReasonSchema = Schema.Literals([
+  'active_process_missing',
+  'active_process_not_running',
+]);
+
+export const agentNotReadyReasonSchema = Schema.Literals([
+  'readiness_timeout',
+  'program_status_unreported',
+  'capture_gap',
+  'harness_unavailable',
+]);
+
+export const agentBusyReasonSchema = Schema.Literals(['working', 'blocked', 'capture_advanced']);
+
+export const agentConversationUnavailableReasonSchema = Schema.Literals([
+  'harness_unavailable',
+  'observation_unavailable',
+  'turn_not_ended',
+  'reply_not_found',
+  'native_source_unreadable',
+]);
+
+export const invalidPromptInputErrorSchema = Schema.Struct({
+  code: Schema.Literal('invalid_prompt_input'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: invalidPromptInputReasonSchema,
+    modifierIndex: Schema.optional(nonNegativeInteger),
+    modifierKind: Schema.optional(Schema.String),
+    modifierName: Schema.optional(Schema.String),
+  }),
+});
+
+export const notInTerminalModeErrorSchema = Schema.Struct({
+  code: Schema.Literal('not_in_terminal_mode'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const agentNotRunningErrorSchema = Schema.Struct({
+  code: Schema.Literal('agent_not_running'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ reason: agentNotRunningReasonSchema }),
+});
+
+export const agentNotReadyErrorSchema = Schema.Struct({
+  code: Schema.Literal('agent_not_ready'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ reason: agentNotReadyReasonSchema }),
+});
+
+export const agentBusyErrorSchema = Schema.Struct({
+  code: Schema.Literal('agent_busy'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ reason: agentBusyReasonSchema }),
+});
+
+export const conversationUnavailableErrorSchema = Schema.Struct({
+  code: Schema.Literal('conversation_unavailable'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ reason: agentConversationUnavailableReasonSchema }),
+});
+
+export const agentInputWriteFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('agent_input_write_failed'),
+  status: Schema.Literal(500),
+  ...errorEnvelopeFields,
+});
+
+export const agentSessionStatusApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+]);
+
+export const sendAgentPromptApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  invalidPromptInputErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  notInTerminalModeErrorSchema,
+  agentInteractionChangedErrorSchema,
+  agentNotRunningErrorSchema,
+  agentNotReadyErrorSchema,
+  agentBusyErrorSchema,
+  agentInputWriteFailedErrorSchema,
+]);
+
+export const agentSessionConversationApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  conversationUnavailableErrorSchema,
+]);
+
+export const interruptAgentSessionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  notInTerminalModeErrorSchema,
+  agentInteractionChangedErrorSchema,
+  agentNotRunningErrorSchema,
+  agentNotReadyErrorSchema,
+  agentInputWriteFailedErrorSchema,
+]);
+
 export const agentSessionsEndpoints = {
   activity: {
     id: 'agent-sessions.activity',
@@ -125,6 +252,45 @@ export const agentSessionsEndpoints = {
     output: setAgentSessionInteractionModeOutputSchema,
     errors: agentInteractionModeApiErrorSchema,
   },
+  /** Returns live session status, placement, turns, and read-derived ADR 0009 latest-turn classification. */
+  getStatus: {
+    id: 'agent-sessions.get-status',
+    method: 'GET',
+    path: '/agent-sessions/:agentSessionId',
+    params: agentSessionRouteParamsSchema,
+    query: agentSessionStatusQuerySchema,
+    output: agentSessionStatusOutputSchema,
+    errors: agentSessionStatusApiErrorSchema,
+  },
+  /** Validates and admits a prompt (with optional modifiers) into a running terminal agent session. */
+  sendPrompt: {
+    id: 'agent-sessions.send-prompt',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/prompts',
+    params: agentSessionRouteParamsSchema,
+    body: sendAgentPromptInputSchema,
+    output: sendAgentPromptOutputSchema,
+    errors: sendAgentPromptApiErrorSchema,
+  },
+  /** Reads the latest assistant reply or the flattened full conversation from the harness's native source. */
+  getConversation: {
+    id: 'agent-sessions.get-conversation',
+    method: 'GET',
+    path: '/agent-sessions/:agentSessionId/conversation',
+    params: agentSessionRouteParamsSchema,
+    query: agentSessionConversationQuerySchema,
+    output: agentSessionConversationOutputSchema,
+    errors: agentSessionConversationApiErrorSchema,
+  },
+  /** Delivers the harness's clean interrupt sequence to a running terminal agent session without exiting it. */
+  interrupt: {
+    id: 'agent-sessions.interrupt',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/interrupt',
+    params: agentSessionRouteParamsSchema,
+    output: interruptAgentSessionOutputSchema,
+    errors: interruptAgentSessionApiErrorSchema,
+  },
 } as const satisfies {
   readonly activity: ApiEndpoint<
     undefined,
@@ -137,6 +303,49 @@ export const agentSessionsEndpoints = {
     typeof agentInteractionModeApiErrorSchema,
     typeof agentSessionRouteParamsSchema
   >;
+  readonly getStatus: ApiEndpoint<
+    undefined,
+    typeof agentSessionStatusOutputSchema,
+    typeof agentSessionStatusApiErrorSchema,
+    typeof agentSessionRouteParamsSchema,
+    typeof agentSessionStatusQuerySchema
+  >;
+  readonly sendPrompt: ApiEndpoint<
+    typeof sendAgentPromptInputSchema,
+    typeof sendAgentPromptOutputSchema,
+    typeof sendAgentPromptApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly getConversation: ApiEndpoint<
+    undefined,
+    typeof agentSessionConversationOutputSchema,
+    typeof agentSessionConversationApiErrorSchema,
+    typeof agentSessionRouteParamsSchema,
+    typeof agentSessionConversationQuerySchema
+  >;
+  readonly interrupt: ApiEndpoint<
+    undefined,
+    typeof interruptAgentSessionOutputSchema,
+    typeof interruptAgentSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
 };
 
 export type AgentInteractionModeApiError = typeof agentInteractionModeApiErrorSchema.Type;
+export type InvalidPromptInputReason = typeof invalidPromptInputReasonSchema.Type;
+export type AgentNotRunningReason = typeof agentNotRunningReasonSchema.Type;
+export type AgentNotReadyReason = typeof agentNotReadyReasonSchema.Type;
+export type AgentBusyReason = typeof agentBusyReasonSchema.Type;
+export type AgentConversationUnavailableReason =
+  typeof agentConversationUnavailableReasonSchema.Type;
+export type InvalidPromptInputError = typeof invalidPromptInputErrorSchema.Type;
+export type NotInTerminalModeError = typeof notInTerminalModeErrorSchema.Type;
+export type AgentNotRunningError = typeof agentNotRunningErrorSchema.Type;
+export type AgentNotReadyError = typeof agentNotReadyErrorSchema.Type;
+export type AgentBusyError = typeof agentBusyErrorSchema.Type;
+export type ConversationUnavailableError = typeof conversationUnavailableErrorSchema.Type;
+export type AgentInputWriteFailedError = typeof agentInputWriteFailedErrorSchema.Type;
+export type AgentSessionStatusApiError = typeof agentSessionStatusApiErrorSchema.Type;
+export type SendAgentPromptApiError = typeof sendAgentPromptApiErrorSchema.Type;
+export type AgentSessionConversationApiError = typeof agentSessionConversationApiErrorSchema.Type;
+export type InterruptAgentSessionApiError = typeof interruptAgentSessionApiErrorSchema.Type;

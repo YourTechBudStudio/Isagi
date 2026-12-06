@@ -9,6 +9,16 @@ export const nonNegativeInteger = Schema.Number.check(
 );
 export const nonEmptyString = Schema.String.check(Schema.isMinLength(1));
 
+const isoTimestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** ISO-8601 date-time with explicit UTC or offset designator; rejects values whose `Date.parse` is NaN. */
+export const isoTimestampSchema = Schema.String.check(
+  Schema.isPattern(isoTimestampPattern),
+  Schema.makeFilter((value) => !Number.isNaN(Date.parse(value)), {
+    title: 'valid ISO-8601 timestamp',
+  }),
+);
+
 /**
  * The runtime's route decoder turns every all-digit query value into a number before decoding, so a
  * free-text query field must accept that number back as text. Without this a file named `2024`, a

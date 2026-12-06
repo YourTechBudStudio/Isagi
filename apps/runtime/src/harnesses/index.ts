@@ -11,7 +11,9 @@ export {
   type HarnessObservationTarget,
 } from './observation-targets.js';
 export type {
+  BlockedKind,
   ConversationUnavailable,
+  ConversationUnavailableReason,
   LaunchablePlan,
   NativeRef,
   ObservedSession,
@@ -25,10 +27,19 @@ export {
   harnessPromptText,
   implementedHarnesses,
   isImplemented,
+  normalizePromptForHarness,
   parseHeadless,
   type ImplementedHarness,
 } from './roster.js';
-export type { HarnessInput, HarnessPrompt, InputStep, PromptInvocation } from './input.js';
+export {
+  PromptInputError,
+  type HarnessInput,
+  type HarnessPrompt,
+  type InputStep,
+  type PromptInputErrorReason,
+  type PromptModifier,
+  type RawPromptInput,
+} from './input.js';
 export { displayNameForHarness } from './display.js';
 export {
   HarnessAdapterError,

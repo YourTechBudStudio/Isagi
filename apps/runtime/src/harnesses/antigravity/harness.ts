@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { Effect } from 'effect';
 
 import { conversationUnavailable, type Harness } from '../contract.js';
-import { pastedPrompt, rawNewline } from '../input.js';
+import { pastedPrompt, rawNewline, singleEscInterrupt } from '../input.js';
 import { nativeValue } from '../native-ref.js';
 import { readAntigravityConversation } from './conversation.js';
 import { buildAntigravityHeadlessLaunch, parseAntigravityHeadless } from './headless.js';
@@ -30,8 +30,12 @@ export const antigravityHarness = {
         : { _tag: 'MissingEnvironmentRoot', harness: 'antigravity', required: 'HOME' },
     resolveLegacyTargets: () => [],
   },
-  // agy has no custom commands besides skills, so both kinds of invocation are `/<name>`.
-  input: { newline: rawNewline, ...pastedPrompt(({ name }) => `/${name}`) },
+  // agy has no custom commands besides skills, so both kinds of modifier are `/<name>`.
+  input: {
+    newline: rawNewline,
+    ...pastedPrompt(({ name }) => `/${name}`),
+    interrupt: singleEscInterrupt,
+  },
   identity: antigravityIdentityTracker,
   describe: (native) => ({
     displayName: 'Antigravity',

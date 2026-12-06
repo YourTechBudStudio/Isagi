@@ -266,7 +266,7 @@ test('split_paste_skill: an expired-token sign-in held the auth report 1064 ms, 
 
 test('split_paste_skill: the recorded writes are the shipped prepareInput encoding', () => {
   const steps = antigravityHarness.input.prepareInput({
-    invocations: [{ kind: 'skill', name: 'probe-review' }],
+    modifiers: [{ kind: 'skill', name: 'probe-review' }],
     text: 'say hi in one short sentence',
   });
   // The fixture records each paste decoded (without the bracketed-paste markers) and Enter as `key enter`.

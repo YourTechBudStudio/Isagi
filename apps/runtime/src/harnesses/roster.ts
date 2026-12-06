@@ -3,7 +3,9 @@
  * available in this version. An unavailable harness's ID, config and data stay decodable while every launch path
  * refuses it, and an ID this runtime does not know at all is refused the same way.
  */
+
 import type { WorkflowAgentHarness } from '@yourtechbudstudio/isagi-workflow-sdk';
+import type { Result } from 'effect';
 
 import { agentHarnesses, type AgentHarness } from '@isagi/shared/contracts';
 
@@ -11,7 +13,13 @@ import { antigravityHarness } from './antigravity/harness.js';
 import { claudeHarness } from './claude/harness.js';
 import { codexHarness } from './codex/harness.js';
 import type { Harness, HeadlessParse } from './contract.js';
-import type { HarnessInput, HarnessPrompt } from './input.js';
+import {
+  normalizeHarnessPrompt,
+  type HarnessInput,
+  type HarnessPrompt,
+  type PromptInputError,
+  type RawPromptInput,
+} from './input.js';
 import { openCodeHarness } from './opencode/harness.js';
 import { piHarness } from './pi/harness.js';
 
@@ -49,9 +57,16 @@ export function harnessInput(harness: AgentHarness): HarnessInput | null {
   return implementation(harness)?.input ?? null;
 }
 
+export function normalizePromptForHarness(
+  harness: AgentHarness,
+  promptInput: RawPromptInput,
+): Result.Result<HarnessPrompt, PromptInputError> {
+  return normalizeHarnessPrompt({ promptInput, harnessAvailable: harnessInput(harness) !== null });
+}
+
 /**
  * The prompt as one string, where only a string fits (a headless argument, the operation log). A harness that
- * is unavailable has no invocation tokens, so its prompt is its text alone.
+ * is unavailable has no modifier tokens, so its prompt is its text alone.
  */
 export function harnessPromptText(harness: AgentHarness, prompt: HarnessPrompt): string {
   return harnessInput(harness)?.promptText(prompt) ?? prompt.text ?? '';

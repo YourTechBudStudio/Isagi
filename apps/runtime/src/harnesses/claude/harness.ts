@@ -5,7 +5,7 @@ import { conversationUnavailable, type Harness, type HeadlessLaunchContext } fro
 import { resolveDocsTarget } from '../docs-targets.js';
 import { extractClaudeHeadlessOutput } from '../headless-output.js';
 import { hookLedger } from '../hook-ledger.js';
-import { pastedPrompt, rawNewline } from '../input.js';
+import { pastedPrompt, rawNewline, singleEscInterrupt } from '../input.js';
 import { nativeValue } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
 import { claudeHookSource, claudeSettings } from './artifacts.js';
@@ -38,6 +38,7 @@ export const claudeHarness = {
   input: {
     newline: rawNewline,
     ...pastedPrompt(({ name }) => `/${name}`),
+    interrupt: singleEscInterrupt,
   },
   identity: claudeIdentityTracker,
   describe: (native) => ({
