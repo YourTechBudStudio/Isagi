@@ -7,7 +7,7 @@ import { type WorktreeCommandsOutput } from '@isagi/shared/contracts';
 
 import { DatabaseError } from '../../platform/persistence/index.js';
 import { CommandError } from '../errors.js';
-import { idleAction, idleLogMetadata, withCommandsApi } from './test-support.js';
+import { commandService, idleAction, idleLogMetadata, withCommandsApi } from './test-support.js';
 
 test('command route returns configured command reads through the contract path', async () => {
   await withCommandsApi(
@@ -32,6 +32,7 @@ test('command route returns configured command reads through the contract path',
           removedCommands: [],
         }),
       readLogMetadata: () => Effect.succeed(idleLogMetadata),
+      readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
@@ -97,6 +98,7 @@ test('command route returns command log metadata through the contract path', asy
             },
           },
         }),
+      readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
@@ -131,6 +133,7 @@ test('command route maps missing worktree to command rejection envelope', async 
           }),
         ),
       readLogMetadata: () => Effect.succeed(idleLogMetadata),
+      readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
@@ -164,6 +167,7 @@ test('command route maps a failed termination to a degraded-runtime 500 envelope
       listForWorktree: (worktreeId) =>
         Effect.succeed({ status: 'configured', worktreeId, commands: [], removedCommands: [] }),
       readLogMetadata: () => Effect.succeed(idleLogMetadata),
+      readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
       stop: (input) =>
         Effect.fail(
@@ -213,6 +217,7 @@ test('command routes carry a suspended command through the unchanged contract sh
           removedCommands: [{ name: 'old dev', status: 'suspended', ports: [] }],
         }),
       readLogMetadata: () => Effect.succeed({ ...idleLogMetadata, status: 'suspended' as const }),
+      readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
       stop: () =>
         Effect.succeed({
@@ -271,6 +276,7 @@ test('command route reports a failed diagnostic repair as a database failure', a
           removedCommands: [],
         }),
       readLogMetadata: () => Effect.succeed(idleLogMetadata),
+      readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
       stop: () =>
         Effect.fail(
@@ -301,6 +307,104 @@ test('command route reports a failed diagnostic repair as a database failure', a
       assert.equal(response.statusCode, 500);
       assert.equal(payload.error?.code, 'runtime_database_failed');
       assert.equal(payload.error?.data?.operation, 'readopt_worktree_command_incarnation');
+    },
+  );
+});
+
+test('command logs route forwards numeric commandName and tail and rejects out-of-range tail', async () => {
+  const seen: { worktreeId: number; commandName: string; tail?: number | undefined }[] = [];
+  await withCommandsApi(
+    commandService({
+      readLogs: (input) => {
+        seen.push(input);
+        return Effect.succeed({
+          worktreeId: input.worktreeId,
+          commandName: input.commandName,
+          status: 'running',
+          latestRun: {
+            id: 2,
+            startedAt: '2026-06-19T00:00:00.000Z',
+            completedAt: null,
+            status: 'running',
+            ptyProcessId: 99,
+            hasPtyProcess: true,
+            diagnostic: null,
+          },
+          lines: ['\u001b[32mready\u001b[0m'],
+          truncated: false,
+        });
+      },
+    }),
+    async (fastify) => {
+      const ok = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/worktrees/10/commands/logs?commandName=8080&tail=50',
+      });
+      assert.equal(ok.statusCode, 200);
+      assert.deepEqual(seen, [{ worktreeId: 10, commandName: '8080', tail: 50 }]);
+      assert.deepEqual((ok.json() as { data?: { lines?: string[] } }).data?.lines, [
+        '\u001b[32mready\u001b[0m',
+      ]);
+
+      for (const badTail of ['0', '2001']) {
+        const bad = await fastify.inject({
+          method: 'GET',
+          url: `/api/v1/worktrees/10/commands/logs?commandName=dev&tail=${badTail}`,
+        });
+        assert.equal(bad.statusCode, 400);
+        assert.equal(
+          (bad.json() as { error?: { code?: string } }).error?.code,
+          'api_request_decoding_failed',
+        );
+      }
+    },
+  );
+});
+
+test('command logs route maps command_not_found to 400 and command_action_failed to 500', async () => {
+  await withCommandsApi(
+    commandService({
+      readLogs: (input) =>
+        input.commandName === 'missing'
+          ? Effect.fail(
+              new CommandError({
+                code: 'command_not_found',
+                message: 'Command missing was not found.',
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            )
+          : Effect.fail(
+              new CommandError({
+                code: 'command_action_failed',
+                message: 'Log read failed.',
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            ),
+    }),
+    async (fastify) => {
+      const missing = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/worktrees/10/commands/logs?commandName=missing',
+      });
+      assert.equal(missing.statusCode, 400);
+      assert.deepEqual((missing.json() as { error?: { data?: unknown } }).error?.data, {
+        reason: 'command_not_found',
+        worktreeId: 10,
+        commandName: 'missing',
+      });
+
+      const failed = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/worktrees/10/commands/logs?commandName=broken',
+      });
+      assert.equal(failed.statusCode, 500);
+      assert.deepEqual((failed.json() as { error?: { data?: unknown } }).error?.data, {
+        reason: 'command_action_failed',
+        worktreeId: 10,
+        commandName: 'broken',
+      });
     },
   );
 });

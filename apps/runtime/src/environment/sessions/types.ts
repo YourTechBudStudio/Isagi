@@ -40,6 +40,11 @@ export interface AgentSessionRow {
   readonly activePtyProcess: PtyProcessRow | null;
 }
 
+export type StopUnlessPlacedOutcome =
+  | { readonly kind: 'placed'; readonly surfaceId: number; readonly paneId: number }
+  | { readonly kind: 'stopped' }
+  | { readonly kind: 'stop_failed'; readonly cause: unknown };
+
 export interface TerminalSessionRow {
   readonly id: number;
   readonly worktreeId: number;

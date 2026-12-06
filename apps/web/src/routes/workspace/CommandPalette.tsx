@@ -72,6 +72,7 @@ import { disabledQuery } from '../../lib/state/policy.js';
 import { useAppRun, useRegistry } from '../../lib/state/registry.js';
 import { queryError } from '../../lib/state/result.js';
 import { restoreWorkbenchFocus } from '../../lib/workspace/activation.js';
+import { commitPreparedWorkflowFocus } from '../../lib/workspace/commits.js';
 import { useWorkspace } from '../../lib/workspace/hooks.js';
 import {
   paletteCommandsAtom,
@@ -555,7 +556,13 @@ export function CommandPalette() {
             inputs: answers,
             origin: workflowLaunchOrigin,
           },
-          { ...workflowLaunchDeps, onPrepared: () => pushRecentEntry(entry.id) },
+          {
+            ...workflowLaunchDeps,
+            onPrepared: async (summary) => {
+              pushRecentEntry(entry.id);
+              await app(commitPreparedWorkflowFocus(summary));
+            },
+          },
         ),
       running: paletteCopy.workflows.preparing,
     });

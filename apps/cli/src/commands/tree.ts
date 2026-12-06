@@ -1,13 +1,19 @@
 /**
- * The `isagi` command tree: `serve` at the root and every client command under `workflows`.
+ * The `isagi` command tree: `serve` at the root and every client command group alongside it.
  *
  * The tree is the one source for parsing, help and `checkCommandLine`; `commandCatalog` is built by
  * the same `group`/`clientCommand` calls, so it cannot drift from it.
  */
 import { Command, Flag } from 'effect/cli';
 
+import { commandsGroup } from './commands.js';
 import { CommandRunner, type CatalogEntry } from './define.js';
+import { panesGroup } from './panes.js';
+import { projectsGroup } from './projects.js';
+import { surfacesGroup } from './surfaces.js';
 import { workflowsGroup } from './workflows.js';
+import { workspaceGroup } from './workspace.js';
+import { worktreesGroup } from './worktrees.js';
 
 const serveCommand = Command.make(
   'serve',
@@ -62,19 +68,33 @@ const serveCommand = Command.make(
   ]),
 );
 
-/** The root command. Without a command after it, a usage error listing `serve` and `workflows`. */
+const clientGroups = [
+  workflowsGroup,
+  workspaceGroup,
+  projectsGroup,
+  worktreesGroup,
+  commandsGroup,
+  surfacesGroup,
+  panesGroup,
+] as const;
+
+/** The root command. Without a command after it, a usage error listing `serve` and every client group. */
 export const isagi = Command.make('isagi').pipe(
   Command.withDescription(
-    'Isagi: run the runtime (`isagi serve`) or work with its workflows (`isagi workflows`).',
+    'Isagi: run the runtime (`isagi serve`) or operate workflows, workspace, projects, worktrees, commands, surfaces, and panes.',
   ),
   Command.withExamples([
     { command: 'isagi serve', description: 'Run a runtime' },
+    {
+      command: 'isagi workspace show --json',
+      description: 'Show projects, worktrees, and surfaces in the workspace',
+    },
     {
       command: 'isagi workflows runs list --json',
       description: 'List runs of the runtime this terminal belongs to',
     },
   ]),
-  Command.withSubcommands([serveCommand, workflowsGroup.command]),
+  Command.withSubcommands([serveCommand, ...clientGroups.map((groupNode) => groupNode.command)]),
 );
 
 /**
@@ -84,10 +104,12 @@ export const isagi = Command.make('isagi').pipe(
 export const commandCatalog: ReadonlyArray<CatalogEntry> = [
   { path: ['isagi'], stdout: 'json' },
   { path: ['isagi', 'serve'], stdout: 'json' },
-  ...workflowsGroup.catalog.map((entry) => ({
-    path: ['isagi', ...entry.path],
-    stdout: entry.stdout,
-  })),
+  ...clientGroups.flatMap((groupNode) =>
+    groupNode.catalog.map((entry) => ({
+      path: ['isagi', ...entry.path],
+      stdout: entry.stdout,
+    })),
+  ),
 ];
 
 /** Whether `path` names a raw-output command (`workflows checkpoints read`); a group or unknown path is not. */

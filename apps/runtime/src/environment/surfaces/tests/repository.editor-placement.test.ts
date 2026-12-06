@@ -78,12 +78,12 @@ test('an editor context is bound to its pane inside the creating transaction', a
     }),
   );
 
-  // Surface, pane, binding, and focus commit together: there is no observable
-  // moment at which the pane exists without its editor context.
+  // Surface, pane, and binding commit together without writing focus: there is no
+  // observable moment at which the pane exists without its editor context.
   assert.equal(pane?.sessionKind, 'editor_context');
   assert.equal(pane?.sessionId, joined[0]?.id);
-  assert.equal(focus?.activePaneId, output.paneId);
-  assert.equal(focus?.activeSurfaceId, output.surfaceId);
+  assert.equal(focus, null);
+  assert.equal(output.paneId > 0, true);
   assert.equal(joined.length, 1);
   assert.deepEqual(joined[0]?.attempt, { state: 'none' });
 });

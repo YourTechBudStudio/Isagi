@@ -5,6 +5,7 @@ import { Effect, Layer, ManagedRuntime } from 'effect';
 import Fastify from 'fastify';
 
 import type {
+  CreatePaneOutput,
   CreateSurfaceOutput,
   DeletePaneOutput,
   DeleteSurfaceOutput,
@@ -13,7 +14,7 @@ import type {
   SurfaceDetail,
 } from '@isagi/shared/contracts';
 
-import { HarnessLaunchBlocked } from '../../../harnesses/index.js';
+import { HarnessAdapterError, HarnessLaunchBlocked } from '../../../harnesses/index.js';
 import { SurfaceError, SurfaceOrderError, SurfaceService } from '../../index.js';
 import { registerSurfacesApi } from '../api.js';
 
@@ -111,6 +112,8 @@ test('surface start-pane route decodes the new pane and maps a non-empty surface
                 surfaceId: request.surfaceId,
                 paneId: 9,
                 title: 'Pi',
+                agentSessionId: 51,
+                terminalSessionId: null,
               });
         }),
     }),
@@ -130,6 +133,8 @@ test('surface start-pane route decodes the new pane and maps a non-empty surface
         surfaceId: 42,
         paneId: 9,
         title: 'Pi',
+        agentSessionId: 51,
+        terminalSessionId: null,
       });
 
       const refused = await fastify.inject({
@@ -183,39 +188,128 @@ test('a pane-session route answers a blocked harness launch with session_launch_
   );
 });
 
-test('surface creation route decodes initial pane through the contract path', async () => {
+test('a pane-session route maps HarnessAdapterError invalid_launch_options to HTTP 400 and keeps other adapter errors as 500', async () => {
+  await withSurfacesApi(
+    fakeSurfaceService({
+      createSurface: (request) =>
+        request.initialPane?.kind === 'agent_session' && request.initialPane.model === 'bad'
+          ? Effect.fail(
+              new HarnessAdapterError(
+                'invalid_launch_options',
+                'OpenCode model "bad" must be "provider/model".',
+              ),
+            )
+          : Effect.fail(new HarnessAdapterError('unsupported_harness', 'Unsupported harness.')),
+    }),
+    async (fastify) => {
+      const invalid = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/surfaces',
+        payload: {
+          initialPane: { kind: 'agent_session', harness: 'opencode', model: 'bad' },
+        },
+      });
+      const invalidPayload = invalid.json() as {
+        error?: { code?: string; message?: string; data?: unknown };
+      };
+      assert.equal(invalid.statusCode, 400);
+      assert.equal(invalidPayload.error?.code, 'session_launch_rejected');
+      assert.deepEqual(invalidPayload.error?.data, {
+        reason: 'invalid_launch_options',
+        diagnostic: 'OpenCode model "bad" must be "provider/model".',
+      });
+
+      const defect = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/surfaces',
+        payload: {
+          initialPane: { kind: 'agent_session', harness: 'opencode' },
+        },
+      });
+      assert.equal(defect.statusCode, 500);
+      assert.equal(
+        (defect.json() as { error?: { code?: string } }).error?.code,
+        'api_unhandled_error',
+      );
+    },
+  );
+});
+
+test('surface creation route decodes initial pane and optional title through the contract path', async () => {
   let input: Parameters<SurfaceService['Service']['createSurface']>[0] | null = null;
   await withSurfacesApi(
     fakeSurfaceService({
       createSurface: (request) =>
         Effect.sync(() => {
           input = request;
-          return {
-            worktreeId: request.worktreeId,
-            surfaceId: 42,
-            paneId: 7,
-            title: 'OpenCode',
-          };
+          return request.initialPane
+            ? {
+                worktreeId: request.worktreeId,
+                surfaceId: 42,
+                paneId: 7,
+                title: request.title ?? 'OpenCode',
+                agentSessionId: 11,
+                terminalSessionId: null,
+              }
+            : {
+                worktreeId: request.worktreeId,
+                surfaceId: 43,
+                paneId: null,
+                title: request.title ?? 'Surface',
+                agentSessionId: null,
+                terminalSessionId: null,
+              };
         }),
     }),
     async (fastify) => {
       const response = await fastify.inject({
         method: 'POST',
         url: '/api/v1/worktrees/10/surfaces',
-        payload: { initialPane: { kind: 'agent_session', harness: 'opencode' } },
+        payload: {
+          initialPane: {
+            kind: 'agent_session',
+            harness: 'opencode',
+            model: 'anthropic/claude-sonnet-4-5',
+            effort: 'high',
+          },
+          title: 'Review',
+        },
       });
       const payload = response.json() as { data?: CreateSurfaceOutput };
 
       assert.equal(response.statusCode, 200);
       assert.deepEqual(input, {
         worktreeId: 10,
-        initialPane: { kind: 'agent_session', harness: 'opencode' },
+        initialPane: {
+          kind: 'agent_session',
+          harness: 'opencode',
+          model: 'anthropic/claude-sonnet-4-5',
+          effort: 'high',
+        },
+        title: 'Review',
       });
       assert.deepEqual(payload.data, {
         worktreeId: 10,
         surfaceId: 42,
         paneId: 7,
-        title: 'OpenCode',
+        title: 'Review',
+        agentSessionId: 11,
+        terminalSessionId: null,
+      });
+
+      const emptyResponse = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/surfaces',
+        payload: { title: 'Scratch' },
+      });
+      assert.equal(emptyResponse.statusCode, 200);
+      assert.deepEqual((emptyResponse.json() as { data?: CreateSurfaceOutput }).data, {
+        worktreeId: 10,
+        surfaceId: 43,
+        paneId: null,
+        title: 'Scratch',
+        agentSessionId: null,
+        terminalSessionId: null,
       });
     },
   );
@@ -233,6 +327,8 @@ test('split pane route decodes the source pane and new pane spec through the con
             surfaceId: 42,
             paneId: 8,
             title: 'Terminal 2',
+            agentSessionId: null,
+            terminalSessionId: 15,
           };
         }),
     }),
@@ -246,7 +342,7 @@ test('split pane route decodes the source pane and new pane spec through the con
           newPane: { kind: 'terminal_session' },
         },
       });
-      const payload = response.json() as { data?: CreateSurfaceOutput };
+      const payload = response.json() as { data?: CreatePaneOutput };
 
       assert.equal(response.statusCode, 200);
       assert.deepEqual(input, {
@@ -262,6 +358,8 @@ test('split pane route decodes the source pane and new pane spec through the con
         surfaceId: 42,
         paneId: 8,
         title: 'Terminal 2',
+        agentSessionId: null,
+        terminalSessionId: 15,
       });
     },
   );
@@ -597,21 +695,38 @@ function fakeSurfaceService(
       }),
     deleteSurfacePane: (input) => Effect.succeed({ deletedPaneIds: [input.paneId] }),
     createSurface: (input) =>
-      Effect.succeed({
-        worktreeId: input.worktreeId,
-        surfaceId: 42,
-        paneId: 7,
-        title:
-          input.initialPane.kind === 'agent_session' && input.initialPane.harness === 'opencode'
-            ? 'OpenCode'
-            : 'Terminal',
-      }),
+      Effect.succeed(
+        input.initialPane
+          ? {
+              worktreeId: input.worktreeId,
+              surfaceId: 42,
+              paneId: 7,
+              title:
+                input.title ??
+                (input.initialPane.kind === 'agent_session' &&
+                input.initialPane.harness === 'opencode'
+                  ? 'OpenCode'
+                  : 'Terminal'),
+              agentSessionId: input.initialPane.kind === 'agent_session' ? 11 : null,
+              terminalSessionId: input.initialPane.kind === 'terminal_session' ? 12 : null,
+            }
+          : {
+              worktreeId: input.worktreeId,
+              surfaceId: 42,
+              paneId: null,
+              title: input.title ?? 'Surface',
+              agentSessionId: null,
+              terminalSessionId: null,
+            },
+      ),
     splitPane: (input) =>
       Effect.succeed({
         worktreeId: input.worktreeId,
         surfaceId: 42,
         paneId: 8,
         title: input.split.newPane.kind === 'agent_session' ? 'Pi 2' : 'Terminal 2',
+        agentSessionId: input.split.newPane.kind === 'agent_session' ? 21 : null,
+        terminalSessionId: input.split.newPane.kind === 'terminal_session' ? 22 : null,
       }),
     startPane: (input) =>
       Effect.succeed({
@@ -619,6 +734,8 @@ function fakeSurfaceService(
         surfaceId: input.surfaceId,
         paneId: 9,
         title: input.start.newPane.kind === 'agent_session' ? 'Claude' : 'Terminal',
+        agentSessionId: input.start.newPane.kind === 'agent_session' ? 31 : null,
+        terminalSessionId: input.start.newPane.kind === 'terminal_session' ? 32 : null,
       }),
     setSplitWeights: (input) =>
       Effect.succeed({

@@ -103,6 +103,7 @@ export const worktreeEnvironmentFocusRejectionReasonSchema = Schema.Literals([
 
 export const sessionLaunchRejectionReasonSchema = Schema.Union([
   Schema.Literal('worktree_not_found'),
+  Schema.Literal('invalid_launch_options'),
   harnessLaunchBlockReasonSchema,
 ]);
 

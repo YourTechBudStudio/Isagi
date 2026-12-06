@@ -5,7 +5,7 @@ import { Effect } from 'effect';
 
 import { CommandService } from '../../commands/index.js';
 import { AgentSessionService, SurfaceService } from '../../environment/index.js';
-import { InternalEvents } from '../../platform/events/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { Git } from '../../platform/git/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
 import {
@@ -29,6 +29,7 @@ import {
   testCommandService,
   testDataDirectory,
   testInternalEvents,
+  testRuntimeEvents,
   testPtyService,
   testWorktreeDeleteDiagnostics,
   testAgentSessionService,
@@ -59,6 +60,7 @@ function runWithRepository<A, E>(
       Effect.provideService(CommandService, testCommandService),
       Effect.provideService(PtyService, testPtyService),
       Effect.provideService(InternalEvents, testInternalEvents),
+      Effect.provideService(RuntimeEvents, testRuntimeEvents),
       Effect.provideService(ProjectRepository, repository),
       Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
       Effect.provideService(SurfaceService, testSurfaceService),

@@ -9,6 +9,7 @@ import type {
   ProjectPathRejectionReason,
   ProjectRelocationRejectionReason,
   PtyWebSocketErrorCode,
+  SessionLaunchRejectionReason,
   SurfaceOrderRejectionReason,
   WorktreeDeleteRejectionReason,
   WorktreeOperationRejectionReason,
@@ -235,8 +236,9 @@ const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
     summary: "Couldn't start a session there.",
     byReason: {
       worktree_not_found: worktreeGone,
+      invalid_launch_options: "Those session launch options won't work for this harness.",
       ...harnessLaunchBlockCopy,
-    },
+    } satisfies Record<SessionLaunchRejectionReason, string>,
   },
   workflow_rejected: {
     summary: "Isagi couldn't complete that workflow action.",

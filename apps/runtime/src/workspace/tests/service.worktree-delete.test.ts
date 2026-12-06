@@ -9,7 +9,7 @@ import {
   EnvironmentDeletionParticipant,
   SurfaceService,
 } from '../../environment/index.js';
-import { InternalEvents } from '../../platform/events/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { Git, GitCommandError } from '../../platform/git/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
 import { ProjectRepository } from '../../projects/index.js';
@@ -30,6 +30,7 @@ import {
   testCommandService,
   testDataDirectory,
   testInternalEvents,
+  testRuntimeEvents,
   testPtyService,
   surfaceServiceWith,
   testWorktreeDeleteDiagnostics,
@@ -82,6 +83,7 @@ test('delete worktree rejects dirty checkout in normal mode before removal', asy
         Effect.provideService(CommandService, testCommandService),
         Effect.provideService(PtyService, testPtyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),
@@ -191,6 +193,7 @@ test('delete worktree force removes checkout before deleting DB row and returns 
       Effect.provideService(CommandService, commandService),
       Effect.provideService(PtyService, ptyService),
       Effect.provideService(InternalEvents, testInternalEvents),
+      Effect.provideService(RuntimeEvents, testRuntimeEvents),
       Effect.provideService(ProjectRepository, repository),
       Effect.provideService(WorktreeDeleteDiagnosticsReader, diagnostics),
       Effect.provideService(SurfaceService, testSurfaceService),
@@ -284,6 +287,7 @@ test('delete worktree announces every durable session it cascaded away', async (
             order.push(`publish:${event.type}`);
           }).pipe(Effect.andThen(bus.service.publish(event))),
       }),
+      Effect.provideService(RuntimeEvents, testRuntimeEvents),
       Effect.provideService(ProjectRepository, repository),
       Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
       Effect.provideService(SurfaceService, surfaces),
@@ -403,6 +407,7 @@ test('delete worktree stops before Git removal when active PTY teardown fails', 
         Effect.provideService(CommandService, commandService),
         Effect.provideService(PtyService, ptyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, diagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),
@@ -500,6 +505,7 @@ test('delete worktree refuses the cascade when command cleanup cannot account fo
         Effect.provideService(CommandService, commandService),
         Effect.provideService(PtyService, testPtyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),
@@ -564,6 +570,7 @@ test('delete worktree reports safe branch deletion failure as partial success', 
       Effect.provideService(CommandService, testCommandService),
       Effect.provideService(PtyService, testPtyService),
       Effect.provideService(InternalEvents, testInternalEvents),
+      Effect.provideService(RuntimeEvents, testRuntimeEvents),
       Effect.provideService(ProjectRepository, repository),
       Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
       Effect.provideService(SurfaceService, testSurfaceService),
@@ -612,6 +619,7 @@ test('delete worktree rejects before destructive work when root fallback is miss
         Effect.provideService(CommandService, testCommandService),
         Effect.provideService(PtyService, testPtyService),
         Effect.provideService(InternalEvents, testInternalEvents),
+        Effect.provideService(RuntimeEvents, testRuntimeEvents),
         Effect.provideService(ProjectRepository, repository),
         Effect.provideService(WorktreeDeleteDiagnosticsReader, testWorktreeDeleteDiagnostics),
         Effect.provideService(SurfaceService, testSurfaceService),

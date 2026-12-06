@@ -24,6 +24,7 @@ import {
   type OpenEditorOutput,
   type RefreshInventoryOutput,
   type RetryEditorProvisioningOutput,
+  type CreatePaneOutput,
   type CreateSurfaceInput,
   type CreateSurfaceOutput,
   type DeleteWorktreeInput,
@@ -228,11 +229,11 @@ export interface RuntimeApiShape {
   readonly splitPane: (
     worktreeId: number,
     input: SplitPaneInput,
-  ) => Effect.Effect<CreateSurfaceOutput, RuntimeCallError<typeof apiEndpoints.surfaces.splitPane>>;
+  ) => Effect.Effect<CreatePaneOutput, RuntimeCallError<typeof apiEndpoints.surfaces.splitPane>>;
   readonly startPane: (
     surfaceId: number,
     input: StartPaneInput,
-  ) => Effect.Effect<CreateSurfaceOutput, RuntimeCallError<typeof apiEndpoints.surfaces.startPane>>;
+  ) => Effect.Effect<CreatePaneOutput, RuntimeCallError<typeof apiEndpoints.surfaces.startPane>>;
   readonly setSplitWeights: (
     surfaceId: number,
     input: SetSplitWeightsInput,

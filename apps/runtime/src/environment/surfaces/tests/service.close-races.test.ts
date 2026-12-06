@@ -90,6 +90,7 @@ test('a session another pane claimed during startup survives its first pane bein
                       ),
                     ),
                   ),
+              ensureActivePtyProcess: () => Effect.succeed(901),
             }),
           }),
         ),
@@ -360,6 +361,7 @@ test('a claim waits for a holder of the session lock that found the session unpl
           testLayer(dataRoot, {
             agentService: {
               startFresh: () => Effect.succeed({ agentSessionId: 77 }),
+              ensureActivePtyProcess: () => Effect.succeed(902),
               get: () => Effect.succeed({ worktreeId: 1 } as never),
             },
           }),

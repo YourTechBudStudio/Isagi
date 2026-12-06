@@ -73,6 +73,7 @@ export function registerSurfacesApi(
       surfaces.createSurface({
         worktreeId: request.params.worktreeId,
         initialPane: request.body.initialPane,
+        title: request.body.title,
       }),
     ).pipe(rejectPaneSessionFailures(request.reject)),
   );
@@ -227,13 +228,28 @@ export function sessionLaunchRejection(
   };
 }
 
+/** The refusal a pane-session route answers when launch options are invalid for the harness. */
+function invalidLaunchOptionsRejection(
+  error: HarnessAdapterError,
+): Omit<SessionLaunchRejectedError, 'requestId'> {
+  return {
+    code: 'session_launch_rejected',
+    status: 400,
+    message: error.message,
+    data: {
+      reason: 'invalid_launch_options',
+      diagnostic: error.message,
+    },
+  };
+}
+
 /**
  * The pane-session routes (create, split, start, create/claim session) share one failure set.
  *
  * - `HarnessLaunchBlocked` is answered `session_launch_rejected`, the code clients read for it (declared by
  *   `surfaceApiErrorSchema`).
- * - `HarnessAdapterError` has no contract code. It is a defect at this boundary, which answers `api_unhandled_error`
- *   with its message and logs it, as before.
+ * - `HarnessAdapterError('invalid_launch_options')` is answered HTTP 400 `session_launch_rejected`
+ *   (`reason: 'invalid_launch_options'`). Other `HarnessAdapterError` codes remain defects at this boundary.
  */
 function rejectPaneSessionFailures(
   reject: (rejection: SurfaceRejection) => Effect.Effect<never, ApiRejected<SurfaceRejection>>,
@@ -249,7 +265,10 @@ function rejectPaneSessionFailures(
       Effect.catchTags({
         SurfaceError: (error) => reject(surfaceRejection(error)),
         HarnessLaunchBlocked: (blocked) => reject(sessionLaunchRejection(blocked)),
-        HarnessAdapterError: (error) => Effect.die(error),
+        HarnessAdapterError: (error) =>
+          error.code === 'invalid_launch_options'
+            ? reject(invalidLaunchOptionsRejection(error))
+            : Effect.die(error),
       }),
     );
 }

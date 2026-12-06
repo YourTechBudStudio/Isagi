@@ -73,6 +73,11 @@ export const handleRuntimeEvent = Effect.fnUntraced(function* (event: RuntimeEve
     case 'durable_session_deleted':
       // The terminal coordinator handles it from the published fact; no cached read changes.
       return;
+    case 'workspace_changed':
+      // Structural workspace mutations (from CLI, workflows, or another client) refresh the rail
+      // snapshot only; local selection and surface/pane focus stay untouched.
+      yield* Reactivity.invalidate([keys.workspace]);
+      return;
     case 'agent_session_changed':
     case 'terminal_session_changed':
       yield* Reactivity.invalidate([keys.workspace, keys.surface(event.payload.surfaceId)]);

@@ -1,11 +1,13 @@
 import { Context, Duration, Effect, FiberSet, Layer, Result, Stream } from 'effect';
 
-import type {
-  CommandActionOutput,
-  CommandLogMetadataOutput,
-  CommandStatus,
-  CommandSummary,
-  WorktreeCommandsOutput,
+import {
+  commandLogsDefaultTail,
+  type CommandActionOutput,
+  type CommandLogMetadataOutput,
+  type CommandLogsOutput,
+  type CommandStatus,
+  type CommandSummary,
+  type WorktreeCommandsOutput,
 } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../platform/diagnostics/index.js';
@@ -48,6 +50,27 @@ import {
   resolveReadableCommand,
   resolveStoppableCommand,
 } from './targets.js';
+
+const commandLogsMaxBytes = 256 * 1024;
+
+export function sliceCommandLogLines(
+  excerpt: string | null,
+  byteTruncated: boolean,
+  requestedTail: number,
+): { readonly lines: readonly string[]; readonly truncated: boolean } {
+  if (excerpt === null || excerpt.length === 0) return { lines: [], truncated: false };
+  const normalized = excerpt.replace(/\r\n/g, '\n');
+  const withoutTrailing = normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
+  let allLines = withoutTrailing.split('\n');
+  // When the 256 KiB byte cap cut into the middle of a file, drop the potentially partial leading line
+  // unless the entire window is one single unbroken line (preserve that line rather than returning []).
+  if (byteTruncated && allLines.length > 1) {
+    allLines = allLines.slice(1);
+  }
+  const lineTruncated = allLines.length > requestedTail;
+  const lines = lineTruncated ? allLines.slice(-requestedTail) : allLines;
+  return { lines, truncated: byteTruncated || lineTruncated };
+}
 
 type PtyCommandEvent =
   | {
@@ -549,6 +572,36 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
+  const readLogMetadata = Effect.fn('CommandService.readLogMetadata')(function* (input: {
+    readonly worktreeId: number;
+    readonly commandName: string;
+  }) {
+    yield* resolveReadableCommand(projectRepository, commandRepository, input);
+    const state = yield* commandRepository.findState(input);
+    const run = yield* commandRepository.findLatestRun(input);
+    return {
+      worktreeId: input.worktreeId,
+      commandName: input.commandName,
+      status: state?.status ?? 'idle',
+      latestRun: run
+        ? {
+            id: run.id,
+            startedAt: run.startedAt,
+            completedAt: run.completedAt,
+            status: run.status,
+            ptyProcessId: run.ptyProcessId,
+            hasPtyProcess: run.ptyProcessId !== null,
+            diagnostic: run.diagnosticReason
+              ? {
+                  reason: run.diagnosticReason,
+                  detail: run.diagnosticDetail,
+                }
+              : null,
+          }
+        : null,
+    } satisfies CommandLogMetadataOutput;
+  });
+
   return CommandService.of({
     listForWorktree: Effect.fn('CommandService.listForWorktree')(function* (worktreeId) {
       const target = yield* loadCommandTarget(projectRepository, worktreeId);
@@ -585,31 +638,46 @@ const make = Effect.gen(function* () {
         ),
       } satisfies WorktreeCommandsOutput;
     }),
-    readLogMetadata: Effect.fn('CommandService.readLogMetadata')(function* (input) {
-      yield* resolveReadableCommand(projectRepository, commandRepository, input);
-      const state = yield* commandRepository.findState(input);
-      const run = yield* commandRepository.findLatestRun(input);
-      return {
+    readLogMetadata,
+    readLogs: Effect.fn('CommandService.readLogs')(function* (input) {
+      const metadata = yield* readLogMetadata({
         worktreeId: input.worktreeId,
         commandName: input.commandName,
-        status: state?.status ?? 'idle',
-        latestRun: run
-          ? {
-              id: run.id,
-              startedAt: run.startedAt,
-              completedAt: run.completedAt,
-              status: run.status,
-              ptyProcessId: run.ptyProcessId,
-              hasPtyProcess: run.ptyProcessId !== null,
-              diagnostic: run.diagnosticReason
-                ? {
-                    reason: run.diagnosticReason,
-                    detail: run.diagnosticDetail,
-                  }
-                : null,
-            }
-          : null,
-      } satisfies CommandLogMetadataOutput;
+      });
+      const requestedTail = input.tail ?? commandLogsDefaultTail;
+      if (metadata.latestRun === null || metadata.latestRun.ptyProcessId === null) {
+        return {
+          ...metadata,
+          lines: [],
+          truncated: false,
+        } satisfies CommandLogsOutput;
+      }
+      const tail = yield* pty
+        .readLogTail({
+          ptyProcessId: metadata.latestRun.ptyProcessId,
+          maxBytes: commandLogsMaxBytes,
+        })
+        .pipe(
+          Effect.catchTag('PtyServiceError', (error) =>
+            error.code === 'session_not_found'
+              ? Effect.succeed({ excerpt: null, truncated: false, totalBytes: null })
+              : Effect.fail(
+                  new CommandError({
+                    code: 'command_action_failed',
+                    message: error.message,
+                    worktreeId: input.worktreeId,
+                    commandName: input.commandName,
+                    cause: error,
+                  }),
+                ),
+          ),
+        );
+      const sliced = sliceCommandLogLines(tail.excerpt, tail.truncated, requestedTail);
+      return {
+        ...metadata,
+        lines: sliced.lines,
+        truncated: sliced.truncated,
+      } satisfies CommandLogsOutput;
     }),
     run: Effect.fn('CommandService.run')(function* (input) {
       return yield* withCommandLock(input, runCommand(input));
@@ -657,6 +725,11 @@ export class CommandService extends Context.Service<
       readonly worktreeId: number;
       readonly commandName: string;
     }) => Effect.Effect<CommandLogMetadataOutput, CommandServiceError>;
+    readonly readLogs: (input: {
+      readonly worktreeId: number;
+      readonly commandName: string;
+      readonly tail?: number | undefined;
+    }) => Effect.Effect<CommandLogsOutput, CommandServiceError>;
     readonly run: (input: {
       readonly worktreeId: number;
       readonly commandName: string;

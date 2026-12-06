@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Layer } from 'effect';
+import { Context, Data, Effect, Layer, Result } from 'effect';
 
 import { type Incarnation, ptyIncarnation } from '../../harnesses/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
@@ -6,7 +6,7 @@ import { DatabaseError } from '../../platform/persistence/index.js';
 import { terminalShellCommand } from '../../platform/process/index.js';
 import { PtyService, type PtyLaunchError } from '../../pty-processes/index.js';
 import { SessionLifecycle } from '../sessions/lifecycle.js';
-import type { TerminalSessionRow } from '../sessions/types.js';
+import type { StopUnlessPlacedOutcome, TerminalSessionRow } from '../sessions/types.js';
 import { TerminalSessionRepository } from './repository.js';
 
 export interface TerminalSessionEnsureActiveOptions {
@@ -124,6 +124,21 @@ const make = Effect.gen(function* () {
         return session.activePtyProcessId;
       },
     ),
+    stopUnlessPlaced: Effect.fn('TerminalSessionService.stopUnlessPlaced')(function* (input) {
+      return yield* lifecycle.withRestoreLock(
+        { kind: 'terminal_session', sessionId: input.terminalSessionId },
+        Effect.gen(function* () {
+          const placement = yield* repository.findPlacement(input.terminalSessionId);
+          if (placement) return { kind: 'placed', ...placement } as const;
+          const stopped = yield* pty
+            .terminate({ ptyProcessId: input.ptyProcessId, gracefulTimeoutMs: 1_000 })
+            .pipe(Effect.result);
+          return Result.isSuccess(stopped)
+            ? ({ kind: 'stopped' } as const)
+            : ({ kind: 'stop_failed', cause: stopped.failure } as const);
+        }),
+      );
+    }),
   });
 });
 
@@ -144,6 +159,10 @@ export class TerminalSessionService extends Context.Service<
     readonly activePtyProcessId: (
       terminalSessionId: number,
     ) => Effect.Effect<number, DatabaseError | TerminalSessionError>;
+    readonly stopUnlessPlaced: (input: {
+      readonly terminalSessionId: number;
+      readonly ptyProcessId: number;
+    }) => Effect.Effect<StopUnlessPlacedOutcome, DatabaseError>;
   }
 >()('isagi/runtime/environment/TerminalSessionService') {
   static readonly layerNoDeps = Layer.effect(TerminalSessionService, make);

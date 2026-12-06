@@ -4,7 +4,9 @@ import {
   commandLogStreamOutputMessageSchema,
   commandActionOutputSchema,
   commandLogMetadataOutputSchema,
+  commandLogsOutputSchema,
   worktreeCommandActionInputSchema,
+  worktreeCommandLogsQuerySchema,
   worktreeCommandQuerySchema,
   worktreeCommandsOutputSchema,
   worktreeCommandsRouteParamsSchema,
@@ -34,6 +36,15 @@ export const commandsEndpoints = {
     params: worktreeCommandsRouteParamsSchema,
     query: worktreeCommandQuerySchema,
     output: commandLogMetadataOutputSchema,
+    errors: worktreeCommandsApiErrorSchema,
+  },
+  logs: {
+    id: 'commands.logs',
+    method: 'GET',
+    path: '/worktrees/:worktreeId/commands/logs',
+    params: worktreeCommandsRouteParamsSchema,
+    query: worktreeCommandLogsQuerySchema,
+    output: commandLogsOutputSchema,
     errors: worktreeCommandsApiErrorSchema,
   },
   run: {
@@ -76,6 +87,13 @@ export const commandsEndpoints = {
     typeof worktreeCommandsApiErrorSchema,
     typeof worktreeCommandsRouteParamsSchema,
     typeof worktreeCommandQuerySchema
+  >;
+  readonly logs: ApiEndpoint<
+    undefined,
+    typeof commandLogsOutputSchema,
+    typeof worktreeCommandsApiErrorSchema,
+    typeof worktreeCommandsRouteParamsSchema,
+    typeof worktreeCommandLogsQuerySchema
   >;
   readonly run: ApiEndpoint<
     typeof worktreeCommandActionInputSchema,

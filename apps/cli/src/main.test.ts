@@ -122,7 +122,7 @@ test('every failure is one error document under --json, and two stderr lines wit
     { argv: ['workflows', 'runs', 'show', '1', '2'], code: 'cli_usage_invalid', exit: 2 },
     { argv: ['workflows', 'runs'], code: 'cli_usage_invalid', exit: 2 },
     { argv: [], code: 'cli_usage_invalid', exit: 2 },
-    { argv: ['workflows', 'list', '--surface', '3'], code: 'cli_usage_invalid', exit: 2 },
+    { argv: ['panes', 'start', '7'], code: 'cli_usage_invalid', exit: 2 },
     { argv: ['workflows', 'runs', 'list'], code: 'runtime_unconfigured', exit: 1, env: {} },
     {
       argv: ['workflows', 'runs', 'list'],
@@ -174,10 +174,13 @@ test('a usage error names the closest command, the help to run, and the valid na
         'show',
         'structure',
         'events',
+        'wait',
+        'advance',
         'pause',
         'resume',
         'retry',
         'cancel',
+        'dismiss',
       ],
     },
   });
@@ -226,15 +229,26 @@ test('a usage error names the closest command, the help to run, and the valid na
   ]);
 });
 
-test('an old root spelling is an unknown command pointing at isagi workflows', async () => {
+test('an old root spelling is an unknown command pointing at all client namespaces', async () => {
   for (const argv of [['runs', 'list'], ['checkpoints', 'show', '5'], []]) {
     const error = errorDocument((await runIsagi([...argv, '--json'])).stdout);
     assert.equal(error.code, 'cli_usage_invalid');
     assert.ok(
-      error.recovery.endsWith('Client commands live under `isagi workflows`.'),
+      error.recovery.endsWith(
+        'Client commands live under `isagi workflows`, `isagi workspace`, `isagi projects`, `isagi worktrees`, `isagi commands`, `isagi surfaces`, and `isagi panes`.',
+      ),
       error.recovery,
     );
-    assert.deepEqual(error.context.validCommands, ['serve', 'workflows']);
+    assert.deepEqual(error.context.validCommands, [
+      'serve',
+      'workflows',
+      'workspace',
+      'projects',
+      'worktrees',
+      'commands',
+      'surfaces',
+      'panes',
+    ]);
   }
 });
 
@@ -262,8 +276,7 @@ test('an API failure keeps its code and lifts its reason, request id and data', 
     error: {
       code: 'workflow_rejected',
       message: 'Run 9 does not exist.',
-      recovery:
-        'Read `reason` and `data` for what the runtime refused; correct the request, or report `requestId`.',
+      recovery: 'Run `isagi workflows runs list --json` to find a valid run ID.',
       context: { endpointId: 'workflows.getRun', runtimeUrl: envRuntimeUrl },
       reason: 'workflow_run_not_found',
       requestId: 'req-9',
@@ -275,7 +288,7 @@ test('an API failure keeps its code and lifts its reason, request id and data', 
   assert.equal(plain.stdout, '');
   assert.equal(
     plain.stderr,
-    'isagi: workflow_rejected (workflow_run_not_found): Run 9 does not exist.\n  Read `reason` and `data` for what the runtime refused; correct the request, or report `requestId`.\n',
+    'isagi: workflow_rejected (workflow_run_not_found): Run 9 does not exist.\n  Run `isagi workflows runs list --json` to find a valid run ID.\n',
   );
 });
 
@@ -530,9 +543,22 @@ test('serve without a runtime entry is a defect, not a user error', async () => 
 
 test('every command that is not composed issues exactly one request', async () => {
   const composed = new Set([
-    // Origin resolution reads the workspace snapshot unless --worktree and --surface are given.
+    // Polling command.
+    'workflows runs wait',
+    // Target/origin resolution reads the workspace snapshot unless explicit target flags are given.
     'workflows list',
     'workflows runs launch',
+    'worktrees branches',
+    'worktrees open',
+    'worktrees setup preflight',
+    'worktrees setup trust',
+    'commands list',
+    'commands run',
+    'commands stop',
+    'commands restart',
+    'commands logs',
+    'surfaces create',
+    'panes split',
   ]);
   for (const [command, rest] of Object.entries(minimalCommandLines)) {
     if (composed.has(command)) continue;

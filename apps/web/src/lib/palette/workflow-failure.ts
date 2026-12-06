@@ -179,9 +179,9 @@ export interface WorkflowLaunchDeps {
   readonly awaitPrepared: (runId: number) => Promise<WorkflowRunSummary>;
   /**
    * Called only when the environment was actually prepared, so a failed launch is not offered back
-   * at the top of the palette.
+   * at the top of the palette and UI navigation runs only for prepared runs.
    */
-  readonly onPrepared?: ((runId: number) => void) | undefined;
+  readonly onPrepared?: ((summary: WorkflowRunSummary) => void | Promise<void>) | undefined;
 }
 
 /**
@@ -261,14 +261,21 @@ async function runOutcome(runId: number, deps: WorkflowLaunchDeps): Promise<Comm
  * One mapping from a prepared (or not) run to what the palette shows, used by both the launch and
  * every Retry after it — which is what lets a retry that fails again offer Retry again.
  */
-function preparationOutcome(summary: WorkflowRunSummary, deps: WorkflowLaunchDeps): CommandOutcome {
+async function preparationOutcome(
+  summary: WorkflowRunSummary,
+  deps: WorkflowLaunchDeps,
+): Promise<CommandOutcome> {
   const failedPreparing = summary.status === 'failed' && summary.error?.stage === 'environment';
   // The first status after `preparing` is what `awaitPrepared` returns, so `cancelled` here means
   // the run was cancelled while its environment was still being prepared.
   const cancelledPreparing = summary.status === 'cancelled';
 
   if (!failedPreparing && !cancelledPreparing) {
-    deps.onPrepared?.(summary.runId);
+    try {
+      await deps.onPrepared?.(summary);
+    } catch {
+      // Post-preparation navigation and recents recording are best-effort; never block closing.
+    }
     return { kind: 'close' };
   }
 

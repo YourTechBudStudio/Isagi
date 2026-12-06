@@ -33,6 +33,20 @@ test('runtime events websocket streams published events through the contract pat
         }),
       );
       assert.deepEqual(await takeMessage(ws), event);
+
+      const workspaceEvent: RuntimeEvent = {
+        id: 'evt_workspace_1',
+        type: 'workspace_changed',
+        occurredAt: '2026-12-05T17:00:00.000Z',
+        payload: {},
+      };
+      await runtime.runPromise(
+        Effect.gen(function* () {
+          const eventBus = yield* RuntimeEvents;
+          yield* eventBus.publish(workspaceEvent);
+        }),
+      );
+      assert.deepEqual(await takeMessage(ws), workspaceEvent);
     } finally {
       ws.terminate();
     }
@@ -345,6 +359,20 @@ test('runtime events websocket streams a suspended command_changed through the c
         }),
       );
       assert.deepEqual(await takeMessage(ws), event);
+
+      const workspaceEvent: RuntimeEvent = {
+        id: 'evt_workspace_1',
+        type: 'workspace_changed',
+        occurredAt: '2026-12-05T17:00:00.000Z',
+        payload: {},
+      };
+      await runtime.runPromise(
+        Effect.gen(function* () {
+          const eventBus = yield* RuntimeEvents;
+          yield* eventBus.publish(workspaceEvent);
+        }),
+      );
+      assert.deepEqual(await takeMessage(ws), workspaceEvent);
     } finally {
       ws.terminate();
     }

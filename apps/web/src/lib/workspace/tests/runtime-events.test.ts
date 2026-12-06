@@ -20,7 +20,7 @@ import {
 } from '../../state/testing.js';
 import { commandLogMetadataAtom, surfaceDetailAtom, worktreeCommandsAtom } from '../queries.js';
 import { handleRuntimeEvent } from '../runtime-events.js';
-import { activePaneBySurfaceAtom, activeSurfaceByWorktreeAtom } from '../store.js';
+import { activePaneBySurfaceAtom, activeSurfaceByWorktreeAtom, selectionAtom } from '../store.js';
 import { terminalFactsAtom } from '../terminal-presentation/facts.js';
 import { attachedRunsAtom, workflowEventsAtom, workflowRunAtom } from '../workflow/queries.js';
 import {
@@ -61,6 +61,24 @@ function recordInvalidations(registry: AtomRegistry.AtomRegistry) {
   }
   return fired;
 }
+
+test('workspace_changed invalidates workspace only and preserves local selection and focus', async (t) => {
+  const initialSelection = { kind: 'worktree' as const, projectId: 1, worktreeId: 2 };
+  const { registry, refreshed, apply } = eventSession(t, {
+    initialValues: [
+      [selectionAtom, initialSelection],
+      [activeSurfaceByWorktreeAtom, { 2: 3 }],
+      [activePaneBySurfaceAtom, { 3: 4 }],
+    ],
+  });
+
+  await apply(workspaceChangedEvent());
+
+  assert.deepEqual(refreshed, [keys.workspace]);
+  assert.deepEqual(registry.get(selectionAtom), initialSelection);
+  assert.deepEqual(registry.get(activeSurfaceByWorktreeAtom), { 2: 3 });
+  assert.deepEqual(registry.get(activePaneBySurfaceAtom), { 3: 4 });
+});
 
 test('runtime session change events invalidate workspace and targeted surface queries', async (t) => {
   const { refreshed, apply } = eventSession(t);
@@ -360,6 +378,7 @@ const declaredRefreshes = {
     refreshes: [],
   },
   editor_context_changed: { event: editorContextChangedEvent(), refreshes: [keys.surface(3)] },
+  workspace_changed: { event: workspaceChangedEvent(), refreshes: [keys.workspace] },
 } satisfies {
   readonly [Type in RuntimeEvent['type']]: {
     readonly event: Extract<RuntimeEvent, { readonly type: Type }>;
@@ -447,6 +466,15 @@ function attentionSource() {
     source: { kind: 'agent_session', id: 1 },
     attention: 'working',
   } as const;
+}
+
+function workspaceChangedEvent() {
+  return {
+    id: 'evt_test_workspace_changed',
+    type: 'workspace_changed',
+    occurredAt: '2026-06-12T00:00:00.000Z',
+    payload: {},
+  } satisfies RuntimeEvent;
 }
 
 function editorContextChangedEvent() {

@@ -26,7 +26,11 @@ import type {
 
 import { CommandService } from '../commands/index.js';
 import { AgentSessionService, SurfaceService } from '../environment/index.js';
-import { InternalEvents } from '../platform/events/index.js';
+import {
+  InternalEvents,
+  nextRuntimeEventEnvelope,
+  RuntimeEvents,
+} from '../platform/events/index.js';
 import { Git, type GitCommandError } from '../platform/git/index.js';
 import type { DatabaseError } from '../platform/persistence/index.js';
 import { ProjectRepository } from '../projects/index.js';
@@ -67,6 +71,14 @@ import { worktreeOpen } from './worktree-open.js';
 const make = Effect.gen(function* () {
   const repository = yield* ProjectRepository;
   const surfaces = yield* SurfaceService;
+  const runtimeEvents = yield* RuntimeEvents;
+
+  const emitWorkspaceChanged = () =>
+    runtimeEvents.publish({
+      ...nextRuntimeEventEnvelope(),
+      type: 'workspace_changed',
+      payload: {},
+    });
 
   const get = Effect.gen(function* () {
     const projects = yield* repository.listProjects;
@@ -88,22 +100,32 @@ const make = Effect.gen(function* () {
     publishRestoredActivation: context.publishRestoredActivation,
     getActiveContext: context.getActiveContext,
     setActiveContext: context.setActiveContext,
-    registerProject: lifecycle.registerProject,
-    relocateProject: lifecycle.relocateProject,
-    deleteProject: lifecycle.deleteProject,
-    moveProjectOrder: lifecycle.moveProjectOrder,
-    moveWorktreeOrder: lifecycle.moveWorktreeOrder,
-    reconcileWorkspace: reconcile.reconcileWorkspace,
+    registerProject: (input) =>
+      lifecycle.registerProject(input).pipe(Effect.tap(emitWorkspaceChanged)),
+    relocateProject: (input) =>
+      lifecycle.relocateProject(input).pipe(Effect.tap(emitWorkspaceChanged)),
+    deleteProject: (projectId) =>
+      lifecycle
+        .deleteProject(projectId)
+        .pipe(Effect.tap((output) => (output.deleted ? emitWorkspaceChanged() : Effect.void))),
+    moveProjectOrder: (input) =>
+      lifecycle.moveProjectOrder(input).pipe(Effect.tap(emitWorkspaceChanged)),
+    moveWorktreeOrder: (input) =>
+      lifecycle.moveWorktreeOrder(input).pipe(Effect.tap(emitWorkspaceChanged)),
+    reconcileWorkspace: (input) =>
+      reconcile.reconcileWorkspace(input).pipe(Effect.tap(emitWorkspaceChanged)),
     listProjectBranches: open.listProjectBranches,
     preflightWorktreeSetup: open.preflightWorktreeSetup,
     trustWorktreeSetup: open.trustWorktreeSetup,
-    openWorktree: open.openWorktree,
-    createDetachedWorktree: open.createDetachedWorktree,
+    openWorktree: (input) => open.openWorktree(input).pipe(Effect.tap(emitWorkspaceChanged)),
+    createDetachedWorktree: (input) =>
+      open.createDetachedWorktree(input).pipe(Effect.tap(emitWorkspaceChanged)),
     checkNewDirectory: open.checkNewDirectory,
     preflightWorktreeCreation: open.preflightWorktreeCreation,
     runWorktreeSetup: open.runWorktreeSetup,
     preflightDeleteWorktree: deletion.preflightDeleteWorktree,
-    deleteWorktree: deletion.deleteWorktree,
+    deleteWorktree: (input) =>
+      deletion.deleteWorktree(input).pipe(Effect.tap(emitWorkspaceChanged)),
   });
 });
 
@@ -217,6 +239,7 @@ export class WorkspaceService extends Context.Service<WorkspaceService, Workspac
       InternalEvents.layer,
       ProjectRepository.layer,
       PtyService.layer,
+      RuntimeEvents.layer,
       SurfaceService.layer,
       WorktreeDeleteDiagnosticsReader.layer,
       WorktreeSetupRepository.layer,

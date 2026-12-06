@@ -65,9 +65,10 @@ export const openEditor = Effect.fnUntraced(function* (
     editorContextId: number,
     surfaceId: number,
   ) {
-    // Pane, binding, and focus commit together, as below. A surface that
-    // gained a pane since the check above is refused with nothing written,
-    // and the context stays unplaced for a later open to place.
+    // Pane and binding commit together, as below. Focus is owned by the client
+    // via explicit `setWorktreeEnvironmentFocus`. A surface that gained a pane
+    // since the check above is refused with nothing written, and the context
+    // stays unplaced for a later open to place.
     const started = yield* repository.startSurfacePane({
       surfaceId,
       titleBase: 'Editor',
@@ -97,10 +98,10 @@ export const openEditor = Effect.fnUntraced(function* (
   });
 
   const placeInNewSurface = Effect.fnUntraced(function* (editorContextId: number) {
-    // Surface, pane, binding, and focus commit together. If this fails the
-    // context is simply left unplaced, which is a normal repairable state a
-    // later open resolves through the branch above; what must never happen
-    // is a committed surface holding a sessionless editor pane.
+    // Surface, pane, and binding commit together without writing focus. If this
+    // fails the context is simply left unplaced, which is a normal repairable
+    // state a later open resolves through the branch above; what must never
+    // happen is a committed surface holding a sessionless editor pane.
     const created = yield* repository.createSinglePaneSurface({
       worktreeId,
       titleBase: 'Editor',

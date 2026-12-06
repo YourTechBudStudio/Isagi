@@ -6,6 +6,7 @@ import {
 import type { ApiEndpoint } from '../api/types.js';
 import {
   agentSessionRouteParamsSchema,
+  createPaneOutputSchema,
   createSurfaceInputSchema,
   createSurfaceOutputSchema,
   deletePaneOutputSchema,
@@ -107,7 +108,7 @@ export const surfacesEndpoints = {
     path: '/worktrees/:worktreeId/pane-splits',
     params: worktreeEnvironmentFocusRouteParamsSchema,
     body: splitPaneInputSchema,
-    output: createSurfaceOutputSchema,
+    output: createPaneOutputSchema,
     errors: surfaceApiErrorSchema,
   },
   startPane: {
@@ -116,7 +117,7 @@ export const surfacesEndpoints = {
     path: '/surfaces/:surfaceId/panes',
     params: surfaceRouteParamsSchema,
     body: startPaneInputSchema,
-    output: createSurfaceOutputSchema,
+    output: createPaneOutputSchema,
     errors: surfaceApiErrorSchema,
   },
   setSplitWeights: {
@@ -194,13 +195,13 @@ export const surfacesEndpoints = {
   >;
   readonly splitPane: ApiEndpoint<
     typeof splitPaneInputSchema,
-    typeof createSurfaceOutputSchema,
+    typeof createPaneOutputSchema,
     typeof surfaceApiErrorSchema,
     typeof worktreeEnvironmentFocusRouteParamsSchema
   >;
   readonly startPane: ApiEndpoint<
     typeof startPaneInputSchema,
-    typeof createSurfaceOutputSchema,
+    typeof createPaneOutputSchema,
     typeof surfaceApiErrorSchema,
     typeof surfaceRouteParamsSchema
   >;

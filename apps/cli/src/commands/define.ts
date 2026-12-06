@@ -72,15 +72,19 @@ export function clientCommand<const Config extends Command.Command.Config>(
     readonly examples: Examples;
     readonly config: Config;
     readonly stdout?: 'raw';
-    /** `[a, b]`: giving `a` requires `b` (config keys of optional flags). */
+    /** `[a, b]`: giving `a` requires `b` (config keys of optional or boolean flags). */
     readonly requires?: ReadonlyArray<readonly [keyof Config & string, keyof Config & string]>;
+    /** Each group requires exactly one of its listed flags to be given. */
+    readonly oneOf?: ReadonlyArray<ReadonlyArray<keyof Config & string>>;
+    /** Optional nested subcommands attached directly under this leaf command. */
+    readonly subcommands?: ReadonlyArray<CommandNode>;
     readonly run: (
       args: Command.Command.Config.Infer<Config>,
     ) => Effect.Effect<unknown, CliFailure, RuntimeClient | CliContext>;
   },
 ): CommandNode {
   const stdout = spec.stdout ?? 'json';
-  const command = Command.make(
+  const baseCommand = Command.make(
     verb,
     { ...spec.config, runtimeUrl: runtimeUrlFlag },
     (args): Effect.Effect<void, CliFailure, CommandRunner> => {
@@ -94,6 +98,31 @@ export function clientCommand<const Config extends Command.Command.Config>(
               context: { flag, requires },
               recovery: `Add ${requires} too, or drop ${flag}.`,
             });
+          }
+        }
+        for (const groupKeys of spec.oneOf ?? []) {
+          const givenKeys = groupKeys.filter((key) => isGiven(values[key]));
+          const allFlags = groupKeys.map((key) => `--${kebab(key)}`);
+          if (givenKeys.length === 0) {
+            return yield* CliFailure.of(
+              'cli_usage_invalid',
+              `Pass one of ${allFlags.join(', ')}.`,
+              {
+                context: { flags: allFlags },
+                recovery: `Add one of ${allFlags.join(', ')}.`,
+              },
+            );
+          }
+          if (givenKeys.length > 1) {
+            const givenFlags = givenKeys.map((key) => `--${kebab(key)}`);
+            return yield* CliFailure.of(
+              'cli_usage_invalid',
+              `Pass only one of ${givenFlags.join(', ')}.`,
+              {
+                context: { flags: givenFlags },
+                recovery: `Keep only one of ${givenFlags.join(', ')}.`,
+              },
+            );
           }
         }
         yield* CommandRunner.use((runner) =>
@@ -115,7 +144,20 @@ export function clientCommand<const Config extends Command.Command.Config>(
     Command.withShortDescription(spec.summary),
     Command.withExamples(spec.examples),
   );
-  return { command, catalog: [{ path: [verb], stdout }] };
+  const subcommands = spec.subcommands ?? [];
+  const command =
+    subcommands.length === 0
+      ? baseCommand
+      : baseCommand.pipe(Command.withSubcommands(subcommands.map((node) => node.command)));
+  return {
+    command,
+    catalog: [
+      { path: [verb], stdout },
+      ...subcommands.flatMap((node) =>
+        node.catalog.map((entry) => ({ path: [verb, ...entry.path], stdout: entry.stdout })),
+      ),
+    ],
+  };
 }
 
 /** A group: leaves and nested groups under one word. Without a command after it, a usage error. */
@@ -145,7 +187,9 @@ export function group(
 }
 
 function isGiven(value: unknown): boolean {
-  return Option.isOption(value) ? Option.isSome(value) : value !== undefined;
+  if (Option.isOption(value)) return Option.isSome(value);
+  if (typeof value === 'boolean') return value;
+  return value !== undefined;
 }
 
 function kebab(key: string): string {

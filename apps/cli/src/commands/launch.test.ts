@@ -1,6 +1,6 @@
 /**
- * `workflows list` and `workflows runs launch`: origin resolution from the current directory, explicit origin
- * flags, placement and inputs.
+ * `workflows list` and `workflows runs launch`: origin resolution from the current directory, explicit
+ * `--origin` JSON/@file validation, placement and inputs.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -73,9 +73,9 @@ test('the origin is the longest worktree prefix of the cwd, with that worktreeâ€
   assert.deepEqual(onlyJsonDocument(outside.stdout), {
     error: {
       code: 'origin_unresolved',
-      message: `${join(setup.root, 'repo-other')} is not inside any worktree Isagi knows; pass --worktree.`,
+      message: `${join(setup.root, 'repo-other')} is not inside any worktree Isagi knows; pass an explicit target flag.`,
       recovery:
-        'Pass --worktree with the origin worktree id (and --surface if the origin needs one).',
+        'Run from inside a registered worktree, or pass the explicit target flag (--project, --worktree, or --origin). Run `isagi workspace show --json` to list project and worktree IDs.',
       context: {
         cwd: join(setup.root, 'repo-other'),
         runtimeUrl: { value: 'http://127.0.0.1:4100/', source: 'env', name: 'ISAGI_RUNTIME_URL' },
@@ -96,37 +96,35 @@ test('a worktree without a focused surface is an origin with no surface', async 
   assert.ok(setup.runtime.calls.some((call) => call.endpointId === 'workflows.start'));
 });
 
-test('--worktree alone is an origin with no surface', async () => {
+test('--origin defaults omitted surfaceId to null and skips the workspace snapshot', async () => {
   const setup = workspace();
-  const run = await runIsagi(['workflows', 'list', '--worktree', '10', '--json'], {
+  const run = await runIsagi(['workflows', 'list', '--origin', '{"worktreeId":10}', '--json'], {
     runtime: setup.runtime,
     cwd: setup.feature,
   });
   assert.equal(run.code, 0, run.stdout);
+  assert.deepEqual(
+    setup.runtime.calls.map((call) => call.endpointId),
+    ['workflows.descriptors'],
+  );
   assert.deepEqual(setup.runtime.calls[0]!.args, [{ origin: { worktreeId: 10, surfaceId: null } }]);
 });
 
-test('explicit --worktree and --surface win over the cwd and skip the snapshot', async () => {
+test('explicit --origin (inline or @file) carries full launch origin and skips the snapshot', async () => {
   const setup = workspace();
+  writeFileSync(
+    join(setup.feature, 'origin.json'),
+    JSON.stringify({ worktreeId: 10, surfaceId: 5, paneId: 9, agentSessionId: 12 }),
+  );
   const run = await runIsagi(
-    [
-      'workflows',
-      'runs',
-      'launch',
-      'implement-story',
-      '--worktree',
-      '10',
-      '--surface',
-      '5',
-      '--json',
-    ],
+    ['workflows', 'runs', 'launch', 'implement-story', '--origin', '@origin.json', '--json'],
     { runtime: setup.runtime, cwd: setup.feature },
   );
   assert.equal(run.code, 0, run.stdout);
   assert.deepEqual(onlyJsonDocument(run.stdout), {
     runId: 77,
     workflowKey: 'implement-story',
-    origin: { worktreeId: 10, surfaceId: 5 },
+    origin: { worktreeId: 10, surfaceId: 5, paneId: 9, agentSessionId: 12 },
     placement: null,
   });
   assert.deepEqual(
@@ -134,8 +132,33 @@ test('explicit --worktree and --surface win over the cwd and skip the snapshot',
     ['workflows.start'],
   );
   assert.deepEqual(setup.runtime.calls[0]!.args, [
-    { workflowKey: 'implement-story', origin: { worktreeId: 10, surfaceId: 5 } },
+    {
+      workflowKey: 'implement-story',
+      origin: { worktreeId: 10, surfaceId: 5, paneId: 9, agentSessionId: 12 },
+    },
   ]);
+});
+
+test('invalid --origin fails locally with exit 2 (cli_usage_invalid) before any request', async () => {
+  for (const raw of [
+    '{not json',
+    '[1,2]',
+    '{}',
+    '{"worktreeId":0}',
+    '{"worktreeId":"abc"}',
+    '{"worktreeId":1,"surfaceId":"bad"}',
+    '@missing-origin.json',
+  ]) {
+    const setup = workspace();
+    const run = await runIsagi(['workflows', 'list', '--origin', raw, '--json'], {
+      runtime: setup.runtime,
+      cwd: setup.feature,
+    });
+    assert.equal(run.code, 2, raw);
+    const { error } = onlyJsonDocument(run.stdout) as { error: { code: string } };
+    assert.equal(error.code, 'cli_usage_invalid', raw);
+    assert.deepEqual(setup.runtime.calls, [], raw);
+  }
 });
 
 test('launch sends inputs from a file and echoes the requested placement', async () => {
@@ -196,7 +219,7 @@ test('invalid, non-object or unreadable --inputs is a usage error before any req
   }
 });
 
-test("the runtime's own launch rejection passes through unchanged", async () => {
+test("the runtime's own launch rejection passes through with workflow recovery", async () => {
   const setup = workspace();
   const runtime = fakeRuntime({
     'workflows.start': () =>
@@ -219,10 +242,8 @@ test("the runtime's own launch rejection passes through unchanged", async () => 
       'runs',
       'launch',
       'implement-story',
-      '--worktree',
-      '10',
-      '--surface',
-      '5',
+      '--origin',
+      '{"worktreeId":10,"surfaceId":5}',
       '--json',
     ],
     { runtime, cwd: setup.feature },
@@ -232,8 +253,7 @@ test("the runtime's own launch rejection passes through unchanged", async () => 
     error: {
       code: 'workflow_rejected',
       message: 'The origin worktree is not in the checkpoint project.',
-      recovery:
-        'Read `reason` and `data` for what the runtime refused; correct the request, or report `requestId`.',
+      recovery: 'Inspect `reason` and `data`, or run `isagi workflows runs show <runId> --json`.',
       context: {
         endpointId: 'workflows.start',
         runtimeUrl: { value: 'http://127.0.0.1:4100/', source: 'env', name: 'ISAGI_RUNTIME_URL' },

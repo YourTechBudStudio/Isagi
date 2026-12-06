@@ -2,6 +2,7 @@ import { Cause, Context, Effect, Layer } from 'effect';
 
 import type {
   AgentSessionInteraction as AgentSessionInteractionProjection,
+  CreatePaneOutput,
   CreateSurfaceOutput,
   DeletePaneOutput,
   DeleteSurfaceOutput,
@@ -80,6 +81,7 @@ export type SurfaceServiceError = DatabaseError | SurfaceError;
  * exactly the one refusal its contract declares.
  */
 export type MoveSurfaceOrderServiceError = DatabaseError | SurfaceOrderError;
+type PaneBootMode = 'eager' | 'deferred';
 type PaneSessionClaimError =
   | SurfaceServiceError
   | PtyLaunchError
@@ -137,8 +139,56 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const deleteSurface = Effect.fn('SurfaceService.deleteSurface')(function* (surfaceId: number) {
+    const target = yield* loadDeleteTarget(repository, surfaceId);
+    const deps = { repository, pty, eventBus, editors, entityLock, agents, deletionParticipant };
+    // Deleting this surface removes every one of its panes, so the whole
+    // capture is what the lock decision inspects.
+    if (editorContextIdsOfPanes(target.panes.map(({ pane }) => pane)).length === 0)
+      return yield* deleteWholeSurface(deps, target, null);
+    return yield* entityLock.withLock(editorLockKey(target.surface.worktreeId), (held) =>
+      Effect.gen(function* () {
+        const fresh = yield* loadDeleteTargetOrNull(repository, surfaceId);
+        if (!fresh) return emptyDeleteOutput;
+        return yield* deleteWholeSurface(deps, fresh, held);
+      }),
+    );
+  });
+
+  const removeCreatedSurface = (surfaceId: number) =>
+    deleteSurface(surfaceId).pipe(
+      // A compensation guard: whatever this cleanup ends with, the caller's own failure is the one reported.
+      Effect.catchCause((cause) => {
+        const squashed = Cause.squash(cause);
+        if (squashed instanceof SurfaceError && squashed.code === 'surface_not_found') {
+          return Effect.void;
+        }
+        return Effect.logWarning(
+          'Could not remove a surface whose initial session failed to start',
+        ).pipe(
+          Effect.annotateLogs({
+            surfaceId,
+            cause: describeOperationalCause(squashed),
+          }),
+        );
+      }),
+    );
+
+  const createEmptySurface = Effect.fn('SurfaceService.createEmptySurface')(function* (
+    input: CreateEmptySurfaceInput,
+  ) {
+    const titleBase = yield* validateSurfaceTitle(input.titleBase);
+    const output = yield* repository.createEmptySurface({ ...input, titleBase });
+    yield* publishSurfaceChanged(eventBus, {
+      worktreeId: input.worktreeId,
+      surfaceId: output.surfaceId,
+      change: 'created',
+    });
+    return output;
+  });
+
   /**
-   * Compensation for a first pane whose session never started. Best effort:
+   * Compensation for a first or split pane whose session never started. Best effort:
    * the caller is already failing with the cause that matters, and a pane
    * this leaves behind is still closable from its own menu.
    */
@@ -238,32 +288,32 @@ const make = Effect.gen(function* () {
       });
       return output;
     }),
-    deleteSurface: Effect.fn('SurfaceService.deleteSurface')(function* (surfaceId) {
-      const target = yield* loadDeleteTarget(repository, surfaceId);
-      const deps = { repository, pty, eventBus, editors, entityLock, agents, deletionParticipant };
-      // Deleting this surface removes every one of its panes, so the whole
-      // capture is what the lock decision inspects.
-      if (editorContextIdsOfPanes(target.panes.map(({ pane }) => pane)).length === 0)
-        return yield* deleteWholeSurface(deps, target, null);
-      return yield* entityLock.withLock(editorLockKey(target.surface.worktreeId), (held) =>
-        Effect.gen(function* () {
-          const fresh = yield* loadDeleteTargetOrNull(repository, surfaceId);
-          if (!fresh) return emptyDeleteOutput;
-          return yield* deleteWholeSurface(deps, fresh, held);
-        }),
-      );
-    }),
+    deleteSurface,
     deleteSurfacePane,
     createSurface: Effect.fn('SurfaceService.createSurface')(function* (input) {
+      const titleBase = yield* validateSurfaceTitle(
+        input.title ?? (input.initialPane ? titleBaseForInitialPane(input.initialPane) : 'Surface'),
+      );
+      if (!input.initialPane) {
+        const surface = yield* createEmptySurface({ worktreeId: input.worktreeId, titleBase });
+        return {
+          worktreeId: input.worktreeId,
+          surfaceId: surface.surfaceId,
+          paneId: null,
+          title: surface.title,
+          agentSessionId: null,
+          terminalSessionId: null,
+        } satisfies CreateSurfaceOutput;
+      }
       const surface = yield* repository.createSinglePaneSurface({
         worktreeId: input.worktreeId,
-        titleBase: titleBaseForInitialPane(input.initialPane),
+        titleBase,
       });
-      yield* createPaneSession(
+      const claimed = yield* createPaneSession(
         sessionDeps,
         input.worktreeId,
         paneSessionCreateInput(surface.paneId, input.initialPane),
-      );
+      ).pipe(Effect.onError(() => removeCreatedSurface(surface.surfaceId)));
       yield* publishSurfaceChanged(eventBus, {
         worktreeId: input.worktreeId,
         surfaceId: surface.surfaceId,
@@ -274,6 +324,7 @@ const make = Effect.gen(function* () {
         surfaceId: surface.surfaceId,
         paneId: surface.paneId,
         title: surface.title,
+        ...createdSessionIds(claimed),
       } satisfies CreateSurfaceOutput;
     }),
     splitPane: Effect.fn('SurfaceService.splitPane')(function* (input) {
@@ -292,10 +343,18 @@ const make = Effect.gen(function* () {
           surfaceId: target.surface.id,
           paneId: input.split.paneId,
         });
-      yield* createPaneSession(
+      const claimed = yield* createPaneSession(
         sessionDeps,
         input.worktreeId,
         paneSessionCreateInput(split.paneId, input.split.newPane),
+        input.boot,
+      ).pipe(
+        Effect.onError(() =>
+          removeStartedPane({
+            surfaceId: split.surfaceId,
+            paneId: split.paneId,
+          }),
+        ),
       );
       yield* publishSurfaceChanged(eventBus, {
         worktreeId: input.worktreeId,
@@ -307,7 +366,8 @@ const make = Effect.gen(function* () {
         surfaceId: split.surfaceId,
         paneId: split.paneId,
         title: split.title,
-      } satisfies CreateSurfaceOutput;
+        ...createdSessionIds(claimed),
+      } satisfies CreatePaneOutput;
     }),
     startPane: Effect.fn('SurfaceService.startPane')(function* (input) {
       const newPane = input.start.newPane;
@@ -332,10 +392,11 @@ const make = Effect.gen(function* () {
       // that fails the pane is removed again, so the surface goes back to
       // honestly empty (with its start actions) rather than holding a
       // sessionless pane nothing will ever claim.
-      yield* createPaneSession(
+      const claimed = yield* createPaneSession(
         sessionDeps,
         started.worktreeId,
         paneSessionCreateInput(started.paneId, newPane),
+        input.boot,
       ).pipe(
         Effect.onError(() =>
           removeStartedPane({
@@ -354,7 +415,8 @@ const make = Effect.gen(function* () {
         surfaceId: started.surfaceId,
         paneId: started.paneId,
         title: started.title,
-      } satisfies CreateSurfaceOutput;
+        ...createdSessionIds(claimed),
+      } satisfies CreatePaneOutput;
     }),
     setSplitWeights: Effect.fn('SurfaceService.setSplitWeights')(function* (input) {
       const surface = yield* repository.findSurface(input.surfaceId);
@@ -415,16 +477,7 @@ const make = Effect.gen(function* () {
       });
       return output;
     }),
-    createEmptySurface: Effect.fn('SurfaceService.createEmptySurface')(function* (input) {
-      const titleBase = yield* validateSurfaceTitle(input.titleBase);
-      const output = yield* repository.createEmptySurface({ ...input, titleBase });
-      yield* publishSurfaceChanged(eventBus, {
-        worktreeId: input.worktreeId,
-        surfaceId: output.surfaceId,
-        change: 'created',
-      });
-      return output;
-    }),
+    createEmptySurface,
     setWorktreeEnvironmentFocus: Effect.fn('SurfaceService.setWorktreeEnvironmentFocus')(
       function* (input) {
         return yield* setWorktreeEnvironmentFocus(repository, input);
@@ -495,17 +548,22 @@ interface SurfaceServiceShape {
   }) => Effect.Effect<DeletePaneOutput, SurfaceServiceError>;
   readonly createSurface: (input: {
     readonly worktreeId: number;
-    readonly initialPane: PaneSessionSpec;
+    readonly initialPane?: PaneSessionSpec | undefined;
+    readonly title?: string | undefined;
   }) => Effect.Effect<CreateSurfaceOutput, PaneSessionClaimError>;
   readonly splitPane: (input: {
     readonly worktreeId: number;
     readonly split: SplitPaneInput;
-  }) => Effect.Effect<CreateSurfaceOutput, PaneSessionClaimError>;
+    /** Internal-only: HTTP routes always omit (defaulting to `'eager'`). Workflow `spawnAgentSession` passes `'deferred'`. */
+    readonly boot?: PaneBootMode | undefined;
+  }) => Effect.Effect<CreatePaneOutput, PaneSessionClaimError>;
   /** Starts the first pane of an empty surface. A surface that has panes is refused. */
   readonly startPane: (input: {
     readonly surfaceId: number;
     readonly start: StartPaneInput;
-  }) => Effect.Effect<CreateSurfaceOutput, PaneSessionClaimError>;
+    /** Internal-only: HTTP routes always omit (defaulting to `'eager'`). Workflow `spawnAgentSession` passes `'deferred'`. */
+    readonly boot?: PaneBootMode | undefined;
+  }) => Effect.Effect<CreatePaneOutput, PaneSessionClaimError>;
   readonly setSplitWeights: (input: {
     readonly surfaceId: number;
     readonly weights: SetSplitWeightsInput;
@@ -521,7 +579,7 @@ interface SurfaceServiceShape {
   readonly createSinglePaneSurface: (
     input: CreateSinglePaneSurfaceInput,
   ) => Effect.Effect<CreateSinglePaneSurfaceOutput, SurfaceServiceError>;
-  /** A surface with no panes yet, focused. Its first pane is started with `startPane`. */
+  /** A surface with no panes yet. Its first pane is started with `startPane`. */
   readonly createEmptySurface: (
     input: CreateEmptySurfaceInput,
   ) => Effect.Effect<CreateEmptySurfaceOutput, SurfaceServiceError>;
@@ -586,8 +644,20 @@ function paneSessionCreateInput(
   initialPane: PaneSessionSpec,
 ): PaneSessionCreateInput {
   return initialPane.kind === 'agent_session'
-    ? { kind: 'agent_session', paneId, harness: initialPane.harness }
+    ? {
+        kind: 'agent_session',
+        paneId,
+        harness: initialPane.harness,
+        ...(initialPane.model !== undefined ? { model: initialPane.model } : {}),
+        ...(initialPane.effort !== undefined ? { effort: initialPane.effort } : {}),
+      }
     : { kind: 'terminal_session', paneId };
+}
+
+function createdSessionIds(claimed: PaneSessionClaimOutput) {
+  return claimed.session.kind === 'agent_session'
+    ? { agentSessionId: claimed.session.agentSessionId, terminalSessionId: null }
+    : { agentSessionId: null, terminalSessionId: claimed.session.terminalSessionId };
 }
 
 /** What creating or claiming a pane's session reads and writes. */
@@ -604,20 +674,100 @@ const createPaneSession = Effect.fnUntraced(function* (
   deps: PaneSessionDependencies,
   worktreeId: number,
   create: PaneSessionCreateInput,
+  boot: PaneBootMode = 'eager',
 ) {
   const target = yield* loadPaneSessionTarget(deps.repository, worktreeId, create.paneId);
   const session = yield* resolveCreatedSession(deps, worktreeId, target.cwd, create);
+  const bootedPtyProcessId =
+    boot === 'eager'
+      ? yield* bootCreatedSession(deps, worktreeId, target.pane.id, session, create)
+      : null;
   // If the pane was removed meanwhile (its surface closed during startup), the
-  // claim fails and the new, never-started session is left for orphan GC.
+  // claim fails, any eagerly booted unplaced PTY is stopped, and the session row
+  // is left for orphan GC.
   const output = yield* assignPaneSession(deps, {
     worktreeId,
     surfaceId: target.surface.id,
     paneId: target.pane.id,
     session,
-  });
+  }).pipe(
+    Effect.onError(() =>
+      bootedPtyProcessId === null
+        ? Effect.void
+        : stopUnplacedBootedPty(deps, session, bootedPtyProcessId),
+    ),
+  );
   yield* publishReplacedPaneSessionChange(deps.eventBus, target.pane, session);
   return output;
 });
+
+const mapBootSessionError = (
+  error: { readonly code: string; readonly message: string },
+  context: { readonly worktreeId: number; readonly paneId: number; readonly sessionId: number },
+) =>
+  error.code === 'session_not_found'
+    ? Effect.fail(
+        new SurfaceError({
+          code: 'session_not_found',
+          message: error.message,
+          worktreeId: context.worktreeId,
+          paneId: context.paneId,
+          sessionId: context.sessionId,
+        }),
+      )
+    : Effect.die(error);
+
+const bootCreatedSession = Effect.fnUntraced(function* (
+  deps: PaneSessionDependencies,
+  worktreeId: number,
+  paneId: number,
+  session: PlacedSession,
+  create: PaneSessionCreateInput,
+) {
+  const context = { worktreeId, paneId, sessionId: session.sessionId };
+  if (session.kind === 'agent_session') {
+    const launchOptions =
+      create.kind === 'agent_session'
+        ? {
+            ...(create.model !== undefined ? { model: create.model } : {}),
+            ...(create.effort !== undefined ? { effort: create.effort } : {}),
+          }
+        : undefined;
+    return yield* deps.agents
+      .ensureActivePtyProcess(session.sessionId, launchOptions)
+      .pipe(Effect.catchTag('AgentSessionError', (error) => mapBootSessionError(error, context)));
+  }
+  return yield* deps.terminals
+    .ensureActivePtyProcess(session.sessionId)
+    .pipe(Effect.catchTag('TerminalSessionError', (error) => mapBootSessionError(error, context)));
+});
+
+const stopUnplacedBootedPty = (
+  deps: PaneSessionDependencies,
+  session: PlacedSession,
+  ptyProcessId: number,
+) => {
+  const logStopWarning = (cause: unknown) =>
+    Effect.logWarning('Could not stop an unplaced session PTY after bind failure').pipe(
+      Effect.annotateLogs({
+        sessionKind: session.kind,
+        sessionId: session.sessionId,
+        ptyProcessId,
+        cause: describeOperationalCause(cause),
+      }),
+    );
+
+  return (
+    session.kind === 'agent_session'
+      ? deps.agents.stopUnlessPlaced({ agentSessionId: session.sessionId, ptyProcessId })
+      : deps.terminals.stopUnlessPlaced({ terminalSessionId: session.sessionId, ptyProcessId })
+  ).pipe(
+    Effect.flatMap((outcome) =>
+      outcome.kind === 'stop_failed' ? logStopWarning(outcome.cause) : Effect.void,
+    ),
+    Effect.catchCause((cause) => logStopWarning(Cause.squash(cause))),
+  );
+};
 
 const claimPaneSession = Effect.fnUntraced(function* (
   deps: PaneSessionDependencies,
@@ -705,7 +855,7 @@ const assignPaneSession = Effect.fnUntraced(function* (
   // session that moves while the claim waits is seen, not overwritten. So is
   // the agent's controller: displacement and the token it stamps are decided
   // under the same lock a mode switch takes.
-  const { claimed, rejoined, attachToken } = yield* lifecycle.withRestoreLock(
+  const { claimed, attachToken } = yield* lifecycle.withRestoreLock(
     key,
     Effect.gen(function* () {
       // First, so a claim made under an earlier controller has no side effect.
@@ -730,14 +880,14 @@ const assignPaneSession = Effect.fnUntraced(function* (
         sessionKind: input.session.kind,
         sessionId: input.session.sessionId,
       });
-      if (outcome !== 'claimed') return { claimed: outcome, rejoined: rejoin, attachToken: null };
+      if (outcome !== 'claimed') return { claimed: outcome, attachToken: null };
       // A rejoin superseded only a lingering attachment; it never takes the holder's.
       if (rejoin === null) yield* lifecycle.supersedeAttachment(key);
       const token = yield* lifecycle.issueAttachToken(key, {
         expectedIncarnation: rejoin ?? undefined,
         controllerGeneration: generation ?? undefined,
       });
-      return { claimed: 'claimed' as const, rejoined: rejoin, attachToken: token };
+      return { claimed: 'claimed' as const, attachToken: token };
     }),
   );
   if (claimed !== 'claimed')
@@ -751,13 +901,6 @@ const assignPaneSession = Effect.fnUntraced(function* (
       surfaceId: input.surfaceId,
       paneId: input.paneId,
       sessionId: input.session.sessionId,
-    });
-  // Nobody chose this pane when a rejoin happens on its own, so the saved focus stays the user's.
-  if (rejoined === null)
-    yield* repository.setEnvironmentFocus({
-      worktreeId: input.worktreeId,
-      activeSurfaceId: input.surfaceId,
-      activePaneId: input.paneId,
     });
   yield* publishSessionChanged(eventBus, input.session.kind, input.session.sessionId);
 

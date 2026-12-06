@@ -5,11 +5,11 @@ import { join, relative } from 'node:path';
 
 import { Effect, Stream } from 'effect';
 
-import type { DurableSessionIdentity } from '@isagi/shared/contracts';
+import type { DurableSessionIdentity, RuntimeEvent } from '@isagi/shared/contracts';
 
 import type { CommandService } from '../../commands/index.js';
 import type { AgentSessionService, SurfaceService } from '../../environment/index.js';
-import type { InternalEvent, InternalEvents } from '../../platform/events/index.js';
+import type { InternalEvent, InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import type { Git } from '../../platform/git/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
 import type { ProjectRow, WorktreeRow, ProjectRepository } from '../../projects/index.js';
@@ -179,6 +179,7 @@ export const testWorktreeDeleteDiagnostics = worktreeDeleteDiagnosticsWith(
 export const testCommandService = {
   listForWorktree: () => Effect.die('command list is not used by workspace tests'),
   readLogMetadata: () => Effect.die('command log metadata is not used by workspace tests'),
+  readLogs: () => Effect.die('command logs are not used by workspace tests'),
   run: () => Effect.die('command run is not used by workspace tests'),
   stop: () => Effect.die('command stop is not used by workspace tests'),
   restart: () => Effect.die('command restart is not used by workspace tests'),
@@ -212,6 +213,25 @@ export const testInternalEvents = {
   publish: () => Effect.void,
   subscribe: () => Effect.succeed(Stream.never),
 } satisfies InternalEvents['Service'];
+
+export const testRuntimeEvents = {
+  publish: () => Effect.void,
+  subscribe: Effect.succeed(Stream.never),
+} satisfies RuntimeEvents['Service'];
+
+export function recordingRuntimeEvents() {
+  const published: RuntimeEvent[] = [];
+  return {
+    published,
+    service: {
+      publish: (event: RuntimeEvent) =>
+        Effect.sync(() => {
+          published.push(event);
+        }),
+      subscribe: Effect.succeed(Stream.never),
+    } satisfies RuntimeEvents['Service'],
+  };
+}
 
 /** An event bus that keeps what was published, so ordering against the DB cascade is assertable. */
 export function recordingInternalEvents() {

@@ -38,14 +38,11 @@ import { DatabaseError } from '../../platform/persistence/index.js';
 import { PtyService, type PtyLaunchError } from '../../pty-processes/index.js';
 import { SessionLifecycle } from '../sessions/lifecycle.js';
 import { sessionProcessIncarnation } from '../sessions/status.js';
-import type { AgentSessionRow } from '../sessions/types.js';
+import type { AgentSessionRow, StopUnlessPlacedOutcome } from '../sessions/types.js';
 import { AgentSessionInteraction, type AgentControl } from './interaction.js';
 import { AgentSessionRepository } from './repository.js';
 
-export type StopUnlessPlacedOutcome =
-  | { readonly kind: 'placed'; readonly surfaceId: number; readonly paneId: number }
-  | { readonly kind: 'stopped' }
-  | { readonly kind: 'stop_failed'; readonly cause: unknown };
+export type { StopUnlessPlacedOutcome };
 
 export interface AgentSessionEnsureActiveOptions extends HarnessLaunchOptions {
   readonly replaceEphemeralProcess?: boolean | undefined;

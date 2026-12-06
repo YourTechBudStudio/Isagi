@@ -1,20 +1,8 @@
-import { Schema, SchemaTransformation } from 'effect';
+import { Schema } from 'effect';
 
-import { nonEmptyString, positiveInteger } from '../scalars.js';
+import { positiveInteger, queryTextSchema } from '../scalars.js';
 
-/**
- * Shared query vocabulary.
- *
- * The runtime's route decoder turns every all-digit query value into a number before decoding, so a
- * free-text query field must accept that number back as text. Without this a file named `2024` or
- * a scope named `1` would be refused as a type error.
- */
-export const queryTextSchema = Schema.Union([nonEmptyString, Schema.Number]).pipe(
-  Schema.decodeTo(
-    nonEmptyString,
-    SchemaTransformation.transform({ decode: (value) => String(value), encode: (value) => value }),
-  ),
-);
+export { queryTextSchema };
 
 /**
  * Every workflow list pages the same way: rows are ordered by id, and the cursor is the last id the

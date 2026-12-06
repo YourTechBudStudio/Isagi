@@ -14,15 +14,20 @@ export const cliRecovery: Readonly<Record<CliErrorCode, string>> = {
   runtime_response_invalid:
     "Use the `isagi` on PATH inside an Isagi terminal, which matches its runtime's version.",
   origin_unresolved:
-    'Pass --worktree with the origin worktree id (and --surface if the origin needs one).',
+    'Run from inside a registered worktree, or pass the explicit target flag (--project, --worktree, or --origin). Run `isagi workspace show --json` to list project and worktree IDs.',
   filesystem_write_failed:
     'Check `context.path` and `context.errno`, make the destination writable or choose another, then run the command again.',
   runtime_load_failed:
     'Reinstall the package with the Node version you run it with, so its native modules match; other `isagi` commands keep working.',
 };
 
-/** The next step for a runtime API failure, by its envelope code. */
-export function runtimeRecovery(code: string): string {
+export interface RuntimeErrorHintInput {
+  readonly code: string;
+  readonly reason?: string | undefined;
+}
+
+/** The next step for a runtime API failure, by its envelope code and domain reason. */
+export function runtimeRecovery({ code, reason }: RuntimeErrorHintInput): string {
   switch (code) {
     case 'api_route_not_found':
       return "This runtime does not serve that command's route; use the `isagi` on PATH inside an Isagi terminal, which matches its runtime's version.";
@@ -32,7 +37,180 @@ export function runtimeRecovery(code: string): string {
       return 'This runtime has login on. Run `isagi` inside an Isagi terminal or agent, which sets ISAGI_RUNTIME_TOKEN; a plain shell cannot call it. A terminal that outlived a runtime restart needs to be reopened.';
     case 'api_request_parsing_failed':
       return "The runtime refused the request's shape; check the command's flags with `--help`, then report `requestId` if they are right.";
+    case 'api_request_decoding_failed':
+      return 'Check the flag and JSON value formats with `--help` and retry.';
+    case 'worktree_open_rejected':
+      return worktreeOpenRecovery(reason);
+    case 'worktree_setup_rejected':
+      return worktreeSetupRecovery(reason);
+    case 'worktree_delete_rejected':
+      return worktreeDeleteRecovery(reason);
+    case 'worktree_branch_list_rejected':
+      return 'Run `isagi workspace show --json` to verify the Git project ID and status.';
+    case 'project_path_rejected':
+      return projectPathRecovery(reason);
+    case 'project_relocation_rejected':
+      return projectRelocationRecovery(reason);
+    case 'project_delete_rejected':
+    case 'project_operation_rejected':
+      return 'Stop active commands (`isagi commands list --json` -> `isagi commands stop <name>`) and retry.';
+    case 'workspace_reconcile_rejected':
+      return reason === 'project_not_found'
+        ? 'Run `isagi workspace show --json` to check `--project <projectId>`, or omit `--project` to reconcile all projects.'
+        : 'Stop active commands and retry `isagi workspace reconcile --json`.';
+    case 'worktree_commands_rejected':
+      return worktreeCommandsRecovery(reason);
+    case 'surface_rejected':
+      return surfaceRecovery(reason);
+    case 'session_launch_rejected':
+      return sessionLaunchRecovery(reason);
+    case 'workflow_rejected':
+      return workflowRecovery(reason);
+    case 'git_command_failed':
+    case 'runtime_database_failed':
+    case 'runtime_state_file_failed':
+    case 'runtime_data_directory_failed':
+      return 'Check runtime diagnostics in `data` and retry, or report `requestId`.';
     default:
       return 'Read `reason` and `data` for what the runtime refused; correct the request, or report `requestId`.';
+  }
+}
+
+function worktreeOpenRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'setup_trust_required':
+    case 'setup_trust_mismatch':
+      return 'Run `isagi worktrees setup preflight --json` to inspect hooks and hash, then `isagi worktrees setup trust --hash <hash>` (or `--disable`).';
+    case 'setup_config_invalid':
+      return 'Fix worktree setup hooks in `.isagi/config.yaml`, then run `isagi worktrees setup preflight --json`.';
+    case 'branch_not_found':
+    case 'base_ref_not_found':
+    case 'new_branch_requires_base':
+    case 'invalid_branch_name':
+      return 'Run `isagi worktrees branches --json` to inspect branches, or pass `--base <ref>` with a valid branch name.';
+    case 'branch_exists':
+    case 'worktree_exists':
+      return 'Omit `--mode create_new` to adopt the existing branch/worktree, or pick a new branch name.';
+    case 'checkout_path_exists':
+    case 'checkout_path_registered':
+    case 'checkout_parent_unavailable':
+      return 'Run `isagi workspace reconcile --json` or clear the conflicting path on the runtime host, then retry.';
+    default:
+      return 'Run `isagi workspace show --json` to verify the Git project ID and status (or `isagi projects relocate` if missing).';
+  }
+}
+
+function worktreeSetupRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'setup_trust_mismatch':
+      return 'Run `isagi worktrees setup preflight --json` to get the current hash, then retry `isagi worktrees setup trust --hash <hash>`.';
+    case 'setup_not_configured':
+      return 'No setup hooks are configured in `.isagi/config.yaml`; open worktrees directly with `isagi worktrees open <branch>`.';
+    case 'setup_config_invalid':
+      return 'Fix worktree setup hooks in `.isagi/config.yaml`, then re-run `isagi worktrees setup preflight --json`.';
+    default:
+      return 'Run `isagi workspace show --json` to verify the Git project ID and status.';
+  }
+}
+
+function worktreeDeleteRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'dirty_checkout_requires_force':
+      return 'Run `isagi worktrees delete preflight --project <projectId> --worktree <worktreeId> --json` to inspect state, then re-run `isagi worktrees delete --project <projectId> --worktree <worktreeId> --force` to remove a dirty checkout.';
+    case 'root_worktree_not_deletable':
+      return 'Root worktrees cannot be deleted; run `isagi projects delete <projectId>` to remove the project instead.';
+    case 'command_cleanup_failed':
+    case 'pty_teardown_failed':
+      return 'Stop active commands (`isagi commands list --json` -> `isagi commands stop <name>`) and retry `isagi worktrees delete`.';
+    default:
+      return 'Run `isagi workspace show --json` to verify the project and worktree IDs.';
+  }
+}
+
+function projectPathRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'not_repository_root':
+    case 'linked_worktree_checkout':
+    case 'bare_repository':
+      return 'Pass the main Git repository root directory rather than a subdirectory, linked worktree, or bare repository.';
+    default:
+      return 'Pass an existing, readable directory path on the runtime host (run `isagi workspace show --json` to inspect current roots).';
+  }
+}
+
+function projectRelocationRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'project_not_missing':
+      return 'Run `isagi workspace reconcile --json` first; only projects with status `missing` can be relocated.';
+    case 'project_path_already_registered':
+      return 'Run `isagi workspace show --json` to inspect `data.conflictingProjectId` or delete the duplicate project.';
+    default:
+      return 'Run `isagi workspace show --json` to verify the project ID and kind.';
+  }
+}
+
+function worktreeCommandsRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'worktree_not_found':
+      return 'Run `isagi workspace show --json` to find a valid `--worktree <id>`.';
+    case 'command_not_found':
+      return 'Run `isagi commands list --json` to list configured and retained command names for this worktree.';
+    case 'command_config_invalid':
+      return 'Run `isagi commands list --json` to read the `.isagi/config.yaml` diagnostic, fix the config, and retry.';
+    default:
+      return 'Inspect `isagi commands logs <name> --json` for diagnostics, or report `requestId`.';
+  }
+}
+
+function surfaceRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'surface_not_empty':
+      return 'Surface already has panes; run `isagi surfaces show <surfaceId> --json` and use `isagi panes split <paneId> --direction <dir>` instead.';
+    case 'surface_not_found':
+    case 'worktree_not_found':
+      return 'Run `isagi workspace show --json` to list current worktree and surface IDs.';
+    case 'pane_not_found':
+      return 'Run `isagi surfaces show <surfaceId> --json` or `isagi workspace show --json` to verify the pane ID and pass `--worktree <id>` for its owning worktree.';
+    case 'invalid_surface_title':
+      return 'Pass a non-empty surface title between 1 and 80 characters.';
+    default:
+      return 'Run `isagi surfaces show <surfaceId> --json` or `isagi workspace show --json` to inspect current layout state.';
+  }
+}
+
+function sessionLaunchRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'invalid_launch_options':
+      return 'Fix `--model`/`--effort` per `data.diagnostic` (for OpenCode, pass `--model provider/model`, and include `--model` whenever `--effort` is set).';
+    case 'worktree_not_found':
+      return 'Run `isagi workspace show --json` to verify the target worktree.';
+    default:
+      return "Check harness availability/config in the global `config.yaml` under the runtime's data root, or retry with another `--agent <harness>` or `--terminal`.";
+  }
+}
+
+function workflowRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'workflow_run_not_found':
+      return 'Run `isagi workflows runs list --json` to find a valid run ID.';
+    case 'workflow_execution_not_found':
+    case 'workflow_wait_not_found':
+      return 'Run `isagi workflows runs show <runId> --json` to read `run.current.executionId` and active wait state.';
+    case 'workflow_user_input_invalid':
+      return 'Read `run.current.wait.questions` via `isagi workflows runs show <runId> --json` and pass matching `--answers` (omit `--answers` for `user_continue`).';
+    case 'workflow_control_unavailable':
+      return 'Run `isagi workflows runs show <runId> --json` and check `run.controls` (for example, `cancel` a run before `dismiss`).';
+    case 'workflow_surface_busy':
+      return 'Cancel/dismiss `data.activeWorkflowRunId` (`isagi workflows runs cancel` / `dismiss`), or pass `--surface-placement create:<title>`.';
+    case 'unknown_workflow_key':
+      return 'Run `isagi workflows list --json` to see available workflow keys for the origin.';
+    case 'worktree_not_found':
+    case 'surface_not_found':
+    case 'surface_worktree_mismatch':
+    case 'pane_not_found':
+    case 'agent_session_not_on_surface':
+      return 'Run `isagi workspace show --json` or `isagi surfaces show <surfaceId> --json` and correct `--origin` or placement flags.';
+    default:
+      return 'Inspect `reason` and `data`, or run `isagi workflows runs show <runId> --json`.';
   }
 }

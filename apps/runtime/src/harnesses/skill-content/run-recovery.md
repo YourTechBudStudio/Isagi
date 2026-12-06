@@ -1,6 +1,6 @@
 # Run recovery
 
-Controls for a run that is paused, failed or interrupted, in the app or with `isagi workflows runs pause|resume|retry|cancel <run>` ([CLI](cli-investigate-runs.md#controls)). For a run that failed while preparing its worktree or surface, see [Environments](workflow-environments.md#failed-preparation). To design recovery into a workflow, see [Graphs](workflow-graphs.md#nodes-and-routing) and the [Agent turn recipe](workflow-recipes.md#agent-turn).
+Controls for a run that is waiting, paused, failed or interrupted, in the app or with `isagi workflows runs wait|advance|pause|resume|retry|cancel|dismiss <run>` ([CLI](cli-investigate-runs.md#controls)). For a run that failed while preparing its worktree or surface, see [Environments](workflow-environments.md#failed-preparation). To design recovery into a workflow, see [Graphs](workflow-graphs.md#nodes-and-routing) and the [Agent turn recipe](workflow-recipes.md#agent-turn).
 
 ## What is saved
 
@@ -14,7 +14,8 @@ Each node visit is one execution. What its node function returns (`complete` or 
 | Resume | paused | Reloads the latest verified build, re-checks every wait, and continues. |
 | Retry | failed | Reloads the latest verified build and repeats the failed execution as a new one. |
 | Cancel | not finished | Stops the run and best-effort stops headless processes. Agent panes stay open; nothing is undone. |
-| Dismiss (app only) | completed, failed or cancelled | Detaches the run from its surface so another run can use it. |
+| Advance | waiting (`user_continue` or `user_input`) | Answers a user wait (`isagi workflows runs advance <run> --execution <id> [--answers ...]`) so the run continues. |
+| Dismiss | completed, failed or cancelled | Detaches the run from its surface (`isagi workflows runs dismiss <run>`) so another run can use it. |
 
 Resume and Retry refuse, changing nothing, when the latest build no longer fits where the run is parked: every open graph must still be declared, each subgraph link on the path must enter the same graph, and the parked node must exist with the same kind. Finished nodes may change freely. Both need the run's surface, so a dismissed run or one whose surface was deleted cannot continue.
 

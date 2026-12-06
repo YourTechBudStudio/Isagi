@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, Option } from 'effect';
 import type {
   AddProjectOutput,
   ApiError,
+  CreatePaneOutput,
   CreateSurfaceOutput,
   DeletePaneOutput,
   Project,
@@ -58,7 +59,9 @@ const createSurfaceOutput = {
   surfaceId: 42,
   paneId: 7,
   title: 'OpenCode',
-} satisfies CreateSurfaceOutput;
+  agentSessionId: 99,
+  terminalSessionId: null,
+} satisfies CreateSurfaceOutput & CreatePaneOutput;
 
 const originalFetch = globalThis.fetch;
 const clientSettings = {

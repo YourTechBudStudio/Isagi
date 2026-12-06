@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Layer, Option, type Redacted } from 'effect';
+import { Cause, Clock, Effect, Exit, Layer, Option, type Redacted } from 'effect';
 import { CliError, Command } from 'effect/cli';
 import { HttpClient } from 'effect/http';
 
@@ -30,6 +30,8 @@ export interface RunCliOptions {
   readonly runtimeClient?: (target: RuntimeTarget) => Layer.Layer<RuntimeClient>;
   /** Where `serve` finds the runtime. `bin.ts` passes the sibling `index.js`; tests pass a fake. */
   readonly runtimeEntry?: RuntimeEntry;
+  /** Optional `Clock.Clock` override for tests (provided in `runClient` via `Effect.provideService`). */
+  readonly clock?: Clock.Clock | undefined;
 }
 
 /** The runtime client over the platform `fetch`, sending the process token as a bearer when there is one. */
@@ -149,7 +151,11 @@ function runClient(
       env: io.env,
     });
     if (!target.ok) return yield* target.failure;
-    const value = yield* invocation.run.pipe(
+    const runEffect =
+      options.clock === undefined
+        ? invocation.run
+        : invocation.run.pipe(Effect.provideService(Clock.Clock, options.clock));
+    const value = yield* runEffect.pipe(
       Effect.provide(
         Layer.merge(
           (options.runtimeClient ?? httpRuntimeClient)({

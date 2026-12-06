@@ -11,7 +11,7 @@ import { apiEndpoints } from '@isagi/shared/contracts';
 
 import { CommandService } from '../../commands/index.js';
 import { AgentSessionService, SurfaceService } from '../../environment/index.js';
-import { InternalEvents } from '../../platform/events/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { Git } from '../../platform/git/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
 import { ProjectRepository } from '../../projects/index.js';
@@ -30,6 +30,7 @@ import {
   stateFileWithWriteCounter,
   testDataDirectory,
   testInternalEvents,
+  testRuntimeEvents,
   testAgentSessionService,
   testSurfaceService,
   worktree,
@@ -69,6 +70,7 @@ const forbiddenWorktreeSetupRepository = {
 const forbiddenCommands = {
   listForWorktree: () => Effect.die(new Error('commands must not be listed')),
   readLogMetadata: () => Effect.die(new Error('command logs must not be read')),
+  readLogs: () => Effect.die(new Error('command logs must not be read')),
   run: () => Effect.die(new Error('commands must not run')),
   stop: () => Effect.die(new Error('commands must not stop')),
   restart: () => Effect.die(new Error('commands must not restart')),
@@ -143,6 +145,7 @@ function workspaceLayerWith(repository: ProjectRepository['Service']) {
         Layer.succeed(CommandService, forbiddenCommands),
         Layer.succeed(PtyService, forbiddenPty),
         Layer.succeed(InternalEvents, testInternalEvents),
+        Layer.succeed(RuntimeEvents, testRuntimeEvents),
         Layer.succeed(WorktreeDeleteDiagnosticsReader, forbiddenDeleteDiagnostics),
         Layer.succeed(SurfaceService, forbiddenDurableSessions),
         Layer.succeed(AgentSessionService, testAgentSessionService),
@@ -393,6 +396,7 @@ test('a Git project still reaches the work the guard refuses for folders', async
         Layer.succeed(CommandService, forbiddenCommands),
         Layer.succeed(PtyService, forbiddenPty),
         Layer.succeed(InternalEvents, testInternalEvents),
+        Layer.succeed(RuntimeEvents, testRuntimeEvents),
         Layer.succeed(WorktreeDeleteDiagnosticsReader, forbiddenDeleteDiagnostics),
         Layer.succeed(SurfaceService, forbiddenDurableSessions),
         Layer.succeed(AgentSessionService, testAgentSessionService),

@@ -43,21 +43,6 @@ const emptySurface: SurfaceDetail = {
   panes: [],
 };
 
-const placedSurface = {
-  ...emptySurface,
-  layout: { kind: 'leaf', nodeId: 'pane-7', paneId: 7, collapsed: false },
-  activePaneId: 7,
-  panes: [
-    {
-      id: 7,
-      surfaceId: 3,
-      title: 'Claude',
-      sortOrder: 0,
-      session: { kind: 'agent_session', agentSession: { id: 5 } },
-    },
-  ],
-} as unknown as SurfaceDetail;
-
 function spawnWith(
   outcome: StopUnlessPlacedOutcome,
   launch: Pick<
@@ -70,11 +55,23 @@ function spawnWith(
   const decisions: Array<{ readonly agentSessionId: number; readonly ptyProcessId: number }> = [];
   const launches: Array<{ readonly agentSessionId: number; readonly options: unknown }> = [];
   const deletedPanes: number[] = [];
-  const reads = [Effect.succeed(emptySurface), Effect.succeed(placedSurface)];
+  const reads = [Effect.succeed(emptySurface)];
+  const startCalls: Array<{ readonly boot?: 'eager' | 'deferred' | undefined }> = [];
   const deps = {
     surfaces: {
       getSurfaceDetail: () => reads.shift() ?? Effect.die('unexpected surface read'),
-      startPane: () => Effect.succeed({ worktreeId: 1, surfaceId: 3, paneId: 7, title: 'Claude' }),
+      startPane: (input: { readonly boot?: 'eager' | 'deferred' | undefined }) =>
+        Effect.sync(() => {
+          startCalls.push({ boot: input.boot });
+          return {
+            worktreeId: 1,
+            surfaceId: 3,
+            paneId: 7,
+            title: 'Claude',
+            agentSessionId: 5,
+            terminalSessionId: null,
+          };
+        }),
       deleteSurfacePane: (input: { readonly paneId: number }) =>
         Effect.sync(() => deletedPanes.push(input.paneId)),
     },
@@ -107,14 +104,15 @@ function spawnWith(
         onCreated: () => Effect.void,
       }),
     ),
-  ).then((result) => ({ result, decisions, deletedPanes, launches }));
+  ).then((result) => ({ result, decisions, deletedPanes, launches, startCalls }));
 }
 
 test("spawn launches the session's process with the model, effort and OpenCode options it was given", async () => {
-  const { launches } = await spawnWith(
+  const { launches, startCalls } = await spawnWith(
     { kind: 'stopped' },
     { harness: 'opencode', model: 'openai/gpt-5', effort: 'high', opencode: { agent: 'plan' } },
   );
+  assert.deepEqual(startCalls, [{ boot: 'deferred' }]);
   assert.deepEqual(launches, [
     {
       agentSessionId: 5,
@@ -433,8 +431,21 @@ function slowStart(options: {
   let seededAt: number | null = null;
   const deps = {
     surfaces: {
-      getSurfaceDetail: () => Effect.succeed(surfaceReads++ === 0 ? emptySurface : placedSurface),
-      startPane: () => Effect.succeed({ worktreeId: 1, surfaceId: 3, paneId: 7, title: 'Claude' }),
+      getSurfaceDetail: () =>
+        surfaceReads++ === 0
+          ? Effect.succeed(emptySurface)
+          : Effect.die('unexpected second surface read'),
+      startPane: (input: { readonly boot?: 'eager' | 'deferred' | undefined }) => {
+        assert.equal(input.boot, 'deferred');
+        return Effect.succeed({
+          worktreeId: 1,
+          surfaceId: 3,
+          paneId: 7,
+          title: 'Claude',
+          agentSessionId: 5,
+          terminalSessionId: null,
+        });
+      },
       deleteSurfacePane: (input: { readonly paneId: number; readonly ifAgentSessionId?: number }) =>
         Effect.sync(() => {
           assert.equal(input.ifAgentSessionId, 5, 'cleanup only closes the pane holding its agent');

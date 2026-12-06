@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-06-15
-updated: 2026-11-26
+updated: 2026-12-05
 
 ## Decision
 
@@ -24,7 +24,8 @@ Putting durable restoration identity above process incarnations lets Isagi recre
 - Surfaces and panes attach to durable entities, not directly to process records, whenever the user-facing concept is meant to survive process loss.
 - An agent session persists independently of its active PTY process.
 - A durable entity may point to its current active process incarnation when one exists.
-- Opening or attaching to a durable entity may lazily create a new process incarnation if the previous one is missing or dead.
+- Initial pane creation eagerly boots the session's PTY process before binding the session to the pane, so background or CLI-created panes run immediately without waiting for a client attach and a concurrent attach cannot preempt per-invocation launch options. Pre-bind launch failures roll back the newly created surface or pane; OS spawn failures still leave the durable entity visible in a recoverable failed state.
+- After process loss, opening or attaching to a durable entity lazily creates a new process incarnation (alongside startup restoration for runtime-interrupted incarnations in ADR 0012).
 - The runtime names an entity's current process incarnation with an opaque token, on the entity's projection and on its attach stream. A client presentation is valid for one incarnation; clients compare tokens for equality only and re-attach when the token changes.
 - An automatic re-attach may only rejoin the existing live incarnation. It never launches a process, relocates a session, takes over another attachment, or moves focus; those stay with explicit user actions such as opening a pane, Reconnect or Resume.
 - Accepted limitation: if the rejoined process exits between the runtime accepting the rejoin and the stream attaching, the previous presentation's output is lost.

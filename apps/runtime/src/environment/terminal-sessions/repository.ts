@@ -75,6 +75,20 @@ const make = Effect.gen(function* () {
       database.use('delete_terminal_session', (db) => {
         db.delete(terminalSessions).where(eq(terminalSessions.id, terminalSessionId)).run();
       }),
+    findPlacement: (terminalSessionId) =>
+      database.use('find_terminal_session_placement', (db) => {
+        const pane = db
+          .select({ surfaceId: surfacePanes.surfaceId, paneId: surfacePanes.id })
+          .from(surfacePanes)
+          .where(
+            and(
+              eq(surfacePanes.sessionKind, 'terminal_session'),
+              eq(surfacePanes.sessionId, terminalSessionId),
+            ),
+          )
+          .get();
+        return pane ?? null;
+      }),
   });
 });
 
@@ -101,6 +115,12 @@ export class TerminalSessionRepository extends Context.Service<
       readonly updatedBefore: string;
     }) => Effect.Effect<TerminalSessionRow[], DatabaseError>;
     readonly delete: (terminalSessionId: number) => Effect.Effect<void, DatabaseError>;
+    readonly findPlacement: (
+      terminalSessionId: number,
+    ) => Effect.Effect<
+      { readonly surfaceId: number; readonly paneId: number } | null,
+      DatabaseError
+    >;
   }
 >()('isagi/runtime/environment/TerminalSessionRepository') {
   static readonly layer = Layer.effect(TerminalSessionRepository, make);
