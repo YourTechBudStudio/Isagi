@@ -6,7 +6,10 @@ import type {
   ApiError,
   TerminalSessionStatusReason,
 } from '@isagi/shared/contracts';
-import { workflowRejectionReasonSchema } from '@isagi/shared/contracts';
+import {
+  sessionLaunchRejectionReasonSchema,
+  workflowRejectionReasonSchema,
+} from '@isagi/shared/contracts';
 
 import { ptyCopy, ptySocketErrorCopy, runtimeErrorCopy } from './index.js';
 
@@ -38,27 +41,22 @@ test('command API error reasons map to web-owned copy', () => {
   );
 });
 
-test('session launch rejection reasons map to specific HTTP copy', () => {
-  const reasons = [
-    'onboarding_incomplete',
-    'config_invalid',
-    'inventory_pending',
-    'harness_disabled',
-    'harness_missing',
-    'harness_incompatible',
-    'harness_probe_failed',
-    'harness_unavailable',
-  ] as const;
+test('every session launch rejection reason maps to dedicated web-owned copy', () => {
+  const reasons = sessionLaunchRejectionReasonSchema.members.flatMap((member) =>
+    'literals' in member ? [...member.literals] : [member.literal],
+  );
+  assert.ok(reasons.includes('worktree_not_found'));
+  assert.ok(reasons.includes('invalid_launch_options'));
 
   for (const reason of reasons) {
     const copy = runtimeErrorCopy.fromApiError({
       code: 'session_launch_rejected',
-      status: 409,
+      status: reason === 'invalid_launch_options' ? 400 : 409,
       message: 'diagnostic message from runtime',
       requestId: 'copy-test',
       data: { reason, harness: 'pi' },
-    } satisfies ApiError);
-    assert.notEqual(copy, "Couldn't start a session there.");
+    } as ApiError);
+    assert.notEqual(copy, "Couldn't start a session there.", `missing copy: ${reason}`);
   }
 });
 

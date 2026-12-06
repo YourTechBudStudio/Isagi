@@ -4,7 +4,11 @@ import test from 'node:test';
 import { Effect, Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
 
-import type { CreateSurfaceOutput, SurfaceDetail } from '@isagi/shared/contracts';
+import type {
+  CreatePaneOutput,
+  SetWorktreeEnvironmentFocusInput,
+  SurfaceDetail,
+} from '@isagi/shared/contracts';
 
 import { peek } from '../../state/policy.js';
 import { runApp } from '../../state/runtime.js';
@@ -16,6 +20,8 @@ import {
   commitDeleteWorktreeSuccess,
   commitLaunchSessionSuccess,
   commitOpenWorktreeSuccess,
+  commitPreparedWorkflowFocus,
+  commitSplitPaneSuccess,
   deleteSurfaceFromPalette,
   startAgentSessionFromPalette,
 } from '../commits.js';
@@ -43,6 +49,23 @@ const sequence = (first: WorkspaceData, next: () => WorkspaceData) => {
   let reads = 0;
   return () => Effect.sync(() => snapshotOf(reads++ === 0 ? first : next()));
 };
+
+/** Records `setWorktreeEnvironmentFocus` requests for tests asserting UI focus persistence. */
+function focusWriteRecorder() {
+  const writes: Array<{
+    readonly worktreeId: number;
+    readonly input: SetWorktreeEnvironmentFocusInput;
+  }> = [];
+  const setWorktreeEnvironmentFocus = (
+    worktreeId: number,
+    input: SetWorktreeEnvironmentFocusInput,
+  ) =>
+    Effect.sync(() => {
+      writes.push({ worktreeId, input });
+      return { worktreeId };
+    }) as never;
+  return { writes, setWorktreeEnvironmentFocus };
+}
 
 test('open-worktree success refetches workspace before selecting returned worktree', async (t) => {
   const events: string[] = [];
@@ -90,8 +113,9 @@ test('add-project success invalidates the workspace query without cache surgery'
   assert.deepEqual(heldProjectIds(registry), [1]);
 });
 
-test('launch success refetches workspace and selects the new surface locally', async (t) => {
+test('launch success refetches workspace, selects the new surface, and persists focus', async (t) => {
   const events: string[] = [];
+  const focus = focusWriteRecorder();
   const { registry } = workspaceSession(t, [], {
     api: {
       fetchWorkspace: sequence(
@@ -126,53 +150,221 @@ test('launch success refetches workspace and selects the new surface locally', a
           };
         },
       ),
+      setWorktreeEnvironmentFocus: focus.setWorktreeEnvironmentFocus,
     },
   });
   await holdWorkspace(t, registry);
 
-  // A real session caller still hands over its whole `CreateSurfaceOutput`; the
-  // generalized parameter accepts it structurally and reads only the placement.
-  const sessionOutput: CreateSurfaceOutput = {
+  // A real session caller hands over its `CreatePaneOutput`; the generalized
+  // parameter accepts it structurally and reads only the placement.
+  const sessionOutput: CreatePaneOutput = {
     worktreeId: 10,
     surfaceId: 501,
     paneId: 601,
     title: 'Terminal 2',
+    agentSessionId: null,
+    terminalSessionId: 701,
   };
 
   await runApp(registry, commitLaunchSessionSuccess(sessionOutput));
+  await flush();
 
   events.push(`select:${registry.get(activeSurfaceByWorktreeAtom)[10] ?? 'none'}`);
   assert.deepEqual(events, ['fetch:none', 'select:501']);
   assert.equal(registry.get(activePaneBySurfaceAtom)[501], 601);
   assert.equal(cachedWorkspaceData(registry)?.projects[0]?.name, 'fresh');
+  assert.deepEqual(focus.writes, [
+    { worktreeId: 10, input: { activeSurfaceId: 501, activePaneId: 601 } },
+  ]);
 });
 
-test('a bare placement settles and activates, with no title to name the surface', async (t) => {
+test('a bare placement settles, activates, and persists focus with no title', async (t) => {
   // Opening an editor answers with placement only. The commit reads exactly the
   // three fields it always read, so this needs no editor-shaped stand-in.
-  const { registry } = workspaceSession(t, [
-    { projects: [project({ id: 1, name: 'stale' })] },
-    {
-      projects: [
-        project({
-          id: 1,
-          name: 'fresh',
-          surfaces: [
-            { id: 777, title: 'Editor', paneKinds: ['editor_context'], attention: 'idle' },
-          ],
-        }),
-      ],
-    },
-  ]);
+  const focus = focusWriteRecorder();
+  const { registry } = workspaceSession(
+    t,
+    [
+      { projects: [project({ id: 1, name: 'stale' })] },
+      {
+        projects: [
+          project({
+            id: 1,
+            name: 'fresh',
+            surfaces: [
+              { id: 777, title: 'Editor', paneKinds: ['editor_context'], attention: 'idle' },
+            ],
+          }),
+        ],
+      },
+    ],
+    { api: { setWorktreeEnvironmentFocus: focus.setWorktreeEnvironmentFocus } },
+  );
   await holdWorkspace(t, registry);
 
   await runApp(
     registry,
     commitLaunchSessionSuccess({ worktreeId: 10, surfaceId: 777, paneId: 888 }),
   );
+  await flush();
 
   assert.equal(registry.get(activeSurfaceByWorktreeAtom)[10], 777);
   assert.equal(registry.get(activePaneBySurfaceAtom)[777], 888);
+  assert.deepEqual(focus.writes, [
+    { worktreeId: 10, input: { activeSurfaceId: 777, activePaneId: 888 } },
+  ]);
+});
+
+test('split pane success activates the new pane and persists focus', async (t) => {
+  const focus = focusWriteRecorder();
+  const { registry } = workspaceSession(
+    t,
+    [
+      {
+        projects: [
+          project({
+            id: 1,
+            name: 'repo',
+            surfaces: [
+              { id: 501, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+            ],
+          }),
+        ],
+      },
+    ],
+    {
+      api: {
+        getSurfaceDetail: (surfaceId) =>
+          Effect.succeed({
+            id: surfaceId,
+            worktreeId: 10,
+            activePaneId: 602,
+            panes: [],
+          } as unknown as SurfaceDetail),
+        setWorktreeEnvironmentFocus: focus.setWorktreeEnvironmentFocus,
+      },
+    },
+  );
+  await holdWorkspace(t, registry);
+  t.after(registry.mount(surfaceDetailAtom(501)));
+  await flush();
+
+  const splitOutput: CreatePaneOutput = {
+    worktreeId: 10,
+    surfaceId: 501,
+    paneId: 602,
+    title: 'Terminal',
+    agentSessionId: null,
+    terminalSessionId: 702,
+  };
+
+  await runApp(registry, commitSplitPaneSuccess(splitOutput));
+  await flush();
+
+  assert.equal(registry.get(activeSurfaceByWorktreeAtom)[10], 501);
+  assert.equal(registry.get(activePaneBySurfaceAtom)[501], 602);
+  assert.deepEqual(focus.writes, [
+    { worktreeId: 10, input: { activeSurfaceId: 501, activePaneId: 602 } },
+  ]);
+});
+
+test('commitPreparedWorkflowFocus awaits workspace refresh before selecting worktree and surface', async (t) => {
+  const events: string[] = [];
+  const focus = focusWriteRecorder();
+  const { registry } = workspaceSession(t, [], {
+    api: {
+      fetchWorkspace: sequence({ projects: [project({ id: 1, name: 'stale' })] }, () => {
+        events.push(`fetch:${registry.get(selectionAtom).kind}`);
+        return {
+          projects: [
+            project({
+              id: 2,
+              name: 'next',
+              surfaces: [
+                { id: 90, title: 'Workflow', paneKinds: ['agent_session'], attention: 'idle' },
+              ],
+            }),
+          ],
+        };
+      }),
+      getSurfaceDetail: (surfaceId) =>
+        Effect.succeed({
+          id: surfaceId,
+          worktreeId: 20,
+          activePaneId: null,
+          panes: [],
+        } as unknown as SurfaceDetail),
+      setWorktreeEnvironmentFocus: focus.setWorktreeEnvironmentFocus,
+    },
+  });
+  await holdWorkspace(t, registry);
+  setSelection(registry, emptyWorkspaceSelection);
+
+  await runApp(
+    registry,
+    commitPreparedWorkflowFocus({ projectId: 2, worktreeId: 20, surfaceId: 90 }),
+  );
+  await flush();
+
+  events.push(`select:${registry.get(selectionAtom).kind}`);
+  assert.deepEqual(events, ['fetch:empty', 'select:worktree']);
+  assert.deepEqual(registry.get(selectionAtom), {
+    kind: 'worktree',
+    projectId: 2,
+    worktreeId: 20,
+  });
+  assert.equal(registry.get(activeSurfaceByWorktreeAtom)[20], 90);
+  assert.deepEqual(focus.writes, [
+    { worktreeId: 20, input: { activeSurfaceId: 90, activePaneId: null } },
+  ]);
+});
+
+test('commitPreparedWorkflowFocus leaves selection and focus untouched when workspace refresh fails', async (t) => {
+  const initialSelection = { kind: 'worktree' as const, projectId: 1, worktreeId: 10 };
+  const { registry } = workspaceSession(t, [
+    { projects: [project({ id: 1, name: 'existing' })] },
+    { fail: 'runtime unreachable' },
+  ]);
+  await holdWorkspace(t, registry);
+  setSelection(registry, initialSelection);
+  registry.set(activeSurfaceByWorktreeAtom, { 10: 100 });
+
+  await runApp(
+    registry,
+    commitPreparedWorkflowFocus({ projectId: 2, worktreeId: 20, surfaceId: 90 }),
+  );
+  await flush();
+
+  assert.deepEqual(registry.get(selectionAtom), initialSelection);
+  assert.deepEqual(registry.get(activeSurfaceByWorktreeAtom), { 10: 100 });
+});
+
+test('commitPreparedWorkflowFocus handles null worktreeId and null surfaceId safely', async (t) => {
+  const initialSelection = { kind: 'worktree' as const, projectId: 1, worktreeId: 10 };
+  const { registry } = workspaceSession(t, [
+    { projects: [project({ id: 1, name: 'existing' })] },
+    { projects: [project({ id: 1, name: 'existing' }), project({ id: 2, name: 'next' })] },
+  ]);
+  await holdWorkspace(t, registry);
+  setSelection(registry, initialSelection);
+
+  await runApp(
+    registry,
+    commitPreparedWorkflowFocus({ projectId: 2, worktreeId: null, surfaceId: 90 }),
+  );
+  assert.deepEqual(registry.get(selectionAtom), initialSelection);
+  assert.deepEqual(registry.get(activeSurfaceByWorktreeAtom), {});
+
+  await runApp(
+    registry,
+    commitPreparedWorkflowFocus({ projectId: 2, worktreeId: 20, surfaceId: null }),
+  );
+  assert.deepEqual(registry.get(selectionAtom), {
+    kind: 'worktree',
+    projectId: 2,
+    worktreeId: 20,
+  });
+  assert.deepEqual(registry.get(activeSurfaceByWorktreeAtom), {});
 });
 
 test('failed agent launch invalidates workspace so persisted empty surfaces can appear', async (t) => {

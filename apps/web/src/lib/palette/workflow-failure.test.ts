@@ -289,17 +289,77 @@ const launchInput = {
   origin: { worktreeId: 1, surfaceId: 2, paneId: null, agentSessionId: null },
 } as const;
 
-test('a prepared launch closes the palette and records the entry', async () => {
-  const recorded: number[] = [];
+test('a prepared launch awaits onPrepared with the full summary before closing the palette', async () => {
+  const prepared = summary({ status: 'running', projectId: 3, worktreeId: 17, surfaceId: 29 });
+  const events: string[] = [];
+  let received: WorkflowRunSummary | null = null;
+  let releasePrepared!: () => void;
+  const preparedGate = new Promise<void>((resolve) => {
+    releasePrepared = resolve;
+  });
+
+  const outcomePromise = workflowLaunchOutcome(
+    launchInput,
+    deps({
+      awaitPrepared: () => Promise.resolve(prepared),
+      onPrepared: async (value) => {
+        received = value;
+        events.push('onPrepared:start');
+        await preparedGate;
+        events.push('onPrepared:done');
+      },
+    }),
+  ).then((result) => {
+    events.push(`outcome:${result.kind}`);
+    return result;
+  });
+
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(events, ['onPrepared:start']);
+
+  releasePrepared();
+  const outcome = await outcomePromise;
+  assert.deepEqual(outcome, { kind: 'close' });
+  assert.deepEqual(received, prepared);
+  assert.deepEqual(events, ['onPrepared:start', 'onPrepared:done', 'outcome:close']);
+});
+
+test('a rejecting onPrepared callback still resolves the prepared launch to close', async () => {
   const outcome = await workflowLaunchOutcome(
     launchInput,
     deps({
       awaitPrepared: () => Promise.resolve(summary({ status: 'running' })),
-      onPrepared: (runId) => recorded.push(runId),
+      onPrepared: () => Promise.reject(new Error('focus navigation failed')),
     }),
   );
   assert.deepEqual(outcome, { kind: 'close' });
-  assert.deepEqual(recorded, [42]);
+});
+
+test('failed and cancelled preparations never invoke onPrepared', async () => {
+  let calls = 0;
+  const onPrepared = () => {
+    calls += 1;
+  };
+
+  const failedOutcome = await workflowLaunchOutcome(
+    launchInput,
+    deps({
+      awaitPrepared: () => Promise.resolve(failedPreparing()),
+      onPrepared,
+    }),
+  );
+  assert.equal(failedOutcome.kind, 'error');
+
+  const cancelledOutcome = await workflowLaunchOutcome(
+    launchInput,
+    deps({
+      awaitPrepared: () => Promise.resolve(summary({ status: 'cancelled', surfaceId: null })),
+      onPrepared,
+    }),
+  );
+  assert.equal(cancelledOutcome.kind, 'result');
+  assert.equal(calls, 0);
 });
 
 test('a failed preparation names what it created, what Retry does, and that nothing was deleted', async () => {

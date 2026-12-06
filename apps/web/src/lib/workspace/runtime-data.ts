@@ -1,4 +1,4 @@
-import type { Effect } from 'effect';
+import { Effect } from 'effect';
 
 import type {
   AcceptHarnessPolicyInput,
@@ -8,6 +8,7 @@ import type {
   AddProjectOutput,
   AgentHarness,
   ControlPlaneSnapshot,
+  CreatePaneOutput,
   CreateSurfaceInput,
   CreateSurfaceOutput,
   DeleteWorktreeInput,
@@ -291,7 +292,7 @@ export function createSurface(
 export function splitPane(
   worktreeId: number,
   input: SplitPaneInput,
-): Effect.Effect<CreateSurfaceOutput, Error, RuntimeApi> {
+): Effect.Effect<CreatePaneOutput, Error, RuntimeApi> {
   return RuntimeApi.use((api) => api.splitPane(worktreeId, input));
 }
 
@@ -299,7 +300,7 @@ export function splitPane(
 export function startPane(
   surfaceId: number,
   input: StartPaneInput,
-): Effect.Effect<CreateSurfaceOutput, Error, RuntimeApi> {
+): Effect.Effect<CreatePaneOutput, Error, RuntimeApi> {
   return RuntimeApi.use((api) => api.startPane(surfaceId, input));
 }
 
@@ -324,17 +325,30 @@ export function claimPaneSession(
   return RuntimeApi.use((api) => api.claimPaneSession(worktreeId, input));
 }
 
+function requireCreatedPane(output: CreateSurfaceOutput): Effect.Effect<CreatePaneOutput, Error> {
+  if (output.paneId === null) {
+    return Effect.fail(
+      new Error('Expected runtime to create an initial pane for the new surface.'),
+    );
+  }
+  return Effect.succeed({ ...output, paneId: output.paneId });
+}
+
 export function launchAgentSession(
   worktreeId: number,
   harness: AgentHarness,
-): Effect.Effect<CreateSurfaceOutput, Error, RuntimeApi> {
-  return createSurface(worktreeId, { initialPane: { kind: 'agent_session', harness } });
+): Effect.Effect<CreatePaneOutput, Error, RuntimeApi> {
+  return createSurface(worktreeId, { initialPane: { kind: 'agent_session', harness } }).pipe(
+    Effect.flatMap(requireCreatedPane),
+  );
 }
 
 export function launchTerminalSession(
   worktreeId: number,
-): Effect.Effect<CreateSurfaceOutput, Error, RuntimeApi> {
-  return createSurface(worktreeId, { initialPane: { kind: 'terminal_session' } });
+): Effect.Effect<CreatePaneOutput, Error, RuntimeApi> {
+  return createSurface(worktreeId, { initialPane: { kind: 'terminal_session' } }).pipe(
+    Effect.flatMap(requireCreatedPane),
+  );
 }
 
 export function resolveAgentSessionPtyWebSocketUrl(

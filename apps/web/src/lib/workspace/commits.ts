@@ -16,7 +16,7 @@ import { Atom, AtomRegistry } from 'effect/reactivity';
 
 import type {
   AgentHarness,
-  CreateSurfaceOutput,
+  CreatePaneOutput,
   DeleteWorktreeInput,
   DeleteWorktreeOutput,
   DeletePaneOutput,
@@ -28,6 +28,7 @@ import type {
   SetSplitWeightsOutput,
   SplitPaneInput,
   StartPaneInput,
+  WorkflowRunSummary,
 } from '@isagi/shared/contracts';
 
 import { toastCopy } from '../../copy/index.js';
@@ -386,7 +387,7 @@ export const commitOpenWorktreeSuccess = Effect.fn('commitOpenWorktreeSuccess')(
  * Where a newly placed pane lives — the least a settle needs to fetch the
  * snapshot and activate it.
  *
- * `CreateSurfaceOutput` is structurally assignable to this, so every session
+ * `CreatePaneOutput` is structurally assignable to this, so every session
  * caller is unchanged. Opening an editor answers with a bare placement and no
  * title: placement is the operation's answer, and a title would be a second
  * naming authority over a surface the runtime already named.
@@ -401,11 +402,11 @@ export const commitLaunchSessionSuccess = Effect.fn('commitLaunchSessionSuccess'
   output: SurfacePlacement,
 ) {
   yield* refreshWorkspace();
-  activatePane(
-    yield* registryNow,
-    { worktreeId: output.worktreeId, surfaceId: output.surfaceId, paneId: output.paneId },
-    { persist: false },
-  );
+  activatePane(yield* registryNow, {
+    worktreeId: output.worktreeId,
+    surfaceId: output.surfaceId,
+    paneId: output.paneId,
+  });
 });
 
 export const commitLaunchSessionFailure = Effect.fn('commitLaunchSessionFailure')(function* () {
@@ -413,15 +414,45 @@ export const commitLaunchSessionFailure = Effect.fn('commitLaunchSessionFailure'
 });
 
 export const commitSplitPaneSuccess = Effect.fn('commitSplitPaneSuccess')(function* (
-  output: CreateSurfaceOutput,
+  output: CreatePaneOutput,
 ) {
   yield* revalidate(surfaceDetailAtom(output.surfaceId));
   yield* revalidateWorkspace();
-  activatePane(
-    yield* registryNow,
-    { worktreeId: output.worktreeId, surfaceId: output.surfaceId, paneId: output.paneId },
-    { persist: false },
-  );
+  activatePane(yield* registryNow, {
+    worktreeId: output.worktreeId,
+    surfaceId: output.surfaceId,
+    paneId: output.paneId,
+  });
+});
+
+/**
+ * Navigate the workbench to a workflow run's prepared worktree and surface after a UI launch.
+ *
+ * Refreshes the workspace snapshot before writing selection so `reconcileSelection` sees a newly
+ * created worktree and never fires a false `activeWorktreeRecovered` toast. A failed refresh logs
+ * a structured warning and leaves selection untouched so the palette can still close and live
+ * WebSocket events can catch up the rail.
+ */
+export const commitPreparedWorkflowFocus = Effect.fn('commitPreparedWorkflowFocus')(function* (
+  summary: Pick<WorkflowRunSummary, 'projectId' | 'worktreeId' | 'surfaceId'>,
+) {
+  const refreshed = yield* Effect.exit(refreshWorkspace());
+  if (Exit.isFailure(refreshed)) {
+    yield* Effect.logWarning('Could not refresh workspace after workflow preparation', {
+      projectId: summary.projectId,
+      worktreeId: summary.worktreeId,
+      surfaceId: summary.surfaceId,
+      error: Cause.squash(refreshed.cause),
+    });
+    return;
+  }
+  const registry = yield* registryNow;
+  if (summary.worktreeId !== null) {
+    selectWorktree(registry, summary.projectId, summary.worktreeId);
+    if (summary.surfaceId !== null) {
+      activateSurface(registry, { worktreeId: summary.worktreeId, surfaceId: summary.surfaceId });
+    }
+  }
 });
 
 export const commitRenameSurfaceSuccess = Effect.fn('commitRenameSurfaceSuccess')(function* (
