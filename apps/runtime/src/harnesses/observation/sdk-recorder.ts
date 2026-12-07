@@ -1,15 +1,16 @@
 /**
- * The SDK recorder (program design §11.2): wraps a Fluidcast `WorkerType` so every `WorkerEvent` its connection
- * emits is appended raw to the session's `sdk-events.jsonl` before it continues. It never writes at `connect`, never
- * fails the stream, and follows the gap-line rule: losses are written as one gap line before the next successful
- * append, or when the connection ends.
+ * The SDK recorder (program design §11.2): wraps a worker source's `connect` function so every
+ * `WorkerEvent` its connection emits is appended raw to the session's `sdk-events.jsonl` before it
+ * continues. It never writes at `connect`, never records snapshot history or send-time prompts,
+ * never fails the stream, and follows the gap-line rule: losses are written as one gap line before
+ * the next successful append, or when the connection ends.
  */
 import { appendFileSync } from 'node:fs';
 
-import type { WorkerType } from '@yourtechbudstudio/fluidcast-tool-agent';
 import { Effect, Stream } from 'effect';
 
 import type { InternalEvent } from '../../platform/events/index.js';
+import type { SdkWorkerSource } from '../contract.js';
 
 export interface SdkRecorderInput {
   readonly agentSessionId: number;
@@ -25,7 +26,10 @@ export interface SdkRecorderInput {
 const defaultAppend = (path: string, line: string) =>
   appendFileSync(path, line, { encoding: 'utf8', mode: 0o600 });
 
-export function recordSdkEvents(worker: WorkerType, input: SdkRecorderInput): WorkerType {
+export function recordSdkEvents(
+  connect: SdkWorkerSource['connect'],
+  input: SdkRecorderInput,
+): SdkWorkerSource['connect'] {
   const append = input.append ?? defaultAppend;
   const line = (fields: object) =>
     `${JSON.stringify({ schemaVersion: 1, ...fields, sdkExecutionId: input.sdkExecutionId })}\n`;
@@ -87,11 +91,6 @@ export function recordSdkEvents(worker: WorkerType, input: SdkRecorderInput): Wo
     }
   });
 
-  return {
-    ...worker,
-    connect: (connection, messages) =>
-      worker
-        .connect(connection, messages)
-        .pipe(Stream.tap(recordEvent), Stream.ensuring(flushPendingGap)),
-  };
+  return (messages) =>
+    connect(messages).pipe(Stream.tap(recordEvent), Stream.ensuring(flushPendingGap));
 }

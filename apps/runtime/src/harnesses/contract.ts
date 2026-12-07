@@ -1,12 +1,9 @@
-import type { WorkerType } from '@yourtechbudstudio/fluidcast-tool-agent';
-import type { claudeWorker } from '@yourtechbudstudio/fluidcast-tool-agent/claude';
-import type { codexWorker } from '@yourtechbudstudio/fluidcast-tool-agent/codex';
 /**
  * The harness contract (ADR 0007): what each available harness provides, and the shared vocabulary its drivers
  * observe into. Shared code (`observation/`) depends on these types and on `roster.ts` only, never on a harness
  * folder.
  */
-import type { Effect, Stream } from 'effect';
+import type { Effect, Scope, Stream } from 'effect';
 
 import type { AgentHarness, WorkflowOperationUsage } from '@isagi/shared/contracts';
 
@@ -17,10 +14,12 @@ import type { HarnessInput } from './input.js';
 import type { SessionFolder } from './ledger.js';
 import type { NativeRef } from './native-ref.js';
 import type { ParsedReport } from './observation/program-status.js';
+import { type SdkWorkerSource, WorkerSetupError } from './sdk/index.js';
 import type { ConversationMessage, HarnessAdapterError, HarnessLaunchOptions } from './types.js';
 
 export type { Incarnation } from './incarnation.js';
 export type { NativeRef } from './native-ref.js';
+export { type SdkWorkerSource, WorkerSetupError };
 
 /** The session facts every driver and tracker needs. */
 export interface ObservedSession {
@@ -263,42 +262,82 @@ export interface TerminalDriver {
   readonly ignoreReport?: (report: ParsedReport) => boolean;
 }
 
-/** What the Antigravity SDK driver gives its worker: Isagi's own worker type, so declared here rather than in the SDK. */
+/** What the Claude Code SDK driver gives its worker source. */
+export interface ClaudeWorkerOptions {
+  /** Where a new worker runs. A resumed worker runs in its session's recorded directory. */
+  readonly cwd: string;
+  /**
+   * The installed `claude` executable, as an absolute path (the SDK checks it exists). Required: the
+   * worker never runs the SDK's bundled Claude Code.
+   */
+  readonly executable: string;
+  /** Stored Claude session ID to resume; omit for a new session. */
+  readonly sessionId?: string | undefined;
+  /** Default `'auto'`. */
+  readonly permissionMode?: 'auto' | undefined;
+  /** The worker process environment. Default `process.env`. The SDK replaces, never merges. */
+  readonly environment?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+/** What the Codex SDK driver gives its worker source. */
+export interface CodexWorkerOptions {
+  /** Where a new worker runs. A resumed worker runs in its thread's recorded directory. */
+  readonly cwd: string;
+  /** Stored Codex thread ID to resume; omit for a new thread. */
+  readonly sessionId?: string | undefined;
+  /** The app-server process environment. Default `process.env`. It replaces, never merges. */
+  readonly environment?: Readonly<Record<string, string | undefined>> | undefined;
+  /** The `codex` executable, resolved on the environment's `PATH` when not absolute. Default `codex`. */
+  readonly executable?: string | undefined;
+}
+
+/** What the Antigravity SDK driver gives its worker source. */
 export interface AntigravityWorkerOptions {
   /** The canonical working directory. */
   readonly cwd: string;
   /** The resolved `agy` binary, run as `agy acp`. */
   readonly executable: string;
+  /** Stored Antigravity conversation ID to resume; omit for a new session. */
+  readonly sessionId?: string | undefined;
   /** agy's complete environment. */
   readonly environment: NodeJS.ProcessEnv;
 }
 
-/** The Fluidcast worker factories, injected so tests can pass fakes. */
+/** Optional test-seam overrides for each harness's SDK worker source factory. */
 export interface SdkWorkerFactories {
-  readonly claude: typeof claudeWorker;
-  readonly codex: typeof codexWorker;
-  /** Test seam: the Antigravity driver uses its own worker unless this is given. */
-  readonly antigravity?: ((options: AntigravityWorkerOptions) => WorkerType) | undefined;
+  /** Test seam: the Claude driver uses its own worker source unless this is given. */
+  readonly claude?:
+    | ((
+        options: ClaudeWorkerOptions,
+      ) => Effect.Effect<SdkWorkerSource, WorkerSetupError, Scope.Scope>)
+    | undefined;
+  /** Test seam: the Codex driver uses its own worker source unless this is given. */
+  readonly codex?:
+    | ((
+        options: CodexWorkerOptions,
+      ) => Effect.Effect<SdkWorkerSource, WorkerSetupError, Scope.Scope>)
+    | undefined;
+  /** Test seam: the Antigravity driver uses its own worker source unless this is given. */
+  readonly antigravity?:
+    | ((
+        options: AntigravityWorkerOptions,
+      ) => Effect.Effect<SdkWorkerSource, WorkerSetupError, Scope.Scope>)
+    | undefined;
 }
 
 export interface SdkWorkerContext {
   readonly resume: LaunchablePlan;
   /** The process-token environment only; no `ISAGI_*` hook variables. */
   readonly environment: NodeJS.ProcessEnv;
-  readonly workers: SdkWorkerFactories;
+  /** Optional test-seam overrides; production omits this so each driver uses its own worker. */
+  readonly workers?: SdkWorkerFactories | undefined;
 }
-
-/** Spread into `forwardAgentTool` by Fluidcast without reading it. */
-export type ForwardSession = { readonly session?: { readonly sessionId: string } };
 
 export interface SdkDriver {
   readonly worker: (
     session: ObservedSession,
     context: SdkWorkerContext,
-  ) => Effect.Effect<
-    { readonly worker: WorkerType; readonly forward: ForwardSession },
-    HarnessAdapterError
-  >;
+  ) => Effect.Effect<SdkWorkerSource, HarnessAdapterError | WorkerSetupError, Scope.Scope>;
   readonly observe: Observe;
 }
 

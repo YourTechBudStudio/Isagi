@@ -1,0 +1,592 @@
+/**
+ * The pure turn tracker, step by step: text buffering, thinking stretches, tool calls, steering, upstream errors,
+ * background work, wake replies, grace and settling.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { parseAgyTranscriptLine } from '../transcript.js';
+import { decodeSessionUpdate } from './acp-updates.js';
+import type { AgyUpstreamError } from './brain-records.js';
+import type { AgySubagent } from './brain-watch.js';
+import { unplacedSubagent } from './fluidcast-transcript.js';
+import {
+  defaultCommandSilenceMs,
+  graceMs,
+  initialTurnState,
+  step,
+  upstreamRetries,
+  type TurnInput,
+  type TurnOutput,
+  type TurnState,
+} from './fluidcast-turn.js';
+
+const root = 'd5241f2a-19da-4647-b8a9-f8ee6006eb3d';
+const childA = '21827784-720f-4149-8bc7-7a40f18ba9ce';
+const grandchild = 'cb1db909-0000-4000-8000-000000000001';
+
+const u = (value: Record<string, unknown>): TurnInput => ({
+  _tag: 'Update',
+  update: decodeSessionUpdate(value),
+});
+const say = (text: string) =>
+  u({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+const think = u({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 't' } });
+const usage = u({ sessionUpdate: 'usage_update', used: 1, size: 2 });
+const call = (id: string, fields: Record<string, unknown> = {}) =>
+  u({
+    sessionUpdate: 'tool_call',
+    toolCallId: id,
+    name: 'view_file',
+    status: 'in_progress',
+    ...fields,
+  });
+const callDone = (id: string, fields: Record<string, unknown> = {}) =>
+  u({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed', ...fields });
+const sent = (id: string, parentStep = 7): TurnInput => ({ _tag: 'PromptSent', id, parentStep });
+const answered = (stopReason: string | null = 'end_turn'): TurnInput => ({
+  _tag: 'PromptAnswered',
+  stopReason,
+});
+const checked = (check: number, attempt = 0, error: AgyUpstreamError | null = null): TurnInput => ({
+  _tag: 'UpstreamChecked',
+  check,
+  attempt,
+  error,
+});
+const elapsed = (
+  grace: number,
+  wakePending = false,
+  unfinishedSubagents: readonly string[] = [],
+): TurnInput => ({
+  _tag: 'GraceElapsed',
+  grace,
+  wakePending,
+  unfinishedSubagents,
+});
+
+const subagent = (fields: Partial<AgySubagent> = {}): AgySubagent => ({
+  conversationId: childA,
+  typeName: 'research',
+  role: null,
+  state: 'SUBAGENT_STATE_ALIVE',
+  spawnStepIndex: 2,
+  parentConversationId: root,
+  parentToolCallId: 'call_A',
+  finished: false,
+  ...fields,
+});
+const subagents = (list: readonly AgySubagent[]): TurnInput => ({
+  _tag: 'Brain',
+  event: {
+    _tag: 'Subagents',
+    subagents: list,
+    active: list.filter((item) => !item.finished).length,
+  },
+});
+
+/** Feeds inputs in order; returns the final state and every output, compactly described. */
+const drive = (
+  inputs: readonly TurnInput[],
+  state: TurnState = initialTurnState({ rootSessionId: root }),
+) => {
+  const outputs: TurnOutput[] = [];
+  let current = state;
+  for (const input of inputs) {
+    const [next, produced] = step(current, input);
+    current = next;
+    outputs.push(...produced);
+  }
+  return { state: current, outputs, described: outputs.map(describe) };
+};
+
+const describe = (output: TurnOutput): string => {
+  switch (output._tag) {
+    case 'Entry': {
+      const entry = output.entry;
+      const at = entry.parentToolUseId ?? 'main';
+      switch (entry._tag) {
+        case 'text':
+        case 'status':
+          return `${entry._tag}@${at}:${entry.text}`;
+        case 'toolCall':
+        case 'toolResult':
+          return `${entry._tag}@${at}:${entry.toolUseId}`;
+        case 'turnEnd':
+          return `turnEnd:${entry.outcome}${entry.resetsAt === undefined ? '' : `@${entry.resetsAt}`}`;
+        default:
+          return `${entry._tag}@${at}`;
+      }
+    }
+    case 'Consumed':
+      return `Consumed:${output.ids.join(',')}`;
+    case 'BackgroundTasks':
+      return `BackgroundTasks:${output.count}`;
+    case 'SessionStarted':
+      return `SessionStarted:${output.sessionId}`;
+    case 'CheckUpstream':
+      return `CheckUpstream:${output.check}/${output.attempt}>${output.afterStep}+${output.delayMs}`;
+    case 'StartGrace':
+      return `StartGrace:${output.grace}+${output.delayMs}`;
+    case 'StartSilence':
+      return `StartSilence:${output.silence}+${output.delayMs}`;
+    default:
+      return output._tag;
+  }
+};
+
+test('a turn: Consumed, whole texts, one thinking marker per stretch, calls, steps as status, turnEnd, Settled', () => {
+  const { described } = drive([
+    sent('m1'),
+    think,
+    think,
+    say('Hello '),
+    say('there.'),
+    call('call_1'),
+    callDone('call_1', { content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] }),
+    u({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_s',
+      name: 'update_steps',
+      status: 'completed',
+      rawInput: { steps: [{ status: 'done', title: 'Look' }] },
+    }),
+    u({ sessionUpdate: 'tool_call_update', toolCallId: 'call_s', status: 'completed' }),
+    think,
+    say('Done.'),
+    answered(),
+    checked(1),
+    elapsed(1),
+  ]);
+  assert.deepEqual(described, [
+    'Consumed:m1',
+    'thinking@main',
+    'text@main:Hello there.',
+    'toolCall@main:call_1',
+    'toolResult@main:call_1',
+    'status@main:[done] Look',
+    'thinking@main',
+    'text@main:Done.',
+    'CheckUpstream:1/0>7+0',
+    'turnEnd:success',
+    'StartGrace:1+0',
+    'Settled',
+  ]);
+});
+
+test('steering: both messages consumed, the superseded answer ends nothing, the turn ends with the last', () => {
+  const { described } = drive([
+    sent('m1', 3),
+    say('Working on one.'),
+    sent('m2', 9),
+    answered('end_turn'),
+    say('Now two.'),
+    answered('end_turn'),
+    checked(1),
+    elapsed(1),
+  ]);
+  assert.deepEqual(described, [
+    'Consumed:m1',
+    'Consumed:m2',
+    'text@main:Working on one.',
+    'text@main:Now two.',
+    // The baseline is the busy stretch's first: an error after step 3 still counts.
+    'CheckUpstream:1/0>3+0',
+    'turnEnd:success',
+    'StartGrace:1+0',
+    'Settled',
+  ]);
+});
+
+test('a stale upstream check or grace is ignored', () => {
+  const { described } = drive([
+    sent('m1'),
+    say('a'),
+    answered(),
+    sent('m2'),
+    checked(1),
+    elapsed(1),
+  ]);
+  assert.deepEqual(described, [
+    'Consumed:m1',
+    'text@main:a',
+    'CheckUpstream:1/0>7+0',
+    'Consumed:m2',
+  ]);
+});
+
+test('turn end: hidden upstream errors, refusal as usage_limit, other stop reasons verbatim', () => {
+  const quota: AgyUpstreamError = {
+    stepIndex: 9,
+    kind: 'usage_limit',
+    httpStatus: 429,
+    resetsAt: 1_800_000_000,
+    message: 'HTTP 429',
+  };
+  const apiError: AgyUpstreamError = {
+    ...quota,
+    kind: 'api_error',
+    httpStatus: 500,
+    resetsAt: null,
+  };
+  const end = (stop: string | null, error: AgyUpstreamError | null) =>
+    drive([sent('m'), say('x'), answered(stop), checked(1, 0, error)]).described.filter((item) =>
+      item.startsWith('turnEnd'),
+    );
+  assert.deepEqual(end('end_turn', quota), ['turnEnd:usage_limit@1800000000']);
+  assert.deepEqual(end('end_turn', apiError), ['turnEnd:api_error']);
+  assert.deepEqual(end(null, null), ['turnEnd:success']);
+  assert.deepEqual(end('refusal', null), ['turnEnd:usage_limit']);
+  assert.deepEqual(end('refusal', quota), ['turnEnd:usage_limit@1800000000']);
+  for (const stop of ['cancelled', 'max_tokens', 'max_turn_requests', 'something_new']) {
+    assert.deepEqual(
+      drive([sent('m'), answered(stop)]).described.filter((item) => item.startsWith('turnEnd')),
+      [`turnEnd:${stop}`],
+    );
+  }
+});
+
+test('an end_turn with no output reads the transcript again a few times before calling it success', () => {
+  const inputs: TurnInput[] = [sent('m'), answered(), checked(1, 0)];
+  for (let attempt = 1; attempt <= upstreamRetries; attempt++) inputs.push(checked(1, attempt));
+  const { described } = drive(inputs);
+  assert.deepEqual(described, [
+    'Consumed:m',
+    'CheckUpstream:1/0>7+0',
+    'CheckUpstream:1/1>7+250',
+    'CheckUpstream:1/2>7+250',
+    'CheckUpstream:1/3>7+250',
+    'turnEnd:success',
+    'StartGrace:1+0',
+  ]);
+  // A retry that finds the error ends the turn with it.
+  const found = drive([
+    sent('m'),
+    answered(),
+    checked(1, 0),
+    checked(1, 1, {
+      stepIndex: 9,
+      kind: 'api_error',
+      httpStatus: 503,
+      resetsAt: null,
+      message: '',
+    }),
+  ]).described;
+  assert.equal(found.at(-2), 'turnEnd:api_error');
+  // Output since the prompt: one read only.
+  assert.deepEqual(
+    drive([sent('m'), call('call_1'), answered(), checked(1, 0)]).described.slice(-3),
+    ['CheckUpstream:1/0>7+0', 'turnEnd:success', 'StartGrace:1+0'],
+  );
+});
+
+test('background: running non-daemon commands and schedules hold Settled; other open calls are dropped', () => {
+  const { state, described } = drive([
+    sent('m'),
+    call('call_cmd', { kind: 'execute', name: 'run_command', rawInput: { CommandLine: 'make' } }),
+    call('call_daemon', {
+      kind: 'execute',
+      name: 'run_command',
+      rawInput: { CommandLine: 'serve', IsDaemon: true },
+    }),
+    call('call_timer', { title: 'Running schedule', name: 'schedule' }),
+    call('call_read'),
+    answered(),
+    checked(1),
+  ]);
+  assert.deepEqual(described.slice(-4), [
+    'BackgroundTasks:2',
+    'CheckUpstream:1/0>7+0',
+    `StartSilence:1+${defaultCommandSilenceMs}`,
+    'turnEnd:success',
+  ]);
+  assert.deepEqual([...state.backgroundCalls].sort(), ['call_cmd', 'call_timer']);
+  assert.equal(state.open.size, 0);
+
+  // The dropped read's late completion is still shown; it changes no count.
+  const later = drive(
+    [
+      callDone('call_read'),
+      callDone('call_cmd', { rawOutput: { output: 'built', exit_code: 0 } }),
+      callDone('call_timer'),
+      elapsed(1),
+    ],
+    state,
+  ).described;
+  assert.deepEqual(later, [
+    'toolResult@main:call_read',
+    // Every update is activity: the command-only silence starts again.
+    `StartSilence:2+${defaultCommandSilenceMs}`,
+    'toolResult@main:call_cmd',
+    'BackgroundTasks:1',
+    `StartSilence:3+${defaultCommandSilenceMs}`,
+    'toolResult@main:call_timer',
+    'BackgroundTasks:0',
+    `StartGrace:1+${graceMs}`,
+    'CancelSilence',
+    'Settled',
+  ]);
+});
+
+test('a wake reply: agy answers on its own after a command, then ends with usage_update and settles again', () => {
+  const busy = drive([
+    sent('m'),
+    say('Started the build.'),
+    call('call_cmd', { kind: 'execute', rawInput: { CommandLine: 'make' } }),
+    answered(),
+    checked(1),
+  ]).state;
+  const { described } = drive(
+    [
+      callDone('call_cmd'),
+      elapsed(1, true),
+      think,
+      say('The build '),
+      say('passed.'),
+      usage,
+      checked(2),
+      elapsed(3),
+    ],
+    busy,
+  );
+  assert.deepEqual(described, [
+    'toolResult@main:call_cmd',
+    'BackgroundTasks:0',
+    `StartGrace:1+${graceMs}`,
+    'CancelSilence',
+    // A wake is pending: look again after a grace.
+    `StartGrace:2+${graceMs}`,
+    'CancelGrace',
+    'thinking@main',
+    'text@main:The build passed.',
+    'CheckUpstream:2/0>7+0',
+    'turnEnd:success',
+    'StartGrace:3+0',
+    'Settled',
+  ]);
+});
+
+test('usage_update with no reply under way changes nothing', () => {
+  const settled = drive([sent('m'), say('a'), answered(), checked(1), elapsed(1)]).state;
+  assert.deepEqual(drive([usage], settled).described, []);
+});
+
+test('subagents: nested live under their call, counted while unfinished, settling after a grace', () => {
+  const steps = [
+    parseAgyTranscriptLine(
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        thinking: 'x',
+        content: 'Child says hi.',
+        tool_calls: [{ name: 'view_file', args: {} }],
+      }),
+    )!,
+  ];
+  const { described } = drive([
+    sent('m'),
+    call('call_A', { name: 'invoke_subagent' }),
+    subagents([subagent()]),
+    {
+      _tag: 'Brain',
+      event: { _tag: 'SubagentSteps', subagent: subagent(), steps, rebased: false },
+    },
+    callDone('call_A'),
+    say('Waiting for the child.'),
+    answered(),
+    checked(1),
+    subagents([subagent({ finished: true })]),
+    elapsed(1),
+  ]);
+  assert.deepEqual(described, [
+    'Consumed:m',
+    'toolCall@main:call_A',
+    'BackgroundTasks:1',
+    'thinking@call_A',
+    'text@call_A:Child says hi.',
+    `toolCall@call_A:${childA}:1:0`,
+    'toolResult@main:call_A',
+    'text@main:Waiting for the child.',
+    'CheckUpstream:1/0>7+0',
+    'turnEnd:success',
+    'BackgroundTasks:0',
+    `StartGrace:1+${graceMs}`,
+    'Settled',
+  ]);
+});
+
+test('an unplaced subagent gets one status line: a grandchild under its parent subagent, a lone child under itself', () => {
+  const lone = 'eeeeeeee-0000-4000-8000-000000000005';
+  const { described } = drive([
+    subagents([
+      subagent({ finished: true }),
+      subagent({
+        conversationId: grandchild,
+        parentConversationId: childA,
+        parentToolCallId: 'call_G',
+        finished: true,
+      }),
+      subagent({ conversationId: lone, parentToolCallId: null, finished: true }),
+    ]),
+    subagents([subagent()]),
+  ]);
+  assert.deepEqual(described, [
+    `status@call_A:${unplacedSubagent}`,
+    `status@${lone}:${unplacedSubagent}`,
+    'BackgroundTasks:1',
+  ]);
+});
+
+test('late subagent entries after a settle settle again', () => {
+  const settled = drive([sent('m'), say('a'), answered(), checked(1), elapsed(1)]).state;
+  assert.equal(settled.settled, true);
+  const late = parseAgyTranscriptLine(
+    JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'late' }),
+  )!;
+  const { described } = drive(
+    [
+      {
+        _tag: 'Brain',
+        event: { _tag: 'SubagentSteps', subagent: subagent(), steps: [late], rebased: false },
+      },
+      elapsed(2),
+    ],
+    settled,
+  );
+  assert.deepEqual(described, ['text@call_A:late', 'StartGrace:2+0', 'Settled']);
+});
+
+test('a command-only wait ends after the silence, with a status line', () => {
+  const busy = drive([
+    sent('m'),
+    call('call_cmd', { kind: 'execute', rawInput: { CommandLine: 'sleep 1d' } }),
+    answered(),
+    checked(1),
+  ]);
+  assert.ok(busy.described.includes(`StartSilence:1+${defaultCommandSilenceMs}`));
+  const { described } = drive([{ _tag: 'SilenceElapsed', silence: 1 }, elapsed(1)], busy.state);
+  assert.deepEqual(described, [
+    'status@main:Stopped waiting for a background command: agy reported nothing for 30 minutes.',
+    'BackgroundTasks:0',
+    'StartGrace:1+0',
+    'Settled',
+  ]);
+  // Activity restarts the silence; a stale timer is ignored.
+  const restarted = drive([u({ sessionUpdate: 'session_info_update', title: 't' })], busy.state);
+  assert.deepEqual(restarted.described, [`StartSilence:2+${defaultCommandSilenceMs}`]);
+  assert.deepEqual(drive([{ _tag: 'SilenceElapsed', silence: 1 }], restarted.state).described, []);
+});
+
+test('a subagent the watcher has not reported yet holds the settle until it is reported finished', () => {
+  const { described } = drive([
+    sent('m'),
+    say('Spawned one.'),
+    answered(),
+    checked(1),
+    elapsed(1, false, [childA]),
+    subagents([subagent()]),
+    subagents([subagent({ finished: true })]),
+    elapsed(2),
+  ]);
+  assert.deepEqual(described, [
+    'Consumed:m',
+    'text@main:Spawned one.',
+    'CheckUpstream:1/0>7+0',
+    'turnEnd:success',
+    'StartGrace:1+0',
+    'BackgroundTasks:1',
+    'BackgroundTasks:0',
+    `StartGrace:2+${graceMs}`,
+    'Settled',
+  ]);
+});
+
+test('text written before a steer took effect is its own message', () => {
+  const { described } = drive([sent('m1'), say('Before.'), sent('m2'), answered(), say('After.')]);
+  assert.deepEqual(described, ['Consumed:m1', 'Consumed:m2', 'text@main:Before.']);
+});
+
+test('resume: subagents unfinished at connect stay dormant until they write a newer step', () => {
+  const plannerStep = (index: number) =>
+    parseAgyTranscriptLine(
+      JSON.stringify({
+        step_index: index,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        content: `s${index}`,
+      }),
+    )!;
+  const resumed = initialTurnState({
+    rootSessionId: root,
+    dormantSubagents: new Map([[childA, 4]]),
+  });
+  // Reported unfinished by the watcher and by a grace read: neither counts it.
+  const idle = drive(
+    [
+      subagents([subagent()]),
+      sent('m'),
+      say('Hi.'),
+      answered(),
+      checked(1),
+      elapsed(1, false, [childA]),
+    ],
+    resumed,
+  );
+  assert.deepEqual(idle.described, [
+    'Consumed:m',
+    'text@main:Hi.',
+    'CheckUpstream:1/0>7+0',
+    'turnEnd:success',
+    'StartGrace:1+0',
+    'Settled',
+  ]);
+  // A step it already had changes nothing; a newer one makes it count.
+  const stepsOf = (index: number): TurnInput => ({
+    _tag: 'Brain',
+    event: {
+      _tag: 'SubagentSteps',
+      subagent: subagent(),
+      steps: [plannerStep(index)],
+      rebased: false,
+    },
+  });
+  const woke = drive([stepsOf(4), stepsOf(5)], idle.state);
+  assert.deepEqual(woke.described, [
+    'text@call_A:s4',
+    'StartGrace:2+0',
+    'text@call_A:s5',
+    'BackgroundTasks:1',
+    'CancelGrace',
+  ]);
+});
+
+test('resume: a wake already pending at connect does not hold the settle; once cleared, a new one does', () => {
+  const resumed = initialTurnState({ rootSessionId: root, staleWake: true });
+  const first = drive([sent('m'), say('a'), answered(), checked(1), elapsed(1, true)], resumed);
+  assert.equal(first.described.at(-1), 'Settled');
+  const second = drive(
+    [sent('n'), say('b'), answered(), checked(2), elapsed(2, false)],
+    first.state,
+  );
+  assert.equal(second.described.at(-1), 'Settled');
+  const third = drive(
+    [sent('o'), say('c'), answered(), checked(3), elapsed(3, true)],
+    second.state,
+  );
+  assert.equal(third.described.at(-1), `StartGrace:4+${graceMs}`);
+});
+
+test('tool call fields are kept only until the result is shown', () => {
+  const { state } = drive([
+    sent('m'),
+    call('call_1', { rawInput: { Path: '/a' } }),
+    callDone('call_1', { rawOutput: 'x'.repeat(10_000) }),
+    call('call_2'),
+    answered(),
+    callDone('call_2', { content: [{ type: 'content', content: { type: 'text', text: 'late' } }] }),
+    callDone('call_2'),
+  ]);
+  assert.equal(state.calls.size, 0);
+  assert.deepEqual([...state.done].sort(), ['call_1', 'call_2']);
+});

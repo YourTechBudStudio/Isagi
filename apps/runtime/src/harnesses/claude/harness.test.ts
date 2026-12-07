@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Effect } from 'effect';
+import { Effect, Stream } from 'effect';
 
 import {
   appendHookRecord,
@@ -11,7 +11,12 @@ import {
   temporarySessionFolder,
   unusedFolder,
 } from '../capture-fixtures.js';
-import type { ConversationTurn, LaunchablePlan, SdkWorkerFactories } from '../contract.js';
+import type {
+  ConversationTurn,
+  LaunchablePlan,
+  SdkWorkerFactories,
+  SdkWorkerSource,
+} from '../contract.js';
 import type { AgentSessionHarnessJsonlRecord } from '../ledger.js';
 import { nativeRef } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
@@ -63,35 +68,33 @@ test('every Claude launch removes CLAUDE_CODE_CHILD_SESSION: terminal, headless 
 
 function recordingWorkers() {
   const options: Record<string, unknown>[] = [];
-  const worker = {
-    cwd: '/',
-    composeMessage: () => '',
-    attach: () => Effect.die('unused'),
-    connect: () => Effect.die('unused'),
-    listSkills: () => Effect.succeed([]),
+  const source: SdkWorkerSource = {
+    sessionId: null,
+    history: [],
+    composeMessage: (prompt) => prompt,
+    connect: () => Stream.empty,
+    skills: Effect.succeed([]),
   };
-  const factories = {
-    claude: (option: Record<string, unknown>) => {
-      options.push(option);
-      return worker;
+  const factories: SdkWorkerFactories = {
+    claude: (option) => {
+      options.push({ ...option });
+      return Effect.succeed({ ...source, sessionId: option.sessionId ?? null });
     },
-    codex: (option: Record<string, unknown>) => {
-      options.push(option);
-      return worker;
-    },
-  } as unknown as SdkWorkerFactories;
+  };
   return { options, factories };
 }
 
-test('SDK worker: no settings; forward carries the resumed session only', async () => {
+test('SDK worker: no settings; sessionId comes from the resume plan', async () => {
   const { options, factories } = recordingWorkers();
   const environment = { PATH: '/nonexistent-bin' };
   const missing = await Effect.runPromiseExit(
-    claudeHarness.drivers.sdk.worker(session, {
-      resume: { _tag: 'Fresh' },
-      environment,
-      workers: factories,
-    }),
+    Effect.scoped(
+      claudeHarness.drivers.sdk.worker(session, {
+        resume: { _tag: 'Fresh' },
+        environment,
+        workers: factories,
+      }),
+    ),
   );
   // An executable that is not on PATH is refused before any worker is built.
   assert.equal(missing._tag, 'Failure');
@@ -101,14 +104,16 @@ test('SDK worker: no settings; forward carries the resumed session only', async 
     const bin = join(directory.folder.directory, 'bin');
     mkdirSync(bin);
     copyFileSync(process.execPath, join(bin, 'claude'));
-    const built = await Effect.runPromise(
-      claudeHarness.drivers.sdk.worker(session, {
-        resume: { _tag: 'Resume', native: nativeRef('c-1') },
-        environment: { PATH: bin, CLAUDE_CODE_CHILD_SESSION: '1', KEEP: 'yes' },
-        workers: factories,
-      }),
+    const resumed = await Effect.runPromise(
+      Effect.scoped(
+        claudeHarness.drivers.sdk.worker(session, {
+          resume: { _tag: 'Resume', native: nativeRef('c-1') },
+          environment: { PATH: bin, CLAUDE_CODE_CHILD_SESSION: '1', KEEP: 'yes' },
+          workers: factories,
+        }),
+      ),
     );
-    assert.deepEqual(built.forward, { session: { sessionId: 'c-1' } });
+    assert.equal(resumed.sessionId, 'c-1');
     // The SDK worker gets the environment with CLAUDE_CODE_CHILD_SESSION deleted and everything else kept.
     assert.deepEqual(options[0]?.environment, { PATH: bin, KEEP: 'yes' });
     assert.equal(options[0]?.executable, join(bin, 'claude'));
@@ -117,16 +122,21 @@ test('SDK worker: no settings; forward carries the resumed session only', async 
       'environment',
       'executable',
       'permissionMode',
+      'sessionId',
     ]);
     assert.equal(options[0]?.permissionMode, 'auto');
+    assert.equal(options[0]?.sessionId, 'c-1');
     const fresh = await Effect.runPromise(
-      claudeHarness.drivers.sdk.worker(session, {
-        resume: { _tag: 'Fresh' },
-        environment: { PATH: bin },
-        workers: factories,
-      }),
+      Effect.scoped(
+        claudeHarness.drivers.sdk.worker(session, {
+          resume: { _tag: 'Fresh' },
+          environment: { PATH: bin },
+          workers: factories,
+        }),
+      ),
     );
-    assert.deepEqual(fresh.forward, {});
+    assert.equal(fresh.sessionId, null);
+    assert.equal('sessionId' in (options[1] ?? {}), false);
   } finally {
     directory.cleanup();
   }

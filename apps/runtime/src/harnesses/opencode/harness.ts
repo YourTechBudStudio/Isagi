@@ -17,7 +17,7 @@ import { openCodeIdentityTracker } from './identity.js';
 import { openCodeLaunchRequest } from './launch.js';
 import { openCodePluginFiles } from './plugin.js';
 import { openCodeStorePath } from './store.js';
-import { openCodeTerminalDriver } from './terminal.js';
+import { openCodeTerminalDriver } from './terminal/terminal.js';
 
 /**
  * Detection (program design §4.1): prints the version of a 2.x or later `opencode` and exits 127 ("missing") when

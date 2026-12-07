@@ -13,7 +13,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import type { WorkerType } from '@yourtechbudstudio/fluidcast-tool-agent';
 import { Effect, Exit, Stream } from 'effect';
 
 import { makeLogCapture } from '../../../test/test-support.js';
@@ -23,6 +22,7 @@ import type {
   ConversationTurn,
   LaunchablePlan,
   SdkWorkerFactories,
+  SdkWorkerSource,
 } from '../contract.js';
 import { ptyIncarnation, sdkIncarnation } from '../incarnation.js';
 import type { HarnessPrompt } from '../input.js';
@@ -221,23 +221,23 @@ test('detection, description, and nothing generated at startup', () => {
   assert.deepEqual(antigravityHarness.runtimeArtifacts(), []);
 });
 
-/** A fake worker factory recording each option it is given. */
+/** A fake worker-source factory recording each option it is given. */
 const recordingWorkers = () => {
   const options: AntigravityWorkerOptions[] = [];
-  const worker: WorkerType = {
-    cwd: '/',
-    composeMessage: (prompt) => prompt,
-    attach: () => Effect.die('unused'),
-    connect: () => Stream.die('unused'),
-    listSkills: () => Effect.succeed([]),
-  };
   const unused = () => assert.fail('only the Antigravity factory may be used');
   const factories: SdkWorkerFactories = {
     claude: unused,
     codex: unused,
     antigravity: (option) => {
       options.push(option);
-      return worker;
+      const source: SdkWorkerSource = {
+        sessionId: option.sessionId ?? null,
+        history: [],
+        composeMessage: (prompt) => prompt,
+        connect: () => Stream.die('unused'),
+        skills: Effect.succeed([]),
+      };
+      return Effect.succeed(source);
     },
   };
   return { options, factories };
@@ -261,9 +261,11 @@ const sdkWorker = (
   environment: NodeJS.ProcessEnv,
   workers: SdkWorkerFactories,
 ) =>
-  antigravityHarness.drivers.sdk.worker(
-    { id: 7, harness: 'antigravity', cwd },
-    { resume, environment, workers },
+  Effect.scoped(
+    antigravityHarness.drivers.sdk.worker(
+      { id: 7, harness: 'antigravity', cwd },
+      { resume, environment, workers },
+    ),
   );
 
 test('SDK worker: a missing agy fails as executable_not_found before any worker is built', async () => {
@@ -273,12 +275,12 @@ test('SDK worker: a missing agy fails as executable_not_found before any worker 
   );
   assert.ok(Exit.isFailure(exit));
   const error = exit.cause.reasons[0]?._tag === 'Fail' ? exit.cause.reasons[0].error : null;
-  assert.equal(error?.code, 'unsupported_harness');
-  assert.equal(error?.message, 'executable_not_found');
+  assert.equal(error && 'code' in error ? error.code : null, 'unsupported_harness');
+  assert.equal(error && 'message' in error ? error.message : null, 'executable_not_found');
   assert.equal(options.length, 0);
 });
 
-test('SDK worker: the resolved agy, the canonical cwd and the given environment only; forward resumes only a Resume', () =>
+test('SDK worker: the resolved agy, the canonical cwd, the given environment, and sessionId only on Resume', () =>
   withAgyOnPath((bin) =>
     withLinkedDirectory(async (linked, canonical) => {
       const { options, factories } = recordingWorkers();
@@ -291,13 +293,15 @@ test('SDK worker: the resolved agy, the canonical cwd and the given environment 
           factories,
         ),
       );
-      assert.deepEqual(resumed.forward, { session: { sessionId: conversation } });
-      assert.deepEqual(options, [{ cwd: canonical, executable: join(bin, 'agy'), environment }]);
+      assert.equal(resumed.sessionId, conversation);
       const fresh = await Effect.runPromise(
         sdkWorker(linked, { _tag: 'Fresh' }, environment, factories),
       );
-      assert.deepEqual(fresh.forward, {});
-      assert.equal(options.length, 2);
+      assert.equal(fresh.sessionId, null);
+      assert.deepEqual(options, [
+        { cwd: canonical, executable: join(bin, 'agy'), environment, sessionId: conversation },
+        { cwd: canonical, executable: join(bin, 'agy'), environment },
+      ]);
     }),
   ));
 

@@ -19,7 +19,7 @@ import { nativeValue } from '../native-ref.js';
 import { reduceIncarnation } from '../observation/reduce.js';
 import { codexIdentityTracker } from './identity.js';
 import { codexPreReadyInterrupt } from './interrupts.js';
-import { codexTerminalDriver } from './terminal.js';
+import { codexTerminalDriver } from './terminal/terminal.js';
 
 const session = { id: 1, harness: 'codex' as const, cwd: '/capture' };
 const replay = (scenario: string) =>

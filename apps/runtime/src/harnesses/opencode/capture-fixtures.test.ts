@@ -21,7 +21,7 @@ import {
   temporarySessionFolder,
 } from '../capture-fixtures.js';
 import type { SessionFolder } from '../ledger.js';
-import { makeOpenCodeTerminalDriver } from './terminal.js';
+import { makeOpenCodeTerminalDriver } from './terminal/terminal.js';
 
 const driver = makeOpenCodeTerminalDriver({
   checkAgent: () => Effect.succeed({ _tag: 'Usable' }),

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import {
   reduce,
   type SessionState,
@@ -13,12 +14,12 @@ import {
   guidedWalkthroughProgressPrompt,
   guidedWalkthroughSummaryPrompt,
 } from '@yourtechbudstudio/fluidcast-presets';
-import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
+import type { Worker, WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
 import { Effect, Exit, Layer, Option, Schedule, Stream } from 'effect';
 
+import { HarnessLaunchers } from '../../harnesses/index.js';
 import { resumePlanForTest } from '../../harnesses/testing.js';
 import type { FluidcastConfig } from '../../runtime-config/index.js';
-import { continueCallLabel, continueMessage } from '../continuation.js';
 import { FluidcastSessionUnreadable, FluidcastStartFailed } from '../errors.js';
 import type { FluidcastSessionId } from '../ids.js';
 import { buildFluidcastModels, type FluidcastModels } from '../models.js';
@@ -30,7 +31,7 @@ import {
 } from '../session-factory.js';
 import {
   fakeLanguageModel,
-  fakeWorkerType,
+  fakeWorkerSource,
   fluidcastConfig,
   silentSpeech,
   type FakeReply,
@@ -41,13 +42,12 @@ import {
   type FakeWorkerOptions,
 } from './support.js';
 
-const answeredHistory: TranscriptEntry[] = [
-  { _tag: 'prompt', source: 'earlier', text: 'Explain the plan.', parentToolUseId: null },
+const answeredHistory: WorkerEntry[] = [
+  { _tag: 'prompt', isMeta: false, text: 'Explain the plan.', parentToolUseId: null },
   { _tag: 'text', text: 'The plan has three steps.', parentToolUseId: null },
 ];
 const answered: FakeWorkerOptions = {
   history: answeredHistory,
-  lastAnswer: 'The plan has three steps.',
 };
 
 const baseInput: FluidcastSessionInput = {
@@ -80,8 +80,8 @@ function scenario<A>(
   ) => Effect.Effect<A>,
 ) {
   const http = recordingHttpClient();
-  const fake = fakeWorkerType(options.worker);
-  const recording = recordingWorkers(fake.worker);
+  const fake = fakeWorkerSource(options.worker);
+  const recording = recordingWorkers(fake.factory);
   const config = fluidcastConfig({ structuredOutput: options.structuredOutput ?? false });
   return withLaunchEnvironment(
     options.executables ?? ['claude'],
@@ -132,9 +132,9 @@ test('a native session with an answer opens on a continuation start that waits f
     Effect.gen(function* () {
       const state = yield* firstSnapshot(built);
       assert.ok(state.start !== null, 'a preloaded start is waiting');
-      assert.match(JSON.stringify(state.start), new RegExp(continueMessage));
+      assert.equal(state.start.message.text, 'Walk me through your last answer.');
       assert.match(JSON.stringify(state.start), /The plan has three steps\./);
-      assert.equal(state.start.call?.label, continueCallLabel);
+      assert.equal(state.start.call?.label, 'Your last answer in this session');
       assert.equal(state.start.call?.call.tool, 'forward_agent');
       yield* Effect.sleep('50 millis');
       assert.equal(http.bodies.length, 0, 'nothing generates before Start');
@@ -158,17 +158,15 @@ test('a native session with an answer opens on a continuation start that waits f
   assert.deepEqual(result.calls.attach, ['native-1']);
 });
 
-test("the continuation start replays the worker's last answer, not the transcript's last text", async () => {
-  // A subagent's report rendered after the main agent's answer (as after a rewind) is not the answer.
+test("the continuation start replays the main agent's last answer, ignoring subagent text", async () => {
   const result = await scenario(
     {
       worker: {
         history: [
           ...answeredHistory,
-          { _tag: 'prompt', source: 'earlier', text: 'Research it.', parentToolUseId: null },
-          { _tag: 'text', text: 'A subagent report.', parentToolUseId: null },
+          { _tag: 'prompt', isMeta: false, text: 'Research it.', parentToolUseId: 'call_subagent' },
+          { _tag: 'text', text: 'A subagent report.', parentToolUseId: 'call_subagent' },
         ],
-        lastAnswer: 'The plan has three steps.',
       },
     },
     (built) => Effect.map(firstSnapshot(built), (state) => JSON.stringify(state.start)),
@@ -197,23 +195,26 @@ test('a fresh plan attaches nothing and no start waits', async () => {
   assert.equal(result.calls.connect, 0, 'the worker connects only on the first forward');
 });
 
-test('Claude runs the resolved executable, with no hook settings, in auto mode, with no model or effort', async () => {
+test('Claude runs the resolved executable in auto mode with only the process environment', async () => {
   const result = await scenario({ input: fresh }, () => Effect.void);
   assert.ok(Exit.isSuccess(result.exit));
   const [options] = result.given.claude;
   assert.ok(options);
+  assert.deepEqual(Object.keys(options).sort(), [
+    'cwd',
+    'environment',
+    'executable',
+    'permissionMode',
+  ]);
   assert.equal(options.executable, join(result.bin, 'claude'));
   assert.equal(options.cwd, '/repo');
   assert.equal(options.permissionMode, 'auto');
-  assert.equal(options.settings, undefined);
-  assert.equal(options.model, undefined);
-  assert.equal(options.effort, undefined);
   // The process environment alone: no `ISAGI_*` hook variables, because SDK workers run no hooks.
   assert.equal(options.environment?.HOME, '/home/dev');
   assert.deepEqual(isagiVariables(options.environment), []);
 });
 
-test('Codex keeps the bare executable with no hook args or thread options', async () => {
+test('Codex keeps the bare executable with only the process environment', async () => {
   const result = await scenario(
     { input: { harness: 'codex', ...fresh }, executables: [] },
     () => Effect.void,
@@ -221,11 +222,8 @@ test('Codex keeps the bare executable with no hook args or thread options', asyn
   assert.ok(Exit.isSuccess(result.exit));
   const [options] = result.given.codex;
   assert.ok(options);
+  assert.deepEqual(Object.keys(options).sort(), ['cwd', 'environment']);
   assert.equal(options.executable, undefined);
-  assert.equal(options.args, undefined);
-  assert.equal(options.thread, undefined);
-  assert.equal(options.model, undefined);
-  assert.equal(options.effort, undefined);
   assert.deepEqual(isagiVariables(options.environment), []);
 });
 
@@ -311,12 +309,6 @@ test("Codex's skills are listed by the worker itself", async () => {
   assert.deepEqual(result.listed, [{ harness: 'codex', index: 0 }]);
 });
 
-test("a resume plan is passed through as the Forward tool's session", async () => {
-  const result = await scenario({ worker: answered }, () => Effect.void);
-  assert.ok(Exit.isSuccess(result.exit));
-  assert.deepEqual(result.calls.attach, ['native-1']);
-});
-
 test('an unreadable native session fails with its reason and builds nothing', async () => {
   for (const reason of ['SessionNotFound', 'SessionUnreadable'] as const) {
     const result = await scenario({ worker: { attachFails: reason } }, () =>
@@ -337,6 +329,57 @@ test('a missing Claude executable fails the start', async () => {
   assert.ok(missingError.value instanceof FluidcastStartFailed);
   assert.equal(missingError.value.reason, 'executable_not_found');
   assert.equal(missing.given.claude.length, 0);
+});
+
+/** Builds a session with a local fake `HarnessLaunchers` that hands back `worker` directly. */
+const buildWithWorker = (worker: Worker) => {
+  const launcher = Layer.succeed(HarnessLaunchers, {
+    terminal: () => Effect.die('unused'),
+    headless: () => Effect.die('unused'),
+    sdkWorker: () => Effect.succeed(worker),
+  });
+  const http = recordingHttpClient();
+  const config = fluidcastConfig();
+  return withLaunchEnvironment(['claude'], (launchEnvironment) =>
+    Effect.runPromiseExit(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const models = yield* buildFluidcastModels(config);
+          return yield* buildFluidcastSession(baseInput, { config, models });
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(http.layer, launchEnvironment, launcher))),
+    ),
+  );
+};
+
+test('a worker whose snapshot is busy (active initial start) is refused as session_build_failed', async () => {
+  const exit = await buildWithWorker({
+    observe: Stream.make({
+      _tag: 'Snapshot' as const,
+      sessionId: 'native-1',
+      busy: true,
+      backgroundTasks: 0,
+      history: answeredHistory,
+    }).pipe(Stream.concat(Stream.never)),
+    send: () => Effect.void,
+    skills: Effect.succeed([]),
+  });
+  const error = Exit.isFailure(exit) && Exit.findErrorOption(exit);
+  assert.ok(error && Option.isSome(error));
+  assert.ok(error.value instanceof FluidcastStartFailed);
+  assert.equal(error.value.reason, 'session_build_failed');
+});
+
+test('a ToolFault from forwardAgentTool fails the session as session_build_failed', async () => {
+  const exit = await buildWithWorker({
+    observe: Stream.fail(new ToolFault({ reason: 'WorkerEnded' })),
+    send: () => Effect.void,
+    skills: Effect.succeed([]),
+  });
+  const error = Exit.isFailure(exit) && Exit.findErrorOption(exit);
+  assert.ok(error && Option.isSome(error));
+  assert.ok(error.value instanceof FluidcastStartFailed);
+  assert.equal(error.value.reason, 'session_build_failed');
 });
 
 test("with structured output only the voice's requests carry the session's JSON Schema", async () => {
@@ -408,8 +451,8 @@ async function roleScenario<A>(
   options: RoleScenario,
   body: (session: RoleSession) => Effect.Effect<A>,
 ) {
-  const fake = fakeWorkerType(options.worker);
-  const recording = recordingWorkers(fake.worker);
+  const fake = fakeWorkerSource(options.worker);
+  const recording = recordingWorkers(fake.factory);
   const config: FluidcastConfig = {
     ...fluidcastConfig(),
     ...(options.history === undefined ? {} : { history: options.history }),

@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import type { WorkerEvent, WorkerType } from '@yourtechbudstudio/fluidcast-tool-agent';
-import { Effect, Stream } from 'effect';
+import type { WorkerEvent, WorkerObservation } from '@yourtechbudstudio/fluidcast-tool-agent';
+import { Deferred, Effect, Fiber, Queue, Stream } from 'effect';
 
 import type { InternalEvent } from '../../platform/events/index.js';
+import type { SdkWorkerSource } from '../contract.js';
+import { makeLiveWorker } from '../sdk/index.js';
 import { decodeSdkEventLine } from './records.js';
 import { recordSdkEvents } from './sdk-recorder.js';
 
@@ -17,24 +19,10 @@ const events: readonly WorkerEvent[] = [
   { _tag: 'Settled' },
 ];
 
-function fakeWorker(calls: string[]): WorkerType {
-  return {
-    cwd: '/work',
-    composeMessage: (prompt) => prompt,
-    attach: (sessionId) =>
-      Effect.sync(() => {
-        calls.push(`attach:${sessionId}`);
-        return { cwd: '/work', entries: [] } as never;
-      }),
-    connect: () => {
-      calls.push('connect');
-      return Stream.fromIterable(events);
-    },
-    listSkills: (cwd) =>
-      Effect.sync(() => {
-        calls.push(`listSkills:${cwd}`);
-        return [];
-      }),
+function fakeConnect(calls: string[]): SdkWorkerSource['connect'] {
+  return () => {
+    calls.push('connect');
+    return Stream.fromIterable(events);
   };
 }
 
@@ -44,25 +32,23 @@ function harness(append?: (path: string, line: string) => void) {
   const published: InternalEvent[] = [];
   const calls: string[] = [];
   let tick = 0;
-  const worker = recordSdkEvents(fakeWorker(calls), {
+  const recorderInput = {
     agentSessionId: 7,
     sdkExecutionId: 'exec-1',
     recordPath,
     now: Effect.sync(() => new Date(Date.UTC(2026, 10, 29, 21, 0, (tick += 1))).toISOString()),
-    publish: (event) => Effect.sync(() => void published.push(event)),
+    publish: (event: InternalEvent) => Effect.sync(() => void published.push(event)),
     ...(append ? { append } : {}),
-  });
-  const run = () =>
-    Effect.runPromise(
-      Stream.runCollect(worker.connect({ cwd: '/work', resume: undefined }, Stream.empty)),
-    );
+  };
+  const connect = recordSdkEvents(fakeConnect(calls), recorderInput);
+  const run = () => Effect.runPromise(Stream.runCollect(connect(Stream.empty)));
   const lines = () =>
     readFileSync(recordPath, 'utf8')
       .split('\n')
       .filter((line) => line.trim())
       .map((line) => decodeSdkEventLine(line));
   const cleanup = () => rmSync(directory, { recursive: true, force: true });
-  return { worker, run, lines, published, calls, recordPath, cleanup };
+  return { connect, recorderInput, run, lines, published, calls, recordPath, cleanup };
 }
 
 test('every event is appended raw, in order, and published, and still reaches the consumer', async () => {
@@ -92,7 +78,7 @@ test('connect writes nothing before delegating', () => {
   const subject = harness((_path, line) => void appended.push(line));
   try {
     // Building the stream delegates at once and appends nothing until an event flows.
-    subject.worker.connect({ cwd: '/work', resume: undefined }, Stream.empty);
+    subject.connect(Stream.empty);
     assert.deepEqual(subject.calls, ['connect']);
     assert.deepEqual(appended, []);
   } finally {
@@ -164,14 +150,77 @@ test('a loss at the end of the stream writes its gap line when the connection en
   }
 });
 
-test('attach, listSkills, composeMessage and cwd pass through', async () => {
+test('with makeLiveWorker, snapshot history and send-time prompt entries are never recorded', async () => {
   const subject = harness();
   try {
-    await Effect.runPromise(subject.worker.attach('s-1'));
-    await Effect.runPromise(subject.worker.listSkills('/elsewhere'));
-    assert.deepEqual(subject.calls, ['attach:s-1', 'listSkills:/elsewhere']);
-    assert.equal(subject.worker.cwd, '/work');
-    assert.equal(subject.worker.composeMessage('hi', []), 'hi');
+    const observed: WorkerObservation[] = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const source: SdkWorkerSource = {
+          sessionId: 'resumed-1',
+          history: [
+            { _tag: 'prompt', parentToolUseId: null, text: 'earlier prompt', isMeta: false },
+            { _tag: 'text', parentToolUseId: null, text: 'earlier answer' },
+          ],
+          composeMessage: (prompt) => prompt,
+          connect: (input) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const out = yield* Queue.unbounded<WorkerEvent>();
+                yield* input.pipe(
+                  Stream.runForEach((message) =>
+                    Effect.gen(function* () {
+                      yield* Queue.offer(out, { _tag: 'Consumed', ids: [message.id] });
+                      yield* Queue.offer(out, {
+                        _tag: 'Entry',
+                        entry: { _tag: 'text', parentToolUseId: null, text: 'live reply' },
+                      });
+                      yield* Queue.offer(out, { _tag: 'Settled' });
+                    }),
+                  ),
+                  Effect.forkScoped,
+                );
+                return Stream.fromQueue(out);
+              }),
+            ),
+          skills: Effect.succeed([]),
+        };
+        const worker = yield* makeLiveWorker({
+          ...source,
+          connect: recordSdkEvents(source.connect, subject.recorderInput),
+        });
+        const settled = yield* Deferred.make<void>();
+        const fiber = yield* worker.observe.pipe(
+          Stream.runForEach((obs) =>
+            Effect.sync(() => void observed.push(obs)).pipe(
+              Effect.andThen(
+                obs._tag === 'Settled' ? Deferred.succeed(settled, undefined) : Effect.void,
+              ),
+            ),
+          ),
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* worker.send({ id: 'm-live', prompt: 'hello live', modifiers: [] });
+        yield* Deferred.await(settled).pipe(Effect.timeout('5 seconds'));
+        yield* Fiber.interrupt(fiber);
+      }).pipe(Effect.scoped),
+    );
+    // The observer saw the snapshot (with history) and the send-time prompt entry.
+    assert.equal(observed[0]?._tag, 'Snapshot');
+    assert.equal(
+      observed.some((obs) => obs._tag === 'Entry' && obs.entry._tag === 'prompt'),
+      true,
+    );
+    // The recorder wrote ONLY the events emitted by `connect`: no snapshot, no history, no send-time prompt.
+    const recorded = subject
+      .lines()
+      .map((line) => (line?.line._tag === 'Event' ? line.line.event : null));
+    assert.deepEqual(recorded, [
+      { _tag: 'Consumed', ids: ['m-live'] },
+      { _tag: 'Entry', entry: { _tag: 'text', parentToolUseId: null, text: 'live reply' } },
+      { _tag: 'Settled' },
+    ]);
   } finally {
     subject.cleanup();
   }

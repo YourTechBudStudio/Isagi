@@ -19,10 +19,10 @@ const shared = [
     name: '@effect/ai-openai/OpenAiClient',
     fluidcast: '@yourtechbudstudio/fluidcast-core/speech/openai',
   },
-  // `tool-agent`'s peer: the copy the Claude worker runs, and the runtime bundle carries.
+  // `tool-agent`'s `effect` peer: Isagi builds `WorkerEntry`s and uses `tool-agent/schema`'s Schema classes directly.
   {
-    name: '@anthropic-ai/claude-agent-sdk',
-    fluidcast: '@yourtechbudstudio/fluidcast-tool-agent/claude',
+    name: 'effect',
+    fluidcast: '@yourtechbudstudio/fluidcast-tool-agent',
   },
 ] as const;
 

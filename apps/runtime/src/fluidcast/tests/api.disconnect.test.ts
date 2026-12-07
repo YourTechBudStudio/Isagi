@@ -12,7 +12,7 @@ import { buildFluidcastSession } from '../session-factory.js';
 import { FluidcastSessions } from '../sessions.service.js';
 import {
   fakeSessionsLayer,
-  fakeWorkerType,
+  fakeWorkerSource,
   fluidcastConfig,
   hangingHttpClient,
   recordingWorkers,
@@ -25,7 +25,7 @@ import {
 test('a client that disconnects mid-command does not leave the command half applied', async () => {
   const http = hangingHttpClient(300);
   const config = fluidcastConfig();
-  const workers = recordingWorkers(fakeWorkerType().worker).workers;
+  const workers = recordingWorkers(fakeWorkerSource().factory).workers;
   await withLaunchEnvironment(['claude'], (launchEnvironment) => {
     const fixture = fakeSessionsLayer({
       fakes: [],

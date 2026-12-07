@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { fixtureReports, linesThrough, replayTerminal } from '../capture-fixtures.js';
-import { piTerminalDriver } from './terminal.js';
+import { piTerminalDriver } from './terminal/terminal.js';
 
 const session = { id: 1, harness: 'pi' as const, cwd: '/capture' };
 const lines = () => fixtureReports('pi', 'answered');

@@ -8,6 +8,7 @@ import {
 } from '@yourtechbudstudio/fluidcast-harness';
 import {
   guidedWalkthrough,
+  guidedWalkthroughContinuePrompt,
   guidedWalkthroughProgressPrompt,
   guidedWalkthroughSummaryPrompt,
 } from '@yourtechbudstudio/fluidcast-presets';
@@ -16,8 +17,6 @@ import {
   forwardAgentTool,
   type WorkerHandle,
 } from '@yourtechbudstudio/fluidcast-tool-agent';
-import { claudeWorker } from '@yourtechbudstudio/fluidcast-tool-agent/claude';
-import { codexWorker } from '@yourtechbudstudio/fluidcast-tool-agent/codex';
 import { askTool } from '@yourtechbudstudio/fluidcast-tool-ask';
 import { showTool } from '@yourtechbudstudio/fluidcast-tool-show';
 import { Context, Effect, Layer, type Schedule, type Scope } from 'effect';
@@ -28,12 +27,12 @@ import type { AgentHarness } from '@isagi/shared/contracts';
 import { ProcessTokens } from '../access/index.js';
 import {
   HarnessLaunchers,
+  WorkerSetupError,
   type LaunchablePlan,
   type SdkWorkerFactories,
 } from '../harnesses/index.js';
 import { LaunchEnvironment } from '../pty-processes/index.js';
 import type { FluidcastConfig } from '../runtime-config/index.js';
-import { continueStart } from './continuation.js';
 import { FluidcastSessionUnreadable, FluidcastStartFailed } from './errors.js';
 import type { FluidcastSessionId } from './ids.js';
 import type { FluidcastModels } from './models.js';
@@ -55,14 +54,6 @@ export interface BuiltFluidcastSession {
 }
 
 /**
- * How a worker type is made for each harness. Production uses the SDK's workers; the module's
- * tests pass fakes. Internal: not exported from the module index.
- */
-export type FluidcastWorkers = SdkWorkerFactories;
-
-export const sdkWorkers: FluidcastWorkers = { claude: claudeWorker, codex: codexWorker };
-
-/**
  * A Fluidcast session's timings. Production uses the SDK's defaults; a test that waits for a progress sentence
  * provides a quicker schedule (`Effect.provideService(FluidcastSessionSettings, {...})`) instead of waiting in real
  * time.
@@ -77,21 +68,26 @@ export const FluidcastSessionSettings = Context.Reference<{
 export interface FluidcastSessionDependencies {
   readonly config: FluidcastConfig;
   readonly models: FluidcastModels;
-  readonly workers: FluidcastWorkers;
+  /** Optional test-seam overrides; production omits this so each driver uses its own worker. */
+  readonly workers?: SdkWorkerFactories | undefined;
 }
 
 /**
- * Builds one Fluidcast session in the caller's scope, which owns everything it starts: the worker
- * first, then the Harness, so the Harness is torn down first.
+ * Builds one Fluidcast session in the caller's scope, which owns everything it starts: the live
+ * worker first, then `forwardAgentTool`, then the Harness, so teardown runs in reverse order.
  *
- * The worker is the harness's own SDK driver's worker, with no hook settings, args or thread, in the environment
- * Isagi gives every launched process; every event it emits is recorded for observation. With a resume plan the
- * worker attaches to that conversation; if the conversation has an answer, the session opens on a
- * continuation start that waits for a tap, and otherwise on the composer. Without an ID the first
- * forward starts a new native session. No model or effort is passed: the agent keeps its own. Isagi
- * adds no modifier of its own; a skill the listener types as `/name` passes through to the worker.
- * The voice speaks through `models.voice`, while progress sentences and history summaries come from
- * `models.summary`; history compaction is on only when the config enables it.
+ * `HarnessLaunchers.sdkWorker` builds the harness's own host-owned `Worker` (reading any resumed
+ * native session's directory and history up front, wrapping its raw connection stream with the SDK
+ * recorder, and launching the agent process lazily on the first send in the session's scope).
+ * `forwardAgentTool` attaches to that `Worker`'s snapshot and derives `tool.initialStart`: a
+ * `ready` start when a resumed session has a last answer (waiting for a tap), or none (opening on
+ * the composer). Isagi never attaches mid-turn, so an `active` initial start is refused as a
+ * defect. `SessionConfig.start` is never set.
+ *
+ * No model or effort override is passed: the agent keeps its own. Isagi adds no modifier of its
+ * own; a skill the listener types as `/name` passes through to the worker. The voice speaks
+ * through `models.voice`, while progress sentences and history summaries come from `models.summary`;
+ * history compaction is on only when the config enables it.
  */
 export const buildFluidcastSession = (
   input: FluidcastSessionInput,
@@ -113,7 +109,7 @@ export const buildFluidcastSession = (
       (yield* LaunchEnvironment).forProcess(holder),
       () => tokens.release(holder),
     );
-    const { worker, forward } = yield* launchers
+    const worker = yield* launchers
       .sdkWorker({
         session: { id: input.agentSessionId, harness: input.harness, cwd: input.cwd },
         executionId: input.fluidcastSessionId,
@@ -122,14 +118,18 @@ export const buildFluidcastSession = (
         workers,
       })
       .pipe(
-        // The only failure an SDK driver reports is its executable missing (an unavailable driver is refused before
-        // a handoff starts), so it keeps that reason.
-        Effect.mapError(() => new FluidcastStartFailed({ reason: 'executable_not_found' })),
+        Effect.mapError((error) =>
+          error instanceof WorkerSetupError
+            ? new FluidcastSessionUnreadable({ reason: error.reason })
+            : // The only other failure an SDK driver reports is its executable missing (an
+              // unavailable driver is refused before a handoff starts).
+              new FluidcastStartFailed({ reason: 'executable_not_found' }),
+        ),
       );
 
     const tool = yield* forwardAgentTool({
       worker,
-      ...forward,
+      continuePrompt: guidedWalkthroughContinuePrompt,
       progress: {
         schedule: (yield* FluidcastSessionSettings).progressSchedule,
         prompt: guidedWalkthroughProgressPrompt,
@@ -138,12 +138,33 @@ export const buildFluidcastSession = (
       // Progress sentences come from the summary model, read through the SDK's `summaryModel`.
       Effect.provideService(LanguageModel.LanguageModel, models.base),
       Effect.provideService(SummaryModel, models.summary),
-      Effect.mapError((error) => new FluidcastSessionUnreadable({ reason: error.reason })),
+      Effect.tapError((error) =>
+        Effect.logWarning('fluidcast forward tool failed to attach to worker').pipe(
+          Effect.annotateLogs({
+            agentSessionId: input.agentSessionId,
+            fluidcastSessionId: input.fluidcastSessionId,
+            harness: input.harness,
+            reason: error.reason,
+          }),
+        ),
+      ),
+      Effect.mapError(() => new FluidcastStartFailed({ reason: 'session_build_failed' })),
     );
 
-    // Read from the native session's main agent when it was attached, never from the rendered
-    // transcript, whose subagent entries are not the agent's answer.
-    const answer = tool.worker.lastAnswer;
+    // Isagi never attaches mid-turn: the chat UI is a TUI, switching to voice interrupts any
+    // running turn (ADR 0007), and `makeLiveWorker` connects lazily on the first send. An `active`
+    // initial start therefore indicates a broken invariant and is refused rather than silently run.
+    if (tool.tool.initialStart?.mode === 'active') {
+      yield* Effect.logWarning('fluidcast worker reported active initial start').pipe(
+        Effect.annotateLogs({
+          agentSessionId: input.agentSessionId,
+          fluidcastSessionId: input.fluidcastSessionId,
+          harness: input.harness,
+        }),
+      );
+      return yield* new FluidcastStartFailed({ reason: 'session_build_failed' });
+    }
+
     const { name, instructions } = config.preset.voice;
     const preset = guidedWalkthrough({
       profile: config.preset.profile,
@@ -153,7 +174,6 @@ export const buildFluidcastSession = (
       ...preset,
       speechFormat: config.speech.format,
       tools: [showTool(), askTool(), tool.tool],
-      ...(answer === undefined ? {} : { start: continueStart(answer) }),
       ...(config.history?.compaction.enabled === true
         ? {
             history: {

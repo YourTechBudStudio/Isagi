@@ -11,15 +11,11 @@ import {
   type Command,
   type SubscriptionMessage,
 } from '@yourtechbudstudio/fluidcast-harness/protocol';
-import {
-  WorkerSetupError,
-  type TranscriptEntry,
-  type WorkerEvent,
-  type WorkerHandle,
-  type WorkerType,
+import type {
+  WorkerEntry,
+  WorkerEvent,
+  WorkerHandle,
 } from '@yourtechbudstudio/fluidcast-tool-agent';
-import type { ClaudeWorkerOptions } from '@yourtechbudstudio/fluidcast-tool-agent/claude';
-import type { CodexWorkerOptions } from '@yourtechbudstudio/fluidcast-tool-agent/codex';
 import {
   SkillsUnavailable,
   type Skill,
@@ -43,6 +39,11 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 import { apiBasePath } from '@isagi/shared/contracts';
 
 import { ProcessTokens } from '../../access/index.js';
+import {
+  WorkerSetupError,
+  type SdkWorkerFactories,
+  type SdkWorkerSource,
+} from '../../harnesses/index.js';
 import { harnessLaunchersTestLayer } from '../../harnesses/testing.js';
 import type { InternalEvents } from '../../platform/events/index.js';
 import { publishOnlyRecordingEventBus } from '../../platform/events/testing.js';
@@ -57,11 +58,7 @@ import { defaultRuntimeConfig } from '../../runtime-config/testing.js';
 import { registerFluidcastRoutes } from '../api.js';
 import { FluidcastSessionUnreadable } from '../errors.js';
 import type { FluidcastSessionId } from '../ids.js';
-import type {
-  BuiltFluidcastSession,
-  FluidcastSessionInput,
-  FluidcastWorkers,
-} from '../session-factory.js';
+import type { BuiltFluidcastSession, FluidcastSessionInput } from '../session-factory.js';
 import {
   FluidcastSessions,
   makeFluidcastSessions,
@@ -169,12 +166,11 @@ export function recordingHttpClient() {
 }
 
 export interface FakeWorkerOptions {
-  /** The attached session's history; `attach` fails with this reason instead when set. */
-  readonly history?: ReadonlyArray<TranscriptEntry>;
-  /** The attached session's last answer, as the worker type reads it from the main agent. */
-  readonly lastAnswer?: string;
+  /** The attached session's history. */
+  readonly history?: ReadonlyArray<WorkerEntry>;
+  /** Set: creating a resumed source fails with this reason instead. */
   readonly attachFails?: 'SessionNotFound' | 'SessionUnreadable';
-  /** Set: `attach` never returns, so a session build that attaches hangs past its environment. */
+  /** Set: creating a resumed source never returns, so a session build hangs past its environment. */
   readonly attachHangs?: boolean;
   /** What listing skills returns, or why it fails; no skills by default. */
   readonly skills?: ReadonlyArray<Skill> | SkillsUnavailable['reason'];
@@ -185,79 +181,87 @@ export interface FakeWorkerOptions {
   readonly answer?: { readonly after?: Duration.Input };
 }
 
+type FakeWorkerSourceFactory = (input: {
+  readonly cwd: string;
+  readonly sessionId?: string | undefined;
+}) => Effect.Effect<SdkWorkerSource, WorkerSetupError>;
+
 /**
- * A worker type that never starts a process: attach returns `history` and `lastAnswer`, a connection idles or
- * answers, and listing returns `skills`. Each call is recorded, listing by the `cwd` it was given.
+ * A fake worker-source factory that never starts a process: resumed sessions return `history` (or
+ * fail/hang), a connection idles or answers, and listing returns `skills`. Each call is recorded,
+ * listing by the `cwd` it was given.
  */
-export function fakeWorkerType(options: FakeWorkerOptions = {}) {
+export function fakeWorkerSource(options: FakeWorkerOptions = {}) {
   const calls = { attach: [] as string[], connect: 0, listSkills: [] as string[] };
   const skills = options.skills ?? [];
-  const worker: WorkerType = {
-    cwd: '/repo',
-    composeMessage: (prompt) => prompt,
-    attach: (sessionId) => {
+  const factory: FakeWorkerSourceFactory = ({ cwd, sessionId }) => {
+    if (sessionId !== undefined) {
       calls.attach.push(sessionId);
       if (options.attachHangs) return Effect.never;
-      return options.attachFails === undefined
-        ? Effect.succeed({
-            cwd: '/repo',
-            history: options.history ?? [],
-            lastAnswer: options.lastAnswer,
-          })
-        : Effect.fail(new WorkerSetupError({ sessionId, reason: options.attachFails }));
-    },
-    connect: (connection, input) => {
-      calls.connect += 1;
-      const answer = options.answer;
-      if (answer === undefined) return Stream.never;
-      const started: Stream.Stream<WorkerEvent> =
-        connection.resume === undefined
-          ? Stream.make({ _tag: 'SessionStarted', sessionId: 'native-new' })
-          : Stream.empty;
-      return Stream.concat(
-        started,
-        Stream.flatMap(input, (message) =>
-          Stream.concat(
-            Stream.make<ReadonlyArray<WorkerEvent>>(
-              { _tag: 'Consumed', ids: [message.id] },
-              {
-                _tag: 'Entry',
-                entry: { _tag: 'text', text: 'Read the plan.', parentToolUseId: null },
-              },
-            ),
-            Stream.fromEffectDrain(Effect.sleep(answer.after ?? 0)),
-          ).pipe(
+      if (options.attachFails !== undefined) {
+        return Effect.fail(new WorkerSetupError({ sessionId, reason: options.attachFails }));
+      }
+    }
+    const source: SdkWorkerSource = {
+      sessionId: sessionId ?? null,
+      history: sessionId === undefined ? [] : (options.history ?? []),
+      composeMessage: (prompt) => prompt,
+      connect: (input) => {
+        calls.connect += 1;
+        const answer = options.answer;
+        if (answer === undefined) return Stream.never;
+        const started: Stream.Stream<WorkerEvent> =
+          sessionId === undefined
+            ? Stream.make({ _tag: 'SessionStarted', sessionId: 'native-new' })
+            : Stream.empty;
+        return Stream.concat(
+          started,
+          Stream.flatMap(input, (message) =>
             Stream.concat(
               Stream.make<ReadonlyArray<WorkerEvent>>(
+                { _tag: 'Consumed', ids: [message.id] },
                 {
                   _tag: 'Entry',
-                  entry: { _tag: 'turnEnd', outcome: 'success', parentToolUseId: null },
+                  entry: { _tag: 'text', text: 'Read the plan.', parentToolUseId: null },
                 },
-                { _tag: 'Settled' },
+              ),
+              Stream.fromEffectDrain(Effect.sleep(answer.after ?? 0)),
+            ).pipe(
+              Stream.concat(
+                Stream.make<ReadonlyArray<WorkerEvent>>(
+                  {
+                    _tag: 'Entry',
+                    entry: { _tag: 'turnEnd', outcome: 'success', parentToolUseId: null },
+                  },
+                  { _tag: 'Settled' },
+                ),
               ),
             ),
           ),
-        ),
-      );
-    },
-    listSkills: (cwd) => {
-      calls.listSkills.push(cwd);
-      return typeof skills === 'string'
-        ? Effect.fail(new SkillsUnavailable({ reason: skills }))
-        : Effect.succeed(skills);
-    },
+        );
+      },
+      skills: Effect.suspend(() => {
+        calls.listSkills.push(cwd);
+        return typeof skills === 'string'
+          ? Effect.fail(new SkillsUnavailable({ reason: skills }))
+          : Effect.succeed(skills);
+      }),
+    };
+    return Effect.succeed(source);
   };
-  return { worker, calls };
+  return { factory, calls };
 }
 
-/** The options Isagi's Antigravity driver gives its worker. */
-type AntigravityWorkerOptions = Parameters<NonNullable<FluidcastWorkers['antigravity']>>[0];
+type ClaudeWorkerOptions = Parameters<NonNullable<SdkWorkerFactories['claude']>>[0];
+type CodexWorkerOptions = Parameters<NonNullable<SdkWorkerFactories['codex']>>[0];
+type AntigravityWorkerOptions = Parameters<NonNullable<SdkWorkerFactories['antigravity']>>[0];
 
 /**
- * Workers that record the options each harness was given and return `worker`. `listed` records
- * which made worker served each skill listing, by its index in `given`.
+ * Worker-source factories that record the options each harness was given and delegate to
+ * `sourceFactory`. `listed` records which made source served each skill listing, by its index in
+ * `given`.
  */
-export function recordingWorkers(worker: WorkerType) {
+export function recordingWorkers(sourceFactory: FakeWorkerSourceFactory) {
   const given: {
     claude: ClaudeWorkerOptions[];
     codex: CodexWorkerOptions[];
@@ -265,18 +269,22 @@ export function recordingWorkers(worker: WorkerType) {
   } = { claude: [], codex: [], antigravity: [] };
   type Recorded = keyof typeof given;
   const listed: Array<{ readonly harness: Recorded; readonly index: number }> = [];
-  const made = (harness: Recorded, index: number): WorkerType => ({
-    ...worker,
-    listSkills: (cwd) =>
-      Effect.suspend(() => {
+  const make = (
+    harness: Recorded,
+    index: number,
+    options: { readonly cwd: string; readonly sessionId?: string | undefined },
+  ) =>
+    Effect.map(sourceFactory(options), (source) => ({
+      ...source,
+      skills: Effect.suspend(() => {
         listed.push({ harness, index });
-        return worker.listSkills(cwd);
+        return source.skills;
       }),
-  });
-  const workers: FluidcastWorkers = {
-    claude: (options) => made('claude', given.claude.push(options) - 1),
-    codex: (options) => made('codex', given.codex.push(options) - 1),
-    antigravity: (options) => made('antigravity', given.antigravity.push(options) - 1),
+    }));
+  const workers: SdkWorkerFactories = {
+    claude: (options) => make('claude', given.claude.push(options) - 1, options),
+    codex: (options) => make('codex', given.codex.push(options) - 1, options),
+    antigravity: (options) => make('antigravity', given.antigravity.push(options) - 1, options),
   };
   return { workers, given, listed };
 }
@@ -384,6 +392,8 @@ export function fakeBuiltSession() {
       }),
     ).pipe(Stream.ensuring(Effect.sync(() => void (state.open[feed] -= 1))));
   const session: Session['Service'] = {
+    state: Effect.succeed(emptySessionState),
+    states: Stream.make(emptySessionState).pipe(Stream.concat(Stream.never)),
     subscribe: () =>
       Stream.make({ _tag: 'Snapshot', state: emptySessionState } as SubscriptionMessage).pipe(
         Stream.concat(Stream.never),
@@ -424,7 +434,6 @@ export function fakeBuiltSession() {
     skills: Effect.suspend(() => skills),
     fault: Deferred.await(fault),
     sessionId: Ref.get(nativeId),
-    lastAnswer: undefined,
   };
   return {
     built: { session, worker } satisfies BuiltFluidcastSession,

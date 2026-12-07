@@ -10,15 +10,11 @@ import { nativeValue } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
 import { claudeHookSource, claudeSettings } from './artifacts.js';
 import { readClaudeLatestConversation, readClaudeTurnReply } from './conversation.js';
+import { claudeEnvRemove } from './environment.js';
 import { extractClaudeHeadlessProvenance } from './headless-provenance.js';
 import { claudeIdentityTracker, claudeRecords } from './identity.js';
-import { claudeSdkDriver } from './sdk.js';
-import {
-  claudeEnvRemove,
-  claudeHookPath,
-  claudeSettingsPath,
-  claudeTerminalDriver,
-} from './terminal.js';
+import { claudeSdkDriver } from './sdk/sdk.js';
+import { claudeHookPath, claudeSettingsPath, claudeTerminalDriver } from './terminal/terminal.js';
 
 export const claudeHarness = {
   id: 'claude',

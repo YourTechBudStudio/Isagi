@@ -13,7 +13,7 @@ import { FluidcastSessions } from '../sessions.service.js';
 import {
   fakeBuiltSession,
   fakeSessionsLayer,
-  fakeWorkerType,
+  fakeWorkerSource,
   type FakeWorkerOptions,
   fluidcastConfig,
   recordingHttpClient,
@@ -54,7 +54,7 @@ function withRealBuilds(
   }) => Effect.Effect<void, unknown>,
 ) {
   const config = fluidcastConfig();
-  const recording = recordingWorkers(fakeWorkerType(options.worker).worker);
+  const recording = recordingWorkers(fakeWorkerSource(options.worker).factory);
   const http = recordingHttpClient();
   return withLaunchEnvironment(['claude'], (_layer, bin) => {
     const fixture = fakeSessionsLayer({

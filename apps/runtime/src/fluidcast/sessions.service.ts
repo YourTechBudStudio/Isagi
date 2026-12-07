@@ -40,7 +40,6 @@ import { mintFluidcastSessionId, type FluidcastSessionId } from './ids.js';
 import { buildFluidcastModels, type FluidcastModels } from './models.js';
 import {
   buildFluidcastSession,
-  sdkWorkers,
   type BuiltFluidcastSession,
   type FluidcastSessionInput,
 } from './session-factory.js';
@@ -100,9 +99,10 @@ interface Entry {
 }
 
 /**
- * How long a session build may take before it counts as hung. Attaching reads the native session
- * (Claude's transcript, Codex's `thread/read` over a spawned app-server), which can take a while for
- * a long history. The bound matters because the caller holds the agent's lock, which deletes need.
+ * How long a session build may take before it counts as hung. Building a resumed worker source
+ * reads the native session up front (Claude's transcript, Codex's `thread/read` over a spawned
+ * app-server, Antigravity's `session/load` over `agy acp`), which can take a while for a long
+ * history. The bound matters because the caller holds the agent's lock, which deletes need.
  */
 export const fluidcastBuildTimeout: Duration.Input = '60 seconds';
 
@@ -363,9 +363,7 @@ export class FluidcastSessions extends Context.Service<
 >()('isagi/runtime/fluidcast/FluidcastSessions') {
   static readonly layerNoDeps = Layer.effect(
     FluidcastSessions,
-    makeFluidcastSessions((input, dependencies) =>
-      buildFluidcastSession(input, { ...dependencies, workers: sdkWorkers }),
-    ),
+    makeFluidcastSessions((input, dependencies) => buildFluidcastSession(input, dependencies)),
   );
   // Module dependencies are provided; platform services (`RuntimeConfig`, `UserShell`, the data
   // directory) stay open, as in the other module layers.
