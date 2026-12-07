@@ -5,11 +5,10 @@
  */
 import { Effect } from 'effect';
 
-import { describeOperationalCause } from '../../platform/diagnostics/index.js';
-import type { TerminalDriver } from '../contract.js';
-import { nativeValue } from '../native-ref.js';
-import { HarnessAdapterError } from '../types.js';
-import { checkOpenCodeAgent, type OpenCodeAgentCheck } from './agents.js';
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
+import type { TerminalDriver } from '../../contract.js';
+import { nativeValue } from '../../native-ref.js';
+import { HarnessAdapterError } from '../../types.js';
 import {
   aliasOfStoredModel,
   freshConfigContent,
@@ -19,15 +18,16 @@ import {
   resumeConfigContent,
   type OpenCodeConfigContent,
   type StoredSessionModel,
-} from './launch.js';
-import { openCodeObserver } from './observe.js';
-import { openCodePluginDirectory } from './plugin.js';
-import { ignoreOpenCodeSessionRecord, openCodeReadiness } from './readiness.js';
+} from '../launch.js';
+import { openCodePluginDirectory } from '../plugin.js';
 import {
   openCodeStorePath,
   readOpenCodeSessionModel,
   type OpenCodeStoreUnreadable,
-} from './store.js';
+} from '../store.js';
+import { checkOpenCodeAgent, type OpenCodeAgentCheck } from './agents.js';
+import { openCodeObserver } from './observe.js';
+import { ignoreOpenCodeSessionRecord, openCodeReadiness } from './readiness.js';
 
 export interface OpenCodeTerminalDeps {
   readonly checkAgent: (input: {

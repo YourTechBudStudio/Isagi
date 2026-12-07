@@ -1,11 +1,11 @@
 import { Effect } from 'effect';
 
-import { resolveExecutableOnPath } from '../../platform/process/index.js';
-import type { SdkDriver } from '../contract.js';
-import { sdkObserver } from '../observation/sdk-events.js';
-import { sdkForward } from '../sdk-forward.js';
-import { HarnessAdapterError } from '../types.js';
-import { claudeEnvRemove } from './terminal.js';
+import { resolveExecutableOnPath } from '../../../platform/process/index.js';
+import type { SdkDriver } from '../../contract.js';
+import { sdkObserver } from '../../observation/sdk-events.js';
+import { sdkForward } from '../../sdk-forward.js';
+import { HarnessAdapterError } from '../../types.js';
+import { claudeEnvRemove } from '../environment.js';
 
 /** The worker's environment with every name Claude launches remove (`claudeEnvRemove`) deleted. */
 export function claudeWorkerEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

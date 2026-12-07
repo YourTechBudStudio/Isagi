@@ -2,8 +2,8 @@
  * OpenCode readiness and its report filter (program design §4.5, A D-5, D-7). Observe's `Ready`, turn-start eligibility
  * and admission all use `openCodeReadiness`.
  */
-import type { ProgramStatusCaptureView, Readiness, RecordedReport } from '../contract.js';
-import { quietReportReadiness, type ParsedReport } from '../observation/program-status.js';
+import type { ProgramStatusCaptureView, Readiness, RecordedReport } from '../../contract.js';
+import { quietReportReadiness, type ParsedReport } from '../../observation/program-status.js';
 
 /**
  * A startup reports one root `idle` and nothing more until input, but input pasted within about 0.75 s of it is lost

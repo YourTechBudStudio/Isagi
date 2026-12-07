@@ -2,19 +2,14 @@ import { resolve } from 'node:path';
 
 import { Effect } from 'effect';
 
-import type { TerminalDriver } from '../contract.js';
-import { nativeValue } from '../native-ref.js';
+import type { TerminalDriver } from '../../contract.js';
+import { nativeValue } from '../../native-ref.js';
 import {
   firstReportReadiness,
   reportOnlyObserver,
   type ParsedReport,
-} from '../observation/program-status.js';
-
-/**
- * Removed from every Claude launch: with it set (a runtime started from inside Claude Code), Claude stops writing its
- * transcript, which breaks reply reading.
- */
-export const claudeEnvRemove = ['CLAUDE_CODE_CHILD_SESSION'] as const;
+} from '../../observation/program-status.js';
+import { claudeEnvRemove } from '../environment.js';
 
 export const claudeSettingsPath = (dataRoot: string) =>
   resolve(dataRoot, 'harness-integrations/claude/settings.json');

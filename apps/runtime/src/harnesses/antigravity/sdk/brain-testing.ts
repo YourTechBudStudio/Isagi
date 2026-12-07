@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { agyBrainPaths, agyTranscriptPaths } from './paths.js';
+import { agyBrainPaths, agyTranscriptPaths } from '../paths.js';
 
 export const withHome = async (run: (home: string) => Promise<void>) => {
   const home = mkdtempSync(join(tmpdir(), 'isagi-agy-brain-'));

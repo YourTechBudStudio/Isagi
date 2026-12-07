@@ -2,11 +2,8 @@
  * Antigravity's terminal driver (program design §3.4, §4.2): the PTY launch envelope, readiness at the first `idle`,
  * and an observer that hides agy's startup sign-in blip in front of the shared OSC 7501 mapping.
  */
-import { realpath } from 'node:fs/promises';
-
 import { Effect } from 'effect';
 
-import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import type {
   IncarnationSources,
   ObservationResult,
@@ -14,10 +11,11 @@ import type {
   Readiness,
   RecordedReport,
   TerminalDriver,
-} from '../contract.js';
-import { nativeValue } from '../native-ref.js';
-import { parseProgramStatusReport, reportObservations } from '../observation/program-status.js';
-import { agyLogPath } from './paths.js';
+} from '../../contract.js';
+import { nativeValue } from '../../native-ref.js';
+import { parseProgramStatusReport, reportObservations } from '../../observation/program-status.js';
+import { agyLogPath } from '../paths.js';
+import { canonicalWorkingDirectory } from '../working-directory.js';
 
 /**
  * How long a startup `blocked:auth` with nothing after it is held before it counts. agy (1.5.20, 1.5.23) reports it at
@@ -83,25 +81,6 @@ const observe = (sources: IncarnationSources): ObservationResult => {
   });
   return filtered.recheckAt === undefined ? result : { ...result, recheckAt: filtered.recheckAt };
 };
-
-/**
- * The worktree path as the filesystem spells it (symlinks resolved, on-disk case), so `cwd`, `PWD` and the trusted
- * workspace entry are one string and agy shows no trust prompt. `fs.promises.realpath` is the native call; the JS
- * `realpathSync` keeps a non-canonical case on macOS. A path that cannot be resolved is used as given, and the PTY
- * layer reports the spawn failure as it does for every harness.
- */
-export const canonicalWorkingDirectory = Effect.fn('harnesses.antigravityWorkingDirectory')(
-  function* (cwd: string) {
-    return yield* Effect.tryPromise({ try: () => realpath(cwd), catch: (cause) => cause }).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning('Antigravity working directory could not be canonicalized').pipe(
-          Effect.annotateLogs({ cwd, cause: describeOperationalCause(cause) }),
-          Effect.as(cwd),
-        ),
-      ),
-    );
-  },
-);
 
 export const antigravityTerminalDriver: TerminalDriver = {
   launch: (session, context) =>

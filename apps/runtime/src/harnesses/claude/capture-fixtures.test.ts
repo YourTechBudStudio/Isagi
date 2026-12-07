@@ -4,7 +4,7 @@ import test from 'node:test';
 import { fixtureReports, linesThrough, replayTerminal } from '../capture-fixtures.js';
 import { noCapture } from '../contract.js';
 import type { IncarnationTurn } from '../observation/reduce.js';
-import { claudeTerminalDriver } from './terminal.js';
+import { claudeTerminalDriver } from './terminal/terminal.js';
 
 const t = (clock: string) => `2026-11-29T21:${clock}Z`;
 const replay = (scenario: string, options: { readonly live?: boolean } = {}) =>

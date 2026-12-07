@@ -12,8 +12,8 @@ import { nativeValue } from '../native-ref.js';
 import { readAntigravityConversation } from './conversation.js';
 import { buildAntigravityHeadlessLaunch, parseAntigravityHeadless } from './headless.js';
 import { antigravityIdentityTracker } from './identity.js';
-import { antigravitySdkDriver } from './sdk.js';
-import { antigravityTerminalDriver } from './terminal.js';
+import { antigravitySdkDriver } from './sdk/sdk.js';
+import { antigravityTerminalDriver } from './terminal/terminal.js';
 
 export const antigravityHarness = {
   id: 'antigravity',

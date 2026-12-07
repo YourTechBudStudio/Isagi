@@ -21,8 +21,15 @@ import { join } from 'node:path';
 
 import { Effect, Stream } from 'effect';
 
-import { describeOperationalCause } from '../../platform/diagnostics/index.js';
-import { HarnessSourceUnreadable, jsonlTail, type JsonlTail } from '../jsonl-tailer.js';
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
+import { HarnessSourceUnreadable, jsonlTail, type JsonlTail } from '../../jsonl-tailer.js';
+import { agyBrainPaths, agyTranscriptPaths, isAgyConversationId } from '../paths.js';
+import {
+  isMissing,
+  parseAgyTranscriptLine,
+  readAgyTranscript,
+  type AgyTranscriptStep,
+} from '../transcript.js';
 import {
   type AgyAgentMessage,
   type AgySubagentRecord,
@@ -36,13 +43,6 @@ import {
   subagentKilledState,
   unrecoveredUpstreamError,
 } from './brain-records.js';
-import { agyBrainPaths, agyTranscriptPaths, isAgyConversationId } from './paths.js';
-import {
-  isMissing,
-  parseAgyTranscriptLine,
-  readAgyTranscript,
-  type AgyTranscriptStep,
-} from './transcript.js';
 
 export interface BrainReadOptions {
   /** Test seam; defaults to the runtime host's home directory. */

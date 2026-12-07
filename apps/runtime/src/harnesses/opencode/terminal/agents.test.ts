@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { fixturesDirectory } from '../capture-fixtures.js';
+import { fixturesDirectory } from '../../capture-fixtures.js';
 import { decideOpenCodeAgent, parseOpenCodeAgents } from './agents.js';
 
 const captured = (variant: 'a' | 'b') =>

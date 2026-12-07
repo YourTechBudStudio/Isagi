@@ -5,8 +5,8 @@
  */
 import { Effect } from 'effect';
 
-import { runUserShellCommand, userShellBaseEnv } from '../../platform/process/index.js';
-import { openCodeCliConfigContent } from './launch.js';
+import { runUserShellCommand, userShellBaseEnv } from '../../../platform/process/index.js';
+import { openCodeCliConfigContent } from '../launch.js';
 
 export interface OpenCodeAgentEntry {
   readonly id: string;

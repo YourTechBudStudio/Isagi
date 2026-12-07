@@ -10,7 +10,7 @@ import test from 'node:test';
 
 import { Effect, Exit, Stream } from 'effect';
 
-import { expectNoProcessMatching } from '../../../test/test-support.js';
+import { expectNoProcessMatching } from '../../../../test/test-support.js';
 import { AcpSpawnFailed, openAcpProcess, type AcpProcess } from './acp-process.js';
 
 /** Echoes each stdin line and exits when stdin ends, as agy does when its client closes stdin. */

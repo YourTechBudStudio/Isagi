@@ -6,7 +6,7 @@
  */
 import { Cause, Data, Deferred, Effect, Stream, type Scope } from 'effect';
 
-import { describeOperationalCause } from '../../platform/diagnostics/index.js';
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import type { AcpLineTransport } from './acp-process.js';
 
 /** The peer answered a request with an error. `message` is agy's own protocol text, or empty. */

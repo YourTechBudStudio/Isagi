@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { fixtureReports, linesThrough } from '../capture-fixtures.js';
-import type { RecordedReport } from '../contract.js';
+import { fixtureReports, linesThrough } from '../../capture-fixtures.js';
+import type { RecordedReport } from '../../contract.js';
 import { ignoreOpenCodeSessionRecord, openCodeReadiness } from './readiness.js';
 
 const settled = { pendingLoss: 0, capturedAt: '2100-01-01T00:00:00.000Z' };

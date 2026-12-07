@@ -7,14 +7,14 @@ import test from 'node:test';
 
 import { Effect, Exit } from 'effect';
 
-import { makeLogCapture } from '../../../test/test-support.js';
-import { unusedFolder } from '../capture-fixtures.js';
-import type { LaunchablePlan } from '../contract.js';
-import { nativeRef } from '../native-ref.js';
-import type { HarnessLaunchOptions } from '../types.js';
+import { makeLogCapture } from '../../../../test/test-support.js';
+import { unusedFolder } from '../../capture-fixtures.js';
+import type { LaunchablePlan } from '../../contract.js';
+import { nativeRef } from '../../native-ref.js';
+import type { HarnessLaunchOptions } from '../../types.js';
+import type { StoredSessionModel } from '../launch.js';
+import { OpenCodeStoreUnreadable } from '../store.js';
 import type { OpenCodeAgentCheck } from './agents.js';
-import type { StoredSessionModel } from './launch.js';
-import { OpenCodeStoreUnreadable } from './store.js';
 import { makeOpenCodeTerminalDriver } from './terminal.js';
 
 const P = '/data/harness-integrations/opencode/plugin';

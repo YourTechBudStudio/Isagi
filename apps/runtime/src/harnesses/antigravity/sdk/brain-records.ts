@@ -3,8 +3,8 @@
  * markers in `SYSTEM_MESSAGE` steps and upstream `ERROR_MESSAGE` text. The filesystem reads and the live watcher
  * built on these live in `brain-watch.ts`.
  */
-import { isAgyConversationId } from './paths.js';
-import type { AgyTranscriptStep } from './transcript.js';
+import { isAgyConversationId } from '../paths.js';
+import type { AgyTranscriptStep } from '../transcript.js';
 
 export const subagentKilledState = 'SUBAGENT_STATE_KILLED';
 export const highMessagePriority = 'MESSAGE_PRIORITY_HIGH';

@@ -5,9 +5,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { Observation } from '../contract.js';
-import { reduceIncarnation } from '../observation/reduce.js';
-import type { OpenCodeLedger, OpenCodeOutcomeKind } from './ledger.js';
+import type { Observation } from '../../contract.js';
+import { reduceIncarnation } from '../../observation/reduce.js';
+import type { OpenCodeLedger, OpenCodeOutcomeKind } from '../ledger.js';
 import { pairTurnEnds } from './observe.js';
 
 const T0 = Date.parse('2026-01-01T00:00:00.000Z');

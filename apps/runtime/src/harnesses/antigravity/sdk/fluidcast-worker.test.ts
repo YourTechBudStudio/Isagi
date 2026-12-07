@@ -22,10 +22,11 @@ import {
 import { Deferred, Effect, Exit, Fiber, Queue, Schedule, Stream, type Scope } from 'effect';
 import { LanguageModel } from 'effect/ai';
 
-import { makeLogCapture } from '../../../test/test-support.js';
-import type { RecordedSdkLine } from '../contract.js';
-import { nativeRef } from '../native-ref.js';
-import { sdkIdentityEvidence, sdkObservations } from '../observation/sdk-events.js';
+import { makeLogCapture } from '../../../../test/test-support.js';
+import type { RecordedSdkLine } from '../../contract.js';
+import { nativeRef } from '../../native-ref.js';
+import { sdkIdentityEvidence, sdkObservations } from '../../observation/sdk-events.js';
+import { agyBrainPaths } from '../paths.js';
 import type { AcpProcessExit } from './acp-process.js';
 import { makeFakeAcpPeer, type FakeAcpPeer, type FakeAcpRequest } from './acp-testing.js';
 import { message, spawned, steps, withHome, writeJson } from './brain-testing.js';
@@ -35,7 +36,6 @@ import {
   type AcpTransport,
   type AntigravityWorkerSettings,
 } from './fluidcast-worker.js';
-import { agyBrainPaths } from './paths.js';
 
 const fresh = '599019c5-a7d9-4e79-8e1b-cfb1fc23be6a';
 const stored = '993d165f-b041-4c4e-82b0-b6953bb6c3a0';

@@ -4,7 +4,8 @@
 // - a file outside `src/harnesses/` imports a harness folder or `native-ref`;
 // - a file outside `src/harnesses/` imports `roster`, or names `implementation` or `harnesses` in an import from the
 //   harnesses module;
-// - a file under `src/harnesses/observation/` imports a harness folder.
+// - a file under `src/harnesses/observation/` imports a harness folder;
+// - a file under `src/harnesses/<name>/terminal/` imports from `src/harnesses/<name>/sdk/`, or the reverse.
 //
 // A harness folder is any directory directly under `src/harnesses/` that contains a `harness.ts`, so a new harness is
 // covered without editing this script.
@@ -66,12 +67,32 @@ const violations = [];
 for (const file of sourceFiles(source)) {
   const inHarnesses = inside(file, harnesses);
   const inObservation = inside(file, join(harnesses, 'observation'));
-  if (inHarnesses && !inObservation) continue;
+  const parts = inHarnesses ? relative(harnesses, file).split(sep) : [];
+  const [driverHarness, driverFolder] = parts;
+  const ownDriver =
+    parts.length >= 3 &&
+    harnessFolders.includes(driverHarness) &&
+    (driverFolder === 'terminal' || driverFolder === 'sdk')
+      ? {
+          name: driverHarness,
+          from: driverFolder,
+          forbidden: driverFolder === 'terminal' ? 'sdk' : 'terminal',
+        }
+      : null;
+  if (inHarnesses && !inObservation && !ownDriver) continue;
   for (const { specifier, clause } of importsOf(readFileSync(file, 'utf8'))) {
     if (!specifier.startsWith('.')) continue;
     const target = withoutExtension(resolve(dirname(file), specifier));
     if (!inside(target, harnesses)) continue;
     const at = relative(source, file);
+    if (ownDriver) {
+      if (inside(target, join(harnesses, ownDriver.name, ownDriver.forbidden))) {
+        violations.push(
+          `${at}: ${ownDriver.name}: ${ownDriver.from}/ imports ${ownDriver.forbidden}/ (${specifier})`,
+        );
+      }
+      continue;
+    }
     const into = relative(harnesses, target);
     const folder = harnessFolders.find((name) => inside(target, join(harnesses, name)));
     if (folder !== undefined) {
@@ -94,7 +115,7 @@ for (const file of sourceFiles(source)) {
 
 if (violations.length > 0) {
   process.stderr.write(
-    `Harness boundary check failed: only harnesses/ may reach a harness's implementation.\n${violations
+    `Harness boundary check failed (see apps/runtime/scripts/check-harness-boundaries.mjs for rules):\n${violations
       .map((line) => `  ${line}`)
       .join('\n')}\n`,
   );

@@ -1,12 +1,12 @@
 import { Effect } from 'effect';
 
-import { resolveExecutableOnPath } from '../../platform/process/index.js';
-import type { SdkDriver } from '../contract.js';
-import { sdkObserver } from '../observation/sdk-events.js';
-import { sdkForward } from '../sdk-forward.js';
-import { HarnessAdapterError } from '../types.js';
+import { resolveExecutableOnPath } from '../../../platform/process/index.js';
+import type { SdkDriver } from '../../contract.js';
+import { sdkObserver } from '../../observation/sdk-events.js';
+import { sdkForward } from '../../sdk-forward.js';
+import { HarnessAdapterError } from '../../types.js';
+import { canonicalWorkingDirectory } from '../working-directory.js';
 import { antigravityWorker } from './fluidcast-worker.js';
-import { canonicalWorkingDirectory } from './terminal.js';
 
 /**
  * Voice: Isagi's Antigravity worker over `agy acp`, with the user's own installation and conversation store, so a

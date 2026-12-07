@@ -7,9 +7,9 @@
  */
 import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
 
+import type { AgyTranscriptStep } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
-import type { AgyTranscriptStep } from './transcript.js';
 
 /** Fluidcast's cap on a tool call's input JSON and a tool result's text, in characters (its `content.js`). */
 export const maxContentLength = 4000;

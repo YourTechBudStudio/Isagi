@@ -9,7 +9,9 @@ import test from 'node:test';
 
 import { Effect, Fiber, Stream } from 'effect';
 
-import { makeFiberProbe, makeLogCapture } from '../../../test/test-support.js';
+import { makeFiberProbe, makeLogCapture } from '../../../../test/test-support.js';
+import { agyBrainPaths, agyTranscriptPaths } from '../paths.js';
+import { parseAgyTranscript } from '../transcript.js';
 import { classifyUpstreamError, endsOnPendingWake, goDurationMs } from './brain-records.js';
 import { message, spawned, steps, subagent, withHome, writeJson } from './brain-testing.js';
 import {
@@ -22,8 +24,6 @@ import {
   watchAntigravityBrain,
   type AgyBrainEvent,
 } from './brain-watch.js';
-import { agyBrainPaths, agyTranscriptPaths } from './paths.js';
-import { parseAgyTranscript } from './transcript.js';
 
 const root = 'd5241f2a-19da-4647-b8a9-f8ee6006eb3d';
 const childA = '21827784-720f-4149-8bc7-7a40f18ba9ce';

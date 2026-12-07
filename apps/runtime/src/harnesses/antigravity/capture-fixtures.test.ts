@@ -15,7 +15,7 @@ import {
   antigravityReadiness,
   antigravityTerminalDriver,
   withoutStartupAuthBlip,
-} from './terminal.js';
+} from './terminal/terminal.js';
 
 const session = { id: 1, harness: 'antigravity' as const, cwd: '/capture' };
 const lines = (scenario: string) => fixtureReports('antigravity', scenario);

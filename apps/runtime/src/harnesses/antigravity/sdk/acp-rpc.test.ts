@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import { Deferred, Effect, Exit, Fiber, type Scope } from 'effect';
 
-import { makeFiberProbe, makeLogCapture } from '../../../test/test-support.js';
+import { makeFiberProbe, makeLogCapture } from '../../../../test/test-support.js';
 import {
   AcpRpcClosed,
   AcpRpcFailure,

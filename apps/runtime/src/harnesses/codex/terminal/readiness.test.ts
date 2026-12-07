@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { fixtureReports, replayTerminal } from '../capture-fixtures.js';
-import { noCapture, type RecordedReport } from '../contract.js';
+import { fixtureReports, replayTerminal } from '../../capture-fixtures.js';
+import { noCapture, type RecordedReport } from '../../contract.js';
 import {
   liveStateFromObservations,
   parseProgramStatusReport,
-} from '../observation/program-status.js';
+} from '../../observation/program-status.js';
 import { codexQuietIdleMs, codexReadiness, codexTerminalDriver } from './terminal.js';
 
 const at = (ms: number) => new Date(Date.UTC(2026, 10, 29, 21, 0, 0) + ms).toISOString();

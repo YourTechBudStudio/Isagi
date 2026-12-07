@@ -2,9 +2,9 @@ import { resolve } from 'node:path';
 
 import { Effect } from 'effect';
 
-import type { TerminalDriver } from '../contract.js';
-import { nativeValue } from '../native-ref.js';
-import { firstReportReadiness, reportOnlyObserver } from '../observation/program-status.js';
+import type { TerminalDriver } from '../../contract.js';
+import { nativeValue } from '../../native-ref.js';
+import { firstReportReadiness, reportOnlyObserver } from '../../observation/program-status.js';
 
 export const piExtensionPath = (dataRoot: string) =>
   resolve(dataRoot, 'harness-integrations/pi/isagi-session.ts');

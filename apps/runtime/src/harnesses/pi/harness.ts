@@ -10,7 +10,7 @@ import { replyWindow } from '../observation/reply-window.js';
 import { piExtensionSource } from './artifacts.js';
 import { readPiConversationIn } from './conversation.js';
 import { piIdentityTracker } from './identity.js';
-import { piExtensionPath, piTerminalDriver } from './terminal.js';
+import { piExtensionPath, piTerminalDriver } from './terminal/terminal.js';
 
 export const piHarness = {
   id: 'pi',

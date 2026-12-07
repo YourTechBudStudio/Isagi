@@ -12,8 +12,8 @@ import { codexHookSource } from './artifacts.js';
 import { readCodexLatestConversation, readCodexTurnReply } from './conversation.js';
 import { codexIdentityTracker } from './identity.js';
 import { codexHookPath } from './paths.js';
-import { codexSdkDriver } from './sdk.js';
-import { codexTerminalDriver } from './terminal.js';
+import { codexSdkDriver } from './sdk/sdk.js';
+import { codexTerminalDriver } from './terminal/terminal.js';
 
 export const codexHarness = {
   id: 'codex',
