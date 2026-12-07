@@ -5,18 +5,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
+import {
+  forwardAgentTool,
+  type Worker,
+  type WorkerEntry,
+} from '@yourtechbudstudio/fluidcast-tool-agent';
+import { Effect, Stream } from 'effect';
+import { LanguageModel } from 'effect/ai';
 
+import { maxContentLength } from '../../sdk/index.js';
 import { parseAgyTranscriptLine, type AgyTranscriptStep } from '../transcript.js';
 import { decodeSessionUpdate, type AcpSessionUpdate } from './acp-updates.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 import {
-  capped,
   childStepsToEntries,
-  extractLastAnswer,
   initialChildSteps,
-  maxContentLength,
-  oneThinkingPerStretch,
   replayToHistory,
   stepsStatus,
   toolResultEntry,
@@ -55,27 +58,6 @@ const child = (
   parentToolCallId: null,
   finished: true,
   ...fields,
-});
-
-test('capped cuts at 4000 characters and says so', () => {
-  assert.deepEqual(capped('abc'), { text: 'abc', truncated: false });
-  const long = capped('x'.repeat(maxContentLength + 5));
-  assert.equal(long.text.length, maxContentLength);
-  assert.equal(long.truncated, true);
-});
-
-test('oneThinkingPerStretch keeps one marker per stretch, per parent', () => {
-  const entries: TranscriptEntry[] = [
-    { _tag: 'thinking', parentToolUseId: null, summary: '' },
-    { _tag: 'thinking', parentToolUseId: 'call_1', summary: '' },
-    { _tag: 'thinking', parentToolUseId: null, summary: '' },
-    { _tag: 'text', parentToolUseId: null, text: 'a' },
-    { _tag: 'thinking', parentToolUseId: null, summary: '' },
-  ];
-  assert.deepEqual(
-    oneThinkingPerStretch(entries).map((entry) => `${entry._tag}:${entry.parentToolUseId}`),
-    ['thinking:null', 'thinking:call_1', 'text:null', 'thinking:null'],
-  );
 });
 
 test('tool results: content text first, else rawOutput; errors from failed status or a non-zero exit code', () => {
@@ -275,7 +257,7 @@ test('replayToHistory: prompts, one thinking marker, whole texts, calls with res
   const summary = history.map((entry) => {
     switch (entry._tag) {
       case 'prompt':
-        return `prompt(${entry.source}):${entry.text}`;
+        return `prompt(${entry.isMeta ? 'meta' : 'user'}):${entry.text}`;
       case 'text':
       case 'status':
         return `${entry._tag}@${entry.parentToolUseId}:${entry.text}`;
@@ -287,7 +269,7 @@ test('replayToHistory: prompts, one thinking marker, whole texts, calls with res
     }
   });
   assert.deepEqual(summary, [
-    'prompt(earlier):Research this.',
+    'prompt(user):Research this.',
     'thinking@null',
     'text@null:Starting research.',
     'toolCall@null:call_A',
@@ -299,7 +281,7 @@ test('replayToHistory: prompts, one thinking marker, whole texts, calls with res
     'toolCall@null:call_C',
     'toolResult@null:call_C',
     'text@null:First answer.',
-    'prompt(earlier):Again?',
+    'prompt(user):Again?',
     'text@null:Second answer.',
     'toolCall@null:call_D',
     'toolResult@null:call_D',
@@ -332,9 +314,61 @@ test('replayToHistory: a child whose call is not in the replay is unplaced, not 
   );
 });
 
-test('extractLastAnswer: the main texts after the last prompt, joined by a blank line', () => {
-  assert.equal(extractLastAnswer(replay), 'Second answer.\n\nThird answer.');
-  assert.equal(extractLastAnswer([chunk('user_message_chunk', 'Hi')]), undefined);
-  assert.equal(extractLastAnswer([]), undefined);
-  assert.equal(extractLastAnswer([chunk('agent_message_chunk', 'No prompt.')]), 'No prompt.');
+const openingMessages = (history: ReadonlyArray<WorkerEntry>) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const worker: Worker = {
+          observe: Stream.make({
+            _tag: 'Snapshot' as const,
+            sessionId: root,
+            busy: false,
+            backgroundTasks: 0,
+            history,
+          }).pipe(Stream.concat(Stream.never)),
+          send: () => Effect.void,
+          skills: Effect.succeed([]),
+        };
+        const model = yield* LanguageModel.make({
+          generateText: () => Effect.die('unused'),
+          streamText: () => Stream.die('unused'),
+        });
+        const forward = yield* forwardAgentTool({ worker }).pipe(
+          Effect.provideService(LanguageModel.LanguageModel, model),
+        );
+        const start = forward.tool.initialStart;
+        return start?.mode === 'ready' ? start.call.result.messages : [];
+      }),
+    ),
+  );
+
+test('forwardAgentTool derives the ready opening from replayToHistory main-agent texts after the last prompt', async () => {
+  const cases: ReadonlyArray<{
+    readonly updates: readonly AcpSessionUpdate[];
+    readonly subagents?: readonly AgySubagentWithSteps[];
+    readonly expected: readonly string[];
+  }> = [
+    {
+      updates: replay,
+      subagents: [
+        child(childA, {
+          parentToolCallId: 'call_A',
+          steps: [planner(1, { content: 'Child text.' })],
+        }),
+        child(childB, { steps: [planner(1, { content: 'Unlinked text.' })] }),
+      ],
+      expected: ['Second answer.', 'Third answer.'],
+    },
+    { updates: [chunk('user_message_chunk', 'Hi')], expected: [] },
+    { updates: [], expected: [] },
+    { updates: [chunk('agent_message_chunk', 'No prompt.')], expected: ['No prompt.'] },
+  ];
+  for (const fixture of cases) {
+    const history = replayToHistory({
+      rootSessionId: root,
+      updates: fixture.updates,
+      subagents: fixture.subagents ?? [],
+    });
+    assert.deepEqual(await openingMessages(history), fixture.expected);
+  }
 });

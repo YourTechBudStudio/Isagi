@@ -3,7 +3,7 @@ import {
   SkillsUnavailable,
   type TranscriptEntry,
 } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import { Cause, Effect, Schema } from 'effect';
+import { Cause, type Duration, Effect, Schema } from 'effect';
 
 /** The cap on a tool call's input JSON and a tool result's text, in characters. */
 export const maxContentLength = 4000;
@@ -56,9 +56,10 @@ const listSkillsTimeout = '10 seconds';
 export const boundedListing = <A, E>(
   listing: Effect.Effect<A, E>,
   log: (error: E | Cause.TimeoutError) => Effect.Effect<void>,
+  timeout: Duration.Input = listSkillsTimeout,
 ): Effect.Effect<A, SkillsUnavailable> =>
   listing.pipe(
-    Effect.timeout(listSkillsTimeout),
+    Effect.timeout(timeout),
     Effect.tapError(log),
     Effect.mapError(
       (error) =>

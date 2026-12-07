@@ -291,12 +291,14 @@ export interface CodexWorkerOptions {
   readonly executable?: string | undefined;
 }
 
-/** What the Antigravity SDK driver gives its worker: Isagi's own worker type, so declared here rather than in the SDK. */
+/** What the Antigravity SDK driver gives its worker source. */
 export interface AntigravityWorkerOptions {
   /** The canonical working directory. */
   readonly cwd: string;
   /** The resolved `agy` binary, run as `agy acp`. */
   readonly executable: string;
+  /** Stored Antigravity conversation ID to resume; omit for a new session. */
+  readonly sessionId?: string | undefined;
   /** agy's complete environment. */
   readonly environment: NodeJS.ProcessEnv;
 }

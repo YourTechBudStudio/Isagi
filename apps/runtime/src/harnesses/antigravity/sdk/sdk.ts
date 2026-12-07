@@ -2,11 +2,11 @@ import { Effect } from 'effect';
 
 import { resolveExecutableOnPath } from '../../../platform/process/index.js';
 import type { SdkDriver } from '../../contract.js';
+import { nativeValue } from '../../native-ref.js';
 import { sdkObserver } from '../../observation/sdk-events.js';
-import { sdkForward } from '../../sdk-forward.js';
 import { HarnessAdapterError } from '../../types.js';
 import { canonicalWorkingDirectory } from '../working-directory.js';
-import { antigravityWorker } from './fluidcast-worker.js';
+import { antigravityWorkerSource } from './fluidcast-worker.js';
 
 /**
  * Voice: Isagi's Antigravity worker over `agy acp`, with the user's own installation and conversation store, so a
@@ -23,11 +23,15 @@ export const antigravitySdkDriver: SdkDriver = {
         ),
       );
       const cwd = yield* canonicalWorkingDirectory(session.cwd);
-      const makeWorker = context.workers.antigravity ?? antigravityWorker;
-      return {
-        worker: makeWorker({ cwd, executable, environment: context.environment }),
-        forward: sdkForward(context.resume),
-      };
+      const sessionId =
+        context.resume._tag === 'Resume' ? nativeValue(context.resume.native) : undefined;
+      const factory = context.workers?.antigravity ?? antigravityWorkerSource;
+      return yield* factory({
+        cwd,
+        executable,
+        environment: context.environment,
+        ...(sessionId === undefined ? {} : { sessionId }),
+      });
     }),
   observe: () => sdkObserver(),
 };

@@ -12,12 +12,9 @@ import test from 'node:test';
 import { ToolError, ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import {
   forwardAgentTool,
-  WorkerSetupError,
   type ForwardResult,
   type TranscriptMessage,
   type WorkerEvent,
-  type WorkerMessage,
-  type WorkerType,
 } from '@yourtechbudstudio/fluidcast-tool-agent';
 import { Deferred, Effect, Exit, Fiber, Queue, Schedule, Stream, type Scope } from 'effect';
 import { LanguageModel } from 'effect/ai';
@@ -26,12 +23,18 @@ import { makeLogCapture } from '../../../../test/test-support.js';
 import type { RecordedSdkLine } from '../../contract.js';
 import { nativeRef } from '../../native-ref.js';
 import { sdkIdentityEvidence, sdkObservations } from '../../observation/sdk-events.js';
+import {
+  makeLiveWorker,
+  WorkerSetupError,
+  type InternalMessage,
+  type SdkWorkerSource,
+} from '../../sdk/index.js';
 import { agyBrainPaths } from '../paths.js';
 import type { AcpProcessExit } from './acp-process.js';
 import { makeFakeAcpPeer, type FakeAcpPeer, type FakeAcpRequest } from './acp-testing.js';
 import { message, spawned, steps, withHome, writeJson } from './brain-testing.js';
 import {
-  antigravityWorker,
+  antigravityWorkerSource,
   composeMessage,
   type AcpTransport,
   type AntigravityWorkerSettings,
@@ -60,6 +63,10 @@ const defaults: Script = (peer) => {
       agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {} } },
       agentInfo: { name: 'Antigravity ACP Server', version: '1.5.24' },
     }),
+  );
+  peer.on('session/list', (request) => peer.reply(request.id, { sessions: [] }));
+  peer.on('session/load', (request) =>
+    peer.reply(request.id, { sessionId: request.params.sessionId, modes: modes() }),
   );
   peer.on('session/new', (request) => peer.reply(request.id, { sessionId: fresh, modes: modes() }));
   peer.on('session/resume', (request) => peer.reply(request.id, { modes: modes() }));
@@ -125,16 +132,16 @@ const failureOf = <E>(exit: Exit.Exit<unknown, E>): E => {
 
 /** Connects, sends `messages`, and collects events through the first `Settled`. */
 const connectUntilSettled = (
-  options: AntigravityWorkerSettings | WorkerType,
-  worker: { readonly cwd: string; readonly resume: string | undefined },
-  messages: readonly WorkerMessage[],
+  options: AntigravityWorkerSettings | SdkWorkerSource,
+  messages: readonly InternalMessage[],
 ) =>
   Effect.gen(function* () {
-    const inbox = yield* Queue.unbounded<WorkerMessage>();
+    const inbox = yield* Queue.unbounded<InternalMessage>();
     for (const item of messages) yield* Queue.offer(inbox, item);
     const events: WorkerEvent[] = [];
-    const type = 'connect' in options ? options : antigravityWorker(options);
-    const exit = yield* type.connect(worker, Stream.fromQueue(inbox)).pipe(
+    const source =
+      'connect' in options ? options : yield* Effect.orDie(antigravityWorkerSource(options));
+    const exit = yield* source.connect(Stream.fromQueue(inbox)).pipe(
       Stream.takeUntil((event) => event._tag === 'Settled'),
       Stream.runForEach((event) => Effect.sync(() => events.push(event))),
       Effect.exit,
@@ -242,7 +249,7 @@ const storedReplay: Script = (peer) =>
     }),
   );
 
-test('attach: recorded cwd, replayed history with the subagent nested, last answer from the main agent', () =>
+test('attach: recorded cwd, replayed history with the subagent nested', () =>
   withHome(async (home) => {
     spawned(home, stored, childA, 'call_A');
     steps(home, childA, [
@@ -254,11 +261,12 @@ test('attach: recorded cwd, replayed history with the subagent nested, last answ
       );
       storedReplay(peer);
     });
-    const attached = await run(antigravityWorker(workerOptions(home, agy.open)).attach(stored));
-    assert.equal(attached.cwd, '/work/recorded');
-    assert.equal(attached.lastAnswer, 'The child found it.');
+    const source = await run(
+      antigravityWorkerSource(workerOptions(home, agy.open, { sessionId: stored })),
+    );
+    assert.equal(source.sessionId, stored);
     assert.deepEqual(
-      attached.history.map((entry) =>
+      source.history.map((entry) =>
         entry._tag === 'prompt' || entry._tag === 'text'
           ? `${entry._tag}@${entry.parentToolUseId ?? 'main'}:${entry.text}`
           : `${entry._tag}@${entry.parentToolUseId ?? 'main'}`,
@@ -281,8 +289,9 @@ test('attach: an unlisted session loads in the worker directory', () =>
       peer.on('session/list', (request) => peer.reply(request.id, { sessions: [] }));
       storedReplay(peer);
     });
-    const attached = await run(antigravityWorker(workerOptions(home, agy.open)).attach(stored));
-    assert.equal(attached.cwd, '/work/fresh');
+    await run(antigravityWorkerSource(workerOptions(home, agy.open, { sessionId: stored })));
+    const load = agy.peers[0]!.requests().find((request) => request.method === 'session/load');
+    assert.equal(load?.params.cwd, '/work/fresh');
   }));
 
 test('attach: -32002 is SessionNotFound; any other failure is SessionUnreadable', () =>
@@ -293,7 +302,9 @@ test('attach: -32002 is SessionNotFound; any other failure is SessionUnreadable'
     });
     const missing = failureOf(
       await Effect.runPromise(
-        Effect.exit(antigravityWorker(workerOptions(home, notFound.open)).attach(stored)),
+        Effect.exit(
+          antigravityWorkerSource(workerOptions(home, notFound.open, { sessionId: stored })),
+        ),
       ),
     );
     assert.ok(missing instanceof WorkerSetupError);
@@ -304,17 +315,19 @@ test('attach: -32002 is SessionNotFound; any other failure is SessionUnreadable'
     });
     const unreadable = failureOf(
       await Effect.runPromise(
-        Effect.exit(antigravityWorker(workerOptions(home, broken.open)).attach(stored)),
+        Effect.exit(
+          antigravityWorkerSource(workerOptions(home, broken.open, { sessionId: stored })),
+        ),
       ),
     );
     assert.equal(unreadable.reason, 'SessionUnreadable');
   }));
 
 // ---------------------------------------------------------------------------------------------------------------
-// listSkills
+// skills
 // ---------------------------------------------------------------------------------------------------------------
 
-test('listSkills: valid commands from available_commands_update; a timeout or failure is SkillsUnavailable', () =>
+test('skills: valid commands from available_commands_update; a timeout or failure is SkillsUnavailable', () =>
   withHome(async (home) => {
     const listing = scriptedAgy((peer) =>
       peer.on('session/new', (request) =>
@@ -336,9 +349,10 @@ test('listSkills: valid commands from available_commands_update; a timeout or fa
         }),
       ),
     );
-    const skills = await run(
-      antigravityWorker(workerOptions(home, listing.open)).listSkills('/work/x'),
+    const source = await run(
+      antigravityWorkerSource(workerOptions(home, listing.open, { cwd: '/work/x' })),
     );
+    const skills = await run(source.skills);
     assert.deepEqual(skills, [
       { name: 'goal', description: 'Set a goal' },
       { name: 'review', description: '' },
@@ -349,25 +363,21 @@ test('listSkills: valid commands from available_commands_update; a timeout or fa
     );
 
     const silent = scriptedAgy(() => {});
-    const timedOut = failureOf(
-      await Effect.runPromise(
-        Effect.exit(
-          antigravityWorker(
-            workerOptions(home, silent.open, { listSkillsTimeoutMs: 50 }),
-          ).listSkills('/work/x'),
-        ),
+    const silentSource = await run(
+      antigravityWorkerSource(
+        workerOptions(home, silent.open, { cwd: '/work/x', listSkillsTimeoutMs: 50 }),
       ),
     );
+    const timedOut = failureOf(await Effect.runPromise(Effect.exit(silentSource.skills)));
     assert.equal(timedOut.reason, 'TimedOut');
 
     const failing = scriptedAgy((peer) =>
       peer.on('session/new', (request) => peer.fail(request.id, -32603, 'nope')),
     );
-    const failed = failureOf(
-      await Effect.runPromise(
-        Effect.exit(antigravityWorker(workerOptions(home, failing.open)).listSkills('/work/x')),
-      ),
+    const failingSource = await run(
+      antigravityWorkerSource(workerOptions(home, failing.open, { cwd: '/work/x' })),
     );
+    const failed = failureOf(await Effect.runPromise(Effect.exit(failingSource.skills)));
     assert.equal(failed.reason, 'Failed');
   }));
 
@@ -423,11 +433,11 @@ test('executable: the worker runs the agy it is given, as `agy acp`, in its envi
     writeFileSync(agy, `#!/bin/sh\necho "$@ $MARKER" > "${record}"\n`, 'utf8');
     chmodSync(agy, 0o755);
     const exit = await Effect.runPromiseExit(
-      antigravityWorker({
+      antigravityWorkerSource({
         cwd: bin,
         executable: agy,
         environment: { PATH: '/usr/bin:/bin', MARKER: 'given-env' },
-      }).listSkills(bin),
+      }).pipe(Effect.flatMap((source) => source.skills)),
     );
     assert.ok(Exit.isFailure(exit));
     assert.equal(readFileSync(record, 'utf8').trim(), 'acp given-env');
@@ -440,11 +450,7 @@ test('connect, new session: SessionStarted, auto mode, whole texts, one thinking
   withHome(async (home) => {
     const agy = scriptedAgy(oneTurn);
     const { events, exit } = await run(
-      connectUntilSettled(
-        workerOptions(home, agy.open),
-        { cwd: '/work/fresh', resume: undefined },
-        [{ id: 'm1', text: 'Read a.' }],
-      ),
+      connectUntilSettled(workerOptions(home, agy.open), [{ id: 'm1', text: 'Read a.' }]),
     );
     assert.ok(Exit.isSuccess(exit));
     assert.deepEqual(events.map(describe), [
@@ -495,16 +501,19 @@ test('connect, new session: SessionStarted, auto mode, whole texts, one thinking
 
 test('connect, resumed session: session/resume, no SessionStarted, the existing ID', () =>
   withHome(async (home) => {
-    const agy = scriptedAgy(oneTurn);
+    const agy = scriptedAgy((peer) => {
+      peer.on('session/list', (request) =>
+        peer.reply(request.id, { sessions: [{ sessionId: stored, cwd: '/work/recorded' }] }),
+      );
+      oneTurn(peer);
+    });
     const { events } = await run(
-      connectUntilSettled(
-        workerOptions(home, agy.open),
-        { cwd: '/work/recorded', resume: stored },
-        [{ id: 'm1', text: 'Again.' }],
-      ),
+      connectUntilSettled(workerOptions(home, agy.open, { sessionId: stored }), [
+        { id: 'm1', text: 'Again.' },
+      ]),
     );
     assert.ok(!events.some((event) => event._tag === 'SessionStarted'));
-    const requests = agy.peers[0]!.requests();
+    const requests = agy.peers[1]!.requests();
     assert.deepEqual(
       requests.map((request) => request.method),
       ['initialize', 'session/resume', 'session/set_mode', 'session/prompt'],
@@ -532,16 +541,13 @@ test('connect, resumed after attach: earlier subagent steps are not repeated; wo
       storedReplay(peer);
       oneTurn(peer);
     });
-    const worker = antigravityWorker(workerOptions(home, agy.open));
-    const attached = await run(worker.attach(stored));
+    const source = await run(
+      antigravityWorkerSource(workerOptions(home, agy.open, { sessionId: stored })),
+    );
     assert.ok(
-      attached.history.some((entry) => entry._tag === 'text' && entry.text === 'Child text.'),
+      source.history.some((entry) => entry._tag === 'text' && entry.text === 'Child text.'),
     );
-    const { events, exit } = await run(
-      connectUntilSettled(worker, { cwd: attached.cwd, resume: stored }, [
-        { id: 'm1', text: 'Again.' },
-      ]),
-    );
+    const { events, exit } = await run(connectUntilSettled(source, [{ id: 'm1', text: 'Again.' }]));
     assert.ok(Exit.isSuccess(exit));
     const described = events.map(describe);
     assert.equal(described.at(-1), 'Settled');
@@ -549,7 +555,7 @@ test('connect, resumed after attach: earlier subagent steps are not repeated; wo
     assert.ok(!described.some((item) => item.startsWith('BackgroundTasks:')), described.join('\n'));
   }));
 
-test('connect, resumed with no attach on this worker: subagent steps already on disk are not replayed', () =>
+test('connect, resumed: subagent steps already on disk are not replayed', () =>
   withHome(async (home) => {
     // Found live: a resumed connection replayed a finished subagent's whole transcript ahead of the first Consumed.
     spawned(home, stored, childA, 'call_A');
@@ -558,9 +564,8 @@ test('connect, resumed with no attach on this worker: subagent steps already on 
     ]);
     message(home, { inbox: stored, sender: childA });
     const agy = scriptedAgy((peer) => oneTurn(peer));
-    const worker = antigravityWorker(workerOptions(home, agy.open));
     const { events, exit } = await run(
-      connectUntilSettled(worker, { cwd: '/work/x', resume: stored }, [
+      connectUntilSettled(workerOptions(home, agy.open, { cwd: '/work/x', sessionId: stored }), [
         { id: 'm1', text: 'Again.' },
       ]),
     );
@@ -578,7 +583,7 @@ test('connect: the process ending logs its exit code and signal', () =>
       signal: null,
     });
     const { exit } = await run(
-      connectUntilSettled(workerOptions(home, agy.open), { cwd: '/w', resume: undefined }, [
+      connectUntilSettled(workerOptions(home, agy.open, { cwd: '/w' }), [
         { id: 'm1', text: 'Go.' },
       ]).pipe(Effect.provide(logs.layer)),
     );
@@ -595,7 +600,7 @@ test('connect: auto mode missing or refused fails startup with AntigravityAutoMo
       ),
     );
     const missing = await run(
-      connectUntilSettled(workerOptions(home, noAuto.open), { cwd: '/w', resume: undefined }, []),
+      connectUntilSettled(workerOptions(home, noAuto.open, { cwd: '/w' }), []),
     );
     const fault = failureOf(missing.exit);
     assert.ok(fault instanceof ToolFault);
@@ -606,7 +611,7 @@ test('connect: auto mode missing or refused fails startup with AntigravityAutoMo
       peer.on('session/set_mode', (request) => peer.fail(request.id, -32603, 'no')),
     );
     const rejected = await run(
-      connectUntilSettled(workerOptions(home, refused.open), { cwd: '/w', resume: undefined }, []),
+      connectUntilSettled(workerOptions(home, refused.open, { cwd: '/w' }), []),
     );
     assert.equal(failureOf(rejected.exit).reason, 'AntigravityAutoModeUnavailable');
 
@@ -615,8 +620,7 @@ test('connect: auto mode missing or refused fails startup with AntigravityAutoMo
     );
     const gone = await run(
       connectUntilSettled(
-        workerOptions(home, unknownSession.open),
-        { cwd: '/w', resume: stored },
+        workerOptions(home, unknownSession.open, { cwd: '/w', sessionId: stored }),
         [],
       ),
     );
@@ -650,7 +654,7 @@ test('connect: permission prompts, questions and unknown requests are declined w
       ),
     );
     const { events } = await run(
-      connectUntilSettled(workerOptions(home, agy.open), { cwd: '/w', resume: undefined }, [
+      connectUntilSettled(workerOptions(home, agy.open, { cwd: '/w' }), [
         { id: 'm1', text: 'Go.' },
       ]),
     );
@@ -670,7 +674,7 @@ test('connect: a steering message is consumed at once; the superseded answer end
   withHome(async (home) => {
     const agy = scriptedAgy(steeredTurn);
     const { events } = await run(
-      connectUntilSettled(workerOptions(home, agy.open), { cwd: '/w', resume: undefined }, [
+      connectUntilSettled(workerOptions(home, agy.open, { cwd: '/w' }), [
         { id: 'm1', text: 'One.' },
         { id: 'm2', text: 'Two.' },
       ]),
@@ -713,7 +717,7 @@ test('connect: the process ending fails with AntigravityExited after every earli
       ),
     );
     const { events, exit } = await run(
-      connectUntilSettled(workerOptions(home, agy.open), { cwd: '/w', resume: undefined }, [
+      connectUntilSettled(workerOptions(home, agy.open, { cwd: '/w' }), [
         { id: 'm1', text: 'Go.' },
       ]),
     );
@@ -732,7 +736,7 @@ test('connect: a refused prompt fails with AntigravityPromptRejected', () =>
       peer.on('session/prompt', (request) => peer.fail(request.id, -32603, 'Internal error')),
     );
     const { exit } = await run(
-      connectUntilSettled(workerOptions(home, agy.open), { cwd: '/w', resume: undefined }, [
+      connectUntilSettled(workerOptions(home, agy.open, { cwd: '/w' }), [
         { id: 'm1', text: 'Go.' },
       ]),
     );
@@ -745,12 +749,13 @@ test('connect: interruption is teardown and records no fault', () =>
     const exit = await run(
       Effect.gen(function* () {
         const events: WorkerEvent[] = [];
-        const fiber = yield* antigravityWorker(workerOptions(home, agy.open))
-          .connect({ cwd: '/w', resume: undefined }, Stream.never)
-          .pipe(
-            Stream.runForEach((event) => Effect.sync(() => events.push(event))),
-            Effect.forkScoped,
-          );
+        const source = yield* Effect.orDie(
+          antigravityWorkerSource(workerOptions(home, agy.open, { cwd: '/w' })),
+        );
+        const fiber = yield* source.connect(Stream.never).pipe(
+          Stream.runForEach((event) => Effect.sync(() => events.push(event))),
+          Effect.forkScoped,
+        );
         yield* Effect.sleep('50 millis');
         assert.deepEqual(events.map(describe), [`SessionStarted:${fresh}`]);
         return yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)));
@@ -780,7 +785,7 @@ test('connect: an upstream ERROR_MESSAGE behind an end_turn ends the turn as usa
       ),
     );
     const { events } = await run(
-      connectUntilSettled(workerOptions(home, agy.open), { cwd: '/w', resume: undefined }, [
+      connectUntilSettled(workerOptions(home, agy.open, { cwd: '/w' }), [
         { id: 'm1', text: 'Go.' },
       ]),
     );
@@ -820,7 +825,7 @@ test('connect: a live subagent nests under its call, holds Settled while running
       ),
     );
     const { events } = await run(
-      connectUntilSettled(workerOptions(home, agy.open), { cwd: '/w', resume: undefined }, [
+      connectUntilSettled(workerOptions(home, agy.open, { cwd: '/w' }), [
         { id: 'm1', text: 'Delegate.' },
       ]),
     );
@@ -856,15 +861,13 @@ const unusedModel = LanguageModel.make({
 });
 
 /** The Forward tool over the worker: forwards one call (`handle`) and returns its result. */
-const forwardTool = (
-  options: AntigravityWorkerSettings,
-  session?: { readonly sessionId: string },
-) =>
+const forwardTool = (options: AntigravityWorkerSettings) =>
   Effect.gen(function* () {
     const model = yield* unusedModel;
+    const source = yield* Effect.orDie(antigravityWorkerSource(options));
+    const worker = yield* makeLiveWorker(source);
     const tool = yield* forwardAgentTool({
-      worker: antigravityWorker(options),
-      ...(session === undefined ? {} : { session }),
+      worker,
       progress: { schedule: Schedule.spaced('1 hour') },
       hook: (handoff) => ({
         prompt: `Forwarded ${handoff.isFirstMessage ? 'first' : 'next'}.`,
@@ -918,7 +921,12 @@ test('forwardAgentTool: a call that joins the open period steers the turn; the p
       Effect.gen(function* () {
         const { assign, runExecution } = yield* forwardTool(workerOptions(home, agy.open));
         const execution = yield* assign('call_1');
-        yield* awaitWritten(agy.peers.at(-1)!, () => prompts(agy.peers.at(-1)!).length === 1);
+        yield* Effect.suspend(() => {
+          const peer = agy.peers.at(-1);
+          return peer !== undefined && prompts(peer).length === 1
+            ? Effect.void
+            : Effect.fail('not yet');
+        }).pipe(Effect.retry(Schedule.spaced('5 millis')), Effect.orDie);
         const joined = yield* assign('call_2');
         assert.equal(joined, execution);
         const result = yield* runExecution(execution, 'call_1');
@@ -956,7 +964,7 @@ test('forwardAgentTool: a hidden upstream error fails the forward with the usage
     );
   }));
 
-test('forwardAgentTool: an attached session preloads history and last answer, then resumes it', () =>
+test('forwardAgentTool: an attached session preloads history and ready opening, then resumes it', () =>
   withHome(async (home) => {
     const agy = scriptedAgy((peer) => {
       peer.on('session/list', (request) =>
@@ -967,10 +975,16 @@ test('forwardAgentTool: an attached session preloads history and last answer, th
     });
     await run(
       Effect.gen(function* () {
-        const { tool, assign, runExecution } = yield* forwardTool(workerOptions(home, agy.open), {
-          sessionId: stored,
-        });
-        assert.equal(tool.worker.lastAnswer, 'The child found it.');
+        const { tool, assign, runExecution } = yield* forwardTool(
+          workerOptions(home, agy.open, { sessionId: stored }),
+        );
+        assert.equal(tool.tool.initialStart?.mode, 'ready');
+        assert.deepEqual(
+          tool.tool.initialStart?.mode === 'ready'
+            ? tool.tool.initialStart.call.result.messages
+            : [],
+          ['The child found it.'],
+        );
         assert.equal(yield* tool.worker.sessionId, stored);
         const execution = yield* assign('call_1');
         const result = yield* runExecution(execution, 'call_1');

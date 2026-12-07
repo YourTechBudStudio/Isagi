@@ -1,39 +1,18 @@
 /**
- * Pure projections of what agy reports into Fluidcast `TranscriptEntry`s, shared by the worker's `attach` (stored
+ * Pure projections of what agy reports into Fluidcast `WorkerEntry`s, shared by the worker's attach (stored
  * history) and `connect` (live turns): ACP tool calls as a `toolCall` and its `toolResult`, `update_steps` as a
- * `status`, `brain/` subagent transcript steps as entries nested under the call that started the subagent, and the
- * main agent's last answer. Conventions follow Fluidcast's Claude and Codex workers: tool input and output are capped
- * at 4000 characters, thinking is an empty `thinking` marker (never its text), and stored history never has `turnEnd`.
+ * `status`, and `brain/` subagent transcript steps as entries nested under the call that started the subagent.
+ * Conventions follow Isagi's Claude and Codex workers: tool input and output are capped at 4000 characters,
+ * thinking is an empty `thinking` marker (never its text), and stored history never has `turnEnd`.
  */
-import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
+import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
 
+import { capped, oneThinkingPerStretch } from '../../sdk/index.js';
 import type { AgyTranscriptStep } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 
-/** Fluidcast's cap on a tool call's input JSON and a tool result's text, in characters (its `content.js`). */
-export const maxContentLength = 4000;
-
-/** `text` cut to `maxContentLength`, with `truncated` saying whether the cap applied. */
-export const capped = (text: string): { readonly text: string; readonly truncated: boolean } =>
-  text.length > maxContentLength
-    ? { text: text.slice(0, maxContentLength), truncated: true }
-    : { text, truncated: false };
-
-/**
- * Drops a `thinking` entry when the previous entry with the same `parentToolUseId` is also `thinking`, so stored
- * history shows one marker per thinking stretch, as a live worker does.
- */
-export function oneThinkingPerStretch(entries: readonly TranscriptEntry[]): TranscriptEntry[] {
-  const last = new Map<string | null, TranscriptEntry['_tag']>();
-  return entries.filter((entry) => {
-    const repeated = entry._tag === 'thinking' && last.get(entry.parentToolUseId) === 'thinking';
-    last.set(entry.parentToolUseId, entry._tag);
-    return !repeated;
-  });
-}
-
-export const thinkingMarker = (parentToolUseId: string | null): TranscriptEntry => ({
+export const thinkingMarker = (parentToolUseId: string | null): WorkerEntry => ({
   _tag: 'thinking',
   parentToolUseId,
   summary: '',
@@ -76,7 +55,7 @@ const stringify = (value: unknown): string => {
 export const toolCallEntry = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-): TranscriptEntry => {
+): WorkerEntry => {
   const input = capped(stringify(call.rawInput ?? {}));
   return {
     _tag: 'toolCall',
@@ -118,7 +97,7 @@ const exitCode = (output: unknown): number | null => {
 export const toolResultEntry = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-): TranscriptEntry => {
+): WorkerEntry => {
   const fromContent = contentText(call.content);
   const content = capped(
     fromContent !== '' || call.rawOutput === undefined ? fromContent : stringify(call.rawOutput),
@@ -138,7 +117,7 @@ export const toolResultEntry = (
 export const stepsStatus = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-): TranscriptEntry | null => {
+): WorkerEntry | null => {
   const steps = recordOf(call.rawInput).steps;
   if (!Array.isArray(steps)) return null;
   const lines = steps.flatMap((step) => {
@@ -173,10 +152,10 @@ export function childStepsToEntries(
   state: ChildStepsState,
   steps: readonly AgyTranscriptStep[],
   child: { readonly conversationId: string; readonly parentToolUseId: string },
-): readonly [ChildStepsState, readonly TranscriptEntry[]] {
+): readonly [ChildStepsState, readonly WorkerEntry[]] {
   const parentToolUseId = child.parentToolUseId;
   const waiting = [...state.waiting];
-  const entries: TranscriptEntry[] = [];
+  const entries: WorkerEntry[] = [];
   for (const step of steps) {
     switch (step.type) {
       case 'PLANNER_RESPONSE': {
@@ -260,7 +239,7 @@ export function unplacedStatusParent(
 // ---------------------------------------------------------------------------------------------------------------
 
 /** The main agent's stored transcript, as `session/load` replays it, before subagents are nested into it. */
-function replayEntries(updates: readonly AcpSessionUpdate[]): TranscriptEntry[] {
+function replayEntries(updates: readonly AcpSessionUpdate[]): WorkerEntry[] {
   // Every call's fields as finally known, so a call shows the input a later update filled in.
   const calls = new Map<string, AcpToolCallFields>();
   for (const update of updates) {
@@ -271,7 +250,7 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): TranscriptEntry[] 
       );
     }
   }
-  const entries: TranscriptEntry[] = [];
+  const entries: WorkerEntry[] = [];
   const shown = new Set<string>();
   const answered = new Set<string>();
   /** The message being read: consecutive chunks of one kind are one prompt or one text. */
@@ -280,7 +259,7 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): TranscriptEntry[] 
     if (text.kind !== null && text.value.trim() !== '') {
       entries.push(
         text.kind === 'prompt'
-          ? { _tag: 'prompt', parentToolUseId: null, source: 'earlier', text: text.value }
+          ? { _tag: 'prompt', parentToolUseId: null, isMeta: false, text: text.value }
           : { _tag: 'text', parentToolUseId: null, text: text.value },
       );
     }
@@ -343,7 +322,7 @@ export function replayToHistory(input: {
   readonly rootSessionId: string;
   readonly updates: readonly AcpSessionUpdate[];
   readonly subagents: readonly AgySubagentWithSteps[];
-}): TranscriptEntry[] {
+}): ReadonlyArray<WorkerEntry> {
   const { rootSessionId } = input;
   const main = replayEntries(input.updates);
   const mainCalls = new Set(
@@ -374,13 +353,13 @@ export function replayToHistory(input: {
   const childrenOf = (parent: string) =>
     kept.filter((subagent) => subagent.parentConversationId === parent);
 
-  const render = (subagent: AgySubagentWithSteps): TranscriptEntry[] => {
+  const render = (subagent: AgySubagentWithSteps): WorkerEntry[] => {
     const anchor = anchors.get(subagent.conversationId)!;
     const [, entries] = childStepsToEntries(initialChildSteps, subagent.steps, {
       conversationId: subagent.conversationId,
       parentToolUseId: anchor.parentToolUseId,
     });
-    const header: TranscriptEntry[] = anchor.placed
+    const header: WorkerEntry[] = anchor.placed
       ? []
       : [
           {
@@ -413,18 +392,4 @@ export function replayToHistory(input: {
       : [entry],
   );
   return oneThinkingPerStretch([...nested, ...unplaced.flatMap(render)]);
-}
-
-/**
- * The main agent's last answer: its non-empty texts after the last prompt of the replay, joined with a blank line,
- * or `undefined`. The replay holds the main agent alone, so no subagent's text is ever taken for it.
- */
-export function extractLastAnswer(updates: readonly AcpSessionUpdate[]): string | undefined {
-  const entries = replayEntries(updates);
-  const start = entries.findLastIndex((entry) => entry._tag === 'prompt');
-  const answer = entries
-    .slice(start + 1)
-    .flatMap((entry) => (entry._tag === 'text' && entry.text.trim() !== '' ? [entry.text] : []))
-    .join('\n\n');
-  return answer === '' ? undefined : answer;
 }

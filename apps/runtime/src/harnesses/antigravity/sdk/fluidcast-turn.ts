@@ -16,7 +16,7 @@
  * - Settling: a seen result, no prompt in flight, no background work, no reply under way and no pending wake. After
  *   background work ends or a wake reply ends, a short grace lets agy start its reply first.
  */
-import type { TranscriptEntry, WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
+import type { WorkerEntry, WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
 
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
 import type { AgyUpstreamError } from './brain-records.js';
@@ -115,7 +115,7 @@ export interface TurnState {
   /** The main agent's text not yet flushed. */
   readonly text: string;
   /** The tag of the last entry emitted per `parentToolUseId`, for one thinking marker per stretch. */
-  readonly lastTag: ReadonlyMap<string | null, TranscriptEntry['_tag']>;
+  readonly lastTag: ReadonlyMap<string | null, WorkerEntry['_tag']>;
   /** The main agent's calls without a shown result, fields merged; a call leaves once its result is shown. */
   readonly calls: ReadonlyMap<string, AcpToolCallFields>;
   /** Calls shown, for good: a dropped call's late result is shown without showing the call again. */
@@ -225,7 +225,7 @@ class Step {
     this.state = { ...this.state, ...patch };
   }
 
-  emit(entry: TranscriptEntry) {
+  emit(entry: WorkerEntry) {
     if (entry.parentToolUseId === null && entry._tag !== 'text') this.flush();
     const last = this.state.lastTag.get(entry.parentToolUseId);
     if (entry._tag === 'thinking' && last === 'thinking') return;
