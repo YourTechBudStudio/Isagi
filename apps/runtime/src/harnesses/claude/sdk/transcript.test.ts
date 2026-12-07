@@ -1,0 +1,566 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
+import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+
+import { maxContentLength } from '../../sdk/index.js';
+import {
+  assistant,
+  progress,
+  result,
+  say,
+  stored,
+  text,
+  toolResult,
+  toolResults,
+  toolUse,
+} from './frames-testing.js';
+import { frameEntries, historyEntries, unplacedSubagent } from './transcript.js';
+
+const call = (
+  toolUseId: string,
+  name: string,
+  input: string,
+  parentToolUseId: string | null = null,
+): TranscriptEntry => ({
+  _tag: 'toolCall',
+  parentToolUseId,
+  toolUseId,
+  name,
+  input,
+  truncated: false,
+});
+
+const answer = (
+  toolUseId: string,
+  content: string,
+  parentToolUseId: string | null = null,
+): TranscriptEntry => ({
+  _tag: 'toolResult',
+  parentToolUseId,
+  toolUseId,
+  content,
+  truncated: false,
+  isError: false,
+});
+
+const prompt = (
+  value: string,
+  parentToolUseId: string | null = null,
+  isMeta = false,
+): WorkerEntry => ({
+  _tag: 'prompt',
+  parentToolUseId,
+  text: value,
+  isMeta,
+});
+
+const thinking = (parentToolUseId: string | null = null): TranscriptEntry => ({
+  _tag: 'thinking',
+  parentToolUseId,
+  summary: '',
+});
+
+/** A stored message recorded at `minute` past an arbitrary hour, as the SDK's readers pass it. */
+const at = (message: SessionMessage, minute: number): SessionMessage =>
+  ({
+    ...message,
+    timestamp: `2026-11-20T10:${String(minute).padStart(2, '0')}:00.000Z`,
+  }) as SessionMessage;
+
+const unplaced = (toolUseId: string): TranscriptEntry => ({
+  _tag: 'status',
+  parentToolUseId: toolUseId,
+  text: unplacedSubagent,
+});
+
+const line = (value: string, parentToolUseId: string | null = null): TranscriptEntry => ({
+  _tag: 'text',
+  parentToolUseId,
+  text: value,
+});
+
+describe('frame entries', () => {
+  it('reads assistant text and tool calls, leaving thinking out', () => {
+    assert.deepEqual(
+      frameEntries(
+        assistant([
+          { type: 'thinking', thinking: 'Hmm.' },
+          { type: 'redacted_thinking', data: 'x' },
+          text('Looking.'),
+          toolUse('call_1', 'Grep', { pattern: 'todo' }),
+        ]),
+        undefined,
+      ),
+      [line('Looking.'), call('call_1', 'Grep', '{"pattern":"todo"}')],
+    );
+  });
+
+  it('nests a live subagent frame under its parent call', () => {
+    assert.deepEqual(
+      frameEntries(assistant([text('Found it.')], { parent: 'call_9' }), undefined),
+      [line('Found it.', 'call_9')],
+    );
+  });
+
+  it('reads tool results as strings or joined text blocks, with errors, and skips prompts and replays', () => {
+    assert.deepEqual(
+      frameEntries(
+        toolResults([
+          text('An echoed prompt.'),
+          toolResult('call_1', 'Plain.'),
+          toolResult('call_2', [text('One.'), { type: 'image' }, text('Two.')], true),
+        ]),
+        undefined,
+      ),
+      [answer('call_1', 'Plain.'), { ...answer('call_2', 'One.\nTwo.'), isError: true }],
+    );
+    assert.deepEqual(
+      frameEntries(toolResults([toolResult('call_1', 'Old.')], { replay: true }), undefined),
+      [],
+    );
+  });
+
+  it('caps tool input and result content', () => {
+    const long = 'x'.repeat(maxContentLength + 10);
+    const [input] = frameEntries(
+      assistant([toolUse('call_1', 'Write', { content: long })]),
+      undefined,
+    );
+    assert.equal(input?._tag === 'toolCall' && input.input.length, maxContentLength);
+    assert.equal(input?._tag === 'toolCall' && input.truncated, true);
+    const [output] = frameEntries(toolResults([toolResult('call_1', long)]), undefined);
+    assert.equal(output?._tag === 'toolResult' && output.content, 'x'.repeat(maxContentLength));
+    assert.equal(output?._tag === 'toolResult' && output.truncated, true);
+  });
+
+  it('turns results into turn ends', () => {
+    const end = (outcome: string, resetsAt?: number): TranscriptEntry => ({
+      _tag: 'turnEnd',
+      parentToolUseId: null,
+      outcome,
+      ...(resetsAt === undefined ? {} : { resetsAt }),
+    });
+    assert.deepEqual(frameEntries(result(), undefined), [end('success')]);
+    assert.deepEqual(frameEntries(result({ isError: true }), undefined), [end('api_error')]);
+    assert.deepEqual(frameEntries(result({ subtype: 'error_max_turns' }), undefined), [
+      end('error_max_turns'),
+    ]);
+    assert.deepEqual(
+      frameEntries(result({ subtype: 'error_during_execution' }), { resetsAt: 1_790_000_000 }),
+      [end('usage_limit', 1_790_000_000)],
+    );
+    assert.deepEqual(frameEntries(result({ isError: true }), { resetsAt: undefined }), [
+      end('usage_limit'),
+    ]);
+    assert.deepEqual(frameEntries(result(), { resetsAt: 1 }), [end('success')]);
+  });
+
+  it('reads subagent progress summaries as status entries', () => {
+    assert.deepEqual(frameEntries(progress('Reading the tests.', 'call_3'), undefined), [
+      { _tag: 'status', parentToolUseId: 'call_3', text: 'Reading the tests.' },
+    ]);
+    assert.deepEqual(frameEntries(progress('Top.'), undefined), [
+      { _tag: 'status', parentToolUseId: null, text: 'Top.' },
+    ]);
+    assert.deepEqual(frameEntries(progress(undefined, 'call_3'), undefined), []);
+    assert.deepEqual(frameEntries(say(''), undefined), []);
+  });
+});
+
+describe('history entries', () => {
+  it('marks stored thinking, once per stretch of each agent', () => {
+    assert.deepEqual(
+      historyEntries(
+        [
+          stored('user', 'Why?'),
+          // Claude Code stores each content block as its own message.
+          stored('assistant', [{ type: 'thinking', thinking: '', signature: 'sig' }]),
+          stored('assistant', [{ type: 'redacted_thinking', data: 'x' }]),
+          stored('assistant', [toolUse('call_agent', 'Agent')]),
+          stored('assistant', [{ type: 'thinking', thinking: '', signature: 'sig' }]),
+          stored('user', [toolResult('call_agent', 'Done.')]),
+          stored('assistant', [text('Because.')]),
+        ],
+        [
+          {
+            agentId: 'sub',
+            messages: [
+              stored('user', 'Explore.', 'call_agent'),
+              stored('assistant', [{ type: 'thinking', thinking: 'Hm.' }], 'call_agent'),
+              stored('assistant', [{ type: 'thinking', thinking: 'Hm.' }], 'call_agent'),
+              stored('assistant', [text('Explored.')], 'call_agent'),
+            ],
+          },
+        ],
+      ),
+      [
+        prompt('Why?'),
+        thinking(),
+        call('call_agent', 'Agent', '{}'),
+        prompt('Explore.', 'call_agent'),
+        thinking('call_agent'),
+        line('Explored.', 'call_agent'),
+        // Its call ended the earlier stretch; the subagent's entries in between are not its own.
+        thinking(),
+        answer('call_agent', 'Done.'),
+        line('Because.'),
+      ],
+    );
+  });
+
+  it('reads the main chain: prompts, text, calls and results, and invents no turn end', () => {
+    assert.deepEqual(
+      historyEntries(
+        [
+          stored('user', 'Plan the release.'),
+          stored('assistant', [text('Checking.'), toolUse('call_1', 'Read')]),
+          stored('user', [toolResult('call_1', 'Contents.')]),
+          stored('user', [text('Also update the notes.')]),
+        ],
+        [],
+      ),
+      [
+        prompt('Plan the release.'),
+        line('Checking.'),
+        call('call_1', 'Read', '{}'),
+        answer('call_1', 'Contents.'),
+        prompt('Also update the notes.'),
+      ],
+    );
+  });
+
+  it('anchors a subagent by parent_tool_use_id right after its call, even with no result', () => {
+    assert.deepEqual(
+      historyEntries(
+        [
+          stored('user', 'Start.'),
+          stored('assistant', [toolUse('call_a', 'Agent', { prompt: 'Explore.' })]),
+        ],
+        [
+          {
+            agentId: 'sub1',
+            messages: [
+              stored('user', 'Explore.', 'call_a'),
+              stored('assistant', [text('Explored.')], 'call_a'),
+            ],
+          },
+        ],
+      ),
+      [
+        prompt('Start.'),
+        call('call_a', 'Agent', '{"prompt":"Explore."}'),
+        prompt('Explore.', 'call_a'),
+        line('Explored.', 'call_a'),
+      ],
+    );
+  });
+
+  it('anchors by an agentId line in an Agent result, not a SendMessage mention, earliest first', () => {
+    const agentResult = (id: string) =>
+      `Async agent launched.\nagentId: ${id} (use SendMessage to continue this agent)`;
+    const entries = historyEntries(
+      [
+        stored('assistant', [toolUse('call_s', 'SendMessage')]),
+        stored('user', [toolResult('call_s', 'agentId: sub1')]),
+        stored('assistant', [toolUse('call_a', 'Agent')]),
+        stored('user', [toolResult('call_a', [text(agentResult('sub1'))])]),
+        stored('assistant', [toolUse('call_b', 'Task')]),
+        stored('user', [toolResult('call_b', 'agentId: sub1')]),
+      ],
+      [{ agentId: 'sub1', messages: [stored('user', 'Explore.')] }],
+    );
+    assert.deepEqual(entries, [
+      call('call_s', 'SendMessage', '{}'),
+      answer('call_s', 'agentId: sub1'),
+      call('call_a', 'Agent', '{}'),
+      prompt('Explore.', 'call_a'),
+      answer('call_a', agentResult('sub1')),
+      call('call_b', 'Task', '{}'),
+      answer('call_b', 'agentId: sub1'),
+    ]);
+  });
+
+  it('does not match an agentId line for a longer ID', () => {
+    const entries = historyEntries(
+      [
+        stored('assistant', [toolUse('call_a', 'Agent')]),
+        stored('user', [toolResult('call_a', 'agentId: sub10')]),
+      ],
+      [{ agentId: 'sub1', messages: [stored('user', 'Explore.')] }],
+    );
+    assert.deepEqual(entries, [call('call_a', 'Agent', '{}'), answer('call_a', 'agentId: sub10')]);
+  });
+
+  it('leaves out a subagent it cannot place', () => {
+    assert.deepEqual(
+      historyEntries(
+        [stored('user', 'Start.')],
+        [
+          {
+            agentId: 'lost',
+            messages: [
+              stored('user', 'Explore.', 'call_gone'),
+              stored('assistant', [text('Explored.')], 'call_gone'),
+            ],
+          },
+        ],
+      ),
+      [prompt('Start.')],
+    );
+  });
+
+  it('after a rewind, keeps the active branch subagent and leaves out the abandoned ones', () => {
+    // The main chain is the active branch only: the abandoned branch's `Agent` call is not in it,
+    // but the subagent it started still has a file, as background agents report no parent.
+    const agentResult = (id: string) => `Async agent launched.\nagentId: ${id}`;
+    const entries = historyEntries(
+      [
+        stored('user', 'Research the options.'),
+        stored('assistant', [toolUse('call_kept', 'Agent', { prompt: 'Look it up.' })]),
+        stored('user', [toolResult('call_kept', agentResult('kept'))]),
+        stored('assistant', [text('Here is what I found.')]),
+      ],
+      [
+        {
+          agentId: 'abandoned',
+          messages: [
+            stored('user', 'Look elsewhere.'),
+            stored('assistant', [text('Abandoned report.')]),
+          ],
+        },
+        {
+          agentId: 'kept',
+          messages: [stored('user', 'Look it up.'), stored('assistant', [text('Kept report.')])],
+        },
+      ],
+    );
+    assert.deepEqual(entries, [
+      prompt('Research the options.'),
+      call('call_kept', 'Agent', '{"prompt":"Look it up."}'),
+      prompt('Look it up.', 'call_kept'),
+      line('Kept report.', 'call_kept'),
+      answer('call_kept', agentResult('kept')),
+      line('Here is what I found.'),
+    ]);
+  });
+
+  it('after a rewind, places the interrupted retry by its reported parent, not the abandoned run', () => {
+    // Both runs share a prompt and neither result was recorded; each reports its own call.
+    const main = [
+      at(stored('user', 'Start again.'), 10),
+      at(stored('assistant', [toolUse('call_retry', 'Agent', { prompt: 'Explore.' })]), 11),
+    ];
+    const abandoned = {
+      agentId: 'abandoned',
+      messages: [
+        at(stored('user', 'Explore.', 'call_old'), 2),
+        at(stored('assistant', [text('Old.')], 'call_old'), 3),
+      ],
+    };
+    const retry = {
+      agentId: 'retry',
+      messages: [
+        at(stored('user', 'Explore.', 'call_retry'), 11),
+        at(stored('assistant', [text('New.')], 'call_retry'), 12),
+      ],
+    };
+    const expected = [
+      prompt('Start again.'),
+      call('call_retry', 'Agent', '{"prompt":"Explore."}'),
+      prompt('Explore.', 'call_retry'),
+      line('New.', 'call_retry'),
+    ];
+    // The SDK's listing order decides nothing.
+    assert.deepEqual(historyEntries(main, [abandoned, retry]), expected);
+    assert.deepEqual(historyEntries(main, [retry, abandoned]), expected);
+  });
+
+  it('places nothing by prompt or time without a reported parent, and says so under the call', () => {
+    const main = [
+      at(stored('assistant', [toolUse('call_a', 'Agent', { prompt: 'Explore.' })]), 10),
+    ];
+    const expected = [call('call_a', 'Agent', '{"prompt":"Explore."}'), unplaced('call_a')];
+    // One run after the call, the only apparent match.
+    assert.deepEqual(
+      historyEntries(main, [
+        {
+          agentId: 'only',
+          messages: [at(stored('user', 'Explore.'), 11), at(stored('assistant', [text('R.')]), 12)],
+        },
+      ]),
+      expected,
+    );
+    // Only a run from before the call.
+    assert.deepEqual(
+      historyEntries(main, [{ agentId: 'old', messages: [at(stored('user', 'Explore.'), 2)] }]),
+      expected,
+    );
+    // Two runs after the call.
+    assert.deepEqual(
+      historyEntries(main, [
+        { agentId: 'one', messages: [at(stored('user', 'Explore.'), 11)] },
+        { agentId: 'two', messages: [at(stored('user', 'Explore.'), 12)] },
+      ]),
+      expected,
+    );
+  });
+
+  it('after a rewind without parent metadata, shows a surviving call as incomplete, not the abandoned report', () => {
+    // The rewind kept an older, interrupted call; the abandoned branch re-ran its prompt later.
+    assert.deepEqual(
+      historyEntries(
+        [at(stored('assistant', [toolUse('call_kept', 'Agent', { prompt: 'Explore.' })]), 1)],
+        [
+          {
+            agentId: 'abandoned',
+            messages: [
+              at(stored('user', 'Explore.'), 5),
+              at(stored('assistant', [text('Abandoned report.')]), 6),
+            ],
+          },
+        ],
+      ),
+      [call('call_kept', 'Agent', '{"prompt":"Explore."}'), unplaced('call_kept')],
+    );
+  });
+
+  it('never moves a subagent whose reported parent is missing to a surviving call', () => {
+    // The rewind kept an older, interrupted call with the same prompt; the report's own parent was
+    // on the abandoned branch, after it.
+    assert.deepEqual(
+      historyEntries(
+        [at(stored('assistant', [toolUse('call_kept', 'Agent', { prompt: 'Explore.' })]), 1)],
+        [
+          {
+            agentId: 'abandoned',
+            messages: [
+              at(stored('user', 'Explore.', 'call_abandoned'), 5),
+              at(stored('assistant', [text('Abandoned report.')], 'call_abandoned'), 6),
+            ],
+          },
+        ],
+      ),
+      [call('call_kept', 'Agent', '{"prompt":"Explore."}'), unplaced('call_kept')],
+    );
+  });
+
+  it('places nothing when one report fits parallel calls with the same prompt', () => {
+    const entries = historyEntries(
+      [
+        at(
+          stored('assistant', [
+            toolUse('call_1', 'Agent', { prompt: 'Explore.' }),
+            toolUse('call_2', 'Agent', { prompt: 'Explore.' }),
+          ]),
+          1,
+        ),
+      ],
+      [{ agentId: 'one', messages: [at(stored('user', 'Explore.'), 1)] }],
+    );
+    assert.deepEqual(entries, [
+      call('call_1', 'Agent', '{"prompt":"Explore."}'),
+      unplaced('call_1'),
+      call('call_2', 'Agent', '{"prompt":"Explore."}'),
+      unplaced('call_2'),
+    ]);
+  });
+
+  it('does not place a same-prompt run under an answered call', () => {
+    // After a rewind the agent re-ran the same subagent: the abandoned one shares its prompt.
+    const entries = historyEntries(
+      [
+        at(stored('assistant', [toolUse('call_a', 'Agent', { prompt: 'Explore.' })]), 10),
+        at(stored('user', [toolResult('call_a', 'agentId: kept')]), 11),
+      ],
+      [
+        { agentId: 'abandoned', messages: [at(stored('user', 'Explore.'), 12)] },
+        { agentId: 'kept', messages: [at(stored('user', 'Explore.'), 10)] },
+      ],
+    );
+    assert.deepEqual(entries, [
+      call('call_a', 'Agent', '{"prompt":"Explore."}'),
+      prompt('Explore.', 'call_a'),
+      answer('call_a', 'agentId: kept'),
+    ]);
+  });
+
+  it('nests a subagent started by a subagent under its parent subagent call', () => {
+    assert.deepEqual(
+      historyEntries(
+        [stored('assistant', [toolUse('call_a', 'Agent')])],
+        [
+          {
+            agentId: 'inner',
+            messages: [stored('user', 'Look deeper.', 'call_b')],
+          },
+          {
+            agentId: 'outer',
+            messages: [
+              stored('user', 'Explore.', 'call_a'),
+              stored('assistant', [toolUse('call_b', 'Agent')], 'call_a'),
+              stored('user', [toolResult('call_b', 'Deeper result.')], 'call_a'),
+            ],
+          },
+        ],
+      ),
+      [
+        call('call_a', 'Agent', '{}'),
+        prompt('Explore.', 'call_a'),
+        call('call_b', 'Agent', '{}', 'call_a'),
+        prompt('Look deeper.', 'call_b'),
+        answer('call_b', 'Deeper result.', 'call_a'),
+      ],
+    );
+  });
+
+  it('leaves out subagents whose starting calls lead back to themselves', () => {
+    const entries = historyEntries(
+      [],
+      [
+        {
+          agentId: 'one',
+          messages: [stored('assistant', [toolUse('call_1', 'Agent')], 'call_2')],
+        },
+        {
+          agentId: 'two',
+          messages: [stored('assistant', [toolUse('call_2', 'Agent')], 'call_1')],
+        },
+      ],
+    );
+    assert.deepEqual(entries, []);
+  });
+});
+
+describe('meta prompts', () => {
+  const withFields = (
+    message: SessionMessage,
+    extra: Readonly<Record<string, unknown>>,
+  ): SessionMessage => ({ ...message, ...extra }) as SessionMessage;
+
+  it('marks isMeta, is_meta, and <task-notification> user messages as meta', () => {
+    const entries = historyEntries(
+      [
+        stored('user', 'Real prompt.'),
+        withFields(stored('user', 'Injected caveat.'), { isMeta: true }),
+        withFields(stored('user', [text('SDK meta.')]), { is_meta: true }),
+        stored('user', '<task-notification>\n<task-id>1</task-id>\n</task-notification>'),
+        stored('user', [text('  <task-notification>done</task-notification>')]),
+        withFields(stored('user', 'Origin task notification.'), {
+          origin: { kind: 'task-notification' },
+        }),
+      ],
+      [],
+    );
+    assert.deepEqual(entries, [
+      prompt('Real prompt.', null, false),
+      prompt('Injected caveat.', null, true),
+      prompt('SDK meta.', null, true),
+      prompt('<task-notification>\n<task-id>1</task-id>\n</task-notification>', null, true),
+      prompt('  <task-notification>done</task-notification>', null, true),
+      prompt('Origin task notification.', null, true),
+    ]);
+  });
+});

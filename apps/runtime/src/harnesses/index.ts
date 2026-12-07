@@ -12,6 +12,7 @@ export {
 } from './observation-targets.js';
 export {
   conversationUnavailable,
+  WorkerSetupError,
   type BlockedKind,
   type ConversationUnavailable,
   type ConversationUnavailableReason,
@@ -20,6 +21,7 @@ export {
   type ObservedSession,
   type ResumePlan,
   type SdkWorkerFactories,
+  type SdkWorkerSource,
   type TurnRef,
 } from './contract.js';
 export {

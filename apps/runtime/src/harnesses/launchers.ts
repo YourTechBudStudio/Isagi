@@ -4,8 +4,8 @@
  * depends on this service, and observation reaches Fluidcast through its targets port, so that dependency would be a
  * layer cycle. SDK capture losses therefore travel as internal events.
  */
-import type { WorkerType } from '@yourtechbudstudio/fluidcast-tool-agent';
-import { Clock, Context, Effect, Layer } from 'effect';
+import type { Worker } from '@yourtechbudstudio/fluidcast-tool-agent';
+import { Clock, Context, Effect, Layer, type Scope } from 'effect';
 
 import type { AgentHarness } from '@isagi/shared/contracts';
 
@@ -15,7 +15,6 @@ import { DataDirectory } from '../platform/persistence/index.js';
 import type { LaunchPtyProcessInput } from '../pty-processes/index.js';
 import { prepareHarnessIntegrationArtifacts } from './artifacts.js';
 import type {
-  ForwardSession,
   HeadlessLaunchContext,
   LaunchablePlan,
   ObservedSession,
@@ -25,6 +24,7 @@ import { harnessEnvForProcess } from './env.js';
 import { AgentSessionArtifacts } from './ledger.js';
 import { recordSdkEvents } from './observation/sdk-recorder.js';
 import { implementation } from './roster.js';
+import { makeLiveWorker, type WorkerSetupError } from './sdk/index.js';
 import { HarnessAdapterError, type HarnessLaunchOptions } from './types.js';
 
 const unavailable = (harness: AgentHarness) =>
@@ -65,7 +65,7 @@ const make = Effect.gen(function* () {
     sdkWorker: Effect.fn('HarnessLaunchers.sdkWorker')(function* (input) {
       const sdk = implementation(input.session.harness)?.drivers.sdk;
       if (sdk === undefined) return yield* unavailable(input.session.harness);
-      const built = yield* sdk.worker(input.session, {
+      const source = yield* sdk.worker(input.session, {
         resume: input.resume,
         environment: input.environment,
         workers: input.workers,
@@ -87,16 +87,16 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
-      return {
-        worker: recordSdkEvents(built.worker, {
+      return yield* makeLiveWorker({
+        ...source,
+        connect: recordSdkEvents(source.connect, {
           agentSessionId: input.session.id,
           sdkExecutionId: input.executionId,
           recordPath: folder.sdkEventsPath,
           now,
           publish: events.publish,
         }),
-        forward: built.forward,
-      };
+      });
     }),
   });
 });
@@ -114,8 +114,8 @@ export class HarnessLaunchers extends Context.Service<
       input: HeadlessLaunchContext & { readonly harness: AgentHarness },
     ) => Effect.Effect<LaunchPtyProcessInput, HarnessAdapterError>;
     /**
-     * The harness's SDK worker, wrapped so every `WorkerEvent` it emits is recorded raw, and the resume handle to
-     * spread into `forwardAgentTool`.
+     * The harness's live Fluidcast `Worker`, built in the caller's scope with its raw connection
+     * events recorded to `sdk-events.jsonl`.
      */
     readonly sdkWorker: (input: {
       readonly session: ObservedSession;
@@ -123,11 +123,9 @@ export class HarnessLaunchers extends Context.Service<
       readonly resume: LaunchablePlan;
       /** The process-token environment; no `ISAGI_*` hook variables. */
       readonly environment: NodeJS.ProcessEnv;
-      readonly workers: SdkWorkerFactories;
-    }) => Effect.Effect<
-      { readonly worker: WorkerType; readonly forward: ForwardSession },
-      HarnessAdapterError
-    >;
+      /** Optional test-seam overrides; production omits this so each driver uses its own worker. */
+      readonly workers?: SdkWorkerFactories | undefined;
+    }) => Effect.Effect<Worker, HarnessAdapterError | WorkerSetupError, Scope.Scope>;
   }
 >()('isagi/runtime/harnesses/HarnessLaunchers') {
   static readonly layerNoDeps = Layer.effect(HarnessLaunchers, make);

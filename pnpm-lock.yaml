@@ -177,29 +177,29 @@ catalogs:
       specifier: ~4.0.2
       version: 4.0.2
     '@yourtechbudstudio/fluidcast-client':
-      specifier: 0.2.1
-      version: 0.2.1
+      specifier: 0.3.0
+      version: 0.3.0
     '@yourtechbudstudio/fluidcast-core':
-      specifier: 0.2.0
-      version: 0.2.0
+      specifier: 0.3.0
+      version: 0.3.0
     '@yourtechbudstudio/fluidcast-harness':
-      specifier: 0.2.1
-      version: 0.2.1
+      specifier: 0.3.0
+      version: 0.3.0
     '@yourtechbudstudio/fluidcast-presets':
-      specifier: 0.2.1
-      version: 0.2.1
+      specifier: 0.3.0
+      version: 0.3.0
     '@yourtechbudstudio/fluidcast-react':
-      specifier: 0.2.1
-      version: 0.2.1
+      specifier: 0.3.0
+      version: 0.3.0
     '@yourtechbudstudio/fluidcast-tool-agent':
-      specifier: 0.2.1
-      version: 0.2.1
+      specifier: 0.3.0
+      version: 0.3.0
     '@yourtechbudstudio/fluidcast-tool-ask':
-      specifier: 0.2.1
-      version: 0.2.1
+      specifier: 0.3.0
+      version: 0.3.0
     '@yourtechbudstudio/fluidcast-tool-show':
-      specifier: 0.2.1
-      version: 0.2.1
+      specifier: 0.3.0
+      version: 0.3.0
     effect:
       specifier: ~4.0.2
       version: 4.0.2
@@ -348,22 +348,22 @@ importers:
         version: link:../../packages/shared
       '@yourtechbudstudio/fluidcast-core':
         specifier: 'catalog:'
-        version: 0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-harness':
         specifier: 'catalog:'
-        version: 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-presets':
         specifier: 'catalog:'
-        version: 0.2.1(ce8fc26b13f3010a70853e95bb59b5dd)
+        version: 0.3.0(725f39c577b5e2490765809f4c4691f9)
       '@yourtechbudstudio/fluidcast-tool-agent':
         specifier: 'catalog:'
-        version: 0.2.1(@anthropic-ai/claude-agent-sdk@0.3.283(@anthropic-ai/sdk@0.133.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@yourtechbudstudio/fluidcast-core@0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@yourtechbudstudio/fluidcast-core@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-tool-ask':
         specifier: 'catalog:'
-        version: 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-tool-show':
         specifier: 'catalog:'
-        version: 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/isagi-workflow-sdk':
         specifier: workspace:*
         version: link:../../packages/workflow-sdk
@@ -442,25 +442,25 @@ importers:
         version: 6.0.0
       '@yourtechbudstudio/fluidcast-client':
         specifier: 'catalog:'
-        version: 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-core':
         specifier: 'catalog:'
-        version: 0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-harness':
         specifier: 'catalog:'
-        version: 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-react':
         specifier: 'catalog:'
-        version: 0.2.1(@anthropic-ai/claude-agent-sdk@0.3.283(@anthropic-ai/sdk@0.133.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@effect/ai-openai@4.0.2(effect@4.0.2))(@effect/atom-react@4.0.2(effect@4.0.2)(react@19.3.0)(scheduler@0.27.0))(@types/react@19.2.15)(effect@4.0.2)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+        version: 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(@effect/atom-react@4.0.2(effect@4.0.2)(react@19.3.0)(scheduler@0.27.0))(@types/react@19.2.15)(effect@4.0.2)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@yourtechbudstudio/fluidcast-tool-agent':
         specifier: 'catalog:'
-        version: 0.2.1(@anthropic-ai/claude-agent-sdk@0.3.283(@anthropic-ai/sdk@0.133.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@yourtechbudstudio/fluidcast-core@0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@yourtechbudstudio/fluidcast-core@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-tool-ask':
         specifier: 'catalog:'
-        version: 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       '@yourtechbudstudio/fluidcast-tool-show':
         specifier: 'catalog:'
-        version: 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+        version: 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       effect:
         specifier: 'catalog:'
         version: 4.0.2
@@ -2143,13 +2143,13 @@ packages:
   '@xterm/xterm@6.0.0':
     resolution: {integrity: sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==}
 
-  '@yourtechbudstudio/fluidcast-client@0.2.1':
-    resolution: {integrity: sha512-awkOwY2QPqs4Y+i61s2KSXQ48V8uvglBjrP9jIEhUh7mct9dugNA8GSTAl5i9uZs6g1COcgvgLTkOKJHWZiCcA==}
+  '@yourtechbudstudio/fluidcast-client@0.3.0':
+    resolution: {integrity: sha512-DIDSJU3DuY9CxmXgFPSOCznV8WYGuj5a1nFw4Dod9/7GGD2OuJGQELbBo9wve8COd+nmBpHkakQxesJBgmH2+Q==}
     peerDependencies:
       effect: ^4.0.2
 
-  '@yourtechbudstudio/fluidcast-core@0.2.0':
-    resolution: {integrity: sha512-D6v7HoVnrNwmJZTnfSoSjkBOaZIcsuBsZdDqIrb7UsNU4gK0DzCJPoMLmxyWmv5ysL9yqkn8g1yx13djYASQEg==}
+  '@yourtechbudstudio/fluidcast-core@0.3.0':
+    resolution: {integrity: sha512-LJd3v/LF+OQ6/C3l4HdNey3Bc6WSpqwYx3SOg4JFTVO7P1hx734ZMMu+Lq+Rq4lvFAM8rnXcq8yOX3cCUgjSQg==}
     peerDependencies:
       '@effect/ai-openai': ^4.0.2
       effect: ^4.0.2
@@ -2157,52 +2157,48 @@ packages:
       '@effect/ai-openai':
         optional: true
 
-  '@yourtechbudstudio/fluidcast-harness@0.2.1':
-    resolution: {integrity: sha512-AAwrIvkrDcFTSPiZg0f31pUzVrQMVbqZvWrUVSrFWiiFkmoZkgqMyobLLyaE83FJIOJJ6rdxbbuoZjiwzCbzug==}
+  '@yourtechbudstudio/fluidcast-harness@0.3.0':
+    resolution: {integrity: sha512-XDhZVk5/i2eUjkHbr7D0f5ZdwTOr6wjrlEcE663q63b7LJICZtFr+OfWGilQ+Jr2R9EuckBolBSR/ttJ2OINNA==}
     peerDependencies:
       effect: ^4.0.2
 
-  '@yourtechbudstudio/fluidcast-presets@0.2.1':
-    resolution: {integrity: sha512-ljbhSaGvrVUyW38bkzXy9u2rFS29qKmTUr4xteCJ3nQiZjD0gcxWeHXFNKO62iRMPQWtGka8F1FHAZwtVNWgaQ==}
+  '@yourtechbudstudio/fluidcast-presets@0.3.0':
+    resolution: {integrity: sha512-TijRHeQGBZLsG8BquZg2+yjdKU+7Pa8Z5XAabbVzz/K+/Dkyaw6zNL8xXfsL5NGoTjUb8N55F1PQAbllqVfbew==}
     peerDependencies:
-      '@yourtechbudstudio/fluidcast-core': ~0.2.0
-      '@yourtechbudstudio/fluidcast-harness': ~0.2.0
-      '@yourtechbudstudio/fluidcast-tool-agent': ~0.2.1
-      '@yourtechbudstudio/fluidcast-tool-ask': ~0.2.0
-      '@yourtechbudstudio/fluidcast-tool-show': ~0.2.0
+      '@yourtechbudstudio/fluidcast-core': ~0.3.0
+      '@yourtechbudstudio/fluidcast-harness': ~0.3.0
+      '@yourtechbudstudio/fluidcast-tool-agent': ~0.3.0
+      '@yourtechbudstudio/fluidcast-tool-ask': ~0.3.0
+      '@yourtechbudstudio/fluidcast-tool-show': ~0.3.0
       effect: ^4.0.2
 
-  '@yourtechbudstudio/fluidcast-react@0.2.1':
-    resolution: {integrity: sha512-VV44IWytBI+yeZGJGOD5qhakX4GGBSOUyEqbCY9aQbqDzkK/Gi042IcnvFQJCmxjQAkBTyGKamJh+G4QyZCw3w==}
+  '@yourtechbudstudio/fluidcast-react@0.3.0':
+    resolution: {integrity: sha512-JyWMnuNallLIHvFZku7H/X3xUcLbRNhMQSlGMtnS7dRIG055YNhr0vLW20HqHYMvc8Q8lKj4QztNAYXCY+KIsA==}
     peerDependencies:
       '@effect/atom-react': ^4.0.2
       effect: ^4.0.2
       react: ^19.3.0
       react-dom: ^19.3.0
 
-  '@yourtechbudstudio/fluidcast-tool-agent@0.2.1':
-    resolution: {integrity: sha512-SmANCpkGiaglS9+w5rGGWLdJFdrc1plkrSZ5Ib35bhEsnzxTPp6apk63KxzEWhHl+78yvbd2XrUKhlnt5FH4Uw==}
+  '@yourtechbudstudio/fluidcast-tool-agent@0.3.0':
+    resolution: {integrity: sha512-KzXKSnffXZCpaylPdY/UaUd6UfDVWXp07P4Fvw4R6QlkDqnf/8mczMtBTiQ0aAsj/OcAPSnzO67gQvDIfHHF9Q==}
     peerDependencies:
-      '@anthropic-ai/claude-agent-sdk': ^0.3.283
-      '@yourtechbudstudio/fluidcast-core': ~0.2.0
-      '@yourtechbudstudio/fluidcast-harness': ~0.2.0
-      '@yourtechbudstudio/fluidcast-tool-ask': ~0.2.0
-      '@yourtechbudstudio/fluidcast-tool-show': ~0.2.0
-      effect: ^4.0.2
-    peerDependenciesMeta:
-      '@anthropic-ai/claude-agent-sdk':
-        optional: true
-
-  '@yourtechbudstudio/fluidcast-tool-ask@0.2.1':
-    resolution: {integrity: sha512-GCQOVrhwHF1pdQI8ySlTfTZljfBR6hBX+etIOKl5umy2WT+NvToyaSuNXghPdRXQVIyOzWy2PC7DwarR8CGaQA==}
-    peerDependencies:
-      '@yourtechbudstudio/fluidcast-harness': ~0.2.1
+      '@yourtechbudstudio/fluidcast-core': ~0.3.0
+      '@yourtechbudstudio/fluidcast-harness': ~0.3.0
+      '@yourtechbudstudio/fluidcast-tool-ask': ~0.3.0
+      '@yourtechbudstudio/fluidcast-tool-show': ~0.3.0
       effect: ^4.0.2
 
-  '@yourtechbudstudio/fluidcast-tool-show@0.2.1':
-    resolution: {integrity: sha512-+ZIlxoCXER2iWS099PGDpv4LBppB6h5laKWfwSqnKdAIyOHY1LaeW5laZ5kv7lzaHzFDEb6q06DC/wyKE6a4Yw==}
+  '@yourtechbudstudio/fluidcast-tool-ask@0.3.0':
+    resolution: {integrity: sha512-C0bXbn7OdpCEbhfQAQsY+NsGI14IS4Vf0UnBdjc6ifEJ8VG0bOVNOSHNzylf/lXNz4URdBtbRRBjO28zBpFz0g==}
     peerDependencies:
-      '@yourtechbudstudio/fluidcast-harness': ~0.2.1
+      '@yourtechbudstudio/fluidcast-harness': ~0.3.0
+      effect: ^4.0.2
+
+  '@yourtechbudstudio/fluidcast-tool-show@0.3.0':
+    resolution: {integrity: sha512-eA+yPRfCZLeiT9e2H9uAt40vSr42Dd8bHr6jtrAgXvk7cYxhE0p2iZgeuWZOPQdKtCiuVq1uMjZ9+0BlYc+uPw==}
+    peerDependencies:
+      '@yourtechbudstudio/fluidcast-harness': ~0.3.0
       effect: ^4.0.2
 
   abbrev@4.0.0:
@@ -5657,49 +5653,49 @@ snapshots:
 
   '@xterm/xterm@6.0.0': {}
 
-  '@yourtechbudstudio/fluidcast-client@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)':
+  '@yourtechbudstudio/fluidcast-client@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)':
     dependencies:
-      '@yourtechbudstudio/fluidcast-core': 0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-harness': 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-core': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-harness': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
       effect: 4.0.2
     transitivePeerDependencies:
       - '@effect/ai-openai'
 
-  '@yourtechbudstudio/fluidcast-core@0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)':
+  '@yourtechbudstudio/fluidcast-core@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)':
     dependencies:
       effect: 4.0.2
     optionalDependencies:
       '@effect/ai-openai': 4.0.2(effect@4.0.2)
 
-  '@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)':
+  '@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)':
     dependencies:
-      '@yourtechbudstudio/fluidcast-core': 0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-core': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
       effect: 4.0.2
     transitivePeerDependencies:
       - '@effect/ai-openai'
 
-  '@yourtechbudstudio/fluidcast-presets@0.2.1(ce8fc26b13f3010a70853e95bb59b5dd)':
+  '@yourtechbudstudio/fluidcast-presets@0.3.0(725f39c577b5e2490765809f4c4691f9)':
     dependencies:
-      '@yourtechbudstudio/fluidcast-core': 0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-harness': 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-tool-agent': 0.2.1(@anthropic-ai/claude-agent-sdk@0.3.283(@anthropic-ai/sdk@0.133.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@yourtechbudstudio/fluidcast-core@0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-tool-ask': 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-tool-show': 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-core': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-harness': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-tool-agent': 0.3.0(@yourtechbudstudio/fluidcast-core@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-tool-ask': 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-tool-show': 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       effect: 4.0.2
 
-  '@yourtechbudstudio/fluidcast-react@0.2.1(@anthropic-ai/claude-agent-sdk@0.3.283(@anthropic-ai/sdk@0.133.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@effect/ai-openai@4.0.2(effect@4.0.2))(@effect/atom-react@4.0.2(effect@4.0.2)(react@19.3.0)(scheduler@0.27.0))(@types/react@19.2.15)(effect@4.0.2)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
+  '@yourtechbudstudio/fluidcast-react@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(@effect/atom-react@4.0.2(effect@4.0.2)(react@19.3.0)(scheduler@0.27.0))(@types/react@19.2.15)(effect@4.0.2)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
     dependencies:
       '@base-ui/react': 1.9.0(@types/react@19.2.15)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@effect/atom-react': 4.0.2(effect@4.0.2)(react@19.3.0)(scheduler@0.27.0)
       '@fontsource-variable/fira-code': 5.3.0
       '@fontsource-variable/sora': 5.3.0
       '@fontsource-variable/source-sans-3': 5.3.1
-      '@yourtechbudstudio/fluidcast-client': 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-core': 0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-harness': 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-tool-agent': 0.2.1(@anthropic-ai/claude-agent-sdk@0.3.283(@anthropic-ai/sdk@0.133.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@yourtechbudstudio/fluidcast-core@0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-tool-ask': 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-tool-show': 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-client': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-core': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-harness': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-tool-agent': 0.3.0(@yourtechbudstudio/fluidcast-core@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-tool-ask': 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-tool-show': 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       effect: 4.0.2
       highlight.js: 11.12.0
       lucide-react: 1.55.0(@types/react@19.2.15)(react@19.3.0)
@@ -5709,30 +5705,27 @@ snapshots:
       react: 19.3.0
       react-dom: 19.3.0(react@19.3.0)
     transitivePeerDependencies:
-      - '@anthropic-ai/claude-agent-sdk'
       - '@date-fns/tz'
       - '@effect/ai-openai'
       - '@types/react'
       - date-fns
 
-  '@yourtechbudstudio/fluidcast-tool-agent@0.2.1(@anthropic-ai/claude-agent-sdk@0.3.283(@anthropic-ai/sdk@0.133.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@yourtechbudstudio/fluidcast-core@0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)':
+  '@yourtechbudstudio/fluidcast-tool-agent@0.3.0(@yourtechbudstudio/fluidcast-core@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-ask@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(@yourtechbudstudio/fluidcast-tool-show@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)':
     dependencies:
-      '@yourtechbudstudio/fluidcast-core': 0.2.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-harness': 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-tool-ask': 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
-      '@yourtechbudstudio/fluidcast-tool-show': 0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
-      effect: 4.0.2
-    optionalDependencies:
-      '@anthropic-ai/claude-agent-sdk': 0.3.283(@anthropic-ai/sdk@0.133.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7)
-
-  '@yourtechbudstudio/fluidcast-tool-ask@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)':
-    dependencies:
-      '@yourtechbudstudio/fluidcast-harness': 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-core': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-harness': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-tool-ask': 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-tool-show': 0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)
       effect: 4.0.2
 
-  '@yourtechbudstudio/fluidcast-tool-show@0.2.1(@yourtechbudstudio/fluidcast-harness@0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)':
+  '@yourtechbudstudio/fluidcast-tool-ask@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)':
     dependencies:
-      '@yourtechbudstudio/fluidcast-harness': 0.2.1(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      '@yourtechbudstudio/fluidcast-harness': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
+      effect: 4.0.2
+
+  '@yourtechbudstudio/fluidcast-tool-show@0.3.0(@yourtechbudstudio/fluidcast-harness@0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2))(effect@4.0.2)':
+    dependencies:
+      '@yourtechbudstudio/fluidcast-harness': 0.3.0(@effect/ai-openai@4.0.2(effect@4.0.2))(effect@4.0.2)
       effect: 4.0.2
 
   abbrev@4.0.0: {}

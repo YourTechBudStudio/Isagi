@@ -28,7 +28,6 @@ import { sdkIncarnation } from '../incarnation.js';
 import type { SessionFolder } from '../ledger.js';
 import { nativeValue } from '../native-ref.js';
 import { decideResumePlan } from '../observation/resume.js';
-import { sdkForward } from '../sdk-forward.js';
 import {
   antigravityIdentityTracker,
   encodeIdentityRecordLine,
@@ -404,7 +403,6 @@ test('handoff Terminal to Voice: the terminal conversation is resumed, and the V
     const decided = plan(read);
     assert.equal(decided._tag === 'Resume' ? nativeValue(decided.native) : null, alpha);
     assert.ok(decided._tag === 'Resume');
-    assert.deepEqual(sdkForward(decided), { session: { sessionId: alpha } });
     // Back to the terminal after a Voice turn in a new conversation: the later one wins.
     const back = tracker.read({ legacySeed: null, sdk: voiceTurn(gamma, 30) });
     assert.equal(resumed(back), gamma);
