@@ -24,7 +24,7 @@ import { RuntimeApi } from '../runtime/client.js';
 import { keys } from '../state/keys.js';
 import { patch } from '../state/policy.js';
 import { appRuntime } from '../state/runtime.js';
-import { cancelWorkbenchFocusPersistence } from './activation.js';
+import { applyFocusRequest, cancelWorkbenchFocusPersistence } from './activation.js';
 import {
   removeAttentionSource,
   replaceAttentionSources,
@@ -72,6 +72,11 @@ export const handleRuntimeEvent = Effect.fnUntraced(function* (event: RuntimeEve
       return;
     case 'durable_session_deleted':
       // The terminal coordinator handles it from the published fact; no cached read changes.
+      return;
+    case 'focus_requested':
+      // A request, not a fact: nothing cached changes until the activation it starts persists the
+      // focus the usual way.
+      applyFocusRequest(registry, event.payload);
       return;
     case 'workspace_changed':
       // Structural workspace mutations (from CLI, workflows, or another client) refresh the rail
