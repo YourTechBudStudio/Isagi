@@ -1,11 +1,11 @@
 /**
- * Codex thread items and stored threads as `TranscriptEntry`s. Pure.
+ * Codex thread items and stored threads as `WorkerEntry`s. Pure.
  *
  * Agent text becomes `text`; reasoning becomes a `thinking` marker (live on its start, see the turn
  * tracker; in stored history from the item), never its content; commands, file changes, MCP, dynamic tool,
  * web search, image and subagent calls, and subagent starts, become a `toolCall` and its
- * `toolResult`, sharing the item `id`; plans and compaction become `status`. Live user messages are not echoed (the pool
- * records what it sends); stored ones are `prompt`s.
+ * `toolResult`, sharing the item `id`; plans and compaction become `status`. Live user messages are not echoed (the live
+ * worker records what it sends); stored ones are `prompt`s.
  */
 import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
 import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent/schema';

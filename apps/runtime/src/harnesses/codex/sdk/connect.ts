@@ -2,7 +2,7 @@ import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import type { WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
 /**
  * The effectful side of a Codex worker, with the app-server transport as a parameter so it can be
- * driven by synthetic frames. Internal: the `./codex` entry builds `codexWorker` from it.
+ * driven by synthetic frames. Internal: `worker.ts` builds `codexWorkerSource`'s `connect` from it.
  */
 import { Effect, PubSub, Schema, Stream } from 'effect';
 
