@@ -22,9 +22,9 @@ Terminals and agents launched by Isagi already have `isagi` on `PATH` with `ISAG
 | `projects`  | Register, relocate, or unregister projects                                |
 | `worktrees` | List branches, trust setup hooks, and open or delete worktrees            |
 | `commands`  | List, run, restart, stop, and read logs for worktree commands             |
-| `surfaces`  | Create, inspect, rename, or delete worktree surfaces                      |
+| `surfaces`  | Create, inspect, focus, rename, or delete worktree surfaces               |
 | `panes`     | Start or split agent and terminal panes, or remove them                   |
-| `agents`    | Inspect, prompt, await, read, and interrupt interactive agent sessions    |
+| `agents`    | List, prompt, await, read, interrupt, and switch interactive agents       |
 | `workflows` | List, launch, wait on, control, and inspect workflow runs and checkpoints |
 | `serve`     | Run an Isagi runtime in the current process                               |
 
@@ -37,6 +37,10 @@ Run `isagi --help` or `isagi <group> <command> --help` for exact flags and examp
 isagi worktrees open feat/cli --project 1 --base main --json
 isagi surfaces create --worktree 3 --title "Backend" --json
 isagi panes start 7 --agent codex --json
+
+# Find agents waiting on you, and bring one up in the app
+isagi agents list --attention waiting --json
+isagi surfaces focus 7 --pane 12 --json
 
 # Prompt the agent, wait for the turn to settle, or interrupt and steer
 isagi agents send 9 "Summarize the failing tests" --wait --json

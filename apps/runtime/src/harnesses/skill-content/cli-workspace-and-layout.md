@@ -62,10 +62,13 @@ isagi panes start 7 --agent codex --model o3 --effort high --json
 isagi panes split 12 --direction right --agent opencode --model anthropic/claude-sonnet-4-5 --worktree 3 --json
 isagi surfaces show 7 --json
 isagi surfaces rename 7 "Review" --json
+isagi surfaces focus 7 --pane 12 --json
 isagi panes delete 12 --surface 7 --json
 isagi surfaces delete 7 --json
 ```
 
 `surfaces create` creates an empty surface (`paneId: null`) without changing UI focus. Populate it with `panes start <surfaceId>` and add panes with `panes split <paneId> --direction <left|right|up|down>`. Always put positional IDs before boolean flags (`--terminal`) so a numeric ID is never parsed as a boolean flag's value.
+
+`surfaces focus` is the one command that moves UI focus: open Isagi app windows select the surface's worktree and bring up the surface, or the pane given with `--pane`, leaving keyboard input with the user until they click into it. With no window open it changes nothing, so use it when the user should look at something now, not to arrange the workspace.
 
 Both `panes start` and `panes split` boot the underlying PTY eagerly before returning and return `{ worktreeId, surfaceId, paneId, title, agentSessionId, terminalSessionId }` without stealing UI focus. When passing `--model` or `--effort` with `--agent opencode`, `--model` must use `provider/model` format and `--effort` requires `--model` (OpenCode defaults its terminal agent to `build` when `--model` is set). An OS-level spawn failure still creates a recoverable `failed` session and returns exit status 0; run `isagi surfaces show <surfaceId> --json` to confirm the pane's session status is `running` rather than `failed`.
