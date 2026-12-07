@@ -36,6 +36,15 @@ export function registerSurfacesApi(
     ).pipe(Effect.catchTag('SurfaceError', (error) => request.reject(surfaceRejection(error)))),
   );
 
+  registerApiEndpoint(fastify, runtime, apiEndpoints.surfaces.requestFocus, (request) =>
+    SurfaceService.use((surfaces) =>
+      surfaces.requestFocus({
+        surfaceId: request.params.surfaceId,
+        paneId: request.body.paneId,
+      }),
+    ).pipe(Effect.catchTag('SurfaceError', (error) => request.reject(surfaceRejection(error)))),
+  );
+
   registerApiEndpoint(fastify, runtime, apiEndpoints.surfaces.delete, (request) =>
     SurfaceService.use((surfaces) => surfaces.deleteSurface(request.params.surfaceId)).pipe(
       Effect.catchTag('SurfaceError', (error) => request.reject(surfaceRejection(error))),

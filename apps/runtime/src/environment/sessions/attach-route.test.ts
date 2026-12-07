@@ -1010,6 +1010,7 @@ function fakeAgentSessionService(
     withRunningTerminal: (_agentSessionId, _generation, use) => use(20),
     isControllerLive: () => Effect.succeed(true),
     getStatus: () => Effect.die('getStatus is not used'),
+    list: () => Effect.die('list is not used'),
     sendPrompt: () => Effect.die('sendPrompt is not used'),
     readConversation: () => Effect.die('readConversation is not used'),
     interrupt: () => Effect.die('interrupt is not used'),

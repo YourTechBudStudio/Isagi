@@ -201,6 +201,7 @@ function makeWorld(options: WorldOptions = {}) {
     findByActivePtyProcessId: () => Effect.die('findByActivePtyProcessId is not used'),
     listOrphans: () => Effect.die('listOrphans is not used'),
     listIds: Effect.die('listIds is not used'),
+    listPlaced: () => Effect.die('listPlaced is not used'),
     delete: () => Effect.die('delete is not used'),
     findPlacement: (id) => Effect.sync(() => world.placements.get(id) ?? null),
     // Worktree N belongs to project 100 + N.

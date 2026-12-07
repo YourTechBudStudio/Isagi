@@ -1,8 +1,12 @@
 import { Clock, Effect } from 'effect';
 
-import type { AgentSessionStatusOutput } from '@isagi/shared/contracts';
+import type {
+  AgentSessionStatusOutput,
+  AgentSessionSummary,
+  ListAgentSessionsQuery,
+} from '@isagi/shared/contracts';
 
-import type { AgentObservations } from '../../harnesses/index.js';
+import type { AgentObservations, AgentObservationView } from '../../harnesses/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import type { AgentSessionRow } from '../sessions/types.js';
 import { deriveAgentSessionAttention } from './attention.js';
@@ -26,7 +30,10 @@ export function isControllerLiveForSession(
 }
 
 export interface AgentSessionStatusDeps {
-  readonly repository: Pick<AgentSessionRepository['Service'], 'find' | 'findPlacement'>;
+  readonly repository: Pick<
+    AgentSessionRepository['Service'],
+    'find' | 'findPlacement' | 'listPlaced'
+  >;
   readonly interaction: Pick<AgentSessionInteraction['Service'], 'control'>;
   readonly observations: Pick<AgentObservations['Service'], 'view'>;
 }
@@ -47,7 +54,6 @@ export function getAgentSessionStatus(
     const placement = yield* deps.repository.findPlacement(input.agentSessionId);
     const control = deps.interaction.control(input.agentSessionId);
     const view = yield* deps.observations.view(input.agentSessionId);
-    const attention = deriveAgentSessionAttention(session, control, view);
     const now = new Date(yield* Clock.currentTimeMillis).toISOString();
     const latest = classifyLatestTurn({
       agentSessionId: session.id,
@@ -59,17 +65,56 @@ export function getAgentSessionStatus(
       now,
     });
     return {
-      agentSessionId: session.id,
-      harness: session.harness,
-      worktreeId: session.worktreeId,
+      ...agentSessionState(session, control, view),
       surfaceId: placement?.surfaceId ?? null,
       paneId: placement?.paneId ?? null,
-      live: view.live,
-      activity: view.activity,
-      attention,
-      blockedKind: view.blockedKind,
       turns: view.turns.map(toAgentSessionTurn),
       latestTurn: toAgentLatestTurn(latest),
     };
   });
+}
+
+/**
+ * Every agent session a pane holds, each from its own observation snapshot (no disk I/O), narrowed
+ * by the query's filters.
+ */
+export function listAgentSessions(
+  deps: AgentSessionStatusDeps,
+  query: ListAgentSessionsQuery,
+): Effect.Effect<readonly AgentSessionSummary[], DatabaseError> {
+  return Effect.gen(function* () {
+    const placed = yield* deps.repository.listPlaced({
+      worktreeId: query.worktreeId,
+      surfaceId: query.surfaceId,
+    });
+    const summaries = yield* Effect.forEach(placed, ({ session, surfaceId, paneId }) =>
+      Effect.map(deps.observations.view(session.id), (view) => ({
+        ...agentSessionState(session, deps.interaction.control(session.id), view),
+        surfaceId,
+        paneId,
+      })),
+    );
+    return query.attention === undefined
+      ? summaries
+      : summaries.filter((summary) => summary.attention === query.attention);
+  });
+}
+
+function agentSessionState(
+  session: AgentSessionRow,
+  control: AgentControl,
+  view: AgentObservationView,
+) {
+  return {
+    agentSessionId: session.id,
+    harness: session.harness,
+    harnessSessionId: session.nativeSessionIdForDiagnostics,
+    cwd: session.cwd,
+    worktreeId: session.worktreeId,
+    mode: control.mode,
+    live: view.live,
+    activity: view.activity,
+    attention: deriveAgentSessionAttention(session, control, view),
+    blockedKind: view.blockedKind,
+  };
 }

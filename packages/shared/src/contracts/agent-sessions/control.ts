@@ -2,7 +2,7 @@ import { Schema } from 'effect';
 
 import { attentionStateSchema } from '../runtime-events/types.js';
 import { isoTimestampSchema, nonNegativeInteger, positiveInteger } from '../scalars.js';
-import { agentHarnessSchema } from '../surfaces/types.js';
+import { agentHarnessSchema, type AgentSessionInteraction } from '../surfaces/types.js';
 
 export const agentPromptReadyTimeoutDefaultMs = 30_000;
 export const agentPromptReadyTimeoutMaxMs = 300_000;
@@ -58,18 +58,73 @@ export const agentSessionStatusQuerySchema = Schema.Struct({
   since: Schema.optional(isoTimestampSchema),
 });
 
-export const agentSessionStatusOutputSchema = Schema.Struct({
+/**
+ * Which controller drives the agent: its terminal, a Fluidcast voice session, or neither after a
+ * switch to Fluidcast that failed once cleanup had begun.
+ */
+export const agentSessionControllerModeSchema = Schema.Literals([
+  'terminal',
+  'fluidcast',
+  'fluidcast_failed',
+]);
+
+/**
+ * The same vocabulary as a pane's `interaction.mode` (`agentSessionInteractionSchema`): this fails
+ * to compile when either list changes without the other.
+ */
+export const controllerModesMatchPaneInteraction: [AgentSessionControllerMode] extends [
+  AgentSessionInteraction['mode'],
+]
+  ? [AgentSessionInteraction['mode']] extends [AgentSessionControllerMode]
+    ? true
+    : never
+  : never = true;
+
+/** Identity and live state shared by an agent's status and its entry in the agent list. */
+const agentSessionStateFields = {
   agentSessionId: positiveInteger,
   harness: agentHarnessSchema,
+  /**
+   * The harness's own session ID, once the harness has reported it. With `harness` and `cwd` it
+   * lets the person, or an agent acting for them, open the harness's own transcript with that
+   * harness's tools. Isagi decides nothing from it (ADR 0007, Native session identity).
+   */
+  harnessSessionId: Schema.NullOr(Schema.String),
+  /** The directory the harness runs in. */
+  cwd: Schema.String,
   worktreeId: positiveInteger,
-  surfaceId: Schema.NullOr(positiveInteger),
-  paneId: Schema.NullOr(positiveInteger),
+  mode: agentSessionControllerModeSchema,
   live: Schema.Boolean,
   activity: agentSessionActivitySchema,
   attention: attentionStateSchema,
   blockedKind: Schema.NullOr(agentBlockedKindSchema),
+} as const;
+
+export const agentSessionStatusOutputSchema = Schema.Struct({
+  ...agentSessionStateFields,
+  surfaceId: Schema.NullOr(positiveInteger),
+  paneId: Schema.NullOr(positiveInteger),
   turns: Schema.Array(agentSessionTurnSchema),
   latestTurn: agentLatestTurnSchema,
+});
+
+/** An agent session a pane holds, with its placement and live state. */
+export const agentSessionSummarySchema = Schema.Struct({
+  ...agentSessionStateFields,
+  surfaceId: positiveInteger,
+  paneId: positiveInteger,
+});
+
+/** Every filter narrows the list; an omitted filter matches every agent. */
+export const listAgentSessionsQuerySchema = Schema.Struct({
+  worktreeId: Schema.optional(positiveInteger),
+  surfaceId: Schema.optional(positiveInteger),
+  attention: Schema.optional(attentionStateSchema),
+});
+
+/** Ordered by worktree, surface and pane. */
+export const listAgentSessionsOutputSchema = Schema.Struct({
+  agentSessions: Schema.Array(agentSessionSummarySchema),
 });
 
 /** Shape-only wire modifier; content rules (non-empty, no sigil/whitespace, command exclusivity) belong to `normalizeHarnessPrompt`. */
@@ -137,6 +192,10 @@ export type AgentSessionTurn = typeof agentSessionTurnSchema.Type;
 export type AgentLatestTurn = typeof agentLatestTurnSchema.Type;
 export type AgentSessionStatusQuery = typeof agentSessionStatusQuerySchema.Type;
 export type AgentSessionStatusOutput = typeof agentSessionStatusOutputSchema.Type;
+export type AgentSessionControllerMode = typeof agentSessionControllerModeSchema.Type;
+export type AgentSessionSummary = typeof agentSessionSummarySchema.Type;
+export type ListAgentSessionsQuery = typeof listAgentSessionsQuerySchema.Type;
+export type ListAgentSessionsOutput = typeof listAgentSessionsOutputSchema.Type;
 export type AgentPromptModifier = typeof agentPromptModifierSchema.Type;
 export type SendAgentPromptInput = typeof sendAgentPromptInputSchema.Type;
 export type SendAgentPromptOutput = typeof sendAgentPromptOutputSchema.Type;

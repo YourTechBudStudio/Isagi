@@ -20,6 +20,8 @@ import {
   ptyWebSocketOutputMessageSchema,
   renameSurfaceInputSchema,
   renameSurfaceOutputSchema,
+  requestSurfaceFocusInputSchema,
+  requestSurfaceFocusOutputSchema,
   setSplitWeightsInputSchema,
   setSplitWeightsOutputSchema,
   setWorktreeEnvironmentFocusInputSchema,
@@ -147,6 +149,19 @@ export const surfacesEndpoints = {
     output: paneSessionClaimOutputSchema,
     errors: surfaceApiErrorSchema,
   },
+  /**
+   * Asks every open Isagi app window to select the surface's worktree and focus the surface (and
+   * the pane, when given). Changes nothing when no window is open.
+   */
+  requestFocus: {
+    id: 'surfaces.requestFocus',
+    method: 'POST',
+    path: '/surfaces/:surfaceId/focus-requests',
+    params: surfaceRouteParamsSchema,
+    body: requestSurfaceFocusInputSchema,
+    output: requestSurfaceFocusOutputSchema,
+    errors: surfaceApiErrorSchema,
+  },
   moveOrder: {
     id: 'surfaces.moveOrder',
     method: 'PUT',
@@ -222,6 +237,12 @@ export const surfacesEndpoints = {
     typeof paneSessionClaimOutputSchema,
     typeof surfaceApiErrorSchema,
     typeof worktreeEnvironmentFocusRouteParamsSchema
+  >;
+  readonly requestFocus: ApiEndpoint<
+    typeof requestSurfaceFocusInputSchema,
+    typeof requestSurfaceFocusOutputSchema,
+    typeof surfaceApiErrorSchema,
+    typeof surfaceRouteParamsSchema
   >;
   readonly moveOrder: ApiEndpoint<
     typeof moveSurfaceOrderInputSchema,
