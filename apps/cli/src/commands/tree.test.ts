@@ -122,6 +122,7 @@ test('the postmortem and reconstruction command lines parse', async () => {
     'commands logs dev --worktree 3 --tail 100 --json',
     'surfaces show 7 --json',
     'surfaces create --worktree 3 --title Backend --json',
+    'surfaces focus 7 --pane 12 --json',
     'surfaces rename 7 Review --json',
     'surfaces delete 7 --json',
     'panes start 7 --terminal --json',
@@ -129,6 +130,7 @@ test('the postmortem and reconstruction command lines parse', async () => {
     'panes split 12 --direction right --terminal --worktree 3 --json',
     'panes split 12 --direction down --agent codex --model o3 --json',
     'panes delete 12 --surface 7 --json',
+    'agents list --worktree 3 --surface 7 --attention waiting --json',
     'agents status 7 --json',
     'agents send 7 hello --json',
     'agents send 7 @prompt.md --skill review --skill plan --wait --timeout 60 --json',
@@ -137,6 +139,7 @@ test('the postmortem and reconstruction command lines parse', async () => {
     'agents reply 7 --since 2026-12-05T20:00:00.000Z --json',
     'agents history 7 --json',
     'agents interrupt 7 --json',
+    'agents mode 7 fluidcast --json',
     'serve',
     'serve --port 11299 --host 0.0.0.0 --data-dir /srv/isagi --json',
   ]) {

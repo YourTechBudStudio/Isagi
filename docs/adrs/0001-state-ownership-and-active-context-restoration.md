@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-06-05
-updated: 2026-12-05
+updated: 2026-12-06
 
 ## Decision
 
@@ -13,6 +13,8 @@ How the web app reads, caches and holds state (the tooling) is ADR 0011, which s
 `activeContext` is frontend-owned live workspace selection persisted by the runtime for restart restoration. The runtime may validate and store it through dedicated active-context persistence APIs. It is not part of the workspace snapshot and is not itself runtime operational scope.
 
 Active surface and active pane focus per worktree follow the same ownership rule: the frontend owns focus meaning and persists it explicitly through dedicated environment-focus APIs, while operational surface, pane, and session mutations (including session claims) never implicitly write focus.
+
+A focus request (`POST /surfaces/:surfaceId/focus-requests`, `isagi surfaces focus`) is the one way something outside the app asks to move focus: an explicit call that the person, or an agent acting for them, makes to bring a surface or pane into view. The runtime validates the target, writes nothing and relays the request to open app windows; the frontend applies it as navigation and persists the resulting focus as its own. It never hands over keyboard focus: the element that had it loses it, and no pane takes it until the person next activates something, so a request cannot redirect keys being typed into a prompt it brought into view. With no window open it changes nothing.
 
 When a runtime API accepts a state transition, the runtime may publish a runtime-internal domain event describing that transition. Event publication does not transfer ownership of the underlying state fact: subscribers own their own operational decisions, and frontend-owned state remains frontend-owned even when its accepted transition is observable inside the runtime.
 
@@ -60,7 +62,7 @@ Project relocation and project deletion are future explicit project-management A
 ## Consequences
 
 - Runtime remains the owner of operational state and Git/worktree facts.
-- Frontend selection and surface/pane focus can be optimistic without making runtime restoration state a general execution scope or letting background mutations steal UI focus.
+- Frontend selection and surface/pane focus can be optimistic without making runtime restoration state a general execution scope or letting background mutations steal UI focus. Only an explicit focus request moves focus from outside the app, and only as navigation, never by taking keyboard input.
 - Accepted state transitions may become runtime-internal domain events, but event payloads must carry explicit operational targets and subscribers own their own operational decisions.
 - Workspace snapshots have one purpose: known runtime project/worktree facts for the UI read model.
 - Future command, agent, process, and session APIs must name targets explicitly.

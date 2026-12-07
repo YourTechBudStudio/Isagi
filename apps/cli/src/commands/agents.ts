@@ -4,6 +4,7 @@ import { Argument, Flag } from 'effect/cli';
 import {
   agentConversationUnavailableReasonSchema,
   apiEndpoints,
+  type AgentSessionInteractionOrigin,
   type AgentBlockedKind,
   type AgentConversationUnavailableReason,
   type AgentLatestTurn,
@@ -14,12 +15,23 @@ import {
 import type { RuntimeClient } from '@isagi/shared/runtime-client';
 
 import { CliFailure } from '../errors.js';
+import { runtimeRecovery } from '../recovery.js';
 import { call } from '../runtime-api.js';
 import { clientCommand, group } from './define.js';
 import { readPromptText } from './prompt-input.js';
-import { argument, flag, isoTimestamp, nonEmptyText, positiveInteger } from './values.js';
+import { compact } from './query.js';
+import {
+  argument,
+  attentionState,
+  flag,
+  interactionMode,
+  isoTimestamp,
+  nonEmptyText,
+  positiveInteger,
+} from './values.js';
 
 const agentSessions = apiEndpoints.agentSessions;
+const surfaces = apiEndpoints.surfaces;
 
 export const agentWaitPollIntervalMs = 500;
 
@@ -289,6 +301,41 @@ const timeoutFlag = flag(
   'Maximum seconds to wait before returning outcome "timeout".',
 ).pipe(Flag.optional);
 
+const list = clientCommand('list', {
+  summary:
+    'List every agent session a pane holds: placement, harness and native session ID, controller mode, activity and attention.',
+  examples: [
+    { command: 'isagi agents list --json' },
+    {
+      command: 'isagi agents list --attention waiting --json',
+      description: 'Only the agents waiting on a person',
+    },
+    { command: 'isagi agents list --worktree 3 --surface 7 --json' },
+  ],
+  config: {
+    worktree: flag('worktree', positiveInteger('worktreeId'), 'Only agents in this worktree.').pipe(
+      Flag.optional,
+    ),
+    surface: flag('surface', positiveInteger('surfaceId'), 'Only agents on this surface.').pipe(
+      Flag.optional,
+    ),
+    attention: flag(
+      'attention',
+      attentionState,
+      'Only agents in this attention state (idle, working, waiting, error).',
+    ).pipe(Flag.optional),
+  },
+  run: (args) =>
+    call(
+      agentSessions.list,
+      compact({
+        worktreeId: Option.getOrUndefined(args.worktree),
+        surfaceId: Option.getOrUndefined(args.surface),
+        attention: Option.getOrUndefined(args.attention),
+      }),
+    ),
+});
+
 const status = clientCommand('status', {
   summary:
     'Show live status, placement, turns, and latest-turn classification for an agent session.',
@@ -432,13 +479,80 @@ const interrupt = clientCommand('interrupt', {
   run: (args) => call(agentSessions.interrupt, { agentSessionId: args.agentSessionId }),
 });
 
-export const agentsGroup = group('agents', {
-  summary: 'Inspect, prompt, await, read, and interrupt interactive agent sessions.',
+/**
+ * The controller the pane shows now, as the switch's compare-and-set origin. An agent no pane holds
+ * has none, and the runtime would refuse it as not found, so the CLI does the same.
+ */
+const currentController = Effect.fn('cli.agents.currentController')(function* (
+  agentSessionId: number,
+) {
+  const placement = yield* call(agentSessions.getStatus, { agentSessionId }, {});
+  const detail =
+    placement.surfaceId === null
+      ? null
+      : yield* call(surfaces.get, { surfaceId: placement.surfaceId });
+  const pane = detail?.panes.find(
+    (candidate) =>
+      candidate.session?.kind === 'agent_session' &&
+      candidate.session.agentSession.id === agentSessionId,
+  );
+  if (pane?.session?.kind !== 'agent_session') {
+    return yield* new CliFailure({
+      document: {
+        code: 'agent_session_not_found',
+        message: `No pane holds agent session ${agentSessionId}.`,
+        recovery: runtimeRecovery({ code: 'agent_session_not_found' }),
+        context: { agentSessionId },
+      },
+      raw: false,
+    });
+  }
+  const agent = pane.session.agentSession;
+  return {
+    generation: agent.interaction.generation,
+    fluidcastSessionId:
+      agent.interaction.mode === 'fluidcast' ? agent.interaction.fluidcastSessionId : null,
+    processIncarnation: agent.processIncarnation,
+  } satisfies AgentSessionInteractionOrigin;
+});
+
+const mode = clientCommand('mode', {
+  summary:
+    "Switch an agent between its terminal and a Fluidcast voice session; `terminal` also restarts a stopped terminal agent, resuming its conversation. The switch replaces the agent's process, so wait for its turn to end first.",
   examples: [
+    {
+      command: 'isagi agents mode 7 fluidcast --json',
+      description: 'Hand the agent to Fluidcast voice mode',
+    },
+    {
+      command: 'isagi agents mode 7 terminal --json',
+      description: 'Return to the terminal, or restart a stopped terminal agent',
+    },
+  ],
+  config: {
+    agentSessionId: agentSessionIdArg,
+    mode: argument(interactionMode, 'The controller to switch to: terminal or fluidcast.'),
+  },
+  run: Effect.fn('cli.agents.mode')(function* (args) {
+    const from = yield* currentController(args.agentSessionId);
+    const switched = yield* call(
+      agentSessions.setInteractionMode,
+      { agentSessionId: args.agentSessionId },
+      { mode: args.mode, from },
+    );
+    return { agentSessionId: args.agentSessionId, ...switched };
+  }),
+});
+
+export const agentsGroup = group('agents', {
+  summary:
+    'List, inspect, prompt, await, read, interrupt, and switch the controller of interactive agent sessions.',
+  examples: [
+    { command: 'isagi agents list --attention waiting --json' },
     { command: 'isagi agents status 7 --json' },
     { command: 'isagi agents send 7 "Summarize the diff" --wait --json' },
     { command: 'isagi agents wait 7 --timeout 300 --json' },
     { command: 'isagi agents interrupt 7 --json' },
   ],
-  commands: [status, send, wait, reply, history, interrupt],
+  commands: [list, status, send, wait, reply, history, interrupt, mode],
 });

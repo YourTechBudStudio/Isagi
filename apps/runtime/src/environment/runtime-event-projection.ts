@@ -32,6 +32,7 @@ const layerNoDeps = Layer.effectDiscard(
       'agent_session_changed',
       'terminal_session_changed',
       'surface_changed',
+      'focus_requested',
       'editor_context_changed',
       'pty_process_started',
       'pty_process_exited',
@@ -98,6 +99,14 @@ const layerNoDeps = Layer.effectDiscard(
             yield* publicBus.publish({
               ...nextRuntimeEventEnvelope(),
               type: 'surface_changed',
+              payload: event.payload,
+            });
+            return;
+          }
+          if (event.type === 'focus_requested') {
+            yield* publicBus.publish({
+              ...nextRuntimeEventEnvelope(),
+              type: 'focus_requested',
               payload: event.payload,
             });
             return;

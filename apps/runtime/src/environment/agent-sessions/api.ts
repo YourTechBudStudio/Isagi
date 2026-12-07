@@ -13,6 +13,12 @@ export function registerAgentSessionsApi(
   fastify: FastifyInstance,
   runtime: RouteRuntime<AgentSessionAttentionProjection | AgentSessionService>,
 ) {
+  registerApiEndpoint(fastify, runtime, apiEndpoints.agentSessions.list, (request) =>
+    AgentSessionService.use((agents) => agents.list(request.query)).pipe(
+      Effect.map((agentSessions) => ({ agentSessions })),
+    ),
+  );
+
   registerApiEndpoint(fastify, runtime, apiEndpoints.agentSessions.activity, (request) =>
     AgentSessionAttentionProjection.use((projection) => projection.workingAgentCount).pipe(
       Effect.map((workingAgentCount) => ({ workingAgentCount })),

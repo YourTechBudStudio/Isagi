@@ -14,6 +14,8 @@ import {
   agentSessionStatusOutputSchema,
   agentSessionStatusQuerySchema,
   interruptAgentSessionOutputSchema,
+  listAgentSessionsOutputSchema,
+  listAgentSessionsQuerySchema,
   sendAgentPromptInputSchema,
   sendAgentPromptOutputSchema,
 } from './control.js';
@@ -197,6 +199,11 @@ export const agentInputWriteFailedErrorSchema = Schema.Struct({
   ...errorEnvelopeFields,
 });
 
+export const listAgentSessionsApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+]);
+
 export const agentSessionStatusApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   runtimeDatabaseFailedErrorSchema,
@@ -235,6 +242,15 @@ export const interruptAgentSessionApiErrorSchema = Schema.Union([
 ]);
 
 export const agentSessionsEndpoints = {
+  /** Lists the agent sessions panes hold, with placement, native identity and live state. */
+  list: {
+    id: 'agent-sessions.list',
+    method: 'GET',
+    path: '/agent-sessions',
+    query: listAgentSessionsQuerySchema,
+    output: listAgentSessionsOutputSchema,
+    errors: listAgentSessionsApiErrorSchema,
+  },
   activity: {
     id: 'agent-sessions.activity',
     method: 'GET',
@@ -292,6 +308,13 @@ export const agentSessionsEndpoints = {
     errors: interruptAgentSessionApiErrorSchema,
   },
 } as const satisfies {
+  readonly list: ApiEndpoint<
+    undefined,
+    typeof listAgentSessionsOutputSchema,
+    typeof listAgentSessionsApiErrorSchema,
+    undefined,
+    typeof listAgentSessionsQuerySchema
+  >;
   readonly activity: ApiEndpoint<
     undefined,
     typeof agentSessionActivityOutputSchema,
@@ -345,6 +368,7 @@ export type AgentNotReadyError = typeof agentNotReadyErrorSchema.Type;
 export type AgentBusyError = typeof agentBusyErrorSchema.Type;
 export type ConversationUnavailableError = typeof conversationUnavailableErrorSchema.Type;
 export type AgentInputWriteFailedError = typeof agentInputWriteFailedErrorSchema.Type;
+export type ListAgentSessionsApiError = typeof listAgentSessionsApiErrorSchema.Type;
 export type AgentSessionStatusApiError = typeof agentSessionStatusApiErrorSchema.Type;
 export type SendAgentPromptApiError = typeof sendAgentPromptApiErrorSchema.Type;
 export type AgentSessionConversationApiError = typeof agentSessionConversationApiErrorSchema.Type;

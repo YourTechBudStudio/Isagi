@@ -12,6 +12,8 @@ import { Argument, CliError, Flag } from 'effect/cli';
 
 import {
   agentHarnessSchema,
+  agentSessionInteractionModeSchema,
+  attentionStateSchema,
   commandLogsTailMaximum,
   isoTimestampSchema,
   paginationQuerySchema,
@@ -19,6 +21,8 @@ import {
   workflowRunStatusSchema,
   worktreeBaseRefSchema,
   type AgentHarness,
+  type AgentSessionInteractionMode,
+  type AttentionState,
   type SplitPaneDirection,
   type WorkflowRunStatus,
   type WorkflowSurfaceChoiceDto,
@@ -124,6 +128,16 @@ export const runStatus: ValueKind<WorkflowRunStatus> = literalValue(
 );
 
 export const agentHarness: ValueKind<AgentHarness> = literalValue(agentHarnessSchema, 'harness');
+
+export const attentionState: ValueKind<AttentionState> = literalValue(
+  attentionStateSchema,
+  'attention',
+);
+
+export const interactionMode: ValueKind<AgentSessionInteractionMode> = literalValue(
+  agentSessionInteractionModeSchema,
+  'mode',
+);
 
 export const splitDirection: ValueKind<SplitPaneDirection> = literalValue(
   splitPaneDirectionSchema,

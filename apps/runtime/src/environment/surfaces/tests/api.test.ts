@@ -43,6 +43,69 @@ test('surface rename route decodes params and body through the contract path', a
   );
 });
 
+test('surface focus-request route decodes the optional pane and maps a foreign pane', async () => {
+  const inputs: unknown[] = [];
+  await withSurfacesApi(
+    fakeSurfaceService({
+      requestFocus: (request) =>
+        Effect.suspend(() => {
+          inputs.push(request);
+          return request.paneId === 99
+            ? Effect.fail(
+                new SurfaceError({
+                  code: 'pane_not_found',
+                  message: 'Pane 99 was not found for surface 42.',
+                }),
+              )
+            : Effect.succeed({
+                worktreeId: 3,
+                surfaceId: request.surfaceId,
+                paneId: request.paneId ?? null,
+              });
+        }),
+    }),
+    async (fastify) => {
+      const surfaceOnly = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/surfaces/42/focus-requests',
+        payload: {},
+      });
+      assert.equal(surfaceOnly.statusCode, 200);
+      assert.deepEqual(surfaceOnly.json().data, {
+        worktreeId: 3,
+        surfaceId: 42,
+        paneId: null,
+      });
+
+      const withPane = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/surfaces/42/focus-requests',
+        payload: { paneId: 7 },
+      });
+      assert.equal(withPane.statusCode, 200);
+      assert.deepEqual(withPane.json().data, {
+        worktreeId: 3,
+        surfaceId: 42,
+        paneId: 7,
+      });
+
+      const foreign = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/surfaces/42/focus-requests',
+        payload: { paneId: 99 },
+      });
+      assert.equal(foreign.statusCode, 400);
+      assert.equal(foreign.json().error.code, 'surface_rejected');
+      assert.equal(foreign.json().error.data.reason, 'pane_not_found');
+      assert.deepEqual(inputs, [
+        { surfaceId: 42, paneId: undefined },
+        { surfaceId: 42, paneId: 7 },
+        { surfaceId: 42, paneId: 99 },
+      ]);
+    },
+  );
+});
+
 test('surface delete route returns contract delete output', async () => {
   await withSurfacesApi(
     fakeSurfaceService({
@@ -782,6 +845,12 @@ function fakeSurfaceService(
         worktreeId: input.worktreeId,
         activeSurfaceId: input.focus.activeSurfaceId,
         activePaneId: input.focus.activePaneId,
+      }),
+    requestFocus: (input) =>
+      Effect.succeed({
+        worktreeId: 3,
+        surfaceId: input.surfaceId,
+        paneId: input.paneId ?? null,
       }),
     moveSurfaceOrder: (input) =>
       Effect.succeed({ worktreeId: input.worktreeId, surfaceId: input.surfaceId }),

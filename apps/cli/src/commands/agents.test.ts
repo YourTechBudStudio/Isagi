@@ -42,6 +42,9 @@ function makeStatus(overrides: Partial<AgentSessionStatusOutput> = {}): AgentSes
   return {
     agentSessionId: 7,
     harness: 'claude',
+    harnessSessionId: 'native-7',
+    cwd: '/repo',
+    mode: 'terminal',
     worktreeId: 3,
     surfaceId: 9,
     paneId: 12,
@@ -713,4 +716,102 @@ test('agents send --wait uses sentAt as since and does not inherit a prior turn 
       args: [{ agentSessionId: 7 }, { scope: 'latest', since: sentAt }],
     },
   ]);
+});
+
+test('agents list sends only the filters given and refuses an unknown attention state', async () => {
+  const listed = { agentSessions: [] };
+  const runtime = fakeRuntime({ 'agent-sessions.list': () => listed });
+
+  const all = await runIsagi(['agents', 'list', '--json'], { runtime });
+  assert.equal(all.code, 0, all.stdout);
+  assert.deepEqual(onlyJsonDocument(all.stdout), listed);
+
+  const filtered = await runIsagi(
+    ['agents', 'list', '--worktree', '3', '--surface', '7', '--attention', 'waiting', '--json'],
+    { runtime },
+  );
+  assert.equal(filtered.code, 0, filtered.stdout);
+
+  const invalid = await runIsagi(['agents', 'list', '--attention', 'sleeping', '--json'], {
+    runtime,
+  });
+  assert.notEqual(invalid.code, 0);
+  assert.equal(
+    (onlyJsonDocument(invalid.stdout) as { error: { code: string } }).error.code,
+    'cli_usage_invalid',
+  );
+
+  assert.deepEqual(runtime.calls, [
+    { endpointId: 'agent-sessions.list', args: [{}] },
+    {
+      endpointId: 'agent-sessions.list',
+      args: [{ worktreeId: 3, surfaceId: 7, attention: 'waiting' }],
+    },
+  ]);
+});
+
+test('agents mode switches from the controller the pane shows now', async () => {
+  const runtime = fakeRuntime({
+    'agent-sessions.get-status': () => makeStatus({ surfaceId: 9, paneId: 12 }),
+    'surfaces.get': () => ({
+      id: 9,
+      panes: [
+        { id: 11, session: { kind: 'terminal_session', terminalSession: { id: 4 } } },
+        {
+          id: 12,
+          session: {
+            kind: 'agent_session',
+            agentSession: {
+              id: 7,
+              interaction: { mode: 'terminal', generation: 2, fluidcast: 'available' },
+              processIncarnation: 'pty:5',
+            },
+          },
+        },
+      ],
+    }),
+    'agent-sessions.set-interaction-mode': () => ({
+      mode: 'fluidcast',
+      fluidcastSessionId: 'fc-1',
+    }),
+  });
+
+  const switched = await runIsagi(['agents', 'mode', '7', 'fluidcast', '--json'], { runtime });
+  assert.equal(switched.code, 0, switched.stdout);
+  assert.deepEqual(onlyJsonDocument(switched.stdout), {
+    agentSessionId: 7,
+    mode: 'fluidcast',
+    fluidcastSessionId: 'fc-1',
+  });
+  assert.deepEqual(runtime.calls, [
+    { endpointId: 'agent-sessions.get-status', args: [{ agentSessionId: 7 }, {}] },
+    { endpointId: 'surfaces.get', args: [{ surfaceId: 9 }] },
+    {
+      endpointId: 'agent-sessions.set-interaction-mode',
+      args: [
+        { agentSessionId: 7 },
+        {
+          mode: 'fluidcast',
+          from: { generation: 2, fluidcastSessionId: null, processIncarnation: 'pty:5' },
+        },
+      ],
+    },
+  ]);
+});
+
+test('agents mode refuses an agent no pane holds without asking the runtime to switch', async () => {
+  const runtime = fakeRuntime({
+    'agent-sessions.get-status': () => makeStatus({ surfaceId: null, paneId: null }),
+  });
+
+  const refused = await runIsagi(['agents', 'mode', '7', 'terminal', '--json'], { runtime });
+  assert.notEqual(refused.code, 0);
+  assert.equal(
+    (onlyJsonDocument(refused.stdout) as { error: { code: string } }).error.code,
+    'agent_session_not_found',
+  );
+  assert.deepEqual(
+    runtime.calls.map((call) => call.endpointId),
+    ['agent-sessions.get-status'],
+  );
 });

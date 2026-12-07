@@ -6,6 +6,8 @@ import type {
   AgentSessionConversationQuery,
   AgentSessionInteractionOrigin,
   AgentSessionStatusOutput,
+  AgentSessionSummary,
+  ListAgentSessionsQuery,
   FluidcastHandoffFailure,
   InterruptAgentSessionOutput,
   SendAgentPromptOutput,
@@ -62,7 +64,7 @@ import {
   PromptAdmissionError,
 } from './prompt-admission.js';
 import { AgentSessionRepository } from './repository.js';
-import { getAgentSessionStatus, isControllerLiveForSession } from './status.js';
+import { getAgentSessionStatus, isControllerLiveForSession, listAgentSessions } from './status.js';
 
 export {
   AgentSessionError,
@@ -556,6 +558,9 @@ const make = Effect.gen(function* () {
     getStatus: Effect.fn('AgentSessionService.getStatus')(function* (input) {
       return yield* getAgentSessionStatus({ repository, interaction, observations }, input);
     }),
+    list: Effect.fn('AgentSessionService.list')(function* (query) {
+      return yield* listAgentSessions({ repository, interaction, observations }, query);
+    }),
     sendPrompt: Effect.fn('AgentSessionService.sendPrompt')(function* (input) {
       const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
       const normalized = normalizePromptForHarness(session.harness, {
@@ -658,6 +663,9 @@ export class AgentSessionService extends Context.Service<
       readonly agentSessionId: number;
       readonly since?: string | undefined;
     }) => Effect.Effect<AgentSessionStatusOutput, DatabaseError | AgentSessionError>;
+    readonly list: (
+      query: ListAgentSessionsQuery,
+    ) => Effect.Effect<readonly AgentSessionSummary[], DatabaseError>;
     readonly sendPrompt: (input: {
       readonly agentSessionId: number;
       readonly prompt?: string | undefined;

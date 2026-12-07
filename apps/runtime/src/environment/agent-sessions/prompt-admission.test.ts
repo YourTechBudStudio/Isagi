@@ -37,7 +37,7 @@ import {
   PromptAdmissionError,
   type PromptAdmissionDeps,
 } from './prompt-admission.js';
-import { getAgentSessionStatus, isControllerLiveForSession } from './status.js';
+import { getAgentSessionStatus, isControllerLiveForSession, listAgentSessions } from './status.js';
 
 const snapshotAt = (version = 1): ProgramStatusSnapshot => ({
   version,
@@ -447,6 +447,7 @@ test('getAgentSessionStatus returns nullable placement, atomic view fields, and 
         repository: {
           find: () => Effect.succeed(session),
           findPlacement: () => Effect.succeed(null),
+          listPlaced: () => Effect.die('listPlaced is not used'),
         },
         interaction: { control: () => control },
         observations: {
@@ -476,6 +477,7 @@ test('getAgentSessionStatus returns nullable placement, atomic view fields, and 
         repository: {
           find: () => Effect.succeed(session),
           findPlacement: () => Effect.succeed({ surfaceId: 2, paneId: 9 }),
+          listPlaced: () => Effect.die('listPlaced is not used'),
         },
         interaction: { control: () => control },
         observations: {
@@ -728,4 +730,84 @@ test('readAgentSessionConversation handles scope=all, scope=latest with/without 
   );
   assert.ok(Result.isFailure(refreshFailed));
   assert.deepEqual(refreshFailed.failure, conversationUnavailable('observation_unavailable'));
+});
+
+test('listAgentSessions reports native identity, controller and attention for each placed agent, filtered by attention', async () => {
+  const waiting = {
+    ...testSession({ id: 7, worktreeId: 3, activePtyProcessId: 10 }),
+    nativeSessionIdForDiagnostics: 'native-7',
+  };
+  const stopped = testSession({ id: 8, worktreeId: 3, harness: 'codex', activePtyProcessId: null });
+  const placed = [
+    { session: waiting, surfaceId: 5, paneId: 9 },
+    { session: stopped, surfaceId: 6, paneId: 11 },
+  ];
+  const filters: unknown[] = [];
+  const deps = {
+    repository: {
+      find: () => Effect.die('find is not used'),
+      findPlacement: () => Effect.die('findPlacement is not used'),
+      listPlaced: (filter: unknown) =>
+        Effect.sync(() => {
+          filters.push(filter);
+          return placed;
+        }),
+    },
+    interaction: { control: (): AgentControl => ({ mode: 'terminal', generation: 0 }) },
+    observations: {
+      view: (id: number) =>
+        Effect.succeed(
+          id === 7
+            ? observationViewForTest({
+                live: true,
+                attention: 'waiting',
+                activity: 'blocked',
+                blockedKind: 'permission',
+              })
+            : observationViewForTest(),
+        ),
+    },
+  };
+
+  const all = await Effect.runPromise(listAgentSessions(deps, { worktreeId: 3 }));
+  assert.deepEqual(all, [
+    {
+      agentSessionId: 7,
+      harness: 'claude',
+      harnessSessionId: 'native-7',
+      cwd: '/repo',
+      worktreeId: 3,
+      mode: 'terminal',
+      live: true,
+      activity: 'blocked',
+      attention: 'waiting',
+      blockedKind: 'permission',
+      surfaceId: 5,
+      paneId: 9,
+    },
+    {
+      agentSessionId: 8,
+      harness: 'codex',
+      harnessSessionId: null,
+      cwd: '/repo',
+      worktreeId: 3,
+      mode: 'terminal',
+      live: false,
+      activity: 'idle',
+      attention: 'idle',
+      blockedKind: null,
+      surfaceId: 6,
+      paneId: 11,
+    },
+  ]);
+
+  const onlyWaiting = await Effect.runPromise(listAgentSessions(deps, { attention: 'waiting' }));
+  assert.deepEqual(
+    onlyWaiting.map((agent) => agent.agentSessionId),
+    [7],
+  );
+  assert.deepEqual(filters, [
+    { worktreeId: 3, surfaceId: undefined },
+    { worktreeId: undefined, surfaceId: undefined },
+  ]);
 });

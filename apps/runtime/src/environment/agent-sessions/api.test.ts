@@ -359,6 +359,9 @@ function agentsLayer(overrides: Partial<AgentSessionService['Service']>) {
 const sampleStatus = {
   agentSessionId: 7,
   harness: 'claude' as const,
+  harnessSessionId: 'native-7',
+  cwd: '/repo',
+  mode: 'terminal' as const,
   worktreeId: 2,
   surfaceId: 5,
   paneId: 9,
@@ -398,6 +401,41 @@ test('GET /agent-sessions/activity, /agent-sessions/7, and /agent-sessions/nope 
 
       const invalidId = await fastify.inject({ method: 'GET', url: '/api/v1/agent-sessions/nope' });
       assert.equal(invalidId.statusCode, 400);
+    },
+  );
+});
+
+test('GET /agent-sessions decodes its filters and wraps the summaries', () => {
+  const queries: unknown[] = [];
+  const { turns: _turns, latestTurn: _latestTurn, ...summary } = sampleStatus;
+  return withApiServer(
+    agentsLayer({
+      list: (query) => {
+        queries.push(query);
+        return Effect.succeed([summary]);
+      },
+    }),
+    registerAgentSessionsApi,
+    async (fastify) => {
+      const all = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/agent-sessions',
+      });
+      assert.equal(all.statusCode, 200);
+      assert.deepEqual(all.json().data, { agentSessions: [summary] });
+
+      const filtered = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/agent-sessions?worktreeId=2&surfaceId=5&attention=waiting',
+      });
+      assert.equal(filtered.statusCode, 200);
+
+      const invalid = await fastify.inject({
+        method: 'GET',
+        url: '/api/v1/agent-sessions?attention=sleeping',
+      });
+      assert.equal(invalid.statusCode, 400);
+      assert.deepEqual(queries, [{}, { worktreeId: 2, surfaceId: 5, attention: 'waiting' }]);
     },
   );
 });

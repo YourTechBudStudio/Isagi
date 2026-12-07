@@ -1,6 +1,10 @@
 import { Context, Effect, Layer, PubSub, Stream, type Scope } from 'effect';
 
-import type { SessionStatus, SurfaceChangedEvent } from '@isagi/shared/contracts';
+import type {
+  FocusRequestedEvent,
+  SessionStatus,
+  SurfaceChangedEvent,
+} from '@isagi/shared/contracts';
 import type { DurableSessionIdentity } from '@isagi/shared/contracts';
 
 type SurfaceChangedPayload = SurfaceChangedEvent['payload'];
@@ -99,6 +103,11 @@ export type InternalEvent =
       /** publishers: environment; subscribers: environment (projection). */
       readonly type: 'surface_changed';
       readonly payload: SurfaceChangedPayload;
+    }
+  | {
+      /** A request that open app windows focus a surface. publishers: environment; subscribers: environment (projection). */
+      readonly type: 'focus_requested';
+      readonly payload: FocusRequestedEvent['payload'];
     }
   | {
       /**

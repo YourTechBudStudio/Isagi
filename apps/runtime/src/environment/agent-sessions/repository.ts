@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt } from 'drizzle-orm';
 import { Context, Effect, Layer } from 'effect';
 
 import type { AgentHarness } from '@isagi/shared/contracts';
@@ -10,7 +10,7 @@ import { worktrees } from '../../projects/tables.js';
 import { ptyProcesses } from '../../pty-processes/tables.js';
 import { agentSessionRow } from '../sessions/row-mappers.js';
 import type { AgentSessionRow } from '../sessions/types.js';
-import { agentSessions, surfacePanes } from '../tables.js';
+import { agentSessions, surfacePanes, worktreeSurfaces } from '../tables.js';
 
 const make = Effect.gen(function* () {
   const database = yield* RuntimeDatabase;
@@ -100,6 +100,47 @@ const make = Effect.gen(function* () {
         rows.map((row) => agentSessionRow(observations.view, row.session, row.process)),
       );
     }),
+    listPlaced: Effect.fn('AgentSessionRepository.listPlaced')(function* (filter) {
+      const rows = yield* database.use('list_placed_agent_sessions', (db) =>
+        db
+          .select({
+            surfaceId: surfacePanes.surfaceId,
+            paneId: surfacePanes.id,
+            session: agentSessions,
+            process: ptyProcesses,
+          })
+          .from(surfacePanes)
+          .innerJoin(worktreeSurfaces, eq(surfacePanes.surfaceId, worktreeSurfaces.id))
+          .innerJoin(agentSessions, eq(surfacePanes.sessionId, agentSessions.id))
+          .leftJoin(ptyProcesses, eq(agentSessions.activePtyProcessId, ptyProcesses.id))
+          .where(
+            and(
+              eq(surfacePanes.sessionKind, 'agent_session'),
+              filter.worktreeId === undefined
+                ? undefined
+                : eq(worktreeSurfaces.worktreeId, filter.worktreeId),
+              filter.surfaceId === undefined
+                ? undefined
+                : eq(surfacePanes.surfaceId, filter.surfaceId),
+            ),
+          )
+          .orderBy(
+            asc(worktreeSurfaces.worktreeId),
+            asc(surfacePanes.surfaceId),
+            asc(surfacePanes.id),
+          )
+          .all(),
+      );
+      return yield* Effect.all(
+        rows.map((row) =>
+          Effect.map(agentSessionRow(observations.view, row.session, row.process), (session) => ({
+            session,
+            surfaceId: row.surfaceId,
+            paneId: row.paneId,
+          })),
+        ),
+      );
+    }),
     listIds: database.use(
       'list_agent_session_ids',
       (db) =>
@@ -162,6 +203,18 @@ export class AgentSessionRepository extends Context.Service<
     readonly listOrphans: (input: {
       readonly updatedBefore: string;
     }) => Effect.Effect<AgentSessionRow[], DatabaseError>;
+    /** Sessions a pane holds, with that pane, read the way the attention projection reads them. */
+    readonly listPlaced: (filter: {
+      readonly worktreeId?: number | undefined;
+      readonly surfaceId?: number | undefined;
+    }) => Effect.Effect<
+      ReadonlyArray<{
+        readonly session: AgentSessionRow;
+        readonly surfaceId: number;
+        readonly paneId: number;
+      }>,
+      DatabaseError
+    >;
     readonly listIds: Effect.Effect<ReadonlySet<number>, DatabaseError>;
     readonly delete: (agentSessionId: number) => Effect.Effect<void, DatabaseError>;
     /** The pane holding the session, or null. Read the way `listOrphans` reads it. */
