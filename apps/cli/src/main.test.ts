@@ -561,6 +561,8 @@ test('every command that is not composed issues exactly one request', async () =
     'commands logs',
     'surfaces create',
     'panes split',
+    // Reads the pane's current controller (status, then surface detail) to send as the switch's origin.
+    'agents mode',
   ]);
   for (const [command, rest] of Object.entries(minimalCommandLines)) {
     if (composed.has(command)) continue;

@@ -21,6 +21,29 @@ const show = clientCommand('show', {
   run: (args) => call(surfaces.get, { surfaceId: args.surfaceId }),
 });
 
+const focus = clientCommand('focus', {
+  summary:
+    'Bring a surface, and optionally one of its panes, into view in every open Isagi app window, selecting its worktree. Keyboard input stays with the user until they click into it. Changes nothing when no window is open.',
+  examples: [
+    { command: 'isagi surfaces focus 7 --json' },
+    { command: 'isagi surfaces focus 7 --pane 12 --json', description: 'Focus one pane' },
+  ],
+  config: {
+    surfaceId,
+    pane: flag(
+      'pane',
+      positiveInteger('paneId'),
+      "A pane of the surface to focus; omit for the surface's active pane.",
+    ).pipe(Flag.optional),
+  },
+  run: (args) =>
+    call(
+      surfaces.requestFocus,
+      { surfaceId: args.surfaceId },
+      compact({ paneId: Option.getOrUndefined(args.pane) }),
+    ),
+});
+
 const create = clientCommand('create', {
   summary: 'Create a new empty surface in a worktree without changing UI focus.',
   examples: [
@@ -61,10 +84,10 @@ const remove = clientCommand('delete', {
 });
 
 export const surfacesGroup = group('surfaces', {
-  summary: 'Inspect, create, rename, and delete worktree surfaces.',
+  summary: 'Inspect, create, focus, rename, and delete worktree surfaces.',
   examples: [
     { command: 'isagi surfaces create --title "Backend" --json' },
     { command: 'isagi surfaces show 7 --json' },
   ],
-  commands: [show, create, rename, remove],
+  commands: [show, create, focus, rename, remove],
 });
