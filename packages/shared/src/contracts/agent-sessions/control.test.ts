@@ -23,6 +23,8 @@ import {
   agentSessionStatusOutputSchema,
   agentSessionStatusQuerySchema,
   interruptAgentSessionOutputSchema,
+  listAgentSessionsOutputSchema,
+  listAgentSessionsQuerySchema,
   sendAgentPromptInputSchema,
   sendAgentPromptOutputSchema,
 } from './control.js';
@@ -164,7 +166,10 @@ test('agentSessionStatusQuerySchema and agentSessionStatusOutputSchema decode nu
     const output = {
       agentSessionId: 7,
       harness: 'claude' as const,
+      harnessSessionId: null,
+      cwd: '/repo',
       worktreeId: 2,
+      mode: 'terminal' as const,
       surfaceId: null,
       paneId: null,
       live: true,
@@ -176,6 +181,36 @@ test('agentSessionStatusQuerySchema and agentSessionStatusOutputSchema decode nu
     };
     assert.deepEqual(decode(agentSessionStatusOutputSchema, output), output);
   }
+});
+
+test('the agent list takes optional filters and requires each agent to be placed', () => {
+  assert.deepEqual(decode(listAgentSessionsQuerySchema, {}), {});
+  assert.deepEqual(
+    decode(listAgentSessionsQuerySchema, { worktreeId: 2, surfaceId: 5, attention: 'waiting' }),
+    { worktreeId: 2, surfaceId: 5, attention: 'waiting' },
+  );
+  assert.throws(() => decode(listAgentSessionsQuerySchema, { attention: 'sleeping' }));
+
+  const agent = {
+    agentSessionId: 7,
+    harness: 'claude' as const,
+    harnessSessionId: 'native-7',
+    cwd: '/repo',
+    worktreeId: 2,
+    mode: 'fluidcast_failed' as const,
+    surfaceId: 5,
+    paneId: 9,
+    live: false,
+    activity: 'idle' as const,
+    attention: 'idle' as const,
+    blockedKind: null,
+  };
+  assert.deepEqual(decode(listAgentSessionsOutputSchema, { agentSessions: [agent] }), {
+    agentSessions: [agent],
+  });
+  assert.throws(() =>
+    decode(listAgentSessionsOutputSchema, { agentSessions: [{ ...agent, surfaceId: null }] }),
+  );
 });
 
 test('conversation, sendPrompt, and interrupt output schemas decode valid payloads', () => {

@@ -62,6 +62,8 @@ Attention behaves the same inside and outside workflows. Prompt admission and li
 
 The native session ID belongs to the harness. It is captured after the first prompt for every harness, even one that could accept a pre-assigned ID, and it follows switches inside the agent (`/clear`, `/new`, forks). Other modules get answers instead of the ID: whether and how the session can resume, opaque turn references for reading a turn's reply, and diagnostics. A copy may be recorded for diagnostics, such as on a workflow operation; nothing decides behavior from it.
 
+Agent status and the agent list also report the ID with the harness and working directory, so the person, or an agent acting for them, can open the harness's own transcript with that harness's tools; this is how they see what a blocked agent is asking, which the shared vocabulary reduces to `blockedKind`. It is an identifier handed out for people and their tools, not a contract: Isagi does not read transcripts on its behalf through it, does not promise their layout, and still decides nothing from it.
+
 ### Input
 
 The harness owns how input reaches its agent: how a prompt is encoded, how a newline is inserted, how an active turn or block is interrupted without exiting the harness, and when the agent is ready to receive input. Callers never write harness-specific bytes.
@@ -93,4 +95,5 @@ Isagi will also drive agents through SDKs for a custom chat UI and for voice, wh
 - Turn starts and `sentAt` share the runtime's clock, which removes ADR 0009's clock-skew limitation.
 - Read-side interpreters depend on harness-native formats and must parse defensively, tolerate version drift and be tested against captured native records.
 - Records derived from the previous hook-based sources are not reinterpreted; turns recorded before this decision may read as degraded.
+- Whoever opens a transcript through the reported native session ID depends on that harness's native layout, as the harness's own interpreters do; Isagi takes on no compatibility promise for it.
 - Per-harness event names, flags and paths live in the harness implementations, not in this ADR, so it stays stable as harness versions change.

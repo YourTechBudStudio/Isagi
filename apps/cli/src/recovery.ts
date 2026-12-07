@@ -71,13 +71,23 @@ export function runtimeRecovery({ code, reason }: RuntimeErrorHintInput): string
     case 'agent_session_not_found':
       return 'Run `isagi workspace show --json` and `isagi surfaces show <surfaceId> --json` to find a valid `agentSessionId`, or start one with `isagi panes start <surfaceId> --agent <harness> --json`.';
     case 'not_in_terminal_mode':
-      return "Run `isagi agents status <agentSessionId> --json` to confirm session state; in the Isagi app, use the pane's **Switch to terminal** toggle (or **Back to terminal** if the Fluidcast switch failed), or start a new terminal agent with `isagi panes start <surfaceId> --agent <harness> --json`.";
+      return 'The agent is under Fluidcast voice mode. Run `isagi agents mode <agentSessionId> terminal --json` to return it to its terminal (this restarts its process, so wait until `isagi agents status` shows it idle), then retry.';
     case 'agent_interaction_changed':
       return 'The agent session controller changed while the request was running. Run `isagi agents status <agentSessionId> --json` and retry.';
     case 'agent_session_deleting':
       return 'This agent session is being deleted with its worktree or project. Run `isagi workspace show --json` to target an active worktree and agent.';
     case 'agent_not_running':
-      return 'The agent session has no running terminal process. Run `isagi agents status <agentSessionId> --json` to confirm, or create a new agent pane with `isagi panes start` / `isagi panes split`.';
+      return 'The agent session has no running terminal process. Run `isagi agents mode <agentSessionId> terminal --json` to restart it and resume its conversation, then retry.';
+    case 'agent_session_metadata_unusable':
+      return "The agent's native session cannot be identified, so it cannot be switched. Start a new agent with `isagi panes start <surfaceId> --agent <harness> --json` or `isagi panes split`.";
+    case 'fluidcast_unavailable':
+      return reason === 'harness_unsupported'
+        ? "This agent's harness has no Fluidcast support; keep it in terminal mode."
+        : 'Fluidcast is not set up. Configure the `fluidcast` section of the global `config.yaml` and restart the runtime, then retry.';
+    case 'agent_terminal_stop_failed':
+    case 'fluidcast_session_unreadable':
+    case 'fluidcast_start_failed':
+      return 'The switch to Fluidcast failed and left the agent in `fluidcast_failed`. Run `isagi agents mode <agentSessionId> terminal --json` to return it to its terminal, or report `requestId`.';
     case 'agent_not_ready':
       return agentNotReadyRecovery(reason);
     case 'agent_busy':

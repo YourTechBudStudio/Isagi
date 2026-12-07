@@ -13,6 +13,7 @@ import type {
   PaneSessionCreateInput,
   PaneSessionSpec,
   RenameSurfaceOutput,
+  RequestSurfaceFocusOutput,
   SetSplitWeightsInput,
   SetSplitWeightsOutput,
   MoveSurfaceOrderOutput,
@@ -288,6 +289,35 @@ const make = Effect.gen(function* () {
       });
       return output;
     }),
+    requestFocus: Effect.fn('SurfaceService.requestFocus')(function* (input) {
+      const surface = yield* repository.findSurface(input.surfaceId);
+      if (!surface)
+        return yield* new SurfaceError({
+          code: 'surface_not_found',
+          message: `Surface ${input.surfaceId} was not found.`,
+          surfaceId: input.surfaceId,
+        });
+      if (input.paneId !== undefined) {
+        const pane = yield* repository.findPane(input.paneId);
+        if (!pane || pane.surfaceId !== input.surfaceId)
+          return yield* new SurfaceError({
+            code: 'pane_not_found',
+            message: `Pane ${input.paneId} was not found for surface ${input.surfaceId}.`,
+            worktreeId: surface.worktreeId,
+            surfaceId: input.surfaceId,
+            paneId: input.paneId,
+          });
+      }
+      const payload = {
+        worktreeId: surface.worktreeId,
+        surfaceId: input.surfaceId,
+        paneId: input.paneId ?? null,
+      };
+      // The app applies it as the user's own activation, which persists the focus; nothing is
+      // written here, so a request no window receives changes nothing.
+      yield* eventBus.publish({ type: 'focus_requested', payload });
+      return payload;
+    }),
     deleteSurface,
     deleteSurfacePane,
     createSurface: Effect.fn('SurfaceService.createSurface')(function* (input) {
@@ -533,6 +563,11 @@ interface SurfaceServiceShape {
     readonly surfaceId: number;
     readonly title: string;
   }) => Effect.Effect<RenameSurfaceOutput, SurfaceServiceError>;
+  /** Asks open app windows to focus the surface (and pane); see the `requestFocus` endpoint. */
+  readonly requestFocus: (input: {
+    readonly surfaceId: number;
+    readonly paneId?: number | undefined;
+  }) => Effect.Effect<RequestSurfaceFocusOutput, SurfaceServiceError>;
   readonly deleteSurface: (
     surfaceId: number,
   ) => Effect.Effect<DeleteSurfaceOutput, SurfaceServiceError>;

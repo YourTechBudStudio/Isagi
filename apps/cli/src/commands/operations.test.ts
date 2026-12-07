@@ -56,6 +56,7 @@ function workspaceSetup() {
     'surfaces.startPane': (params, body) => ({ params, body }),
     'worktrees.splitPane': (params, body) => ({ params, body }),
     'surfaces.deletePane': (params) => ({ params }),
+    'surfaces.requestFocus': (params, body) => ({ params, body }),
   });
 
   return { root, repo, feature, runtime };
@@ -345,6 +346,20 @@ test('commands, surfaces, and panes route payloads and target resolution accurat
   assert.deepEqual(runtime.calls.at(-1), {
     endpointId: 'surfaces.rename',
     args: [{ surfaceId: 7 }, { title: 'New Title' }],
+  });
+
+  assert.equal((await runIsagi(['surfaces', 'focus', '7', '--json'], { runtime })).code, 0);
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'surfaces.requestFocus',
+    args: [{ surfaceId: 7 }, {}],
+  });
+  assert.equal(
+    (await runIsagi(['surfaces', 'focus', '7', '--pane', '12', '--json'], { runtime })).code,
+    0,
+  );
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'surfaces.requestFocus',
+    args: [{ surfaceId: 7 }, { paneId: 12 }],
   });
 
   assert.equal((await runIsagi(['surfaces', 'delete', '7', '--json'], { runtime })).code, 0);

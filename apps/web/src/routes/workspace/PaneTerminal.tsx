@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import { useRegistry } from '../../lib/state/registry.js';
-import { restoreActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace/activation.js';
+import { reassertActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import type { TerminalPresentationController } from '../../lib/workspace/terminal-presentation/controller.js';
 import { TerminalRevealSlot } from './terminal-reveal/index.js';
 
@@ -42,7 +42,7 @@ export function PaneTerminal({
 
   useEffect(() => {
     presentation.setFocused(focused);
-    if (focused) restoreActivePaneFocus(registry);
+    if (focused) reassertActivePaneFocus(registry);
   }, [focused, presentation, registry]);
 
   // While covered the host is `inert`, so every focus attempt made before the reveal (the effect

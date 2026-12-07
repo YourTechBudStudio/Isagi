@@ -383,6 +383,18 @@ export const deletePaneOutputSchema = Schema.Struct({
   deletedPaneIds: Schema.Array(positiveInteger),
 });
 
+/** Without `paneId`, the app focuses the surface's own active pane, as a click on its tab does. */
+export const requestSurfaceFocusInputSchema = Schema.Struct({
+  paneId: Schema.optional(positiveInteger),
+});
+
+/** What the open Isagi app windows were asked to focus. */
+export const requestSurfaceFocusOutputSchema = Schema.Struct({
+  worktreeId: positiveInteger,
+  surfaceId: positiveInteger,
+  paneId: Schema.NullOr(positiveInteger),
+});
+
 export const worktreeEnvironmentFocusOutputSchema = Schema.Struct({
   worktreeId: positiveInteger,
   activeSurfaceId: Schema.NullOr(positiveInteger),
@@ -547,6 +559,8 @@ export type RenameSurfaceInput = typeof renameSurfaceInputSchema.Type;
 export type RenameSurfaceOutput = typeof renameSurfaceOutputSchema.Type;
 export type DeleteSurfaceOutput = typeof deleteSurfaceOutputSchema.Type;
 export type DeletePaneOutput = typeof deletePaneOutputSchema.Type;
+export type RequestSurfaceFocusInput = typeof requestSurfaceFocusInputSchema.Type;
+export type RequestSurfaceFocusOutput = typeof requestSurfaceFocusOutputSchema.Type;
 export type WorktreeEnvironmentFocusOutput = typeof worktreeEnvironmentFocusOutputSchema.Type;
 export type PaneSessionCreateInput = typeof paneSessionCreateInputSchema.Type;
 export type PaneSessionClaimInput = typeof paneSessionClaimInputSchema.Type;

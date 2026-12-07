@@ -11,11 +11,12 @@ import { patch, peek } from '../state/policy.js';
 import { useRegistry } from '../state/registry.js';
 import { forkApp } from '../state/runtime.js';
 import { showToast } from '../toast/index.js';
-import { resolveActivePaneId } from './model.js';
+import { resolveActivePaneId, type WorkspaceData } from './model.js';
 import {
   cachedWorkspaceData,
   patchWorkspaceData,
   readFresh,
+  refreshWorkspace,
   surfaceDetailAtom,
 } from './queries.js';
 import { setWorktreeEnvironmentFocus } from './runtime-data.js';
@@ -24,6 +25,7 @@ import {
   activeSurfaceByWorktreeAtom,
   drawerAtom,
   selectionAtom,
+  selectWorktree,
   setActivePane,
   setActiveSurface,
   workflowInspectorOpenAtom,
@@ -61,7 +63,8 @@ interface PaneFocusRegistration extends PaneFocusTarget {
  *   for that worktree started meanwhile (no request is aborted; stale outcomes are ignored);
  * - registered pane focus targets and the pending focus request;
  * - the scheduled focus frames and their revision;
- * - the drawer's focus function while it is open.
+ * - the drawer's focus function while it is open;
+ * - whether keyboard focus is held back after a focus request from outside the app.
  */
 interface WorkbenchFocus {
   readonly focusRevisionByWorktreeId: Map<number, number>;
@@ -70,6 +73,13 @@ interface WorkbenchFocus {
   scheduledFocusRevision: number;
   scheduledFocusFrames: readonly number[];
   drawerFocusTarget: (() => void) | null;
+  /**
+   * Set by `applyFocusRequest`, cleared by the user's next activation (a click on a pane, a surface
+   * or worktree selection, closing chrome: `activatePane`, `activateSurface`,
+   * `restoreActivePaneFocus`), never by a pane re-asserting focus as it renders. While set, no pane takes keyboard focus, so keys the
+   * user was typing elsewhere cannot answer the prompt the request brought into view.
+   */
+  keyboardHeld: boolean;
 }
 
 export const workbenchFocusAtom = sessionObject((): WorkbenchFocus => ({
@@ -79,6 +89,7 @@ export const workbenchFocusAtom = sessionObject((): WorkbenchFocus => ({
   scheduledFocusRevision: 0,
   scheduledFocusFrames: [],
   drawerFocusTarget: null,
+  keyboardHeld: false,
 }));
 
 const focusOf = (registry: Registry): WorkbenchFocus => registry.get(workbenchFocusAtom);
@@ -89,6 +100,11 @@ const focusOf = (registry: Registry): WorkbenchFocus => registry.get(workbenchFo
  * keyboard target and the runtime focus row is persisted with both ids.
  */
 export function activateSurface(registry: Registry, input: ActivateSurfaceInput) {
+  focusOf(registry).keyboardHeld = false;
+  activateSurfaceUnheld(registry, input);
+}
+
+function activateSurfaceUnheld(registry: Registry, input: ActivateSurfaceInput) {
   const revision = nextFocusRevision(registry, input.worktreeId);
   setActiveSurface(registry, input.worktreeId, input.surfaceId);
 
@@ -138,8 +154,75 @@ export function activatePane(
   input: ActivatePaneInput,
   options: ActivateOptions = {},
 ) {
+  focusOf(registry).keyboardHeld = false;
   const revision = nextFocusRevision(registry, input.worktreeId);
   activatePaneWithRevision(registry, input, { persist: options.persist ?? true }, revision);
+}
+
+/**
+ * Apply a focus request from outside the app (`isagi surfaces focus`) as navigation: select the
+ * surface's worktree, then make the pane, or the surface when no pane is named, active and persist
+ * that focus. Keyboard focus is not handed over: whatever had it loses it, and no pane takes it
+ * until the user next activates something, so the request cannot redirect keys the user is typing
+ * (see `keyboardHeld`). A worktree the held workspace does not list yet (one the CLI just opened)
+ * is looked up on a fresh read, and the request is dropped if the user changed the selection
+ * meanwhile or the worktree is gone.
+ */
+export function applyFocusRequest(
+  registry: Registry,
+  input: ActivateSurfaceInput & { readonly paneId: number | null },
+) {
+  const apply = (projectId: number) => {
+    focusOf(registry).keyboardHeld = true;
+    releaseKeyboardFocus();
+    selectWorktree(registry, projectId, input.worktreeId);
+    if (input.paneId === null) {
+      activateSurfaceUnheld(registry, { worktreeId: input.worktreeId, surfaceId: input.surfaceId });
+    } else {
+      activatePaneWithRevision(
+        registry,
+        { ...input, paneId: input.paneId },
+        { persist: true },
+        nextFocusRevision(registry, input.worktreeId),
+      );
+    }
+  };
+  const projectId = projectIdOfWorktree(cachedWorkspaceData(registry), input.worktreeId);
+  if (projectId !== null) {
+    apply(projectId);
+    return;
+  }
+  const selection = registry.get(selectionAtom);
+  forkApp(
+    registry,
+    Effect.gen(function* () {
+      const fresh = yield* Effect.exit(refreshWorkspace());
+      if (registry.get(selectionAtom) !== selection) return;
+      if (Exit.isFailure(fresh)) {
+        return yield* Effect.logError(
+          '[workspace] focus request workspace read failed',
+          Cause.squash(fresh.cause),
+        );
+      }
+      const freshProjectId = projectIdOfWorktree(fresh.value, input.worktreeId);
+      if (freshProjectId !== null) apply(freshProjectId);
+    }),
+  );
+}
+
+function releaseKeyboardFocus() {
+  if (typeof document === 'undefined') return;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement) active.blur();
+}
+
+function projectIdOfWorktree(data: WorkspaceData | undefined, worktreeId: number) {
+  const project = data?.projects.find(
+    (candidate) =>
+      candidate.status === 'present' &&
+      candidate.worktrees.some((worktree) => worktree.id === worktreeId),
+  );
+  return project?.id ?? null;
 }
 
 /**
@@ -172,9 +255,21 @@ export function syncActivePaneFromSurfaceDetail(
 }
 
 /**
- * Return keyboard focus to the active pane after focus-capturing chrome closes.
+ * Return keyboard focus to the active pane after a person's action: closing focus-capturing chrome,
+ * or selecting, opening or deleting a worktree. The action is the person's next activation, so it
+ * ends a focus request's keyboard hold. Code that only re-asserts focus because a pane rendered
+ * uses `reassertActivePaneFocus`.
  */
 export function restoreActivePaneFocus(registry: Registry) {
+  focusOf(registry).keyboardHeld = false;
+  reassertActivePaneFocus(registry);
+}
+
+/**
+ * Re-assert keyboard focus on the active pane once it can take it (a terminal revealed, a player
+ * mounted). Not a person's action: a focus request's keyboard hold still applies.
+ */
+export function reassertActivePaneFocus(registry: Registry) {
   const target = resolveActivePaneTarget(registry);
   if (!target) {
     return;
@@ -226,7 +321,8 @@ export function restoreWorkbenchFocus(
 
 /**
  * Whether the active pane may take keyboard focus right now: true only when no
- * focus-owning overlay is open. The command palette owns focus while open (its
+ * focus-owning overlay is open and no outside focus request is holding keyboard
+ * focus back (`keyboardHeld`). The command palette owns focus while open (its
  * focus effect asserts it in every view, the busy panel included); the commands
  * drawer owns it when open with the palette closed; the workflow inspector owns
  * it while open, even after a click on the bar below it dropped focus to the
@@ -240,6 +336,7 @@ export function restoreWorkbenchFocus(
  */
 export function paneFocusAllowed(registry: Registry): boolean {
   return (
+    !focusOf(registry).keyboardHeld &&
     !isPaletteOpen(registry) &&
     !registry.get(drawerAtom).open &&
     !registry.get(workflowInspectorOpenAtom)

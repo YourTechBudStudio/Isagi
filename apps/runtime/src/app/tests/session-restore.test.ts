@@ -443,6 +443,7 @@ function fakeAgentService(
     withRunningTerminal: () => Effect.die('agent withRunningTerminal is not used'),
     isControllerLive: () => Effect.die('agent isControllerLive is not used'),
     getStatus: () => Effect.die('agent getStatus is not used'),
+    list: () => Effect.die('agent list is not used'),
     sendPrompt: () => Effect.die('agent sendPrompt is not used'),
     readConversation: () => Effect.die('agent readConversation is not used'),
     interrupt: () => Effect.die('agent interrupt is not used'),

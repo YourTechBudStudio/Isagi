@@ -99,6 +99,7 @@ export const testSurfaceService = {
   createSinglePaneSurface: () => Effect.die('surface creation is not used by workspace tests'),
   createEmptySurface: () => Effect.die('surface creation is not used by workspace tests'),
   setWorktreeEnvironmentFocus: () => Effect.die('surface focus is not used by workspace tests'),
+  requestFocus: () => Effect.die('surface focus request is not used here'),
   moveSurfaceOrder: () => Effect.die('surface reorder is not used by workspace tests'),
   openEditor: () => Effect.die('openEditor is not used by workspace tests'),
 } satisfies SurfaceService['Service'];
@@ -126,6 +127,7 @@ export const testAgentSessionService = {
   withRunningTerminal: () => Effect.die('agent withRunningTerminal is not used by workspace tests'),
   isControllerLive: () => Effect.die('agent isControllerLive is not used by workspace tests'),
   getStatus: () => Effect.die('agent getStatus is not used by workspace tests'),
+  list: () => Effect.die('agent list is not used by workspace tests'),
   sendPrompt: () => Effect.die('agent sendPrompt is not used by workspace tests'),
   readConversation: () => Effect.die('agent readConversation is not used by workspace tests'),
   interrupt: () => Effect.die('agent interrupt is not used by workspace tests'),

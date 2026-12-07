@@ -512,6 +512,7 @@ function fakeAgentSessionService(
     isControllerLive: () =>
       Effect.die('agent isControllerLive is not used by surface service tests'),
     getStatus: () => Effect.die('agent getStatus is not used by surface service tests'),
+    list: () => Effect.die('agent list is not used by surface service tests'),
     sendPrompt: () => Effect.die('agent sendPrompt is not used by surface service tests'),
     readConversation: () =>
       Effect.die('agent readConversation is not used by surface service tests'),

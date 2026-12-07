@@ -62,6 +62,7 @@ export const runtimeEventTypeSchema = Schema.Literals([
   'durable_session_deleted',
   'editor_context_changed',
   'workspace_changed',
+  'focus_requested',
 ]);
 
 export const runtimeEventInputTypeSchema = Schema.Literals([
@@ -232,6 +233,21 @@ export const workspaceChangedEventSchema = Schema.Struct({
   payload: Schema.Struct({}),
 });
 
+/**
+ * A request, from the CLI or an agent, that open app windows select the worktree and focus the
+ * surface, and the pane when `paneId` is set. Unlike other events it reports no state change.
+ */
+export const focusRequestedEventSchema = Schema.Struct({
+  id: nonEmptyString,
+  type: Schema.Literal('focus_requested'),
+  occurredAt: nonEmptyString,
+  payload: Schema.Struct({
+    worktreeId: positiveInteger,
+    surfaceId: positiveInteger,
+    paneId: Schema.NullOr(positiveInteger),
+  }),
+});
+
 export const runtimeEventSchema = Schema.Union([
   agentSessionChangedEventSchema,
   terminalSessionChangedEventSchema,
@@ -246,6 +262,7 @@ export const runtimeEventSchema = Schema.Union([
   durableSessionDeletedEventSchema,
   editorContextChangedEventSchema,
   workspaceChangedEventSchema,
+  focusRequestedEventSchema,
 ]);
 
 export type AttentionState = typeof attentionStateSchema.Type;
@@ -270,3 +287,4 @@ export type RuntimeEvent = typeof runtimeEventSchema.Type;
 export type DurableSessionDeletedEvent = typeof durableSessionDeletedEventSchema.Type;
 export type EditorContextChangedEvent = typeof editorContextChangedEventSchema.Type;
 export type WorkspaceChangedEvent = typeof workspaceChangedEventSchema.Type;
+export type FocusRequestedEvent = typeof focusRequestedEventSchema.Type;

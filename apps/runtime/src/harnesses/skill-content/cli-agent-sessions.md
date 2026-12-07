@@ -1,10 +1,14 @@
 # Operate interactive agent sessions
 
-Use `isagi agents` to inspect live status, send prompts, wait for turn outcomes, read replies or full history, and interrupt active turns in pane-bound terminal agent sessions. For runtime targeting, `--json` output, exit codes, and CLI error codes, see [CLI basics](cli-investigate-runs.md#runtime-and-output). Run `isagi agents <command> --help` for exact flags.
+Use `isagi agents` to list agents, inspect live status, send prompts, wait for turn outcomes, read replies or full history, interrupt active turns, and switch an agent between its terminal and Fluidcast voice mode. For runtime targeting, `--json` output, exit codes, and CLI error codes, see [CLI basics](cli-investigate-runs.md#runtime-and-output). Run `isagi agents <command> --help` for exact flags.
 
 ## Choosing a session
 
-Obtain `agentSessionId` from `isagi panes start` / `isagi panes split` when creating a pane, or from `isagi surfaces show <surfaceId> --json` for an existing surface (see [CLI workspace and layout](cli-workspace-and-layout.md#surfaces-and-panes)). Prefer panes you created with `panes start` or `panes split` over panes a person is actively using: `agents send` and `agents interrupt` write directly to the pane's terminal and merge with any unsent text in the composer.
+To find which agents are waiting on the user or busy on a turn, run `isagi agents list` with `--attention waiting` or `--attention working` rather than checking agents one by one. A surface also needs the user when a workflow run on it waits on them; `isagi workflows runs list --status waiting --json` names each run's `surfaceId` and `current.wait`.
+
+`agents history` keeps only message text, so it cannot show the tool call or question a `blocked` agent is waiting on. `harness`, `harnessSessionId` and `cwd` in `agents list` and `agents status` identify the harness's own transcript; read it there with what you know of that harness when you need the pending request, since Isagi does not promise its layout.
+
+Obtain `agentSessionId` from `isagi panes start` / `isagi panes split` when creating a pane, or from `isagi agents list` or `isagi surfaces show <surfaceId> --json` for an existing one (see [CLI workspace and layout](cli-workspace-and-layout.md#surfaces-and-panes)). Prefer panes you created with `panes start` or `panes split` over panes a person is actively using: `agents send` and `agents interrupt` write directly to the pane's terminal and merge with any unsent text in the composer.
 
 ## Send and wait
 
@@ -30,7 +34,7 @@ isagi agents send 7 "Run the test suite" --json
 isagi agents wait 7 --since 2026-12-06T20:00:00.000Z --timeout 300 --json
 ```
 
-`agents wait` and `agents send --wait` return `{ outcome, agentSessionId, since, turn, status, ... }` with exit status 0 for every outcome (`ended`, `failed`, `interrupted`, `blocked`, `timeout`); runtime or transport errors exit 1. On `outcome: "ended"`, the CLI fetches the latest reply once and includes `reply`; if the transcript is unavailable (`conversation_unavailable`), it still exits 0 with `reply: null` and `replyUnavailable`. On `outcome: "blocked"`, inspect `blockedKind` (`permission`, `question`, `auth`) and either ask the user to respond in the Isagi pane or cancel the prompt with `agents interrupt`.
+`agents wait` and `agents send --wait` return `{ outcome, agentSessionId, since, turn, status, ... }` with exit status 0 for every outcome (`ended`, `failed`, `interrupted`, `blocked`, `timeout`); runtime or transport errors exit 1. On `outcome: "ended"`, the CLI fetches the latest reply once and includes `reply`; if the transcript is unavailable (`conversation_unavailable`), it still exits 0 with `reply: null` and `replyUnavailable`. On `outcome: "blocked"`, inspect `blockedKind` (`permission`, `question`, `auth`) and either ask the user to respond in the Isagi pane, bringing it up for them with `isagi surfaces focus <surfaceId> --pane <paneId>`, or cancel the prompt with `agents interrupt`.
 
 ## Read replies and history
 
@@ -55,10 +59,25 @@ isagi agents send 7 "Stop refactoring and fix only the failing test" --wait --js
 
 Check `agents status <id> --json` before interrupting so you only interrupt an active or blocked turn. When interrupting a `blocked` prompt, an immediate `agents wait` can still observe the stale `blocked` state before the dismissal settles; if `agents wait` returns `outcome: "blocked"` right after `agents interrupt`, re-run `agents wait` instead of sending a second `agents interrupt`.
 
+## Switch to Fluidcast and back
+
+```sh
+isagi agents wait 7 --timeout 300 --json
+isagi agents mode 7 fluidcast --json
+isagi agents mode 7 terminal --json
+```
+
+`agents mode` moves the agent between its terminal (the TUI driver) and a Fluidcast voice session (the SDK driver), keeping its conversation. Every switch changes the driver, which stops the agent's process and starts another, so an active turn is cut off: wait until `agents status` shows `activity: "idle"` (or run `agents wait`) before switching. Under Fluidcast, `agents send` and `agents interrupt` refuse with `not_in_terminal_mode`.
+
+`agents mode <id> terminal` on an agent already in terminal mode whose process has stopped (`live: false`, for example after a runtime restart) relaunches it and resumes its conversation; it does nothing to a running one. Use it instead of a new pane, which would start a fresh conversation.
+
 ## Recovery
 
 Every error document carries a concrete `recovery` step. The refusals specific to agent sessions:
 
 - **`agent_busy`**: `reason: "working"` means a turn is active—run `agents wait` or steer with `agents interrupt` → `agents wait`; `reason: "blocked"` means the harness is waiting on a person—inspect `blockedKind` with `agents status` or dismiss with `agents interrupt` → `agents wait`; `reason: "capture_advanced"` means output arrived right before writing—check `agents status` and retry.
-- **`not_in_terminal_mode`**: the session is in Fluidcast voice mode. Returning it to terminal mode is app-only (in the Isagi app, use the pane's **Switch to terminal** toggle, or **Back to terminal** if the Fluidcast switch failed); otherwise start a new terminal pane with `isagi panes start` or `isagi panes split`.
-- **`agent_not_running` / `agent_not_ready` / `conversation_unavailable`**: inspect `agents status <id> --json` and follow `recovery`.
+- **`not_in_terminal_mode`**: the session is in Fluidcast voice mode. Return it with `agents mode <id> terminal` once its turn has ended.
+- **`agent_not_running`**: the terminal process has stopped. Restart it in place with `agents mode <id> terminal`, then retry.
+- **`fluidcast_unavailable`**: configure Fluidcast ([Fluidcast](config-fluidcast.md)), unless `reason` is `harness_unsupported`, which no setting changes.
+- **`agent_terminal_stop_failed` / `fluidcast_session_unreadable` / `fluidcast_start_failed`**: the handoff failed and left `mode: "fluidcast_failed"`; `agents mode <id> terminal` returns the agent to its terminal.
+- **`agent_not_ready` / `conversation_unavailable`**: inspect `agents status <id> --json` and follow `recovery`.

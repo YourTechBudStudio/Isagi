@@ -13,7 +13,7 @@ import { fluidcastConnection } from '../../lib/fluidcast/connection.js';
 import { fluidcastPendingPausesAtom } from '../../lib/fluidcast/pending-pauses.js';
 import { runtimeUrlAtom } from '../../lib/runtime/runtime-url.js';
 import { useRegistry } from '../../lib/state/registry.js';
-import { restoreActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace/activation.js';
+import { reassertActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import { NO_EXIT } from '../../lib/workspace/pane-session/presentation.js';
 import { paneSessionIcon } from '../../lib/workspace/surface-presentation.js';
@@ -90,7 +90,7 @@ export function FluidcastPane({
   // The player root appears after the runtime URL resolves; re-assert focus once it exists, as
   // `PaneTerminal` does after its reveal. The router keeps an open palette or drawer in charge.
   useEffect(() => {
-    if (focused && playerRoot) restoreActivePaneFocus(registry);
+    if (focused && playerRoot) reassertActivePaneFocus(registry);
   }, [focused, playerRoot, registry]);
 
   const { status, statusReason } = agentSession;

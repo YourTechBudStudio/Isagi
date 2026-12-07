@@ -379,6 +379,15 @@ const declaredRefreshes = {
   },
   editor_context_changed: { event: editorContextChangedEvent(), refreshes: [keys.surface(3)] },
   workspace_changed: { event: workspaceChangedEvent(), refreshes: [keys.workspace] },
+  focus_requested: {
+    event: {
+      id: 'evt_focus_requested',
+      type: 'focus_requested',
+      occurredAt: '2026-06-12T00:00:00.000Z',
+      payload: { worktreeId: 2, surfaceId: 3, paneId: 4 },
+    },
+    refreshes: [],
+  },
 } satisfies {
   readonly [Type in RuntimeEvent['type']]: {
     readonly event: Extract<RuntimeEvent, { readonly type: Type }>;
