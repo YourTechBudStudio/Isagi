@@ -21,7 +21,13 @@ import {
   type PtyPaneSession,
 } from './view.js';
 
-const NO_CONNECTION: PaneConnectionSnapshot = { code: null, attachRequested: false };
+const NO_CONNECTION: PaneConnectionSnapshot = {
+  code: null,
+  attachRequested: false,
+  sealReason: null,
+  rejoinFailed: false,
+  terminalFailure: null,
+};
 const LAUNCHABLE: HarnessLaunchProjection = { status: 'launchable' };
 const blocked = (reason: HarnessLaunchBlockReason): HarnessLaunchProjection => ({
   status: 'blocked',
@@ -121,7 +127,7 @@ describe('derivePaneView', () => {
           harnessSessionId: null,
           diagnosticCode: 'pty_process_missing',
         }),
-        { code: null, attachRequested: true },
+        { ...NO_CONNECTION, code: null, attachRequested: true },
         LAUNCHABLE,
       ),
       { kind: 'live' },
@@ -167,7 +173,7 @@ describe('derivePaneView', () => {
           recoveryAction: 'resume_existing',
           harnessSessionId: 'a',
         }),
-        { code: null, attachRequested: true },
+        { ...NO_CONNECTION, code: null, attachRequested: true },
         LAUNCHABLE,
       ),
       { kind: 'live' },
@@ -178,7 +184,7 @@ describe('derivePaneView', () => {
     assert.deepEqual(
       derivePaneView(
         agentSession({ status: 'failed', recoveryAction: 'create_replacement' }),
-        { code: null, attachRequested: true },
+        { ...NO_CONNECTION, code: null, attachRequested: true },
         LAUNCHABLE,
       ),
       { kind: 'needs_fresh' },
@@ -196,13 +202,17 @@ describe('derivePaneView', () => {
   it('surfaces the connection-owned states regardless of session status', () => {
     const running = agentSession({ status: 'running', recoveryAction: 'connect_existing' });
     assert.deepEqual(
-      derivePaneView(running, { code: 'unsupported_harness', attachRequested: false }, LAUNCHABLE),
+      derivePaneView(
+        running,
+        { ...NO_CONNECTION, code: 'unsupported_harness', attachRequested: false },
+        LAUNCHABLE,
+      ),
       { kind: 'unsupported' },
     );
     assert.deepEqual(
       derivePaneView(
         running,
-        { code: 'session_attachment_moved', attachRequested: false },
+        { ...NO_CONNECTION, code: 'session_attachment_moved', attachRequested: false },
         LAUNCHABLE,
       ),
       { kind: 'moved' },
@@ -302,7 +312,7 @@ describe('derivePaneView', () => {
       assert.deepEqual(
         derivePaneView(
           agentSession({ status: 'running', recoveryAction: 'connect_existing' }),
-          { code: 'session_attachment_moved', attachRequested: false },
+          { ...NO_CONNECTION, code: 'session_attachment_moved', attachRequested: false },
           blocked('harness_disabled'),
         ),
         { kind: 'moved' },
@@ -320,13 +330,95 @@ describe('derivePaneView', () => {
   });
 });
 
+describe('derivePaneView once the pane stream has ended', () => {
+  const sealed = (
+    sealReason: NonNullable<PaneConnectionSnapshot['sealReason']>,
+    extra: Partial<PaneConnectionSnapshot> = {},
+  ): PaneConnectionSnapshot => ({ ...NO_CONNECTION, sealReason, ...extra });
+
+  it('detaches a terminal for every way its stream can end except a takeover', () => {
+    for (const reason of ['exited', 'disconnected', 'errored', 'superseded'] as const) {
+      for (const status of ['running', 'exited'] as const) {
+        assert.deepEqual(derivePaneView(terminalSession(status), sealed(reason), LAUNCHABLE), {
+          kind: 'detached',
+          reason,
+          rejoinFailed: false,
+        });
+      }
+    }
+  });
+
+  it('detaches a running agent whose stream dropped, carrying a failed rejoin', () => {
+    const running = agentSession({ status: 'running', recoveryAction: 'connect_existing' });
+    assert.deepEqual(
+      derivePaneView(running, sealed('disconnected', { rejoinFailed: true }), LAUNCHABLE),
+      { kind: 'detached', reason: 'disconnected', rejoinFailed: true },
+    );
+  });
+
+  it("lets a stopped agent's recovery verdict outrank the ended stream", () => {
+    assert.deepEqual(
+      derivePaneView(
+        agentSession({ status: 'exited', recoveryAction: 'resume_existing' }),
+        sealed('exited', { attachRequested: true }),
+        LAUNCHABLE,
+      ),
+      { kind: 'attachable', resumeFailed: false },
+    );
+    assert.deepEqual(
+      derivePaneView(
+        agentSession({ status: 'exited', recoveryAction: 'create_replacement' }),
+        sealed('exited'),
+        LAUNCHABLE,
+      ),
+      { kind: 'needs_fresh' },
+    );
+  });
+
+  it("reports a stopped agent's failed restore instead of re-offering Resume", () => {
+    assert.deepEqual(
+      derivePaneView(
+        agentSession({ status: 'exited', recoveryAction: 'resume_existing' }),
+        sealed('errored', { terminalFailure: { kind: 'restore', detail: 'overflow' } }),
+        LAUNCHABLE,
+      ),
+      { kind: 'restore_incomplete', detail: 'overflow' },
+    );
+  });
+
+  it('treats a moved seal as the takeover it is', () => {
+    assert.deepEqual(derivePaneView(terminalSession('running'), sealed('moved'), LAUNCHABLE), {
+      kind: 'moved',
+    });
+  });
+
+  it('shows a terminal failure instead of a detach or a live pane', () => {
+    const restore = sealed('disconnected', {
+      terminalFailure: { kind: 'restore', detail: 'replay overflow' },
+    });
+    assert.deepEqual(derivePaneView(terminalSession('running'), restore, LAUNCHABLE), {
+      kind: 'restore_incomplete',
+      detail: 'replay overflow',
+    });
+    assert.deepEqual(
+      derivePaneView(
+        agentSession({ status: 'running', recoveryAction: 'connect_existing' }),
+        { ...NO_CONNECTION, terminalFailure: { kind: 'build', detail: null } },
+        LAUNCHABLE,
+      ),
+      { kind: 'presentation_failed', detail: null },
+    );
+  });
+});
+
 describe('derivePaneAttachmentIntent', () => {
   it('keeps rendering presence after an exit drops connect intent', () => {
     const exited = agentSession({ status: 'exited', recoveryAction: 'resume_existing' });
 
     // A sealed session: `usePaneSession` has cleared `userAttach` and the runtime no longer
     // reports it running, so nothing wants the transport — but `PtyPane` still mounts the
-    // sealed terminal as final output, so the pane must keep its visibility lease.
+    // sealed terminal as final output beneath its recovery prompt, so the pane must keep
+    // its visibility lease.
     assert.deepEqual(derivePaneAttachmentIntent(exited, false), {
       connect: false,
       mounted: true,

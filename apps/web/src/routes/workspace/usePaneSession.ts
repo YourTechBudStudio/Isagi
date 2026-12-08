@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { HarnessLaunchProjection } from '@isagi/shared/contracts';
 
-import { ptyCopy } from '../../copy/index.js';
 import { harnessLaunch } from '../../lib/control-plane/launchability.js';
 import { controlPlaneAtom, controlPlaneQuery } from '../../lib/control-plane/queries.js';
 import type { RuntimeApi } from '../../lib/runtime/client.js';
@@ -17,7 +16,8 @@ import {
   paneNotice,
   paneStatusLabel,
   paneViewAttention,
-  type ExitInfo,
+  paneViewDimmed,
+  paneViewErrored,
 } from '../../lib/workspace/pane-session/presentation.js';
 import {
   claimInputForSession,
@@ -32,10 +32,6 @@ import {
   type PtyPaneSession,
 } from '../../lib/workspace/pane-session/view.js';
 import {
-  ptyStreamConnectionActive,
-  type PtyStreamConnectionState,
-} from '../../lib/workspace/pty-stream/index.js';
-import {
   claimPaneSession,
   createPaneSession,
   formatRuntimeError,
@@ -44,7 +40,10 @@ import {
   resolveTerminalSessionPtyWebSocketUrl,
 } from '../../lib/workspace/runtime-data.js';
 import { useTerminalAttachmentResource } from '../../lib/workspace/terminal-presentation/context.js';
-import type { TerminalPresentationController } from '../../lib/workspace/terminal-presentation/controller.js';
+import type {
+  TerminalAttachmentSnapshot,
+  TerminalPresentationController,
+} from '../../lib/workspace/terminal-presentation/controller.js';
 import type { TerminalPresentationFailure } from '../../lib/workspace/terminal-presentation/start-presentation.js';
 import type { AttentionState } from '../../lib/workspace/types.js';
 import { sendAgentComposerNewline } from './agentComposerKeys.js';
@@ -65,21 +64,14 @@ export interface UsePaneSessionResult {
   readonly notice: string | null;
   readonly errored: boolean;
   readonly dimmed: boolean;
+  /** The terminal to mount while the view is `live`. */
   readonly presentation: TerminalPresentationController | null;
-  readonly sealed: boolean;
   /**
-   * The terminal itself failed to build for a session that is otherwise fine.
-   * The pane shows web-owned copy plus this diagnostic detail and offers
-   * `attach` as the retry; it must never render as an empty pane.
+   * The final output of this pane's ended stream, fully restored and safe to show
+   * beneath a recovery prompt; `null` when there is none (a concealed partial
+   * restore never qualifies).
    */
-  readonly presentationFailure: TerminalPresentationFailure | null;
-  /**
-   * The terminal was built, but its cold reconstruction never completed — the
-   * stream ended mid-replay, or the held-live buffer overflowed. It stays
-   * concealed: the pane shows web-owned copy plus this diagnostic detail rather
-   * than the fraction of a session that happened to parse.
-   */
-  readonly restoreFailure: TerminalPresentationFailure | null;
+  readonly retainedOutput: TerminalPresentationController | null;
   /** Resume / retry / reclaim — claim the current session and reopen the socket. */
   readonly attach: () => void;
   /** Replace the bound session with a fresh one (the only valid move when claim+attach would fail). */
@@ -175,18 +167,12 @@ export function usePaneSession({
     onStaleProjection: refreshProjection,
     onCustomKey: handleCustomKey,
   });
-  const connection: PtyStreamConnectionState = {
-    phase:
-      attachment.snapshot.phase === 'sealed'
-        ? attachment.snapshot.sealReason === 'errored'
-          ? 'errored'
-          : 'disconnected'
-        : attachment.snapshot.phase,
-    notice: attachment.snapshot.notice,
-  };
-  const exit: ExitInfo = attachment.snapshot.exit;
-  const rendererWarning = attachment.snapshot.rendererWarning;
-  const sealed = attachment.snapshot.phase === 'sealed';
+  const snapshot = attachment.snapshot;
+  const sealReason = snapshot.phase === 'sealed' ? snapshot.sealReason : null;
+  const socketCode =
+    snapshot.notice?.code && isPtyWebSocketErrorCode(snapshot.notice.code)
+      ? snapshot.notice.code
+      : null;
 
   // Reset connection-local state whenever the bound session identity changes.
   // Backend status / recovery updates flow through `derivePaneView` and must not
@@ -210,16 +196,16 @@ export function usePaneSession({
   // surfaceDetail and flips the backend status; we also refetch here so the pane
   // does not depend on that push alone if its socket is mid-reconnect.
   useEffect(() => {
-    if (connection.phase === 'errored' || connection.phase === 'disconnected') {
+    if (sealReason !== null) {
       setUserAttach(false);
       invalidateKeys(registry, [keys.surface(surfaceId)]);
       // A launch-block code over the socket means the same thing as at claim time:
       // reproject the pane from a fresh control-plane snapshot.
-      if (isLaunchBlockCode(connection.notice?.code)) {
+      if (isLaunchBlockCode(socketCode)) {
         invalidateKeys(registry, [keys.controlPlane]);
       }
     }
-  }, [connection.phase, connection.notice?.code, registry, surfaceId]);
+  }, [sealReason, socketCode, registry, surfaceId]);
 
   const attach = useCallback(() => {
     setUserAttach(true);
@@ -286,67 +272,44 @@ export function usePaneSession({
     );
   }, [session, creating, app, worktreeId, paneId, surfaceId, registry]);
 
-  const view = useMemo(
-    () => derivePaneView(session, paneConnectionSnapshot(connection), launch),
-    [session, connection, launch],
-  );
+  // The terminal-level facts the runtime's projection cannot see. A terminal that
+  // failed to build and one whose cold restore never completed say different true
+  // things — one never got a terminal, the other holds part of a session it refuses
+  // to show — so the view keeps them apart.
+  const presentationFailure: TerminalPresentationFailure | null = attachment.failure;
+  const connection: PaneConnectionSnapshot = {
+    code: socketCode,
+    // The idle snapshot (no presentation yet) reads `connecting`, so only a stream
+    // that actually opened counts as attached.
+    attachRequested:
+      userAttach ||
+      (attachment.resource !== null &&
+        (snapshot.phase === 'attached' || snapshot.phase === 'replaying')),
+    sealReason,
+    rejoinFailed: attachment.rejoinFailed,
+    terminalFailure: presentationFailure
+      ? { kind: 'build', detail: presentationFailure.detail }
+      : snapshot.readiness.phase === 'failed'
+        ? { kind: 'restore', detail: snapshot.readiness.detail }
+        : null,
+  };
+  const view = derivePaneView(session, connection, launch);
 
-  // A terminal that failed to build, and a terminal whose cold restore never
-  // completed, are both presentation-level facts the runtime's projection cannot
-  // see — so, like `unsupported` and `moved`, the pane overlays them on top of
-  // the derived view rather than pretending to attach. They stay separate
-  // because they say different true things: one never got a terminal, the other
-  // has one holding part of a session it refuses to show.
-  const presentationFailure = attachment.failure;
-  const restoreFailure =
-    attachment.snapshot.readiness.phase === 'failed'
-      ? { detail: attachment.snapshot.readiness.detail }
-      : null;
-  const buildOrRestoreFailed = presentationFailure !== null || restoreFailure !== null;
-  const attention = buildOrRestoreFailed
-    ? 'error'
-    : paneViewAttention(view, paneAttention, session);
-  const dimmed =
-    !sealed &&
-    (view.kind === 'attachable' ||
-      view.kind === 'needs_fresh' ||
-      view.kind === 'moved' ||
-      view.kind === 'unsupported' ||
-      view.kind === 'blocked' ||
-      view.kind === 'unavailable');
-  const errored =
-    buildOrRestoreFailed ||
-    (sealed && attachment.rejoinFailed) ||
-    view.kind === 'unsupported' ||
-    view.kind === 'blocked' ||
-    (view.kind === 'attachable' && view.resumeFailed);
-  const statusLabel = presentationFailure
-    ? ptyCopy.presentationFailed.status
-    : restoreFailure
-      ? ptyCopy.restoreIncomplete.status
-      : sealed
-        ? attachment.snapshot.sealReason === 'exited'
-          ? 'Exited'
-          : 'Disconnected'
-        : paneStatusLabel(view, session, connection.phase, exit);
-  const notice =
-    sealed && !restoreFailure
-      ? attachment.rejoinFailed
-        ? ptyCopy.sealed.rejoinFailed
-        : ptyCopy.sealed[attachment.snapshot.sealReason ?? 'disconnected']
-      : paneNotice(view, session, connection, rendererWarning);
+  const attention = paneViewAttention(view, paneAttention, session);
+  const statusLabel = paneStatusLabel(view, session, attaching(snapshot), snapshot.exit);
+  const notice = paneNotice(view, session, snapshot.notice, snapshot.rendererWarning);
+  const retainedOutput =
+    sealReason !== null && snapshot.readiness.phase === 'revealed' ? attachment.resource : null;
 
   return {
     view,
     attention,
     statusLabel,
     notice,
-    errored,
-    dimmed,
+    errored: paneViewErrored(view),
+    dimmed: paneViewDimmed(view),
     presentation: attachment.resource,
-    sealed,
-    presentationFailure,
-    restoreFailure,
+    retainedOutput,
     attach,
     startFresh,
     startFreshPending: creating,
@@ -394,12 +357,6 @@ function isAutoAttachableSession(
   return !(recoveryRequiresProcessCreation(session.recoveryAction) && launch.status === 'blocked');
 }
 
-function paneConnectionSnapshot(connection: PtyStreamConnectionState): PaneConnectionSnapshot {
-  return {
-    code:
-      connection.notice?.code && isPtyWebSocketErrorCode(connection.notice.code)
-        ? connection.notice.code
-        : null,
-    attachRequested: ptyStreamConnectionActive(connection),
-  };
+function attaching(snapshot: TerminalAttachmentSnapshot): boolean {
+  return snapshot.phase === 'connecting' || snapshot.phase === 'replaying';
 }
