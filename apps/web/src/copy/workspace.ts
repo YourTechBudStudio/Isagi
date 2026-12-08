@@ -134,15 +134,25 @@ export const ptyCopy = {
     body: "The stream ended before the session was whole. Isagi is showing nothing rather than part of a session you'd have no reason to trust.",
     action: 'Try again',
   },
-  sealed: {
-    exited: 'Process exited. Final output is retained.',
-    moved: 'Attachment moved. Final output is retained.',
-    disconnected: 'Connection ended. Final output is retained.',
-    errored: 'Connection failed. Final output is retained.',
-    superseded: 'Attachment was replaced. Final output is retained.',
-    rejoinFailed: "Couldn't follow this session's new process. Final output is retained.",
-    reconnect: 'Reconnect',
-    startFresh: 'Start fresh',
+  /**
+   * The pane's own stream ended. The final output stays on screen beneath the
+   * prompt, which says what ended and offers to reconnect. Dry: it is seen often.
+   */
+  detached: {
+    status: { exited: 'Exited', disconnected: 'Disconnected' },
+    title: {
+      exited: 'Process exited.',
+      disconnected: 'Connection ended.',
+      errored: 'Connection failed.',
+      superseded: 'Another attachment replaced this one.',
+      rejoinFailed: "Couldn't follow this session's new process.",
+    },
+    body: 'Final output is retained.',
+    action: {
+      reconnect: 'Reconnect',
+      /** Reconnecting a terminal whose process is gone relaunches a shell in place. */
+      newShell: 'Start a new shell',
+    },
   },
   sessionStatus: (
     status: SessionStatus | null,

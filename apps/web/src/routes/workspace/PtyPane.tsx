@@ -1,6 +1,6 @@
 import { useAtomValue } from '@effect/atom-react';
 import { Bot, CircleDashed, CirclePlus, Mic, RotateCw, TriangleAlert } from 'lucide-react';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef, type ReactElement, type ReactNode } from 'react';
 
 import type {
   HarnessLaunchBlockReason,
@@ -20,9 +20,13 @@ import {
 import { useInteractionSwitchPending } from '../../lib/fluidcast/commits.js';
 import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
-import { paneHasSharedActions } from '../../lib/workspace/pane-session/presentation.js';
-import { ptyPaneSession } from '../../lib/workspace/pane-session/view.js';
+import {
+  paneHasSharedActions,
+  paneReconnectLabel,
+} from '../../lib/workspace/pane-session/presentation.js';
+import { ptyPaneSession, type PaneView } from '../../lib/workspace/pane-session/view.js';
 import { paneSessionIcon } from '../../lib/workspace/surface-presentation.js';
+import type { TerminalPresentationController } from '../../lib/workspace/terminal-presentation/controller.js';
 import { BlockedPanePrompt } from './BlockedPanePrompt.js';
 import { PaneFrame } from './PaneFrame.js';
 import { PanePrompt } from './PanePrompt.js';
@@ -73,9 +77,7 @@ export function PtyPane({
     errored,
     dimmed,
     presentation,
-    sealed,
-    presentationFailure,
-    restoreFailure,
+    retainedOutput,
     attach,
     startFresh,
     startFreshPending,
@@ -100,6 +102,18 @@ export function PtyPane({
     session?.kind === 'agent_session' &&
     session.interaction.mode === 'terminal' &&
     session.interaction.fluidcast === 'available';
+
+  const prompt = panePromptFor(view, {
+    session,
+    actionsLocked,
+    attach,
+    startFresh,
+    startFreshPending,
+    startFreshError,
+    checkAgain,
+    checking,
+    onDelete: () => onDelete('pane'),
+  });
 
   return (
     <PaneFrame
@@ -138,71 +152,13 @@ export function PtyPane({
         ) : null
       }
     >
-      {sealed && presentation && !restoreFailure ? (
-        <div className="relative flex min-h-0 flex-1">
-          <PaneTerminal
-            surfaceId={surface.id}
-            paneId={pane.id}
-            focused={focused}
-            presentation={presentation}
-          />
-          <div className="absolute right-3 bottom-3 rounded-md border border-line/20 bg-elevated/90 p-1 shadow-soft backdrop-blur-sm">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={view.kind === 'needs_fresh' ? startFresh : attach}
-              disabled={startFreshPending}
-            >
-              <RotateCw size={13} />
-              {view.kind === 'needs_fresh' ? ptyCopy.sealed.startFresh : ptyCopy.sealed.reconnect}
-            </Button>
-          </div>
-        </div>
-      ) : view.kind === 'unsupported' ? (
-        withPaneMenu(
-          <div className="flex min-h-0 flex-1">
-            <UnsupportedPrompt onDelete={() => onDelete('pane')} disabled={actionsLocked} />
-          </div>,
-        )
-      ) : view.kind === 'moved' ? (
-        withPaneMenu(
-          <div className="flex min-h-0 flex-1">
-            <MovedPrompt
-              onReclaim={attach}
-              onStartFresh={startFresh}
-              pending={startFreshPending}
-              startFreshError={startFreshError}
-            />
-          </div>,
-        )
-      ) : view.kind === 'attachable' ? (
-        withPaneMenu(
-          <div className="flex min-h-0 flex-1">
-            <RestorePrompt
-              prompt={view.resumeFailed ? 'resume_failed' : 'resume_available'}
-              diagnosticCode={session?.diagnosticCode ?? null}
-              diagnosticDetail={session?.diagnosticDetail ?? null}
-              onResume={attach}
-              onStartFresh={startFresh}
-              startFreshPending={startFreshPending}
-              startFreshError={startFreshError}
-            />
-          </div>,
-        )
-      ) : view.kind === 'needs_fresh' ? (
-        withPaneMenu(
-          <div className="flex min-h-0 flex-1">
-            <RestorePrompt
-              prompt="start_fresh"
-              diagnosticCode={session?.diagnosticCode ?? null}
-              diagnosticDetail={session?.diagnosticDetail ?? null}
-              onResume={null}
-              onStartFresh={startFresh}
-              startFreshPending={startFreshPending}
-              startFreshError={startFreshError}
-            />
-          </div>,
-        )
+      {view.kind === 'live' && presentation ? (
+        <PaneTerminal
+          surfaceId={surface.id}
+          paneId={pane.id}
+          focused={focused}
+          presentation={presentation}
+        />
       ) : view.kind === 'blocked' ? (
         <div className="flex min-h-0 flex-1">
           <BlockedPanePrompt
@@ -212,47 +168,153 @@ export function PtyPane({
             deletePending={actionsLocked}
           />
         </div>
-      ) : view.kind === 'unavailable' ? (
-        withPaneMenu(
-          <div className="flex min-h-0 flex-1">
-            <UnavailablePrompt reason={view.reason} onCheckAgain={checkAgain} checking={checking} />
-          </div>,
-        )
-      ) : presentationFailure ? (
-        withPaneMenu(
-          <div className="flex min-h-0 flex-1">
-            <TerminalRecoveryPrompt
-              copy={ptyCopy.presentationFailed}
-              detail={presentationFailure.detail}
-              onRetry={attach}
-            />
-          </div>,
-        )
-      ) : restoreFailure ? (
-        withPaneMenu(
-          <div className="flex min-h-0 flex-1">
-            <TerminalRecoveryPrompt
-              copy={ptyCopy.restoreIncomplete}
-              detail={restoreFailure.detail}
-              onRetry={attach}
-            />
-          </div>,
-        )
-      ) : view.kind === 'live' && session && presentation ? (
-        <PaneTerminal
+      ) : retainedOutput ? (
+        <OverRetainedOutput
           surfaceId={surface.id}
           paneId={pane.id}
           focused={focused}
-          presentation={presentation}
-        />
+          output={retainedOutput}
+        >
+          {withPaneMenu(<div className="flex min-h-0 flex-1">{prompt}</div>)}
+        </OverRetainedOutput>
       ) : (
-        withPaneMenu(
-          <div className="grid min-h-0 flex-1 place-items-center px-4">
-            <span className="font-mono text-[12px] text-fg-subtle">{ptyCopy.emptyPane}</span>
-          </div>,
-        )
+        withPaneMenu(<div className="flex min-h-0 flex-1">{prompt}</div>)
       )}
     </PaneFrame>
+  );
+}
+
+interface PanePromptHandlers {
+  readonly session: ReturnType<typeof ptyPaneSession>;
+  readonly actionsLocked: boolean;
+  readonly attach: () => void;
+  readonly startFresh: () => void;
+  readonly startFreshPending: boolean;
+  readonly startFreshError: string | null;
+  readonly checkAgain: () => void;
+  readonly checking: boolean;
+  readonly onDelete: () => void;
+}
+
+/**
+ * The pane body for every view that is not a live terminal: one prompt per view kind,
+ * always centred in the pane. (`blocked` is close-only and frames itself.)
+ */
+function panePromptFor(view: PaneView, handlers: PanePromptHandlers): ReactElement {
+  const { session } = handlers;
+  switch (view.kind) {
+    case 'unsupported':
+      return <UnsupportedPrompt onDelete={handlers.onDelete} disabled={handlers.actionsLocked} />;
+    case 'moved':
+      return (
+        <MovedPrompt
+          onReclaim={handlers.attach}
+          onStartFresh={handlers.startFresh}
+          pending={handlers.startFreshPending}
+          startFreshError={handlers.startFreshError}
+        />
+      );
+    case 'attachable':
+    case 'needs_fresh':
+      return (
+        <RestorePrompt
+          prompt={
+            view.kind === 'needs_fresh'
+              ? 'start_fresh'
+              : view.resumeFailed
+                ? 'resume_failed'
+                : 'resume_available'
+          }
+          diagnosticCode={session?.diagnosticCode ?? null}
+          diagnosticDetail={session?.diagnosticDetail ?? null}
+          onResume={view.kind === 'needs_fresh' ? null : handlers.attach}
+          onStartFresh={handlers.startFresh}
+          startFreshPending={handlers.startFreshPending}
+          startFreshError={handlers.startFreshError}
+        />
+      );
+    case 'unavailable':
+      return (
+        <UnavailablePrompt
+          reason={view.reason}
+          onCheckAgain={handlers.checkAgain}
+          checking={handlers.checking}
+        />
+      );
+    case 'detached':
+      return (
+        <PanePrompt
+          icon={view.rejoinFailed || view.reason === 'errored' ? TriangleAlert : CircleDashed}
+          iconClassName={
+            view.rejoinFailed || view.reason === 'errored' ? 'text-error' : 'text-waiting'
+          }
+          title={ptyCopy.detached.title[view.rejoinFailed ? 'rejoinFailed' : view.reason]}
+          body={ptyCopy.detached.body}
+          actions={[
+            {
+              label: paneReconnectLabel(view, session),
+              icon: RotateCw,
+              variant: 'secondary',
+              onClick: handlers.attach,
+            },
+          ]}
+        />
+      );
+    case 'presentation_failed':
+      return (
+        <TerminalRecoveryPrompt
+          copy={ptyCopy.presentationFailed}
+          detail={view.detail}
+          onRetry={handlers.attach}
+        />
+      );
+    case 'restore_incomplete':
+      return (
+        <TerminalRecoveryPrompt
+          copy={ptyCopy.restoreIncomplete}
+          detail={view.detail}
+          onRetry={handlers.attach}
+        />
+      );
+    case 'blocked':
+    case 'empty':
+    case 'live':
+      // `live` lands here only before its terminal exists; `blocked` is rendered by the pane.
+      return (
+        <div className="grid min-h-0 flex-1 place-items-center px-4">
+          <span className="font-mono text-[12px] text-fg-subtle">{ptyCopy.emptyPane}</span>
+        </div>
+      );
+  }
+}
+
+/**
+ * A recovery prompt laid over the final output of the pane's ended stream. The output
+ * stays readable, scrollable and selectable around the card (the layer lets pointer
+ * events through), while the prompt holds the middle of the pane.
+ */
+function OverRetainedOutput({
+  surfaceId,
+  paneId,
+  focused,
+  output,
+  children,
+}: {
+  readonly surfaceId: number;
+  readonly paneId: number;
+  readonly focused: boolean;
+  readonly output: TerminalPresentationController;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="relative flex min-h-0 flex-1">
+      <PaneTerminal surfaceId={surfaceId} paneId={paneId} focused={focused} presentation={output} />
+      <div className="pointer-events-none absolute inset-0 grid place-items-center bg-scrim/35 p-4">
+        <div className="pointer-events-auto flex max-w-full rounded-md border border-line/20 bg-elevated/90 shadow-soft backdrop-blur-sm">
+          {children}
+        </div>
+      </div>
+    </div>
   );
 }
 
