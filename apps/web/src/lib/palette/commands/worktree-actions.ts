@@ -59,23 +59,25 @@ export const deleteActiveWorktreeCommand: PaletteCommand = {
       key: 'deleteMode',
       label: 'Delete mode',
       options: (_ctx, values) => {
-        const options: Option[] = [
+        const hasBranch = Boolean(values.branch);
+        const checkoutOnly: Option = {
+          value: CHECKOUT_ONLY,
+          label: worktreeActionsCopy.deleteWorktree.mode.checkoutOnly.label,
+          hint: worktreeActionsCopy.deleteWorktree.mode.checkoutOnly.hint,
+          isDefault: !hasBranch,
+        };
+        if (!hasBranch) {
+          return [checkoutOnly];
+        }
+        return [
           {
-            value: CHECKOUT_ONLY,
-            label: worktreeActionsCopy.deleteWorktree.mode.checkoutOnly.label,
-            hint: worktreeActionsCopy.deleteWorktree.mode.checkoutOnly.hint,
-            isDefault: true,
-          },
-        ];
-        if (values.branch) {
-          options.push({
             value: CHECKOUT_AND_BRANCH,
             label: worktreeActionsCopy.deleteWorktree.mode.checkoutAndBranch.label,
             hint: worktreeActionsCopy.deleteWorktree.mode.checkoutAndBranch.hint,
-            isDefault: false,
-          });
-        }
-        return options;
+            isDefault: true,
+          },
+          checkoutOnly,
+        ];
       },
     },
   ],
