@@ -104,8 +104,7 @@ function applyAttentionToWorktree(
 
 function isTerminalOnlySurface(surface: Surface): boolean {
   return (
-    surface.paneKinds.length > 0 &&
-    surface.paneKinds.every((paneKind) => paneKind === 'terminal_session')
+    surface.panes.length > 0 && surface.panes.every((pane) => pane.kind === 'terminal_session')
   );
 }
 

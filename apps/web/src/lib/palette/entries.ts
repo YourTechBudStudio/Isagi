@@ -245,7 +245,7 @@ export function assembleEntries(ctx: PaletteContext): PaletteEntry[] {
       entries.push({
         id: `surface:${surface.id}`,
         label: surface.title,
-        icon: surfaceSummaryIcon(surface.paneKinds),
+        icon: surfaceSummaryIcon(surface.panes),
         group: 'worktree-surfaces',
         sub: 'go to surface',
         run: () =>

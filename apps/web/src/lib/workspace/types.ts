@@ -2,6 +2,7 @@ import type {
   AttentionState,
   Project as ContractProject,
   SurfacePaneSession,
+  SurfacePaneSummary,
   Worktree as ContractWorktree,
 } from '@isagi/shared/contracts';
 
@@ -19,7 +20,8 @@ export type PaneSessionKind = SurfacePaneSession['kind'];
 export interface Surface {
   readonly id: number;
   readonly title: string;
-  readonly paneKinds: readonly PaneSessionKind[];
+  readonly activePaneId: number | null;
+  readonly panes: readonly SurfacePaneSummary[];
   readonly attention: AttentionState;
 }
 

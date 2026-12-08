@@ -323,7 +323,7 @@ test('workspace snapshots preserve worktree order when no worktree is the projec
   );
 });
 
-test('workspace snapshots include surface rail metadata and active surface id', () => {
+test('workspace snapshots include surface rail metadata, pane summaries, and active focus ids', () => {
   const snapshot = buildWorkspaceSnapshot(
     [project],
     [worktreeBase],
@@ -332,18 +332,61 @@ test('workspace snapshots include surface rail metadata and active surface id', 
         id: 101,
         worktreeId: worktreeBase.id,
         title: 'Pi',
-        paneKinds: ['agent_session'],
+        panes: [
+          { id: 1001, kind: 'agent_session', harness: 'pi' },
+          { id: 1002, kind: 'terminal_session' },
+        ],
         sortOrder: 0,
       },
+      {
+        id: 102,
+        worktreeId: worktreeBase.id,
+        title: 'Editor',
+        panes: [{ id: 1003, kind: 'editor_context' }],
+        sortOrder: 1,
+      },
     ],
-    [{ worktreeId: worktreeBase.id, activeSurfaceId: 101, activePaneId: 1001 }],
+    [{ worktreeId: worktreeBase.id, activeSurfaceId: 101, activePaneId: 1002 }],
   );
 
   assert.deepEqual(snapshot.projects[0]?.worktrees[0]?.surfaces, [
-    { id: 101, title: 'Pi', paneKinds: ['agent_session'] },
+    {
+      id: 101,
+      title: 'Pi',
+      activePaneId: 1002,
+      panes: [
+        { id: 1001, kind: 'agent_session', harness: 'pi' },
+        { id: 1002, kind: 'terminal_session' },
+      ],
+    },
+    {
+      id: 102,
+      title: 'Editor',
+      activePaneId: null,
+      panes: [{ id: 1003, kind: 'editor_context' }],
+    },
   ]);
   assert.equal(snapshot.projects[0]?.worktrees[0]?.activeSurfaceId, 101);
   assert.doesNotThrow(() => Schema.decodeUnknownSync(workspaceSnapshotSchema)(snapshot));
+});
+
+test('workspace snapshots clear surface activePaneId when focused pane is not in surface panes', () => {
+  const snapshot = buildWorkspaceSnapshot(
+    [project],
+    [worktreeBase],
+    [
+      {
+        id: 101,
+        worktreeId: worktreeBase.id,
+        title: 'Agent',
+        panes: [{ id: 1001, kind: 'agent_session', harness: 'claude' }],
+        sortOrder: 0,
+      },
+    ],
+    [{ worktreeId: worktreeBase.id, activeSurfaceId: 101, activePaneId: 9999 }],
+  );
+
+  assert.equal(snapshot.projects[0]?.worktrees[0]?.surfaces[0]?.activePaneId, null);
 });
 
 test('workspace reconciliation prunes every undiscovered worktree row', () => {

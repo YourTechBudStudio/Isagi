@@ -8,8 +8,16 @@ import { buildPaletteContext, workflowOriginFromSurfaceDetail } from './context.
 import { paletteTestSession } from './test-support.js';
 
 test('palette context carries active surface and frontend active pane target', () => {
-  const surfaceA = surface({ id: 101, title: 'Agent', paneKinds: ['agent_session'] });
-  const surfaceB = surface({ id: 102, title: 'Terminal', paneKinds: ['terminal_session'] });
+  const surfaceA = surface({
+    id: 101,
+    title: 'Agent',
+    panes: [{ id: 1011, kind: 'agent_session', harness: 'pi' }],
+  });
+  const surfaceB = surface({
+    id: 102,
+    title: 'Terminal',
+    panes: [{ id: 1021, kind: 'terminal_session' }],
+  });
   const projects = [project({ surfaces: [surfaceA, surfaceB], activeSurfaceId: surfaceA.id })];
 
   const ctx = buildPaletteContext(projects, 10, {
@@ -27,7 +35,11 @@ test('palette context carries active surface and frontend active pane target', (
 });
 
 test('palette context ignores stale active surface overrides', () => {
-  const surfaceA = surface({ id: 101, title: 'Agent', paneKinds: ['agent_session'] });
+  const surfaceA = surface({
+    id: 101,
+    title: 'Agent',
+    panes: [{ id: 1011, kind: 'agent_session', harness: 'pi' }],
+  });
   const projects = [project({ surfaces: [surfaceA], activeSurfaceId: surfaceA.id })];
 
   const ctx = buildPaletteContext(projects, 10, {
@@ -120,12 +132,13 @@ test('workflow launch context nulls stale pane targets missing from surface deta
 function surface(input: {
   readonly id: number;
   readonly title: string;
-  readonly paneKinds: Surface['paneKinds'];
+  readonly panes: Surface['panes'];
 }): Surface {
   return {
     id: input.id,
     title: input.title,
-    paneKinds: input.paneKinds,
+    activePaneId: null,
+    panes: input.panes,
     attention: 'idle',
   };
 }

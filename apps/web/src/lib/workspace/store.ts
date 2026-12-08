@@ -31,6 +31,16 @@ export const activePaneBySurfaceAtom = Atom.make<Readonly<Record<number, number>
   Atom.keepAlive,
 );
 
+/** Most-recently-used surface ids per worktree id (front = most recent). */
+export const surfaceMruByWorktreeAtom = Atom.make<Readonly<Record<number, readonly number[]>>>(
+  {},
+).pipe(Atom.keepAlive);
+
+/** Most-recently-used pane ids per surface id (front = most recent). */
+export const paneMruBySurfaceAtom = Atom.make<Readonly<Record<number, readonly number[]>>>({}).pipe(
+  Atom.keepAlive,
+);
+
 export const drawerAtom = Atom.make<DrawerState>({ open: false, selectedCommandId: null }).pipe(
   Atom.keepAlive,
 );
@@ -66,39 +76,97 @@ export function selectMissingProject(registry: Registry, projectId: number): voi
 }
 
 export function setActiveSurface(registry: Registry, worktreeId: number, surfaceId: number): void {
-  registry.update(activeSurfaceByWorktreeAtom, (current) => ({
-    ...current,
-    [worktreeId]: surfaceId,
-  }));
+  Atom.batch(() => {
+    registry.update(activeSurfaceByWorktreeAtom, (current) => ({
+      ...current,
+      [worktreeId]: surfaceId,
+    }));
+    registry.update(surfaceMruByWorktreeAtom, (current) =>
+      promoteMru(current, worktreeId, surfaceId),
+    );
+  });
 }
 
 export function setActivePane(registry: Registry, surfaceId: number, paneId: number): void {
-  registry.update(activePaneBySurfaceAtom, (current) => ({ ...current, [surfaceId]: paneId }));
+  Atom.batch(() => {
+    registry.update(activePaneBySurfaceAtom, (current) => ({ ...current, [surfaceId]: paneId }));
+    registry.update(paneMruBySurfaceAtom, (current) => promoteMru(current, surfaceId, paneId));
+  });
 }
 
-/** Forgets the worktree's active surface, but only while it is still `surfaceId`. */
+/** Forgets the worktree's active surface (only while it is still `surfaceId`) and prunes its MRU entry. */
 export function forgetSurface(registry: Registry, worktreeId: number, surfaceId: number): void {
-  registry.update(activeSurfaceByWorktreeAtom, (current) => {
-    if (current[worktreeId] !== surfaceId) {
-      return current;
-    }
-    const next = { ...current };
-    delete next[worktreeId];
-    return next;
+  Atom.batch(() => {
+    registry.update(activeSurfaceByWorktreeAtom, (current) => {
+      if (current[worktreeId] !== surfaceId) {
+        return current;
+      }
+      const next = { ...current };
+      delete next[worktreeId];
+      return next;
+    });
+    registry.update(surfaceMruByWorktreeAtom, (current) =>
+      pruneMru(current, worktreeId, surfaceId),
+    );
   });
 }
 
-/** Forgets the surface's active pane; with `paneId`, only while it is still that pane. */
+/** Forgets the surface's active pane (with `paneId`, only while it is still that pane) and prunes MRU entries. */
 export function forgetPane(registry: Registry, surfaceId: number, paneId?: number): void {
-  registry.update(activePaneBySurfaceAtom, (current) => {
-    const storedPaneId = current[surfaceId];
-    if (storedPaneId === undefined || (paneId !== undefined && storedPaneId !== paneId)) {
-      return current;
-    }
-    const next = { ...current };
-    delete next[surfaceId];
-    return next;
+  Atom.batch(() => {
+    registry.update(activePaneBySurfaceAtom, (current) => {
+      const storedPaneId = current[surfaceId];
+      if (storedPaneId === undefined || (paneId !== undefined && storedPaneId !== paneId)) {
+        return current;
+      }
+      const next = { ...current };
+      delete next[surfaceId];
+      return next;
+    });
+    registry.update(paneMruBySurfaceAtom, (current) => pruneMru(current, surfaceId, paneId));
   });
+}
+
+function promoteMru(
+  current: Readonly<Record<number, readonly number[]>>,
+  parentId: number,
+  itemId: number,
+): Readonly<Record<number, readonly number[]>> {
+  const existing = current[parentId];
+  if (existing?.[0] === itemId) {
+    return current;
+  }
+  const nextList = existing
+    ? [itemId, ...existing.filter((candidate) => candidate !== itemId)]
+    : [itemId];
+  return { ...current, [parentId]: nextList };
+}
+
+function pruneMru(
+  current: Readonly<Record<number, readonly number[]>>,
+  parentId: number,
+  itemId?: number,
+): Readonly<Record<number, readonly number[]>> {
+  const existing = current[parentId];
+  if (existing === undefined) {
+    return current;
+  }
+  if (itemId === undefined) {
+    const next = { ...current };
+    delete next[parentId];
+    return next;
+  }
+  const filtered = existing.filter((candidate) => candidate !== itemId);
+  if (filtered.length === existing.length) {
+    return current;
+  }
+  const next = { ...current };
+  if (filtered.length === 0) {
+    delete next[parentId];
+  } else {
+    next[parentId] = filtered;
+  }
+  return next;
 }
 
 export function setZen(registry: Registry, zen: boolean): void {

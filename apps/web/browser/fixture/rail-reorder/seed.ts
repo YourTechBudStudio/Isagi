@@ -120,7 +120,8 @@ function worktree(
   const surfaces = (options.surfaces ?? []).map(([surfaceTitle], index) => ({
     id: id * 10 + index + 1,
     title: surfaceTitle,
-    paneKinds: ['terminal_session' as const],
+    activePaneId: null,
+    panes: [{ id: (id * 10 + index + 1) * 10 + 1, kind: 'terminal_session' as const }],
   }));
   return {
     id,

@@ -40,7 +40,8 @@ const worktree: Worktree = {
 const surface: Surface = {
   id: 121,
   title: 'plan review',
-  paneKinds: ['agent_session'],
+  activePaneId: null,
+  panes: [{ id: 1211, kind: 'agent_session', harness: 'pi' }],
   attention: 'waiting',
 };
 

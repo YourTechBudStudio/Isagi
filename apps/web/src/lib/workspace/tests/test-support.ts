@@ -16,7 +16,8 @@ export function surface(input: { readonly id: number; readonly title?: string })
   return {
     id: input.id,
     title: input.title ?? `surface-${input.id}`,
-    paneKinds: [],
+    activePaneId: null,
+    panes: [],
     attention: 'idle',
   };
 }

@@ -89,7 +89,7 @@ export const handleRuntimeEvent = Effect.fnUntraced(function* (event: RuntimeEve
       return;
     case 'editor_context_changed':
       // Surface detail only, unlike the session cases above. An editor status
-      // change alters nothing the workspace snapshot carries — not `paneKinds`,
+      // change alters nothing the workspace snapshot carries — not `panes`,
       // not titles, not `activeSurfaceId`. Placement changes still arrive as
       // `surface_changed`, which invalidates both.
       yield* Reactivity.invalidate([keys.surface(event.payload.surfaceId)]);

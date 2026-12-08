@@ -6,6 +6,7 @@ import type {
   SessionStatus,
   SplitPaneDirection,
   SurfaceLayoutNode,
+  SurfacePaneSummary,
   TerminalSessionStatusReason,
 } from '@isagi/shared/contracts';
 
@@ -19,7 +20,7 @@ export interface SurfaceMetadataRow {
   readonly id: number;
   readonly worktreeId: number;
   readonly title: string;
-  readonly paneKinds: readonly PaneSessionKind[];
+  readonly panes: readonly SurfacePaneSummary[];
   readonly sortOrder: number;
 }
 

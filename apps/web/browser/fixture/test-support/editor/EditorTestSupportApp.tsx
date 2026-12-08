@@ -124,7 +124,11 @@ function Harness() {
             surface={{
               id: SURFACE_ID,
               title: detail.title,
-              paneKinds: ['editor_context', 'terminal_session'],
+              activePaneId: 1,
+              panes: [
+                { id: 1, kind: 'editor_context' },
+                { id: 2, kind: 'terminal_session' },
+              ],
               attention: 'idle',
             }}
           />

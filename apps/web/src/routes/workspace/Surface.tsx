@@ -22,7 +22,7 @@ export function Surface({ surface }: { surface: WorkspaceSurface }) {
   const detail = useAtomValue(surfaceDetailAtom(surface.id));
   const workflowSummary = useAttachedWorkflowRun(surface.id);
   const workflowTone = workflowSummary ? workflowRunPresentation(workflowSummary).tone : null;
-  const Icon = surfaceSummaryIcon(surface.paneKinds);
+  const Icon = surfaceSummaryIcon(surface.panes);
 
   if (detail._tag === 'Initial') {
     return <SurfaceFrameState icon={Icon} title={surface.title} body={surfaceDetailCopy.loading} />;

@@ -272,7 +272,12 @@ const workspace: WorkspaceSnapshot = {
           isRoot: false,
           parked: false,
           surfaces: [
-            { id: FIXTURE_PLACEMENT.surfaceId, title: 'Pi', paneKinds: ['agent_session'] },
+            {
+              id: FIXTURE_PLACEMENT.surfaceId,
+              title: 'Pi',
+              activePaneId: 1,
+              panes: [{ id: 1, kind: 'agent_session', harness: 'pi' }],
+            },
           ],
           activeSurfaceId: FIXTURE_PLACEMENT.surfaceId,
         },

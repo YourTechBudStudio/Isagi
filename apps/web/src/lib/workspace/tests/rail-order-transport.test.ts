@@ -67,9 +67,9 @@ const snapshot = {
           isRoot: false,
           parked: false,
           surfaces: [
-            { id: 121, title: 'one', paneKinds: [] },
-            { id: 122, title: 'two', paneKinds: [] },
-            { id: 123, title: 'three', paneKinds: [] },
+            { id: 121, title: 'one', activePaneId: null, panes: [] },
+            { id: 122, title: 'two', activePaneId: null, panes: [] },
+            { id: 123, title: 'three', activePaneId: null, panes: [] },
           ],
           activeSurfaceId: null,
         },

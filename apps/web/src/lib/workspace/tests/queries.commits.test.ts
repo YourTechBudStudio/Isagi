@@ -125,7 +125,13 @@ test('launch success refetches workspace, selects the new surface, and persists 
               id: 1,
               name: 'stale',
               surfaces: [
-                { id: 100, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+                {
+                  id: 100,
+                  title: 'Terminal',
+                  activePaneId: null,
+                  panes: [{ id: 1001, kind: 'terminal_session' }],
+                  attention: 'idle',
+                },
               ],
             }),
           ],
@@ -141,7 +147,8 @@ test('launch success refetches workspace, selects the new surface, and persists 
                   {
                     id: 501,
                     title: 'Terminal 2',
-                    paneKinds: ['terminal_session'],
+                    activePaneId: null,
+                    panes: [{ id: 5011, kind: 'terminal_session' }],
                     attention: 'working',
                   },
                 ],
@@ -192,7 +199,13 @@ test('a bare placement settles, activates, and persists focus with no title', as
             id: 1,
             name: 'fresh',
             surfaces: [
-              { id: 777, title: 'Editor', paneKinds: ['editor_context'], attention: 'idle' },
+              {
+                id: 777,
+                title: 'Editor',
+                activePaneId: null,
+                panes: [{ id: 7771, kind: 'editor_context' }],
+                attention: 'idle',
+              },
             ],
           }),
         ],
@@ -226,7 +239,13 @@ test('split pane success activates the new pane and persists focus', async (t) =
             id: 1,
             name: 'repo',
             surfaces: [
-              { id: 501, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+              {
+                id: 501,
+                title: 'Terminal',
+                activePaneId: null,
+                panes: [{ id: 5011, kind: 'terminal_session' }],
+                attention: 'idle',
+              },
             ],
           }),
         ],
@@ -281,7 +300,13 @@ test('commitPreparedWorkflowFocus awaits workspace refresh before selecting work
               id: 2,
               name: 'next',
               surfaces: [
-                { id: 90, title: 'Workflow', paneKinds: ['agent_session'], attention: 'idle' },
+                {
+                  id: 90,
+                  title: 'Workflow',
+                  activePaneId: null,
+                  panes: [{ id: 901, kind: 'agent_session', harness: 'pi' }],
+                  attention: 'idle',
+                },
               ],
             }),
           ],
@@ -394,7 +419,13 @@ test('delete surface success refetches workspace and clears only stale local ove
             id: 1,
             name: 'stale',
             surfaces: [
-              { id: 501, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+              {
+                id: 501,
+                title: 'Terminal',
+                activePaneId: null,
+                panes: [{ id: 5011, kind: 'terminal_session' }],
+                attention: 'idle',
+              },
             ],
           }),
         ],
@@ -405,7 +436,13 @@ test('delete surface success refetches workspace and clears only stale local ove
             id: 1,
             name: 'fresh',
             surfaces: [
-              { id: 502, title: 'Terminal 2', paneKinds: ['terminal_session'], attention: 'idle' },
+              {
+                id: 502,
+                title: 'Terminal 2',
+                activePaneId: null,
+                panes: [{ id: 5021, kind: 'terminal_session' }],
+                attention: 'idle',
+              },
             ],
           }),
         ],
@@ -457,7 +494,13 @@ test('delete pane success clears only the deleted pane override and keeps the su
             id: 1,
             name: 'fresh',
             surfaces: [
-              { id: 501, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+              {
+                id: 501,
+                title: 'Terminal',
+                activePaneId: null,
+                panes: [{ id: 5011, kind: 'terminal_session' }],
+                attention: 'idle',
+              },
             ],
           }),
         ],
@@ -569,7 +612,8 @@ const fourSurfaces = (ids: readonly number[]): WorkspaceData => ({
       surfaces: ids.map((id) => ({
         id,
         title: ['Terminal', 'Pi', 'Claude', 'Claude 2'][id - 1]!,
-        paneKinds: ['agent_session' as const],
+        activePaneId: null,
+        panes: [{ id: id * 10 + 1, kind: 'agent_session' as const, harness: 'pi' as const }],
         attention: 'idle' as const,
       })),
     }),

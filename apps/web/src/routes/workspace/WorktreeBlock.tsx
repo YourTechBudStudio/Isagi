@@ -304,7 +304,7 @@ export function SurfaceRowBody({ surface, active }: { surface: Surface; active: 
 }
 
 function SurfaceRowContent({ surface, active }: { surface: Surface; active: boolean }) {
-  const Icon = surfaceSummaryIcon(surface.paneKinds);
+  const Icon = surfaceSummaryIcon(surface.panes);
   return (
     <>
       <span className="relative z-10">
