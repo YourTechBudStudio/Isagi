@@ -72,6 +72,25 @@ test('delete-active-worktree preflight freezes explicit target values', async ()
   });
 });
 
+test('delete-active-worktree defaults to deleting checkout and branch first', async () => {
+  const modeStep = deleteActiveWorktreeCommand.args?.[1];
+  assert.equal(modeStep?.kind, 'select');
+  if (modeStep?.kind !== 'select') {
+    return;
+  }
+
+  const options = await modeStep.options(ctx({ activeIsRoot: false }), {
+    branch: 'feature/delete-me',
+  });
+  assert.deepEqual(
+    options.map((option) => [option.value, option.isDefault]),
+    [
+      ['checkout-and-branch', true],
+      ['checkout-only', false],
+    ],
+  );
+});
+
 test('delete-active-worktree hides branch delete option for detached worktrees', async () => {
   const modeStep = deleteActiveWorktreeCommand.args?.[1];
   assert.equal(modeStep?.kind, 'select');
