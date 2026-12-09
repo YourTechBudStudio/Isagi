@@ -44,7 +44,7 @@ Fast start, soft landing—responsive at contact, gentle on arrival. Tokens and 
 
 - **Shell and surfaces use expo-out with zero overshoot.** Use `cubic-bezier(0.16, 1, 0.3, 1)` for panels, modals, drawers, palettes, highlights, and layout transitions. Scale duration with deliberateness: micro-interactions (`80–120ms`), tooltips and dropdowns (`150–200ms`), panels and palettes (`280–350ms`), room-scale transitions (`500–800ms`).
 - **Morph continuously instead of reflowing.** Expanding a palette or revealing controls should animate as one continuous surface on the expo-out curve rather than remounting.
-- **Craft micro-springs are for small tactile objects only.** Small physical-feeling miniatures (icon tiles, stacked cards, collapsed stack peeks) may use a single bounded settle (~5–7% lift, ~1.5–4% settle, no wobble or repeated bounce) so direct manipulation feels alive. Always snap cleanly to resting poses under `prefers-reduced-motion`. *Anchors: `CRAFT_SETTLE` and `trailingStackTransition` in `apps/web/src/lib/motion.ts`.*
+- **Craft micro-springs are for small tactile objects only.** Small physical-feeling miniatures (icon tiles, stacked cards, collapsed stack peeks) may use a single bounded settle (~5–7% lift, ~1.5–4% settle, no wobble or repeated bounce) so direct manipulation feels alive. Always snap cleanly to resting poses under `prefers-reduced-motion`. *Anchors: `CRAFT_SETTLE` and `worktreeStackFoldTransition` in `apps/web/src/lib/motion.ts`.*
 - **Choreograph sparingly.** One orchestrated entrance on a hero or view beats scattered twitching across the page.
 
 ## Layout & atmosphere

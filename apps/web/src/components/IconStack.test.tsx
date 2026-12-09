@@ -56,9 +56,10 @@ describe('ToolIconTile', () => {
     }
   });
 
-  it('draws the terminal from tile tokens, with no hex of its own', () => {
+  it('draws the terminal as a monochrome prompt from tile ink, with no hex of its own', () => {
     const markup = renderToStaticMarkup(<ToolIconTile tool="terminal" />);
-    assert.match(markup, /var\(--tile-terminal-bezel\)/);
+    assert.match(markup, /text-\(--tile-ink\)/);
+    assert.match(markup, /stroke="currentColor"/);
     assert.doesNotMatch(markup, /#[0-9a-fA-F]{6}/);
   });
 });

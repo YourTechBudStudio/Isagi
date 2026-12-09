@@ -250,17 +250,6 @@
   --tile-border-back: rgb(202 211 245 / 0.12);
   --tile-shadow: 0 1px 2px rgb(10 12 20 / 0.26);
   --tile-shadow-back: 0 0.5px 1px rgb(10 12 20 / 0.18);
-  /* The terminal mark is a miniature dark-bezel terminal in both themes, so
-     most tokens stay here and Latte inherits them; only the bezel line steps
-     up slightly on dark tiles so the bezel stays crisp. */
-  --tile-terminal-bezel: #181b28; /* hand-tuned dark bezel, near crust */
-  --tile-terminal-bezel-line: #494d64; /* surface1 */
-  --tile-terminal-titlebar-line: #2d334d;
-  --tile-terminal-light-red: #ed8796;
-  --tile-terminal-light-amber: #eed49f;
-  --tile-terminal-light-green: #a6da95;
-  --tile-terminal-prompt: #a6da95;
-  --tile-terminal-cursor: #91d7e3;
 }
 
 /* Catppuccin Latte, mapped onto the same roles as the Macchiato tokens above. */
@@ -313,7 +302,6 @@
   --tile-border-back: rgb(76 79 105 / 0.15);
   --tile-shadow: 0 1px 2px rgb(76 79 105 / 0.12);
   --tile-shadow-back: 0 0.5px 1px rgb(76 79 105 / 0.09);
-  --tile-terminal-bezel-line: #3b4261; /* hand-tuned dark bezel rim */
 }
 
 html,

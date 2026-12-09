@@ -9,8 +9,8 @@ import { TOOL_LABELS, type ToolIconId } from '../lib/workspace/surface-presentat
  * Brand-asset exception to the token rule: the Claude, Codex, Pi and Antigravity
  * marks are third-party identities whose colours are part of the mark, so their
  * hex stays here rather than in `styles.css`. Monochrome marks (OpenCode,
- * code-server) draw in `currentColor`, which the tile sets to `--tile-ink`, and
- * the bespoke terminal mark reads `--tile-terminal-*` tokens.
+ * code-server, terminal) draw in `currentColor`, which the tile sets to
+ * `--tile-ink`.
  */
 
 /** Optical glyph size inside a 20px tile: wide marks sit a touch larger to match weight. */
@@ -20,7 +20,7 @@ const GLYPH_SIZE: Record<ToolIconId, number> = {
   antigravity: 13,
   opencode: 13,
   pi: 13,
-  terminal: 15,
+  terminal: 14,
   code_server: 14,
 };
 
@@ -313,39 +313,23 @@ function CodeServerMark() {
   );
 }
 
-/** Isagi's own miniature dark-bezel terminal with a `>_` prompt. */
+/** Bare `>_` prompt on the standard tile, inheriting `--tile-ink` across themes. */
 function TerminalMark() {
   return (
     <svg viewBox="0 0 24 24" fill="none" className={SVG_CLASS}>
-      <rect
-        style={{ fill: 'var(--tile-terminal-bezel)', stroke: 'var(--tile-terminal-bezel-line)' }}
-        x="2"
-        y="3.5"
-        width="20"
-        height="17"
-        rx="3.5"
-        strokeWidth="1.2"
-      />
       <path
-        style={{ stroke: 'var(--tile-terminal-titlebar-line)' }}
-        d="M2 7.5h20"
-        strokeWidth="1"
-      />
-      <circle style={{ fill: 'var(--tile-terminal-light-red)' }} cx="5.2" cy="5.5" r="0.85" />
-      <circle style={{ fill: 'var(--tile-terminal-light-amber)' }} cx="7.7" cy="5.5" r="0.85" />
-      <circle style={{ fill: 'var(--tile-terminal-light-green)' }} cx="10.2" cy="5.5" r="0.85" />
-      <path
-        style={{ stroke: 'var(--tile-terminal-prompt)' }}
-        d="M6.5 11.4l3.1 2.6-3.1 2.6"
-        strokeWidth="2"
+        d="M4.5 7.2L10.6 12L4.5 16.8"
+        stroke="currentColor"
+        strokeWidth="2.7"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
       <path
-        style={{ stroke: 'var(--tile-terminal-cursor)' }}
-        d="M12.2 16.6h5.2"
-        strokeWidth="2"
+        d="M12.6 16.8H19.5"
+        stroke="currentColor"
+        strokeWidth="2.7"
         strokeLinecap="round"
+        opacity="0.72"
       />
     </svg>
   );

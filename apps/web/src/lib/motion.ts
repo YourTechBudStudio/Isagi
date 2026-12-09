@@ -44,10 +44,10 @@ export const CRAFT_SETTLE = {
 } as const;
 
 /**
- * A collapsed worktree's trailing stack: folds gently down and out on expand,
+ * A collapsed worktree's icon stack: folds gently down and out on expand,
  * springs back in on collapse with a small bounded overshoot.
  */
-export const trailingStackTransition: Transition = {
+export const worktreeStackFoldTransition: Transition = {
   scale: { duration: 0.42, ease: [0.22, 1.12, 0.36, 1] },
   y: { duration: 0.42, ease: [0.22, 1.12, 0.36, 1] },
   opacity: { duration: 0.26, ease: EASE_EXPO },

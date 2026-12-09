@@ -9,8 +9,8 @@ import { surfaceActionsCopy, worktreeActionsCopy } from '../../copy/index.js';
 import {
   EASE_EXPO,
   surfaceTransition,
-  trailingStackTransition,
   uiTransition,
+  worktreeStackFoldTransition,
 } from '../../lib/motion.js';
 import {
   useCommandDispatcher,
@@ -120,9 +120,10 @@ export function WorktreeBlock({
             transition={surfaceTransition}
             className="overflow-hidden"
           >
+            {/* `ml-5.5` (22px) + half `border-l-2` (1px) = 23px, matching `px-2.5` (10px) + half `w-6.5` (13px) so the spine centers under the left slot. */}
             <div
               data-drag-scope={scopeKey(surfaceScope)}
-              className="my-1 ml-5 flex flex-col gap-0.5 border-l-2 border-blue/50 pl-2.75"
+              className="my-1 ml-5.5 flex flex-col gap-0.5 border-l-2 border-blue/50 pl-2.75"
             >
               {/* A removed surface collapses on its own; siblings below reflow
                   up while siblings above hold still. */}
@@ -290,11 +291,13 @@ function SurfaceRow({
  * padding lives here rather than on the button, which is what lets the preview
  * render it at the same density inside the overlay's card.
  *
- * One line: the attention dot and title stay pinned on the left. A collapsed
- * worktree carries its tools as a trailing stack; expanding folds the stack
- * away (its slot stays, so the title never shifts) because the surface rows
- * below now show the same tools individually. A worktree with no surfaces
- * shows no trailing stack at all.
+ * One line: a fixed-width left slot holds the worktree's status and tools so
+ * titles stay aligned down the rail. A collapsed worktree with surfaces shows
+ * its tools as an `IconStack` wearing the corner attention badge (shown for
+ * any non-idle state, omitted when idle); expanding folds the stack away to
+ * reveal the centered inline `AttentionDot` crowning the blue vertical spine,
+ * because the surface rows below now show the tools individually. A worktree
+ * with no surfaces renders only the centered inline `AttentionDot`.
  */
 export function WorktreeRowBody({
   worktree,
@@ -309,28 +312,46 @@ export function WorktreeRowBody({
 }) {
   return (
     <div className="flex w-full items-center gap-2.5 px-2.5 py-2">
-      <AttentionDot state={worktree.attention} />
+      <span className="relative -my-1 grid h-6 w-6.5 flex-none place-items-center">
+        {stack.length > 0 ? (
+          <>
+            <motion.span
+              aria-hidden={active ? true : undefined}
+              data-worktree-stack={active ? 'folded' : 'shown'}
+              initial={false}
+              animate={active ? { opacity: 0, y: 7, scale: 0.68 } : { opacity: 1, y: 0, scale: 1 }}
+              transition={worktreeStackFoldTransition}
+              style={{ transformOrigin: 'center bottom' }}
+              className={`col-start-1 row-start-1 flex ${active ? 'pointer-events-none' : ''}`}
+            >
+              {/* While expanded the stack is invisible, so it holds still rather than replaying focus swaps. */}
+              <IconStack
+                items={stack}
+                attention={worktree.attention}
+                showAttentionBadge
+                animated={animated && !active}
+              />
+            </motion.span>
+            <motion.span
+              aria-hidden={!active ? true : undefined}
+              data-worktree-dot={active ? 'shown' : 'folded'}
+              initial={false}
+              animate={active ? { opacity: 1, y: 0, scale: 1 } : { opacity: 0, y: -4, scale: 0.72 }}
+              transition={uiTransition}
+              className={`col-start-1 row-start-1 grid place-items-center ${active ? '' : 'pointer-events-none'}`}
+            >
+              <AttentionDot state={worktree.attention} />
+            </motion.span>
+          </>
+        ) : (
+          <AttentionDot state={worktree.attention} />
+        )}
+      </span>
       <span
         className={`min-w-0 flex-1 truncate text-[13px] ${active ? 'font-semibold text-fg' : 'font-medium text-fg-muted'}`}
       >
         {worktree.title}
       </span>
-      {/* A worktree with no surfaces has no tools to show; a dashed placeholder
-          on every such row would only add noise down the rail. */}
-      {stack.length > 0 ? (
-        <motion.span
-          aria-hidden={active ? true : undefined}
-          data-trailing-stack={active ? 'folded' : 'shown'}
-          initial={false}
-          animate={active ? { opacity: 0, y: 7, scale: 0.68 } : { opacity: 1, y: 0, scale: 1 }}
-          transition={trailingStackTransition}
-          style={{ transformOrigin: 'center right' }}
-          className="-my-1 flex flex-none"
-        >
-          {/* While expanded the stack is invisible, so it holds still rather than replaying focus swaps. */}
-          <IconStack items={stack} animated={animated && !active} />
-        </motion.span>
-      ) : null}
     </div>
   );
 }
