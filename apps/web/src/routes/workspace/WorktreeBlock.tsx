@@ -4,8 +4,14 @@ import { AnimatePresence, motion } from 'motion/react';
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { ContextMenu } from '../../components/ContextMenu.js';
 import type { ContextMenuItem } from '../../components/ContextMenu.js';
+import { IconStack } from '../../components/IconStack.js';
 import { surfaceActionsCopy, worktreeActionsCopy } from '../../copy/index.js';
-import { EASE_EXPO, surfaceTransition, uiTransition } from '../../lib/motion.js';
+import {
+  EASE_EXPO,
+  surfaceTransition,
+  trailingStackTransition,
+  uiTransition,
+} from '../../lib/motion.js';
 import {
   useCommandDispatcher,
   useDispatchedCommandErrorHandler,
@@ -20,8 +26,8 @@ import {
   useRunDelete,
 } from '../../lib/workspace/pending-deletes.js';
 import { scopeKey, type RailOrderScope } from '../../lib/workspace/rail-order.js';
-import { worktreeSubtitle } from '../../lib/workspace/selectors.js';
-import { surfaceSummaryIcon } from '../../lib/workspace/surface-presentation.js';
+import { surfaceStack, useStackRecency, worktreeStack } from '../../lib/workspace/stack-mru.js';
+import type { StackItem } from '../../lib/workspace/surface-presentation.js';
 import type { Worktree, Surface } from '../../lib/workspace/types.js';
 import { useRailDragLayer } from './rail-drag-context.js';
 import { RailOrderNotice } from './RailOrderNotice.js';
@@ -60,6 +66,7 @@ export function WorktreeBlock({
   const dispatchCommand = useCommandDispatcher();
   const onDispatchError = useDispatchedCommandErrorHandler();
   const rail = useRailDragLayer();
+  const recency = useStackRecency();
   const surfaceScope: RailOrderScope = { kind: 'surfaces', worktreeId: worktree.id };
 
   const dispatchWorktreeCommand = (commandId: WorktreeMenuCommandId) => {
@@ -94,7 +101,12 @@ export function WorktreeBlock({
           aria-current={active ? 'true' : undefined}
           className="block w-full rounded-sm text-left transition duration-micro ease-expo hover:bg-line/14 focus-visible:bg-line/14 focus-visible:outline-none"
         >
-          <WorktreeRowBody worktree={worktree} active={active} />
+          <WorktreeRowBody
+            worktree={worktree}
+            active={active}
+            stack={worktreeStack(worktree, recency)}
+            animated
+          />
         </button>
       </ContextMenu>
 
@@ -129,7 +141,11 @@ export function WorktreeBlock({
                     <RailOrderNotice scope={surfaceScope} id={surface.id} />
                     <div
                       {...rail.sourceProps(surfaceScope, surface.id, () => (
-                        <SurfaceRowBody surface={surface} active={false} />
+                        <SurfaceRowBody
+                          surface={surface}
+                          stack={surfaceStack(surface, recency)}
+                          active={false}
+                        />
                       ))}
                       className={`cursor-grab ${rail.draggedClass(surfaceScope, surface.id)}`}
                     >
@@ -137,6 +153,7 @@ export function WorktreeBlock({
                         <SurfaceRow
                           worktreeId={worktree.id}
                           surface={surface}
+                          stack={surfaceStack(surface, recency)}
                           active={surface.id === activeSurfaceId}
                           pillId={`surface-pill-${worktree.id}`}
                           onSelect={() => onSelectSurface(worktree.id, surface.id)}
@@ -181,12 +198,14 @@ const worktreeMenuItemPresentation = {
 function SurfaceRow({
   worktreeId,
   surface,
+  stack,
   active,
   pillId,
   onSelect,
 }: {
   worktreeId: number;
   surface: Surface;
+  stack: readonly StackItem[];
   active: boolean;
   pillId: string;
   onSelect: () => void;
@@ -256,7 +275,7 @@ function SurfaceRow({
             className="absolute inset-0 rounded-lg bg-tint/8"
           />
         )}
-        <SurfaceRowContent surface={surface} active={active} />
+        <SurfaceRowContent surface={surface} stack={stack} active={active} animated />
       </button>
     </ContextMenu>
   );
@@ -270,21 +289,48 @@ function SurfaceRow({
  * preview can never put a second copy of a control on screen. The row's own
  * padding lives here rather than on the button, which is what lets the preview
  * render it at the same density inside the overlay's card.
+ *
+ * One line: the attention dot and title stay pinned on the left. A collapsed
+ * worktree carries its tools as a trailing stack; expanding folds the stack
+ * away (its slot stays, so the title never shifts) because the surface rows
+ * below now show the same tools individually. A worktree with no surfaces
+ * shows no trailing stack at all.
  */
-export function WorktreeRowBody({ worktree, active }: { worktree: Worktree; active: boolean }) {
+export function WorktreeRowBody({
+  worktree,
+  active,
+  stack,
+  animated = false,
+}: {
+  worktree: Worktree;
+  active: boolean;
+  stack: readonly StackItem[];
+  animated?: boolean;
+}) {
   return (
     <div className="flex w-full items-center gap-2.5 px-2.5 py-2">
       <AttentionDot state={worktree.attention} />
-      <span className="min-w-0 flex-1">
-        <span
-          className={`block truncate text-[13px] ${active ? 'font-semibold text-fg' : 'font-medium text-fg-muted'}`}
-        >
-          {worktree.title}
-        </span>
-        <span className="mt-0.5 block truncate font-mono text-[10.5px] text-fg-subtle">
-          {worktreeSubtitle(worktree)}
-        </span>
+      <span
+        className={`min-w-0 flex-1 truncate text-[13px] ${active ? 'font-semibold text-fg' : 'font-medium text-fg-muted'}`}
+      >
+        {worktree.title}
       </span>
+      {/* A worktree with no surfaces has no tools to show; a dashed placeholder
+          on every such row would only add noise down the rail. */}
+      {stack.length > 0 ? (
+        <motion.span
+          aria-hidden={active ? true : undefined}
+          data-trailing-stack={active ? 'folded' : 'shown'}
+          initial={false}
+          animate={active ? { opacity: 0, y: 7, scale: 0.68 } : { opacity: 1, y: 0, scale: 1 }}
+          transition={trailingStackTransition}
+          style={{ transformOrigin: 'center right' }}
+          className="-my-1 flex flex-none"
+        >
+          {/* While expanded the stack is invisible, so it holds still rather than replaying focus swaps. */}
+          <IconStack items={stack} animated={animated && !active} />
+        </motion.span>
+      ) : null}
     </div>
   );
 }
@@ -293,25 +339,46 @@ export function WorktreeRowBody({ worktree, active }: { worktree: Worktree; acti
  * A surface row as the travelling drag preview renders it: the same content and
  * density as the real row, without the button, the menu, or the shared-layout
  * lift that marks the *selected* surface. Duplicating that `layoutId` would give
- * Motion two elements claiming one identity while the preview is on screen.
+ * Motion two elements claiming one identity while the preview is on screen. Its
+ * stack is static, so a drag never sets off a focus-swap animation.
  */
-export function SurfaceRowBody({ surface, active }: { surface: Surface; active: boolean }) {
+export function SurfaceRowBody({
+  surface,
+  stack,
+  active,
+}: {
+  surface: Surface;
+  stack: readonly StackItem[];
+  active: boolean;
+}) {
   return (
     <div className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-fg-muted">
-      <SurfaceRowContent surface={surface} active={active} />
+      <SurfaceRowContent surface={surface} stack={stack} active={active} animated={false} />
     </div>
   );
 }
 
-function SurfaceRowContent({ surface, active }: { surface: Surface; active: boolean }) {
-  const Icon = surfaceSummaryIcon(surface.paneKinds);
+function SurfaceRowContent({
+  surface,
+  stack,
+  active,
+  animated,
+}: {
+  surface: Surface;
+  stack: readonly StackItem[];
+  active: boolean;
+  animated: boolean;
+}) {
   return (
     <>
-      <span className="relative z-10">
-        <AttentionDot state={surface.attention ?? 'idle'} />
-      </span>
-      <Icon size={14} className={`relative z-10 ${active ? 'text-fg' : 'text-fg-subtle'}`} />
-      <span className="relative z-10 truncate">{surface.title}</span>
+      <IconStack
+        items={stack}
+        attention={surface.attention}
+        showAttentionBadge
+        animated={animated}
+        className="relative z-10 -my-1"
+      />
+      <span className={`relative z-10 truncate ${active ? 'text-fg' : ''}`}>{surface.title}</span>
     </>
   );
 }

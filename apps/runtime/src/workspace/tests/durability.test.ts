@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { eq } from 'drizzle-orm';
 import { Effect, Schema, type Layer } from 'effect';
 
 import { workspaceSnapshotSchema } from '@isagi/shared/contracts';
 
 import { SurfaceService } from '../../environment/index.js';
 import {
+  agentSessions,
   surfacePanes,
   worktreeEnvironmentStates,
   worktreeSurfaces,
@@ -407,13 +409,17 @@ test('a folder project, its environment, surfaces, panes, and focus survive loss
       ],
     );
 
-    // `paneKinds` lists only panes with a bound session, and this test binds
+    // `panes` lists only panes with a bound session, and this test binds
     // none — sessions are `session-restore.test.ts`'s subject. Pinning the
     // empty projection keeps that boundary honest; the panes themselves are
     // asserted as rows below, which is where their survival actually shows.
     assert.deepEqual(
-      environment.surfaces.map((surface) => surface.paneKinds),
+      environment.surfaces.map((surface) => surface.panes),
       [[], [], []],
+    );
+    assert.deepEqual(
+      environment.surfaces.map((surface) => surface.activePaneId),
+      [null, null, null],
     );
     assert.equal(paneRows.length, 4);
     assert.deepEqual(
@@ -425,5 +431,108 @@ test('a folder project, its environment, surfaces, panes, and focus survive loss
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
     fixtures.cleanup();
+  }
+});
+
+test('workspace snapshots join bound pane summaries with agent harnesses and exclude unbound or dangling panes', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-snapshot-panes-'));
+
+  try {
+    const setup = await inFreshScope(
+      dataRoot,
+      Effect.gen(function* () {
+        const repository = yield* ProjectRepository;
+        const surfaces = yield* SurfaceService;
+        const surfaceRepository = yield* SurfaceRepository;
+        const database = yield* RuntimeDatabase;
+
+        const project = yield* repository.createProject({
+          name: 'alpha',
+          rootPath: '/repo/alpha',
+          kind: 'git',
+        });
+        yield* repository.reconcileProjectWorktrees({
+          projectId: project.id,
+          discovered: [{ path: '/repo/alpha', branch: 'main', head: 'aaa0001' }],
+        });
+        const [worktree] = yield* repository.listWorktrees;
+        assert.ok(worktree);
+
+        const created = yield* surfaces.createSinglePaneSurface({
+          worktreeId: worktree.id,
+          titleBase: 'Agent',
+        });
+        const terminalPaneId = yield* addPaneToSurface(created.surfaceId);
+        const editorPaneId = yield* addPaneToSurface(created.surfaceId);
+        const danglingAgentPaneId = yield* addPaneToSurface(created.surfaceId);
+        const unboundPaneId = yield* addPaneToSurface(created.surfaceId);
+
+        const now = new Date().toISOString();
+        const agentSession = yield* database.use('test_insert_agent_session', (db) =>
+          db
+            .insert(agentSessions)
+            .values({
+              worktreeId: worktree.id,
+              harness: 'claude',
+              cwd: worktree.path,
+              activePtyProcessId: null,
+              createdAt: now,
+              updatedAt: now,
+              lastSeenAt: null,
+            })
+            .returning({ id: agentSessions.id })
+            .get(),
+        );
+
+        yield* surfaceRepository.setPaneSession({
+          paneId: created.paneId,
+          sessionKind: 'agent_session',
+          sessionId: agentSession.id,
+        });
+        yield* surfaceRepository.setPaneSession({
+          paneId: terminalPaneId,
+          sessionKind: 'terminal_session',
+          sessionId: 10,
+        });
+        yield* database.use('test_bind_editor_and_dangling_agent', (db) => {
+          db.update(surfacePanes)
+            .set({ sessionKind: 'editor_context', sessionId: 20 })
+            .where(eq(surfacePanes.id, editorPaneId))
+            .run();
+          db.update(surfacePanes)
+            .set({ sessionKind: 'agent_session', sessionId: 999999 })
+            .where(eq(surfacePanes.id, danglingAgentPaneId))
+            .run();
+        });
+        yield* surfaces.setWorktreeEnvironmentFocus({
+          worktreeId: worktree.id,
+          focus: { activeSurfaceId: created.surfaceId, activePaneId: terminalPaneId },
+        });
+
+        return {
+          surfaceId: created.surfaceId,
+          agentPaneId: created.paneId,
+          terminalPaneId,
+          editorPaneId,
+          unboundPaneId,
+        };
+      }),
+    );
+
+    const snapshot = await inFreshScope(dataRoot, readSnapshot());
+    const surface = snapshot.projects[0]?.worktrees[0]?.surfaces[0];
+    assert.deepEqual(surface, {
+      id: setup.surfaceId,
+      title: 'Agent',
+      activePaneId: setup.terminalPaneId,
+      panes: [
+        { id: setup.agentPaneId, kind: 'agent_session', harness: 'claude' },
+        { id: setup.terminalPaneId, kind: 'terminal_session' },
+        { id: setup.editorPaneId, kind: 'editor_context' },
+      ],
+    });
+    assert.doesNotThrow(() => Schema.decodeUnknownSync(workspaceSnapshotSchema)(snapshot));
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
   }
 });

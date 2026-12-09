@@ -105,7 +105,13 @@ function buildWorktreeSnapshot(
     surfaces: worktreeSurfaces.map((surface) => ({
       id: surface.id,
       title: surface.title,
-      paneKinds: [...surface.paneKinds],
+      activePaneId:
+        focus?.activeSurfaceId === surface.id &&
+        focus.activePaneId !== null &&
+        surface.panes.some((pane) => pane.id === focus.activePaneId)
+          ? focus.activePaneId
+          : null,
+      panes: [...surface.panes],
     })),
     activeSurfaceId: worktreeSurfaces.some((surface) => surface.id === focus?.activeSurfaceId)
       ? (focus?.activeSurfaceId ?? null)

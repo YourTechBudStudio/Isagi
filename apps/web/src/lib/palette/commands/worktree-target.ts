@@ -34,5 +34,5 @@ export function emptySurfaceIdFromValues(values: ArgValues, ctx: PaletteContext)
     return null;
   }
   const surface = ctx.activeSurface;
-  return surface && surface.paneKinds.length === 0 ? surface.id : null;
+  return surface && surface.panes.length === 0 ? surface.id : null;
 }

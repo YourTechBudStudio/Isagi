@@ -22,7 +22,7 @@ import { useAppRun } from '../../lib/state/registry.js';
 import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
-import { paneSessionIcon } from '../../lib/workspace/surface-presentation.js';
+import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
 import { PaneFrame } from './PaneFrame.js';
 import { PanePrompt } from './PanePrompt.js';
 import { usePaneChromeActions } from './usePaneChromeActions.js';
@@ -110,7 +110,7 @@ export function FluidcastFailurePane({
     <PaneFrame
       sectionRef={shellRef}
       title={pane.title}
-      icon={paneSessionIcon(pane.session?.kind)}
+      tool={paneToolIconId(pane.session)}
       attention={attention}
       statusLabel={fluidcastCopy.failure.statusLabel}
       focused={focused}

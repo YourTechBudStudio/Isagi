@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
 import { positiveInteger } from '../scalars.js';
-import { paneSessionKindSchema } from '../surfaces/types.js';
+import { agentHarnessSchema } from '../surfaces/types.js';
 
 export const projectStatusSchema = Schema.Literals(['present', 'missing']);
 
@@ -12,10 +12,33 @@ export const projectStatusSchema = Schema.Literals(['present', 'missing']);
  * never rewritten, so every consumer can treat it as a stable project fact.
  */
 export const projectKindSchema = Schema.Literals(['git', 'folder']);
+
+export const surfacePaneSummarySchema = Schema.Union([
+  Schema.Struct({
+    id: positiveInteger,
+    kind: Schema.Literal('agent_session'),
+    harness: agentHarnessSchema,
+  }),
+  Schema.Struct({
+    id: positiveInteger,
+    kind: Schema.Literal('terminal_session'),
+  }),
+  Schema.Struct({
+    id: positiveInteger,
+    kind: Schema.Literal('editor_context'),
+  }),
+]);
+
 export const surfaceSchema = Schema.Struct({
   id: positiveInteger,
   title: Schema.String,
-  paneKinds: Schema.Array(paneSessionKindSchema),
+  /**
+   * Mirrors the worktree's persisted environment focus row, so it is non-null only on the
+   * worktree's active surface when that focused pane is present in `panes` (matching
+   * `surfaceDetailSchema.activePaneId`). Non-active surfaces report `null` across restarts.
+   */
+  activePaneId: Schema.NullOr(positiveInteger),
+  panes: Schema.Array(surfacePaneSummarySchema),
 });
 
 export const worktreeSchema = Schema.Struct({
@@ -167,4 +190,5 @@ export type ReconciliationFinding = typeof reconciliationFindingSchema.Type;
 export type Project = typeof projectSchema.Type;
 export type Worktree = typeof worktreeSchema.Type;
 export type ActiveContext = typeof activeContextSchema.Type;
+export type SurfacePaneSummary = typeof surfacePaneSummarySchema.Type;
 export type WorkspaceSurfaceMetadata = typeof surfaceSchema.Type;

@@ -306,7 +306,8 @@ function worktree(
         {
           id: options.surface[0],
           title: options.surface[1],
-          paneKinds: ['terminal_session' as const],
+          activePaneId: null,
+          panes: [{ id: options.surface[0] * 10 + 1, kind: 'terminal_session' as const }],
         },
       ]
     : [];

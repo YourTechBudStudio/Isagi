@@ -17,7 +17,7 @@ export function surfaceMetadataRow(row: WorktreeSurfaceRecord): SurfaceMetadataR
     id: row.id,
     worktreeId: row.worktreeId,
     title: row.title,
-    paneKinds: [],
+    panes: [],
     sortOrder: row.sortOrder,
   };
 }

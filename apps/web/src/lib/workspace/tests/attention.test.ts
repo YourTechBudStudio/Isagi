@@ -101,7 +101,13 @@ test('a mixed agent and terminal surface still contributes to worktree attention
           ...worktree,
           surfaces: worktree.surfaces.map((surface) =>
             surface.id === 101
-              ? { ...surface, paneKinds: ['agent_session', 'terminal_session'] }
+              ? {
+                  ...surface,
+                  panes: [
+                    { id: 1011, kind: 'agent_session', harness: 'pi' },
+                    { id: 1012, kind: 'terminal_session' },
+                  ],
+                }
               : surface,
           ),
         })),
@@ -328,8 +334,20 @@ function projectFixture(): Project {
         parked: false,
         attention: 'idle',
         surfaces: [
-          { id: 101, title: 'Pi', paneKinds: ['agent_session'], attention: 'idle' },
-          { id: 102, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+          {
+            id: 101,
+            title: 'Pi',
+            activePaneId: null,
+            panes: [{ id: 1011, kind: 'agent_session', harness: 'pi' }],
+            attention: 'idle',
+          },
+          {
+            id: 102,
+            title: 'Terminal',
+            activePaneId: null,
+            panes: [{ id: 1021, kind: 'terminal_session' }],
+            attention: 'idle',
+          },
         ],
         activeSurfaceId: null,
       },

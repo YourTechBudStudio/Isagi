@@ -554,7 +554,19 @@ function commitPersistedEnvironmentFocus(
         worktrees: project.worktrees.map((worktree) =>
           worktree.id === input.worktreeId &&
           worktree.surfaces.some((surface) => surface.id === input.surfaceId)
-            ? { ...worktree, activeSurfaceId: input.surfaceId }
+            ? {
+                ...worktree,
+                activeSurfaceId: input.surfaceId,
+                surfaces: worktree.surfaces.map((surface) => ({
+                  ...surface,
+                  activePaneId:
+                    surface.id === input.surfaceId &&
+                    input.activePaneId !== null &&
+                    surface.panes.some((pane) => pane.id === input.activePaneId)
+                      ? input.activePaneId
+                      : null,
+                })),
+              }
             : worktree,
         ),
       };

@@ -156,7 +156,12 @@ function openEditorFor(snapshot: WorkspaceSnapshot, worktreeId: number) {
                 ...candidate,
                 surfaces: [
                   ...candidate.surfaces,
-                  { id: surfaceId, title: 'editor', paneKinds: ['editor_context' as const] },
+                  {
+                    id: surfaceId,
+                    title: 'editor',
+                    activePaneId: null,
+                    panes: [{ id: surfaceId * 10 + 1, kind: 'editor_context' as const }],
+                  },
                 ],
               }
             : candidate,

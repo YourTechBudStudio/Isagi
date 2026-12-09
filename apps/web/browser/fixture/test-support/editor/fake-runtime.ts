@@ -307,7 +307,14 @@ function workspaceSnapshot(): WorkspaceSnapshot {
             isRoot: false,
             parked: false,
             activeSurfaceId: SURFACE_ID,
-            surfaces: [{ id: SURFACE_ID, title: 'Editor', paneKinds: ['editor_context'] }],
+            surfaces: [
+              {
+                id: SURFACE_ID,
+                title: 'Editor',
+                activePaneId: 1,
+                panes: [{ id: 1, kind: 'editor_context' }],
+              },
+            ],
           },
         ],
       },

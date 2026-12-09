@@ -1,20 +1,20 @@
 import type { ReactNode, Ref } from 'react';
 
-import { AttentionDot } from '../../components/AttentionDot.js';
-import type { IconType } from '../../lib/icon.js';
+import { IconStack } from '../../components/IconStack.js';
+import type { ToolIconId } from '../../lib/workspace/surface-presentation.js';
 import type { AttentionState } from '../../lib/workspace/types.js';
 import type { WithPaneMenu } from './usePaneMenu.js';
 
 /**
  * The chrome every PTY-style pane shares, whatever its body holds: the section root and its focus
- * border, the header (icon, attention dot, title, status label) inside the pane menu, an optional
+ * border, the header (tool tile with its corner attention badge, title, status label) inside the pane menu, an optional
  * notice bar, and the floating action cluster. One implementation, so a terminal pane and a
  * Fluidcast pane cannot drift.
  */
 export function PaneFrame({
   sectionRef,
   title,
-  icon: Icon,
+  tool,
   attention,
   statusLabel,
   notice = null,
@@ -29,7 +29,8 @@ export function PaneFrame({
 }: {
   readonly sectionRef: Ref<HTMLElement>;
   readonly title: string;
-  readonly icon: IconType;
+  /** The pane's tool identity; `null` for an unbound pane, which shows the dashed empty tile. */
+  readonly tool: ToolIconId | null;
   readonly attention: AttentionState;
   readonly statusLabel: string;
   readonly notice?: string | null;
@@ -58,8 +59,13 @@ export function PaneFrame({
     >
       {withPaneMenu(
         <div className="flex min-h-9 items-center gap-2 border-b border-line/15 px-3 py-2">
-          <Icon size={13} className="text-fg-subtle" />
-          <AttentionDot state={attention} />
+          <IconStack
+            size="tile"
+            items={tool ? [{ id: 0, tool }] : []}
+            attention={attention}
+            showAttentionBadge
+            animated={false}
+          />
           <span className="truncate font-mono text-[11.5px] text-fg-muted">{title}</span>
           <span className="ml-auto truncate font-mono text-[10.5px] text-fg-subtle">
             {statusLabel}

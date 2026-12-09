@@ -1,4 +1,9 @@
-import type { ControlPlaneSnapshot, WorkspaceSnapshot } from '@isagi/shared/contracts';
+import type {
+  AgentHarness,
+  ControlPlaneSnapshot,
+  SurfacePaneSummary,
+  WorkspaceSnapshot,
+} from '@isagi/shared/contracts';
 
 /**
  * The workspace the fixture's fake runtime serves.
@@ -10,6 +15,9 @@ import type { ControlPlaneSnapshot, WorkspaceSnapshot } from '@isagi/shared/cont
  * four surfaces, a second present project with its own non-root worktrees, a
  * third short one to prove a project can be dropped at either end, and a
  * Disconnected section to hover illegally.
+ *
+ * Surfaces carry mixed tools so the rail's icon stacks have something to show:
+ * a lone terminal, 2-, 3- and 4-pane mixes, and a duplicate-harness split.
  *
  * All names, paths and branches are invented. Nothing here is real workspace
  * data and nothing here is loaded from a runtime.
@@ -25,16 +33,24 @@ export const FIXTURE_SNAPSHOT: WorkspaceSnapshot = {
       worktrees: [
         worktree(11, 1, 'main', '/work/isagi', 'main', { isRoot: true, surfaces: [['shell']] }),
         worktree(12, 1, 'rail drag reordering', '/work/.isagi/wt/rail-drag', 'feat/rail-drag', {
-          surfaces: [['plan review'], ['fixture'], ['pnpm check'], ['scratch']],
+          surfaces: [
+            ['plan review', ['claude', 'antigravity', 'terminal']],
+            ['fixture', ['codex', 'code_server', 'pi', 'opencode']],
+            ['pnpm check'],
+            ['scratch', ['claude', 'claude']],
+          ],
         }),
         worktree(13, 1, 'update footer polish', '/work/.isagi/wt/update-footer', 'fix/footer', {
-          surfaces: [['agent']],
+          surfaces: [['agent', ['codex', 'terminal']]],
         }),
         worktree(14, 1, 'linux packaging', '/work/.isagi/wt/linux-pkg', 'fix/linux-icons', {
           parked: true,
         }),
         worktree(15, 1, 'harness ledger', '/work/.isagi/wt/harness-ledger', 'feat/ledger', {
-          surfaces: [['agent']],
+          surfaces: [
+            ['agent', ['pi']],
+            ['review', ['opencode', 'antigravity']],
+          ],
         }),
       ],
     },
@@ -113,15 +129,23 @@ function worktree(
   options: {
     isRoot?: boolean;
     parked?: boolean;
-    /** Surface titles, in display order. Ids are derived as `<worktreeId><n>`. */
-    surfaces?: readonly (readonly [string])[];
+    /**
+     * Surface titles, in display order, each with its panes' tools (a lone
+     * terminal when omitted). Surface ids are `<worktreeId><n>`, pane ids
+     * `<surfaceId><n>`.
+     */
+    surfaces?: readonly (readonly [string, (readonly FixtureTool[])?])[];
   } = {},
 ): WorkspaceSnapshot['projects'][number]['worktrees'][number] {
-  const surfaces = (options.surfaces ?? []).map(([surfaceTitle], index) => ({
-    id: id * 10 + index + 1,
-    title: surfaceTitle,
-    paneKinds: ['terminal_session' as const],
-  }));
+  const surfaces = (options.surfaces ?? []).map(([surfaceTitle, tools = ['terminal']], index) => {
+    const surfaceId = id * 10 + index + 1;
+    return {
+      id: surfaceId,
+      title: surfaceTitle,
+      activePaneId: null,
+      panes: tools.map((tool, paneIndex) => pane(surfaceId * 10 + paneIndex + 1, tool)),
+    };
+  });
   return {
     id,
     projectId,
@@ -134,4 +158,17 @@ function worktree(
     surfaces,
     activeSurfaceId: surfaces[0]?.id ?? null,
   };
+}
+
+type FixtureTool = AgentHarness | 'terminal' | 'code_server';
+
+function pane(id: number, tool: FixtureTool): SurfacePaneSummary {
+  switch (tool) {
+    case 'terminal':
+      return { id, kind: 'terminal_session' };
+    case 'code_server':
+      return { id, kind: 'editor_context' };
+    default:
+      return { id, kind: 'agent_session', harness: tool };
+  }
 }

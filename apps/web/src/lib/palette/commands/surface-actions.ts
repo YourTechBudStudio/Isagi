@@ -254,7 +254,8 @@ export const togglePaneInteractionCommand: PaletteCommand = {
   label: fluidcastCopy.paletteLabel,
   icon: Mic,
   group: 'worktree-actions',
-  available: (ctx) => ctx.activeSurface?.paneKinds.includes('agent_session') === true,
+  available: (ctx) =>
+    ctx.activeSurface?.panes.some((pane) => pane.kind === 'agent_session') === true,
   preflight: async (ctx, values) => {
     const target = activeSurfaceTargetFromValues(values, ctx);
     if (!target) {

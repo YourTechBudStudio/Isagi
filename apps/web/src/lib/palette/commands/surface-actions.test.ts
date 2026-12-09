@@ -57,14 +57,21 @@ test('delete-active-pane preflight falls back to the first pane when no active p
         attention: 'idle',
         parked: false,
         surfaces: [
-          { id: 501, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+          {
+            id: 501,
+            title: 'Terminal',
+            activePaneId: null,
+            panes: [{ id: 601, kind: 'terminal_session' }],
+            attention: 'idle',
+          },
         ],
         activeSurfaceId: 501,
       },
       activeSurface: {
         id: 501,
         title: 'Terminal',
-        paneKinds: ['terminal_session'],
+        activePaneId: null,
+        panes: [{ id: 601, kind: 'terminal_session' }],
         attention: 'idle',
       },
       activePaneId: null,
@@ -93,7 +100,8 @@ test('rename-active-surface validation surfaces inline copy', async () => {
         activeSurface: {
           id: 501,
           title: 'Terminal',
-          paneKinds: ['terminal_session'],
+          activePaneId: null,
+          panes: [{ id: 601, kind: 'terminal_session' }],
           attention: 'idle',
         },
         activePaneId: null,
@@ -130,14 +138,21 @@ test('delete-active-pane preflight runs directly for a running fallback pane', a
         attention: 'idle',
         parked: false,
         surfaces: [
-          { id: 501, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+          {
+            id: 501,
+            title: 'Terminal',
+            activePaneId: null,
+            panes: [{ id: 601, kind: 'terminal_session' }],
+            attention: 'idle',
+          },
         ],
         activeSurfaceId: 501,
       },
       activeSurface: {
         id: 501,
         title: 'Terminal',
-        paneKinds: ['terminal_session'],
+        activePaneId: null,
+        panes: [{ id: 601, kind: 'terminal_session' }],
         attention: 'idle',
       },
       activePaneId: null,
@@ -181,14 +196,21 @@ test('delete-active-surface preflight runs directly without loading session stat
         attention: 'idle',
         parked: false,
         surfaces: [
-          { id: 501, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+          {
+            id: 501,
+            title: 'Terminal',
+            activePaneId: null,
+            panes: [{ id: 601, kind: 'terminal_session' }],
+            attention: 'idle',
+          },
         ],
         activeSurfaceId: 501,
       },
       activeSurface: {
         id: 501,
         title: 'Terminal',
-        paneKinds: ['terminal_session'],
+        activePaneId: null,
+        panes: [{ id: 601, kind: 'terminal_session' }],
         attention: 'idle',
       },
       activePaneId: 601,
@@ -447,7 +469,7 @@ const agentSurface = (interaction: AgentSessionInteraction): SurfaceDetail => ({
 
 function toggleContext(
   session: Pick<PaletteContext, 'registry' | 'app'>,
-  paneKinds: Surface['paneKinds'],
+  panes: Surface['panes'],
 ): PaletteContext {
   return {
     projects: [],
@@ -465,10 +487,10 @@ function toggleContext(
       isRoot: true,
       attention: 'idle',
       parked: false,
-      surfaces: [{ id: 501, title: 'Agent', paneKinds, attention: 'idle' }],
+      surfaces: [{ id: 501, title: 'Agent', activePaneId: 601, panes, attention: 'idle' }],
       activeSurfaceId: 501,
     },
-    activeSurface: { id: 501, title: 'Agent', paneKinds, attention: 'idle' },
+    activeSurface: { id: 501, title: 'Agent', activePaneId: 601, panes, attention: 'idle' },
     activePaneId: 601,
   };
 }
@@ -478,11 +500,15 @@ test('toggle-pane-interaction is offered only on a surface that holds an agent p
   t.after(() => registry.dispose());
   const session = paletteTestSession(registry);
   assert.equal(
-    togglePaneInteractionCommand.available?.(toggleContext(session, ['terminal_session'])),
+    togglePaneInteractionCommand.available?.(
+      toggleContext(session, [{ id: 601, kind: 'terminal_session' }]),
+    ),
     false,
   );
   assert.equal(
-    togglePaneInteractionCommand.available?.(toggleContext(session, ['agent_session'])),
+    togglePaneInteractionCommand.available?.(
+      toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
+    ),
     true,
   );
 });
@@ -491,7 +517,10 @@ test('toggle-pane-interaction explains a non-agent active pane in the palette in
   const session = surfaceSession(t, surfaceDetail({ activePaneId: 601 }));
 
   const error = await Promise.resolve(
-    togglePaneInteractionCommand.preflight?.(toggleContext(session, ['agent_session']), {}),
+    togglePaneInteractionCommand.preflight?.(
+      toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
+      {},
+    ),
   ).then(
     () => null,
     (cause: unknown) => cause,
@@ -530,7 +559,7 @@ for (const [interaction, target, from] of [
     const session = surfaceSession(t, agentSurface(interaction));
 
     const preflight = await togglePaneInteractionCommand.preflight?.(
-      toggleContext(session, ['agent_session']),
+      toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
       {},
     );
 
@@ -571,9 +600,13 @@ test('toggle-pane-interaction sends the preflight origin as the switch `from`', 
   t.after(() => registry.dispose());
   const session = paletteTestSession(registry);
 
-  await togglePaneInteractionCommand.run(toggleValues, toggleContext(session, ['agent_session']), {
-    from: terminalOrigin,
-  });
+  await togglePaneInteractionCommand.run(
+    toggleValues,
+    toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
+    {
+      from: terminalOrigin,
+    },
+  );
 
   assert.deepEqual(calls, [[701, { mode: 'fluidcast', from: terminalOrigin }]]);
 });
@@ -591,7 +624,7 @@ for (const [label, payloads] of [
     // The fake API dies on any call, so reaching the runtime would reject.
     await togglePaneInteractionCommand.run(
       toggleValues,
-      toggleContext(session, ['agent_session']),
+      toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
       payloads,
     );
   });
@@ -631,7 +664,7 @@ for (const reason of ['disabled', 'invalid_config', 'harness_unsupported'] as co
           agentSessionId: '701',
           mode: 'fluidcast',
         },
-        toggleContext(session, ['agent_session']),
+        toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
         { from: terminalOrigin },
       ),
     ).then(

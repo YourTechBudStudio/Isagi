@@ -9,7 +9,7 @@ import type { SetWorktreeEnvironmentFocusInput, SurfaceDetail } from '@isagi/sha
 import { peek } from '../../state/policy.js';
 import { runApp } from '../../state/runtime.js';
 import { controllable, flush } from '../../state/testing.js';
-import { activateSurface } from '../activation.js';
+import { activatePane, activateSurface } from '../activation.js';
 import { commitDeleteSurfaceSuccess } from '../commits.js';
 import type { WorkspaceData } from '../model.js';
 import { cachedWorkspaceData, surfaceDetailAtom } from '../queries.js';
@@ -22,8 +22,20 @@ const existing: WorkspaceData = {
       id: 1,
       name: 'existing',
       surfaces: [
-        { id: 101, title: 'Pi', paneKinds: ['agent_session'], attention: 'idle' },
-        { id: 102, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+        {
+          id: 101,
+          title: 'Pi',
+          activePaneId: null,
+          panes: [{ id: 1011, kind: 'agent_session', harness: 'pi' }],
+          attention: 'idle',
+        },
+        {
+          id: 102,
+          title: 'Terminal',
+          activePaneId: null,
+          panes: [{ id: 1021, kind: 'terminal_session' }],
+          attention: 'idle',
+        },
       ],
     }),
   ],
@@ -35,7 +47,13 @@ const fresh: WorkspaceData = {
       id: 1,
       name: 'fresh',
       surfaces: [
-        { id: 102, title: 'Terminal', paneKinds: ['terminal_session'], attention: 'idle' },
+        {
+          id: 102,
+          title: 'Terminal',
+          activePaneId: null,
+          panes: [{ id: 1021, kind: 'terminal_session' }],
+          attention: 'idle',
+        },
       ],
     }),
   ],
@@ -85,6 +103,30 @@ test('surface focus persistence ignores stale success responses', async (t) => {
   );
 });
 
+test('persisting environment focus patches surface.activePaneId only for bound panes on the active surface', async (t) => {
+  const { registry, focusWrites } = await focusSession(t);
+
+  activatePane(registry, { worktreeId: 10, surfaceId: 101, paneId: 1011 });
+  await flush();
+  focusWrites.calls[0]!.resolve({ worktreeId: 10 });
+  await flush();
+  assert.deepEqual(surfaceActivePaneIds(registry), [1011, null]);
+
+  // Moving focus to a sibling surface clears activePaneId on the previous surface.
+  activatePane(registry, { worktreeId: 10, surfaceId: 102, paneId: 1021 });
+  await flush();
+  focusWrites.calls[1]!.resolve({ worktreeId: 10 });
+  await flush();
+  assert.deepEqual(surfaceActivePaneIds(registry), [null, 1021]);
+
+  // A pane id absent from surface.panes (e.g. an unbound pane) stays null, matching the runtime snapshot.
+  activatePane(registry, { worktreeId: 10, surfaceId: 101, paneId: 9999 });
+  await flush();
+  focusWrites.calls[2]!.resolve({ worktreeId: 10 });
+  await flush();
+  assert.deepEqual(surfaceActivePaneIds(registry), [null, null]);
+});
+
 test('surface delete prevents stale focus persistence from restoring deleted surface', async (t) => {
   const { registry, focusWrites, requests } = await focusSession(t);
   registry.set(activeSurfaceByWorktreeAtom, { 10: 101 });
@@ -112,6 +154,12 @@ test('surface delete prevents stale focus persistence from restoring deleted sur
 
 function activeSurfaceId(registry: Parameters<typeof cachedWorkspaceData>[0]) {
   return cachedWorkspaceData(registry)?.projects[0]?.worktrees[0]?.activeSurfaceId;
+}
+
+function surfaceActivePaneIds(registry: Parameters<typeof cachedWorkspaceData>[0]) {
+  return cachedWorkspaceData(registry)?.projects[0]?.worktrees[0]?.surfaces.map(
+    (surface) => surface.activePaneId,
+  );
 }
 
 function surfaceDetail(surfaceId: number, paneId: number) {

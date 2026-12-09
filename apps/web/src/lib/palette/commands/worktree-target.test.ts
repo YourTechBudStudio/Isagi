@@ -19,11 +19,12 @@ function ctx(activeSurface: Surface | null): PaletteContext {
   };
 }
 
-const empty: Surface = { id: 7, title: 'Review', paneKinds: [], attention: 'idle' };
+const empty: Surface = { id: 7, title: 'Review', activePaneId: null, panes: [], attention: 'idle' };
 const occupied: Surface = {
   id: 8,
   title: 'Terminal',
-  paneKinds: ['terminal_session'],
+  activePaneId: null,
+  panes: [{ id: 81, kind: 'terminal_session' }],
   attention: 'idle',
 };
 

@@ -145,7 +145,9 @@ function ActiveSurface({ surfaceId }: { readonly surfaceId: number }) {
       surface={{
         id: surfaceId,
         title: detail.title,
-        paneKinds: surfaceId === OTHER_SURFACE_ID ? [] : ['agent_session'],
+        activePaneId: surfaceId === OTHER_SURFACE_ID ? null : 1,
+        panes:
+          surfaceId === OTHER_SURFACE_ID ? [] : [{ id: 1, kind: 'agent_session', harness: 'pi' }],
         attention: 'idle',
       }}
     />

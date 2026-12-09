@@ -12,12 +12,14 @@ import {
   forgetPane,
   forgetSurface,
   openDrawer,
+  paneMruBySurfaceAtom,
   selectCommand,
   selectionAtom,
   selectMissingProject,
   selectWorktree,
   setActivePane,
   setActiveSurface,
+  surfaceMruByWorktreeAtom,
   toggleZen,
   zenAtom,
 } from './store.js';
@@ -29,6 +31,8 @@ test('a new registry starts with an empty selection, no overrides, a closed draw
   assert.equal(registry.get(selectionAtom), emptyWorkspaceSelection);
   assert.deepEqual(registry.get(activeSurfaceByWorktreeAtom), {});
   assert.deepEqual(registry.get(activePaneBySurfaceAtom), {});
+  assert.deepEqual(registry.get(surfaceMruByWorktreeAtom), {});
+  assert.deepEqual(registry.get(paneMruBySurfaceAtom), {});
   assert.deepEqual(registry.get(drawerAtom), { open: false, selectedCommandId: null });
   assert.equal(registry.get(zenAtom), false);
 });
@@ -101,4 +105,38 @@ test('zen toggles', (t) => {
   assert.equal(registry.get(zenAtom), true);
   toggleZen(registry);
   assert.equal(registry.get(zenAtom), false);
+});
+
+test('setActiveSurface and setActivePane promote MRU entries without duplicates and forget prunes them', (t) => {
+  const registry = makeTestRegistry();
+  t.after(() => registry.dispose());
+
+  setActiveSurface(registry, 10, 101);
+  setActiveSurface(registry, 10, 102);
+  setActiveSurface(registry, 10, 103);
+  setActiveSurface(registry, 10, 101);
+  assert.deepEqual(registry.get(surfaceMruByWorktreeAtom), { 10: [101, 103, 102] });
+
+  setActivePane(registry, 101, 1);
+  setActivePane(registry, 101, 2);
+  setActivePane(registry, 101, 3);
+  setActivePane(registry, 101, 1);
+  assert.deepEqual(registry.get(paneMruBySurfaceAtom), { 101: [1, 3, 2] });
+
+  // Forgetting a non-active entry still prunes it from MRU while keeping the active override.
+  forgetSurface(registry, 10, 103);
+  forgetPane(registry, 101, 3);
+  assert.deepEqual(registry.get(activeSurfaceByWorktreeAtom), { 10: 101 });
+  assert.deepEqual(registry.get(surfaceMruByWorktreeAtom), { 10: [101, 102] });
+  assert.deepEqual(registry.get(activePaneBySurfaceAtom), { 101: 1 });
+  assert.deepEqual(registry.get(paneMruBySurfaceAtom), { 101: [1, 2] });
+
+  // Forgetting the remaining entries deletes the empty parent keys.
+  forgetSurface(registry, 10, 101);
+  forgetSurface(registry, 10, 102);
+  assert.deepEqual(registry.get(surfaceMruByWorktreeAtom), {});
+
+  // Forgetting a whole surface clears its entire pane MRU list.
+  forgetPane(registry, 101);
+  assert.deepEqual(registry.get(paneMruBySurfaceAtom), {});
 });

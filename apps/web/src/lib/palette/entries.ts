@@ -9,8 +9,8 @@ import {
 } from '../../copy/index.js';
 import { activateSurface, restoreActivePaneFocus } from '../workspace/activation.js';
 import { compactHomePath } from '../workspace/selectors.js';
+import { readStackRecency, surfaceStack } from '../workspace/stack-mru.js';
 import { selectWorktree } from '../workspace/store.js';
-import { surfaceSummaryIcon } from '../workspace/surface-presentation.js';
 import { editorActionCommands } from './commands/editor-actions.js';
 import { projectActionCommands } from './commands/project-actions.js';
 import { sessionActionCommands } from './commands/session-actions.js';
@@ -241,11 +241,13 @@ export function assembleEntries(ctx: PaletteContext): PaletteEntry[] {
       });
     }
 
+    // The same recency the rail orders its stacks by, read once for this listing.
+    const recency = readStackRecency(ctx.registry);
     for (const surface of worktree.surfaces) {
       entries.push({
         id: `surface:${surface.id}`,
         label: surface.title,
-        icon: surfaceSummaryIcon(surface.paneKinds),
+        stack: surfaceStack(surface, recency),
         group: 'worktree-surfaces',
         sub: 'go to surface',
         run: () =>

@@ -133,25 +133,29 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.describe('honest presentation', () => {
-  test('a folder environment is titled folder and subtitled with its path', async ({ page }) => {
+  test('a folder environment is titled folder on a single line', async ({ page }) => {
     await scenario(page, 'present-folder');
 
     const row = rootRow(page, 40);
     await expect(row).toContainText('folder');
-    await expect(row).toContainText('~/Documents/notes');
+    // Rail rows are one line: the path subtitle left with the icon-stack row
+    // redesign, and the project header above names the environment.
+    await expect(row).not.toContainText('~/Documents/notes');
     // The word `detached` is what a folder used to inherit from `gitRef`, and
     // it was false: nothing is detached, because nothing was ever attached.
     await expect(row).not.toContainText('detached');
   });
 
-  test('a Git subtitle is the path alone, with no ref repeated after it', async ({ page }) => {
+  test('a Git worktree row names its branch once, with no path or ref after it', async ({
+    page,
+  }) => {
     await scenario(page, 'git-branch');
 
     // `worktreeTitle` returns the branch when there is one, so the row already
-    // names it. Appending it again after the path printed the same string twice.
+    // names it. Neither the ref nor the path follows it any more.
     const row = worktreeRow(page, 10, 102);
     await expect(row).toContainText('feat/folders');
-    await expect(row).toContainText('~/work/.isagi/wt/folder-projects');
+    await expect(row).not.toContainText('~/work/.isagi/wt/folder-projects');
     // Exactly once, which is the whole claim.
     expect((await row.innerText()).match(/feat\/folders/g)).toHaveLength(1);
   });
@@ -169,7 +173,7 @@ test.describe('honest presentation', () => {
     // titles itself from its basename, so its commit is not in the row at all.
     const row = worktreeRow(page, 20, 202);
     await expect(row).toContainText('bisect');
-    await expect(row).toContainText('~/work/.toph/wt/bisect');
+    await expect(row).not.toContainText('~/work/.toph/wt/bisect');
     await expect(row).not.toContainText('9f2c1ab');
     // It is not lost from the app, though — the strip still names it.
     await expect(refTag(page)).toHaveText('9f2c1ab');
@@ -200,12 +204,11 @@ test.describe('honest presentation', () => {
     await scenario(page, 'all-folder');
 
     // Three folder projects, three identically titled environments. The title is
-    // a constant, so the row's own identity comes from its path and from the
+    // a constant and rows are one line, so each row's identity comes from the
     // project header above it.
     await expect(rootRow(page, 40)).toContainText('folder');
     await expect(rootRow(page, 50)).toContainText('folder');
-    await expect(rootRow(page, 40)).toContainText('~/Documents/notes');
-    await expect(rootRow(page, 50)).toContainText('~/scratch');
+    await expect(rootRow(page, 40)).not.toContainText('~/Documents/notes');
     await expect(projectGroup(page, 40).locator('[data-project-header]')).toContainText('notes');
     await expect(projectGroup(page, 50).locator('[data-project-header]')).toContainText('scratch');
   });

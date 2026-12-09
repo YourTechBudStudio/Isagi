@@ -700,9 +700,19 @@ function workspaceSnapshot(): WorkspaceSnapshot {
             parked: false,
             activeSurfaceId: FLUIDCAST_SURFACE_ID,
             surfaces: [
-              { id: FLUIDCAST_SURFACE_ID, title: 'Voice', paneKinds: ['agent_session'] },
-              { id: OTHER_SURFACE_ID, title: 'Shell', paneKinds: [] },
-              { id: FAILED_SURFACE_ID, title: 'Failed', paneKinds: ['agent_session'] },
+              {
+                id: FLUIDCAST_SURFACE_ID,
+                title: 'Voice',
+                activePaneId: 1,
+                panes: [{ id: 1, kind: 'agent_session', harness: 'pi' }],
+              },
+              { id: OTHER_SURFACE_ID, title: 'Shell', activePaneId: null, panes: [] },
+              {
+                id: FAILED_SURFACE_ID,
+                title: 'Failed',
+                activePaneId: null,
+                panes: [{ id: 2, kind: 'agent_session', harness: 'pi' }],
+              },
             ],
           },
         ],

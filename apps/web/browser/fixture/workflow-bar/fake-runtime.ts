@@ -89,7 +89,8 @@ const snapshot: WorkspaceSnapshot = {
             {
               id: FIXTURE_PLACEMENT.surfaceId,
               title: 'Pi',
-              paneKinds: ['agent_session'],
+              activePaneId: 1,
+              panes: [{ id: 1, kind: 'agent_session', harness: 'pi' }],
             },
           ],
           activeSurfaceId: FIXTURE_PLACEMENT.surfaceId,

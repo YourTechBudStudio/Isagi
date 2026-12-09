@@ -234,6 +234,29 @@
   --terminal-ansi-white: #cad3f5;
   --terminal-ansi-bright-black: #6e738d;
   --terminal-ansi-bright-white: #cad3f5;
+
+  /* Tool icon tiles (pane headers, rail stacks, palette). A light tile on both
+     themes, so dark-ink and coloured brand marks read the same in Macchiato and
+     Latte. Back cards in a stack step darker and stay fully opaque — depth is a
+     fill step, never card translucency, so they never bleed or blur. */
+  --tile-bg: #f4f6fb;
+  --tile-bg-back1: #d4daea;
+  --tile-bg-back2: #aeb6cc;
+  --tile-ink: #181a26;
+  --tile-border: rgb(255 255 255 / 0.85);
+  --tile-border-back: rgb(24 26 38 / 0.32);
+  --tile-shadow: 0 2px 6px rgb(10 12 20 / 0.45), 0 0.5px 1px rgb(10 12 20 / 0.32);
+  --tile-shadow-back: 0 1px 3px rgb(10 12 20 / 0.35);
+  /* The terminal mark is a miniature dark-bezel terminal in both themes, so
+     these are set here only and Latte inherits them unchanged. */
+  --tile-terminal-bezel: #181b28;
+  --tile-terminal-bezel-line: #3b4261;
+  --tile-terminal-titlebar-line: #2d334d;
+  --tile-terminal-light-red: #ed8796;
+  --tile-terminal-light-amber: #eed49f;
+  --tile-terminal-light-green: #a6da95;
+  --tile-terminal-prompt: #a6da95;
+  --tile-terminal-cursor: #91d7e3;
 }
 
 /* Catppuccin Latte, mapped onto the same roles as the Macchiato tokens above. */
@@ -276,6 +299,16 @@
   --terminal-ansi-white: #acb0be; /* surface2 */
   --terminal-ansi-bright-black: #6c6f85; /* subtext0 */
   --terminal-ansi-bright-white: #bcc0cc; /* surface1 */
+
+  /* Tool icon tiles: a clean white tile with Latte-toned back cards. */
+  --tile-bg: #ffffff;
+  --tile-bg-back1: #eceff7;
+  --tile-bg-back2: #d8dde9;
+  --tile-ink: #26293c;
+  --tile-border: rgb(76 79 105 / 0.16);
+  --tile-border-back: rgb(76 79 105 / 0.16);
+  --tile-shadow: 0 2px 5px rgb(76 79 105 / 0.14), 0 0.5px 1px rgb(76 79 105 / 0.1);
+  --tile-shadow-back: 0 1px 2px rgb(76 79 105 / 0.1);
 }
 
 html,

@@ -2,10 +2,12 @@ import { and, eq, getTableColumns, inArray, isNotNull } from 'drizzle-orm';
 import { Context, Data, Effect, Layer } from 'effect';
 
 import type {
+  AgentHarness,
   DurableSessionInventory,
   PaneSessionKind,
   SurfaceLayoutNode,
   SurfaceOrderRejectionReason,
+  SurfacePaneSummary,
 } from '@isagi/shared/contracts';
 
 import { editorContextRow, type EditorContextRow } from '../../editor/index.js';
@@ -791,15 +793,42 @@ function listSessionsBoundTo(
   });
 }
 
+/** Omits unbound panes and dangling `agent_session` bindings so `surface.panes` carries only valid summaries. */
+function surfacePaneSummary(row: {
+  readonly paneId: number | null;
+  readonly paneSessionKind: PaneSessionKind | null;
+  readonly agentHarness: AgentHarness | null;
+}): SurfacePaneSummary | null {
+  if (row.paneId === null || row.paneSessionKind === null) {
+    return null;
+  }
+  if (row.paneSessionKind === 'agent_session') {
+    if (row.agentHarness === null) {
+      return null;
+    }
+    return { id: row.paneId, kind: 'agent_session', harness: row.agentHarness };
+  }
+  return { id: row.paneId, kind: row.paneSessionKind };
+}
+
 function listWorkspaceSurfaceMetadata(database: RuntimeDatabase['Service']) {
   return database.use('list_workspace_surface_metadata_rows', (db) => {
     const rows = db
       .select({
         surface: worktreeSurfaces,
+        paneId: surfacePanes.id,
         paneSessionKind: surfacePanes.sessionKind,
+        agentHarness: agentSessions.harness,
       })
       .from(worktreeSurfaces)
       .leftJoin(surfacePanes, eq(surfacePanes.surfaceId, worktreeSurfaces.id))
+      .leftJoin(
+        agentSessions,
+        and(
+          eq(surfacePanes.sessionKind, 'agent_session'),
+          eq(surfacePanes.sessionId, agentSessions.id),
+        ),
+      )
       .orderBy(
         worktreeSurfaces.worktreeId,
         worktreeSurfaces.sortOrder,
@@ -811,22 +840,23 @@ function listWorkspaceSurfaceMetadata(database: RuntimeDatabase['Service']) {
 
     const surfaces = new Map<
       number,
-      Omit<SurfaceMetadataRow, 'paneKinds'> & {
-        readonly paneKinds: PaneSessionKind[];
+      Omit<SurfaceMetadataRow, 'panes'> & {
+        readonly panes: SurfacePaneSummary[];
       }
     >();
     for (const row of rows) {
+      const summary = surfacePaneSummary(row);
       const existing = surfaces.get(row.surface.id);
       if (existing) {
-        if (row.paneSessionKind) {
-          existing.paneKinds.push(row.paneSessionKind);
+        if (summary) {
+          existing.panes.push(summary);
         }
         continue;
       }
 
       surfaces.set(row.surface.id, {
         ...surfaceMetadataRow(row.surface),
-        paneKinds: row.paneSessionKind ? [row.paneSessionKind] : [],
+        panes: summary ? [summary] : [],
       });
     }
     return [...surfaces.values()];
