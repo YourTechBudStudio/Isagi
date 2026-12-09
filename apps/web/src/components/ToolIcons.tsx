@@ -51,7 +51,7 @@ const TILE_CLASS =
   'inline-flex size-5 flex-none items-center justify-center overflow-hidden rounded-[5.5px] border text-(--tile-ink) [backface-visibility:hidden]';
 
 /**
- * A 20px light tile carrying one tool mark. `depth` steps the fill for a card
+ * A 20px themed tile carrying one tool mark. `depth` steps the fill for a card
  * sitting behind others in an `IconStack`; a lone tile is always depth 0.
  */
 export function ToolIconTile({
