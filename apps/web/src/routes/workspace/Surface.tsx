@@ -6,7 +6,6 @@ import type { AgentSessionMetadata } from '@isagi/shared/contracts';
 import { surfaceDetailCopy } from '../../copy/index.js';
 import { queryError } from '../../lib/state/result.js';
 import { formatRuntimeError, surfaceDetailAtom } from '../../lib/workspace/queries.js';
-import { surfaceSummaryIcon } from '../../lib/workspace/surface-presentation.js';
 import type { Surface as WorkspaceSurface } from '../../lib/workspace/types.js';
 import { workflowRunPresentation } from '../../lib/workspace/workflow/derive.js';
 import { useAttachedWorkflowRun } from '../../lib/workspace/workflow/queries.js';
@@ -22,17 +21,18 @@ export function Surface({ surface }: { surface: WorkspaceSurface }) {
   const detail = useAtomValue(surfaceDetailAtom(surface.id));
   const workflowSummary = useAttachedWorkflowRun(surface.id);
   const workflowTone = workflowSummary ? workflowRunPresentation(workflowSummary).tone : null;
-  const Icon = surfaceSummaryIcon(surface.panes);
 
   if (detail._tag === 'Initial') {
-    return <SurfaceFrameState icon={Icon} title={surface.title} body={surfaceDetailCopy.loading} />;
+    return (
+      <SurfaceFrameState surface={surface} title={surface.title} body={surfaceDetailCopy.loading} />
+    );
   }
 
   // A failure wins over data kept from an earlier read, as the old `detail.error` check did.
   if (detail._tag === 'Failure') {
     return (
       <SurfaceFrameState
-        icon={Icon}
+        surface={surface}
         title={surface.title}
         body={surfaceDetailCopy.loadFailed(formatRuntimeError(queryError(detail)))}
         tone="error"

@@ -22,7 +22,7 @@ import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import { paneHasSharedActions } from '../../lib/workspace/pane-session/presentation.js';
 import { ptyPaneSession } from '../../lib/workspace/pane-session/view.js';
-import { paneSessionIcon } from '../../lib/workspace/surface-presentation.js';
+import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
 import { BlockedPanePrompt } from './BlockedPanePrompt.js';
 import { PaneFrame } from './PaneFrame.js';
 import { PanePrompt } from './PanePrompt.js';
@@ -43,7 +43,6 @@ export function PtyPane({
   readonly onFocus: () => void;
 }) {
   const shellRef = useRef<HTMLElement>(null);
-  const Icon = paneSessionIcon(pane.session?.kind);
   const session = useMemo(() => ptyPaneSession(pane.session), [pane.session]);
   const selectPaneAttention = useCallback(
     (sourcesByKey: Parameters<typeof attentionForPane>[0]) =>
@@ -105,7 +104,7 @@ export function PtyPane({
     <PaneFrame
       sectionRef={shellRef}
       title={pane.title}
-      icon={Icon}
+      tool={paneToolIconId(pane.session)}
       attention={attention}
       statusLabel={statusLabel}
       notice={notice}

@@ -1,5 +1,6 @@
 import { Plus } from 'lucide-react';
 
+import { IconStack } from '../../components/IconStack.js';
 import { Overline } from '../../components/Overline.js';
 import { paletteCopy } from '../../copy/index.js';
 import { GROUP_LABELS } from '../../lib/palette/groups.js';
@@ -117,7 +118,6 @@ export function EntryList({
   return (
     <>
       {items.map((entry, index) => {
-        const Icon = entry.icon;
         const header = entry.group !== lastGroup ? GROUP_LABELS[entry.group] : null;
         lastGroup = entry.group;
         const disabled = entry.disabled !== undefined;
@@ -137,20 +137,7 @@ export function EntryList({
               {/* Tone wins over selection because it reports state the row is
                   telling the truth about — an already-running command stays
                   marked as running whether or not the cursor is on it. */}
-              <Icon
-                size={16}
-                className={
-                  entry.tone === 'error'
-                    ? 'text-error/80'
-                    : entry.tone === 'working'
-                      ? 'text-working'
-                      : entry.accent && !disabled
-                        ? 'text-violet'
-                        : index === sel && !disabled
-                          ? 'text-fg'
-                          : 'text-fg-subtle'
-                }
-              />
+              <EntryLeadingMark entry={entry} selected={index === sel} disabled={disabled} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13.5px] text-fg">{entry.label}</span>
                 {entry.sub && (
@@ -448,5 +435,41 @@ export function Tip({
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * A row's leading mark. A surface entry shows its static tool stack, the same
+ * tiles the rail shows; everything else is a glyph tinted by tone, then accent,
+ * then selection.
+ */
+function EntryLeadingMark({
+  entry,
+  selected,
+  disabled,
+}: {
+  entry: PaletteEntry;
+  selected: boolean;
+  disabled: boolean;
+}) {
+  if (entry.stack) {
+    return <IconStack items={entry.stack} animated={false} className="-mx-1 -my-1" />;
+  }
+  const Icon = entry.icon;
+  return (
+    <Icon
+      size={16}
+      className={
+        entry.tone === 'error'
+          ? 'text-error/80'
+          : entry.tone === 'working'
+            ? 'text-working'
+            : entry.accent && !disabled
+              ? 'text-violet'
+              : selected && !disabled
+                ? 'text-fg'
+                : 'text-fg-subtle'
+      }
+    />
   );
 }

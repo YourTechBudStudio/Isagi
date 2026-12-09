@@ -1,10 +1,15 @@
 import type { Transition } from 'motion/react';
 
 /**
- * Shared motion vocabulary. Every animation in the app uses this one easing
- * curve and duration ladder so the whole shell feels like one continuous
- * surface — fast start, soft landing, never a spring overshoot. Mirrors the
- * `--ease-expo` / `--duration-*` design tokens.
+ * Shared motion vocabulary. Shell motion — panels, layout, expand/collapse,
+ * palettes, highlights — uses this one easing curve and duration ladder so the
+ * whole shell feels like one continuous surface: fast start, soft landing,
+ * never a spring overshoot. Mirrors the `--ease-expo` / `--duration-*` design
+ * tokens.
+ *
+ * The one bounded exception is the craft micro-spring below, reserved for
+ * small tactile objects (icon tiles and their stacks). It never applies to a
+ * modal, panel, drawer or layout transition.
  */
 export const EASE_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
@@ -23,3 +28,27 @@ export const uiTransition: Transition = { duration: DURATION.ui, ease: EASE_EXPO
 
 /** Zen expand/collapse — a deliberate, room-scale morph of the canvas. */
 export const zenTransition: Transition = { duration: 0.42, ease: EASE_EXPO };
+
+/**
+ * Crisp Spring Settle — the icon-stack focus swap. The promoted card lifts and
+ * lands with a ~4% tactile settle; the demoted card dips gently into the back.
+ * The overshoot lives in the keyframes, bounded and small; the curve itself is
+ * a soft landing.
+ */
+export const CRAFT_SETTLE = {
+  durationMs: 820,
+  /** Demoted and re-seated cards finish slightly ahead of the promoted one. */
+  demotedScale: 0.94,
+  reseatScale: 0.85,
+  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+} as const;
+
+/**
+ * A collapsed worktree's trailing stack: folds gently down and out on expand,
+ * springs back in on collapse with a small bounded overshoot.
+ */
+export const trailingStackTransition: Transition = {
+  scale: { duration: 0.42, ease: [0.22, 1.12, 0.36, 1] },
+  y: { duration: 0.42, ease: [0.22, 1.12, 0.36, 1] },
+  opacity: { duration: 0.26, ease: EASE_EXPO },
+};

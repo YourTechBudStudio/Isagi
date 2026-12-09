@@ -59,6 +59,8 @@ The signature is **fast start, soft landing** — responsive at the moment of co
 
 - **Morphing UI over reflow.** When a surface needs to grow new inputs or shift its shape, animate the morph using the same curve. A palette that expands to reveal a parameter input should feel like one continuous surface, not a re-mounted modal.
 
+- **Craft micro-springs, for small tactile objects only.** The one deliberate exception to "no springs" is a bounded settle on a small physical-feeling object, never on a surface. It stays small and short-lived: a lift past the pose and a settle back in keyframes (~7% over, a ~1.5–4% settle), or a barely-overshooting curve when an object springs back into view, never a wobble or a repeated bounce. It respects reduced motion by snapping straight to the resting pose. Modals, panels, drawers, palettes and layout transitions keep expo-out with zero overshoot. *Anchor: promoting a pane lifts its tile to the front of the rail's icon stack over ~820ms and lands it with a small tactile settle (`scale 1.07 → 0.985 → 1`), while the card it displaced dips gently into the back — the Crisp Spring Settle in `apps/web/src/lib/motion.ts`.*
+
 - **One orchestrated entrance beats scattered micro-animations.** A page load may stagger reveals across hero elements; the rest of the page should not constantly twitch. Save the choreography for moments worth choreographing.
 
 ## Spatial composition
@@ -125,7 +127,7 @@ If a surface has any of these, it has drifted from Isagi. Treat the list as a ha
 - Stock landing-page gradients — purple-on-white, cyan-to-pink, anything that has shipped on a template.
 - Solid flat backgrounds on hero surfaces.
 - Symmetric centered card grids as the default layout.
-- Spring-bouncy modals, theatrical scale animations, anything that overshoots.
+- Spring-bouncy modals, theatrical scale animations, any surface that overshoots. (A bounded craft micro-spring on an icon tile or stack is the one allowed settle; see Motion language.)
 - Loading spinners on operations that take more than ~2 seconds.
 - "✨ AI is thinking ✨" — or any variation. Sparkle emoji on AI surfaces, ever.
 - Emoji-decorated CTAs. All-caps shouty buttons.

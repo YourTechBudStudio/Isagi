@@ -57,27 +57,41 @@ const project = {
 } as const;
 
 describe('drag preview bodies', () => {
-  it('carries a worktree row without its button or menu', () => {
-    const markup = renderToStaticMarkup(<WorktreeRowBody worktree={worktree} active={false} />);
+  it('carries a worktree row on one line, with its collapsed stack, without its button or menu', () => {
+    const markup = renderToStaticMarkup(
+      <WorktreeRowBody worktree={worktree} active={false} stack={[{ id: 1211, tool: 'pi' }]} />,
+    );
 
     assert.match(markup, /rail drag reordering/);
-    // Title over path. The Git ref left the row subtitle in phase 07 — the row
-    // title already names the branch — so the preview must not reintroduce it.
-    assert.match(markup, /\/work\/\.isagi\/wt\/rail-drag/);
-    // The absence is asserted through the separator the old treatment used to
-    // append the ref with, not by forbidding the branch string: a directory
-    // path may legitimately contain the branch's own text, and a test that
-    // banned it outright would fail on a perfectly correct row.
+    // One line: the folder path left the row, and the Git ref left it before
+    // that (the title already names the branch). Neither may come back here.
+    assert.doesNotMatch(markup, /\/work\/\.isagi\/wt\/rail-drag/);
     assert.doesNotMatch(markup, / · /);
+    // A collapsed worktree carries its tools as a trailing stack.
+    assert.match(markup, /data-trailing-stack="shown"/);
+    assert.match(markup, /data-tool="pi"/);
     assert.doesNotMatch(markup, /<button/);
+  });
+
+  it('leaves a worktree with no surfaces without a trailing placeholder', () => {
+    const markup = renderToStaticMarkup(
+      <WorktreeRowBody worktree={worktree} active={false} stack={[]} />,
+    );
+    assert.doesNotMatch(markup, /data-trailing-stack/);
+    assert.doesNotMatch(markup, /data-tool="empty"/);
   });
 
   it('carries a surface row without the selected lift', () => {
     // The lift is a shared-`layoutId` element in the real row. Duplicating it
     // into the preview would give Motion two elements claiming one identity.
-    const markup = renderToStaticMarkup(<SurfaceRowBody surface={surface} active />);
+    const markup = renderToStaticMarkup(
+      <SurfaceRowBody surface={surface} stack={[{ id: 1211, tool: 'pi' }]} active />,
+    );
 
     assert.match(markup, /plan review/);
+    assert.match(markup, /data-tool="pi"/);
+    // The surface is waiting on the user, so its stack wears the corner badge.
+    assert.match(markup, /data-attention-badge="waiting"/);
     assert.doesNotMatch(markup, /<button/);
     assert.doesNotMatch(markup, /bg-tint\/8/);
   });

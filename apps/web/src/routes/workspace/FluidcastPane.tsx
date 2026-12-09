@@ -16,7 +16,7 @@ import { useRegistry } from '../../lib/state/registry.js';
 import { reassertActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import { NO_EXIT } from '../../lib/workspace/pane-session/presentation.js';
-import { paneSessionIcon } from '../../lib/workspace/surface-presentation.js';
+import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
 import { PaneFrame } from './PaneFrame.js';
 import { usePaneChromeActions } from './usePaneChromeActions.js';
 import { usePaneMenu } from './usePaneMenu.js';
@@ -100,7 +100,7 @@ export function FluidcastPane({
     <PaneFrame
       sectionRef={shellRef}
       title={pane.title}
-      icon={paneSessionIcon(pane.session?.kind)}
+      tool={paneToolIconId(pane.session)}
       attention={attention}
       statusLabel={ptyCopy.sessionStatus(status, statusReason, NO_EXIT)}
       notice={failed ? ptyCopy.sessionNotice(status, statusReason) : null}

@@ -1,33 +1,24 @@
-import { Bot, CircleDashed, Code, SquareTerminal } from 'lucide-react';
-
 import type { AgentHarness, SurfacePaneSession, SurfacePaneSummary } from '@isagi/shared/contracts';
 
-import type { IconType } from '../icon.js';
-import type { PaneSessionKind, Surface, Worktree } from './types.js';
+import type { Surface, Worktree } from './types.js';
 
 /** Canonical tool identity for pane icons and rail stacks. */
 export type ToolIconId = AgentHarness | 'terminal' | 'code_server';
 
+/** Product names, used as the accessible name of a tool tile or stack. */
+export const TOOL_LABELS: Record<ToolIconId, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  opencode: 'OpenCode',
+  pi: 'Pi',
+  terminal: 'Terminal',
+  code_server: 'code-server',
+};
+
 export interface StackItem {
   readonly id: number;
   readonly tool: ToolIconId;
-}
-
-/** Shared presentation metadata for surface identity across rail, palette, and canvas. */
-export const SURFACE_PRESENTATION = {
-  agent_session: { icon: Bot },
-  terminal_session: { icon: SquareTerminal },
-  editor_context: { icon: Code },
-} satisfies Record<PaneSessionKind, { icon: IconType }>;
-
-export const SESSIONLESS_SURFACE_ICON = CircleDashed;
-
-export function paneSessionIcon(kind: PaneSessionKind | null | undefined): IconType {
-  return kind ? SURFACE_PRESENTATION[kind].icon : SESSIONLESS_SURFACE_ICON;
-}
-
-export function surfaceSummaryIcon(panes: readonly SurfacePaneSummary[]): IconType {
-  return paneSessionIcon(panes[0]?.kind);
 }
 
 /** Resolves either a full pane session or a workspace pane summary to its tool icon identity. */

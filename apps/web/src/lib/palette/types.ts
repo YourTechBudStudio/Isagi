@@ -9,6 +9,7 @@ import type {
 
 import type { IconType } from '../icon.js';
 import type { AppRun } from '../state/registry.js';
+import type { StackItem } from '../workspace/surface-presentation.js';
 import type { Project, Surface, Worktree } from '../workspace/types.js';
 
 /**
@@ -329,11 +330,19 @@ export interface PaletteCommand {
   ) => CommandOutcome | void | Promise<CommandOutcome | void>;
 }
 
+/**
+ * A palette row's leading mark: a glyph for commands and places, or a static
+ * tool stack for an entry that stands for a surface, so a surface reads the
+ * same in the palette as it does in the rail.
+ */
+export type PaletteEntryMark =
+  | { readonly icon: IconType; readonly stack?: undefined }
+  | { readonly stack: readonly StackItem[]; readonly icon?: undefined };
+
 /** A resolved, runnable item shown in the palette list. */
-export interface PaletteEntry {
+export type PaletteEntry = PaletteEntryMark & {
   readonly id: string;
   readonly label: string;
-  readonly icon: IconType;
   readonly group: PaletteGroup;
   readonly sub?: string;
   readonly accent?: boolean;
@@ -365,4 +374,4 @@ export interface PaletteEntry {
    */
   readonly command?: PaletteCommand;
   readonly run: () => MaybePromise<CommandOutcome | void>;
-}
+};

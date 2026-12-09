@@ -1,0 +1,352 @@
+import { useId, type CSSProperties, type Ref } from 'react';
+
+import { TOOL_LABELS, type ToolIconId } from '../lib/workspace/surface-presentation.js';
+
+/**
+ * Tool identity marks for panes and surfaces, inlined so nothing is ever fetched
+ * at runtime.
+ *
+ * Brand-asset exception to the token rule: the Claude, Codex, Pi and Antigravity
+ * marks are third-party identities whose colours are part of the mark, so their
+ * hex stays here rather than in `styles.css`. Monochrome marks (OpenCode,
+ * code-server) draw in `currentColor`, which the tile sets to `--tile-ink`, and
+ * the bespoke terminal mark reads `--tile-terminal-*` tokens.
+ */
+
+/** Optical glyph size inside a 20px tile: wide marks sit a touch larger to match weight. */
+const GLYPH_SIZE: Record<ToolIconId, number> = {
+  claude: 13,
+  codex: 13,
+  antigravity: 13,
+  opencode: 13,
+  pi: 13,
+  terminal: 15,
+  code_server: 14,
+};
+
+export type TileDepth = 0 | 1 | 2;
+
+const DEPTH_STYLE: Record<TileDepth, CSSProperties> = {
+  0: {
+    background: 'var(--tile-bg)',
+    borderColor: 'var(--tile-border)',
+    boxShadow: 'var(--tile-shadow)',
+  },
+  1: {
+    background: 'var(--tile-bg-back1)',
+    borderColor: 'var(--tile-border-back)',
+    boxShadow: 'var(--tile-shadow-back)',
+  },
+  2: {
+    background: 'var(--tile-bg-back2)',
+    borderColor: 'var(--tile-border-back)',
+    boxShadow: 'var(--tile-shadow-back)',
+  },
+};
+
+/** Back cards stay opaque; only the glyph inside dims. */
+const GLYPH_OPACITY: Record<TileDepth, number> = { 0: 1, 1: 0.72, 2: 0.5 };
+
+const TILE_CLASS =
+  'inline-flex size-5 flex-none items-center justify-center overflow-hidden rounded-[5.5px] border text-(--tile-ink) [backface-visibility:hidden]';
+
+/**
+ * A 20px light tile carrying one tool mark. `depth` steps the fill for a card
+ * sitting behind others in an `IconStack`; a lone tile is always depth 0.
+ */
+export function ToolIconTile({
+  tool,
+  depth = 0,
+  className = '',
+  style,
+  ref,
+  decorative = false,
+}: {
+  readonly tool: ToolIconId;
+  readonly depth?: TileDepth;
+  readonly className?: string;
+  readonly style?: CSSProperties;
+  readonly ref?: Ref<HTMLSpanElement>;
+  /** Hide from assistive tech when a surrounding element already names the tool set. */
+  readonly decorative?: boolean;
+}) {
+  const size = GLYPH_SIZE[tool];
+  return (
+    <span
+      ref={ref}
+      data-tool={tool}
+      data-depth={depth}
+      {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': TOOL_LABELS[tool] })}
+      className={`${TILE_CLASS} transition-[background-color,border-color] duration-surface ease-expo ${className}`}
+      style={{ ...DEPTH_STYLE[depth], ...style }}
+    >
+      <span
+        aria-hidden
+        className="block transition-opacity duration-surface ease-expo"
+        style={{ width: size, height: size, opacity: GLYPH_OPACITY[depth] }}
+      >
+        <ToolGlyph tool={tool} />
+      </span>
+    </span>
+  );
+}
+
+/** The dashed placeholder for a surface with no bound pane, on the same 20px silhouette. */
+export function EmptyToolTile({ className = '' }: { readonly className?: string }) {
+  return (
+    <span
+      aria-hidden
+      data-tool="empty"
+      className={`inline-flex size-5 flex-none items-center justify-center rounded-[5.5px] border-[1.25px] border-dashed border-fg-subtle/65 text-fg-subtle ${className}`}
+    >
+      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" className="block">
+        <circle cx="6" cy="6" r="4" stroke="currentColor" strokeWidth="1.3" strokeDasharray="2 2" />
+      </svg>
+    </span>
+  );
+}
+
+function ToolGlyph({ tool }: { readonly tool: ToolIconId }) {
+  switch (tool) {
+    case 'claude':
+      return <ClaudeMark />;
+    case 'codex':
+      return <CodexMark />;
+    case 'antigravity':
+      return <AntigravityMark />;
+    case 'opencode':
+      return <OpenCodeMark />;
+    case 'pi':
+      return <PiMark />;
+    case 'terminal':
+      return <TerminalMark />;
+    case 'code_server':
+      return <CodeServerMark />;
+  }
+}
+
+const SVG_CLASS = 'block size-full';
+
+function ClaudeMark() {
+  return (
+    <svg viewBox="0 0 24 24" fill="#D97757" className={SVG_CLASS}>
+      <path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z" />
+    </svg>
+  );
+}
+
+/** Codex's coloured blossom (`codex-color.svg`), not the monochrome variant. */
+function CodexMark() {
+  const gradientId = `codex-${useId()}`;
+  return (
+    <svg viewBox="0 0 24 24" className={SVG_CLASS}>
+      <defs>
+        <linearGradient
+          gradientUnits="userSpaceOnUse"
+          id={gradientId}
+          x1="12"
+          x2="12"
+          y1="3"
+          y2="21"
+        >
+          <stop stopColor="#B1A7FF" />
+          <stop offset="0.5" stopColor="#7A9DFF" />
+          <stop offset="1" stopColor="#3941FF" />
+        </linearGradient>
+      </defs>
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        fill={`url(#${gradientId})`}
+        d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z"
+      />
+    </svg>
+  );
+}
+
+/** Blurred colour fields clipped to the arch: the official Google Antigravity mark. */
+const ANTIGRAVITY_BLOBS: ReadonlyArray<{
+  readonly fill: string;
+  readonly blur: number;
+  readonly region: readonly [number, number, number, number];
+  readonly d: string;
+}> = [
+  {
+    fill: '#FFE432',
+    blur: 0.722959,
+    region: [-2.12817, -8.35998, 12.8393, 11.383],
+    d: 'M-0.658907 -3.2306C-0.922679 -0.906781 1.07986 1.22861 3.81388 1.53894C6.54791 1.84927 8.97811 0.217009 9.24188 -2.10681C9.50565 -4.43063 7.50312 -6.56602 4.76909 -6.87635C2.03506 -7.18667 -0.395135 -5.55442 -0.658907 -3.2306Z',
+  },
+  {
+    fill: '#FC413D',
+    blur: 3.49513,
+    region: [2.75168, -9.38089, 25.1763, 24.96],
+    d: 'M9.88233 4.36642C10.5673 7.31568 13.566 9.13902 16.5801 8.43896C19.5942 7.73891 21.4823 4.78056 20.7973 1.83131C20.1123 -1.11795 17.1136 -2.94128 14.0995 -2.24123C11.0854 -1.54118 9.19733 1.41717 9.88233 4.36642Z',
+  },
+  {
+    fill: '#00B95C',
+    blur: 2.97119,
+    region: [-14.1669, -7.50196, 26.5068, 23.6338],
+    d: 'M-8.05291 6.34512C-7.18736 9.38883 -3.28925 10.9473 0.653774 9.82598C4.5968 8.7047 7.09158 5.32829 6.22603 2.28458C5.36048 -0.759142 1.46236 -2.31758 -2.48066 -1.19629C-6.42368 -0.0750048 -8.91846 3.3014 -8.05291 6.34512Z',
+  },
+  {
+    fill: '#00B95C',
+    blur: 2.97119,
+    region: [-14.1669, -7.50196, 26.5068, 23.6338],
+    d: 'M-8.05291 6.34512C-7.18736 9.38883 -3.28925 10.9473 0.653774 9.82598C4.5968 8.7047 7.09158 5.32829 6.22603 2.28458C5.36048 -0.759142 1.46236 -2.31758 -2.48066 -1.19629C-6.42368 -0.0750048 -8.91846 3.3014 -8.05291 6.34512Z',
+  },
+  {
+    fill: '#00B95C',
+    blur: 2.97119,
+    region: [-12.3607, -7.29981, 23.709, 23.6846],
+    d: 'M-4.92402 8.86746C-2.75421 11.0837 0.982691 10.9438 3.42257 8.55507C5.86246 6.1663 6.08139 2.43321 3.91158 0.216963C1.74177 -1.99928 -1.99513 -1.85942 -4.43501 0.529349C-6.87489 2.91812 -7.09383 6.65122 -4.92402 8.86746Z',
+  },
+  {
+    fill: '#3186FF',
+    blur: 2.82351,
+    region: [0.634962, 5.02095, 21.7027, 22.0616],
+    d: 'M6.42819 17.2263C7.10197 20.1273 9.91278 21.953 12.7063 21.3042C15.4998 20.6553 17.2182 17.7777 16.5444 14.8767C15.8707 11.9757 13.0599 10.15 10.2663 10.7988C7.47281 11.4477 5.75441 14.3253 6.42819 17.2263Z',
+  },
+  {
+    fill: '#FBBC04',
+    blur: 2.5589,
+    region: [-3.97547, -14.6666, 23.2857, 22.8313],
+    d: 'M1.66508 -5.94539C0.254213 -2.80254 1.7978 0.951609 5.11277 2.43973C8.42774 3.92785 12.2588 2.58642 13.6696 -0.556431C15.0805 -3.69928 13.5369 -7.45343 10.222 -8.94155C6.90699 -10.4297 3.07594 -9.08824 1.66508 -5.94539Z',
+  },
+  {
+    fill: '#3186FF',
+    blur: 2.2852,
+    region: [-7.7407, -0.945408, 29.1982, 30.1105],
+    d: 'M-2.11428 24.3903C-5.52984 23.0496 0.307266 12.0177 1.75874 8.32038C3.21024 4.62304 7.15576 2.71272 10.5713 4.05357C13.9869 5.39442 18.0354 12.7796 16.5838 16.477C15.1323 20.1743 1.30129 25.7311 -2.11428 24.3903Z',
+  },
+  {
+    fill: '#749BFF',
+    blur: 2.04485,
+    region: [6.78641, -0.27231, 16.2415, 15.5681],
+    d: 'M18.5814 10.6598C17.6669 11.727 15.2806 11.1828 13.2514 9.44417C11.2222 7.70556 10.3185 5.43097 11.2329 4.3637C12.1473 3.29646 14.5336 3.84069 16.5628 5.57928C18.592 7.31789 19.4958 9.59249 18.5814 10.6598Z',
+  },
+  {
+    fill: '#FC413D',
+    blur: 1.72712,
+    region: [3.77526, -8.71693, 21.687, 19.4212],
+    d: 'M11.7552 5.22715C15.5162 7.77124 19.8471 7.93838 21.4286 5.60045C23.0101 3.26253 21.2433 -0.695128 17.4823 -3.23922C13.7213 -5.78331 9.39044 -5.95044 7.80896 -3.61252C6.22747 -1.27459 7.99428 2.68306 11.7552 5.22715Z',
+  },
+  {
+    fill: '#FFEE48',
+    blur: 2.1376,
+    region: [-5.40727, -6.39238, 14.3639, 16.9254],
+    d: 'M-0.592149 1.08896C-1.5239 3.33663 -1.21959 5.59799 0.0875457 6.13985C1.39468 6.68171 3.20966 5.29888 4.14141 3.05121C5.07316 0.803541 4.76885 -1.45782 3.46171 -1.99968C2.15458 -2.54154 0.339602 -1.15871 -0.592149 1.08896Z',
+  },
+];
+
+const ANTIGRAVITY_ARCH =
+  'M14.0777 13.984C14.945 14.6345 16.2458 14.2008 15.0533 13.0084C11.476 9.53949 12.2349 0 7.79033 0C3.34579 0 4.10461 9.53949 0.527295 13.0084C-0.773543 14.3092 0.635692 14.6345 1.50293 13.984C4.86344 11.7076 4.64663 7.69664 7.79033 7.69664C10.934 7.69664 10.7172 11.7076 14.0777 13.984Z';
+
+function AntigravityMark() {
+  const id = `antigravity-${useId()}`;
+  return (
+    <svg viewBox="0 0 16 15" fill="none" className={SVG_CLASS}>
+      <defs>
+        <mask
+          id={`${id}-arch`}
+          maskUnits="userSpaceOnUse"
+          x="0"
+          y="0"
+          width="16"
+          height="15"
+          style={{ maskType: 'alpha' }}
+        >
+          <path d={ANTIGRAVITY_ARCH} fill="black" />
+        </mask>
+        {ANTIGRAVITY_BLOBS.map(({ blur, region: [x, y, width, height] }, index) => (
+          <filter
+            key={index}
+            id={`${id}-blur-${index}`}
+            x={x}
+            y={y}
+            width={width}
+            height={height}
+            filterUnits="userSpaceOnUse"
+            colorInterpolationFilters="sRGB"
+          >
+            <feGaussianBlur stdDeviation={blur} />
+          </filter>
+        ))}
+      </defs>
+      <g mask={`url(#${id}-arch)`}>
+        {ANTIGRAVITY_BLOBS.map(({ fill, d }, index) => (
+          <path key={index} d={d} fill={fill} filter={`url(#${id}-blur-${index})`} />
+        ))}
+      </g>
+    </svg>
+  );
+}
+
+function OpenCodeMark() {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" className={SVG_CLASS}>
+      <path d="M16 6H8v12h8V6zm4 16H4V2h16v20z" />
+    </svg>
+  );
+}
+
+function PiMark() {
+  return (
+    <svg viewBox="0 0 800 800" className={SVG_CLASS}>
+      <path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z" />
+      <path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z" />
+      <path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z" />
+    </svg>
+  );
+}
+
+/** Coder's `c█` mark from code-server, not the VS Code logo. */
+function CodeServerMark() {
+  return (
+    <svg viewBox="0 0 147 147" fill="currentColor" className={SVG_CLASS}>
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="m42.4214,39.655c-24.4057,0 -42.1554,13.1721 -42.1554,33.845c0,20.5814 18.4892,33.845 42.1554,33.845c23.6662,0 38.1803,-11.6171 38.7349,-28.7225l-21.0777,-0.4574c-0.9244,9.3303 -9.1059,15.1845 -17.6572,15.1845c-11.7406,0 -20.4306,-7.5922 -20.4306,-19.8496c0,-12.2574 8.69,-19.9868 20.4306,-20.2155c8.5513,-0.183 16.9177,5.9457 17.4723,15.276l21.0777,-0.6403c-0.4622,-16.8311 -14.1442,-28.2652 -38.55,-28.2652zm48.8446,2l55.468,0l0,64.0311l-55.468,0l0,-64.0311z"
+      />
+    </svg>
+  );
+}
+
+/** Isagi's own miniature dark-bezel terminal with a `>_` prompt. */
+function TerminalMark() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={SVG_CLASS}>
+      <rect
+        style={{ fill: 'var(--tile-terminal-bezel)', stroke: 'var(--tile-terminal-bezel-line)' }}
+        x="2"
+        y="3.5"
+        width="20"
+        height="17"
+        rx="3.5"
+        strokeWidth="1.2"
+      />
+      <path
+        style={{ stroke: 'var(--tile-terminal-titlebar-line)' }}
+        d="M2 7.5h20"
+        strokeWidth="1"
+      />
+      <circle style={{ fill: 'var(--tile-terminal-light-red)' }} cx="5.2" cy="5.5" r="0.85" />
+      <circle style={{ fill: 'var(--tile-terminal-light-amber)' }} cx="7.7" cy="5.5" r="0.85" />
+      <circle style={{ fill: 'var(--tile-terminal-light-green)' }} cx="10.2" cy="5.5" r="0.85" />
+      <path
+        style={{ stroke: 'var(--tile-terminal-prompt)' }}
+        d="M6.5 11.4l3.1 2.6-3.1 2.6"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        style={{ stroke: 'var(--tile-terminal-cursor)' }}
+        d="M12.2 16.6h5.2"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

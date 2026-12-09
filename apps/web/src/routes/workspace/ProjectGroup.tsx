@@ -11,6 +11,7 @@ import {
 import { openPalette } from '../../lib/palette/store.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { scopeKey, type RailOrderScope } from '../../lib/workspace/rail-order.js';
+import { useStackRecency, worktreeStack } from '../../lib/workspace/stack-mru.js';
 import type { PresentProject } from '../../lib/workspace/types.js';
 import { projectMenuItems } from './project-menu.js';
 import { ProjectGlyph } from './ProjectGlyph.js';
@@ -53,6 +54,7 @@ export function ProjectGroup({
   const dispatchCommand = useCommandDispatcher();
   const onDispatchError = useDispatchedCommandErrorHandler();
   const rail = useRailDragLayer();
+  const recency = useStackRecency();
   const scope: RailOrderScope = { kind: 'worktrees', projectId: project.id };
 
   return (
@@ -108,7 +110,11 @@ export function ProjectGroup({
                 {...(worktree.isRoot
                   ? rail.pinnedProps()
                   : rail.sourceProps(scope, worktree.id, () => (
-                      <WorktreeRowBody worktree={worktree} active={false} />
+                      <WorktreeRowBody
+                        worktree={worktree}
+                        active={false}
+                        stack={worktreeStack(worktree, recency)}
+                      />
                     )))}
                 className={
                   // The root reads as immovable before it is touched: an

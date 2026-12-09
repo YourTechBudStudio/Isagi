@@ -14,6 +14,7 @@ import type { EditorDiagnosticsOutput } from '@isagi/shared/contracts';
 import { Button } from '../../components/Button.js';
 import { ContextMenu } from '../../components/ContextMenu.js';
 import { PaneActionCluster } from '../../components/PaneActionCluster.js';
+import { ToolIconTile } from '../../components/ToolIcons.js';
 import {
   editorAttemptFailureCopy,
   editorCopy,
@@ -30,7 +31,6 @@ import type {
 import { editorSettledCode, editorStartIntent } from '../../lib/editor/view.js';
 import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import type { DeleteOrigin } from '../../lib/workspace/pending-deletes.js';
-import { paneSessionIcon } from '../../lib/workspace/surface-presentation.js';
 import { EditorFrame } from './EditorFrame.js';
 import { EditorWait } from './EditorWait.js';
 
@@ -125,7 +125,6 @@ export function EditorPane({
    */
   readonly focusTarget?: EditorPaneFocusTarget | null;
 }) {
-  const Icon = paneSessionIcon('editor_context');
   const sectionRef = useRef<HTMLElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [frameLoaded, setFrameLoaded] = useState(false);
@@ -180,7 +179,7 @@ export function EditorPane({
 
   const header = (
     <div className="flex min-h-9 items-center gap-2 border-b border-line/15 px-3 py-2">
-      <Icon size={13} className="text-fg-subtle" />
+      <ToolIconTile tool="code_server" />
       <span className="truncate font-mono text-[11.5px] text-fg-muted">{title}</span>
       <span
         className={`ml-auto truncate font-mono text-[10.5px] ${
