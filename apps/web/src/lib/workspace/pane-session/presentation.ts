@@ -1,9 +1,5 @@
 import { agentSessionCopy, ptyCopy, ptySocketErrorCopy } from '../../../copy/index.js';
-import type {
-  PtyStreamConnectionPhase,
-  PtyStreamConnectionState,
-  PtyStreamNotice,
-} from '../pty-stream/index.js';
+import type { PtyStreamNotice } from '../pty-stream/index.js';
 import type { AttentionState } from '../types.js';
 import { isPtyWebSocketErrorCode, type PaneView, type PtyPaneSession } from './view.js';
 
@@ -18,9 +14,9 @@ export function paneHasSharedActions(viewKind: PaneView['kind']): boolean {
  * Attention dot for a pane. The runtime is the single source of truth for session
  * attention (the `fallback`), and the rail dot aggregates those same runtime sources,
  * so on runtime-owned session state the pane and rail always agree. The pane then
- * overlays two connection-level facts the runtime's DB projection cannot see —
- * `unsupported` and `moved` — so in exactly those two cases the pane dot may
- * intentionally differ from the rail dot.
+ * overlays the connection- and terminal-level facts the runtime's DB projection cannot
+ * see — `unsupported`, `moved` and a terminal that failed to build or restore — so in
+ * exactly those cases the pane dot may intentionally differ from the rail dot.
  */
 export function paneViewAttention(
   view: PaneView,
@@ -31,21 +27,72 @@ export function paneViewAttention(
     case 'unsupported':
       // The harness has no runtime adapter — a connection-level fact.
       return 'error';
+    case 'presentation_failed':
+    case 'restore_incomplete':
+      return 'error';
     case 'moved':
       // The attachment was taken over by another pane. A moved agent is worth
       // re-homing (waiting); a moved terminal carries no resumable work (idle).
       return session?.kind === 'terminal_session' ? 'idle' : 'waiting';
     default:
-      // attachable / needs_fresh / live / empty all trust the runtime source.
+      // attachable / needs_fresh / detached / live / empty all trust the runtime source.
       return fallback;
   }
+}
+
+/** Whether the pane frame recedes: its body is a prompt standing in for a session. */
+export function paneViewDimmed(view: PaneView): boolean {
+  switch (view.kind) {
+    case 'attachable':
+    case 'needs_fresh':
+    case 'moved':
+    case 'unsupported':
+    case 'blocked':
+    case 'unavailable':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Whether the pane frame reads as broken: something failed, not merely stopped. */
+export function paneViewErrored(view: PaneView): boolean {
+  switch (view.kind) {
+    case 'unsupported':
+    case 'blocked':
+    case 'presentation_failed':
+    case 'restore_incomplete':
+      return true;
+    case 'attachable':
+      return view.resumeFailed;
+    case 'detached':
+      return view.rejoinFailed;
+    default:
+      return false;
+  }
+}
+
+/**
+ * The action that reconnects a detached pane. Claiming a terminal whose process is
+ * gone relaunches a shell in place, so it says so rather than promising a reconnect.
+ */
+export function paneReconnectLabel(
+  view: Extract<PaneView, { kind: 'detached' }>,
+  session: PtyPaneSession | null,
+): string {
+  const processGone =
+    view.reason === 'exited' ||
+    (session !== null && session.status !== 'starting' && session.status !== 'running');
+  return session?.kind === 'terminal_session' && processGone
+    ? ptyCopy.detached.action.newShell
+    : ptyCopy.detached.action.reconnect;
 }
 
 /** The compact, right-aligned header status for a pane. */
 export function paneStatusLabel(
   view: PaneView,
   session: PtyPaneSession | null,
-  phase: PtyStreamConnectionPhase,
+  attaching: boolean,
   exit: ExitInfo,
 ): string {
   switch (view.kind) {
@@ -66,8 +113,16 @@ export function paneStatusLabel(
     case 'blocked':
     case 'unavailable':
       return agentSessionCopy.launchBlock.status[view.reason];
+    case 'detached':
+      return view.reason === 'exited'
+        ? ptyCopy.detached.status.exited
+        : ptyCopy.detached.status.disconnected;
+    case 'presentation_failed':
+      return ptyCopy.presentationFailed.status;
+    case 'restore_incomplete':
+      return ptyCopy.restoreIncomplete.status;
     case 'live':
-      if (phase === 'connecting' || phase === 'replaying') {
+      if (attaching) {
         return ptyCopy.attaching;
       }
       return session
@@ -76,16 +131,22 @@ export function paneStatusLabel(
   }
 }
 
-/** The one-line notice bar under the header, when there is something honest to say. */
+/**
+ * The one-line notice bar under the header, when there is something honest to say
+ * that the pane body does not already say.
+ */
 export function paneNotice(
   view: PaneView,
   session: PtyPaneSession | null,
-  connection: PtyStreamConnectionState,
+  socketNotice: PtyStreamNotice | null,
   rendererWarning: string | null,
 ): string | null {
   switch (view.kind) {
     case 'empty':
     case 'unsupported':
+    case 'detached':
+    case 'presentation_failed':
+    case 'restore_incomplete':
       return null;
     case 'moved':
       return ptySocketErrorCopy.byReason('session_attachment_moved');
@@ -95,16 +156,8 @@ export function paneNotice(
     case 'blocked':
     case 'unavailable':
       return agentSessionCopy.launchBlock.body[view.reason];
-    case 'live': {
-      const noticeMessage = resolveSocketNotice(connection.notice);
-      const phaseNotice =
-        connection.phase === 'disconnected'
-          ? ptySocketErrorCopy.byReason('socket_disconnected')
-          : connection.phase === 'errored'
-            ? ptySocketErrorCopy.byReason('socket_unavailable')
-            : null;
-      return noticeMessage ?? phaseNotice ?? rendererWarning;
-    }
+    case 'live':
+      return resolveSocketNotice(socketNotice) ?? rendererWarning;
   }
 }
 
