@@ -1,6 +1,6 @@
 {
   "name": "@yourtechbudstudio/isagi",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "Isagi: resumable worktree-based development environments. `isagi serve` runs the runtime.",
   "license": "Apache-2.0",
   "repository": {
