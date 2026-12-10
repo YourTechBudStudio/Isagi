@@ -76,11 +76,14 @@
   --color-idle: var(--color-fg-subtle);
   --color-error: var(--color-red);
 
-  /* Motion — one easing curve everywhere (fast start, soft landing) */
+  /* Motion — one easing curve everywhere (fast start, soft landing), plus the
+     bounded craft micro-spring curve reserved for small tactile objects. */
   --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-craft: cubic-bezier(0.22, 1.12, 0.36, 1);
   --duration-micro: 110ms;
   --duration-ui: 190ms;
   --duration-surface: 320ms;
+  --duration-craft: 340ms;
   --duration-room: 600ms;
 
   /* Radii */

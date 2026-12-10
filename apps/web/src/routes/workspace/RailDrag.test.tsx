@@ -111,9 +111,9 @@ describe('drag preview bodies', () => {
     assert.match(markup, /aria-label="Idle"/);
   });
 
-  it('carries a surface row without the selected lift', () => {
-    // The lift is a shared-`layoutId` element in the real row. Duplicating it
-    // into the preview would give Motion two elements claiming one identity.
+  it('carries a surface row without the selected tilt or beacon', () => {
+    // The preview stays calm and non-interactive: no button, no row lift, and
+    // no active icon tilt.
     const markup = renderToStaticMarkup(
       <SurfaceRowBody surface={surface} stack={[{ id: 1211, tool: 'pi' }]} active />,
     );
@@ -122,8 +122,13 @@ describe('drag preview bodies', () => {
     assert.match(markup, /data-tool="pi"/);
     // The surface is waiting on the user, so its stack wears the corner badge.
     assert.match(markup, /data-attention-badge="waiting"/);
+    assert.match(markup, /data-surface-icon-tilt="rest"/);
+    assert.match(markup, /duration-craft ease-craft/);
+    assert.match(markup, /motion-reduce:transition-none/);
+    assert.doesNotMatch(markup, /style="[^"]*transition:/);
     assert.doesNotMatch(markup, /<button/);
     assert.doesNotMatch(markup, /bg-tint\/8/);
+    assert.doesNotMatch(markup, /data-surface-beacon/);
   });
 
   it('carries a project header with no action unless one is given', () => {
