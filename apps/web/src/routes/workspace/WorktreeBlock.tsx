@@ -15,7 +15,7 @@ import type { ContextMenuItem } from '../../components/ContextMenu.js';
 import { IconStack } from '../../components/IconStack.js';
 import { surfaceActionsCopy, worktreeActionsCopy } from '../../copy/index.js';
 import {
-  DURATION,
+  ROOM_COLLAPSE_SETTLE_MS,
   surfaceTransition,
   uiTransition,
   worktreeStackFoldTransition,
@@ -129,7 +129,7 @@ export function WorktreeBlock({
         <div
           data-worktree-surfaces={surfacesExpanded ? 'expanded' : 'collapsed'}
           onTransitionEnd={onTransitionEnd}
-          className={`grid transition-[grid-template-rows,opacity] duration-surface ease-expo motion-reduce:transition-none ${
+          className={`grid transition-[grid-template-rows,opacity] duration-room ease-expo motion-reduce:transition-none ${
             surfacesExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
           }`}
         >
@@ -183,13 +183,16 @@ function useCollapsePresence(active: boolean, reducedMotion: boolean) {
 
     if (!mounted) return;
 
-    const frame = requestAnimationFrame(() => setExpanded(false));
-    const unmountTimer = setTimeout(
-      () => setMounted(false),
-      Math.round(DURATION.surface * 1000) + 80,
-    );
+    // Match the expand path's double-rAF cadence so the departing worktree
+    // starts collapsing on the same frame the arriving worktree starts expanding.
+    let innerFrame = 0;
+    const outerFrame = requestAnimationFrame(() => {
+      innerFrame = requestAnimationFrame(() => setExpanded(false));
+    });
+    const unmountTimer = setTimeout(() => setMounted(false), ROOM_COLLAPSE_SETTLE_MS);
     return () => {
-      cancelAnimationFrame(frame);
+      cancelAnimationFrame(outerFrame);
+      cancelAnimationFrame(innerFrame);
       clearTimeout(unmountTimer);
     };
   }, [active, reducedMotion, mounted]);
@@ -277,7 +280,7 @@ function WorktreeSurfaceList({
     <div
       ref={listRef}
       data-drag-scope={scopeKey(surfaceScope)}
-      className={`relative my-1 ml-5.5 flex flex-col gap-0.5 border-l-2 border-line/35 pl-2.75 transition-transform duration-surface ease-expo will-change-transform motion-reduce:transition-none ${
+      className={`relative my-1 ml-5.5 flex flex-col gap-0.5 border-l-2 border-line/35 pl-2.75 transition-transform duration-room ease-expo will-change-transform motion-reduce:transition-none ${
         expanded ? 'translate-y-0' : '-translate-y-1.5'
       }`}
     >
@@ -285,7 +288,7 @@ function WorktreeSurfaceList({
         <span
           aria-hidden
           data-surface-beacon
-          className={`pointer-events-none absolute top-0 -left-0.5 w-0.5 rounded-full bg-blue shadow-[0_0_10px_color-mix(in_srgb,var(--color-blue)_55%,transparent)] transition-[transform,height,opacity] duration-ui ease-expo will-change-transform motion-reduce:transition-none ${
+          className={`pointer-events-none absolute top-0 -left-0.5 w-0.5 rounded-full bg-blue shadow-[0_0_10px_color-mix(in_srgb,var(--color-blue)_55%,transparent)] transition-[transform,height,opacity] duration-surface ease-expo will-change-transform motion-reduce:transition-none ${
             rail.dragging ? 'opacity-0' : 'opacity-100'
           }`}
           style={{

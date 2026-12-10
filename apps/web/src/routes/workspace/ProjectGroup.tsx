@@ -92,7 +92,7 @@ export function ProjectGroup({
 
       {/* A removed worktree collapses in place; the rows below reflow up
           naturally, and the rows above stay put. */}
-      <div data-drag-scope={scopeKey(scope)}>
+      <div data-drag-scope={scopeKey(scope)} className="pl-2.5">
         <AnimatePresence initial={false}>
           {project.worktrees.map((worktree) => (
             <motion.div
@@ -160,9 +160,11 @@ export function ProjectHeaderBody({
   action?: ReactNode;
 }) {
   return (
-    <div data-project-header className="flex items-center gap-2 px-2 pt-1 pb-1">
+    <div data-project-header className="flex items-center gap-2 px-2 pt-1 pb-1.5">
       <ProjectGlyph glyph={project.glyph} accent={project.accent} />
-      <span className="text-xs font-semibold text-fg-muted">{project.name}</span>
+      <span className="font-display text-[12px] font-semibold tracking-[-0.015em] text-fg/90">
+        {project.name}
+      </span>
       {action}
     </div>
   );

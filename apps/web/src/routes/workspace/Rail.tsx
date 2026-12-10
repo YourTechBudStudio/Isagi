@@ -1,10 +1,11 @@
 import { Plus } from 'lucide-react';
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/Button.js';
 import { Overline } from '../../components/Overline.js';
 import { useEditorAvailable } from '../../lib/control-plane/queries.js';
-import { surfaceTransition } from '../../lib/motion.js';
+import { ROOM_LAYOUT_HOLD_MS, surfaceTransition } from '../../lib/motion.js';
 import { openPalette } from '../../lib/palette/store.js';
 import { modKey } from '../../lib/platform.js';
 import { useRegistry } from '../../lib/state/registry.js';
@@ -72,22 +73,25 @@ function RailBody() {
   const editorAvailable = useEditorAvailable();
   const registry = useRegistry();
   const rail = useRailDragLayer();
-  // One switch for every project wrapper, including the disconnected ones: a
-  // nested worktree or surface collapse changes a project's height too, so
-  // suppressing only the projects scope would still leave Motion animating a
-  // movement the drag already owns.
+  // One switch for every project wrapper, including the disconnected ones. Two
+  // rail movements suppress Motion's project-level projection:
   //
-  // `layout={false}` alone is not enough, and neither is a zero-duration
-  // transition: a `layoutId` makes the element a projection node that Motion
-  // keeps measuring regardless, so when the reordered list lands Motion animates
-  // the row from where it sat *before* the drop — the move played a second time,
-  // slowly, over a rail that was already correct. The identity has to go too for
-  // the duration of the hold. Nothing is lost: `layoutId` is here for a project
-  // travelling between Active and Disconnected, which is a status change, not
-  // something a drag can cause.
-  const projectLayout = rail.dragging ? false : ('position' as const);
+  // 1. Any rail drag (`rail.dragging`): picking a row up or reflowing siblings
+  //    already owns the movement, and dropping `layoutId` too stops Motion from
+  //    measuring the pre-drop baseline and replaying the reorder a second time.
+  // 2. A worktree switch (`worktreeSwitching`): any mid-transition re-render
+  //    (e.g. surface detail or attention updating) would otherwise cause Motion
+  //    to measure shifted project rows and layer a competing FLIP transform on
+  //    top of the CSS grid glide.
+  //
+  // Trade-off: `layoutId` is what glides a project between Active and
+  // Disconnected on a status change; if a status flip lands on the exact same
+  // render as a worktree switch, it snaps between sections instead of gliding.
+  const worktreeSwitching = useWorktreeSwitchHold(activeWorktreeId);
+  const suppressProjectLayout = rail.dragging || worktreeSwitching;
+  const projectLayout = suppressProjectLayout ? false : ('position' as const);
   const projectIdentity = (projectId: number) =>
-    rail.dragging ? {} : { layoutId: `project-${projectId}` };
+    suppressProjectLayout ? {} : { layoutId: `project-${projectId}` };
 
   const presentProjects = projects.filter(
     (project): project is PresentProject => project.status === 'present',
@@ -115,7 +119,7 @@ function RailBody() {
 
       <div
         ref={rail.scrollRef}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-1 pb-2.5 contain-[layout_style]"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-1 pb-2.5 contain-[layout_style_paint] transform-gpu"
       >
         <LayoutGroup>
           <div className="flex-1" data-drag-scope={scopeKey(projectsScope)}>
@@ -166,7 +170,7 @@ function RailBody() {
             {missingProjects.length > 0 && (
               <motion.div
                 key="disconnected-header"
-                layout={!rail.dragging}
+                layout={!suppressProjectLayout}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -197,6 +201,27 @@ function RailBody() {
       <UpdateFooter />
     </aside>
   );
+}
+
+/**
+ * Holds Motion's project-level layout projection off for the duration of a
+ * worktree expand/collapse so CSS grid owns the vertical glide without a
+ * competing FLIP measurement on mid-transition re-renders.
+ */
+function useWorktreeSwitchHold(activeWorktreeId: number | null): boolean {
+  const previousWorktreeId = useRef(activeWorktreeId);
+  const [holding, setHolding] = useState(false);
+  const changed = previousWorktreeId.current !== activeWorktreeId;
+
+  useEffect(() => {
+    if (previousWorktreeId.current === activeWorktreeId) return;
+    previousWorktreeId.current = activeWorktreeId;
+    setHolding(true);
+    const timer = setTimeout(() => setHolding(false), ROOM_LAYOUT_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [activeWorktreeId]);
+
+  return holding || changed;
 }
 
 /**

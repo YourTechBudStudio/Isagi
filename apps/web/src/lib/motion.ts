@@ -20,6 +20,19 @@ export const DURATION = {
   room: 0.6,
 } as const;
 
+/**
+ * Fallback unmount deadline for a room-scale CSS collapse: two animation frames
+ * of lead-in plus slack so the timer never beats `transitionend`.
+ */
+export const ROOM_COLLAPSE_SETTLE_MS = Math.round(DURATION.room * 1000) + 100;
+
+/**
+ * Project-level layout hold during a room-scale worktree switch. Derived from
+ * {@link ROOM_COLLAPSE_SETTLE_MS} so the hold strictly outlives the collapse
+ * unmount.
+ */
+export const ROOM_LAYOUT_HOLD_MS = ROOM_COLLAPSE_SETTLE_MS + 20;
+
 /** Surface-scale move (expand/collapse, panel). */
 export const surfaceTransition: Transition = { duration: DURATION.surface, ease: EASE_EXPO };
 
