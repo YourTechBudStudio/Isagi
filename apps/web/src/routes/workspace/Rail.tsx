@@ -97,7 +97,14 @@ function RailBody() {
   );
 
   return (
-    <aside className="flex min-h-0 flex-col border-r border-line/20 bg-linear-to-b from-elevated/55 to-canvas/30 backdrop-blur-md">
+    <aside className="relative isolate flex min-h-0 flex-col border-r border-line/20">
+      {/* Keep the translucent backdrop blur on its own static layer so worktree
+          expand/collapse transitions inside the scroll list never force the
+          compositor to re-blur the rail on every frame. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-b from-elevated/55 to-canvas/30 backdrop-blur-md"
+      />
       <div className="px-4 pt-(--isagi-rail-top-inset,1rem) pb-2.5 [-webkit-app-region:drag]">
         <span className="font-display text-base font-bold tracking-[-0.04em]">
           isa<span className="text-blue">gi</span>
@@ -108,7 +115,7 @@ function RailBody() {
 
       <div
         ref={rail.scrollRef}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-1 pb-2.5"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-1 pb-2.5 contain-[layout_style]"
       >
         <LayoutGroup>
           <div className="flex-1" data-drag-scope={scopeKey(projectsScope)}>
