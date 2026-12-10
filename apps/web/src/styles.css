@@ -109,6 +109,31 @@
   --animate-ray: ray 2.6s linear infinite;
 }
 
+/* Tailwind v4 does not auto-generate `duration-*` utilities from `--duration-*`
+   theme tokens, so bind our motion-ladder tokens explicitly. Setting both
+   `--tw-duration` and `transition-duration` matches Tailwind's built-in
+   `duration-<ms>` utilities so utility order never matters. */
+@utility duration-micro {
+  --tw-duration: var(--duration-micro);
+  transition-duration: var(--duration-micro);
+}
+@utility duration-ui {
+  --tw-duration: var(--duration-ui);
+  transition-duration: var(--duration-ui);
+}
+@utility duration-surface {
+  --tw-duration: var(--duration-surface);
+  transition-duration: var(--duration-surface);
+}
+@utility duration-craft {
+  --tw-duration: var(--duration-craft);
+  transition-duration: var(--duration-craft);
+}
+@utility duration-room {
+  --tw-duration: var(--duration-room);
+  transition-duration: var(--duration-room);
+}
+
 @keyframes breathe {
   0%,
   100% {
