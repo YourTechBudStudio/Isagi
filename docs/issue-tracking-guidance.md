@@ -46,4 +46,12 @@ gh api repos/YourTechBudStudio/Isagi/issues/<issue>/dependencies/blocked_by -F i
 gh api repos/YourTechBudStudio/Isagi/issues/<issue>/dependencies/blocked_by --jq '.[].number'
 ```
 
+Use GitHub's native Issue Artifacts feature to attach HTML or Markdown artifacts (`type: "embedded_html"`) directly to issues via the REST API (or `gh issue artifact create` when available):
+
+```
+gh api -X POST repos/YourTechBudStudio/Isagi/issues/<issue>/artifacts -H "Accept: application/vnd.github+json" --input -
+# JSON body: {"type":"embedded_html","name":"<title>","body":"<html string>"}
+gh api repos/YourTechBudStudio/Isagi/issues/<issue>/artifacts --jq '[.[] | {number, name, type, html_url}]'
+```
+
 Pass bodies and comments with `--body-file`; inline `--body` mangles multi-line Markdown.
