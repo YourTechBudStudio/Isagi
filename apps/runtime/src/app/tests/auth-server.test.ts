@@ -138,13 +138,14 @@ test('health, login, static files, SPA deep paths, unmatched API paths and prefl
     payload: { username: 'nobody', password: 'nothing' },
   });
   assert.equal((failedLogin.json() as ErrorBody).error.code, 'auth_login_failed');
-  for (const url of ['/', '/assets/a.js', '/deep/path', '/assets/missing.js']) {
+  for (const url of ['/', '/assets/a.js', '/deep/path']) {
     const page = await runtime.server.inject({ method: 'GET', url });
     assert.equal(page.statusCode, 200, url);
     assert.equal(page.body, url === '/assets/a.js' ? 'export {};' : documentBody, url);
   }
   for (const [method, url] of [
     ['GET', '/api/v1/nope'],
+    ['GET', '/assets/missing.js'],
     ['POST', '/api/v1/nope'],
     ['DELETE', '/x'],
   ] as const) {
