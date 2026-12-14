@@ -99,6 +99,13 @@
       "when": 1795550570259,
       "tag": "0013_clear_port_allocation_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797212665625,
+      "tag": "0014_agent_session_gui_interface",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,7 @@ import { Redacted, Schema } from 'effect';
 
 import {
   appearanceSettingsDefaults,
+  chatSettingsDefaults,
   clientSettingsOutputSchema,
   terminalSettingsBounds,
   terminalSettingsDefaults,
@@ -184,12 +185,42 @@ test('terminal settings reject malformed values at the user-input boundary', () 
 test('client settings wire schema requires normalized fields and enforces canonical bounds', () => {
   const decode = Schema.decodeUnknownSync(clientSettingsOutputSchema);
   assert.deepEqual(
-    decode({ terminal: terminalSettingsDefaults, appearance: appearanceSettingsDefaults }),
-    { terminal: terminalSettingsDefaults, appearance: appearanceSettingsDefaults },
+    decode({
+      terminal: terminalSettingsDefaults,
+      appearance: appearanceSettingsDefaults,
+      chat: chatSettingsDefaults,
+    }),
+    {
+      terminal: terminalSettingsDefaults,
+      appearance: appearanceSettingsDefaults,
+      chat: chatSettingsDefaults,
+    },
   );
-  assert.throws(() => decode({ terminal: {}, appearance: appearanceSettingsDefaults }));
+  assert.throws(() =>
+    decode({
+      terminal: {},
+      appearance: appearanceSettingsDefaults,
+      chat: chatSettingsDefaults,
+    }),
+  );
   assert.throws(() => decode({ terminal: terminalSettingsDefaults }));
-  assert.throws(() => decode({ terminal: terminalSettingsDefaults, appearance: {} }));
+  assert.throws(() =>
+    decode({
+      terminal: terminalSettingsDefaults,
+      appearance: {},
+      chat: chatSettingsDefaults,
+    }),
+  );
+  assert.throws(() =>
+    decode({ terminal: terminalSettingsDefaults, appearance: appearanceSettingsDefaults }),
+  );
+  assert.throws(() =>
+    decode({
+      terminal: terminalSettingsDefaults,
+      appearance: appearanceSettingsDefaults,
+      chat: {},
+    }),
+  );
   const cases = [
     {
       key: 'scrollbackLines',
@@ -226,7 +257,12 @@ test('client settings wire schema requires normalized fields and enforces canoni
   ];
   for (const entry of cases) {
     assert.doesNotThrow(
-      () => decode({ terminal: entry.withValue(0), appearance: appearanceSettingsDefaults }),
+      () =>
+        decode({
+          terminal: entry.withValue(0),
+          appearance: appearanceSettingsDefaults,
+          chat: chatSettingsDefaults,
+        }),
       `${entry.key} zero`,
     );
     assert.doesNotThrow(
@@ -234,13 +270,18 @@ test('client settings wire schema requires normalized fields and enforces canoni
         decode({
           terminal: entry.withValue(entry.maximum),
           appearance: appearanceSettingsDefaults,
+          chat: chatSettingsDefaults,
         }),
       `${entry.key} upper bound`,
     );
     for (const invalid of [-1, entry.maximum + 1, 1.5, '1', null]) {
       assert.throws(
         () =>
-          decode({ terminal: entry.withValue(invalid), appearance: appearanceSettingsDefaults }),
+          decode({
+            terminal: entry.withValue(invalid),
+            appearance: appearanceSettingsDefaults,
+            chat: chatSettingsDefaults,
+          }),
         `${entry.key} accepted ${JSON.stringify(invalid)}`,
       );
     }

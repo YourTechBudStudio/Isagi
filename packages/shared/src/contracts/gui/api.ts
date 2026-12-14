@@ -1,0 +1,422 @@
+import { Schema } from 'effect';
+
+import {
+  agentSessionDeletingErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  invalidPromptInputErrorSchema,
+} from '../agent-sessions/api.js';
+import {
+  runtimeDatabaseFailedErrorSchema,
+  sessionLaunchRejectedErrorSchema,
+} from '../api/errors.js';
+import { apiInfrastructureErrorSchema } from '../api/responses.js';
+import type {
+  ApiBinaryUploadEndpoint,
+  ApiContentEndpoint,
+  ApiEndpoint,
+  ApiEventStreamEndpoint,
+} from '../api/types.js';
+import { agentSessionRouteParamsSchema } from '../surfaces/types.js';
+import {
+  attachmentRefSchema,
+  guiAttachmentAllowedMediaTypes,
+  guiAttachmentMaxBytes,
+  guiAttachmentRouteParamsSchema,
+  guiInteractionRouteParamsSchema,
+  guiSpawnRouteParamsSchema,
+  guiUploadAttachmentQuerySchema,
+  guiWorkflowAgentRouteParamsSchema,
+  interactionResponseSchema,
+  interruptGuiSessionOutputSchema,
+  messageGuiSubagentInputSchema,
+  messageGuiSubagentOutputSchema,
+  openGuiSessionInputSchema,
+  openGuiSessionOutputSchema,
+  respondGuiInteractionOutputSchema,
+  sendGuiMessageInputSchema,
+  sendGuiMessageOutputSchema,
+  stopGuiSpawnOutputSchema,
+  updateGuiSettingsInputSchema,
+  updateGuiSettingsOutputSchema,
+  workflowAgentTranscriptOutputSchema,
+} from './types.js';
+
+const errorEnvelopeFields = { message: Schema.String, requestId: Schema.String } as const;
+
+export const guiModeRequiredErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_mode_required'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const guiSessionNotLiveErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_not_live'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const guiSessionFaultedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_faulted'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.optional(Schema.Struct({ code: Schema.String, detail: Schema.String })),
+});
+
+export const guiSessionUnreadableErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_unreadable'),
+  status: Schema.Literal(422),
+  ...errorEnvelopeFields,
+});
+
+export const guiSessionStartFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_start_failed'),
+  status: Schema.Literal(500),
+  ...errorEnvelopeFields,
+});
+
+export const guiActionFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_action_failed'),
+  status: Schema.Literal(500),
+  ...errorEnvelopeFields,
+});
+
+export const steerUnsupportedErrorSchema = Schema.Struct({
+  code: Schema.Literal('steer_unsupported'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const invalidAttachmentErrorSchema = Schema.Struct({
+  code: Schema.Literal('invalid_attachment'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+});
+
+export const attachmentTooLargeErrorSchema = Schema.Struct({
+  code: Schema.Literal('attachment_too_large'),
+  status: Schema.Literal(413),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ maxBytes: Schema.Number }),
+});
+
+export const attachmentWriteFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('attachment_write_failed'),
+  status: Schema.Literal(500),
+  ...errorEnvelopeFields,
+});
+
+export const attachmentNotFoundErrorSchema = Schema.Struct({
+  code: Schema.Literal('attachment_not_found'),
+  status: Schema.Literal(404),
+  ...errorEnvelopeFields,
+});
+
+export const invalidInteractionResponseErrorSchema = Schema.Struct({
+  code: Schema.Literal('invalid_interaction_response'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+});
+
+export const interactionNotFoundErrorSchema = Schema.Struct({
+  code: Schema.Literal('interaction_not_found'),
+  status: Schema.Literal(404),
+  ...errorEnvelopeFields,
+});
+
+export const invalidGuiSettingErrorSchema = Schema.Struct({
+  code: Schema.Literal('invalid_gui_setting'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+});
+
+export const approvalModeUnavailableErrorSchema = Schema.Struct({
+  code: Schema.Literal('approval_mode_unavailable'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const planUnsupportedErrorSchema = Schema.Struct({
+  code: Schema.Literal('plan_unsupported'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const spawnNotFoundErrorSchema = Schema.Struct({
+  code: Schema.Literal('spawn_not_found'),
+  status: Schema.Literal(404),
+  ...errorEnvelopeFields,
+});
+
+export const spawnActionUnsupportedErrorSchema = Schema.Struct({
+  code: Schema.Literal('spawn_action_unsupported'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const openGuiSessionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  agentSessionDeletingErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionFaultedErrorSchema,
+  sessionLaunchRejectedErrorSchema,
+  guiSessionUnreadableErrorSchema,
+  guiSessionStartFailedErrorSchema,
+]);
+
+export const guiEventsApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+]);
+
+export const sendGuiMessageApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  invalidPromptInputErrorSchema,
+  invalidAttachmentErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  steerUnsupportedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const interruptGuiSessionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const respondGuiInteractionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  invalidInteractionResponseErrorSchema,
+  interactionNotFoundErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const updateGuiSettingsApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  invalidGuiSettingErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  approvalModeUnavailableErrorSchema,
+  planUnsupportedErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const messageGuiSubagentApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  invalidPromptInputErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  spawnNotFoundErrorSchema,
+  spawnActionUnsupportedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const stopGuiSpawnApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  spawnNotFoundErrorSchema,
+  spawnActionUnsupportedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const workflowAgentTranscriptApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  spawnNotFoundErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const uploadGuiAttachmentApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  invalidAttachmentErrorSchema,
+  attachmentTooLargeErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  attachmentWriteFailedErrorSchema,
+]);
+
+export const getGuiAttachmentApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  attachmentNotFoundErrorSchema,
+]);
+
+export const guiEndpoints = {
+  open: {
+    id: 'gui.open',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/open',
+    params: agentSessionRouteParamsSchema,
+    body: openGuiSessionInputSchema,
+    output: openGuiSessionOutputSchema,
+    errors: openGuiSessionApiErrorSchema,
+  },
+  send: {
+    id: 'gui.send',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/messages',
+    params: agentSessionRouteParamsSchema,
+    body: sendGuiMessageInputSchema,
+    output: sendGuiMessageOutputSchema,
+    errors: sendGuiMessageApiErrorSchema,
+  },
+  interrupt: {
+    id: 'gui.interrupt',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/interrupt',
+    params: agentSessionRouteParamsSchema,
+    output: interruptGuiSessionOutputSchema,
+    errors: interruptGuiSessionApiErrorSchema,
+  },
+  respond: {
+    id: 'gui.respond',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/interactions/:requestId/respond',
+    params: guiInteractionRouteParamsSchema,
+    body: interactionResponseSchema,
+    output: respondGuiInteractionOutputSchema,
+    errors: respondGuiInteractionApiErrorSchema,
+  },
+  updateSettings: {
+    id: 'gui.update-settings',
+    method: 'PATCH',
+    path: '/agent-sessions/:agentSessionId/gui/settings',
+    params: agentSessionRouteParamsSchema,
+    body: updateGuiSettingsInputSchema,
+    output: updateGuiSettingsOutputSchema,
+    errors: updateGuiSettingsApiErrorSchema,
+  },
+  messageSubagent: {
+    id: 'gui.message-subagent',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/spawns/:spawnId/messages',
+    params: guiSpawnRouteParamsSchema,
+    body: messageGuiSubagentInputSchema,
+    output: messageGuiSubagentOutputSchema,
+    errors: messageGuiSubagentApiErrorSchema,
+  },
+  stopSpawn: {
+    id: 'gui.stop-spawn',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/spawns/:spawnId/stop',
+    params: guiSpawnRouteParamsSchema,
+    output: stopGuiSpawnOutputSchema,
+    errors: stopGuiSpawnApiErrorSchema,
+  },
+  workflowAgentTranscript: {
+    id: 'gui.workflow-agent-transcript',
+    method: 'GET',
+    path: '/agent-sessions/:agentSessionId/gui/spawns/:spawnId/agents/:agentId/transcript',
+    params: guiWorkflowAgentRouteParamsSchema,
+    output: workflowAgentTranscriptOutputSchema,
+    errors: workflowAgentTranscriptApiErrorSchema,
+  },
+} as const satisfies {
+  readonly open: ApiEndpoint<
+    typeof openGuiSessionInputSchema,
+    typeof openGuiSessionOutputSchema,
+    typeof openGuiSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly send: ApiEndpoint<
+    typeof sendGuiMessageInputSchema,
+    typeof sendGuiMessageOutputSchema,
+    typeof sendGuiMessageApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly interrupt: ApiEndpoint<
+    undefined,
+    typeof interruptGuiSessionOutputSchema,
+    typeof interruptGuiSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly respond: ApiEndpoint<
+    typeof interactionResponseSchema,
+    typeof respondGuiInteractionOutputSchema,
+    typeof respondGuiInteractionApiErrorSchema,
+    typeof guiInteractionRouteParamsSchema
+  >;
+  readonly updateSettings: ApiEndpoint<
+    typeof updateGuiSettingsInputSchema,
+    typeof updateGuiSettingsOutputSchema,
+    typeof updateGuiSettingsApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly messageSubagent: ApiEndpoint<
+    typeof messageGuiSubagentInputSchema,
+    typeof messageGuiSubagentOutputSchema,
+    typeof messageGuiSubagentApiErrorSchema,
+    typeof guiSpawnRouteParamsSchema
+  >;
+  readonly stopSpawn: ApiEndpoint<
+    undefined,
+    typeof stopGuiSpawnOutputSchema,
+    typeof stopGuiSpawnApiErrorSchema,
+    typeof guiSpawnRouteParamsSchema
+  >;
+  readonly workflowAgentTranscript: ApiEndpoint<
+    undefined,
+    typeof workflowAgentTranscriptOutputSchema,
+    typeof workflowAgentTranscriptApiErrorSchema,
+    typeof guiWorkflowAgentRouteParamsSchema
+  >;
+};
+
+export const guiEventStreamEndpoints = {
+  events: {
+    id: 'gui.events',
+    method: 'GET',
+    path: '/agent-sessions/:agentSessionId/gui/events',
+    params: agentSessionRouteParamsSchema,
+    errors: guiEventsApiErrorSchema,
+  },
+} as const satisfies {
+  readonly events: ApiEventStreamEndpoint<
+    typeof guiEventsApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+};
+
+export const guiBinaryUploadEndpoints = {
+  uploadAttachment: {
+    id: 'gui.upload-attachment',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/attachments',
+    params: agentSessionRouteParamsSchema,
+    query: guiUploadAttachmentQuerySchema,
+    allowedMediaTypes: guiAttachmentAllowedMediaTypes,
+    maxBytes: guiAttachmentMaxBytes,
+    output: attachmentRefSchema,
+    errors: uploadGuiAttachmentApiErrorSchema,
+  },
+} as const satisfies {
+  readonly uploadAttachment: ApiBinaryUploadEndpoint<
+    typeof attachmentRefSchema,
+    typeof uploadGuiAttachmentApiErrorSchema,
+    typeof agentSessionRouteParamsSchema,
+    typeof guiUploadAttachmentQuerySchema
+  >;
+};
+
+export const guiContentEndpoints = {
+  attachment: {
+    id: 'gui.attachment',
+    method: 'GET',
+    path: '/agent-sessions/:agentSessionId/gui/attachments/:attachmentId',
+    params: guiAttachmentRouteParamsSchema,
+    errors: getGuiAttachmentApiErrorSchema,
+  },
+} as const satisfies {
+  readonly attachment: ApiContentEndpoint<
+    typeof getGuiAttachmentApiErrorSchema,
+    typeof guiAttachmentRouteParamsSchema
+  >;
+};

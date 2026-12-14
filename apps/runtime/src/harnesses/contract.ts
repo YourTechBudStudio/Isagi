@@ -3,23 +3,51 @@
  * observe into. Shared code (`observation/`) depends on these types and on `roster.ts` only, never on a harness
  * folder.
  */
-import type { Effect, Scope, Stream } from 'effect';
+import { Data, type Effect, type Stream } from 'effect';
 
-import type { AgentHarness, WorkflowOperationUsage } from '@isagi/shared/contracts';
+import type {
+  AgentHarness,
+  HarnessQuotaSnapshot,
+  WorkflowOperationUsage,
+} from '@isagi/shared/contracts';
 
 import type { LaunchPtyProcessInput } from '../pty-processes/index.js';
 import type { ApprovedHostEnvironment, HarnessDocsTargetResolution } from './docs-targets.js';
+import {
+  WorkerSetupError,
+  type LiveSdkSessionSource,
+  type SdkDriver,
+  type SdkSessionContext,
+} from './drivers/sdk/index.js';
+import type { TerminalDriver, TerminalLaunchContext } from './drivers/terminal/index.js';
 import type { Incarnation } from './incarnation.js';
 import type { HarnessInput } from './input.js';
 import type { SessionFolder } from './ledger.js';
 import type { NativeRef } from './native-ref.js';
-import type { ParsedReport } from './observation/program-status.js';
-import { type SdkWorkerSource, WorkerSetupError } from './sdk/index.js';
 import type { ConversationMessage, HarnessAdapterError, HarnessLaunchOptions } from './types.js';
 
 export type { Incarnation } from './incarnation.js';
 export type { NativeRef } from './native-ref.js';
-export { type SdkWorkerSource, WorkerSetupError };
+export {
+  WorkerSetupError,
+  type LiveSdkSessionSource,
+  type SdkDriver,
+  type SdkSessionContext,
+  type TerminalDriver,
+  type TerminalLaunchContext,
+};
+
+export class QuotaUnavailable extends Data.TaggedError('QuotaUnavailable')<{
+  readonly harness: AgentHarness;
+  readonly reason:
+    | 'unsupported'
+    | 'executable_not_found'
+    | 'auth_required'
+    | 'timed_out'
+    | 'parse_failed'
+    | 'probe_failed';
+  readonly diagnostic: string;
+}> {}
 
 /** The session facts every driver and tracker needs. */
 export interface ObservedSession {
@@ -234,112 +262,8 @@ export const conversationUnavailable = (
 });
 
 // ---- Drivers --------------------------------------------------------------------------------------------------
-
-export interface TerminalLaunchContext extends HarnessLaunchOptions {
-  readonly resume: LaunchablePlan;
-  readonly folder: SessionFolder;
-  readonly dataRoot: string;
-  readonly envForProcess: (input: {
-    readonly ptyProcessId: number;
-  }) => Effect.Effect<NodeJS.ProcessEnv>;
-}
-
-export interface TerminalDriver {
-  readonly launch: (
-    session: ObservedSession,
-    context: TerminalLaunchContext,
-  ) => Effect.Effect<LaunchPtyProcessInput, HarnessAdapterError>;
-  readonly observe: Observe;
-  /** Pure. The one readiness rule: observe's `Ready`, its turn-start classification and admission all call it. */
-  readonly readiness: (
-    lines: readonly RecordedReport[],
-    capture: ProgramStatusCaptureView,
-  ) => Readiness;
-  /**
-   * Pure. Reports that are not the main agent's status; `observe` drops them. Admission reads the observations, so it
-   * never sees them either.
-   */
-  readonly ignoreReport?: (report: ParsedReport) => boolean;
-}
-
-/** What the Claude Code SDK driver gives its worker source. */
-export interface ClaudeWorkerOptions {
-  /** Where a new worker runs. A resumed worker runs in its session's recorded directory. */
-  readonly cwd: string;
-  /**
-   * The installed `claude` executable, as an absolute path (the SDK checks it exists). Required: the
-   * worker never runs the SDK's bundled Claude Code.
-   */
-  readonly executable: string;
-  /** Stored Claude session ID to resume; omit for a new session. */
-  readonly sessionId?: string | undefined;
-  /** Default `'auto'`. */
-  readonly permissionMode?: 'auto' | undefined;
-  /** The worker process environment. Default `process.env`. The SDK replaces, never merges. */
-  readonly environment?: Readonly<Record<string, string | undefined>> | undefined;
-}
-
-/** What the Codex SDK driver gives its worker source. */
-export interface CodexWorkerOptions {
-  /** Where a new worker runs. A resumed worker runs in its thread's recorded directory. */
-  readonly cwd: string;
-  /** Stored Codex thread ID to resume; omit for a new thread. */
-  readonly sessionId?: string | undefined;
-  /** The app-server process environment. Default `process.env`. It replaces, never merges. */
-  readonly environment?: Readonly<Record<string, string | undefined>> | undefined;
-  /** The `codex` executable, resolved on the environment's `PATH` when not absolute. Default `codex`. */
-  readonly executable?: string | undefined;
-}
-
-/** What the Antigravity SDK driver gives its worker source. */
-export interface AntigravityWorkerOptions {
-  /** The canonical working directory. */
-  readonly cwd: string;
-  /** The resolved `agy` binary, run as `agy acp`. */
-  readonly executable: string;
-  /** Stored Antigravity conversation ID to resume; omit for a new session. */
-  readonly sessionId?: string | undefined;
-  /** agy's complete environment. */
-  readonly environment: NodeJS.ProcessEnv;
-}
-
-/** Optional test-seam overrides for each harness's SDK worker source factory. */
-export interface SdkWorkerFactories {
-  /** Test seam: the Claude driver uses its own worker source unless this is given. */
-  readonly claude?:
-    | ((
-        options: ClaudeWorkerOptions,
-      ) => Effect.Effect<SdkWorkerSource, WorkerSetupError, Scope.Scope>)
-    | undefined;
-  /** Test seam: the Codex driver uses its own worker source unless this is given. */
-  readonly codex?:
-    | ((
-        options: CodexWorkerOptions,
-      ) => Effect.Effect<SdkWorkerSource, WorkerSetupError, Scope.Scope>)
-    | undefined;
-  /** Test seam: the Antigravity driver uses its own worker source unless this is given. */
-  readonly antigravity?:
-    | ((
-        options: AntigravityWorkerOptions,
-      ) => Effect.Effect<SdkWorkerSource, WorkerSetupError, Scope.Scope>)
-    | undefined;
-}
-
-export interface SdkWorkerContext {
-  readonly resume: LaunchablePlan;
-  /** The process-token environment only; no `ISAGI_*` hook variables. */
-  readonly environment: NodeJS.ProcessEnv;
-  /** Optional test-seam overrides; production omits this so each driver uses its own worker. */
-  readonly workers?: SdkWorkerFactories | undefined;
-}
-
-export interface SdkDriver {
-  readonly worker: (
-    session: ObservedSession,
-    context: SdkWorkerContext,
-  ) => Effect.Effect<SdkWorkerSource, HarnessAdapterError | WorkerSetupError, Scope.Scope>;
-  readonly observe: Observe;
-}
+// `TerminalDriver`, `TerminalLaunchContext`, `SdkDriver`, `SdkSessionContext`, and `LiveSdkSessionSource`
+// are defined in `drivers/terminal/contract.ts` and `drivers/sdk/contract.ts` and re-exported above.
 
 export interface HeadlessLaunchContext extends HarnessLaunchOptions {
   readonly cwd: string;
@@ -382,6 +306,10 @@ export interface Harness {
     readonly parse: (raw: string) => HeadlessParse;
   };
   readonly drivers: { readonly terminal: TerminalDriver; readonly sdk?: SdkDriver };
+  /** Optional zero-token account quota reader for this harness. */
+  readonly readQuota?: (
+    environment: NodeJS.ProcessEnv,
+  ) => Effect.Effect<HarnessQuotaSnapshot, QuotaUnavailable>;
   /** Generated hook and extension files, written at startup. */
   readonly runtimeArtifacts: (dataRoot: string) => readonly {
     readonly path: string;

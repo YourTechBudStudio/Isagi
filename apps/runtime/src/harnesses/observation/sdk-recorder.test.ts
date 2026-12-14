@@ -1,227 +1,115 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 
-import type { WorkerEvent, WorkerObservation } from '@yourtechbudstudio/fluidcast-tool-agent';
-import { Deferred, Effect, Fiber, Queue, Stream } from 'effect';
+import { Effect } from 'effect';
 
 import type { InternalEvent } from '../../platform/events/index.js';
-import type { SdkWorkerSource } from '../contract.js';
-import { makeLiveWorker } from '../sdk/index.js';
-import { decodeSdkEventLine } from './records.js';
-import { recordSdkEvents } from './sdk-recorder.js';
+import { maxContentLength } from '../drivers/sdk/index.js';
+import { createSdkEventRecorder, sanitizeEventForRecording } from './sdk-recorder.js';
 
-const events: readonly WorkerEvent[] = [
-  { _tag: 'SessionStarted', sessionId: 's-1' },
-  { _tag: 'Consumed', ids: ['m1'] },
-  { _tag: 'Settled' },
-];
+test('sanitizeEventForRecording keeps only bounded observation envelopes and strips deltas, heavy details, and secrets', () => {
+  assert.equal(
+    sanitizeEventForRecording({ _tag: 'TextDelta', parentToolUseId: null, delta: 'abc' }),
+    null,
+  );
+  assert.equal(
+    sanitizeEventForRecording({ _tag: 'ToolOutputDelta', toolUseId: 't1', stream: 'stdout', delta: 'out' }),
+    null,
+  );
+  assert.equal(
+    sanitizeEventForRecording({ _tag: 'SessionFaulted', code: 'WorkerEnded', diagnostic: 'died' }),
+    null,
+  );
 
-function fakeConnect(calls: string[]): SdkWorkerSource['connect'] {
-  return () => {
-    calls.push('connect');
-    return Stream.fromIterable(events);
-  };
-}
+  const req = sanitizeEventForRecording({
+    _tag: 'InteractionRequested',
+    interaction: {
+      kind: 'question',
+      requestId: 'r1',
+      title: 'Secret',
+      questions: [
+        {
+          id: 'q1',
+          tabLabel: 'Key',
+          question: 'Enter key',
+          multiSelect: false,
+          allowCustomAnswer: true,
+          isSecret: true,
+          options: [],
+        },
+      ],
+      requestedAt: 1,
+    },
+  });
+  assert.deepEqual(req, { _tag: 'InteractionRequested', requestId: 'r1', kind: 'question' });
 
-function harness(append?: (path: string, line: string) => void) {
-  const directory = mkdtempSync(join(tmpdir(), 'isagi-sdk-recorder-'));
-  const recordPath = join(directory, 'sdk-events.jsonl');
+  const res = sanitizeEventForRecording({
+    _tag: 'InteractionResolved',
+    requestId: 'r1',
+    kind: 'question',
+    outcome: 'answered',
+    summary: 'never-record-summary',
+  });
+  assert.deepEqual(res, {
+    _tag: 'InteractionResolved',
+    requestId: 'r1',
+    kind: 'question',
+    outcome: 'answered',
+  });
+
+  const tr = sanitizeEventForRecording({
+    _tag: 'Entry',
+    entry: {
+      _tag: 'toolResult',
+      parentToolUseId: null,
+      toolUseId: 't1',
+      content: 'x'.repeat(maxContentLength + 100),
+      truncated: false,
+      isError: false,
+      detail: { kind: 'output', label: 'heavy', text: 'very heavy' },
+    },
+  }) as { readonly _tag: string; readonly entry: Record<string, unknown> };
+  assert.equal(tr._tag, 'Entry');
+  assert.equal((tr.entry.content as string).length, maxContentLength);
+  assert.equal(tr.entry.truncated, true);
+  assert.equal('detail' in tr.entry, false);
+});
+
+test('createSdkEventRecorder writes bounded lines and emits gap lines on append failures', async () => {
+  const written: string[] = [];
   const published: InternalEvent[] = [];
-  const calls: string[] = [];
-  let tick = 0;
-  const recorderInput = {
-    agentSessionId: 7,
-    sdkExecutionId: 'exec-1',
-    recordPath,
-    now: Effect.sync(() => new Date(Date.UTC(2026, 10, 29, 21, 0, (tick += 1))).toISOString()),
-    publish: (event: InternalEvent) => Effect.sync(() => void published.push(event)),
-    ...(append ? { append } : {}),
-  };
-  const connect = recordSdkEvents(fakeConnect(calls), recorderInput);
-  const run = () => Effect.runPromise(Stream.runCollect(connect(Stream.empty)));
-  const lines = () =>
-    readFileSync(recordPath, 'utf8')
-      .split('\n')
-      .filter((line) => line.trim())
-      .map((line) => decodeSdkEventLine(line));
-  const cleanup = () => rmSync(directory, { recursive: true, force: true });
-  return { connect, recorderInput, run, lines, published, calls, recordPath, cleanup };
-}
+  let failNext = true;
+  let tick = 1;
 
-test('every event is appended raw, in order, and published, and still reaches the consumer', async () => {
-  const subject = harness();
-  try {
-    const collected = await subject.run();
-    assert.deepEqual([...collected], events);
-    assert.deepEqual(
-      subject.lines().map((line) => (line?.line._tag === 'Event' ? line.line.event : null)),
-      events,
-    );
-    assert.deepEqual(
-      subject.lines().map((line) => line?.incarnation),
-      ['sdk:exec-1', 'sdk:exec-1', 'sdk:exec-1'],
-    );
-    assert.deepEqual(
-      subject.published.map((event) => event.type),
-      Array.from({ length: 3 }, () => 'agent_session_sdk_event_recorded'),
-    );
-  } finally {
-    subject.cleanup();
-  }
-});
-
-test('connect writes nothing before delegating', () => {
-  const appended: string[] = [];
-  const subject = harness((_path, line) => void appended.push(line));
-  try {
-    // Building the stream delegates at once and appends nothing until an event flows.
-    subject.connect(Stream.empty);
-    assert.deepEqual(subject.calls, ['connect']);
-    assert.deepEqual(appended, []);
-  } finally {
-    subject.cleanup();
-  }
-});
-
-test('an unwritable record path still starts the worker and never fails the stream', async () => {
-  const subject = harness(() => {
-    throw new Error('EACCES');
+  const recorder = createSdkEventRecorder({
+    agentSessionId: 42,
+    sdkExecutionId: 'sdk-exec-1',
+    recordPath: '/tmp/sdk-events.jsonl',
+    now: Effect.sync(() => `2026-12-13T00:00:0${tick++}.000Z`),
+    publish: (ev) => Effect.sync(() => void published.push(ev)),
+    append: (_path, line) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error('disk full');
+      }
+      written.push(line);
+    },
   });
-  try {
-    const collected = await subject.run();
-    assert.deepEqual([...collected], events);
-    assert.deepEqual(
-      subject.published.map((event) => event.type),
-      Array.from({ length: 3 }, () => 'agent_session_sdk_capture_failed'),
-    );
-    assert.deepEqual(subject.published[0], {
-      type: 'agent_session_sdk_capture_failed',
-      agentSessionId: 7,
-      sdkExecutionId: 'exec-1',
-      at: new Date(Date.UTC(2026, 10, 29, 21, 0, 1)).toISOString(),
-    });
-  } finally {
-    subject.cleanup();
-  }
-});
 
-test('a failed append writes one gap line before the next event', async () => {
-  let calls = 0;
-  const written: string[] = [];
-  const subject = harness((_path, line) => {
-    calls += 1;
-    if (calls === 1) throw new Error('ENOSPC');
-    written.push(line);
-  });
-  try {
-    await subject.run();
-    const decoded = written.map((line) => decodeSdkEventLine(line));
-    assert.deepEqual(
-      decoded.map((line) => line?.line._tag),
-      ['Gap', 'Event', 'Event'],
-    );
-    assert.deepEqual(decoded[0]?.line, { _tag: 'Gap', lost: 1 });
-    // The gap line carries the first loss's time.
-    assert.equal(decoded[0]?.receivedAt, new Date(Date.UTC(2026, 10, 29, 21, 0, 1)).toISOString());
-  } finally {
-    subject.cleanup();
-  }
-});
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* recorder.record({ _tag: 'Consumed', ids: ['m1'] });
+      yield* recorder.record({ _tag: 'TextDelta', parentToolUseId: null, delta: 'ignored' });
+      yield* recorder.record({ _tag: 'Settled' });
+      yield* recorder.flushPendingGap;
+    }),
+  );
 
-test('a loss at the end of the stream writes its gap line when the connection ends', async () => {
-  let calls = 0;
-  const written: string[] = [];
-  const subject = harness((_path, line) => {
-    calls += 1;
-    if (calls === 3) throw new Error('ENOSPC');
-    written.push(line);
-  });
-  try {
-    await subject.run();
-    assert.deepEqual(
-      written.map((line) => decodeSdkEventLine(line)?.line._tag),
-      ['Event', 'Event', 'Gap'],
-    );
-  } finally {
-    subject.cleanup();
-  }
-});
-
-test('with makeLiveWorker, snapshot history and send-time prompt entries are never recorded', async () => {
-  const subject = harness();
-  try {
-    const observed: WorkerObservation[] = [];
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const source: SdkWorkerSource = {
-          sessionId: 'resumed-1',
-          history: [
-            { _tag: 'prompt', parentToolUseId: null, text: 'earlier prompt', isMeta: false },
-            { _tag: 'text', parentToolUseId: null, text: 'earlier answer' },
-          ],
-          composeMessage: (prompt) => prompt,
-          connect: (input) =>
-            Stream.unwrap(
-              Effect.gen(function* () {
-                const out = yield* Queue.unbounded<WorkerEvent>();
-                yield* input.pipe(
-                  Stream.runForEach((message) =>
-                    Effect.gen(function* () {
-                      yield* Queue.offer(out, { _tag: 'Consumed', ids: [message.id] });
-                      yield* Queue.offer(out, {
-                        _tag: 'Entry',
-                        entry: { _tag: 'text', parentToolUseId: null, text: 'live reply' },
-                      });
-                      yield* Queue.offer(out, { _tag: 'Settled' });
-                    }),
-                  ),
-                  Effect.forkScoped,
-                );
-                return Stream.fromQueue(out);
-              }),
-            ),
-          skills: Effect.succeed([]),
-        };
-        const worker = yield* makeLiveWorker({
-          ...source,
-          connect: recordSdkEvents(source.connect, subject.recorderInput),
-        });
-        const settled = yield* Deferred.make<void>();
-        const fiber = yield* worker.observe.pipe(
-          Stream.runForEach((obs) =>
-            Effect.sync(() => void observed.push(obs)).pipe(
-              Effect.andThen(
-                obs._tag === 'Settled' ? Deferred.succeed(settled, undefined) : Effect.void,
-              ),
-            ),
-          ),
-          Effect.forkChild,
-        );
-        yield* Effect.yieldNow;
-        yield* worker.send({ id: 'm-live', prompt: 'hello live', modifiers: [] });
-        yield* Deferred.await(settled).pipe(Effect.timeout('5 seconds'));
-        yield* Fiber.interrupt(fiber);
-      }).pipe(Effect.scoped),
-    );
-    // The observer saw the snapshot (with history) and the send-time prompt entry.
-    assert.equal(observed[0]?._tag, 'Snapshot');
-    assert.equal(
-      observed.some((obs) => obs._tag === 'Entry' && obs.entry._tag === 'prompt'),
-      true,
-    );
-    // The recorder wrote ONLY the events emitted by `connect`: no snapshot, no history, no send-time prompt.
-    const recorded = subject
-      .lines()
-      .map((line) => (line?.line._tag === 'Event' ? line.line.event : null));
-    assert.deepEqual(recorded, [
-      { _tag: 'Consumed', ids: ['m-live'] },
-      { _tag: 'Entry', entry: { _tag: 'text', parentToolUseId: null, text: 'live reply' } },
-      { _tag: 'Settled' },
-    ]);
-  } finally {
-    subject.cleanup();
-  }
+  assert.equal(written.length, 2);
+  const gapLine = JSON.parse(written[0]!);
+  assert.deepEqual(gapLine.gap, { lost: 1, reason: 'append_failed' });
+  const settledLine = JSON.parse(written[1]!);
+  assert.deepEqual(settledLine.event, { _tag: 'Settled' });
+  assert.equal(published[0]?.type, 'agent_session_sdk_capture_failed');
+  assert.equal(published[1]?.type, 'agent_session_sdk_event_recorded');
 });

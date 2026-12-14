@@ -22,6 +22,13 @@ export type AnyApiContentEndpoint = ApiContentEndpoint<
 
 export type AnyApiEventStreamEndpoint = ApiEventStreamEndpoint<WireSchema, WireSchema | undefined>;
 
+export type AnyApiBinaryUploadEndpoint = ApiBinaryUploadEndpoint<
+  WireSchema,
+  WireSchema,
+  WireSchema | undefined,
+  WireSchema | undefined
+>;
+
 export interface ApiEndpoint<
   Body extends WireSchema | undefined,
   Output extends WireSchema,
@@ -134,3 +141,29 @@ export interface ApiEventStreamEndpoint<
 
 export type ApiEventStreamEndpointParams<Endpoint> = PartType<Endpoint, 'params'>;
 export type ApiEventStreamEndpointError<Endpoint> = PartType<Endpoint, 'errors'>;
+
+/**
+ * A route whose request body is raw binary bytes (such as an image upload) rather than JSON,
+ * while its success and error responses use the standard JSON envelopes.
+ */
+export interface ApiBinaryUploadEndpoint<
+  Output extends WireSchema,
+  Errors extends WireSchema,
+  Params extends WireSchema | undefined = undefined,
+  Query extends WireSchema | undefined = undefined,
+> {
+  readonly id: string;
+  readonly method: 'POST' | 'PUT';
+  readonly path: `/${string}`;
+  readonly params?: Params;
+  readonly query?: Query;
+  readonly allowedMediaTypes: readonly string[];
+  readonly maxBytes: number;
+  readonly output: Output;
+  readonly errors: Errors;
+}
+
+export type ApiBinaryUploadEndpointOutput<Endpoint> = PartType<Endpoint, 'output'>;
+export type ApiBinaryUploadEndpointError<Endpoint> = PartType<Endpoint, 'errors'>;
+export type ApiBinaryUploadEndpointParams<Endpoint> = PartType<Endpoint, 'params'>;
+export type ApiBinaryUploadEndpointQuery<Endpoint> = PartType<Endpoint, 'query'>;

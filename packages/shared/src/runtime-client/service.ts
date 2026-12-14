@@ -3,6 +3,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
 import {
   makeRequesters,
+  type BinaryUploadRequester,
   type ContentRequester,
   type EndpointRequester,
   type EventStreamRequester,
@@ -44,6 +45,7 @@ export class RuntimeClient extends Context.Service<
     readonly request: EndpointRequester;
     readonly requestContent: ContentRequester;
     readonly requestEventStream: EventStreamRequester;
+    readonly requestBinaryUpload: BinaryUploadRequester;
   }
 >()('isagi/runtime-client/RuntimeClient') {
   /** A client value for a URL known only at run time (desktop health checks, a re-resolved web URL). */

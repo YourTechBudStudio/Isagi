@@ -1,11 +1,14 @@
 import { Context, Effect, Layer, PubSub, Stream, type Scope } from 'effect';
 
 import type {
+  AgentHarness,
+  AppearanceTheme,
+  ChatVerbosity,
+  DurableSessionIdentity,
   FocusRequestedEvent,
   SessionStatus,
   SurfaceChangedEvent,
 } from '@isagi/shared/contracts';
-import type { DurableSessionIdentity } from '@isagi/shared/contracts';
 
 type SurfaceChangedPayload = SurfaceChangedEvent['payload'];
 
@@ -226,6 +229,28 @@ export type InternalEvent =
       /** publishers: pty-processes; subscribers: editor, commands, harnesses (observations), workflows, environment (projection). */
       readonly type: 'pty_foreground_command_ended';
       readonly ptyProcessId: number;
+    }
+  | {
+      /** publishers: controllers/registry; subscribers: quotas. */
+      readonly type: 'harness_quota_observed';
+      readonly harness: AgentHarness;
+      readonly rejected: boolean;
+      readonly resetsAt: number | null;
+    }
+  | {
+      /** publishers: harnesses/control-plane, runtime-config; subscribers: quotas. */
+      readonly type: 'harness_policy_changed';
+    }
+  | {
+      /** publishers: quotas; subscribers: environment/runtime-event-projection. */
+      readonly type: 'quotas_changed';
+      readonly harnesses: readonly AgentHarness[];
+    }
+  | {
+      /** publishers: runtime-config/api, runtime-config/service; subscribers: environment/runtime-event-projection. */
+      readonly type: 'client_settings_changed';
+      readonly theme: AppearanceTheme;
+      readonly chatVerbosity: ChatVerbosity;
     };
 
 /** The internal events whose `type` is one of `T`. */

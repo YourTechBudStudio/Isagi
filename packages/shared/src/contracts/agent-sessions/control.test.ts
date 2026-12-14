@@ -7,13 +7,13 @@ import type { WireSchema } from '../api/types.js';
 import { isoTimestampSchema } from '../scalars.js';
 import {
   agentBusyErrorSchema,
+  agentInVoiceModeErrorSchema,
   agentInputWriteFailedErrorSchema,
   agentNotReadyErrorSchema,
   agentNotRunningErrorSchema,
   agentSessionsEndpoints,
   conversationUnavailableErrorSchema,
   invalidPromptInputErrorSchema,
-  notInTerminalModeErrorSchema,
 } from './api.js';
 import {
   agentPromptReadyTimeoutDefaultMs,
@@ -285,8 +285,18 @@ test('all seven new agent-session error envelopes and endpoint descriptors decod
     },
   );
   assert.deepEqual(
-    decode(notInTerminalModeErrorSchema, { ...base, code: 'not_in_terminal_mode', status: 409 }),
-    { ...base, code: 'not_in_terminal_mode', status: 409 },
+    decode(agentInVoiceModeErrorSchema, {
+      ...base,
+      code: 'agent_in_voice_mode',
+      status: 409,
+      data: { agentSessionId: 7, mode: 'fluidcast' },
+    }),
+    {
+      ...base,
+      code: 'agent_in_voice_mode',
+      status: 409,
+      data: { agentSessionId: 7, mode: 'fluidcast' },
+    },
   );
   assert.deepEqual(
     decode(agentNotRunningErrorSchema, {

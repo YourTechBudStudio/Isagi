@@ -1,7 +1,11 @@
 import { Schema } from 'effect';
 
 import { editorProvisioningStateSchema } from '../editor/types.js';
-import { agentHarnessSchema, harnessLaunchBlockReasonSchema } from '../surfaces/types.js';
+import {
+  agentHarnessSchema,
+  harnessInterfaceSchema,
+  harnessLaunchBlockReasonSchema,
+} from '../surfaces/types.js';
 
 export const harnessPolicyEntrySchema = Schema.Struct({
   enabled: Schema.Boolean,
@@ -50,6 +54,11 @@ export const harnessControlPlaneEntrySchema = Schema.Struct({
     'unavailable',
   ]),
   policy: harnessPolicyEntrySchema,
+  interface: harnessInterfaceSchema,
+  chatUi: Schema.Struct({
+    supported: Schema.Boolean,
+    protocolLabel: Schema.NullOr(Schema.String),
+  }),
   launch: harnessLaunchProjectionSchema,
 });
 export const docsHarnessResultSchema = Schema.Struct({

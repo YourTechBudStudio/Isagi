@@ -7,6 +7,9 @@ import test from 'node:test';
 import { Effect, Exit } from 'effect';
 import Fastify, { type FastifyRequest } from 'fastify';
 
+import { DataDirectory } from '../platform/persistence/index.js';
+import { makeTestDataDirectory } from '../platform/persistence/testing.js';
+import { RuntimeConfig } from '../runtime-config/index.js';
 import {
   isWebUiDocumentRequest,
   prepareWebUi,
@@ -16,23 +19,24 @@ import {
 } from './index.js';
 
 async function unusable(webRoot: Parameters<typeof prepareWebUi>[0]) {
-  const exit = await Effect.runPromiseExit(prepareWebUi(webRoot, 'dark'));
+  const exit = await Effect.runPromiseExit(prepareWebUi(webRoot));
   assert.ok(Exit.isFailure(exit), 'expected the web root to be refused');
   const error = exit.cause.reasons.find((reason) => reason._tag === 'Fail')?.error;
   assert.ok(error instanceof WebRootUnusable);
   return error;
 }
 
-test('a web root holding a readable index.html is accepted and its document rendered with the theme', async () => {
+test('a web root holding a readable index.html is accepted and stores the raw template', async () => {
   const root = mkdtempSync(join(tmpdir(), 'isagi-web-root-'));
   try {
     writeFileSync(join(root, 'index.html'), '<!doctype html><html lang="en"><body></body></html>');
     const webUi = await Effect.runPromise(
-      prepareWebUi({ value: root, source: 'flag', name: '--web-root' }, 'light'),
+      prepareWebUi({ value: root, source: 'flag', name: '--web-root' }),
     );
     assert.equal(webUi.root, root);
+    assert.equal(webUi.template, '<!doctype html><html lang="en"><body></body></html>');
     assert.equal(
-      webUi.document,
+      renderWebUiDocument(webUi.template, 'light'),
       '<!doctype html><html data-theme="light" lang="en"><body></body></html>',
     );
   } finally {
@@ -109,7 +113,7 @@ test('document requests are page GETs and HEADs outside /api and /editor/, by pa
 
 test('the static routes are public to the access guard, and a route registered after them is not', async () => {
   const root = mkdtempSync(join(tmpdir(), 'isagi-web-ui-public-'));
-  writeFileSync(join(root, 'index.html'), '<!doctype html>');
+  writeFileSync(join(root, 'index.html'), '<!doctype html><html></html>');
   const fastify = Fastify({ logger: false });
   const seen = new Map<string, unknown>();
   fastify.addHook('onRequest', (request, _reply, done) => {
@@ -117,7 +121,7 @@ test('the static routes are public to the access guard, and a route registered a
     done();
   });
   try {
-    await registerWebUi(fastify, { root, document: '<!doctype html><html></html>' });
+    await registerWebUi(fastify, { root, template: '<!doctype html><html></html>' }, () => 'light');
     fastify.get('/api/v1/after', () => ({}));
     await fastify.inject({ method: 'GET', url: '/index.html' });
     await fastify.inject({ method: 'GET', url: '/' });
@@ -130,5 +134,46 @@ test('the static routes are public to the access guard, and a route registered a
   } finally {
     await fastify.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('per-request data-theme updates dynamically after RuntimeConfig.updateClientSettings', async () => {
+  const webRoot = mkdtempSync(join(tmpdir(), 'isagi-web-ui-theme-'));
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-web-ui-config-'));
+  writeFileSync(join(webRoot, 'index.html'), '<!doctype html><html lang="en"><body></body></html>');
+  const fastify = Fastify({ logger: false });
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const configService = yield* RuntimeConfig;
+          const webUi = yield* prepareWebUi({
+            value: webRoot,
+            source: 'flag',
+            name: '--web-root',
+          });
+          yield* Effect.promise(() =>
+            registerWebUi(fastify, webUi, () =>
+              Effect.runPromise(configService.get.pipe(Effect.map((c) => c.appearance.theme))),
+            ),
+          );
+
+          const before = yield* Effect.promise(() => fastify.inject({ method: 'GET', url: '/' }));
+          assert.match(before.body, /<html data-theme="light" lang="en">/);
+
+          yield* configService.updateClientSettings({ appearance: { theme: 'dark' } });
+
+          const after = yield* Effect.promise(() => fastify.inject({ method: 'GET', url: '/' }));
+          assert.match(after.body, /<html data-theme="dark" lang="en">/);
+        }).pipe(
+          Effect.provide(RuntimeConfig.layer),
+          Effect.provideService(DataDirectory, { paths: makeTestDataDirectory(dataRoot).paths }),
+        ),
+      ),
+    );
+  } finally {
+    await fastify.close();
+    rmSync(webRoot, { recursive: true, force: true });
+    rmSync(dataRoot, { recursive: true, force: true });
   }
 });

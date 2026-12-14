@@ -1,12 +1,14 @@
 import { agentSessionsEndpoints } from './agent-sessions/api.js';
 import { authEndpoints } from './auth/api.js';
-import { clientSettingsEndpoint } from './client-settings/api.js';
+import { clientSettingsEndpoints } from './client-settings/api.js';
 import { commandsEndpoints } from './commands/api.js';
 import { controlPlaneEndpoints } from './control-plane/api.js';
 import { editorEndpoints } from './editor/api.js';
+import { guiEndpoints } from './gui/api.js';
 import { healthEndpoint } from './health/api.js';
 import { pathsEndpoints } from './paths/api.js';
 import { projectsEndpoints } from './projects/api.js';
+import { quotasEndpoints } from './quotas/api.js';
 import { runtimeEventsWebSocketEndpoint } from './runtime-events/api.js';
 import { surfacesEndpoints } from './surfaces/api.js';
 import { workflowsEndpoints } from './workflows/api.js';
@@ -21,10 +23,12 @@ export interface ApiEndpoints {
   readonly agentSessions: typeof agentSessionsEndpoints;
   readonly auth: typeof authEndpoints;
   readonly commands: typeof commandsEndpoints;
-  readonly clientSettings: typeof clientSettingsEndpoint;
+  readonly clientSettings: typeof clientSettingsEndpoints;
   readonly controlPlane: typeof controlPlaneEndpoints;
   readonly editor: typeof editorEndpoints;
+  readonly gui: typeof guiEndpoints;
   readonly health: typeof healthEndpoint;
+  readonly quotas: typeof quotasEndpoints;
   readonly workspace: typeof workspaceEndpoints;
   readonly projects: typeof projectsEndpoints;
   readonly runtimeEvents: typeof runtimeEventsWebSocketEndpoint;
@@ -38,10 +42,12 @@ export const apiEndpoints: ApiEndpoints = {
   agentSessions: agentSessionsEndpoints,
   auth: authEndpoints,
   commands: commandsEndpoints,
-  clientSettings: clientSettingsEndpoint,
+  clientSettings: clientSettingsEndpoints,
   controlPlane: controlPlaneEndpoints,
   editor: editorEndpoints,
+  gui: guiEndpoints,
   health: healthEndpoint,
+  quotas: quotasEndpoints,
   workspace: workspaceEndpoints,
   projects: projectsEndpoints,
   runtimeEvents: runtimeEventsWebSocketEndpoint,
@@ -55,6 +61,7 @@ export {
   agentBusyErrorSchema,
   agentBusyReasonSchema,
   agentConversationUnavailableReasonSchema,
+  agentInVoiceModeErrorSchema,
   agentInputWriteFailedErrorSchema,
   agentInteractionChangedErrorSchema,
   agentInteractionModeApiErrorSchema,
@@ -79,13 +86,13 @@ export {
   interruptAgentSessionApiErrorSchema,
   invalidPromptInputErrorSchema,
   invalidPromptInputReasonSchema,
-  notInTerminalModeErrorSchema,
   sendAgentPromptApiErrorSchema,
 } from './agent-sessions/api.js';
 export type {
   AgentBusyError,
   AgentBusyReason,
   AgentConversationUnavailableReason,
+  AgentInVoiceModeError,
   AgentInputWriteFailedError,
   AgentInteractionModeApiError,
   AgentNotReadyError,
@@ -99,7 +106,6 @@ export type {
   InterruptAgentSessionApiError,
   InvalidPromptInputError,
   InvalidPromptInputReason,
-  NotInTerminalModeError,
   SendAgentPromptApiError,
 } from './agent-sessions/api.js';
 export {
@@ -174,26 +180,46 @@ export {
   authSessionOutputSchema,
 } from './auth/types.js';
 export type { AuthLoginFailedError, AuthLoginInput, AuthSessionOutput } from './auth/types.js';
-export { clientSettingsEndpoint } from './client-settings/api.js';
+export {
+  clientSettingsEndpoints,
+  clientSettingsInvalidErrorSchema,
+  runtimeConfigWriteFailedErrorSchema,
+  updateClientSettingsApiErrorSchema,
+} from './client-settings/api.js';
+export type {
+  ClientSettingsInvalidError,
+  RuntimeConfigWriteFailedError,
+  UpdateClientSettingsApiError,
+} from './client-settings/api.js';
 export {
   appearanceSettingsDefaults,
   appearanceSettingsSchema,
   appearanceThemeSchema,
+  chatSettingsDefaults,
+  chatSettingsSchema,
+  chatVerbositySchema,
   clientSettingsOutputSchema,
   terminalCacheSettingsSchema,
   terminalPalette,
   terminalSettingsBounds,
   terminalSettingsDefaults,
   terminalSettingsSchema,
+  updateClientSettingsInputSchema,
 } from './client-settings/types.js';
 export type {
   AppearanceSettings,
   AppearanceTheme,
+  ChatSettings,
+  ChatVerbosity,
   ClientSettingsOutput,
   TerminalCacheSettings,
   TerminalPaletteEntry,
   TerminalSettings,
+  UpdateClientSettingsInput,
 } from './client-settings/types.js';
+
+export * from './gui/index.js';
+export * from './quotas/index.js';
 
 export { controlPlaneEndpoints, controlPlaneErrorSchema } from './control-plane/api.js';
 export * from './control-plane/types.js';
@@ -230,10 +256,16 @@ export type {
 } from './api/responses.js';
 
 export type {
+  AnyApiBinaryUploadEndpoint,
   AnyApiContentEndpoint,
   AnyApiEndpoint,
   AnyApiEventStreamEndpoint,
   WireSchema,
+  ApiBinaryUploadEndpoint,
+  ApiBinaryUploadEndpointError,
+  ApiBinaryUploadEndpointOutput,
+  ApiBinaryUploadEndpointParams,
+  ApiBinaryUploadEndpointQuery,
   ApiContentEndpoint,
   ApiContentEndpointError,
   ApiContentEndpointParams,
@@ -514,6 +546,8 @@ export {
   terminalSessionChangedEventSchema,
   workspaceChangedEventSchema,
   focusRequestedEventSchema,
+  quotasChangedEventSchema,
+  clientSettingsChangedEventSchema,
 } from './runtime-events/types.js';
 export type {
   AgentSessionChangedEvent,
@@ -539,6 +573,8 @@ export type {
   WorkflowRunSnapshotEvent,
   WorkspaceChangedEvent,
   FocusRequestedEvent,
+  QuotasChangedEvent,
+  ClientSettingsChangedEvent,
 } from './runtime-events/types.js';
 export { editorEndpoints } from './editor/api.js';
 export {
@@ -595,12 +631,15 @@ export {
   agentSessionMetadataSchema,
   agentSessionRecoveryActionSchema,
   agentSessionRouteParamsSchema,
+  agentSessionSdkFaultSchema,
   agentSessionStatusReasonSchema,
+  approvalModeIdSchema,
   createPaneOutputSchema,
   createSurfaceInputSchema,
   createSurfaceOutputSchema,
   deleteSurfaceOutputSchema,
   deletePaneOutputSchema,
+  harnessInterfaceSchema,
   harnessLaunchBlockReasonSchema,
   moveSurfaceOrderInputSchema,
   moveSurfaceOrderOutputSchema,
@@ -647,12 +686,15 @@ export type {
   AgentSessionMetadata,
   AgentSessionRecoveryAction,
   AgentSessionRouteParams,
+  AgentSessionSdkFault,
   AgentSessionStatusReason,
+  ApprovalModeId,
   CreatePaneOutput,
   CreateSurfaceInput,
   CreateSurfaceOutput,
   DeleteSurfaceOutput,
   DeletePaneOutput,
+  HarnessInterface,
   HarnessLaunchBlockReason,
   PaneSessionKind,
   PaneSessionClaimInput,

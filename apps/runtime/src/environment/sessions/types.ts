@@ -1,4 +1,4 @@
-import type { AgentHarness } from '@isagi/shared/contracts';
+import type { AgentHarness, HarnessInterface } from '@isagi/shared/contracts';
 
 import type { ResumeHint } from '../../harnesses/index.js';
 // Read-side composition only: a session row carries the process the runtime
@@ -19,11 +19,24 @@ export interface PaneSessionBinding {
   readonly activePtyProcessId: number | null;
 }
 
+export type ActiveExecutionRef =
+  | {
+      readonly kind: 'pty';
+      readonly ptyProcessId: number;
+      readonly incarnation: `pty:${number}`;
+    }
+  | {
+      readonly kind: 'sdk';
+      readonly executionId: string;
+      readonly incarnation: `sdk:${string}`;
+    };
+
 export interface AgentSessionRow {
   readonly id: number;
   readonly worktreeId: number;
   readonly harness: AgentHarness;
   readonly cwd: string;
+  readonly interfaceMode: HarnessInterface;
   /** The session's `harness.json`: present and decodable, or why not. */
   readonly marker: {
     readonly status: 'valid' | 'missing' | 'invalid';

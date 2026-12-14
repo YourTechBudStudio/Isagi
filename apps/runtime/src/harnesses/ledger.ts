@@ -407,6 +407,7 @@ export interface SessionFolder {
   readonly markerPath: string;
   readonly programStatusPath: string;
   readonly sdkEventsPath: string;
+  readonly approvedPlanPath: string;
 }
 
 export function sessionFolder(directory: string): SessionFolder {
@@ -415,6 +416,7 @@ export function sessionFolder(directory: string): SessionFolder {
     markerPath: join(directory, 'harness.json'),
     programStatusPath: join(directory, 'program-status.jsonl'),
     sdkEventsPath: join(directory, 'sdk-events.jsonl'),
+    approvedPlanPath: join(directory, 'approved-plan.json'),
   };
 }
 

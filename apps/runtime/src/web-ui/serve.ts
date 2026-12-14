@@ -40,20 +40,19 @@ export class WebRootUnusable extends Data.TaggedError('WebRootUnusable')<{
   }
 }
 
-/** The checked web root and its document, read once at startup. */
+/** The checked web root and its raw `index.html` template, read once at startup and rendered per request. */
 export interface WebUi {
   readonly root: string;
-  /** `index.html` with `data-theme` set on `<html>`; served for `/`, `/index.html` and every deep page path. */
-  readonly document: string;
+  /** Raw `index.html` source verified to contain an `<html>` tag; `data-theme` is injected per request. */
+  readonly template: string;
 }
 
 /**
- * Reads the web root's `index.html` once and renders it for `theme`. The theme is the runtime's loaded
- * `appearance.theme`, which only changes on restart, so the rendered document is fixed for the process.
+ * Reads the web root's `index.html` once and verifies it contains an `<html>` tag. The theme is injected
+ * per request from live `RuntimeConfig.get`, so theme updates apply on the next load without restart.
  */
 export function prepareWebUi(
   webRoot: SourcedValue<string> | undefined,
-  theme: AppearanceTheme,
 ): Effect.Effect<WebUi, WebRootUnusable> {
   if (webRoot === undefined) {
     return Effect.fail(new WebRootUnusable({ webRoot, detail: null }));
@@ -65,7 +64,9 @@ export function prepareWebUi(
         throw new Error(`${documentPath} is not a file`);
       }
       const source = await readFile(documentPath, 'utf8');
-      return { root: webRoot.value, document: renderWebUiDocument(source, theme) };
+      // Validate the template carries an <html> tag at startup.
+      renderWebUiDocument(source, 'light');
+      return { root: webRoot.value, template: source };
     },
     catch: (error) =>
       new WebRootUnusable({
@@ -92,23 +93,31 @@ export function renderWebUiDocument(source: string, theme: AppearanceTheme): str
 }
 
 /**
- * Static serving over the web root, plus the rendered document at `/` and `/index.html`. Static files keep
- * `@fastify/static`'s normal caching; the raw `index.html` is never sent (`index: false`, and the explicit document
- * routes win over the wildcard). A missing file goes to the not-found handler through `reply.callNotFound()`, where
- * `isWebUiDocumentRequest` decides between the document and the JSON contract error.
+ * Static serving over the web root, plus the dynamically rendered document at `/` and `/index.html`.
+ * Static files keep `@fastify/static`'s normal caching; the raw `index.html` is never sent
+ * (`index: false`, and the explicit document routes win over the wildcard). A missing file goes to
+ * the not-found handler through `reply.callNotFound()`, where `isWebUiDocumentRequest` decides
+ * between the document and the JSON contract error.
  *
- * The web UI's routes are public to the access guard (they serve only files under the web root and the document),
- * so they are registered inside their own encapsulated scope whose `onRoute` hook marks exactly them; routes
- * registered later are not marked.
+ * The web UI's routes are public to the access guard (they serve only files under the web root and
+ * the document), so they are registered inside their own encapsulated scope whose `onRoute` hook
+ * marks exactly them; routes registered later are not marked.
  */
-export async function registerWebUi(fastify: FastifyInstance, webUi: WebUi): Promise<void> {
+export async function registerWebUi(
+  fastify: FastifyInstance,
+  webUi: WebUi,
+  getTheme: () => Promise<AppearanceTheme> | AppearanceTheme,
+): Promise<void> {
   await fastify.register(async (scope) => {
     scope.addHook('onRoute', (routeOptions) => {
       // Merged, not replaced: `@fastify/static` writes its own config in non-wildcard mode.
       routeOptions.config = { ...routeOptions.config, ...publicRoute };
     });
     for (const url of ['/', `/${documentFile}`]) {
-      scope.get(url, (_request, reply) => sendWebUiDocument(reply, webUi));
+      scope.get(url, async (_request, reply) => {
+        const theme = await getTheme();
+        return sendWebUiDocument(reply, webUi, theme);
+      });
     }
     await scope.register(fastifyStatic, {
       root: webUi.root,
@@ -134,13 +143,17 @@ export function isWebUiDocumentRequest(request: FastifyRequest): boolean {
 
 /**
  * Answers with the rendered document; deep paths get it so the app can load. `no-store`, because it carries the
- * theme of the runtime that served it, and a runtime restarted with another theme must not be painted from a cache.
+ * live theme of the runtime that served it.
  */
-export function sendWebUiDocument(reply: FastifyReply, webUi: WebUi): FastifyReply {
+export function sendWebUiDocument(
+  reply: FastifyReply,
+  webUi: WebUi,
+  theme: AppearanceTheme,
+): FastifyReply {
   return reply
     .code(200)
     .header('content-security-policy', webUiContentSecurityPolicy)
     .header('cache-control', 'no-store')
     .type('text/html; charset=utf-8')
-    .send(webUi.document);
+    .send(renderWebUiDocument(webUi.template, theme));
 }

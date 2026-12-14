@@ -4,6 +4,7 @@ import type { FastifyContextConfig, FastifyInstance } from 'fastify';
 import {
   apiBasePath,
   apiSuccessResponseSchema,
+  type AnyApiBinaryUploadEndpoint,
   type AnyApiContentEndpoint,
   type AnyApiEndpoint,
   type AnyApiEventStreamEndpoint,
@@ -50,8 +51,12 @@ import {
  * against the endpoint's error schema at runtime, because schema filters are not type-level.
  */
 
-/** Any descriptor kind: a JSON, content or event-stream endpoint. */
-export type AnyRoute = AnyApiEndpoint | AnyApiContentEndpoint | AnyApiEventStreamEndpoint;
+/** Any descriptor kind: a JSON, binary-upload, content or event-stream endpoint. */
+export type AnyRoute =
+  | AnyApiEndpoint
+  | AnyApiBinaryUploadEndpoint
+  | AnyApiContentEndpoint
+  | AnyApiEventStreamEndpoint;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -231,8 +236,8 @@ function encodeSuccess(
   );
 }
 
-/** The JSON endpoint pipeline: `runRoute`, then the success envelope or the error envelope. Never fails. */
-export function runEndpoint<Endpoint extends AnyApiEndpoint, R>(
+/** The JSON/binary-upload endpoint pipeline: `runRoute`, then the success envelope or the error envelope. Never fails. */
+export function runEndpoint<Endpoint extends AnyApiEndpoint | AnyApiBinaryUploadEndpoint, R>(
   endpoint: Endpoint,
   input: RouteInput,
   handle: ApiHandler<Endpoint, ApiEndpointOutput<Endpoint>, R>,

@@ -5,6 +5,14 @@ export type {
   RegisterApiEndpointOptions,
   Rejection,
 } from './endpoint.js';
+export { hasValidImageMagicBytes, registerBinaryUploadEndpoint } from './binary-upload-endpoint.js';
+export type {
+  BinaryUploadHandler,
+  BinaryUploadHandlerError,
+  BinaryUploadRejection,
+  BinaryUploadRequest,
+  RegisterBinaryUploadEndpointOptions,
+} from './binary-upload-endpoint.js';
 export { registerContentEndpoint } from './content-endpoint.js';
 export type { ContentResponse, RegisterContentEndpointOptions } from './content-endpoint.js';
 export { registerEventStreamEndpoint } from './event-stream-endpoint.js';
