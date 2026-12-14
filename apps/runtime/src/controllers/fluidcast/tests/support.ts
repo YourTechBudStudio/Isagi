@@ -11,11 +11,7 @@ import {
   type Command,
   type SubscriptionMessage,
 } from '@yourtechbudstudio/fluidcast-harness/protocol';
-import type {
-  WorkerEntry,
-  WorkerEvent,
-  WorkerHandle,
-} from '@yourtechbudstudio/fluidcast-tool-agent';
+import type { WorkerHandle } from '@yourtechbudstudio/fluidcast-tool-agent';
 import {
   SkillsUnavailable,
   type Skill,
@@ -38,25 +34,20 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 
 import { apiBasePath } from '@isagi/shared/contracts';
 
-import { ProcessTokens } from '../../access/index.js';
-import {
-  WorkerSetupError,
-  type SdkWorkerFactories,
-  type SdkWorkerSource,
-} from '../../harnesses/index.js';
-import { harnessLaunchersTestLayer } from '../../harnesses/testing.js';
-import type { InternalEvents } from '../../platform/events/index.js';
-import { publishOnlyRecordingEventBus } from '../../platform/events/testing.js';
-import { withListeningServer } from '../../platform/http/testing.js';
-import { LaunchEnvironment } from '../../pty-processes/index.js';
+import { ProcessTokens } from '../../../access/index.js';
+import { makeFakeLiveSdkSession } from '../../../harnesses/testing.js';
+import { publishOnlyRecordingEventBus } from '../../../platform/events/testing.js';
+import { withListeningServer } from '../../../platform/http/testing.js';
+import { LaunchEnvironment } from '../../../pty-processes/index.js';
 import {
   RuntimeConfig,
   type FluidcastConfig,
   type FluidcastConfigState,
-} from '../../runtime-config/index.js';
-import { defaultRuntimeConfig } from '../../runtime-config/testing.js';
+} from '../../../runtime-config/index.js';
+import { defaultRuntimeConfig } from '../../../runtime-config/testing.js';
+import { ControllerRegistry } from '../../registry/index.js';
 import { registerFluidcastRoutes } from '../api.js';
-import { FluidcastSessionUnreadable } from '../errors.js';
+import { FluidcastStartFailed } from '../errors.js';
 import type { FluidcastSessionId } from '../ids.js';
 import type { BuiltFluidcastSession, FluidcastSessionInput } from '../session-factory.js';
 import {
@@ -83,16 +74,11 @@ export function fluidcastConfig(
   };
 }
 
-/** A generation's reply text, and the input tokens its finish part reports, if any. */
 export interface FakeReply {
   readonly text: string;
   readonly inputTokens?: number;
 }
 
-/**
- * A language model that streams `reply(call)` for its zero-based `call` index and records each
- * prompt, flattened to its text, so a test can tell which role was asked for what.
- */
 export const fakeLanguageModel = (reply: (call: number) => FakeReply) =>
   Effect.gen(function* () {
     const prompts: string[] = [];
@@ -131,13 +117,8 @@ const promptText = (message: Prompt.Message) =>
     ? message.content
     : message.content.map((part) => ('text' in part ? part.text : '')).join('');
 
-/** A synthesizer that never makes a sound. */
 export const silentSpeech = SpeechSynthesizer.of({ synthesize: () => Stream.empty });
 
-/**
- * An `HttpClient` that answers every language-model request with one empty streamed reply and
- * records each request's JSON body, so a test can see what reached the network.
- */
 export function recordingHttpClient() {
   const bodies: Array<Record<string, unknown>> = [];
   const chunk = {
@@ -165,147 +146,6 @@ export function recordingHttpClient() {
   return { bodies, layer: Layer.succeed(HttpClient.HttpClient, client) };
 }
 
-export interface FakeWorkerOptions {
-  /** The attached session's history. */
-  readonly history?: ReadonlyArray<WorkerEntry>;
-  /** Set: creating a resumed source fails with this reason instead. */
-  readonly attachFails?: 'SessionNotFound' | 'SessionUnreadable';
-  /** Set: creating a resumed source never returns, so a session build hangs past its environment. */
-  readonly attachHangs?: boolean;
-  /** What listing skills returns, or why it fails; no skills by default. */
-  readonly skills?: ReadonlyArray<Skill> | SkillsUnavailable['reason'];
-  /**
-   * Set: a connection answers each message with one line of text, then ends the turn and settles
-   * `after` later. Unset: a connection idles.
-   */
-  readonly answer?: { readonly after?: Duration.Input };
-}
-
-type FakeWorkerSourceFactory = (input: {
-  readonly cwd: string;
-  readonly sessionId?: string | undefined;
-}) => Effect.Effect<SdkWorkerSource, WorkerSetupError>;
-
-/**
- * A fake worker-source factory that never starts a process: resumed sessions return `history` (or
- * fail/hang), a connection idles or answers, and listing returns `skills`. Each call is recorded,
- * listing by the `cwd` it was given.
- */
-export function fakeWorkerSource(options: FakeWorkerOptions = {}) {
-  const calls = { attach: [] as string[], connect: 0, listSkills: [] as string[] };
-  const skills = options.skills ?? [];
-  const factory: FakeWorkerSourceFactory = ({ cwd, sessionId }) => {
-    if (sessionId !== undefined) {
-      calls.attach.push(sessionId);
-      if (options.attachHangs) return Effect.never;
-      if (options.attachFails !== undefined) {
-        return Effect.fail(new WorkerSetupError({ sessionId, reason: options.attachFails }));
-      }
-    }
-    const source: SdkWorkerSource = {
-      sessionId: sessionId ?? null,
-      history: sessionId === undefined ? [] : (options.history ?? []),
-      composeMessage: (prompt) => prompt,
-      connect: (input) => {
-        calls.connect += 1;
-        const answer = options.answer;
-        if (answer === undefined) return Stream.never;
-        const started: Stream.Stream<WorkerEvent> =
-          sessionId === undefined
-            ? Stream.make({ _tag: 'SessionStarted', sessionId: 'native-new' })
-            : Stream.empty;
-        return Stream.concat(
-          started,
-          Stream.flatMap(input, (message) =>
-            Stream.concat(
-              Stream.make<ReadonlyArray<WorkerEvent>>(
-                { _tag: 'Consumed', ids: [message.id] },
-                {
-                  _tag: 'Entry',
-                  entry: { _tag: 'text', text: 'Read the plan.', parentToolUseId: null },
-                },
-              ),
-              Stream.fromEffectDrain(Effect.sleep(answer.after ?? 0)),
-            ).pipe(
-              Stream.concat(
-                Stream.make<ReadonlyArray<WorkerEvent>>(
-                  {
-                    _tag: 'Entry',
-                    entry: { _tag: 'turnEnd', outcome: 'success', parentToolUseId: null },
-                  },
-                  { _tag: 'Settled' },
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-      skills: Effect.suspend(() => {
-        calls.listSkills.push(cwd);
-        return typeof skills === 'string'
-          ? Effect.fail(new SkillsUnavailable({ reason: skills }))
-          : Effect.succeed(skills);
-      }),
-    };
-    return Effect.succeed(source);
-  };
-  return { factory, calls };
-}
-
-type ClaudeWorkerOptions = Parameters<NonNullable<SdkWorkerFactories['claude']>>[0];
-type CodexWorkerOptions = Parameters<NonNullable<SdkWorkerFactories['codex']>>[0];
-type AntigravityWorkerOptions = Parameters<NonNullable<SdkWorkerFactories['antigravity']>>[0];
-
-/**
- * Worker-source factories that record the options each harness was given and delegate to
- * `sourceFactory`. `listed` records which made source served each skill listing, by its index in
- * `given`.
- */
-export function recordingWorkers(sourceFactory: FakeWorkerSourceFactory) {
-  const given: {
-    claude: ClaudeWorkerOptions[];
-    codex: CodexWorkerOptions[];
-    antigravity: AntigravityWorkerOptions[];
-  } = { claude: [], codex: [], antigravity: [] };
-  type Recorded = keyof typeof given;
-  const listed: Array<{ readonly harness: Recorded; readonly index: number }> = [];
-  const make = (
-    harness: Recorded,
-    index: number,
-    options: { readonly cwd: string; readonly sessionId?: string | undefined },
-  ) =>
-    Effect.map(sourceFactory(options), (source) => ({
-      ...source,
-      skills: Effect.suspend(() => {
-        listed.push({ harness, index });
-        return source.skills;
-      }),
-    }));
-  const workers: SdkWorkerFactories = {
-    claude: (options) => make('claude', given.claude.push(options) - 1, options),
-    codex: (options) => make('codex', given.codex.push(options) - 1, options),
-    antigravity: (options) => make('antigravity', given.antigravity.push(options) - 1, options),
-  };
-  return { workers, given, listed };
-}
-
-/**
- * The real `HarnessLaunchers` over a temporary data root: SDK workers come from the harnesses' own drivers, so a test
- * sees exactly the options a driver passes, and every worker event is recorded. `events` receives the recorder's
- * internal events (a publish-only recording bus by default).
- */
-export function testLaunchers(events?: Layer.Layer<InternalEvents>) {
-  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-fluidcast-launchers-'));
-  return harnessLaunchersTestLayer(
-    dataRoot,
-    events ?? publishOnlyRecordingEventBus('HarnessLaunchers does not subscribe').layer,
-  );
-}
-
-/**
- * A launch environment over a real `ProcessTokens`, which it also provides: `forProcess` adds the
- * holder's token to `environment` as `ISAGI_RUNTIME_TOKEN`, as `CliAccess` does.
- */
 export function fakeLaunchEnvironment(
   environment: NodeJS.ProcessEnv,
 ): Layer.Layer<LaunchEnvironment | ProcessTokens> {
@@ -325,7 +165,6 @@ export function fakeLaunchEnvironment(
   ).pipe(Layer.provideMerge(ProcessTokens.layer));
 }
 
-/** A launch environment whose `PATH` holds an executable stub for each of `executables`, such as `claude` or `agy`. */
 export function withLaunchEnvironment<A>(
   executables: readonly string[],
   run: (layer: Layer.Layer<LaunchEnvironment | ProcessTokens>, binDirectory: string) => Promise<A>,
@@ -339,7 +178,6 @@ export function withLaunchEnvironment<A>(
   return run(layer, bin).finally(() => rmSync(bin, { recursive: true, force: true }));
 }
 
-/** An empty Harness state, as a fresh session's first snapshot carries it. */
 export const emptySessionState = {
   actions: [],
   cursor: 0,
@@ -356,11 +194,6 @@ export const emptySessionState = {
   speech: { mimeType: 'audio/ogg' },
 } as const;
 
-/**
- * A built session whose Harness and worker the test drives: commands are recorded (`Start` and a
- * `ToolCommand` are refused, `Next` runs until interrupted), speech is fixed per action ID, and the
- * worker's status, transcript, skills, fault and native ID are set by the test. Closing the session's scope is recorded too.
- */
 export function fakeBuiltSession() {
   const commands: Command[] = [];
   const status = Effect.runSync(
@@ -381,7 +214,6 @@ export function fakeBuiltSession() {
     closed: false,
     commandStarted: false,
     commandInterrupted: false,
-    /** Subscriptions currently open on the worker's status and transcript. */
     open: { status: 0, transcript: 0 },
   };
   const tracked = <A>(feed: 'status' | 'transcript', stream: Stream.Stream<A>) =>
@@ -403,7 +235,6 @@ export function fakeBuiltSession() {
         return Effect.fail(new CommandRejected({ command: 'Start', phase: 'idle' }));
       }
       if (command._tag === 'Next') {
-        // A command that runs until something interrupts it.
         return Effect.sync(() => {
           state.commandStarted = true;
         }).pipe(
@@ -439,7 +270,6 @@ export function fakeBuiltSession() {
     built: { session, worker } satisfies BuiltFluidcastSession,
     commands,
     state,
-    /** The worker reports its native ID, as `SessionStarted` does. */
     reportNativeId: (id: string) =>
       Effect.runSync(
         Effect.andThen(
@@ -452,15 +282,11 @@ export function fakeBuiltSession() {
           }),
         ),
       ),
-    /** Records the ID without publishing it, like a `SessionStarted` whose status update has not run yet. */
     reportNativeIdSilently: (id: string) => Effect.runSync(Ref.set(nativeId, id)),
-    /** Publishes a status change, as the worker's `WorkerSummary` does. */
     reportStatus: (next: 'idle' | 'working' | 'failed') =>
       Effect.runSync(SubscriptionRef.update(status, (summary) => ({ ...summary, status: next }))),
-    /** Publishes one transcript message, as the worker does on each change. */
     appendTranscript: (message: TranscriptMessage) =>
       Effect.runSync(SubscriptionRef.set(transcript, message)),
-    /** Replaces what the worker's skill listing does from now on. */
     listSkillsWith: (listing: Effect.Effect<ReadonlyArray<Skill>, SkillsUnavailable>) => {
       skills = listing;
     },
@@ -475,11 +301,9 @@ export interface ServedFakeSession {
   readonly sessions: FluidcastSessions['Service'];
   readonly fake: FakeBuiltSession;
   readonly fluidcastSessionId: FluidcastSessionId;
-  /** `<origin>/api/v1/fluidcast-sessions/<id>` for the started session. */
   readonly base: string;
 }
 
-/** Starts one fake session and serves the Fluidcast routes over a real socket. */
 export function serveFakeSession(run: (served: ServedFakeSession) => Promise<void>) {
   const fake = fakeBuiltSession();
   const fixture = fakeSessionsLayer({ fakes: [fake] });
@@ -487,11 +311,9 @@ export function serveFakeSession(run: (served: ServedFakeSession) => Promise<voi
     Effect.scoped(
       Effect.gen(function* () {
         const sessions = Context.get(yield* Layer.build(fixture.layer), FluidcastSessions);
-        const { fluidcastSessionId } = yield* sessions.start({
+        const { fluidcastSessionId } = yield* sessions.attach({
           agentSessionId: 7,
           harness: 'codex',
-          cwd: '/repo',
-          resume: { _tag: 'Fresh' },
         });
         yield* Effect.promise(() =>
           withListeningServer(
@@ -511,7 +333,6 @@ export function serveFakeSession(run: (served: ServedFakeSession) => Promise<voi
   );
 }
 
-/** Reads SSE `data:` payloads until `count` arrived, leaving the stream open. */
 export async function readEvents(body: ReadableStream<Uint8Array>, count: number) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -526,18 +347,11 @@ export async function readEvents(body: ReadableStream<Uint8Array>, count: number
   return { events: events(), reader };
 }
 
-/**
- * `FluidcastSessions` over a builder that hands out the given fakes in order, with config `state`,
- * recording events and native-ID writes. Build failures can be scripted per start.
- */
 export function fakeSessionsLayer(options: {
-  readonly fakes: ReadonlyArray<FakeBuiltSession | 'unreadable'>;
-  /** Builds every session instead of `fakes`, for tests that need a real Harness. */
+  readonly fakes: ReadonlyArray<FakeBuiltSession | 'build_failed'>;
   readonly builder?: FluidcastSessionBuilder;
   readonly state?: FluidcastConfigState;
-  /** The launch environment that `env.NAME` keys resolve against; empty by default. */
   readonly environment?: NodeJS.ProcessEnv;
-  /** Replaces the 60 s build bound, so a hung build can time out within a test. */
   readonly buildTimeout?: Duration.Input;
 }) {
   const events = publishOnlyRecordingEventBus('FluidcastSessions does not subscribe');
@@ -548,8 +362,8 @@ export function fakeSessionsLayer(options: {
       built.push(input);
       const fake = options.fakes[next++];
       if (fake === undefined) return yield* Effect.die('no more fake sessions');
-      if (fake === 'unreadable') {
-        return yield* new FluidcastSessionUnreadable({ reason: 'SessionNotFound' });
+      if (fake === 'build_failed') {
+        return yield* new FluidcastStartFailed({ reason: 'session_build_failed' });
       }
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -558,6 +372,33 @@ export function fakeSessionsLayer(options: {
       );
       return fake.built;
     });
+
+  const registryLayer = Layer.effect(
+    ControllerRegistry,
+    Effect.gen(function* () {
+      const fakeLive = yield* makeFakeLiveSdkSession({ executionId: 'fake-exec-1', harness: 'codex' });
+      return ControllerRegistry.of({
+        getGeneration: () => Effect.succeed(0),
+        getVoiceOverlay: () => Effect.succeed(null),
+        setVoiceOverlay: () => Effect.succeed(1),
+        clearVoiceOverlay: () => Effect.succeed(0),
+        bumpGeneration: () => Effect.succeed(1),
+        getHostedSdk: () =>
+          Effect.succeed({
+            status: 'live',
+            executionId: 'fake-exec-1',
+            since: new Date().toISOString(),
+            session: fakeLive.session,
+          }),
+        listHostedSdkExecutions: Effect.succeed([]),
+        startSdkExecution: () => Effect.die('startSdkExecution is not used'),
+        closeSdkExecution: () => Effect.void,
+        isHeldForDeletion: () => Effect.succeed(false),
+        holdForDeletion: () => Effect.void,
+      });
+    }),
+  );
+
   const layer = Layer.effect(
     FluidcastSessions,
     makeFluidcastSessions(
@@ -572,20 +413,17 @@ export function fakeSessionsLayer(options: {
           fluidcast: options.state ?? { status: 'ready', config: fluidcastConfig() },
         }),
         acceptHarnessPolicy: () => Effect.die('not used'),
+        updateHarnessInterface: () => Effect.die('not used'),
+        updateClientSettings: () => Effect.die('not used'),
       }),
       events.layer,
-      testLaunchers(),
+      registryLayer,
     ]),
-    // Merged, so a test can read the tokens the sessions issue and release.
     Layer.provideMerge(fakeLaunchEnvironment(options.environment ?? {})),
   );
   return { layer, events: events.events, built };
 }
 
-/**
- * An `HttpClient` whose language-model replies never send a byte, and whose cleanup, when a
- * generation is cancelled, takes `cleanupMs`. `requested` resolves on the first request.
- */
 export function hangingHttpClient(cleanupMs: number) {
   let markRequested: () => void = () => {};
   const requested = new Promise<void>((resolve) => (markRequested = resolve));

@@ -93,11 +93,15 @@ export function fakeRuntime(
             if (!route) return Effect.die(new Error(`Unexpected request to ${endpoint.id}`));
             return answer(route(params));
           })) as unknown as RuntimeClient['Service']['requestContent'],
-        // The CLI opens no event streams.
+        // The CLI opens no event streams or binary uploads.
         requestEventStream: ((endpoint: { id: string }) =>
           Stream.die(
             new Error(`Unexpected event stream ${endpoint.id}`),
           )) as unknown as RuntimeClient['Service']['requestEventStream'],
+        requestBinaryUpload: ((endpoint: { id: string }) =>
+          Effect.die(
+            new Error(`Unexpected binary upload ${endpoint.id}`),
+          )) as unknown as RuntimeClient['Service']['requestBinaryUpload'],
       }),
     );
   return { calls, layer };

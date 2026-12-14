@@ -3,6 +3,12 @@ import { mkdirSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
+import { ProcessTokens } from '../access/index.js';
+import {
+  makeFakeFluidcastSessions,
+  type FakeFluidcastSessions,
+} from '../controllers/fluidcast/testing.js';
+import { ControllerRegistry } from '../controllers/registry/index.js';
 import { EditorContextService } from '../editor/index.js';
 import {
   EditorContextRepository,
@@ -12,10 +18,10 @@ import {
   testInstallation,
   testSessionSocketDirectory,
 } from '../editor/testing.js';
-import { makeFakeFluidcastSessions, type FakeFluidcastSessions } from '../fluidcast/testing.js';
-import { AgentSessionArtifacts } from '../harnesses/index.js';
+import { AgentSessionArtifacts, HarnessLaunchers } from '../harnesses/index.js';
 import {
   AgentObservationsWithInternalsLayerNoDeps,
+  harnessLaunchersTestLayer,
   programStatusOnlyPtyService,
 } from '../harnesses/testing.js';
 import { InternalEvents } from '../platform/events/index.js';
@@ -23,11 +29,10 @@ import { EntityLock } from '../platform/locks/index.js';
 import { DataDirectory, RuntimeDatabase } from '../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../platform/persistence/testing.js';
 import { ProjectRepository } from '../projects/index.js';
-import { PtyForegroundState, PtyService } from '../pty-processes/index.js';
+import { LaunchEnvironment, PtyForegroundState, PtyService } from '../pty-processes/index.js';
 import { ptyProcesses } from '../pty-processes/tables.js';
 import { fakeTerminateMany } from '../pty-processes/testing.js';
 import { AgentSessionAttentionProjection } from './agent-sessions/attention.js';
-import { AgentSessionInteraction } from './agent-sessions/interaction.js';
 import { HarnessObservationTargetsLayerNoDeps } from './agent-sessions/observation-targets.js';
 import { AgentSessionService } from './agent-sessions/service.js';
 import { EnvironmentDeletionParticipant } from './deletion-participant.js';
@@ -306,15 +311,23 @@ export function testLayer(
   const database = RuntimeDatabase.layer.pipe(Layer.provide(dataDirectoryLayer));
   const fluidcast = (options.fluidcast ?? makeFakeFluidcastSessions({ availability: 'disabled' }))
     .layer;
-  // One interaction for every consumer, as `AgentSessionInteraction.layer` is in the app.
-  const interaction = AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(fluidcast));
+  const launchEnvironment = Layer.succeed(LaunchEnvironment, {
+    userEnvironment: process.env,
+    forProcess: () => Effect.succeed(process.env),
+  });
+  const registry = ControllerRegistry.layerNoDeps.pipe(
+    Layer.provide(harnessLaunchersTestLayer(dataRoot, internalEventsLayer)),
+    Layer.provide(launchEnvironment),
+    Layer.provide(ProcessTokens.layer),
+    Layer.provide(internalEventsLayer),
+  );
   // Observation over the real records; the PTY double reports no program-status capture.
   const observations = AgentObservationsWithInternalsLayerNoDeps.pipe(
     Layer.provide(Layer.succeed(PtyService, programStatusOnlyPtyService())),
     Layer.provide(
       HarnessObservationTargetsLayerNoDeps.pipe(
         Layer.provide(database),
-        Layer.provide(interaction),
+        Layer.provide(registry),
       ),
     ),
     Layer.provide(agentSessionArtifacts),
@@ -324,7 +337,8 @@ export function testLayer(
     Layer.provide(database),
     Layer.provide(PtyForegroundState.layer),
     Layer.provide(observations),
-    Layer.provide(interaction),
+    Layer.provide(registry),
+    Layer.provide(fluidcast),
   );
   const projectRepository = ProjectRepository.layer.pipe(Layer.provide(database));
   const agentService = Layer.effect(
@@ -411,11 +425,12 @@ export function testLayer(
     Layer.provide(internalEventsLayer),
     Layer.provide(editorService),
     Layer.provide(entityLock),
-    Layer.provide(interaction),
+    Layer.provide(registry),
     Layer.provide(fluidcast),
   );
   return Layer.mergeAll(
-    interaction,
+    registry,
+    fluidcast,
     database,
     editorRepository,
     editorService,
@@ -500,13 +515,26 @@ function recordingTerminalSessions(
 function fakeAgentSessionService(
   overrides: Partial<AgentSessionService['Service']> = {},
 ): AgentSessionService['Service'] {
+  const ensureActivePtyProcess: AgentSessionService['Service']['ensureActivePtyProcess'] =
+    overrides.ensureActivePtyProcess ??
+    (() => Effect.die('agent ensureActivePtyProcess is not used by surface service tests'));
   return {
     startFresh: () => Effect.die('agent startFresh is not used by surface service tests'),
     get: () => Effect.die('agent get is not used by surface service tests'),
-    ensureActivePtyProcess: () =>
-      Effect.die('agent ensureActivePtyProcess is not used by surface service tests'),
+    ensureActivePtyProcess,
+    ensureActiveExecution:
+      overrides.ensureActiveExecution ??
+      ((agentSessionId, options) =>
+        Effect.map(ensureActivePtyProcess(agentSessionId, options), (ptyProcessId) => ({
+          kind: 'pty' as const,
+          ptyProcessId,
+          incarnation: `pty:${ptyProcessId}` as const,
+        }))),
+    openGuiSession: () => Effect.die('agent openGuiSession is not used by surface service tests'),
     requireTerminalMode: () =>
       Effect.die('agent requireTerminalMode is not used by surface service tests'),
+    requireGuiSession: () =>
+      Effect.die('agent requireGuiSession is not used by surface service tests'),
     withRunningTerminal: () =>
       Effect.die('agent withRunningTerminal is not used by surface service tests'),
     isControllerLive: () =>
@@ -581,6 +609,7 @@ export function agentSessionRowForTest(input: {
     worktreeId: input.worktreeId,
     harness: 'pi' as const,
     cwd: '/repo/isagi',
+    interfaceMode: 'terminal' as const,
     marker: { status: 'valid' as const, diagnostic: null },
     resumeHint: { _tag: 'fresh' as const },
     nativeSessionIdForDiagnostics: null,

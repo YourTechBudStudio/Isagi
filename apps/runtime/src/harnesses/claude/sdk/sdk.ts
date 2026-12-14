@@ -17,6 +17,7 @@ export function claudeWorkerEnvironment(environment: NodeJS.ProcessEnv): NodeJS.
 
 /** Claude Code SDK driver (`openSession` + `sdkObserver`). */
 export const claudeSdkDriver: SdkDriver = {
+  protocolLabel: 'Claude Agent SDK',
   openSession: (session, context) =>
     // The SDK needs an absolute path, and must never fall back to its bundled Claude Code.
     resolveExecutableOnPath('claude', context.environment.PATH).pipe(

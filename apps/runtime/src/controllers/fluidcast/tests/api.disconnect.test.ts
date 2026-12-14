@@ -5,19 +5,16 @@ import { Context, Effect, Layer, Option, Stream } from 'effect';
 
 import { apiBasePath } from '@isagi/shared/contracts';
 
-import { withListeningServer } from '../../platform/http/testing.js';
+import { withListeningServer } from '../../../platform/http/testing.js';
 import { registerFluidcastRoutes } from '../api.js';
 import { buildFluidcastModels } from '../models.js';
 import { buildFluidcastSession } from '../session-factory.js';
 import { FluidcastSessions } from '../sessions.service.js';
 import {
   fakeSessionsLayer,
-  fakeWorkerSource,
   fluidcastConfig,
   hangingHttpClient,
-  recordingWorkers,
   serveFakeSession,
-  withLaunchEnvironment,
 } from './support.js';
 
 // A real Harness session, so the command's own state sequence is what is under test.
@@ -25,67 +22,62 @@ import {
 test('a client that disconnects mid-command does not leave the command half applied', async () => {
   const http = hangingHttpClient(300);
   const config = fluidcastConfig();
-  const workers = recordingWorkers(fakeWorkerSource().factory).workers;
-  await withLaunchEnvironment(['claude'], (launchEnvironment) => {
-    const fixture = fakeSessionsLayer({
-      fakes: [],
-      builder: (input) =>
-        Effect.gen(function* () {
-          const models = yield* buildFluidcastModels(config).pipe(Effect.provide(http.layer));
-          return yield* buildFluidcastSession(input, { config, models, workers });
-        }).pipe(Effect.provide(launchEnvironment)),
-    });
-    return Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const sessions = Context.get(yield* Layer.build(fixture.layer), FluidcastSessions);
-          const { fluidcastSessionId } = yield* sessions.start({
-            agentSessionId: 7,
-            harness: 'claude',
-            cwd: '/repo',
-            resume: { _tag: 'Fresh' },
-          });
-          yield* Effect.promise(() =>
-            withListeningServer(
-              Layer.succeed(FluidcastSessions, sessions),
-              registerFluidcastRoutes,
-              async (server) => {
-                const base = `${server.origin}${apiBasePath}/fluidcast-sessions/${fluidcastSessionId}`;
-                const send = (command: unknown, signal?: AbortSignal) =>
-                  fetch(`${base}/commands`, {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify(command),
-                    ...(signal ? { signal } : {}),
-                  });
-
-                assert.equal((await send({ _tag: 'SendMessage', text: 'Hello' })).status, 200);
-                await http.requested;
-
-                // The Interrupt waits on the generation's slow cleanup; the client leaves first.
-                const abort = new AbortController();
-                const interrupted = send({ _tag: 'Interrupt' }, abort.signal);
-                setTimeout(() => abort.abort(), 50);
-                await assert.rejects(interrupted);
-                await new Promise((resolve) => setTimeout(resolve, 600));
-
-                const state = await Effect.runPromise(
-                  Effect.flatMap(sessions.current(fluidcastSessionId), (live) =>
-                    Effect.map(Stream.runHead(live.session.subscribe()), (message) => {
-                      const first = Option.getOrThrow(message);
-                      assert.equal(first._tag, 'Snapshot');
-                      return (first as Extract<typeof first, { _tag: 'Snapshot' }>).state;
-                    }),
-                  ),
-                );
-                assert.notEqual(state.generation, 'running', 'the Interrupt was cut off mid-way');
-              },
-            ),
-          );
-        }),
-      ),
-    );
+  const fixture = fakeSessionsLayer({
+    fakes: [],
+    builder: (input) =>
+      Effect.gen(function* () {
+        const models = yield* buildFluidcastModels(config).pipe(Effect.provide(http.layer));
+        return yield* buildFluidcastSession(input, { config, models });
+      }),
   });
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sessions = Context.get(yield* Layer.build(fixture.layer), FluidcastSessions);
+        const { fluidcastSessionId } = yield* sessions.attach({
+          agentSessionId: 7,
+          harness: 'claude',
+        });
+        yield* Effect.promise(() =>
+          withListeningServer(
+            Layer.succeed(FluidcastSessions, sessions),
+            registerFluidcastRoutes,
+            async (server) => {
+              const base = `${server.origin}${apiBasePath}/fluidcast-sessions/${fluidcastSessionId}`;
+              const send = (command: unknown, signal?: AbortSignal) =>
+                fetch(`${base}/commands`, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify(command),
+                  ...(signal ? { signal } : {}),
+                });
+
+              assert.equal((await send({ _tag: 'SendMessage', text: 'Hello' })).status, 200);
+              await http.requested;
+
+              // The Interrupt waits on the generation's slow cleanup; the client leaves first.
+              const abort = new AbortController();
+              const interrupted = send({ _tag: 'Interrupt' }, abort.signal);
+              setTimeout(() => abort.abort(), 50);
+              await assert.rejects(interrupted);
+              await new Promise((resolve) => setTimeout(resolve, 600));
+
+              const state = await Effect.runPromise(
+                Effect.flatMap(sessions.current(fluidcastSessionId), (live) =>
+                  Effect.map(Stream.runHead(live.session.subscribe()), (message) => {
+                    const first = Option.getOrThrow(message);
+                    assert.equal(first._tag, 'Snapshot');
+                    return (first as Extract<typeof first, { _tag: 'Snapshot' }>).state;
+                  }),
+                ),
+              );
+              assert.notEqual(state.generation, 'running', 'the Interrupt was cut off mid-way');
+            },
+          ),
+        );
+      }),
+    ),
+  );
 });
 
 /** An SSE body's `data:` payloads, read on demand from one open connection. */
@@ -145,8 +137,8 @@ test('worker status and transcript streams stay open together until their client
     assert.equal(((await status.next()) as { sessionId: string }).sessionId, 'native-2');
     assert.equal(fake.state.open.transcript, 1);
 
-    // Stopping the session ends both streams normally and releases their subscriptions.
-    await Effect.runPromise(sessions.stop(fluidcastSessionId));
+    // Detaching the session ends both streams normally and releases their subscriptions.
+    await Effect.runPromise(sessions.detach(fluidcastSessionId));
     assert.equal(await status.next(), undefined);
     assert.equal(await transcript.next(), undefined);
     await until(() => fake.state.open.status === 0 && fake.state.open.transcript === 0);

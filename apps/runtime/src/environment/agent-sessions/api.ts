@@ -62,6 +62,11 @@ export function registerAgentSessionsApi(
             case 'session_not_placed':
             case 'session_deleting':
             case 'not_in_terminal_mode':
+            case 'agent_in_voice_mode':
+            case 'gui_mode_required':
+            case 'gui_unavailable':
+            case 'gui_session_faulted':
+            case 'gui_session_not_live':
             case 'interaction_changed':
               return Effect.die(error);
           }
@@ -100,11 +105,15 @@ export function registerAgentSessionsApi(
                 status: 404,
                 message: error.message,
               });
-            case 'not_in_terminal_mode':
+            case 'agent_in_voice_mode':
               return request.reject({
-                code: 'not_in_terminal_mode',
+                code: 'agent_in_voice_mode',
                 status: 409,
                 message: error.message,
+                data: {
+                  agentSessionId: request.params.agentSessionId,
+                  mode: error.voiceMode ?? 'fluidcast',
+                },
               });
             case 'interaction_changed':
               return request.reject({
@@ -120,6 +129,11 @@ export function registerAgentSessionsApi(
                 message: error.message,
                 data: { reason: error.code },
               });
+            case 'not_in_terminal_mode':
+            case 'gui_mode_required':
+            case 'gui_unavailable':
+            case 'gui_session_faulted':
+            case 'gui_session_not_live':
             case 'process_incarnation_stale':
             case 'harness_metadata_missing':
             case 'harness_metadata_invalid':
@@ -185,6 +199,11 @@ export function registerAgentSessionsApi(
             case 'session_not_placed':
             case 'session_deleting':
             case 'not_in_terminal_mode':
+            case 'agent_in_voice_mode':
+            case 'gui_mode_required':
+            case 'gui_unavailable':
+            case 'gui_session_faulted':
+            case 'gui_session_not_live':
             case 'interaction_changed':
               return Effect.die(error);
           }
@@ -211,11 +230,15 @@ export function registerAgentSessionsApi(
                 status: 404,
                 message: error.message,
               });
-            case 'not_in_terminal_mode':
+            case 'agent_in_voice_mode':
               return request.reject({
-                code: 'not_in_terminal_mode',
+                code: 'agent_in_voice_mode',
                 status: 409,
                 message: error.message,
+                data: {
+                  agentSessionId: request.params.agentSessionId,
+                  mode: error.voiceMode ?? 'fluidcast',
+                },
               });
             case 'interaction_changed':
               return request.reject({
@@ -231,6 +254,11 @@ export function registerAgentSessionsApi(
                 message: error.message,
                 data: { reason: error.code },
               });
+            case 'not_in_terminal_mode':
+            case 'gui_mode_required':
+            case 'gui_unavailable':
+            case 'gui_session_faulted':
+            case 'gui_session_not_live':
             case 'process_incarnation_stale':
             case 'harness_metadata_missing':
             case 'harness_metadata_invalid':
@@ -273,12 +301,12 @@ export function registerAgentSessionsApi(
         agentSessionId: request.params.agentSessionId,
         mode: request.body.mode,
         from: request.body.from,
+        persistDefault: request.body.persistDefault,
       }),
     ).pipe(
       Effect.catchTags({
         AgentSessionError: (error) => {
           switch (error.code) {
-            // A session no pane holds is gone as far as the user is concerned.
             case 'session_not_found':
             case 'session_not_placed':
               return request.reject({
@@ -298,6 +326,13 @@ export function registerAgentSessionsApi(
                 status: 409,
                 message: error.message,
               });
+            case 'gui_unavailable':
+              return request.reject({
+                code: 'gui_unavailable',
+                status: 409,
+                message: error.message,
+                data: { reason: 'harness_unsupported' },
+              });
             case 'harness_metadata_missing':
             case 'harness_metadata_invalid':
               return request.reject({
@@ -306,22 +341,35 @@ export function registerAgentSessionsApi(
                 message: error.message,
                 data: { reason: error.code },
               });
-            // Attach and send codes: a mode change never raises them. Switches launch directly,
-            // never through the terminal-mode gate.
             case 'active_process_missing':
             case 'active_process_not_running':
             case 'process_incarnation_stale':
             case 'not_in_terminal_mode':
+            case 'agent_in_voice_mode':
+            case 'gui_mode_required':
+            case 'gui_session_faulted':
+            case 'gui_session_not_live':
               return Effect.die(error);
           }
         },
         HarnessLaunchBlocked: (blocked) => request.reject(sessionLaunchRejection(blocked)),
-        HarnessAdapterError: (error) => Effect.die(error),
+        WorkerSetupError: (error) =>
+          request.reject({
+            code: 'gui_session_unreadable',
+            status: 422,
+            message: `The agent's native session could not be attached for GUI mode: ${error.reason}.`,
+          }),
+        HarnessAdapterError: (error) =>
+          request.reject({
+            code: 'gui_session_start_failed',
+            status: 500,
+            message: error.message,
+          }),
         AgentTerminalStopFailed: (error) =>
           request.reject({
             code: 'agent_terminal_stop_failed',
             status: 500,
-            message: `The agent's terminal could not be stopped, so Fluidcast was not started: ${error.diagnostic}.`,
+            message: `The agent's terminal could not be stopped: ${error.diagnostic}.`,
           }),
         FluidcastUnavailable: (error) =>
           request.reject({

@@ -18,6 +18,14 @@ const policy: RuntimeHarnessPolicyState = {
     AgentHarness,
     typeof enabled
   >,
+  interfaces: Object.fromEntries(agentHarnesses.map((harness) => [harness, 'terminal'])) as Record<
+    AgentHarness,
+    'terminal'
+  >,
+  approvalModes: Object.fromEntries(agentHarnesses.map((harness) => [harness, null])) as Record<
+    AgentHarness,
+    null
+  >,
   revision: 'r1',
   diagnostic: null,
 };

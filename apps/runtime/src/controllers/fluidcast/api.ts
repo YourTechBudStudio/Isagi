@@ -24,7 +24,7 @@ import {
   registerEventStreamEndpoint,
   registerStreamingContentEndpoint,
   type RouteRuntime,
-} from '../platform/http/index.js';
+} from '../../platform/http/index.js';
 import { FluidcastSessionNotFound } from './errors.js';
 import { FluidcastSessions, type LiveFluidcastSession } from './sessions.service.js';
 

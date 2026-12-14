@@ -10,7 +10,7 @@ import { Context, Effect, type JsonSchema, Layer, type Scope } from 'effect';
 import { LanguageModel } from 'effect/ai';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
-import type { FluidcastConfig, FluidcastConnection } from '../runtime-config/index.js';
+import type { FluidcastConfig, FluidcastConnection } from '../../runtime-config/index.js';
 import { withAnthropicStructuredOutput } from './anthropic-structured-output.js';
 import { withStructuredOutput } from './structured-output.js';
 

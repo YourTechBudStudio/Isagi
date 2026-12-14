@@ -8,8 +8,14 @@ import { Context, Deferred, Effect, Fiber, Layer, Result } from 'effect';
 
 import { LauncherToken } from '../../access/index.js';
 import { CliEntry } from '../../cli-access/index.js';
+import {
+  FluidcastSessions,
+  type FluidcastSessionId,
+} from '../../controllers/fluidcast/index.js';
+import { makeFakeFluidcastSessions } from '../../controllers/fluidcast/testing.js';
+import { ControllerRegistry } from '../../controllers/registry/index.js';
 import { AgentSessionAttentionProjection } from '../../environment/agent-sessions/attention.js';
-import { AgentSessionInteraction } from '../../environment/agent-sessions/interaction.js';
+import { readAgentControl } from '../../environment/agent-sessions/control.js';
 import { AgentSessionError } from '../../environment/agent-sessions/service.js';
 import {
   AgentSessionService,
@@ -23,8 +29,6 @@ import {
   sessionCreationLayerFor,
   sessionWorldLayers,
 } from '../../environment/testing.js';
-import type { FluidcastSessionId } from '../../fluidcast/index.js';
-import { makeFakeFluidcastSessions } from '../../fluidcast/testing.js';
 import { HarnessObservationTargets } from '../../harnesses/index.js';
 import { Git, GitCommandError } from '../../platform/git/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
@@ -125,11 +129,13 @@ const placedAgent = (worktreeId: number) =>
   });
 
 /** A switch made from the agent's current state, built by the client's rule for `from`. */
-const switchTo = (agentSessionId: number, mode: 'terminal' | 'fluidcast') =>
+const switchTo = (agentSessionId: number, mode: 'terminal' | 'gui' | 'fluidcast') =>
   Effect.gen(function* () {
     const agents = yield* AgentSessionService;
-    const control = (yield* AgentSessionInteraction).control(agentSessionId);
+    const registry = yield* ControllerRegistry;
+    const fluidcast = yield* FluidcastSessions;
     const row = yield* agents.get(agentSessionId).pipe(Effect.orDie);
+    const control = yield* readAgentControl(registry, fluidcast, row);
     return yield* agents.setInteractionMode({
       agentSessionId,
       mode,
@@ -322,7 +328,10 @@ test(
     // The release ran before git failed, as a delete does; the failed delete ended its hold.
     assert.deepEqual(result.liveAfterRelease, []);
     assert.equal(result.placedSwitch.mode, 'fluidcast');
-    assert.deepEqual(result.placedBack, { mode: 'terminal', fluidcastSessionId: null });
+    assert.equal(result.placedBack.mode, 'terminal');
+    assert.equal(result.placedBack.fluidcastSessionId, null);
+    assert.equal(result.placedBack.executionId, null);
+    assert.ok(result.placedBack.generation > 0);
     assertRefused(result.retainedRefusal, 'session_not_placed');
   }),
 );
@@ -366,7 +375,7 @@ test(
     // The delete pauses while it stops the existing agent's Fluidcast session (the first stop).
     let stops = 0;
     const { fluidcast, layer } = ownershipWorld(dataRoot, undefined, undefined, {
-      onStop: () =>
+      onDetach: () =>
         stops++ === 0
           ? Effect.andThen(Deferred.succeed(stopping, undefined), Deferred.await(proceed))
           : Effect.void,
@@ -401,7 +410,7 @@ test(
   }),
 );
 
-test('every production consumer shares the one AgentSessionInteraction instance', async () => {
+test('every production consumer shares the one ControllerRegistry instance', async () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-ownership-shared-interaction-'));
   // A ready section builds the real `FluidcastSessions.layer` without any network call.
   writeFileSync(
@@ -434,7 +443,7 @@ test('every production consumer shares the one AgentSessionInteraction instance'
   // same build: the memo hands back the instances every consumer received.
   const app = Layer.mergeAll(
     ModulesLayer,
-    AgentSessionInteraction.layer,
+    ControllerRegistry.layer,
     HarnessObservationTargetsLayer,
   ).pipe(
     Layer.provide([
@@ -462,23 +471,19 @@ test('every production consumer shares the one AgentSessionInteraction instance'
               paneId: surface.paneId,
               harness: 'claude',
             });
-            const interaction = Context.get(context, AgentSessionInteraction);
+            const registry = Context.get(context, ControllerRegistry);
             const fluidcastSessionId = 'fc-not-started' as FluidcastSessionId;
-            interaction.setFluidcast(agentSessionId, {
+            yield* registry.setVoiceOverlay(agentSessionId, {
+              mode: 'fluidcast',
               fluidcastSessionId,
               since: new Date().toISOString(),
             });
 
-            const [target] = yield* (yield* HarnessObservationTargets).list({
-              mode: 'one',
-              id: agentSessionId,
-            });
             const detail = yield* surfaces.getSurfaceDetail(surface.surfaceId);
             const pane = detail.panes[0]?.session;
             const attention = yield* (yield* AgentSessionAttentionProjection).listAttentionSources;
             return {
               fluidcastSessionId,
-              execution: target?.activeExecution,
               pane: pane?.kind === 'agent_session' ? pane.agentSession : undefined,
               attention: attention.find((source) => source.source.id === agentSessionId)?.attention,
             };
@@ -486,14 +491,12 @@ test('every production consumer shares the one AgentSessionInteraction instance'
         }),
       ),
     );
-    // The targets layer (agent observation's port) sees the SDK execution.
-    assert.equal(result.execution?.kind, 'sdk');
-    assert.equal(result.execution?.incarnation, `sdk:${result.fluidcastSessionId}`);
     // Surfaces sees Fluidcast control; no session runs, so the worker reads as ended.
     assert.deepEqual(result.pane?.interaction, {
       mode: 'fluidcast',
       generation: 1,
       fluidcastSessionId: result.fluidcastSessionId,
+      returnInterface: 'terminal',
     });
     assert.equal(result.pane?.status, 'failed');
     assert.equal(result.pane?.statusReason, 'agent_worker_failed');

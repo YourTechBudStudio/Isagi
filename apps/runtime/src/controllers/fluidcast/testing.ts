@@ -1,59 +1,51 @@
 import { Clock, type Duration, Effect, Layer } from 'effect';
 
-import type {
-  FluidcastSessionUnreadable,
-  FluidcastStartFailed,
-  FluidcastUnavailable,
-} from './errors.js';
+import type { FluidcastStartFailed, FluidcastUnavailable } from './errors.js';
 import type { FluidcastSessionId } from './ids.js';
 import {
   FluidcastSessions,
+  type FluidcastAttachInput,
   type FluidcastAvailability,
   type FluidcastExecution,
-  type FluidcastStartInput,
 } from './sessions.service.js';
 import { fakeSessionsLayer } from './tests/support.js';
 
 export type FakeFluidcastCall =
-  | { readonly kind: 'start'; readonly input: FluidcastStartInput }
-  | { readonly kind: 'stop'; readonly fluidcastSessionId: FluidcastSessionId };
+  | { readonly kind: 'attach'; readonly input: FluidcastAttachInput }
+  | { readonly kind: 'detach'; readonly fluidcastSessionId: FluidcastSessionId };
 
 /**
  * A `FluidcastSessions` that builds nothing, for tests of the modules that own its callers. It
- * records every start and stop in call order, and `onStart` can hold or fail a start.
+ * records every attach and detach in call order, and `onAttach` can hold or fail an attach.
  */
 export function makeFakeFluidcastSessions(
   options: {
     readonly availability?: FluidcastAvailability | undefined;
-    /** Runs inside `start`, before the session exists: hold it with a `Deferred`, or fail it. */
-    readonly onStart?:
+    readonly onAttach?:
       | ((
-          input: FluidcastStartInput,
-        ) => Effect.Effect<
-          void,
-          FluidcastUnavailable | FluidcastSessionUnreadable | FluidcastStartFailed
-        >)
+          input: FluidcastAttachInput,
+        ) => Effect.Effect<void, FluidcastUnavailable | FluidcastStartFailed>)
       | undefined;
-    /** Runs inside `stop` before the session ends: hold it with a `Deferred`. */
-    readonly onStop?: ((fluidcastSessionId: FluidcastSessionId) => Effect.Effect<void>) | undefined;
-    /** A shared log the test also writes to, so it can assert order across fakes. */
+    readonly onDetach?:
+      | ((fluidcastSessionId: FluidcastSessionId) => Effect.Effect<void>)
+      | undefined;
     readonly log?: string[] | undefined;
   } = {},
 ) {
   const calls: FakeFluidcastCall[] = [];
   const sessions = new Map<
     FluidcastSessionId,
-    { readonly input: FluidcastStartInput; execution: FluidcastExecution }
+    { readonly input: FluidcastAttachInput; execution: FluidcastExecution }
   >();
   let minted = 0;
 
   const service = FluidcastSessions.of({
     availability: options.availability ?? 'ready',
-    start: (input) =>
+    attach: (input) =>
       Effect.gen(function* () {
-        calls.push({ kind: 'start', input });
-        options.log?.push(`fluidcast.start:${input.agentSessionId}`);
-        if (options.onStart) yield* options.onStart(input);
+        calls.push({ kind: 'attach', input });
+        options.log?.push(`fluidcast.attach:${input.agentSessionId}`);
+        if (options.onAttach) yield* options.onAttach(input);
         const fluidcastSessionId = `fc-${++minted}` as FluidcastSessionId;
         const since = new Date(yield* Clock.currentTimeMillis).toISOString();
         sessions.set(fluidcastSessionId, {
@@ -62,11 +54,11 @@ export function makeFakeFluidcastSessions(
         });
         return { fluidcastSessionId, since };
       }),
-    stop: (fluidcastSessionId) =>
+    detach: (fluidcastSessionId) =>
       Effect.gen(function* () {
-        calls.push({ kind: 'stop', fluidcastSessionId });
-        options.log?.push(`fluidcast.stop:${fluidcastSessionId}`);
-        if (options.onStop) yield* options.onStop(fluidcastSessionId);
+        calls.push({ kind: 'detach', fluidcastSessionId });
+        options.log?.push(`fluidcast.detach:${fluidcastSessionId}`);
+        if (options.onDetach) yield* options.onDetach(fluidcastSessionId);
         sessions.delete(fluidcastSessionId);
       }),
     current: () => Effect.die('FluidcastSessions.current is not used by this fake'),
@@ -77,15 +69,12 @@ export function makeFakeFluidcastSessions(
     service,
     layer: Layer.succeed(FluidcastSessions, service),
     calls,
-    /** Live session IDs, in start order. */
     live: () => [...sessions.keys()],
-    /** Sets a live worker's status as its `WorkerSummary` would; publishing is the test's job. */
     setStatus: (fluidcastSessionId: FluidcastSessionId, status: 'idle' | 'working' | 'failed') => {
       const session = sessions.get(fluidcastSessionId);
       if (session !== undefined && session.execution.worker.state === 'live')
         session.execution = { since: session.execution.since, worker: { state: 'live', status } };
     },
-    /** Ends a session's worker as a fault would; publishing `health` is the test's job. */
     fault: (fluidcastSessionId: FluidcastSessionId, reason: string) => {
       const session = sessions.get(fluidcastSessionId);
       if (session !== undefined)
@@ -96,10 +85,6 @@ export function makeFakeFluidcastSessions(
 
 export type FakeFluidcastSessions = ReturnType<typeof makeFakeFluidcastSessions>;
 
-/**
- * The real `FluidcastSessions` over a builder that never finishes, so every start runs into the
- * build bound (`buildTimeout`, short in tests) and fails `session_build_failed`.
- */
 export function hangingFluidcastSessionsLayer(buildTimeout: Duration.Input) {
   return fakeSessionsLayer({ fakes: [], buildTimeout, builder: () => Effect.never }).layer;
 }

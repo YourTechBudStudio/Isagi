@@ -5,7 +5,7 @@ import {
   describeSafely,
   type SafeDescription,
   type SafeDiagnostic,
-} from '../platform/diagnostics/index.js';
+} from '../../platform/diagnostics/index.js';
 
 /** Fluidcast cannot start for this agent: the section is off or invalid, or the harness has no SDK worker. */
 export class FluidcastUnavailable

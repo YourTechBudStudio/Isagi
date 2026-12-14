@@ -3,6 +3,9 @@ import { Schema } from 'effect';
 import {
   agentSessionDeletingErrorSchema,
   agentSessionNotFoundErrorSchema,
+  guiSessionStartFailedErrorSchema,
+  guiSessionUnreadableErrorSchema,
+  guiUnavailableErrorSchema,
   invalidPromptInputErrorSchema,
 } from '../agent-sessions/api.js';
 import {
@@ -62,17 +65,11 @@ export const guiSessionFaultedErrorSchema = Schema.Struct({
   data: Schema.optional(Schema.Struct({ code: Schema.String, detail: Schema.String })),
 });
 
-export const guiSessionUnreadableErrorSchema = Schema.Struct({
-  code: Schema.Literal('gui_session_unreadable'),
-  status: Schema.Literal(422),
-  ...errorEnvelopeFields,
-});
-
-export const guiSessionStartFailedErrorSchema = Schema.Struct({
-  code: Schema.Literal('gui_session_start_failed'),
-  status: Schema.Literal(500),
-  ...errorEnvelopeFields,
-});
+export {
+  guiSessionStartFailedErrorSchema,
+  guiSessionUnreadableErrorSchema,
+  guiUnavailableErrorSchema,
+};
 
 export const guiActionFailedErrorSchema = Schema.Struct({
   code: Schema.Literal('gui_action_failed'),
@@ -179,6 +176,7 @@ export const sendGuiMessageApiErrorSchema = Schema.Union([
   invalidPromptInputErrorSchema,
   invalidAttachmentErrorSchema,
   agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
   guiSessionNotLiveErrorSchema,
   guiSessionFaultedErrorSchema,
   steerUnsupportedErrorSchema,
@@ -188,7 +186,9 @@ export const sendGuiMessageApiErrorSchema = Schema.Union([
 export const interruptGuiSessionApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
   guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
   guiActionFailedErrorSchema,
 ]);
 
@@ -197,7 +197,9 @@ export const respondGuiInteractionApiErrorSchema = Schema.Union([
   invalidInteractionResponseErrorSchema,
   interactionNotFoundErrorSchema,
   agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
   guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
   guiActionFailedErrorSchema,
 ]);
 
@@ -207,7 +209,9 @@ export const updateGuiSettingsApiErrorSchema = Schema.Union([
   agentSessionNotFoundErrorSchema,
   approvalModeUnavailableErrorSchema,
   planUnsupportedErrorSchema,
+  guiModeRequiredErrorSchema,
   guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
   guiActionFailedErrorSchema,
 ]);
 
@@ -215,6 +219,9 @@ export const messageGuiSubagentApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   invalidPromptInputErrorSchema,
   agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
   spawnNotFoundErrorSchema,
   spawnActionUnsupportedErrorSchema,
   guiActionFailedErrorSchema,
@@ -223,6 +230,9 @@ export const messageGuiSubagentApiErrorSchema = Schema.Union([
 export const stopGuiSpawnApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
   spawnNotFoundErrorSchema,
   spawnActionUnsupportedErrorSchema,
   guiActionFailedErrorSchema,
@@ -231,8 +241,10 @@ export const stopGuiSpawnApiErrorSchema = Schema.Union([
 export const workflowAgentTranscriptApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   agentSessionNotFoundErrorSchema,
-  spawnNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
   guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  spawnNotFoundErrorSchema,
   guiActionFailedErrorSchema,
 ]);
 

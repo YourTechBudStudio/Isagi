@@ -278,6 +278,7 @@ function fakeAgentRow(id: number, worktreeId: number): AgentSessionRow {
     worktreeId,
     harness: 'pi',
     cwd: '/repo/isagi',
+    interfaceMode: 'terminal',
     marker: { status: 'valid', diagnostic: null },
     resumeHint: { _tag: 'fresh' },
     nativeSessionIdForDiagnostics: null,

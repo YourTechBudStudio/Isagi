@@ -18,6 +18,7 @@ import {
   makeLiveSdkSession,
   type HarnessCapabilities,
   type InteractionResponse,
+  type LiveSdkEntry,
   type LiveSdkEvent,
   type LiveSdkSession,
   type LiveSdkSessionSource,
@@ -159,12 +160,26 @@ export function makeFakeLiveSdkSession(input: {
   readonly executionId?: string;
   readonly harness?: AgentHarness;
   readonly sessionId?: string | null;
+  readonly initialHistory?: readonly LiveSdkEntry[];
+  readonly initialEvents?: readonly LiveSdkEvent[];
+  readonly initialFault?: ToolFault;
+  readonly onSend?: (
+    command: LiveSdkSourceCommand,
+    emit: (event: LiveSdkEvent) => Effect.Effect<void>,
+  ) => Effect.Effect<void, never, Scope.Scope>;
   readonly capabilities?: Partial<HarnessCapabilities>;
   readonly settings?: Partial<SessionSettings>;
 }): Effect.Effect<FakeLiveSdkSessionHandle, never, Scope.Scope> {
   return Effect.gen(function* () {
     const harness = input.harness ?? 'claude';
     const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+    if (input.initialFault !== undefined) {
+      yield* Queue.fail(eventQueue, input.initialFault);
+    } else if (input.initialEvents !== undefined) {
+      for (const event of input.initialEvents) {
+        yield* Queue.offer(eventQueue, event);
+      }
+    }
     const commands: LiveSdkSourceCommand[] = [];
     const responses: { readonly requestId: string; readonly response: InteractionResponse }[] = [];
     const cancelledRequestIds: string[] = [];
@@ -215,14 +230,23 @@ export function makeFakeLiveSdkSession(input: {
 
     const source: LiveSdkSessionSource = {
       initialSessionId: input.sessionId ?? null,
-      initialHistory: [],
+      initialHistory: input.initialHistory ?? [],
       initialSpawns: [],
       handshake: Effect.succeed({ capabilities: caps, settings, context: null }),
       connect: (commandsStream) =>
         Stream.unwrap(
           Effect.gen(function* () {
             yield* commandsStream.pipe(
-              Stream.runForEach((cmd) => Effect.sync(() => void commands.push(cmd))),
+              Stream.runForEach((cmd) =>
+                Effect.gen(function* () {
+                  commands.push(cmd);
+                  if (input.onSend !== undefined) {
+                    yield* input.onSend(cmd, (event) =>
+                      Queue.offer(eventQueue, event).pipe(Effect.asVoid),
+                    );
+                  }
+                }),
+              ),
               Effect.forkScoped,
             );
             return Stream.fromQueue(eventQueue);

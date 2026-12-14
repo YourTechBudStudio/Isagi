@@ -9,7 +9,7 @@ import {
   FluidcastStartFailed,
   FluidcastUnavailable,
   type FluidcastSessionId,
-} from '../../fluidcast/index.js';
+} from '../../controllers/fluidcast/index.js';
 import {
   conversationUnavailable,
   HarnessAdapterError,
@@ -77,15 +77,28 @@ test('set interaction mode passes the agent and mode through and returns the con
   const calls: unknown[] = [];
   return withApiServer(
     switching(
-      () => Effect.succeed({ mode: 'fluidcast', fluidcastSessionId: 'fc-1' as FluidcastSessionId }),
+      () =>
+        Effect.succeed({
+          mode: 'fluidcast',
+          generation: 4,
+          fluidcastSessionId: 'fc-1' as FluidcastSessionId,
+          executionId: 'sdk-1',
+        }),
       calls,
     ),
     registerAgentSessionsApi,
     async (fastify) => {
       const response = await putMode(fastify, 'fluidcast');
       assert.equal(response.statusCode, 200);
-      assert.deepEqual(response.json().data, { mode: 'fluidcast', fluidcastSessionId: 'fc-1' });
-      assert.deepEqual(calls, [{ agentSessionId: 7, mode: 'fluidcast', from }]);
+      assert.deepEqual(response.json().data, {
+        mode: 'fluidcast',
+        generation: 4,
+        fluidcastSessionId: 'fc-1',
+        executionId: 'sdk-1',
+      });
+      assert.deepEqual(calls, [
+        { agentSessionId: 7, mode: 'fluidcast', from, persistDefault: undefined },
+      ]);
 
       const terminal = await putMode(fastify, 'terminal');
       assert.equal(terminal.statusCode, 200);
@@ -234,10 +247,17 @@ const mappings: ReadonlyArray<{
     code: 'runtime_database_failed',
   },
   {
-    name: 'a harness adapter defect',
+    name: 'a harness adapter failure during GUI start',
     failure: new HarnessAdapterError('unsupported_harness', 'Unsupported harness.'),
     status: 500,
-    code: 'api_unhandled_error',
+    code: 'gui_session_start_failed',
+  },
+  {
+    name: 'a harness without GUI support',
+    failure: new AgentSessionError('gui_unavailable', 'GUI unavailable'),
+    status: 409,
+    code: 'gui_unavailable',
+    data: { reason: 'harness_unsupported' },
   },
   {
     name: 'an attach-only agent code',
@@ -272,7 +292,7 @@ const mappings: ReadonlyArray<{
     status: 500,
     code: 'agent_terminal_stop_failed',
     message:
-      "The agent's terminal could not be stopped, so Fluidcast was not started: PTY kill error (ptyProcess=42): Error.",
+      "The agent's terminal could not be stopped: PTY kill error (ptyProcess=42): Error.",
   },
 ];
 
@@ -538,9 +558,12 @@ test('POST /agent-sessions/:agentSessionId/prompts passes payload through and ma
       code: 'agent_session_not_found',
     },
     {
-      failure: new AgentSessionError('not_in_terminal_mode', 'fluidcast'),
+      failure: new AgentSessionError('agent_in_voice_mode', 'fluidcast', {
+        voiceMode: 'fluidcast',
+      }),
       status: 409,
-      code: 'not_in_terminal_mode',
+      code: 'agent_in_voice_mode',
+      data: { agentSessionId: 7, mode: 'fluidcast' },
     },
     {
       failure: new AgentSessionError('interaction_changed', 'changed'),
@@ -745,9 +768,12 @@ test('POST /agent-sessions/:agentSessionId/interrupt returns interrupted: true a
       code: 'agent_session_not_found',
     },
     {
-      failure: new AgentSessionError('not_in_terminal_mode', 'fluidcast'),
+      failure: new AgentSessionError('agent_in_voice_mode', 'fluidcast', {
+        voiceMode: 'fluidcast',
+      }),
       status: 409,
-      code: 'not_in_terminal_mode',
+      code: 'agent_in_voice_mode',
+      data: { agentSessionId: 7, mode: 'fluidcast' },
     },
     {
       failure: new AgentSessionError('interaction_changed', 'changed'),

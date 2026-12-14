@@ -206,7 +206,7 @@ test('a send refused while the pane is not in terminal mode fails its row; Retry
     assert.equal(refused!.kind, 'send_prompt');
     assert.equal(refused!.status, 'failed');
     assert.deepEqual(JSON.parse(refused!.resultJson!), {
-      error: `Agent session ${agentSessionId} isn't in terminal mode: Fluidcast controls it. Switch its pane back to the terminal, then retry.`,
+      error: `Agent session ${agentSessionId} is not in terminal mode (current controller: fluidcast).`,
     });
     assert.equal(harness.agents.prompts.length, 0);
 

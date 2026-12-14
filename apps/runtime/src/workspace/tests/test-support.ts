@@ -123,7 +123,11 @@ export const testAgentSessionService = {
   get: () => Effect.die('agent get is not used by workspace tests'),
   ensureActivePtyProcess: () =>
     Effect.die('agent ensureActivePtyProcess is not used by workspace tests'),
+  ensureActiveExecution: () =>
+    Effect.die('agent ensureActiveExecution is not used by workspace tests'),
+  openGuiSession: () => Effect.die('agent openGuiSession is not used by workspace tests'),
   requireTerminalMode: () => Effect.die('agent requireTerminalMode is not used by workspace tests'),
+  requireGuiSession: () => Effect.die('agent requireGuiSession is not used by workspace tests'),
   withRunningTerminal: () => Effect.die('agent withRunningTerminal is not used by workspace tests'),
   isControllerLive: () => Effect.die('agent isControllerLive is not used by workspace tests'),
   getStatus: () => Effect.die('agent getStatus is not used by workspace tests'),

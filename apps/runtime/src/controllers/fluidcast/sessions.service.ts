@@ -20,19 +20,19 @@ import {
 } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
-import { ProcessTokens } from '../access/index.js';
-import { HarnessLaunchers } from '../harnesses/index.js';
-import { InternalEvents } from '../platform/events/index.js';
-import { LaunchEnvironment } from '../pty-processes/index.js';
+import type { AgentHarness } from '@isagi/shared/contracts';
+
+import { InternalEvents } from '../../platform/events/index.js';
+import { LaunchEnvironment } from '../../pty-processes/index.js';
 import {
   resolveFluidcastKeys,
   RuntimeConfig,
   type FluidcastConfig,
   type FluidcastConfigState,
-} from '../runtime-config/index.js';
+} from '../../runtime-config/index.js';
+import { ControllerRegistry } from '../registry/index.js';
 import {
   FluidcastSessionNotFound,
-  FluidcastSessionUnreadable,
   FluidcastStartFailed,
   FluidcastUnavailable,
 } from './errors.js';
@@ -51,24 +51,14 @@ export interface LiveFluidcastSession {
   readonly agentSessionId: number;
   readonly session: Session['Service'];
   readonly worker: WorkerHandle;
-  /**
-   * Applies one command in the session's own scope and waits for it. A command is one must-finish
-   * sequence of session state changes, so interrupting the caller (a client that disconnects) stops
-   * only the wait. Stopping the session or shutting down interrupts the command with the session;
-   * the caller then sees `FluidcastSessionNotFound`.
-   */
   readonly command: (
     command: Command,
   ) => Effect.Effect<void, CommandRejected | ToolCommandRejected | FluidcastSessionNotFound>;
-  /** Completes when the session is stopped; per-instance streams end on it. */
+  /** Completes when the voice session is detached/stopped; per-instance streams end on it. */
   readonly ended: Effect.Effect<void>;
   readonly speechFormat: 'opus' | 'mp3' | 'wav';
 }
 
-/**
- * The session's SDK execution as observation and attention see it: live, with the worker's latest status, until its
- * worker faults.
- */
 export interface FluidcastExecution {
   readonly since: string;
   readonly worker:
@@ -76,20 +66,15 @@ export interface FluidcastExecution {
     | { readonly state: 'ended'; readonly reason: string };
 }
 
-export type FluidcastStartInput = Omit<FluidcastSessionInput, 'fluidcastSessionId'>;
+export interface FluidcastAttachInput {
+  readonly agentSessionId: number;
+  readonly harness: AgentHarness;
+}
 
-/**
- * Builds one session in the current scope. Internal seam: production composes the Fluidcast SDKs
- * (`buildFluidcastSession`); the module's tests substitute fakes.
- */
 export type FluidcastSessionBuilder = (
   input: FluidcastSessionInput,
   dependencies: { readonly config: FluidcastConfig; readonly models: FluidcastModels },
-) => Effect.Effect<
-  BuiltFluidcastSession,
-  FluidcastSessionUnreadable | FluidcastStartFailed,
-  Scope.Scope | HarnessLaunchers | LaunchEnvironment | ProcessTokens
->;
+) => Effect.Effect<BuiltFluidcastSession, FluidcastStartFailed, Scope.Scope>;
 
 interface Entry {
   readonly live: LiveFluidcastSession;
@@ -98,19 +83,9 @@ interface Entry {
   execution: FluidcastExecution;
 }
 
-/**
- * How long a session build may take before it counts as hung. Building a resumed worker source
- * reads the native session up front (Claude's transcript, Codex's `thread/read` over a spawned
- * app-server, Antigravity's `session/load` over `agy acp`), which can take a while for a long
- * history. The bound matters because the caller holds the agent's lock, which deletes need.
- */
+/** How long attaching a Fluidcast voice session onto a hosted `LiveSdkSession` may take. */
 export const fluidcastBuildTimeout: Duration.Input = '60 seconds';
 
-/**
- * Resolves a ready section's `env.NAME` keys against the environment Isagi gives the processes it
- * launches, which carries the login shell's variables. A variable that is unset leaves voice mode
- * unavailable, as an invalid section does; the log names the variable, never a value.
- */
 const resolveKeys = (state: FluidcastConfigState) =>
   Effect.gen(function* () {
     if (state.status !== 'ready') return state;
@@ -134,14 +109,11 @@ export const makeFluidcastSessions = (
   options: { readonly buildTimeout: Duration.Input } = { buildTimeout: fluidcastBuildTimeout },
 ) =>
   Effect.gen(function* () {
-    // Read once: changes to the section, and to the variables its keys name, take effect after a
-    // restart.
     const state = yield* resolveKeys((yield* (yield* RuntimeConfig).get).fluidcast);
     const events = yield* InternalEvents;
-    const tokens = yield* ProcessTokens;
-    const buildContext = yield* Effect.context<
-      HarnessLaunchers | LaunchEnvironment | ProcessTokens
-    >();
+    // Explicit dependency on `ControllerRegistry` guarantees Effect v4 closes all Fluidcast voice
+    // scopes BEFORE `ControllerRegistry` closes hosted `LiveSdkSession` scopes on shutdown.
+    const registry = yield* ControllerRegistry;
     const layerScope = yield* Effect.scope;
     const entries = new Map<FluidcastSessionId, Entry>();
 
@@ -160,17 +132,12 @@ export const makeFluidcastSessions = (
           }
         : undefined;
 
-    // Per-instance streams end with their session, including at shutdown.
     yield* Effect.addFinalizer(() =>
       Effect.forEach(entries.values(), (entry) => Deferred.succeed(entry.ended, undefined), {
         discard: true,
       }),
     );
 
-    /**
-     * Keeps the worker's latest status and publishes `agent_session_changed` when it changes, so voice attention
-     * reaches the pane and rail. `WorkerSummary` emits its current value first, then only real changes.
-     */
     const watchStatus = (entry: Entry) =>
       Stream.runForEach(entry.live.worker.status, (summary) =>
         Effect.gen(function* () {
@@ -194,43 +161,34 @@ export const makeFluidcastSessions = (
           since: entry.execution.since,
           worker: { state: 'ended', reason: fault.reason },
         };
-        yield* Effect.logWarning('fluidcast worker faulted').pipe(
-          Effect.annotateLogs({
-            agentSessionId: entry.live.agentSessionId,
-            fluidcastSessionId: entry.live.fluidcastSessionId,
-            reason: fault.reason,
-          }),
-        );
-        // The worker is gone, so its credential goes with it; the session stays stoppable, and
-        // its scope's release of the same token is then a no-op.
-        yield* tokens.release({ _tag: 'sdk', executionId: entry.live.fluidcastSessionId });
-        yield* events.publish({
-          type: 'agent_session_execution_changed',
-          agentSessionId: entry.live.agentSessionId,
-          change: { _tag: 'health' },
-        });
       });
 
-    const start = Effect.fn('FluidcastSessions.start')(function* (input: FluidcastStartInput) {
+    const attach = Effect.fn('FluidcastSessions.attach')(function* (input: FluidcastAttachInput) {
       if (ready === undefined) {
         return yield* new FluidcastUnavailable({
           reason: state.status === 'invalid' ? 'invalid_config' : 'disabled',
         });
+      }
+      const hosted = yield* registry.getHostedSdk(input.agentSessionId);
+      if (hosted?.status !== 'live') {
+        return yield* new FluidcastStartFailed({ reason: 'session_build_failed' });
       }
       const fluidcastSessionId = mintFluidcastSessionId();
       const since = new Date(yield* Clock.currentTimeMillis).toISOString();
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const scope = yield* Scope.fork(layerScope);
-          // Only the build is interruptible; whatever ends it closes the session's scope. It is
-          // interruptible even for a caller that is not (the mode change runs uninterruptibly), so
-          // the timeout can cut a hung build instead of waiting for it.
           const built = yield* restore(
             Effect.interruptible(
-              build({ ...input, fluidcastSessionId }, ready).pipe(
-                Scope.provide(scope),
-                Effect.provideContext(buildContext),
-              ),
+              build(
+                {
+                  agentSessionId: input.agentSessionId,
+                  fluidcastSessionId,
+                  harness: input.harness,
+                  session: hosted.session,
+                },
+                ready,
+              ).pipe(Scope.provide(scope)),
             ).pipe(
               Effect.timeoutOrElse({
                 duration: options.buildTimeout,
@@ -252,7 +210,7 @@ export const makeFluidcastSessions = (
               Exit.isSuccess(exit) ? Effect.void : Scope.close(scope, exit),
             ),
             Effect.tapError((error) =>
-              Effect.logWarning('fluidcast session start failed').pipe(
+              Effect.logWarning('fluidcast session attach failed').pipe(
                 Effect.annotateLogs({
                   agentSessionId: input.agentSessionId,
                   fluidcastSessionId,
@@ -294,7 +252,7 @@ export const makeFluidcastSessions = (
           entries.set(fluidcastSessionId, entry);
           yield* Effect.forkIn(watchStatus(entry), scope);
           yield* Effect.forkIn(watchHealth(entry), scope);
-          yield* Effect.logInfo('fluidcast session started').pipe(
+          yield* Effect.logInfo('fluidcast voice session attached').pipe(
             Effect.annotateLogs({ agentSessionId: input.agentSessionId, fluidcastSessionId }),
           );
           return { fluidcastSessionId, since };
@@ -302,25 +260,24 @@ export const makeFluidcastSessions = (
       );
     });
 
-    const stop = Effect.fn('FluidcastSessions.stop')(function* (
+    const detach = Effect.fn('FluidcastSessions.detach')(function* (
       fluidcastSessionId: FluidcastSessionId,
     ) {
       const entry = entries.get(fluidcastSessionId);
       if (entry === undefined) return;
       entries.delete(fluidcastSessionId);
       yield* Deferred.succeed(entry.ended, undefined);
-      // Harness finalizers first, then the worker's (Claude closes its query; Codex ends stdin,
-      // then SIGTERM after 3 s). Once closed, every event the worker emitted is recorded.
+      // Closes only the voice overlay scope; the hosted `LiveSdkSession` remains alive in `ControllerRegistry`.
       yield* Scope.close(entry.scope, Exit.void);
-      yield* Effect.logInfo('fluidcast session stopped').pipe(
+      yield* Effect.logInfo('fluidcast voice session detached').pipe(
         Effect.annotateLogs({ agentSessionId: entry.live.agentSessionId, fluidcastSessionId }),
       );
     }, Effect.uninterruptible);
 
     return FluidcastSessions.of({
       availability: state.status,
-      start,
-      stop,
+      attach,
+      detach,
       current: (fluidcastSessionId) => {
         const entry = entries.get(fluidcastSessionId as FluidcastSessionId);
         return entry === undefined
@@ -332,47 +289,32 @@ export const makeFluidcastSessions = (
   });
 
 /**
- * Live Fluidcast sessions as runtime-owned resources, like PTYs: each runs in its own child scope of
- * this layer, independent of any client, until it is stopped or the runtime shuts down. Nothing is
- * persisted. There is no service-level lock: callers sequence one agent's lifecycle with their own
- * per-agent lock.
+ * Pure Fluidcast voice controller service: attaches and detaches ephemeral voice `Scope`s onto
+ * `ControllerRegistry`'s hosted `LiveSdkSession`s. Owns no SDK processes and no `ProcessTokens`.
  */
 export class FluidcastSessions extends Context.Service<
   FluidcastSessions,
   {
-    /** From config, read once at startup. */
     readonly availability: FluidcastAvailability;
-    /**
-     * Starts a session for an agent. The caller has already checked the harness (`hasSdkDriver`),
-     * decided its resume plan and holds the agent's lock.
-     */
-    readonly start: (
-      input: FluidcastStartInput,
+    readonly attach: (
+      input: FluidcastAttachInput,
     ) => Effect.Effect<
       { readonly fluidcastSessionId: FluidcastSessionId; readonly since: string },
-      FluidcastUnavailable | FluidcastSessionUnreadable | FluidcastStartFailed
+      FluidcastUnavailable | FluidcastStartFailed
     >;
-    /** Closes the session; stopping an unknown session is a no-op. */
-    readonly stop: (fluidcastSessionId: FluidcastSessionId) => Effect.Effect<void>;
-    /** The live session behind a per-instance route; a stopped or unknown ID is not found. */
+    /** Detaches the voice session; detaching an unknown session is a no-op. */
+    readonly detach: (fluidcastSessionId: FluidcastSessionId) => Effect.Effect<void>;
     readonly current: (
       fluidcastSessionId: string,
     ) => Effect.Effect<LiveFluidcastSession, FluidcastSessionNotFound>;
     readonly execution: (fluidcastSessionId: FluidcastSessionId) => FluidcastExecution | undefined;
   }
->()('isagi/runtime/fluidcast/FluidcastSessions') {
+>()('isagi/runtime/controllers/FluidcastSessions') {
   static readonly layerNoDeps = Layer.effect(
     FluidcastSessions,
     makeFluidcastSessions((input, dependencies) => buildFluidcastSession(input, dependencies)),
   );
-  // Module dependencies are provided; platform services (`RuntimeConfig`, `UserShell`, the data
-  // directory) stay open, as in the other module layers.
   static readonly layer = FluidcastSessions.layerNoDeps.pipe(
-    Layer.provide([
-      HarnessLaunchers.layer,
-      LaunchEnvironment.layer,
-      InternalEvents.layer,
-      ProcessTokens.layer,
-    ]),
+    Layer.provide([ControllerRegistry.layer, LaunchEnvironment.layer, InternalEvents.layer]),
   );
 }

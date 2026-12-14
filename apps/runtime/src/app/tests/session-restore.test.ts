@@ -9,10 +9,10 @@ import { Effect, Layer } from 'effect';
 
 import type { AgentHarness } from '@isagi/shared/contracts';
 
-import {
-  AgentSessionInteraction,
-  type AgentInteraction,
-} from '../../environment/agent-sessions/interaction.js';
+import { FluidcastSessions, FluidcastStartFailed } from '../../controllers/fluidcast/index.js';
+import { makeFakeFluidcastSessions } from '../../controllers/fluidcast/testing.js';
+import { ControllerRegistry } from '../../controllers/registry/index.js';
+import { isSdkExecutionInterruptedByRuntime, readAgentControl } from '../../environment/agent-sessions/control.js';
 import { AgentSessionService, SurfaceService } from '../../environment/index.js';
 import type { PaneSessionBinding } from '../../environment/index.js';
 import { sessionProcessIncarnation } from '../../environment/sessions/status.js';
@@ -34,10 +34,8 @@ import {
   sessionWorldLayers,
 } from '../../environment/testing.js';
 import { SurfaceRepository, TerminalSessionService } from '../../environment/testing.js';
-import { FluidcastStartFailed } from '../../fluidcast/index.js';
-import { makeFakeFluidcastSessions } from '../../fluidcast/testing.js';
 import { AgentSessionArtifacts, HarnessLaunchBlocked } from '../../harnesses/index.js';
-import { appendHookRecord } from '../../harnesses/testing.js';
+import { appendHookRecord, makeFakeLiveSdkSession } from '../../harnesses/testing.js';
 import { createFixtureWorkspace } from '../../platform/git/testing.js';
 import { DatabaseError, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { ProjectRepository } from '../../projects/index.js';
@@ -435,11 +433,24 @@ function fakeSurfaceRepository(
 function fakeAgentService(
   overrides: Partial<AgentSessionService['Service']> = {},
 ): AgentSessionService['Service'] {
+  const ensureActivePtyProcess: AgentSessionService['Service']['ensureActivePtyProcess'] =
+    overrides.ensureActivePtyProcess ??
+    (() => Effect.die('agent ensureActivePtyProcess is not configured'));
   return {
     startFresh: () => Effect.die('agent startFresh is not used'),
     get: () => Effect.die('agent get is not used'),
-    ensureActivePtyProcess: () => Effect.die('agent ensureActivePtyProcess is not configured'),
+    ensureActivePtyProcess,
+    ensureActiveExecution:
+      overrides.ensureActiveExecution ??
+      ((agentSessionId, options) =>
+        Effect.map(ensureActivePtyProcess(agentSessionId, options), (ptyProcessId) => ({
+          kind: 'pty' as const,
+          ptyProcessId,
+          incarnation: `pty:${ptyProcessId}` as const,
+        }))),
+    openGuiSession: () => Effect.die('agent openGuiSession is not used'),
     requireTerminalMode: () => Effect.die('agent requireTerminalMode is not used'),
+    requireGuiSession: () => Effect.die('agent requireGuiSession is not used'),
     withRunningTerminal: () => Effect.die('agent withRunningTerminal is not used'),
     isControllerLive: () => Effect.die('agent isControllerLive is not used'),
     getStatus: () => Effect.die('agent getStatus is not used'),
@@ -725,7 +736,7 @@ test('agents in Fluidcast or a failed switch come back after a restart in termin
       ptyLaunches: [] as LaunchPtyProcessInput[],
       harnessLaunches: [] as HarnessLaunchRecord[],
       fluidcast: makeFakeFluidcastSessions({
-        onStart: (input) =>
+        onAttach: (input) =>
           input.agentSessionId === failingAgent
             ? Effect.fail(new FluidcastStartFailed({ reason: 'session_build_failed' }))
             : Effect.void,
@@ -735,7 +746,8 @@ test('agents in Fluidcast or a failed switch come back after a restart in termin
       Effect.gen(function* () {
         const surfaces = yield* SurfaceService;
         const agents = yield* AgentSessionService;
-        const interaction = yield* AgentSessionInteraction;
+        const registry = yield* ControllerRegistry;
+        const fluidcast = yield* FluidcastSessions;
         const artifacts = yield* AgentSessionArtifacts;
         const placeAgent = Effect.fnUntraced(function* (title: string) {
           const surface = yield* surfaces.createSinglePaneSurface({ worktreeId, titleBase: title });
@@ -757,8 +769,8 @@ test('agents in Fluidcast or a failed switch come back after a restart in termin
           return agentSessionId;
         });
         const toFluidcast = Effect.fnUntraced(function* (agentSessionId: number) {
-          const control = interaction.control(agentSessionId);
           const row = yield* agents.get(agentSessionId);
+          const control = yield* readAgentControl(registry, fluidcast, row);
           return yield* agents.setInteractionMode({
             agentSessionId,
             mode: 'fluidcast',
@@ -777,7 +789,10 @@ test('agents in Fluidcast or a failed switch come back after a restart in termin
         return {
           underFluidcast,
           failed,
-          interactions: [interaction.get(underFluidcast), interaction.get(failed)],
+          interactions: [
+            yield* readAgentControl(registry, fluidcast, yield* agents.get(underFluidcast)),
+            yield* readAgentControl(registry, fluidcast, yield* agents.get(failed)),
+          ],
         };
       }).pipe(Effect.provide(realSessionCreationLayer(dataRoot, creationWorld))),
     );
@@ -801,13 +816,33 @@ test('agents in Fluidcast or a failed switch come back after a restart in termin
       Layer.provide(world.agentService),
       Layer.provide(world.terminalService),
     );
-    let after: ReadonlyArray<AgentInteraction> = [];
+    let after: ReadonlyArray<{ readonly mode: string; readonly generation: number }> = [];
     const restartLogs = await captureStartupLogs(() =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const interaction = yield* AgentSessionInteraction;
-          after = [interaction.get(before.underFluidcast), interaction.get(before.failed)];
-        }).pipe(Effect.provide(Layer.merge(restored, world.interaction)), Effect.scoped),
+          const registry = yield* ControllerRegistry;
+          const fluidcast = yield* FluidcastSessions;
+          const agents = yield* AgentSessionService;
+          const c1 = yield* readAgentControl(
+            registry,
+            fluidcast,
+            yield* agents.get(before.underFluidcast),
+          );
+          const c2 = yield* readAgentControl(
+            registry,
+            fluidcast,
+            yield* agents.get(before.failed),
+          );
+          after = [
+            { mode: c1.mode, generation: c1.generation },
+            { mode: c2.mode, generation: c2.generation },
+          ];
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(restored, world.registry, world.fluidcast, world.agentService),
+          ),
+          Effect.scoped,
+        ),
       ),
     );
 
@@ -1141,6 +1176,86 @@ test('restore relaunches an OpenCode pane through the shared resume path', async
       world.harnessLaunches.map((launch) => launch.agentSessionId),
       [10],
     );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('restore eagerly relaunches mixed PTY and GUI pane-bound sessions on startup', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-restore-mixed-pty-gui-'));
+  const sdkRestored: number[] = [];
+  const world = {
+    ptyLaunches: [] as LaunchPtyProcessInput[],
+    harnessLaunches: [] as HarnessLaunchRecord[],
+    resumePlans: [] as number[],
+    sdkSession: (input: {
+      readonly executionId: string;
+      readonly session: { readonly id: number; readonly harness: AgentHarness };
+    }) =>
+      Effect.gen(function* () {
+        sdkRestored.push(input.session.id);
+        const fake = yield* makeFakeLiveSdkSession({
+          executionId: input.executionId,
+          harness: input.session.harness,
+        });
+        return fake.session;
+      }),
+  };
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* seedRestoreIntegrationRows;
+        // Turn pane-bound agent 10 into a GUI Claude session; add a second pane-bound terminal agent 15.
+        yield* (yield* RuntimeDatabase).use('test_seed_mixed_pty_and_gui', (db) => {
+          db.update(agentSessions)
+            .set({ harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null })
+            .where(eq(agentSessions.id, 10))
+            .run();
+          db.insert(agentSessions)
+            .values({
+              id: 15,
+              worktreeId: 1,
+              harness: 'pi',
+              cwd: '/repo',
+              interfaceMode: 'terminal',
+              activePtyProcessId: null,
+              createdAt: '2026-10-01T00:00:00.000Z',
+              updatedAt: '2026-10-01T00:00:00.000Z',
+            })
+            .run();
+          db.insert(surfacePanes)
+            .values({
+              id: 15,
+              surfaceId: 1,
+              title: 'Pi Terminal',
+              sortOrder: 2,
+              sessionKind: 'agent_session',
+              sessionId: 15,
+              createdAt: '2026-10-01T00:00:00.000Z',
+              updatedAt: '2026-10-01T00:00:00.000Z',
+            })
+            .run();
+        });
+        yield* (yield* AgentSessionArtifacts).initializeMarker(15);
+      }).pipe(Effect.provide(sessionDataLayer(dataRoot))),
+    );
+
+    assert.equal(isSdkExecutionInterruptedByRuntime({ interfaceMode: 'gui' }), true);
+    assert.equal(isSdkExecutionInterruptedByRuntime({ interfaceMode: 'terminal' }), false);
+
+    const logs = await captureStartupLogs(() =>
+      Effect.runPromise(
+        Effect.void.pipe(Effect.provide(realRestoreLayer(dataRoot, world)), Effect.scoped),
+      ),
+    );
+
+    // GUI pane 10 restored via ControllerRegistry SDK execution; terminal pane 15 restored via PTY.
+    assert.deepEqual(sdkRestored, [10]);
+    assert.equal(world.harnessLaunches.some((launch) => launch.agentSessionId === 15), true);
+    assert.equal(world.harnessLaunches.some((launch) => launch.agentSessionId === 10), false);
+    const summary = logs.info.at(-1)?.[1] as Record<string, number> | undefined;
+    assert.equal(summary?.failed, 0);
+    assert.equal(summary?.relaunched, 3);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

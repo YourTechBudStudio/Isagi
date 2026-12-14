@@ -75,6 +75,30 @@ export const fluidcastUnavailableErrorSchema = Schema.Struct({
   }),
 });
 
+/** GUI chat mode is not supported by the agent's harness. */
+export const guiUnavailableErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_unavailable'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: Schema.Literal('harness_unsupported'),
+  }),
+});
+
+/** The agent's native session could not be attached for GUI mode. */
+export const guiSessionUnreadableErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_unreadable'),
+  status: Schema.Literal(422),
+  ...errorEnvelopeFields,
+});
+
+/** The GUI SDK session could not be started. */
+export const guiSessionStartFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_start_failed'),
+  status: Schema.Literal(500),
+  ...errorEnvelopeFields,
+});
+
 /** The agent's native session could not be attached; the terminal was stopped and nothing replaced it. */
 export const fluidcastSessionUnreadableErrorSchema = Schema.Struct({
   code: Schema.Literal('fluidcast_session_unreadable'),
@@ -115,6 +139,9 @@ export const agentInteractionModeApiErrorSchema = Schema.Union([
   fluidcastUnavailableErrorSchema,
   fluidcastSessionUnreadableErrorSchema,
   fluidcastStartFailedErrorSchema,
+  guiUnavailableErrorSchema,
+  guiSessionUnreadableErrorSchema,
+  guiSessionStartFailedErrorSchema,
   agentInteractionChangedErrorSchema,
   agentTerminalStopFailedErrorSchema,
 ]);

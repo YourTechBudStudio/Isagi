@@ -815,3 +815,95 @@ test('agents mode refuses an agent no pane holds without asking the runtime to s
     ['agent-sessions.get-status'],
   );
 });
+
+test('agents mode supports gui with --default persisting harness interface', async () => {
+  const runtime = fakeRuntime({
+    'agent-sessions.get-status': () => makeStatus({ surfaceId: 9, paneId: 12 }),
+    'surfaces.get': () => ({
+      id: 9,
+      panes: [
+        {
+          id: 12,
+          session: {
+            kind: 'agent_session',
+            agentSession: {
+              id: 7,
+              interaction: {
+                mode: 'terminal',
+                generation: 2,
+                fluidcast: 'available',
+                guiSupported: true,
+              },
+              processIncarnation: 'pty:5',
+            },
+          },
+        },
+      ],
+    }),
+    'agent-sessions.set-interaction-mode': () => ({
+      mode: 'gui',
+      generation: 3,
+      fluidcastSessionId: null,
+      executionId: 'sdk-exec-1',
+    }),
+  });
+
+  const switched = await runIsagi(['agents', 'mode', '7', 'gui', '--default', '--json'], {
+    runtime,
+  });
+  assert.equal(switched.code, 0, switched.stdout);
+  assert.deepEqual(onlyJsonDocument(switched.stdout), {
+    agentSessionId: 7,
+    mode: 'gui',
+    generation: 3,
+    fluidcastSessionId: null,
+    executionId: 'sdk-exec-1',
+  });
+  assert.deepEqual(runtime.calls[2], {
+    endpointId: 'agent-sessions.set-interaction-mode',
+    args: [
+      { agentSessionId: 7 },
+      {
+        mode: 'gui',
+        from: { generation: 2, fluidcastSessionId: null, processIncarnation: 'pty:5' },
+        persistDefault: true,
+      },
+    ],
+  });
+});
+
+test('agents send maps agent_in_voice_mode to gui/terminal return guidance', async () => {
+  const runtime = fakeRuntime({
+    'agent-sessions.send-prompt': () =>
+      fail(
+        new RuntimeApiError({
+          endpointId: 'agent-sessions.send-prompt',
+          apiError: {
+            status: 409,
+            code: 'agent_in_voice_mode',
+            message: 'Agent session 7 is in fluidcast voice mode.',
+            requestId: 'req-voice-1',
+            data: { agentSessionId: 7, mode: 'fluidcast' },
+          },
+        }),
+      ),
+  });
+
+  const refused = await runIsagi(['agents', 'send', '7', 'hello', '--json'], { runtime });
+  assert.notEqual(refused.code, 0);
+  const doc = onlyJsonDocument(refused.stdout) as {
+    error: { code: string; recovery: string };
+  };
+  assert.equal(doc.error.code, 'agent_in_voice_mode');
+  assert.match(doc.error.recovery, /isagi agents mode <agentSessionId> gui/);
+  assert.match(doc.error.recovery, /terminal/);
+});
+
+test('agents mode refuses --default with fluidcast before calling the runtime', async () => {
+  const runtime = fakeRuntime({});
+  const refused = await runIsagi(['agents', 'mode', '7', 'fluidcast', '--default', '--json'], {
+    runtime,
+  });
+  assert.equal(refused.code, 2);
+  assert.equal(runtime.calls.length, 0);
+});

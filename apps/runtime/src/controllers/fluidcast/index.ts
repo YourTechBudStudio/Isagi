@@ -1,5 +1,10 @@
 export { FluidcastLayer } from './layer.js';
-export { FluidcastSessions, type FluidcastAvailability } from './sessions.service.js';
+export {
+  FluidcastSessions,
+  type FluidcastAttachInput,
+  type FluidcastAvailability,
+  type FluidcastExecution,
+} from './sessions.service.js';
 export { registerFluidcastRoutes } from './api.js';
 export {
   FluidcastSessionNotFound,

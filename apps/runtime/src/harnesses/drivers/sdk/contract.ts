@@ -218,6 +218,7 @@ export interface SdkSessionContext {
 }
 
 export interface SdkDriver {
+  readonly protocolLabel: string;
   readonly openSession: (
     session: ObservedSession,
     context: SdkSessionContext,

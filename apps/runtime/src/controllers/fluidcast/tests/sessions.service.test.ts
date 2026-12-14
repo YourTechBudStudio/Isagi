@@ -3,22 +3,34 @@ import test from 'node:test';
 
 import { Context, Effect, Exit, Fiber, Layer, Redacted, Scope } from 'effect';
 
-import { makeLogCapture } from '../../../test/test-support.js';
+import { makeLogCapture } from '../../../../test/test-support.js';
+import { HarnessLaunchers } from '../../../harnesses/index.js';
+import { makeFakeLiveSdkSession } from '../../../harnesses/testing.js';
+import { publishOnlyRecordingEventBus } from '../../../platform/events/testing.js';
+import { RuntimeConfig } from '../../../runtime-config/index.js';
+import { defaultRuntimeConfig } from '../../../runtime-config/testing.js';
+import { ControllerRegistry, makeControllerRegistry } from '../../registry/index.js';
 import {
   FluidcastSessionNotFound,
-  FluidcastSessionUnreadable,
   FluidcastStartFailed,
   FluidcastUnavailable,
 } from '../errors.js';
 import type { FluidcastSessionId } from '../ids.js';
-import { FluidcastSessions, type FluidcastSessionBuilder } from '../sessions.service.js';
-import { fakeBuiltSession, fakeSessionsLayer, fluidcastConfig } from './support.js';
+import {
+  FluidcastSessions,
+  makeFluidcastSessions,
+  type FluidcastSessionBuilder,
+} from '../sessions.service.js';
+import {
+  fakeBuiltSession,
+  fakeLaunchEnvironment,
+  fakeSessionsLayer,
+  fluidcastConfig,
+} from './support.js';
 
-const startInput = {
+const attachInput = {
   agentSessionId: 7,
   harness: 'claude',
-  cwd: '/repo',
-  resume: { _tag: 'Fresh' },
 } as const;
 
 interface Harness {
@@ -56,7 +68,7 @@ test("the worker's latest status is kept, and each change publishes agent_sessio
   const fake = fakeBuiltSession();
   await withSessions({ fakes: [fake] }, ({ sessions, fixture }) =>
     Effect.gen(function* () {
-      const { fluidcastSessionId, since } = yield* sessions.start(startInput);
+      const { fluidcastSessionId, since } = yield* sessions.attach(attachInput);
       // The summary's first value is the current `idle`: no change, nothing published.
       yield* Effect.sleep('20 millis');
       assert.deepEqual(fixture.events, []);
@@ -80,42 +92,32 @@ test('a reported native ID writes nothing: the SDK recorder holds identity', asy
   const fake = fakeBuiltSession();
   await withSessions({ fakes: [fake] }, ({ sessions, fixture }) =>
     Effect.gen(function* () {
-      const { fluidcastSessionId } = yield* sessions.start(startInput);
+      const { fluidcastSessionId } = yield* sessions.attach(attachInput);
       fake.reportNativeId('native-9');
       // `working` arrives with the ID: only the status change is published.
       yield* eventually(() => fixture.events.length === 1);
       assert.deepEqual(fixture.events, [{ type: 'agent_session_changed', agentSessionId: 7 }]);
-      assert.equal(yield* sessions.stop(fluidcastSessionId), undefined);
+      assert.equal(yield* sessions.detach(fluidcastSessionId), undefined);
     }),
   );
 });
 
-test('a worker fault ends the execution and publishes a health change', async () => {
+test('a worker fault ends the execution while keeping the voice session detachable', async () => {
   const fake = fakeBuiltSession();
-  await withSessions({ fakes: [fake] }, ({ sessions, fixture, logs }) =>
+  await withSessions({ fakes: [fake] }, ({ sessions }) =>
     Effect.gen(function* () {
-      const { fluidcastSessionId, since } = yield* sessions.start(startInput);
+      const { fluidcastSessionId, since } = yield* sessions.attach(attachInput);
       assert.deepEqual(sessions.execution(fluidcastSessionId), {
         since,
         worker: { state: 'live', status: 'idle' },
       });
       fake.faultWith('ClaudeExited');
-      yield* eventually(() => fixture.events.length > 0);
+      yield* eventually(() => sessions.execution(fluidcastSessionId)?.worker.state === 'ended');
       assert.deepEqual(sessions.execution(fluidcastSessionId), {
         since,
         worker: { state: 'ended', reason: 'ClaudeExited' },
       });
-      assert.deepEqual(fixture.events, [
-        { type: 'agent_session_execution_changed', agentSessionId: 7, change: { _tag: 'health' } },
-      ]);
-      assert.ok(
-        logs.some(
-          (line) =>
-            line.message.includes('fluidcast worker faulted') &&
-            line.annotations.reason === 'ClaudeExited',
-        ),
-      );
-      // The session itself stays until it is stopped.
+      // The session itself stays until it is detached.
       assert.ok(Exit.isSuccess(yield* Effect.exit(sessions.current(fluidcastSessionId))));
     }),
   );
@@ -125,12 +127,12 @@ test('stop ends the session streams, closes its scope and forgets it', async () 
   const fake = fakeBuiltSession();
   await withSessions({ fakes: [fake] }, ({ sessions }) =>
     Effect.gen(function* () {
-      const { fluidcastSessionId } = yield* sessions.start(startInput);
+      const { fluidcastSessionId } = yield* sessions.attach(attachInput);
       const live = yield* sessions.current(fluidcastSessionId);
       const waiting = yield* Effect.forkChild(live.ended);
       assert.equal(fake.state.closed, false);
 
-      yield* sessions.stop(fluidcastSessionId);
+      yield* sessions.detach(fluidcastSessionId);
 
       yield* Fiber.join(waiting);
       assert.equal(fake.state.closed, true);
@@ -138,7 +140,7 @@ test('stop ends the session streams, closes its scope and forgets it', async () 
       const after = yield* Effect.flip(sessions.current(fluidcastSessionId));
       assert.ok(after instanceof FluidcastSessionNotFound);
       // Stopping again is a no-op.
-      assert.equal(yield* sessions.stop(fluidcastSessionId), undefined);
+      assert.equal(yield* sessions.detach(fluidcastSessionId), undefined);
     }),
   );
 });
@@ -159,15 +161,15 @@ test('two sessions are independent', async () => {
   const second = fakeBuiltSession();
   await withSessions({ fakes: [first, second] }, ({ sessions }) =>
     Effect.gen(function* () {
-      const a = yield* sessions.start(startInput);
-      const b = yield* sessions.start({ ...startInput, agentSessionId: 8 });
+      const a = yield* sessions.attach(attachInput);
+      const b = yield* sessions.attach({ ...attachInput, agentSessionId: 8 });
       assert.notEqual(a.fluidcastSessionId, b.fluidcastSessionId);
 
       first.faultWith('ClaudeExited');
       yield* eventually(() => sessions.execution(a.fluidcastSessionId)?.worker.state === 'ended');
       assert.equal(sessions.execution(b.fluidcastSessionId)?.worker.state, 'live');
 
-      yield* sessions.stop(a.fluidcastSessionId);
+      yield* sessions.detach(a.fluidcastSessionId);
       assert.equal(first.state.closed, true);
       assert.equal(second.state.closed, false);
       const live = yield* sessions.current(b.fluidcastSessionId);
@@ -184,7 +186,7 @@ test('a disabled or invalid section refuses to start', async () => {
     await withSessions({ fakes: [fakeBuiltSession()], state }, ({ sessions, fixture }) =>
       Effect.gen(function* () {
         assert.equal(sessions.availability, state.status);
-        const error = yield* Effect.flip(sessions.start(startInput));
+        const error = yield* Effect.flip(sessions.attach(attachInput));
         assert.ok(error instanceof FluidcastUnavailable);
         assert.equal(error.reason, reason);
         assert.equal(fixture.built.length, 0);
@@ -221,7 +223,7 @@ test('env keys resolve against the launch environment before any session builds'
     ({ sessions }) =>
       Effect.gen(function* () {
         assert.equal(sessions.availability, 'ready');
-        yield* Effect.exit(sessions.start(startInput));
+        yield* Effect.exit(sessions.attach(attachInput));
       }),
   );
   assert.deepEqual(keys, [{ languageModel: sentinel, speech: 'literal-speech-key' }]);
@@ -239,7 +241,7 @@ test('an unset env key variable makes the section invalid and is logged by name 
     ({ sessions, fixture, logs }) =>
       Effect.gen(function* () {
         assert.equal(sessions.availability, 'invalid');
-        const error = yield* Effect.flip(sessions.start(startInput));
+        const error = yield* Effect.flip(sessions.attach(attachInput));
         assert.ok(error instanceof FluidcastUnavailable);
         assert.equal(error.reason, 'invalid_config');
         assert.equal(fixture.built.length, 0);
@@ -250,16 +252,16 @@ test('an unset env key variable makes the section invalid and is logged by name 
   );
 });
 
-test('a failed start leaves no session behind', async () => {
-  await withSessions({ fakes: ['unreadable'] }, ({ sessions, fixture, logs }) =>
+test('a failed attach leaves no session behind', async () => {
+  await withSessions({ fakes: ['build_failed'] }, ({ sessions, fixture, logs }) =>
     Effect.gen(function* () {
-      const error = yield* Effect.flip(sessions.start(startInput));
-      assert.ok(error instanceof FluidcastSessionUnreadable);
+      const error = yield* Effect.flip(sessions.attach(attachInput));
+      assert.ok(error instanceof FluidcastStartFailed);
       const [built] = fixture.built;
       assert.ok(built);
       const missing = yield* Effect.flip(sessions.current(built.fluidcastSessionId));
       assert.ok(missing instanceof FluidcastSessionNotFound);
-      assert.ok(logs.some((line) => line.message.includes('fluidcast session start failed')));
+      assert.ok(logs.some((line) => line.message.includes('fluidcast session attach failed')));
     }),
   );
 });
@@ -279,7 +281,7 @@ test('a hung build times out as session_build_failed and closes its scope, even 
     ({ sessions, logs }) =>
       Effect.gen(function* () {
         // The mode change calls `start` from an uninterruptible body; the bound must still fire.
-        const error = yield* Effect.flip(Effect.uninterruptible(sessions.start(startInput)));
+        const error = yield* Effect.flip(Effect.uninterruptible(sessions.attach(attachInput)));
         assert.ok(error instanceof FluidcastStartFailed);
         assert.equal(error.reason, 'session_build_failed');
         assert.equal(closed, true);
@@ -298,7 +300,7 @@ test('a hung build times out as session_build_failed and closes its scope, even 
 test('a build that finishes inside the bound is not cut', async () => {
   await withSessions({ fakes: [fakeBuiltSession()], buildTimeout: '5 seconds' }, ({ sessions }) =>
     Effect.gen(function* () {
-      const { fluidcastSessionId } = yield* Effect.uninterruptible(sessions.start(startInput));
+      const { fluidcastSessionId } = yield* Effect.uninterruptible(sessions.attach(attachInput));
       assert.equal(sessions.execution(fluidcastSessionId)?.worker.state, 'live');
     }),
   );
@@ -313,7 +315,7 @@ test('shutting down the layer closes every session', async () => {
       const scope = yield* Scope.make();
       const context = yield* Layer.buildWithScope(fixture.layer, scope);
       const sessions = Context.get(context, FluidcastSessions);
-      const { fluidcastSessionId } = yield* sessions.start(startInput);
+      const { fluidcastSessionId } = yield* sessions.attach(attachInput);
       const live = yield* sessions.current(fluidcastSessionId);
       const waiting = yield* Effect.forkDetach(
         Effect.tap(live.ended, () => Effect.sync(() => (ended = true))),
@@ -330,7 +332,7 @@ test("a command outlives its caller's interruption, and ends with the session", 
   const fake = fakeBuiltSession();
   await withSessions({ fakes: [fake] }, ({ sessions }) =>
     Effect.gen(function* () {
-      const { fluidcastSessionId } = yield* sessions.start(startInput);
+      const { fluidcastSessionId } = yield* sessions.attach(attachInput);
       const live = yield* sessions.current(fluidcastSessionId);
 
       // A disconnecting client: the caller is interrupted, the command keeps running.
@@ -343,7 +345,7 @@ test("a command outlives its caller's interruption, and ends with the session", 
       // Stopping the session interrupts the command, and a waiting caller learns the session is gone.
       const waiting = yield* Effect.forkChild(Effect.flip(live.command({ _tag: 'Next' })));
       yield* Effect.sleep('10 millis');
-      yield* sessions.stop(fluidcastSessionId);
+      yield* sessions.detach(fluidcastSessionId);
       assert.equal(fake.state.commandInterrupted, true);
       assert.ok((yield* Fiber.join(waiting)) instanceof FluidcastSessionNotFound);
     }),
@@ -358,7 +360,7 @@ test('shutting down the layer interrupts a running command', async () => {
       const scope = yield* Scope.make();
       const context = yield* Layer.buildWithScope(fixture.layer, scope);
       const sessions = Context.get(context, FluidcastSessions);
-      const { fluidcastSessionId } = yield* sessions.start(startInput);
+      const { fluidcastSessionId } = yield* sessions.attach(attachInput);
       const live = yield* sessions.current(fluidcastSessionId);
       const caller = yield* Effect.forkDetach(Effect.exit(live.command({ _tag: 'Next' })));
       yield* eventually(() => fake.state.commandStarted);
@@ -367,4 +369,81 @@ test('shutting down the layer interrupts a running command', async () => {
       yield* Fiber.join(caller);
     }),
   );
+});
+
+test('graceful shutdown closes Fluidcast voice scopes before ControllerRegistry closes hosted LiveSdkSession scopes', async () => {
+  const closed: string[] = [];
+  const fake = fakeBuiltSession();
+  const events = publishOnlyRecordingEventBus('shutdown order test');
+
+  const launchersLayer = Layer.succeed(HarnessLaunchers, {
+    terminal: () => Effect.die('unused'),
+    headless: () => Effect.die('unused'),
+    sdkSession: (input) =>
+      Effect.gen(function* () {
+        const sdk = yield* makeFakeLiveSdkSession({
+          executionId: input.executionId,
+          harness: input.session.harness,
+        });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            closed.push('sdk');
+          }),
+        );
+        return sdk.session;
+      }),
+    readHarnessQuota: () => Effect.die('unused'),
+    cachedCapabilities: () => Effect.succeed(null),
+  });
+
+  const registryLayer = Layer.effect(ControllerRegistry, makeControllerRegistry()).pipe(
+    Layer.provide([launchersLayer, events.layer]),
+    Layer.provideMerge(fakeLaunchEnvironment({})),
+  );
+
+  const fluidcastLayer = Layer.effect(
+    FluidcastSessions,
+    makeFluidcastSessions(() =>
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            closed.push('voice');
+          }),
+        );
+        return fake.built;
+      }),
+    ),
+  ).pipe(
+    Layer.provide([
+      Layer.succeed(RuntimeConfig, {
+        get: Effect.succeed({
+          ...defaultRuntimeConfig,
+          fluidcast: { status: 'ready' as const, config: fluidcastConfig() },
+        }),
+        acceptHarnessPolicy: () => Effect.die('unused'),
+        updateHarnessInterface: () => Effect.die('unused'),
+        updateClientSettings: () => Effect.die('unused'),
+      }),
+      events.layer,
+    ]),
+    Layer.provideMerge(registryLayer),
+  );
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(fluidcastLayer, scope);
+      const registry = Context.get(context, ControllerRegistry);
+      const sessions = Context.get(context, FluidcastSessions);
+      yield* registry.startSdkExecution({
+        agentSessionId: 7,
+        session: { id: 7, harness: 'claude', cwd: '/repo' },
+        resume: { _tag: 'Fresh' },
+      });
+      yield* sessions.attach(attachInput);
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+
+  assert.deepEqual(closed, ['voice', 'sdk']);
 });

@@ -68,6 +68,7 @@ export {
 export {
   hasQuotaReader,
   hasSdkDriver,
+  sdkProtocolLabel,
   harnessInput,
   harnessPromptText,
   implementedHarnesses,

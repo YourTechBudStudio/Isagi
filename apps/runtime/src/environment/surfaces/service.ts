@@ -35,8 +35,13 @@ import {
   type EditorReadinessObservation,
   type EditorUnavailable,
 } from '../../editor/index.js';
-import { FluidcastSessions } from '../../fluidcast/index.js';
-import type { HarnessAdapterError, HarnessLaunchBlocked } from '../../harnesses/index.js';
+import { FluidcastSessions } from '../../controllers/fluidcast/index.js';
+import { ControllerRegistry } from '../../controllers/registry/index.js';
+import type {
+  HarnessAdapterError,
+  HarnessLaunchBlocked,
+  WorkerSetupError,
+} from '../../harnesses/index.js';
 import { displayNameForHarness, harnessInput, hasSdkDriver } from '../../harnesses/index.js';
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
@@ -44,7 +49,7 @@ import { EntityLock, type EntityLockHeld } from '../../platform/locks/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import { PtyService } from '../../pty-processes/index.js';
 import type { PtyLaunchError } from '../../pty-processes/index.js';
-import { AgentSessionInteraction, type AgentControl } from '../agent-sessions/interaction.js';
+import { readAgentControl, type AgentControl } from '../agent-sessions/control.js';
 import { AgentSessionService } from '../agent-sessions/service.js';
 import { EnvironmentDeletionParticipant } from '../deletion-participant.js';
 import { SessionLifecycle } from '../sessions/lifecycle.js';
@@ -55,7 +60,11 @@ import {
   sessionProcessIncarnation,
 } from '../sessions/status.js';
 import { activePtyProcessIdsForSessions } from '../sessions/teardown.js';
-import type { AgentSessionRow, TerminalSessionRow } from '../sessions/types.js';
+import type {
+  ActiveExecutionRef,
+  AgentSessionRow,
+  TerminalSessionRow,
+} from '../sessions/types.js';
 import { TerminalSessionService } from '../terminal-sessions/service.js';
 import { planSurfacePaneDelete, type SurfacePaneDeletePlan } from './delete-plan.js';
 import { SurfaceError, SurfaceOrderError } from './errors.js';
@@ -87,6 +96,7 @@ type PaneSessionClaimError =
   | SurfaceServiceError
   | PtyLaunchError
   | HarnessAdapterError
+  | WorkerSetupError
   | HarnessLaunchBlocked;
 
 const make = Effect.gen(function* () {
@@ -97,20 +107,23 @@ const make = Effect.gen(function* () {
   const lifecycle = yield* SessionLifecycle;
   const eventBus = yield* InternalEvents;
   const editors = yield* EditorContextService;
-  const interaction = yield* AgentSessionInteraction;
+  const registry = yield* ControllerRegistry;
   const fluidcast = yield* FluidcastSessions;
   // The same module-scoped lock value `SessionLifecycle` and
   // `EditorContextService` are built on, so placement and the editor's own
   // lifecycle genuinely serialize against each other.
   const entityLock = yield* EntityLock;
   const deletionParticipant = yield* EnvironmentDeletionParticipant;
+  const controlOf = (session: Pick<AgentSessionRow, 'id' | 'interfaceMode'>) =>
+    readAgentControl(registry, fluidcast, session);
   const sessionDeps: PaneSessionDependencies = {
     repository,
     agents,
     terminals,
     lifecycle,
     eventBus,
-    control: interaction.control,
+    registry,
+    control: controlOf,
   };
 
   const deleteSurfacePane = Effect.fn('SurfaceService.deleteSurfacePane')(function* (input: {
@@ -241,6 +254,11 @@ const make = Effect.gen(function* () {
       );
       const focus = yield* repository.findEnvironmentFocus(surface.worktreeId);
       const activePaneId = activePaneForSurface(surface.id, panes, focus);
+      const controls = new Map<number, AgentControl>(
+        yield* Effect.forEach(agentSessions, (agent) =>
+          Effect.map(controlOf(agent), (control) => [agent.id, control] as const),
+        ),
+      );
       return {
         id: surface.id,
         worktreeId: surface.worktreeId,
@@ -258,7 +276,7 @@ const make = Effect.gen(function* () {
               terminalSessions,
               editorContexts,
               readiness,
-              control: interaction.control,
+              controls,
               // The launch gate stays out of this read: a harness that cannot launch already shows
               // the blocked view, and the switch itself re-checks the gate.
               fluidcastAvailable: (harness) =>
@@ -635,8 +653,8 @@ export class SurfaceService extends Context.Service<SurfaceService, SurfaceServi
   static readonly layerNoDeps = Layer.effect(SurfaceService, make);
   static readonly layer = SurfaceService.layerNoDeps.pipe(
     Layer.provide([
-      AgentSessionInteraction.layer,
       AgentSessionService.layer,
+      ControllerRegistry.layer,
       EditorContextService.layer,
       EntityLock.layer,
       FluidcastSessions.layer,
@@ -702,7 +720,10 @@ interface PaneSessionDependencies {
   readonly terminals: TerminalSessionService['Service'];
   readonly lifecycle: SessionLifecycle['Service'];
   readonly eventBus: InternalEvents['Service'];
-  readonly control: (agentSessionId: number) => AgentControl;
+  readonly registry: Pick<ControllerRegistry['Service'], 'getGeneration'>;
+  readonly control: (
+    session: Pick<AgentSessionRow, 'id' | 'interfaceMode'>,
+  ) => Effect.Effect<AgentControl>;
 }
 
 const createPaneSession = Effect.fnUntraced(function* (
@@ -713,12 +734,12 @@ const createPaneSession = Effect.fnUntraced(function* (
 ) {
   const target = yield* loadPaneSessionTarget(deps.repository, worktreeId, create.paneId);
   const session = yield* resolveCreatedSession(deps, worktreeId, target.cwd, create);
-  const bootedPtyProcessId =
+  const bootedExecution =
     boot === 'eager'
       ? yield* bootCreatedSession(deps, worktreeId, target.pane.id, session, create)
       : null;
   // If the pane was removed meanwhile (its surface closed during startup), the
-  // claim fails, any eagerly booted unplaced PTY is stopped, and the session row
+  // claim fails, any eagerly booted unplaced execution is stopped, and the session row
   // is left for orphan GC.
   const output = yield* assignPaneSession(deps, {
     worktreeId,
@@ -727,9 +748,9 @@ const createPaneSession = Effect.fnUntraced(function* (
     session,
   }).pipe(
     Effect.onError(() =>
-      bootedPtyProcessId === null
+      bootedExecution === null
         ? Effect.void
-        : stopUnplacedBootedPty(deps, session, bootedPtyProcessId),
+        : stopUnplacedBootedExecution(deps, session, bootedExecution),
     ),
   );
   yield* publishReplacedPaneSessionChange(deps.eventBus, target.pane, session);
@@ -758,7 +779,7 @@ const bootCreatedSession = Effect.fnUntraced(function* (
   paneId: number,
   session: PlacedSession,
   create: PaneSessionCreateInput,
-) {
+): Effect.fn.Return<ActiveExecutionRef, PaneSessionClaimError> {
   const context = { worktreeId, paneId, sessionId: session.sessionId };
   if (session.kind === 'agent_session') {
     const launchOptions =
@@ -769,34 +790,41 @@ const bootCreatedSession = Effect.fnUntraced(function* (
           }
         : undefined;
     return yield* deps.agents
-      .ensureActivePtyProcess(session.sessionId, launchOptions)
+      .ensureActiveExecution(session.sessionId, launchOptions)
       .pipe(Effect.catchTag('AgentSessionError', (error) => mapBootSessionError(error, context)));
   }
-  return yield* deps.terminals
+  const ptyProcessId = yield* deps.terminals
     .ensureActivePtyProcess(session.sessionId)
     .pipe(Effect.catchTag('TerminalSessionError', (error) => mapBootSessionError(error, context)));
+  return { kind: 'pty', ptyProcessId, incarnation: `pty:${ptyProcessId}` };
 });
 
-const stopUnplacedBootedPty = (
+const stopUnplacedBootedExecution = (
   deps: PaneSessionDependencies,
   session: PlacedSession,
-  ptyProcessId: number,
+  execution: ActiveExecutionRef,
 ) => {
   const logStopWarning = (cause: unknown) =>
-    Effect.logWarning('Could not stop an unplaced session PTY after bind failure').pipe(
+    Effect.logWarning('Could not stop an unplaced session execution after bind failure').pipe(
       Effect.annotateLogs({
         sessionKind: session.kind,
         sessionId: session.sessionId,
-        ptyProcessId,
+        incarnation: execution.incarnation,
         cause: describeOperationalCause(cause),
       }),
     );
 
-  return (
+  const stop =
     session.kind === 'agent_session'
-      ? deps.agents.stopUnlessPlaced({ agentSessionId: session.sessionId, ptyProcessId })
-      : deps.terminals.stopUnlessPlaced({ terminalSessionId: session.sessionId, ptyProcessId })
-  ).pipe(
+      ? deps.agents.stopUnlessPlaced({ agentSessionId: session.sessionId, execution })
+      : execution.kind === 'pty'
+        ? deps.terminals.stopUnlessPlaced({
+            terminalSessionId: session.sessionId,
+            ptyProcessId: execution.ptyProcessId,
+          })
+        : Effect.succeed({ kind: 'stopped' } as const);
+
+  return stop.pipe(
     Effect.flatMap((outcome) =>
       outcome.kind === 'stop_failed' ? logStopWarning(outcome.cause) : Effect.void,
     ),
@@ -896,7 +924,7 @@ const assignPaneSession = Effect.fnUntraced(function* (
       // First, so a claim made under an earlier controller has no side effect.
       const generation =
         input.session.kind === 'agent_session'
-          ? deps.control(input.session.sessionId).generation
+          ? yield* deps.registry.getGeneration(input.session.sessionId)
           : null;
       if (
         input.expectedInteractionGeneration !== undefined &&
@@ -1072,10 +1100,11 @@ const expectAutomaticRejoin = Effect.fnUntraced(
       );
     const live =
       session.kind === 'agent_session'
-        ? sessionProcessIncarnation(
-            yield* deps.agents.get(session.sessionId),
-            deps.control(session.sessionId),
-          )
+        ? yield* Effect.gen(function* () {
+            const agent = yield* deps.agents.get(session.sessionId);
+            const control = yield* deps.control(agent);
+            return sessionProcessIncarnation(agent, control);
+          })
         : sessionProcessIncarnation(yield* deps.terminals.get(session.sessionId));
     if (live === null || live !== expected)
       return yield* staleClaim(
@@ -1483,6 +1512,7 @@ function publishSessionChanged(
 
 /** The agent's controller as panes show it, each mode with the record's generation. */
 function projectInteraction(
+  harness: AgentSessionRow['harness'],
   control: AgentControl,
   fluidcastAvailability: () => 'available' | 'unavailable',
 ): AgentSessionInteractionProjection {
@@ -1492,15 +1522,31 @@ function projectInteraction(
         mode: 'terminal',
         generation: control.generation,
         fluidcast: fluidcastAvailability(),
+        guiSupported: hasSdkDriver(harness),
+      };
+    case 'gui':
+      return {
+        mode: 'gui',
+        generation: control.generation,
+        fluidcast: fluidcastAvailability(),
+        executionId: control.hosted?.executionId ?? null,
+        executionState: control.hosted?.status ?? 'inactive',
+        fault: control.hosted?.status === 'faulted' ? control.hosted.fault : null,
       };
     case 'fluidcast':
       return {
         mode: 'fluidcast',
         generation: control.generation,
         fluidcastSessionId: control.fluidcastSessionId,
+        returnInterface: control.returnInterface,
       };
     case 'fluidcast_failed':
-      return { mode: 'fluidcast_failed', generation: control.generation, failure: control.failure };
+      return {
+        mode: 'fluidcast_failed',
+        generation: control.generation,
+        returnInterface: control.returnInterface,
+        failure: control.failure,
+      };
   }
 }
 
@@ -1510,7 +1556,7 @@ function sessionForPane(
     readonly terminalSessions: readonly TerminalSessionRow[];
     readonly editorContexts: readonly EditorContextRow[];
     readonly readiness: ReadonlyMap<number, EditorReadinessObservation>;
-    readonly control: (agentSessionId: number) => AgentControl;
+    readonly controls: ReadonlyMap<number, AgentControl>;
     readonly fluidcastAvailable: (harness: AgentSessionRow['harness']) => boolean;
   },
   pane: SurfacePaneRow,
@@ -1519,7 +1565,7 @@ function sessionForPane(
   if (pane.sessionKind === 'agent_session' && pane.sessionId !== null) {
     const agent = agentSessions.find((candidate) => candidate.id === pane.sessionId);
     if (!agent) return null;
-    const control = sources.control(agent.id);
+    const control = sources.controls.get(agent.id) ?? { mode: 'terminal' as const, generation: 0 };
     const state = deriveAgentSessionState(agent, control);
     return {
       kind: 'agent_session',
@@ -1535,7 +1581,7 @@ function sessionForPane(
         statusReason: state.statusReason,
         recoveryAction: state.recoveryAction,
         processIncarnation: sessionProcessIncarnation(agent, control),
-        interaction: projectInteraction(control, () =>
+        interaction: projectInteraction(agent.harness, control, () =>
           sources.fluidcastAvailable(agent.harness) ? 'available' : 'unavailable',
         ),
         newline: harnessInput(agent.harness)?.newline ?? null,

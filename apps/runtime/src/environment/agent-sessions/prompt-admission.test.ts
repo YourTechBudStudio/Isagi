@@ -7,11 +7,12 @@ import { TestClock } from 'effect/testing';
 import type { AgentHarness, SessionStatus } from '@isagi/shared/contracts';
 
 import { makeLogCapture } from '../../../test/test-support.js';
-import type { FluidcastSessionId } from '../../fluidcast/index.js';
+import type { FluidcastSessionId } from '../../controllers/registry/index.js';
 import {
   AgentObservationRefreshError,
   conversationUnavailable,
   type ConversationMessage,
+  type LiveSdkSession,
   type ObservedTurn,
   type TerminalAdmission,
 } from '../../harnesses/index.js';
@@ -28,7 +29,7 @@ import type { AgentSessionRow } from '../sessions/types.js';
 import { agentSessionRowForTest } from '../testing.js';
 import { readAgentSessionConversation } from './conversation.js';
 import { AgentSessionError } from './errors.js';
-import type { AgentControl } from './interaction.js';
+import type { AgentControl } from './control.js';
 import {
   AgentInputWriteError,
   admitPrompt,
@@ -385,6 +386,13 @@ test('isControllerLiveForSession treats starting/running PTYs and live Fluidcast
     generation: 1,
     fluidcastSessionId: 'fc-1' as FluidcastSessionId,
     since: '2026-12-06T00:00:00.000Z',
+    returnInterface: 'terminal',
+    hosted: {
+      status: 'live',
+      executionId: 'sdk-1',
+      since: '2026-12-06T00:00:00.000Z',
+      session: {} as LiveSdkSession,
+    },
     worker: { state: 'live', status: 'idle' },
   };
   const deadFluidcast: AgentControl = {
@@ -392,6 +400,13 @@ test('isControllerLiveForSession treats starting/running PTYs and live Fluidcast
     generation: 1,
     fluidcastSessionId: 'fc-1' as FluidcastSessionId,
     since: '2026-12-06T00:00:00.000Z',
+    returnInterface: 'terminal',
+    hosted: {
+      status: 'faulted',
+      executionId: 'sdk-1',
+      since: '2026-12-06T00:00:00.000Z',
+      fault: { code: 'crashed', detail: 'crashed' },
+    },
     worker: { state: 'ended', reason: 'crashed' },
   };
   assert.equal(
@@ -439,7 +454,12 @@ test('getAgentSessionStatus returns nullable placement, atomic view fields, and 
     harness: 'claude',
     activePtyProcessId: null,
   });
-  const control: AgentControl = { mode: 'terminal', generation: 0 };
+  const terminalRegistry = {
+    getGeneration: () => Effect.succeed(0),
+    getVoiceOverlay: () => Effect.succeed(null),
+    getHostedSdk: () => Effect.succeed(null),
+  };
+  const noFluidcast = { execution: () => undefined };
 
   const unreadableStatus = await Effect.runPromise(
     getAgentSessionStatus(
@@ -449,7 +469,8 @@ test('getAgentSessionStatus returns nullable placement, atomic view fields, and 
           findPlacement: () => Effect.succeed(null),
           listPlaced: () => Effect.die('listPlaced is not used'),
         },
-        interaction: { control: () => control },
+        registry: terminalRegistry,
+        fluidcast: noFluidcast,
         observations: {
           view: () =>
             Effect.succeed(
@@ -479,7 +500,8 @@ test('getAgentSessionStatus returns nullable placement, atomic view fields, and 
           findPlacement: () => Effect.succeed({ surfaceId: 2, paneId: 9 }),
           listPlaced: () => Effect.die('listPlaced is not used'),
         },
-        interaction: { control: () => control },
+        registry: terminalRegistry,
+        fluidcast: noFluidcast,
         observations: {
           view: () =>
             Effect.succeed(
@@ -753,7 +775,12 @@ test('listAgentSessions reports native identity, controller and attention for ea
           return placed;
         }),
     },
-    interaction: { control: (): AgentControl => ({ mode: 'terminal', generation: 0 }) },
+    registry: {
+      getGeneration: () => Effect.succeed(0),
+      getVoiceOverlay: () => Effect.succeed(null),
+      getHostedSdk: () => Effect.succeed(null),
+    },
+    fluidcast: { execution: () => undefined },
     observations: {
       view: (id: number) =>
         Effect.succeed(

@@ -10,7 +10,7 @@ import { makeLogCapture } from '../../../test/test-support.js';
 import { LauncherToken } from '../../access/index.js';
 import { CliEntry } from '../../cli-access/index.js';
 import { HarnessObservationTargetsLayer } from '../../environment/index.js';
-import { FluidcastSessions } from '../../fluidcast/index.js';
+import { FluidcastSessions } from '../../controllers/index.js';
 import { HarnessObservationTargets } from '../../harnesses/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';

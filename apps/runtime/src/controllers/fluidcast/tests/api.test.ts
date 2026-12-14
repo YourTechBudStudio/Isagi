@@ -39,7 +39,7 @@ test('the session, worker status and transcript streams carry SDK-encoded messag
 test('stopping a session ends its open streams, and its routes then answer 404', () =>
   serveFakeSession(async ({ base, sessions, fluidcastSessionId }) => {
     const open = await readEvents((await fetch(`${base}/events`)).body!, 1);
-    await Effect.runPromise(sessions.stop(fluidcastSessionId));
+    await Effect.runPromise(sessions.detach(fluidcastSessionId));
     // The stream ends normally once the session stops.
     for (;;) if ((await open.reader.read()).done) break;
 
@@ -153,7 +153,7 @@ test('worker skills answer 404 for an unknown session and for one stopped mid-li
     fake.listSkillsWith(Effect.andThen(Effect.sync(markListing), Effect.never));
     const pending = fetch(`${base}/worker/skills`);
     await listing;
-    await Effect.runPromise(sessions.stop(fluidcastSessionId));
+    await Effect.runPromise(sessions.detach(fluidcastSessionId));
     const stopped = await pending;
     assert.equal(stopped.status, 404);
     assert.deepEqual(await errorOf(stopped).then((error) => [error.code, error.data]), [

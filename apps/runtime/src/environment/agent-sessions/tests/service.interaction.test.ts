@@ -4,27 +4,32 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Cause, Deferred, Effect, Fiber, Layer, Scope, Exit } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from 'effect';
 
 import type { AgentHarness, AgentSessionInteractionOrigin } from '@isagi/shared/contracts';
 
 import { makeLogCapture } from '../../../../test/test-support.js';
+import { ProcessTokens } from '../../../access/index.js';
 import {
   FluidcastSessions,
   FluidcastSessionUnreadable,
   FluidcastStartFailed,
   FluidcastUnavailable,
   type FluidcastAvailability,
-} from '../../../fluidcast/index.js';
+} from '../../../controllers/fluidcast/index.js';
 import {
   hangingFluidcastSessionsLayer,
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
-} from '../../../fluidcast/testing.js';
+} from '../../../controllers/fluidcast/testing.js';
+import { ControllerRegistry, type FluidcastSessionId } from '../../../controllers/registry/index.js';
+import { TerminalController } from '../../../controllers/terminal/index.js';
 import {
   AgentObservations,
+  HarnessAdapterError,
   HarnessLaunchBlocked,
   HarnessLaunchers,
+  WorkerSetupError,
   type ResumePlan,
 } from '../../../harnesses/index.js';
 import {
@@ -32,6 +37,7 @@ import {
   agentObservationsTestLayer,
   appendHookRecord,
   blockedHarnessControlPlaneLayer,
+  makeFakeLiveSdkSession,
   resumePlanForTest,
   resumedIdForTest,
 } from '../../../harnesses/testing.js';
@@ -39,12 +45,19 @@ import type { InternalEvent } from '../../../platform/events/index.js';
 import { publishOnlyRecordingEventBus } from '../../../platform/events/testing.js';
 import { EntityLock } from '../../../platform/locks/index.js';
 import { DatabaseError } from '../../../platform/persistence/index.js';
-import { PtyKillError, PtyService, type PtyProcessRow } from '../../../pty-processes/index.js';
+import {
+  LaunchEnvironment,
+  PtyKillError,
+  PtyService,
+  type PtyProcessRow,
+} from '../../../pty-processes/index.js';
 import { fakeTerminateMany } from '../../../pty-processes/testing.js';
+import { RuntimeConfig } from '../../../runtime-config/index.js';
+import { defaultRuntimeConfig } from '../../../runtime-config/testing.js';
 import { SessionLifecycle } from '../../sessions/lifecycle.js';
 import { sessionProcessIncarnation } from '../../sessions/status.js';
 import type { AgentSessionRow } from '../../sessions/types.js';
-import { AgentSessionInteraction } from '../interaction.js';
+import { readAgentControl } from '../control.js';
 import { AgentSessionRepository } from '../repository.js';
 import { AgentSessionError, AgentSessionService, AgentTerminalStopFailed } from '../service.js';
 import { appendSdkEvent, sessionDirectory, writeMarker } from './test-support.js';
@@ -71,6 +84,11 @@ interface World {
   readonly placements: Map<number, Placement | null>;
   readonly log: string[];
   readonly launches: Array<{ readonly agentSessionId: number; readonly resume: string | null }>;
+  readonly sdkLaunches: Array<{ readonly agentSessionId: number; readonly resume: string | null }>;
+  readonly persistedDefaults: Array<{
+    readonly harness: AgentHarness;
+    readonly mode: 'gui' | 'terminal';
+  }>;
   /** Each agent's identity as observation sees it; `claude-session` by default. */
   readonly identities: Map<number, Identity>;
   /** For each `resumePlan` call, the ordered log at that moment. */
@@ -88,6 +106,8 @@ interface WorldOptions {
   readonly controlPlane?: ReturnType<typeof blockedHarnessControlPlaneLayer>;
   /** Runs inside `pty.launch` before it returns: hold it with a `Deferred`. */
   readonly onLaunch?: (agentSessionId: number) => Effect.Effect<void>;
+  /** Runs inside `launchers.sdkSession` before creating the fake session. */
+  readonly onSdkStart?: () => Effect.Effect<void, WorkerSetupError | HarnessAdapterError>;
   /** The native ID the terminal's hooks record while it stops, so the next plan resumes it. */
   readonly nativeIdPersistedOnStop?: string;
   /**
@@ -111,6 +131,8 @@ function makeWorld(options: WorldOptions = {}) {
     placements: new Map(),
     log,
     launches: [],
+    sdkLaunches: [],
+    persistedDefaults: [],
     identities: new Map(),
     planAsks: [],
     events: [],
@@ -194,6 +216,11 @@ function makeWorld(options: WorldOptions = {}) {
           activePtyProcess: ptyRow(input.ptyProcessId, 'running'),
         });
       }),
+    setInterfaceMode: (input) =>
+      Effect.sync(() => {
+        const row = world.rows.get(input.agentSessionId)!;
+        world.rows.set(input.agentSessionId, { ...row, interfaceMode: input.interfaceMode });
+      }),
     find: (id) =>
       faults.readsFail
         ? Effect.fail(new DatabaseError({ operation: 'find_agent_session', cause: null }))
@@ -219,7 +246,23 @@ function makeWorld(options: WorldOptions = {}) {
         return { command: input.session.harness, args: [], cwd: `agent:${input.session.id}` };
       }),
     headless: () => Effect.die('headless is not used'),
-    sdkWorker: () => Effect.die('sdkWorker is not used'),
+    sdkSession: (input) =>
+      Effect.gen(function* () {
+        world.sdkLaunches.push({
+          agentSessionId: input.session.id,
+          resume: resumedIdForTest(input.resume),
+        });
+        if (options.onSdkStart !== undefined) {
+          yield* options.onSdkStart();
+        }
+        const fake = yield* makeFakeLiveSdkSession({
+          executionId: input.executionId,
+          harness: input.session.harness,
+        });
+        return fake.session;
+      }),
+    readHarnessQuota: () => Effect.die('readHarnessQuota is not used'),
+    cachedCapabilities: () => Effect.succeed(null),
   });
 
   // Only the resume plan is asked: every launch site asks it fresh.
@@ -236,11 +279,37 @@ function makeWorld(options: WorldOptions = {}) {
     readConversation: () => Effect.die('readConversation is not used'),
   });
 
-  const interaction = AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(fluidcastLayer));
+  const launchersLayer = Layer.succeed(HarnessLaunchers, launchers);
+  const ptyLayer = Layer.succeed(PtyService, pty);
+  const launchEnvLayer = Layer.succeed(LaunchEnvironment, {
+    userEnvironment: process.env,
+    forProcess: () => Effect.succeed(process.env),
+  });
+  const registry = ControllerRegistry.layerNoDeps.pipe(
+    Layer.provide(launchersLayer),
+    Layer.provide(launchEnvLayer),
+    Layer.provide(ProcessTokens.layer),
+    Layer.provide(bus.layer),
+  );
+  const terminalControllerLayer = TerminalController.layerNoDeps.pipe(
+    Layer.provide(ptyLayer),
+    Layer.provide(launchersLayer),
+  );
+  const runtimeConfigLayer = Layer.succeed(RuntimeConfig, {
+    get: Effect.succeed(defaultRuntimeConfig),
+    acceptHarnessPolicy: () => Effect.die('acceptHarnessPolicy is not used'),
+    updateHarnessInterface: (input) =>
+      Effect.sync(() => {
+        world.persistedDefaults.push({ harness: input.harness, mode: input.interface });
+        return defaultRuntimeConfig;
+      }),
+    updateClientSettings: () => Effect.succeed(defaultRuntimeConfig),
+  });
   const layer = AgentSessionService.layerNoDeps.pipe(
     Layer.provide(Layer.succeed(AgentSessionRepository, repository)),
-    Layer.provide(Layer.succeed(PtyService, pty)),
-    Layer.provide(Layer.succeed(HarnessLaunchers, launchers)),
+    Layer.provide(ptyLayer),
+    Layer.provide(terminalControllerLayer),
+    Layer.provide(runtimeConfigLayer),
     Layer.provide(
       options.observationsRoot === undefined
         ? Layer.succeed(AgentObservations, observations)
@@ -268,9 +337,10 @@ function makeWorld(options: WorldOptions = {}) {
     Layer.provide(SessionLifecycle.layerNoDeps.pipe(Layer.provide(EntityLock.layer))),
     Layer.provide(bus.layer),
     Layer.provide(options.controlPlane ?? AllowAllHarnessControlPlaneLayer),
-    Layer.provide(interaction),
+    Layer.provide(registry),
     Layer.provide(fluidcastLayer),
-    Layer.provideMerge(interaction),
+    Layer.provideMerge(registry),
+    Layer.provideMerge(fluidcastLayer),
   );
 
   return {
@@ -278,7 +348,11 @@ function makeWorld(options: WorldOptions = {}) {
     fluidcast,
     faults,
     run: <A, E>(
-      body: Effect.Effect<A, E, AgentSessionService | AgentSessionInteraction | Scope.Scope>,
+      body: Effect.Effect<
+        A,
+        E,
+        AgentSessionService | ControllerRegistry | FluidcastSessions | Scope.Scope
+      >,
     ) => Effect.runPromise(Effect.scoped(body).pipe(Effect.provide(layer))),
   };
 }
@@ -290,6 +364,7 @@ function agentRow(input: Partial<AgentSessionRow> & { readonly id: number }): Ag
     worktreeId: 1,
     harness: 'claude',
     cwd: '/repo',
+    interfaceMode: 'terminal',
     marker: { status: 'valid', diagnostic: null },
     resumeHint: { _tag: 'resume' },
     nativeSessionIdForDiagnostics: 'claude-session',
@@ -324,13 +399,17 @@ function ptyRow(id: number, status: PtyProcessRow['status']): PtyProcessRow {
   };
 }
 
-/** Each `switched` interval's incarnation, in publication order. */
+/** Each `switched` interval's incarnation, in publication order (`sdk:<uuid>` normalized to `'sdk'`). */
 function switches(events: readonly InternalEvent[], agentSessionId = 10) {
   return events.flatMap((event) =>
     event.type === 'agent_session_execution_changed' &&
     event.agentSessionId === agentSessionId &&
     event.change._tag === 'switched'
-      ? [event.change.interval.incarnation]
+      ? [
+          event.change.interval.incarnation?.startsWith('sdk:')
+            ? 'sdk'
+            : event.change.interval.incarnation,
+        ]
       : [],
   );
 }
@@ -346,10 +425,27 @@ function changedCount(events: readonly InternalEvent[], agentSessionId = 10) {
  * interaction's generation, its Fluidcast session only in `fluidcast` mode, and the incarnation the
  * projection shows.
  */
+const readInteraction = (agentSessionId = 10) =>
+  Effect.gen(function* () {
+    const registry = yield* ControllerRegistry;
+    const generation = yield* registry.getGeneration(agentSessionId);
+    const overlay = yield* registry.getVoiceOverlay(agentSessionId);
+    if (overlay === null) return { mode: 'terminal' as const, generation };
+    return overlay.mode === 'fluidcast'
+      ? {
+          mode: 'fluidcast' as const,
+          generation,
+          fluidcastSessionId: overlay.fluidcastSessionId,
+        }
+      : { mode: 'fluidcast_failed' as const, generation, failure: overlay.failure };
+  });
+
 const originOf = (agentSessionId = 10) =>
   Effect.gen(function* () {
-    const control = (yield* AgentSessionInteraction).control(agentSessionId);
+    const registry = yield* ControllerRegistry;
+    const fluidcast = yield* FluidcastSessions;
     const row = yield* (yield* AgentSessionService).get(agentSessionId);
+    const control = yield* readAgentControl(registry, fluidcast, row);
     return {
       generation: control.generation,
       fluidcastSessionId: control.mode === 'fluidcast' ? control.fluidcastSessionId : null,
@@ -390,29 +486,30 @@ test('switching to Fluidcast stops the terminal before the session starts, then 
   const result = await run(
     Effect.gen(function* () {
       const switched = yield* toFluidcast();
-      const interaction = yield* AgentSessionInteraction;
-      return { switched, interaction: interaction.get(10) };
+      return { switched, interaction: yield* readInteraction(10) };
     }),
   );
-  assert.deepEqual(result.switched, { mode: 'fluidcast', fluidcastSessionId: 'fc-1' });
+  assert.equal(result.switched.mode, 'fluidcast');
+  assert.equal(result.switched.fluidcastSessionId, 'fc-1');
+  assert.equal(result.switched.generation, 1);
+  assert.equal(typeof result.switched.executionId, 'string');
   assert.deepEqual(result.interaction, {
     mode: 'fluidcast',
     generation: 1,
     fluidcastSessionId: 'fc-1',
   });
-  assert.deepEqual(world.log, ['pty.terminate:30', 'fluidcast.start:10']);
+  assert.deepEqual(world.log, ['pty.terminate:30', 'fluidcast.attach:10']);
+  assert.deepEqual(world.sdkLaunches, [{ agentSessionId: 10, resume: 'claude-session' }]);
   assert.deepEqual(fluidcast.calls[0], {
-    kind: 'start',
+    kind: 'attach',
     input: {
       agentSessionId: 10,
       harness: 'claude',
-      cwd: '/repo',
-      resume: resumePlanForTest('claude-session'),
     },
   });
   // The plan is asked after the terminal stopped, so its final hooks count.
   assert.deepEqual(world.planAsks, [['pty.terminate:30']]);
-  assert.deepEqual(switches(world.events), ['sdk:fc-1']);
+  assert.deepEqual(switches(world.events), ['sdk']);
   assert.equal(changedCount(world.events), 1);
   // The persisted pointer stays on the stopped terminal; the interaction overrides it.
   assert.equal(world.rows.get(10)?.activePtyProcessId, 30);
@@ -423,7 +520,7 @@ test('switching to Fluidcast twice is idempotent', async () => {
   const [first, second] = await run(Effect.all([toFluidcast(), toFluidcast()]));
   assert.deepEqual(first, second);
   assert.equal(fluidcast.calls.length, 1);
-  assert.deepEqual(switches(world.events), ['sdk:fc-1']);
+  assert.deepEqual(switches(world.events), ['sdk']);
 });
 
 test('a terminal that already ended is not terminated again before the start', async () => {
@@ -431,14 +528,14 @@ test('a terminal that already ended is not terminated again before the start', a
     agents: [{ id: 10, activePtyProcessId: 30, activePtyProcess: ptyRow(30, 'exited') }],
   });
   await run(toFluidcast());
-  assert.deepEqual(world.log, ['fluidcast.start:10']);
+  assert.deepEqual(world.log, ['fluidcast.attach:10']);
 });
 
 test('every refusal happens before anything stops, and leaves the terminal running', async () => {
   const cases: ReadonlyArray<{
     readonly name: string;
     readonly options: WorldOptions;
-    readonly prepare?: Effect.Effect<void, never, AgentSessionInteraction | Scope.Scope>;
+    readonly prepare?: Effect.Effect<void, never, ControllerRegistry | Scope.Scope>;
     readonly check: (error: unknown) => void;
   }> = [
     {
@@ -492,8 +589,8 @@ test('every refusal happens before anything stops, and leaves the terminal runni
     {
       name: 'a deletion hold',
       options: {},
-      prepare: Effect.flatMap(AgentSessionInteraction, (interaction) =>
-        interaction.holdForDeletion([{ worktreeId: 1 }]),
+      prepare: Effect.flatMap(ControllerRegistry, (registry) =>
+        registry.holdForDeletion([{ worktreeId: 1 }]),
       ),
       check: (error) => {
         assert.ok(error instanceof AgentSessionError);
@@ -524,13 +621,13 @@ test('each failed start records its reason, with the terminal stopped and a null
     'session_build_failed',
   ] as const) {
     const fluidcast = makeFakeFluidcastSessions({
-      onStart: () => Effect.fail(new FluidcastStartFailed({ reason })),
+      onAttach: () => Effect.fail(new FluidcastStartFailed({ reason })),
     });
     const { world, run } = makeWorld({ fluidcast });
     const result = await run(
       Effect.gen(function* () {
         const error = yield* Effect.flip(toFluidcast());
-        return { error, interaction: (yield* AgentSessionInteraction).get(10) };
+        return { error, interaction: yield* readInteraction(10) };
       }),
     );
     assert.ok(result.error instanceof FluidcastStartFailed, reason);
@@ -540,7 +637,7 @@ test('each failed start records its reason, with the terminal stopped and a null
       failure: { code: 'fluidcast_start_failed', reason },
     });
     assert.equal(world.rows.get(10)?.activePtyProcess?.status, 'killed', reason);
-    assert.deepEqual(switches(world.events), [null], reason);
+    assert.deepEqual(switches(world.events), ['sdk', null], reason);
     assert.equal(changedCount(world.events), 1, reason);
   }
 });
@@ -551,7 +648,7 @@ test('a start that hangs is bounded inside the uninterruptible switch', async ()
   const result = await run(
     Effect.gen(function* () {
       const error = yield* Effect.flip(toFluidcast());
-      return { error, interaction: (yield* AgentSessionInteraction).get(10) };
+      return { error, interaction: yield* readInteraction(10) };
     }).pipe(Effect.provide(logs.layer)),
   );
   assert.ok(result.error instanceof FluidcastStartFailed);
@@ -561,7 +658,7 @@ test('a start that hangs is bounded inside the uninterruptible switch', async ()
     generation: 1,
     failure: { code: 'fluidcast_start_failed', reason: 'session_build_failed' },
   });
-  assert.deepEqual(switches(world.events), [null]);
+  assert.deepEqual(switches(world.events), ['sdk', null]);
 });
 
 // ── Fluidcast → terminal ─────────────────────────────────────────────────────
@@ -569,15 +666,15 @@ test('a start that hangs is bounded inside the uninterruptible switch', async ()
 test('switching back to terminal stops the session and resumes the persisted native session', async () => {
   const { world, run } = makeWorld();
   const result = await run(Effect.andThen(toFluidcast(), toTerminal()));
-  assert.deepEqual(result, { mode: 'terminal', fluidcastSessionId: null });
+  assert.deepEqual(result, { mode: 'terminal', generation: 2, fluidcastSessionId: null, executionId: null });
   assert.deepEqual(world.log, [
     'pty.terminate:30',
-    'fluidcast.start:10',
-    'fluidcast.stop:fc-1',
+    'fluidcast.attach:10',
+    'fluidcast.detach:fc-1',
     'pty.launch:100',
   ]);
   assert.deepEqual(world.launches, [{ agentSessionId: 10, resume: 'claude-session' }]);
-  assert.deepEqual(switches(world.events), ['sdk:fc-1', 'pty:100']);
+  assert.deepEqual(switches(world.events), ['sdk', 'pty:100']);
   assert.equal(world.rows.get(10)?.activePtyProcessId, 100);
 });
 
@@ -585,7 +682,7 @@ test('the terminal resumes the conversation the worker recorded, asked only afte
   // The worker's `SessionStarted` is recorded by the time its scope has closed, which `stop` waits for.
   let recordOnStop = () => {};
   const fluidcast = makeFakeFluidcastSessions({
-    onStop: () => Effect.sync(() => recordOnStop()),
+    onDetach: () => Effect.sync(() => recordOnStop()),
   });
   const made = makeWorld({ fluidcast, agents: [{ id: 10, identity: null }] });
   recordOnStop = () => void made.world.identities.set(10, 'new-thread');
@@ -641,18 +738,18 @@ test('a failed terminal launch after the stop publishes a null interval', async 
       // The harness becomes unusable while the agent is under Fluidcast control.
       world.identities.set(10, { unknown: 'harness_metadata_invalid' });
       const error = yield* Effect.flip(toTerminal());
-      return { error, interaction: (yield* AgentSessionInteraction).get(10) };
+      return { error, interaction: yield* readInteraction(10) };
     }),
   );
   assert.ok(result.error instanceof AgentSessionError);
   assert.deepEqual(result.interaction, { mode: 'terminal', generation: 2 });
-  assert.deepEqual(switches(world.events), ['sdk:fc-1', null]);
+  assert.deepEqual(switches(world.events), ['sdk', null]);
 });
 
 test('switching to terminal is idempotent while the terminal runs, and relaunches one that ended', async () => {
   const running = makeWorld();
   const result = await running.run(toTerminal());
-  assert.deepEqual(result, { mode: 'terminal', fluidcastSessionId: null });
+  assert.deepEqual(result, { mode: 'terminal', generation: 0, fluidcastSessionId: null, executionId: null });
   assert.deepEqual(running.world.log, []);
 
   const ended = makeWorld({
@@ -684,13 +781,13 @@ test('two agents switch concurrently while one start is held', async () => {
   const log: string[] = [];
   const fluidcast = makeFakeFluidcastSessions({
     log,
-    onStart: (input) => (input.agentSessionId === 10 ? Deferred.await(held) : Effect.void),
+    onAttach: (input) => (input.agentSessionId === 10 ? Deferred.await(held) : Effect.void),
   });
   const { run } = makeWorld({ fluidcast, agents: [{ id: 10 }, { id: 11 }] });
   const result = await run(
     Effect.gen(function* () {
       const first = yield* Effect.forkChild(toFluidcast(10));
-      yield* eventually(() => log.includes('fluidcast.start:10'));
+      yield* eventually(() => log.includes('fluidcast.attach:10'));
       const second = yield* toFluidcast(11);
       const startedWhileHeld = fluidcast.live();
       yield* Deferred.succeed(held, undefined);
@@ -705,55 +802,55 @@ test('two agents switch concurrently while one start is held', async () => {
 test("one agent's switches serialize behind its lock", async () => {
   const held = Effect.runSync(Deferred.make<void>());
   const log: string[] = [];
-  const fluidcast = makeFakeFluidcastSessions({ log, onStart: () => Deferred.await(held) });
+  const fluidcast = makeFakeFluidcastSessions({ log, onAttach: () => Deferred.await(held) });
   const { world, run } = makeWorld({ fluidcast });
   await run(
     Effect.gen(function* () {
       const first = yield* Effect.forkChild(toFluidcast());
-      yield* eventually(() => log.includes('fluidcast.start:10'));
+      yield* eventually(() => log.includes('fluidcast.attach:10'));
       // Made from the state the first switch produces, so it is current once it holds the lock.
       const second = yield* Effect.forkChild(
         toTerminal(10, { generation: 1, fluidcastSessionId: 'fc-1', processIncarnation: null }),
       );
       yield* Effect.sleep('20 millis');
-      // The terminal switch waits for the lock; it has not stopped the session being started.
-      assert.equal(fluidcast.calls.filter((call) => call.kind === 'stop').length, 0);
+      // The terminal switch waits for the lock; it has not detached the session being attached.
+      assert.equal(fluidcast.calls.filter((call) => call.kind === 'detach').length, 0);
       yield* Deferred.succeed(held, undefined);
       yield* Fiber.join(first);
       yield* Fiber.join(second);
     }),
   );
-  assert.deepEqual(switches(world.events), ['sdk:fc-1', 'pty:100']);
+  assert.deepEqual(switches(world.events), ['sdk', 'pty:100']);
 });
 
 test("a caller's interruption does not cut a switch that holds the lock", async () => {
   const held = Effect.runSync(Deferred.make<void>());
   const log: string[] = [];
-  const fluidcast = makeFakeFluidcastSessions({ log, onStart: () => Deferred.await(held) });
+  const fluidcast = makeFakeFluidcastSessions({ log, onAttach: () => Deferred.await(held) });
   const { world, run } = makeWorld({ fluidcast });
   const interaction = await run(
     Effect.gen(function* () {
       const fiber = yield* Effect.forkChild(toFluidcast());
-      yield* eventually(() => log.includes('fluidcast.start:10'));
+      yield* eventually(() => log.includes('fluidcast.attach:10'));
       const interrupting = yield* Effect.forkChild(Fiber.interrupt(fiber));
       yield* Deferred.succeed(held, undefined);
       yield* Fiber.join(interrupting);
-      return (yield* AgentSessionInteraction).get(10);
+      return yield* readInteraction(10);
     }),
   );
   assert.deepEqual(interaction, { mode: 'fluidcast', generation: 1, fluidcastSessionId: 'fc-1' });
-  assert.deepEqual(switches(world.events), ['sdk:fc-1']);
+  assert.deepEqual(switches(world.events), ['sdk']);
 });
 
 test('a caller interrupted while waiting for the lock does not run its switch later', async () => {
   const held = Effect.runSync(Deferred.make<void>());
   const log: string[] = [];
-  const fluidcast = makeFakeFluidcastSessions({ log, onStart: () => Deferred.await(held) });
+  const fluidcast = makeFakeFluidcastSessions({ log, onAttach: () => Deferred.await(held) });
   const { world, run } = makeWorld({ fluidcast });
   await run(
     Effect.gen(function* () {
       const first = yield* Effect.forkChild(toFluidcast());
-      yield* eventually(() => log.includes('fluidcast.start:10'));
+      yield* eventually(() => log.includes('fluidcast.attach:10'));
       const queued = yield* Effect.forkChild(toTerminal());
       yield* Effect.sleep('10 millis');
       yield* Fiber.interrupt(queued);
@@ -761,7 +858,7 @@ test('a caller interrupted while waiting for the lock does not run its switch la
       yield* Fiber.join(first);
     }),
   );
-  assert.deepEqual(switches(world.events), ['sdk:fc-1']);
+  assert.deepEqual(switches(world.events), ['sdk']);
   assert.equal(fluidcast.live().length, 1);
 });
 
@@ -774,14 +871,14 @@ test('release stops a hidden Fluidcast session and is idempotent', async () => {
       yield* toFluidcast();
       yield* release([10]);
       yield* release([10]);
-      return (yield* AgentSessionInteraction).get(10);
+      return yield* readInteraction(10);
     }),
   );
   assert.deepEqual(interaction, { mode: 'terminal', generation: 2 });
   assert.deepEqual(fluidcast.live(), []);
   // The stopped terminal is not terminated again, and the second release ends nothing.
-  assert.deepEqual(world.log, ['pty.terminate:30', 'fluidcast.start:10', 'fluidcast.stop:fc-1']);
-  assert.deepEqual(switches(world.events), ['sdk:fc-1', null]);
+  assert.deepEqual(world.log, ['pty.terminate:30', 'fluidcast.attach:10', 'fluidcast.detach:fc-1']);
+  assert.deepEqual(switches(world.events), ['sdk', null]);
 });
 
 test('release terminates a running terminal and publishes one null interval per ended agent', async () => {
@@ -795,12 +892,12 @@ test('release terminates a running terminal and publishes one null interval per 
 test('a Fluidcast start holding the lock when a pane delete releases it completes and is then stopped', async () => {
   const held = Effect.runSync(Deferred.make<void>());
   const log: string[] = [];
-  const fluidcast = makeFakeFluidcastSessions({ log, onStart: () => Deferred.await(held) });
+  const fluidcast = makeFakeFluidcastSessions({ log, onAttach: () => Deferred.await(held) });
   const { world, run } = makeWorld({ fluidcast });
   const after = await run(
     Effect.gen(function* () {
       const switching = yield* Effect.forkChild(toFluidcast());
-      yield* eventually(() => log.includes('fluidcast.start:10'));
+      yield* eventually(() => log.includes('fluidcast.attach:10'));
       // The pane delete commits, then releases.
       world.placements.set(10, null);
       const releasing = yield* Effect.forkChild(release([10]));
@@ -808,7 +905,7 @@ test('a Fluidcast start holding the lock when a pane delete releases it complete
       yield* Fiber.join(switching);
       yield* Fiber.join(releasing);
       return {
-        interaction: (yield* AgentSessionInteraction).get(10),
+        interaction: yield* readInteraction(10),
         later: yield* Effect.flip(toFluidcast()),
       };
     }),
@@ -817,19 +914,19 @@ test('a Fluidcast start holding the lock when a pane delete releases it complete
   assert.deepEqual(fluidcast.live(), []);
   assert.ok(after.later instanceof AgentSessionError);
   assert.equal(after.later.code, 'session_not_placed');
-  assert.deepEqual(switches(world.events), ['sdk:fc-1', null]);
+  assert.deepEqual(switches(world.events), ['sdk', null]);
 });
 
 test('release ends the terminal a switch back launched after the delete read its pointers', async () => {
   const held = Effect.runSync(Deferred.make<void>());
   const log: string[] = [];
-  const fluidcast = makeFakeFluidcastSessions({ log, onStop: () => Deferred.await(held) });
+  const fluidcast = makeFakeFluidcastSessions({ log, onDetach: () => Deferred.await(held) });
   const { world, run } = makeWorld({ fluidcast });
   await run(
     Effect.gen(function* () {
       yield* toFluidcast();
       const switching = yield* Effect.forkChild(toTerminal());
-      yield* eventually(() => log.includes('fluidcast.stop:fc-1'));
+      yield* eventually(() => log.includes('fluidcast.detach:fc-1'));
       // The pane delete commits while the Fluidcast teardown is held, then releases.
       world.placements.set(10, null);
       const releasing = yield* Effect.forkChild(release([10]));
@@ -839,7 +936,7 @@ test('release ends the terminal a switch back launched after the delete read its
     }),
   );
   assert.deepEqual(world.log.slice(-2), ['pty.launch:100', 'pty.terminate:100']);
-  assert.deepEqual(switches(world.events), ['sdk:fc-1', 'pty:100', null]);
+  assert.deepEqual(switches(world.events), ['sdk', 'pty:100', null]);
 });
 
 test('a switch queued behind a pane delete is refused in both directions', async () => {
@@ -934,10 +1031,10 @@ test('a project hold refuses every agent of every worktree in that project, and 
   });
   const result = await run(
     Effect.gen(function* () {
-      const interaction = yield* AgentSessionInteraction;
+      const registry = yield* ControllerRegistry;
       // Project 101 owns worktree 1, project 102 worktree 2: hold 101 and 102.
       yield* (yield* AgentSessionService).holdProjectForDeletion(101);
-      yield* interaction.holdForDeletion([{ projectId: 102 }]);
+      yield* registry.holdForDeletion([{ projectId: 102 }]);
       return {
         first: yield* Effect.flip(toFluidcast(10)),
         second: yield* Effect.flip(toFluidcast(11)),
@@ -952,16 +1049,16 @@ test('a project hold refuses every agent of every worktree in that project, and 
 
 // ── Failed handoffs, Retry and Back to terminal ──────────────────────────────
 
-/** A Fluidcast fake whose first `count` starts fail with `failure`, then succeed. */
+/** A Fluidcast fake whose first `count` attaches fail with `failure`, then succeed. */
 function failingStarts(
-  failure: FluidcastSessionUnreadable | FluidcastStartFailed | (() => never),
+  failure: FluidcastStartFailed | (() => never),
   count = 1,
   log?: string[],
 ) {
   let remaining = count;
   return makeFakeFluidcastSessions({
     ...(log === undefined ? {} : { log }),
-    onStart: () => {
+    onAttach: () => {
       if (remaining === 0) return Effect.void;
       remaining -= 1;
       return typeof failure === 'function' ? Effect.sync(failure) : Effect.fail(failure);
@@ -970,14 +1067,19 @@ function failingStarts(
 }
 
 const interactionOf = (agentSessionId = 10) =>
-  Effect.map(AgentSessionInteraction, (interaction) => interaction.get(agentSessionId));
+  readInteraction(agentSessionId);
 
-test('an unreadable session records its reason and the start received the native ID persisted while stopping', async () => {
-  const fluidcast = failingStarts(new FluidcastSessionUnreadable({ reason: 'SessionNotFound' }));
+test('an unreadable session records its reason and the SDK start received the native ID persisted while stopping', async () => {
   const { world, run } = makeWorld({
-    fluidcast,
     agents: [{ id: 10, identity: null }],
     nativeIdPersistedOnStop: 'persisted-while-stopping',
+    onSdkStart: () =>
+      Effect.fail(
+        new WorkerSetupError({
+          sessionId: 'persisted-while-stopping',
+          reason: 'SessionNotFound',
+        }),
+      ),
   });
   const result = await run(
     Effect.gen(function* () {
@@ -991,11 +1093,9 @@ test('an unreadable session records its reason and the start received the native
     generation: 1,
     failure: { code: 'fluidcast_session_unreadable', reason: 'SessionNotFound' },
   });
-  const start = fluidcast.calls.find((call) => call.kind === 'start');
-  assert.equal(
-    start?.kind === 'start' && resumedIdForTest(start.input.resume),
-    'persisted-while-stopping',
-  );
+  assert.deepEqual(world.sdkLaunches, [
+    { agentSessionId: 10, resume: 'persisted-while-stopping' },
+  ]);
   assert.deepEqual(switches(world.events), [null]);
   assert.equal(changedCount(world.events), 1);
 });
@@ -1017,7 +1117,7 @@ test('a defect after the stop is recorded and still propagates as a defect', asy
     generation: 1,
     failure: { code: 'fluidcast_preparation_failed', diagnostic: 'Error' },
   });
-  assert.deepEqual(switches(world.events), [null]);
+  assert.deepEqual(switches(world.events), ['sdk', null]);
 });
 
 test('a terminal stop that reports an error blocks Fluidcast and publishes no null interval', async () => {
@@ -1062,20 +1162,23 @@ test('Retry from a failed state starts Fluidcast without stopping the stopped te
     fluidcastSessionId: result.retried.fluidcastSessionId,
   });
   assert.deepEqual(world.log, ['pty.terminate:30']);
-  assert.deepEqual(switches(world.events), [null, `sdk:${result.retried.fluidcastSessionId}`]);
+  assert.deepEqual(switches(world.events), ['sdk', null, 'sdk']);
 });
 
 test('a failing Retry replaces the record and raises the generation', async () => {
   let attempt = 0;
-  const fluidcast = makeFakeFluidcastSessions({
-    onStart: () =>
-      Effect.fail(
-        attempt++ === 0
-          ? new FluidcastSessionUnreadable({ reason: 'SessionUnreadable' })
-          : new FluidcastStartFailed({ reason: 'instrumentation_failed' }),
-      ),
+  const { run } = makeWorld({
+    onSdkStart: () =>
+      attempt++ === 0
+        ? Effect.fail(
+            new WorkerSetupError({
+              sessionId: 'claude-session',
+              reason: 'SessionUnreadable',
+            }),
+          )
+        : Effect.void,
+    fluidcast: failingStarts(new FluidcastStartFailed({ reason: 'instrumentation_failed' })),
   });
-  const { run } = makeWorld({ fluidcast });
   const interaction = await run(
     Effect.gen(function* () {
       yield* Effect.flip(toFluidcast());
@@ -1101,8 +1204,8 @@ test('Retry after a stop failure stops the terminal, then starts', async () => {
     }),
   );
   assert.equal(result.mode, 'fluidcast');
-  assert.deepEqual(world.log, ['pty.terminate:30', 'pty.terminate:30', 'fluidcast.start:10']);
-  assert.deepEqual(switches(world.events), ['sdk:fc-1']);
+  assert.deepEqual(world.log, ['pty.terminate:30', 'pty.terminate:30', 'fluidcast.attach:10']);
+  assert.deepEqual(switches(world.events), ['sdk']);
 });
 
 test('Back to terminal resumes the stored native session, or launches fresh without one', async () => {
@@ -1118,10 +1221,10 @@ test('Back to terminal resumes the stored native session, or launches fresh with
         return { back: yield* toTerminal(), interaction: yield* interactionOf() };
       }),
     );
-    assert.deepEqual(result.back, { mode: 'terminal', fluidcastSessionId: null });
+    assert.deepEqual(result.back, { mode: 'terminal', generation: 2, fluidcastSessionId: null, executionId: null });
     assert.deepEqual(result.interaction, { mode: 'terminal', generation: 2 });
     assert.deepEqual(world.launches, [{ agentSessionId: 10, resume: harnessSessionId }]);
-    assert.deepEqual(switches(world.events), [null, 'pty:100']);
+    assert.deepEqual(switches(world.events), ['sdk', null, 'pty:100']);
     // One change for the failure, one for Back.
     assert.equal(changedCount(world.events), 2);
   }
@@ -1142,7 +1245,7 @@ test('Back to terminal whose launch fails stays in terminal mode and returns the
   assert.equal(result.error.code, 'harness_metadata_invalid');
   assert.deepEqual(result.interaction, { mode: 'terminal', generation: 2 });
   assert.deepEqual(world.launches, []);
-  assert.deepEqual(switches(world.events), [null]);
+  assert.deepEqual(switches(world.events), ['sdk', null]);
   assert.equal(changedCount(world.events), 2);
 });
 
@@ -1155,7 +1258,7 @@ test('Back to terminal after a stop failure keeps the running terminal and launc
       return { back: yield* toTerminal(), interaction: yield* interactionOf() };
     }),
   );
-  assert.deepEqual(result.back, { mode: 'terminal', fluidcastSessionId: null });
+  assert.deepEqual(result.back, { mode: 'terminal', generation: 2, fluidcastSessionId: null, executionId: null });
   assert.deepEqual(result.interaction, { mode: 'terminal', generation: 2 });
   assert.deepEqual(world.log, ['pty.terminate:30']);
   assert.deepEqual(switches(world.events), []);
@@ -1192,7 +1295,7 @@ test('a switch from a controller that is no longer current is refused and change
     readonly setup: Effect.Effect<
       AgentSessionInteractionOrigin,
       unknown,
-      AgentSessionService | AgentSessionInteraction
+      AgentSessionService | ControllerRegistry | FluidcastSessions
     >;
   }> = [
     {
@@ -1283,7 +1386,7 @@ test('release clears a failed record and publishes it ended', async () => {
   );
   assert.deepEqual(interaction, { mode: 'terminal', generation: 2 });
   assert.deepEqual(world.log, ['pty.terminate:30']);
-  assert.deepEqual(switches(world.events), [null, null]);
+  assert.deepEqual(switches(world.events), ['sdk', null, null]);
 });
 
 // ── Terminal gates ───────────────────────────────────────────────────────────
@@ -1313,7 +1416,7 @@ test('ensuring a terminal is refused unless the agent is in terminal mode at the
   assertRefusedWith(fluidcastRefusals.expected, 'not_in_terminal_mode', 'fluidcast expected');
   assert.match(
     (fluidcastRefusals.launch as AgentSessionError).message,
-    /Fluidcast controls it\. Switch its pane back to the terminal, then retry\.$/,
+    /not in terminal mode \(current controller: fluidcast\)\.$/,
   );
   assert.deepEqual(underFluidcast.world.launches, []);
 
@@ -1335,7 +1438,7 @@ test('ensuring a terminal is refused unless the agent is in terminal mode at the
     assertRefusedWith(error, 'not_in_terminal_mode', `failed ${label}`);
   assert.match(
     (failedRefusals.reuse as AgentSessionError).message,
-    /its switch to Fluidcast failed\. Switch its pane back to the terminal, then retry\.$/,
+    /not in terminal mode \(current controller: fluidcast_failed\)\.$/,
   );
   assert.deepEqual(failed.world.launches, []);
 
@@ -1376,8 +1479,8 @@ test('a running-terminal write is refused after the controller changed, mode fir
   assertRefusedWith(result.stale, 'interaction_changed', 'stale generation');
   assert.deepEqual(world.log, [
     'pty.terminate:30',
-    'fluidcast.start:10',
-    'fluidcast.stop:fc-1',
+    'fluidcast.attach:10',
+    'fluidcast.detach:fc-1',
     'pty.launch:100',
   ]);
 });
@@ -1410,7 +1513,7 @@ test('a switch queued behind a running-terminal write runs only after the write'
     'write:start:30',
     'write:end:30',
     'pty.terminate:30',
-    'fluidcast.start:10',
+    'fluidcast.attach:10',
   ]);
 });
 
@@ -1429,9 +1532,9 @@ test("the controller's liveness follows its mode", async () => {
   const fluidcast = makeWorld();
   const fluidcastLiveness = await fluidcast.run(
     Effect.gen(function* () {
-      const switched = yield* toFluidcast();
+      yield* toFluidcast();
       const whileLive = yield* live();
-      fluidcast.fluidcast.fault(switched.fluidcastSessionId!, 'worker_exited');
+      yield* (yield* ControllerRegistry).closeSdkExecution(10);
       return { whileLive, afterFault: yield* live() };
     }),
   );
@@ -1453,52 +1556,66 @@ test('the generation rises exactly on record changes and never repeats', async (
   const { run } = makeWorld({ agents: [{ id: 10 }, { id: 11 }] });
   const result = await run(
     Effect.gen(function* () {
-      const interaction = yield* AgentSessionInteraction;
-      const seen: number[] = [interaction.get(10).generation];
-      interaction.setTerminal(10);
-      seen.push(interaction.get(10).generation);
+      const registry = yield* ControllerRegistry;
+      const seen: number[] = [yield* registry.getGeneration(10)];
+      yield* registry.clearVoiceOverlay(10);
+      seen.push(yield* registry.getGeneration(10));
       seen.push(
-        interaction.setFluidcast(10, {
-          fluidcastSessionId: 'fc-a' as never,
+        yield* registry.setVoiceOverlay(10, {
+          mode: 'fluidcast',
+          fluidcastSessionId: 'fc-a' as FluidcastSessionId,
           since: '2026-10-01T00:00:00.000Z',
         }),
       );
-      interaction.setTerminal(10);
-      seen.push(interaction.get(10).generation);
+      yield* registry.clearVoiceOverlay(10);
+      seen.push(yield* registry.getGeneration(10));
       seen.push(
-        interaction.setFailed(10, { code: 'fluidcast_preparation_failed', diagnostic: 'x' }),
+        yield* registry.setVoiceOverlay(10, {
+          mode: 'fluidcast_failed',
+          failure: { code: 'fluidcast_preparation_failed', diagnostic: 'x' },
+        }),
       );
-      seen.push(interaction.setFailed(10, { code: 'terminal_stop_failed', diagnostic: 'y' }));
-      interaction.setTerminal(10);
-      seen.push(interaction.get(10).generation);
-      interaction.setFluidcast(11, {
-        fluidcastSessionId: 'fc-b' as never,
+      seen.push(
+        yield* registry.setVoiceOverlay(10, {
+          mode: 'fluidcast_failed',
+          failure: { code: 'terminal_stop_failed', diagnostic: 'y' },
+        }),
+      );
+      yield* registry.clearVoiceOverlay(10);
+      seen.push(yield* registry.getGeneration(10));
+      yield* registry.setVoiceOverlay(11, {
+        mode: 'fluidcast',
+        fluidcastSessionId: 'fc-b' as FluidcastSessionId,
         since: '2026-10-01T00:00:00.000Z',
       });
       return {
         seen,
-        fluidcastAgents: interaction.fluidcastAgentIds(),
-        other: interaction.get(11).generation,
+        overlay11: yield* registry.getVoiceOverlay(11),
+        other: yield* registry.getGeneration(11),
       };
     }),
   );
-  // A terminal-mode `setTerminal` changes nothing; every record change is a new value.
+  // Clearing an absent overlay changes nothing; every overlay change is a new generation.
   assert.deepEqual(result.seen, [0, 0, 1, 2, 3, 4, 5]);
-  assert.deepEqual(result.fluidcastAgents, [11]);
+  assert.equal(result.overlay11?.mode, 'fluidcast');
   assert.equal(result.other, 1);
 });
 
-test('a failed switch is not listed among the Fluidcast agents', async () => {
+test('a failed switch does not leave a live fluidcast overlay', async () => {
   const fluidcast = failingStarts(new FluidcastStartFailed({ reason: 'executable_not_found' }));
   const { run } = makeWorld({ fluidcast, agents: [{ id: 10 }, { id: 11 }] });
-  const ids = await run(
+  const overlays = await run(
     Effect.gen(function* () {
       yield* Effect.flip(toFluidcast(10));
       yield* toFluidcast(11);
-      return (yield* AgentSessionInteraction).fluidcastAgentIds();
+      const registry = yield* ControllerRegistry;
+      return {
+        ten: (yield* registry.getVoiceOverlay(10))?.mode ?? null,
+        eleven: (yield* registry.getVoiceOverlay(11))?.mode ?? null,
+      };
     }),
   );
-  assert.deepEqual(ids, [11]);
+  assert.deepEqual(overlays, { ten: 'fluidcast_failed', eleven: 'fluidcast' });
 });
 
 // ── Handoffs over the real observation records ───────────────────────────────
@@ -1525,13 +1642,14 @@ test('terminal to voice resumes the current identity with program-status.jsonl u
         ptyProcessId: 30,
       },
     );
-    const { world, fluidcast, run } = makeWorld({ observationsRoot: root });
+    const { world, run } = makeWorld({ observationsRoot: root });
     const result = await run(toFluidcast());
-    assert.deepEqual(result, { mode: 'fluidcast', fluidcastSessionId: 'fc-1' });
-    assert.deepEqual(world.log, ['pty.terminate:30', 'fluidcast.start:10']);
-    const start = fluidcast.calls.find((call) => call.kind === 'start');
-    assert.equal(start?.kind === 'start' && start.input.resume._tag, 'Resume');
-    assert.equal(start?.kind === 'start' && resumedIdForTest(start.input.resume), 'claude-a');
+    assert.equal(result.mode, 'fluidcast');
+    assert.equal(result.fluidcastSessionId, 'fc-1');
+    assert.equal(result.generation, 1);
+    assert.equal(typeof result.executionId, 'string');
+    assert.deepEqual(world.log, ['pty.terminate:30', 'fluidcast.attach:10']);
+    assert.deepEqual(world.sdkLaunches, [{ agentSessionId: 10, resume: 'claude-a' }]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1564,4 +1682,201 @@ test('voice to terminal resumes from a SessionStarted the worker recorded just b
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ── Phase 3: GUI transitions & zero-restart gui <-> fluidcast ────────────────
+
+test('gui -> fluidcast -> gui mid-turn (busy: true) preserves executionId and LiveSdkSession with zero SDK restart', async () => {
+  const { world, run } = makeWorld({
+    agents: [{ id: 10, harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null, activePtyProcess: null }],
+  });
+  const result = await run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const registry = yield* ControllerRegistry;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 10 });
+      const hostedBefore = yield* registry.getHostedSdk(10);
+      assert.equal(hostedBefore?.status, 'live');
+      // Drive the hosted LiveSdkSession into an active mid-turn (`busy: true`) state before swapping.
+      yield* hostedBefore.session.send({
+        id: 'mid-turn-1',
+        prompt: 'Keep working while I switch to voice.',
+        modifiers: [],
+        delivery: 'send',
+      });
+      const busyBefore = yield* hostedBefore.session.observe.pipe(
+        Stream.runHead,
+        Effect.map((opt) => (opt._tag === 'Some' && opt.value._tag === 'Snapshot' ? opt.value.busy : false)),
+      );
+      const origin1 = yield* originOf(10);
+      const voice = yield* agents.setInteractionMode({
+        agentSessionId: 10,
+        mode: 'fluidcast',
+        from: origin1,
+      });
+      const origin2 = yield* originOf(10);
+      const backToGui = yield* agents.setInteractionMode({
+        agentSessionId: 10,
+        mode: 'gui',
+        from: origin2,
+      });
+      const hostedAfter = yield* registry.getHostedSdk(10);
+      const busyAfter =
+        hostedAfter?.status === 'live'
+          ? yield* hostedAfter.session.observe.pipe(
+              Stream.runHead,
+              Effect.map((opt) => (opt._tag === 'Some' && opt.value._tag === 'Snapshot' ? opt.value.busy : false)),
+            )
+          : false;
+      return { opened, voice, backToGui, hostedAfter, busyBefore, busyAfter };
+    }),
+  );
+  assert.equal(world.sdkLaunches.length, 1, 'SDK process was started only once');
+  assert.equal(result.busyBefore, true);
+  assert.equal(result.busyAfter, true);
+  assert.equal(result.voice.mode, 'fluidcast');
+  assert.equal(result.voice.executionId, result.opened.executionId);
+  assert.equal(result.backToGui.mode, 'gui');
+  assert.equal(result.backToGui.executionId, result.opened.executionId);
+  assert.equal(result.hostedAfter?.status, 'live');
+  assert.equal(result.hostedAfter?.executionId, result.opened.executionId);
+});
+
+test('gui -> fluidcast attach failure keeps the hosted LiveSdkSession alive in GUI mode', async () => {
+  const fluidcast = failingStarts(new FluidcastStartFailed({ reason: 'session_build_failed' }));
+  const { world, run } = makeWorld({
+    fluidcast,
+    agents: [{ id: 10, harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null, activePtyProcess: null }],
+  });
+  const result = await run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 10 });
+      const origin = yield* originOf(10);
+      const error = yield* Effect.flip(
+        agents.setInteractionMode({ agentSessionId: 10, mode: 'fluidcast', from: origin }),
+      );
+      const hosted = yield* (yield* ControllerRegistry).getHostedSdk(10);
+      return { opened, error, hosted };
+    }),
+  );
+  assert.ok(result.error instanceof FluidcastStartFailed);
+  assert.equal(result.hosted?.status, 'live');
+  assert.equal(result.hosted?.executionId, result.opened.executionId);
+  assert.equal(world.rows.get(10)?.interfaceMode, 'gui');
+});
+
+test('terminal -> gui switches only that pane, persists harness default when persistDefault is true, and refuses unsupported harnesses before stopping PTY', async () => {
+  // Unsupported harness (pi) fails with gui_unavailable before touching PTY.
+  const unsupported = makeWorld({ agents: [{ id: 10, harness: 'pi' }] });
+  const unsupportedError = await unsupported.run(
+    Effect.gen(function* () {
+      const origin = yield* originOf(10);
+      return yield* Effect.flip(
+        AgentSessionService.use((agents) =>
+          agents.setInteractionMode({
+            agentSessionId: 10,
+            mode: 'gui',
+            from: origin,
+            persistDefault: true,
+          }),
+        ),
+      );
+    }),
+  );
+  assert.ok(unsupportedError instanceof AgentSessionError);
+  assert.equal(unsupportedError.code, 'gui_unavailable');
+  assert.deepEqual(unsupported.world.log, []);
+  assert.deepEqual(unsupported.world.persistedDefaults, []);
+
+  // Supported harness (claude) with another pane (11) open: switches only 10 and persists default.
+  const supported = makeWorld({ agents: [{ id: 10, harness: 'claude' }, { id: 11, harness: 'claude' }] });
+  const switched = await supported.run(
+    Effect.gen(function* () {
+      const origin = yield* originOf(10);
+      return yield* AgentSessionService.use((agents) =>
+        agents.setInteractionMode({
+          agentSessionId: 10,
+          mode: 'gui',
+          from: origin,
+          persistDefault: true,
+        }),
+      );
+    }),
+  );
+  assert.equal(switched.mode, 'gui');
+  assert.equal(typeof switched.executionId, 'string');
+  assert.equal(supported.world.rows.get(10)?.interfaceMode, 'gui');
+  assert.equal(supported.world.rows.get(11)?.interfaceMode, 'terminal');
+  assert.deepEqual(supported.world.persistedDefaults, [{ harness: 'claude', mode: 'gui' }]);
+});
+
+test('terminal -> gui failure after PTY stop keeps interface_mode terminal and does not persistDefault', async () => {
+  const { world, run } = makeWorld({
+    onSdkStart: () =>
+      Effect.fail(new WorkerSetupError({ sessionId: 'claude-session', reason: 'SessionUnreadable' })),
+  });
+  const error = await run(
+    Effect.gen(function* () {
+      const origin = yield* originOf(10);
+      return yield* Effect.flip(
+        AgentSessionService.use((agents) =>
+          agents.setInteractionMode({
+            agentSessionId: 10,
+            mode: 'gui',
+            from: origin,
+            persistDefault: true,
+          }),
+        ),
+      );
+    }),
+  );
+  assert.ok(error instanceof WorkerSetupError);
+  assert.equal(world.rows.get(10)?.interfaceMode, 'terminal');
+  assert.deepEqual(world.persistedDefaults, []);
+  assert.deepEqual(switches(world.events), [null]);
+});
+
+test('requireGuiSession returns the live session in GUI mode and refuses with gui_mode_required while fluidcast or fluidcast_failed holds the agent', async () => {
+  // 1. Live in GUI mode -> succeeds; after zero-restart gui -> fluidcast (SDK still live!) -> refused.
+  const voiceWorld = makeWorld({
+    agents: [
+      { id: 10, harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null, activePtyProcess: null },
+    ],
+  });
+  const voiceResult = await voiceWorld.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 10 });
+      const inGui = yield* agents.requireGuiSession(10);
+      const origin = yield* originOf(10);
+      yield* agents.setInteractionMode({ agentSessionId: 10, mode: 'fluidcast', from: origin });
+      const inFluidcast = yield* Effect.flip(agents.requireGuiSession(10));
+      return { opened, inGui, inFluidcast };
+    }),
+  );
+  assert.equal(voiceResult.inGui.executionId, voiceResult.opened.executionId);
+  assert.ok(voiceResult.inFluidcast instanceof AgentSessionError);
+  assert.equal(voiceResult.inFluidcast.code, 'gui_mode_required');
+
+  // 2. fluidcast_failed after gui -> fluidcast attach failure -> also refused with gui_mode_required.
+  const failedWorld = makeWorld({
+    fluidcast: failingStarts(new FluidcastStartFailed({ reason: 'session_build_failed' })),
+    agents: [
+      { id: 10, harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null, activePtyProcess: null },
+    ],
+  });
+  const failedErr = await failedWorld.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      yield* agents.openGuiSession({ agentSessionId: 10 });
+      const origin = yield* originOf(10);
+      yield* Effect.flip(
+        agents.setInteractionMode({ agentSessionId: 10, mode: 'fluidcast', from: origin }),
+      );
+      return yield* Effect.flip(agents.requireGuiSession(10));
+    }),
+  );
+  assert.ok(failedErr instanceof AgentSessionError);
+  assert.equal(failedErr.code, 'gui_mode_required');
 });

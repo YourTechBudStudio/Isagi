@@ -5,10 +5,12 @@ import { Effect, Layer } from 'effect';
 
 import type { AgentHarness } from '@isagi/shared/contracts';
 
+import { ProcessTokens } from '../../../access/index.js';
 import {
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
-} from '../../../fluidcast/testing.js';
+} from '../../../controllers/fluidcast/testing.js';
+import { ControllerRegistry } from '../../../controllers/registry/index.js';
 import {
   AgentSessionArtifacts,
   HarnessObservationTargets,
@@ -16,6 +18,7 @@ import {
 } from '../../../harnesses/index.js';
 import {
   AgentObservationsWithInternalsLayerNoDeps,
+  harnessLaunchersTestLayer,
   programStatusOnlyPtyService,
 } from '../../../harnesses/testing.js';
 import { InternalEvents } from '../../../platform/events/index.js';
@@ -27,6 +30,7 @@ import {
 import { makeTestDataDirectory } from '../../../platform/persistence/testing.js';
 import { projects, worktrees } from '../../../projects/tables.js';
 import {
+  LaunchEnvironment,
   PtyForegroundState,
   PtyService,
   type ProgramStatusSnapshot,
@@ -36,7 +40,6 @@ import { ptyProcesses } from '../../../pty-processes/tables.js';
 import type { AgentSessionRow, TerminalSessionRow } from '../../sessions/types.js';
 import { agentSessions } from '../../tables.js';
 import { AgentSessionAttentionProjection } from '../attention.js';
-import { AgentSessionInteraction } from '../interaction.js';
 import { HarnessObservationTargetsLayerNoDeps } from '../observation-targets.js';
 
 /** The session folder of `agentSessionId` under a test data root. */
@@ -119,6 +122,7 @@ export function agentSession(overrides: Partial<AgentSessionRow> = {}): AgentSes
     worktreeId: 1,
     harness: 'pi',
     cwd: '/repo/isagi',
+    interfaceMode: 'terminal',
     marker: { status: 'valid', diagnostic: null },
     resumeHint: { _tag: 'resume' },
     nativeSessionIdForDiagnostics: 'pi-session-1',
@@ -280,7 +284,16 @@ export function testLayer(
   const foreground = PtyForegroundState.layer;
   const fluidcast = (options.fluidcast ?? makeFakeFluidcastSessions({ availability: 'disabled' }))
     .layer;
-  const interaction = AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(fluidcast));
+  const launchEnvironment = Layer.succeed(LaunchEnvironment, {
+    userEnvironment: process.env,
+    forProcess: () => Effect.succeed(process.env),
+  });
+  const registry = ControllerRegistry.layerNoDeps.pipe(
+    Layer.provide(harnessLaunchersTestLayer(dataRoot, internalBus)),
+    Layer.provide(launchEnvironment),
+    Layer.provide(ProcessTokens.layer),
+    Layer.provide(internalBus),
+  );
   const pty = Layer.succeed(PtyService, programStatusOnlyPtyService(options.snapshot));
   const observations = AgentObservationsWithInternalsLayerNoDeps.pipe(
     Layer.provide(pty),
@@ -288,7 +301,7 @@ export function testLayer(
       options.targets ??
         HarnessObservationTargetsLayerNoDeps.pipe(
           Layer.provide(database),
-          Layer.provide(interaction),
+          Layer.provide(registry),
         ),
     ),
     Layer.provide(artifacts),
@@ -298,7 +311,8 @@ export function testLayer(
     Layer.provide(database),
     Layer.provide(foreground),
     Layer.provide(observations),
-    Layer.provide(interaction),
+    Layer.provide(registry),
+    Layer.provide(fluidcast),
   );
   return Layer.mergeAll(
     attention,
@@ -307,15 +321,14 @@ export function testLayer(
     foreground,
     internalBus,
     database,
-    interaction,
+    registry,
     fluidcast,
   );
 }
 
 /**
  * Puts an agent in Fluidcast mode the way a switch records it: starts a fake session, sets the
- * interaction and publishes the `switched` interval, without the switch's admission or cleanup.
- * Observation handles the event asynchronously; wait for its `agent_session_changed`.
+ * voice overlay and publishes the `switched` interval, without the switch's admission or cleanup.
  */
 export const seedFluidcastMode = Effect.fnUntraced(function* (
   fluidcast: FakeFluidcastSessions,
@@ -324,23 +337,31 @@ export const seedFluidcastMode = Effect.fnUntraced(function* (
     readonly harness: Extract<AgentHarness, 'claude' | 'codex'>;
   },
 ) {
-  const interaction = yield* AgentSessionInteraction;
+  const registry = yield* ControllerRegistry;
   const bus = yield* InternalEvents;
-  const started = yield* fluidcast.service.start({
-    ...input,
-    cwd: '/repo/isagi',
+  const started = yield* registry.startSdkExecution({
+    agentSessionId: input.agentSessionId,
+    session: { id: input.agentSessionId, harness: input.harness, cwd: '/repo/isagi' },
     resume: { _tag: 'Fresh' },
   });
-  interaction.setFluidcast(input.agentSessionId, started);
+  const attached = yield* fluidcast.service.attach({
+    agentSessionId: input.agentSessionId,
+    harness: input.harness,
+  });
+  yield* registry.setVoiceOverlay(input.agentSessionId, {
+    mode: 'fluidcast',
+    fluidcastSessionId: attached.fluidcastSessionId,
+    since: attached.since,
+  });
   yield* bus.publish({
     type: 'agent_session_execution_changed',
     agentSessionId: input.agentSessionId,
     change: {
       _tag: 'switched',
-      interval: { incarnation: sdkIncarnation(started.fluidcastSessionId), since: started.since },
+      interval: { incarnation: sdkIncarnation(started.executionId), since: started.since },
     },
   });
-  return started;
+  return { ...attached, executionId: started.executionId };
 });
 
 function dataDirectoryLayer(dataRoot: string) {

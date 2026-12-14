@@ -5,6 +5,7 @@ import { codexWorkerSource } from './worker.js';
 
 /** Codex SDK driver (`openSession` + `sdkObserver`). */
 export const codexSdkDriver: SdkDriver = {
+  protocolLabel: 'Codex App Server',
   openSession: (session, context) => {
     const sessionId =
       context.resume._tag === 'Resume' ? nativeValue(context.resume.native) : undefined;

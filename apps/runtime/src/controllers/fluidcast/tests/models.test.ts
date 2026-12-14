@@ -4,7 +4,7 @@ import test from 'node:test';
 import { Effect, Redacted, Stream } from 'effect';
 import type { LanguageModel } from 'effect/ai';
 
-import type { FluidcastConfig } from '../../runtime-config/index.js';
+import type { FluidcastConfig } from '../../../runtime-config/index.js';
 import { buildFluidcastModels, type FluidcastModels } from '../models.js';
 import { fluidcastConfig, recordingHttpClient } from './support.js';
 

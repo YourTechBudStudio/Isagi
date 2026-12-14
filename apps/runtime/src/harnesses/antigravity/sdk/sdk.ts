@@ -10,6 +10,7 @@ import { antigravityWorkerSource } from './fluidcast-worker.js';
 
 /** Antigravity (`agy acp`) SDK driver (`openSession` + `sdkObserver`). */
 export const antigravitySdkDriver: SdkDriver = {
+  protocolLabel: 'Antigravity ACP',
   openSession: (session, context) =>
     Effect.gen(function* () {
       const executable = yield* resolveExecutableOnPath('agy', context.environment.PATH).pipe(

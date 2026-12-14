@@ -370,7 +370,12 @@ test('bind failure after eager boot calls stopUnlessPlaced for both agent and te
                 ),
               stopUnlessPlaced: (input) =>
                 Effect.sync(() => {
-                  stoppedAgents.push(input);
+                  if (input.execution.kind === 'pty') {
+                    stoppedAgents.push({
+                      agentSessionId: input.agentSessionId,
+                      ptyProcessId: input.execution.ptyProcessId,
+                    });
+                  }
                   return { kind: 'stopped' as const };
                 }),
             },

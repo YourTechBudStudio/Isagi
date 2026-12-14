@@ -1,4 +1,4 @@
 import { FluidcastSessions } from './sessions.service.js';
 
-/** The fluidcast module's public services. */
+/** The fluidcast controller's public service layer. */
 export const FluidcastLayer = FluidcastSessions.layer;

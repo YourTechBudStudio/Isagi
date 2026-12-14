@@ -3,9 +3,9 @@ import { Cause, Effect } from 'effect';
 import type { SplitPaneDirection, SurfaceLayoutNode } from '@isagi/shared/contracts';
 
 import {
-  admitPrompt,
   defaultSendReadyTimeoutMs,
   PromptAdmissionError,
+  type ActiveExecutionRef,
   type AgentSessionService,
   type SurfaceService,
 } from '../../environment/index.js';
@@ -155,7 +155,7 @@ export function spawnAgentSession(
     const ownership: SpawnOwnership = {
       state: 'held',
       phase: 'record_session',
-      ptyProcessId: null,
+      execution: null,
     };
     const release = releaseFailedSpawn(deps, spawned, ownership);
     return yield* startSpawnedSession(deps, input, { ...phase, ...spawned }, ownership).pipe(
@@ -195,7 +195,7 @@ const spawnPhaseWait: Record<SpawnPhase, string> = {
 interface SpawnOwnership {
   state: 'held' | 'decided' | 'released';
   phase: SpawnPhase;
-  ptyProcessId: number | null;
+  execution: ActiveExecutionRef | null;
 }
 
 type SpawnedPane = {
@@ -217,51 +217,67 @@ function startSpawnedSession(
     yield* input.onCreated({ paneId, agentSessionId });
 
     ownership.phase = 'launch';
-    const ptyProcessId = yield* diagnosticPhase(
-      'workflow.spawn.ensure_pty',
+    const execution = yield* diagnosticPhase(
+      'workflow.spawn.ensure_execution',
       session,
-      deps.agents.ensureActivePtyProcess(agentSessionId, {
-        model: input.model,
-        effort: input.effort,
-        opencode: input.opencode,
-      }),
+      deps.agents
+        .ensureActiveExecution(agentSessionId, {
+          model: input.model,
+          effort: input.effort,
+          opencode: input.opencode,
+        })
+        .pipe(
+          Effect.catchTag('WorkerSetupError', (error) =>
+            Effect.fail(
+              new WorkflowOperationFailed({
+                message: `Agent session ${agentSessionId} SDK setup failed (${error.reason}).`,
+                cause: error,
+              }),
+            ),
+          ),
+        ),
     );
-    ownership.ptyProcessId = ptyProcessId;
-    // A launch starts a process by session id, so a pane closed after the read
-    // above (the person closing the run's surface while its agent starts) would
-    // leave this process running with nowhere to show. Checked after the launch
-    // has recorded the process on the session: a close that commits later sees
-    // that process in its own cleanup, and one that committed earlier is caught
-    // here. Once it reaches a decision other than "still in this pane", that
-    // decision owns the process, so a failure after it releases nothing.
-    yield* requireSpawnPlacement(deps, { ...session, ptyProcessId }, () => {
+    ownership.execution = execution;
+    yield* requireSpawnPlacement(deps, { ...session, execution }, () => {
       ownership.state = 'decided';
     });
 
     ownership.phase = 'seed';
-    const generation = yield* deps.agents.requireTerminalMode(agentSessionId);
-    const { cwd } = yield* deps.agents.get(agentSessionId);
+    const nowMs = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+    const readyTimeoutMs = Math.max(1_000, startedAt + spawnStartupTimeoutMs - 2 * pollMs - nowMs);
     const admitted = yield* diagnosticPhase(
       'workflow.spawn.inject_seed',
-      { ...session, ptyProcessId },
-      admitPrompt(deps, {
-        agentSessionId,
-        generation,
-        harness: session.harness,
-        cwd,
-        prompt: input.prompt,
-        // Just inside the spawn's own budget, so a never-ready agent is refused with its code
-        // (`agent_not_ready` or `program_status_unreported`) rather than a bare timeout.
-        deadline: startedAt + spawnStartupTimeoutMs - 2 * pollMs,
-      }).pipe(
-        Effect.catchTag('PromptAdmissionError', (error) => Effect.fail(mapAdmissionError(error))),
-      ),
+      { ...session, incarnation: execution.incarnation },
+      deps.agents
+        .sendPrompt({
+          agentSessionId,
+          prompt: input.prompt.text ?? undefined,
+          modifiers: input.prompt.modifiers,
+          readyTimeoutMs,
+        })
+        .pipe(
+          Effect.catchTags({
+            PromptAdmissionError: (error) => Effect.fail(mapAdmissionError(error)),
+            PromptInputError: (error) =>
+              Effect.fail(new WorkflowOperationFailed({ message: error.message, cause: error })),
+            AgentInputWriteError: (error) =>
+              Effect.fail(
+                new WorkflowOperationFailed({
+                  message: `Writing to agent session ${agentSessionId} failed: ${error.diagnostic}`,
+                  cause: error,
+                }),
+              ),
+          }),
+        ),
     );
     ownership.phase = 'pickup';
     const harnessSessionId = yield* diagnosticPhase(
       'workflow.spawn.await_pickup',
-      { ...session, ptyProcessId },
-      waitForPickup(deps, agentSessionId, admitted),
+      { ...session, incarnation: execution.incarnation },
+      waitForPickup(deps, agentSessionId, {
+        sentAt: admitted.sentAt,
+        incarnation: execution.incarnation,
+      }),
     );
     return { agentSessionId, paneId, sentAt: admitted.sentAt, harnessSessionId };
   });
@@ -290,19 +306,23 @@ function releaseFailedSpawn(
         ifAgentSessionId: agentSessionId,
       });
       const closed = deleted.deletedPaneIds.includes(paneId);
-      const { ptyProcessId } = ownership;
-      // No launch returned a process, so the pane delete's own teardown is all there is.
-      if (ptyProcessId === null) return closed ? `Its pane ${paneId} was closed.` : null;
-      const outcome = yield* deps.agents.stopUnlessPlaced({ agentSessionId, ptyProcessId });
+      const { execution } = ownership;
+      // No launch returned an execution, so the pane delete's own teardown is all there is.
+      if (execution === null) return closed ? `Its pane ${paneId} was closed.` : null;
+      const outcome = yield* deps.agents.stopUnlessPlaced({ agentSessionId, execution });
+      const label =
+        execution.kind === 'pty'
+          ? `process ${execution.ptyProcessId}`
+          : `execution ${execution.executionId}`;
       switch (outcome.kind) {
         case 'placed':
           return `It was left running in pane ${outcome.paneId} on surface ${outcome.surfaceId}.`;
         case 'stopped':
           return closed
             ? `Its pane ${paneId} was closed and its agent stopped.`
-            : `Its process ${ptyProcessId} was stopped.`;
+            : `Its ${label} was stopped.`;
         case 'stop_failed':
-          return `${closed ? `Its pane ${paneId} was closed, but its` : 'Its'} process ${ptyProcessId} could not be stopped: ${errorMessage(outcome.cause)}`;
+          return `${closed ? `Its pane ${paneId} was closed, but its` : 'Its'} ${label} could not be stopped: ${errorMessage(outcome.cause)}`;
       }
     }).pipe(
       Effect.catchCause((cause) =>
@@ -343,17 +363,21 @@ function requireSpawnPlacement(
     readonly surfaceId: number;
     readonly paneId: number;
     readonly agentSessionId: number;
-    readonly ptyProcessId: number;
+    readonly execution: ActiveExecutionRef;
   },
-  /** Called once a decision other than "still in this pane" owns the process. */
+  /** Called once a decision other than "still in this pane" owns the execution. */
   onDecided: () => void,
 ) {
   return Effect.gen(function* () {
     const outcome = yield* deps.agents.stopUnlessPlaced({
       agentSessionId: spawned.agentSessionId,
-      ptyProcessId: spawned.ptyProcessId,
+      execution: spawned.execution,
     });
     if (outcome.kind !== 'placed' || outcome.paneId !== spawned.paneId) onDecided();
+    const label =
+      spawned.execution.kind === 'pty'
+        ? `process ${spawned.execution.ptyProcessId}`
+        : `execution ${spawned.execution.executionId}`;
     switch (outcome.kind) {
       case 'placed':
         if (outcome.paneId === spawned.paneId) return;
@@ -365,13 +389,13 @@ function requireSpawnPlacement(
       case 'stopped':
         return yield* Effect.fail(
           new WorkflowOperationFailed({
-            message: `Surface ${spawned.surfaceId} pane ${spawned.paneId} was closed while agent session ${spawned.agentSessionId} was starting; its process ${spawned.ptyProcessId} was stopped.`,
+            message: `Surface ${spawned.surfaceId} pane ${spawned.paneId} was closed while agent session ${spawned.agentSessionId} was starting; its ${label} was stopped.`,
           }),
         );
       case 'stop_failed':
         return yield* Effect.fail(
           new WorkflowOperationFailed({
-            message: `Surface ${spawned.surfaceId} pane ${spawned.paneId} was closed while agent session ${spawned.agentSessionId} was starting, and its process ${spawned.ptyProcessId} could not be stopped: ${errorMessage(outcome.cause)}`,
+            message: `Surface ${spawned.surfaceId} pane ${spawned.paneId} was closed while agent session ${spawned.agentSessionId} was starting, and its ${label} could not be stopped: ${errorMessage(outcome.cause)}`,
           }),
         );
     }
@@ -379,31 +403,34 @@ function requireSpawnPlacement(
 }
 
 /**
- * Sends a prompt into an existing session's terminal, through admission: refused while the agent
- * is busy, and while it is not in terminal mode (Fluidcast controls it, or its switch to Fluidcast
- * failed). There is no pickup wait: the wait that follows finds the turn (A §11.2).
+ * Sends a prompt into an existing session (terminal or GUI) through `AgentSessionService.sendPrompt`:
+ * refused while the agent is busy, and while Fluidcast controls it (`agent_in_voice_mode`).
  */
 export function sendAgentPrompt(
   deps: AgentDeps,
   input: { readonly agentSessionId: number; readonly prompt: HarnessPrompt },
 ): Effect.Effect<{ readonly agentSessionId: number; readonly sentAt: string }, AgentSendError> {
-  return Effect.gen(function* () {
-    // The unsupported-mode gate: before admission reads anything.
-    const generation = yield* deps.agents.requireTerminalMode(input.agentSessionId);
-    const session = yield* deps.agents.get(input.agentSessionId);
-    const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
-    const admitted = yield* admitPrompt(deps, {
+  return deps.agents
+    .sendPrompt({
       agentSessionId: input.agentSessionId,
-      generation,
-      harness: session.harness,
-      cwd: session.cwd,
-      prompt: input.prompt,
-      deadline: now + sendReadyTimeoutMs,
-    }).pipe(
-      Effect.catchTag('PromptAdmissionError', (error) => Effect.fail(mapAdmissionError(error))),
+      prompt: input.prompt.text ?? undefined,
+      modifiers: input.prompt.modifiers,
+      readyTimeoutMs: sendReadyTimeoutMs,
+    })
+    .pipe(
+      Effect.catchTags({
+        PromptAdmissionError: (error) => Effect.fail(mapAdmissionError(error)),
+        PromptInputError: (error) =>
+          Effect.fail(new WorkflowOperationFailed({ message: error.message, cause: error })),
+        AgentInputWriteError: (error) =>
+          Effect.fail(
+            new WorkflowOperationFailed({
+              message: `Writing to agent session ${input.agentSessionId} failed: ${error.diagnostic}`,
+              cause: error,
+            }),
+          ),
+      }),
     );
-    return { agentSessionId: input.agentSessionId, sentAt: admitted.sentAt };
-  });
 }
 
 export type AdmissionRefusal =

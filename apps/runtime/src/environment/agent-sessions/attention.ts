@@ -7,6 +7,8 @@ import type {
   TerminalAttentionState,
 } from '@isagi/shared/contracts';
 
+import { FluidcastSessions } from '../../controllers/fluidcast/index.js';
+import { ControllerRegistry } from '../../controllers/registry/index.js';
 import { AgentObservations, type AgentObservationView } from '../../harnesses/index.js';
 import { DatabaseError, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { PtyForegroundState, type PtyProcessRow } from '../../pty-processes/index.js';
@@ -15,19 +17,23 @@ import { agentSessionRow, terminalSessionRow } from '../sessions/row-mappers.js'
 import { deriveAgentSessionState } from '../sessions/status.js';
 import type { AgentSessionRow, TerminalSessionRow } from '../sessions/types.js';
 import { agentSessions, surfacePanes, terminalSessions, worktreeSurfaces } from '../tables.js';
-import { AgentSessionInteraction, type AgentControl } from './interaction.js';
+import { readAgentControl, type AgentControl } from './control.js';
 
 const make = Effect.gen(function* () {
   const foreground = yield* PtyForegroundState;
   const database = yield* RuntimeDatabase;
   const observations = yield* AgentObservations;
-  const interaction = yield* AgentSessionInteraction;
+  const registry = yield* ControllerRegistry;
+  const fluidcast = yield* FluidcastSessions;
 
   const service = AgentSessionAttentionProjection.of({
     // Runs once per agent row on every attention read: untraced.
     agentSessionAttention: Effect.fnUntraced(function* (session) {
-      const view = yield* observations.view(session.id);
-      return deriveAgentSessionAttention(session, interaction.control(session.id), view);
+      const [control, view] = yield* Effect.all([
+        readAgentControl(registry, fluidcast, session),
+        observations.view(session.id),
+      ]);
+      return deriveAgentSessionAttention(session, control, view);
     }),
     terminalSessionAttention: (session) => deriveTerminalSessionAttention(session, foreground),
     listAttentionSources: Effect.suspend(() =>
@@ -52,7 +58,8 @@ export class AgentSessionAttentionProjection extends Context.Service<
   static readonly layerNoDeps = Layer.effect(AgentSessionAttentionProjection, make);
   static readonly layer = AgentSessionAttentionProjection.layerNoDeps.pipe(
     Layer.provide([
-      AgentSessionInteraction.layer,
+      ControllerRegistry.layer,
+      FluidcastSessions.layer,
       AgentObservations.layer,
       PtyForegroundState.layer,
     ]),

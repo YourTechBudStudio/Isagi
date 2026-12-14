@@ -4,7 +4,11 @@ import type { FastifyInstance } from 'fastify';
 import { apiEndpoints, type SessionLaunchRejectedError } from '@isagi/shared/contracts';
 
 import { editorRejection } from '../../editor/index.js';
-import type { HarnessAdapterError, HarnessLaunchBlocked } from '../../harnesses/index.js';
+import type {
+  HarnessAdapterError,
+  HarnessLaunchBlocked,
+  WorkerSetupError,
+} from '../../harnesses/index.js';
 import {
   registerApiEndpoint,
   type ApiRejected,
@@ -266,7 +270,7 @@ function rejectPaneSessionFailures(
   return <A, R>(
     effect: Effect.Effect<
       A,
-      DatabaseError | SurfaceError | HarnessLaunchBlocked | HarnessAdapterError,
+      DatabaseError | SurfaceError | HarnessLaunchBlocked | HarnessAdapterError | WorkerSetupError,
       R
     >,
   ) =>
@@ -278,6 +282,7 @@ function rejectPaneSessionFailures(
           error.code === 'invalid_launch_options'
             ? reject(invalidLaunchOptionsRejection(error))
             : Effect.die(error),
+        WorkerSetupError: (error) => Effect.die(error),
       }),
     );
 }

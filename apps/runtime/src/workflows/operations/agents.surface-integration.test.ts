@@ -25,10 +25,11 @@ test('spawnAgentSession uses deferred boot on real SurfaceService and delivers m
         nextAgentSessionId += 1;
         return { agentSessionId: nextAgentSessionId };
       }),
-    ensureActivePtyProcess: (agentSessionId: number, options?: unknown) =>
+    ensureActiveExecution: (agentSessionId: number, options?: unknown) =>
       Effect.sync(() => {
         launches.push({ agentSessionId, options });
-        return 900 + agentSessionId;
+        const ptyProcessId = 900 + agentSessionId;
+        return { kind: 'pty' as const, ptyProcessId, incarnation: `pty:${ptyProcessId}` as const };
       }),
     stopUnlessPlaced: () => Effect.succeed({ kind: 'stopped' as const }),
   };

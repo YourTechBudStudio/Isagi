@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { FluidcastSessionId } from '../../fluidcast/index.js';
-import type { AgentControl } from '../agent-sessions/interaction.js';
+import type { FluidcastSessionId } from '../../controllers/registry/index.js';
+import type { LiveSdkSession } from '../../harnesses/index.js';
+import type { AgentControl } from '../agent-sessions/control.js';
 import {
   deriveAgentSessionState,
   deriveTerminalSessionState,
@@ -19,6 +20,16 @@ function fluidcastControl(worker: Extract<AgentControl, { mode: 'fluidcast' }>['
     generation: 1,
     fluidcastSessionId: 'fc-1' as FluidcastSessionId,
     since: now,
+    returnInterface: 'terminal',
+    hosted:
+      worker.state === 'live'
+        ? { status: 'live', executionId: 'sdk-1', since: now, session: {} as LiveSdkSession }
+        : {
+            status: 'faulted',
+            executionId: 'sdk-1',
+            since: now,
+            fault: { code: worker.reason, detail: worker.reason },
+          },
     worker,
   } satisfies AgentControl;
 }
@@ -30,6 +41,7 @@ function switchedAgent(overrides: Partial<AgentSessionRow> = {}): AgentSessionRo
     worktreeId: 1,
     harness: 'claude',
     cwd: '/repo',
+    interfaceMode: 'terminal',
     marker: { status: 'valid', diagnostic: null },
     resumeHint: { _tag: 'resume' },
     nativeSessionIdForDiagnostics: 'claude-session',
@@ -91,6 +103,7 @@ test('fresh never-launched agent sessions project as attachable', () => {
       worktreeId: 1,
       harness: 'pi',
       cwd: '/repo',
+      interfaceMode: 'terminal',
       marker: { status: 'valid', diagnostic: null },
       resumeHint: { _tag: 'fresh' },
       nativeSessionIdForDiagnostics: null,
@@ -119,6 +132,7 @@ test('agent sessions with a missing previous process and a fresh resume hint rel
       worktreeId: 1,
       harness: 'pi',
       cwd: '/repo',
+      interfaceMode: 'terminal',
       marker: { status: 'valid', diagnostic: null },
       resumeHint: { _tag: 'fresh' },
       nativeSessionIdForDiagnostics: null,
@@ -144,6 +158,7 @@ test('agent sessions with a dead previous process and a fresh resume hint relaun
       worktreeId: 1,
       harness: 'opencode',
       cwd: '/repo',
+      interfaceMode: 'terminal',
       marker: { status: 'valid', diagnostic: null },
       resumeHint: { _tag: 'fresh' },
       nativeSessionIdForDiagnostics: null,
@@ -186,6 +201,7 @@ test('agent sessions killed with a fresh resume hint relaunch fresh', () => {
       worktreeId: 1,
       harness: 'opencode',
       cwd: '/repo',
+      interfaceMode: 'terminal',
       marker: { status: 'valid', diagnostic: null },
       resumeHint: { _tag: 'fresh' },
       nativeSessionIdForDiagnostics: null,
@@ -211,6 +227,7 @@ test('agent sessions with a failed previous launch and a fresh resume hint relau
       worktreeId: 1,
       harness: 'opencode',
       cwd: '/repo',
+      interfaceMode: 'terminal',
       marker: { status: 'valid', diagnostic: null },
       resumeHint: { _tag: 'fresh' },
       nativeSessionIdForDiagnostics: null,
@@ -240,6 +257,7 @@ test('agent sessions with a dead previous process and a resumable identity resum
       worktreeId: 1,
       harness: 'opencode',
       cwd: '/repo',
+      interfaceMode: 'terminal',
       marker: { status: 'valid', diagnostic: null },
       resumeHint: { _tag: 'resume' },
       nativeSessionIdForDiagnostics: 'opencode-session-1',
@@ -282,6 +300,7 @@ test('agent sessions with invalid harness metadata require replacement', () => {
       worktreeId: 1,
       harness: 'pi',
       cwd: '/repo',
+      interfaceMode: 'terminal',
       marker: { status: 'invalid', diagnostic: 'Invalid harness metadata: bad json' },
       resumeHint: { _tag: 'fresh' },
       nativeSessionIdForDiagnostics: null,
@@ -307,6 +326,7 @@ test('agent sessions with missing harness metadata require replacement', () => {
       worktreeId: 1,
       harness: 'pi',
       cwd: '/repo',
+      interfaceMode: 'terminal',
       marker: { status: 'missing', diagnostic: 'Harness metadata file is missing.' },
       resumeHint: { _tag: 'fresh' },
       nativeSessionIdForDiagnostics: null,
@@ -434,6 +454,7 @@ test('an agent whose switch to Fluidcast failed has no terminal process incarnat
   const failed = {
     mode: 'fluidcast_failed',
     generation: 2,
+    returnInterface: 'terminal',
     failure: { code: 'terminal_stop_failed', diagnostic: 'PTY kill error' },
   } satisfies AgentControl;
   assert.equal(sessionProcessIncarnation(live, failed), null);

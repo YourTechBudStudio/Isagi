@@ -346,7 +346,7 @@ const status = clientCommand('status', {
 
 const send = clientCommand('send', {
   summary:
-    'Send a prompt (inline text, @<path>, or `-` for stdin) and/or --skill / --command modifiers to a running terminal agent session. Place `--` before an inline prompt starting with `-`.',
+    'Send a prompt (inline text, @<path>, or `-` for stdin) and/or --skill / --command modifiers to a running terminal or GUI agent session. Place `--` before an inline prompt starting with `-`.',
   examples: [
     {
       command: 'isagi agents send 7 "Summarize the diff" --wait --json',
@@ -473,7 +473,7 @@ const history = clientCommand('history', {
 
 const interrupt = clientCommand('interrupt', {
   summary:
-    "Send the harness's clean interrupt sequence to an active terminal agent session without exiting it.",
+    "Send the harness's clean interrupt sequence to an active terminal or GUI agent session without exiting it.",
   examples: [{ command: 'isagi agents interrupt 7 --json' }],
   config: { agentSessionId: agentSessionIdArg },
   run: (args) => call(agentSessions.interrupt, { agentSessionId: args.agentSessionId }),
@@ -518,8 +518,16 @@ const currentController = Effect.fn('cli.agents.currentController')(function* (
 
 const mode = clientCommand('mode', {
   summary:
-    "Switch an agent between its terminal and a Fluidcast voice session; `terminal` also restarts a stopped terminal agent, resuming its conversation. The switch replaces the agent's process, so wait for its turn to end first.",
+    'Switch an agent between terminal, GUI chat, and Fluidcast voice mode; `gui` <-> `fluidcast` keeps the live SDK process running, while `terminal` <-> `gui|fluidcast` hands off via its resume plan.',
   examples: [
+    {
+      command: 'isagi agents mode 7 gui --json',
+      description: 'Switch the agent pane to GUI chat mode',
+    },
+    {
+      command: 'isagi agents mode 7 gui --default --json',
+      description: 'Switch to GUI chat mode and save it as the default interface for this harness',
+    },
     {
       command: 'isagi agents mode 7 fluidcast --json',
       description: 'Hand the agent to Fluidcast voice mode',
@@ -531,14 +539,26 @@ const mode = clientCommand('mode', {
   ],
   config: {
     agentSessionId: agentSessionIdArg,
-    mode: argument(interactionMode, 'The controller to switch to: terminal or fluidcast.'),
+    mode: argument(interactionMode, 'The controller to switch to: terminal, gui, or fluidcast.'),
+    default: Flag.Boolean('default').pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        'Also persist this non-voice interface (terminal or gui) as the harness default in config.yaml.',
+      ),
+    ),
   },
   run: Effect.fn('cli.agents.mode')(function* (args) {
+    if (args.default && args.mode === 'fluidcast') {
+      return yield* CliFailure.of(
+        'cli_usage_invalid',
+        '--default can only be used with "terminal" or "gui", not "fluidcast".',
+      );
+    }
     const from = yield* currentController(args.agentSessionId);
     const switched = yield* call(
       agentSessions.setInteractionMode,
       { agentSessionId: args.agentSessionId },
-      { mode: args.mode, from },
+      { mode: args.mode, from, ...(args.default ? { persistDefault: true } : {}) },
     );
     return { agentSessionId: args.agentSessionId, ...switched };
   }),

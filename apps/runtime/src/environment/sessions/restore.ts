@@ -1,18 +1,26 @@
 import { Effect, Result } from 'effect';
 
-import type { HarnessAdapterError, HarnessLaunchBlocked } from '../../harnesses/index.js';
+import type {
+  HarnessAdapterError,
+  HarnessLaunchBlocked,
+  WorkerSetupError,
+} from '../../harnesses/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import type { AgentSessionError, AgentSessionService } from '../agent-sessions/service.js';
 import type { SurfaceRepository } from '../surfaces/repository.js';
 import type { TerminalSessionError, TerminalSessionService } from '../terminal-sessions/service.js';
-import type { PaneSessionBinding } from './types.js';
+import type { ActiveExecutionRef, PaneSessionBinding } from './types.js';
 
 type RestoreOutcome =
-  | { readonly kind: 'reused'; readonly binding: PaneSessionBinding; readonly ptyProcessId: number }
+  | {
+      readonly kind: 'reused';
+      readonly binding: PaneSessionBinding;
+      readonly execution: ActiveExecutionRef;
+    }
   | {
       readonly kind: 'relaunched';
       readonly binding: PaneSessionBinding;
-      readonly ptyProcessId: number;
+      readonly execution: ActiveExecutionRef;
     }
   | { readonly kind: 'skipped_unrecoverable'; readonly binding: PaneSessionBinding }
   | { readonly kind: 'failed'; readonly binding: PaneSessionBinding };
@@ -29,20 +37,17 @@ type RestoreBindingError =
   | AgentSessionError
   | TerminalSessionError
   | HarnessAdapterError
+  | WorkerSetupError
   | HarnessLaunchBlocked;
 
 /**
- * Startup: relaunches (or reuses) the PTY process of every pane-bound agent and terminal session,
- * each in isolation, and logs a summary. Never fails: a binding that cannot be restored is logged
- * and left for the user, and a failed binding discovery skips the restore. Exposed as
- * `SurfaceService.restorePaneBoundSessions`.
+ * Startup: relaunches (or reuses) the active execution (PTY or GUI SDK session per ADR 0012) of
+ * every pane-bound agent and terminal session, each in isolation, and logs a summary. Never fails.
  */
 export function restorePaneBoundSessions(deps: RestoreDependencies): Effect.Effect<void> {
   return Effect.gen(function* () {
     const bindings = yield* deps.repository.listPaneSessionBindings;
 
-    // Deliberately unbounded: boot restores the small set of sessions the user
-    // already had pane-bound before runtime restart.
     const outcomes = yield* Effect.forEach(bindings, (binding) => restoreBinding(deps, binding), {
       concurrency: 'unbounded',
     });
@@ -68,21 +73,31 @@ function restoreBinding(
   deps: RestoreDependencies,
   binding: PaneSessionBinding,
 ): Effect.Effect<RestoreOutcome> {
-  const restore: Effect.Effect<number, RestoreBindingError> =
+  const restore: Effect.Effect<ActiveExecutionRef, RestoreBindingError> =
     binding.sessionKind === 'agent_session'
-      ? deps.agentSessions.ensureActivePtyProcess(binding.sessionId, {
+      ? deps.agentSessions.ensureActiveExecution(binding.sessionId, {
           replaceEphemeralProcess: true,
+          relaunchFaulted: true,
         })
-      : deps.terminalSessions.ensureActivePtyProcess(binding.sessionId, {
-          replaceEphemeralProcess: true,
-        });
+      : Effect.map(
+          deps.terminalSessions.ensureActivePtyProcess(binding.sessionId, {
+            replaceEphemeralProcess: true,
+          }),
+          (ptyProcessId): ActiveExecutionRef => ({
+            kind: 'pty',
+            ptyProcessId,
+            incarnation: `pty:${ptyProcessId}`,
+          }),
+        );
   return Effect.gen(function* () {
     const result = yield* Effect.result(restore);
     if (Result.isSuccess(result)) {
-      const ptyProcessId = result.success;
-      return ptyProcessId === binding.activePtyProcessId
-        ? ({ kind: 'reused', binding, ptyProcessId } satisfies RestoreOutcome)
-        : ({ kind: 'relaunched', binding, ptyProcessId } satisfies RestoreOutcome);
+      const execution = result.success;
+      const reused =
+        execution.kind === 'pty' && execution.ptyProcessId === binding.activePtyProcessId;
+      return reused
+        ? ({ kind: 'reused', binding, execution } satisfies RestoreOutcome)
+        : ({ kind: 'relaunched', binding, execution } satisfies RestoreOutcome);
     }
 
     const error = result.failure;
@@ -125,7 +140,6 @@ function unrecoverableMetadataError(error: RestoreBindingError) {
   );
 }
 
-/** What a failed binding restore reports: the error's tag and code, and for a blocked harness launch, why. */
 function failureDiagnostic(error: RestoreBindingError) {
   switch (error._tag) {
     case 'HarnessLaunchBlocked':
@@ -136,6 +150,12 @@ function failureDiagnostic(error: RestoreBindingError) {
         errorReason: error.reason,
         errorDiagnostic: error.diagnostic,
         message: `Harness ${error.harness} launch blocked: ${error.reason}.`,
+      };
+    case 'WorkerSetupError':
+      return {
+        errorTag: error._tag,
+        errorCode: error.reason,
+        message: `SDK session setup failed: ${error.reason}.`,
       };
     case 'AgentSessionError':
     case 'TerminalSessionError':

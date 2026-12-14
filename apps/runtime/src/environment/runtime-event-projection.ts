@@ -2,6 +2,8 @@ import { Effect, Layer, Stream } from 'effect';
 
 import type { AttentionSource } from '@isagi/shared/contracts';
 
+import { FluidcastSessions } from '../controllers/fluidcast/index.js';
+import { ControllerRegistry } from '../controllers/registry/index.js';
 import { describeOperationalCause } from '../platform/diagnostics/index.js';
 import {
   InternalEvents,
@@ -10,7 +12,7 @@ import {
 } from '../platform/events/index.js';
 import type { DatabaseError } from '../platform/persistence/index.js';
 import { AgentSessionAttentionProjection } from './agent-sessions/attention.js';
-import { AgentSessionInteraction } from './agent-sessions/interaction.js';
+import { readAgentControl } from './agent-sessions/control.js';
 import { AgentSessionRepository } from './agent-sessions/repository.js';
 import { deriveAgentSessionState, deriveTerminalSessionState } from './sessions/status.js';
 import type { AgentSessionRow, TerminalSessionRow } from './sessions/types.js';
@@ -26,7 +28,8 @@ const layerNoDeps = Layer.effectDiscard(
     const terminals = yield* TerminalSessionRepository;
     const surfaces = yield* SurfaceRepository;
     const attention = yield* AgentSessionAttentionProjection;
-    const interaction = yield* AgentSessionInteraction;
+    const registry = yield* ControllerRegistry;
+    const fluidcast = yield* FluidcastSessions;
     const events = yield* internalBus.subscribe([
       'durable_session_deleted',
       'agent_session_changed',
@@ -34,6 +37,8 @@ const layerNoDeps = Layer.effectDiscard(
       'surface_changed',
       'focus_requested',
       'editor_context_changed',
+      'quotas_changed',
+      'client_settings_changed',
       'pty_process_started',
       'pty_process_exited',
       'pty_process_failed',
@@ -70,7 +75,8 @@ const layerNoDeps = Layer.effectDiscard(
               publicBus,
               surfaces,
               attention,
-              interaction,
+              registry,
+              fluidcast,
               agent.value,
             );
             return;
@@ -111,6 +117,22 @@ const layerNoDeps = Layer.effectDiscard(
             });
             return;
           }
+          if (event.type === 'quotas_changed') {
+            yield* publicBus.publish({
+              ...nextRuntimeEventEnvelope(),
+              type: 'quotas_changed',
+              payload: { harnesses: [...event.harnesses] },
+            });
+            return;
+          }
+          if (event.type === 'client_settings_changed') {
+            yield* publicBus.publish({
+              ...nextRuntimeEventEnvelope(),
+              type: 'client_settings_changed',
+              payload: { theme: event.theme, chatVerbosity: event.chatVerbosity },
+            });
+            return;
+          }
           // No `attention_source_removed` here in any outcome: a PTY process with
           // no owning session names no attention source to remove.
           const terminal = yield* resolveLookup(
@@ -132,7 +154,8 @@ export const RuntimeEventProjection = {
   layer: layerNoDeps.pipe(
     Layer.provide([
       AgentSessionAttentionProjection.layer,
-      AgentSessionInteraction.layer,
+      ControllerRegistry.layer,
+      FluidcastSessions.layer,
       AgentSessionRepository.layer,
       InternalEvents.layer,
       RuntimeEvents.layer,
@@ -200,7 +223,8 @@ const publishAgentSessionChanged = Effect.fnUntraced(function* (
   publicBus: RuntimeEvents['Service'],
   surfaces: SurfaceRepository['Service'],
   attention: AgentSessionAttentionProjection['Service'],
-  interaction: AgentSessionInteraction['Service'],
+  registry: ControllerRegistry['Service'],
+  fluidcast: FluidcastSessions['Service'],
   agent: AgentSessionRow,
 ) {
   const placement = yield* resolveLookup(
@@ -212,7 +236,8 @@ const publishAgentSessionChanged = Effect.fnUntraced(function* (
     yield* publishAttentionSourceRemoved(publicBus, { kind: 'agent_session', id: agent.id });
     return;
   }
-  const state = deriveAgentSessionState(agent, interaction.control(agent.id));
+  const control = yield* readAgentControl(registry, fluidcast, agent);
+  const state = deriveAgentSessionState(agent, control);
   const attentionState = yield* attention.agentSessionAttention(agent);
   yield* publicBus.publish({
     ...nextRuntimeEventEnvelope(),
