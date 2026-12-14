@@ -31,11 +31,6 @@ export const activePaneBySurfaceAtom = Atom.make<Readonly<Record<number, number>
   Atom.keepAlive,
 );
 
-/** Most-recently-used surface ids per worktree id (front = most recent). */
-export const surfaceMruByWorktreeAtom = Atom.make<Readonly<Record<number, readonly number[]>>>(
-  {},
-).pipe(Atom.keepAlive);
-
 /** Most-recently-used pane ids per surface id (front = most recent). */
 export const paneMruBySurfaceAtom = Atom.make<Readonly<Record<number, readonly number[]>>>({}).pipe(
   Atom.keepAlive,
@@ -76,15 +71,10 @@ export function selectMissingProject(registry: Registry, projectId: number): voi
 }
 
 export function setActiveSurface(registry: Registry, worktreeId: number, surfaceId: number): void {
-  Atom.batch(() => {
-    registry.update(activeSurfaceByWorktreeAtom, (current) => ({
-      ...current,
-      [worktreeId]: surfaceId,
-    }));
-    registry.update(surfaceMruByWorktreeAtom, (current) =>
-      promoteMru(current, worktreeId, surfaceId),
-    );
-  });
+  registry.update(activeSurfaceByWorktreeAtom, (current) => ({
+    ...current,
+    [worktreeId]: surfaceId,
+  }));
 }
 
 export function setActivePane(registry: Registry, surfaceId: number, paneId: number): void {
@@ -94,20 +84,15 @@ export function setActivePane(registry: Registry, surfaceId: number, paneId: num
   });
 }
 
-/** Forgets the worktree's active surface (only while it is still `surfaceId`) and prunes its MRU entry. */
+/** Forgets the worktree's active surface (only while it is still `surfaceId`). */
 export function forgetSurface(registry: Registry, worktreeId: number, surfaceId: number): void {
-  Atom.batch(() => {
-    registry.update(activeSurfaceByWorktreeAtom, (current) => {
-      if (current[worktreeId] !== surfaceId) {
-        return current;
-      }
-      const next = { ...current };
-      delete next[worktreeId];
-      return next;
-    });
-    registry.update(surfaceMruByWorktreeAtom, (current) =>
-      pruneMru(current, worktreeId, surfaceId),
-    );
+  registry.update(activeSurfaceByWorktreeAtom, (current) => {
+    if (current[worktreeId] !== surfaceId) {
+      return current;
+    }
+    const next = { ...current };
+    delete next[worktreeId];
+    return next;
   });
 }
 

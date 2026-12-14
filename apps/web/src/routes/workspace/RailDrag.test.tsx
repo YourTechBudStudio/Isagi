@@ -57,9 +57,9 @@ const project = {
 } as const;
 
 describe('drag preview bodies', () => {
-  it('carries a worktree row on one line, with its collapsed stack, without its button or menu', () => {
+  it('carries a git worktree row on one line with a git icon, without its button or menu', () => {
     const markup = renderToStaticMarkup(
-      <WorktreeRowBody worktree={worktree} active={false} stack={[{ id: 1211, tool: 'pi' }]} />,
+      <WorktreeRowBody projectKind="git" worktree={worktree} active={false} />,
     );
 
     assert.match(markup, /rail drag reordering/);
@@ -67,48 +67,34 @@ describe('drag preview bodies', () => {
     // that (the title already names the branch). Neither may come back here.
     assert.doesNotMatch(markup, /\/work\/\.isagi\/wt\/rail-drag/);
     assert.doesNotMatch(markup, / · /);
-    // A collapsed worktree carries its tools in the left slot and wears the
-    // corner attention badge when active (hidden while idle).
-    assert.match(markup, /data-worktree-stack="shown"/);
-    assert.match(markup, /data-worktree-dot="folded"/);
-    assert.match(markup, /data-tool="pi"/);
+    assert.match(markup, /data-worktree-icon="git"/);
+    assert.doesNotMatch(markup, /data-attention-badge/);
+    assert.doesNotMatch(markup, /data-icon-stack/);
     assert.doesNotMatch(markup, /<button/);
   });
 
-  it('folds the worktree stack away to reveal the spine dot when expanded', () => {
+  it('shows a folder icon for folder projects and a corner attention badge when collapsed and non-idle', () => {
     const markup = renderToStaticMarkup(
       <WorktreeRowBody
-        worktree={{ ...worktree, attention: 'working' }}
-        active
-        stack={[{ id: 1211, tool: 'pi' }]}
-      />,
-    );
-    assert.match(markup, /data-worktree-stack="folded"/);
-    const dotSlot = markup.match(/data-worktree-dot="shown"[^>]*>([\s\S]*?)<\/span><\/span>/);
-    assert.ok(dotSlot, 'expected visible inline dot slot');
-    assert.match(dotSlot[0], /aria-label="Working"/);
-    assert.doesNotMatch(dotSlot[0], /data-attention-badge/);
-  });
-
-  it('shows the corner attention badge on a collapsed worktree when waiting or working', () => {
-    const markup = renderToStaticMarkup(
-      <WorktreeRowBody
+        projectKind="folder"
         worktree={{ ...worktree, attention: 'waiting' }}
         active={false}
-        stack={[{ id: 1211, tool: 'pi' }]}
       />,
     );
-    assert.match(markup, /data-worktree-stack="shown"/);
+
+    assert.match(markup, /data-worktree-icon="folder"/);
     assert.match(markup, /data-attention-badge="waiting"/);
+    assert.match(markup, /mask-image:radial-gradient/);
   });
 
-  it('leaves a worktree with no surfaces with only the inline dot', () => {
+  it('keeps the container icon and hides the worktree corner badge while expanded', () => {
     const markup = renderToStaticMarkup(
-      <WorktreeRowBody worktree={worktree} active={false} stack={[]} />,
+      <WorktreeRowBody projectKind="git" worktree={{ ...worktree, attention: 'working' }} active />,
     );
-    assert.doesNotMatch(markup, /data-worktree-stack/);
-    assert.doesNotMatch(markup, /data-tool="empty"/);
-    assert.match(markup, /aria-label="Idle"/);
+
+    assert.match(markup, /data-worktree-icon="git"/);
+    assert.doesNotMatch(markup, /data-attention-badge/);
+    assert.doesNotMatch(markup, /mask-image/);
   });
 
   it('carries a surface row without the selected tilt or beacon', () => {

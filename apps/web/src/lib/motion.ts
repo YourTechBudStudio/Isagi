@@ -57,18 +57,8 @@ export const CRAFT_SETTLE = {
 } as const;
 
 /**
- * Bounded craft micro-spring easing for small tactile objects (icon tiles,
- * collapsed stack peeks, active surface icon tilt). Never applies to panels,
- * modals, drawers or layout transitions. Mirrors `--ease-craft` in `styles.css`.
+ * Bounded craft micro-spring easing for small tactile objects (icon tiles and
+ * active surface icon tilt). Never applies to panels, modals, drawers or layout
+ * transitions. Mirrors `--ease-craft` in `styles.css`.
  */
 export const EASE_CRAFT: [number, number, number, number] = [0.22, 1.12, 0.36, 1];
-
-/**
- * A collapsed worktree's icon stack: folds gently down and out on expand,
- * springs back in on collapse with a small bounded overshoot.
- */
-export const worktreeStackFoldTransition: Transition = {
-  scale: { duration: 0.42, ease: EASE_CRAFT },
-  y: { duration: 0.42, ease: EASE_CRAFT },
-  opacity: { duration: 0.26, ease: EASE_EXPO },
-};

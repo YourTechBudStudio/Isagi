@@ -1,6 +1,6 @@
 import type { AgentHarness, SurfacePaneSession, SurfacePaneSummary } from '@isagi/shared/contracts';
 
-import type { Surface, Worktree } from './types.js';
+import type { Surface } from './types.js';
 
 /** Canonical tool identity for pane icons and rail stacks. */
 export type ToolIconId = AgentHarness | 'terminal' | 'code_server';
@@ -41,14 +41,6 @@ export function paneToolIconId(
 export interface SurfaceStackOptions {
   readonly paneMru?: readonly number[] | undefined;
   readonly activePaneOverride?: number | null | undefined;
-  readonly max?: number | undefined;
-}
-
-export interface WorktreeStackOptions {
-  readonly surfaceMru?: readonly number[] | undefined;
-  readonly paneMruBySurface?: Readonly<Record<number, readonly number[]>> | undefined;
-  readonly activePaneBySurface?: Readonly<Record<number, number>> | undefined;
-  readonly activeSurfaceOverride?: number | null | undefined;
   readonly max?: number | undefined;
 }
 
@@ -93,62 +85,6 @@ export function surfaceStackItems(
   }
   for (const pane of surface.panes) {
     pushPane(pane.id);
-  }
-  return items;
-}
-
-/**
- * Derives up to `max` tool tiles for a collapsed worktree by ordering its surfaces
- * (active surface override or persisted `activeSurfaceId`, then `surfaceMru`, then snapshot order)
- * and flattening each surface's MRU-ordered panes until `max` is reached.
- */
-export function worktreeStackItems(
-  worktree: Pick<Worktree, 'activeSurfaceId' | 'surfaces'>,
-  options: WorktreeStackOptions = {},
-): readonly StackItem[] {
-  const max = options.max ?? 3;
-  if (max <= 0 || worktree.surfaces.length === 0) {
-    return [];
-  }
-  const surfaceById = new Map(worktree.surfaces.map((surface) => [surface.id, surface]));
-  const seenSurfaces = new Set<number>();
-  const orderedSurfaces: Surface[] = [];
-
-  const pushSurface = (surfaceId: number | null | undefined) => {
-    if (surfaceId === null || surfaceId === undefined || seenSurfaces.has(surfaceId)) {
-      return;
-    }
-    const surface = surfaceById.get(surfaceId);
-    if (!surface) {
-      return;
-    }
-    seenSurfaces.add(surfaceId);
-    orderedSurfaces.push(surface);
-  };
-
-  pushSurface(options.activeSurfaceOverride ?? worktree.activeSurfaceId);
-  if (options.surfaceMru) {
-    for (const surfaceId of options.surfaceMru) {
-      pushSurface(surfaceId);
-    }
-  }
-  for (const surface of worktree.surfaces) {
-    pushSurface(surface.id);
-  }
-
-  const items: StackItem[] = [];
-  for (const surface of orderedSurfaces) {
-    const remaining = max - items.length;
-    if (remaining <= 0) {
-      break;
-    }
-    items.push(
-      ...surfaceStackItems(surface, {
-        paneMru: options.paneMruBySurface?.[surface.id],
-        activePaneOverride: options.activePaneBySurface?.[surface.id],
-        max: remaining,
-      }),
-    );
   }
   return items;
 }

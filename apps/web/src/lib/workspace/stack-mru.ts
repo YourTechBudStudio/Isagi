@@ -1,21 +1,14 @@
 import { useAtomValue } from '@effect/atom-react';
 import type { AtomRegistry } from 'effect/reactivity';
 
-import {
-  activePaneBySurfaceAtom,
-  activeSurfaceByWorktreeAtom,
-  paneMruBySurfaceAtom,
-  surfaceMruByWorktreeAtom,
-} from './store.js';
-import { surfaceStackItems, worktreeStackItems, type StackItem } from './surface-presentation.js';
-import type { Surface, Worktree } from './types.js';
+import { activePaneBySurfaceAtom, paneMruBySurfaceAtom } from './store.js';
+import { surfaceStackItems, type StackItem } from './surface-presentation.js';
+import type { Surface } from './types.js';
 
-/** The in-memory recency every icon stack orders its cards by. */
+/** The in-memory recency every surface icon stack orders its cards by. */
 export interface StackRecency {
   readonly activePaneBySurface: Readonly<Record<number, number>>;
   readonly paneMruBySurface: Readonly<Record<number, readonly number[]>>;
-  readonly activeSurfaceByWorktree: Readonly<Record<number, number>>;
-  readonly surfaceMruByWorktree: Readonly<Record<number, readonly number[]>>;
 }
 
 /** Subscribes to stack recency, so a focus change re-orders every stack that shows it. */
@@ -23,8 +16,6 @@ export function useStackRecency(): StackRecency {
   return {
     activePaneBySurface: useAtomValue(activePaneBySurfaceAtom),
     paneMruBySurface: useAtomValue(paneMruBySurfaceAtom),
-    activeSurfaceByWorktree: useAtomValue(activeSurfaceByWorktreeAtom),
-    surfaceMruByWorktree: useAtomValue(surfaceMruByWorktreeAtom),
   };
 }
 
@@ -33,8 +24,6 @@ export function readStackRecency(registry: AtomRegistry.AtomRegistry): StackRece
   return {
     activePaneBySurface: registry.get(activePaneBySurfaceAtom),
     paneMruBySurface: registry.get(paneMruBySurfaceAtom),
-    activeSurfaceByWorktree: registry.get(activeSurfaceByWorktreeAtom),
-    surfaceMruByWorktree: registry.get(surfaceMruByWorktreeAtom),
   };
 }
 
@@ -45,17 +34,5 @@ export function surfaceStack(
   return surfaceStackItems(surface, {
     paneMru: recency.paneMruBySurface[surface.id],
     activePaneOverride: recency.activePaneBySurface[surface.id],
-  });
-}
-
-export function worktreeStack(
-  worktree: Pick<Worktree, 'id' | 'activeSurfaceId' | 'surfaces'>,
-  recency: StackRecency,
-): readonly StackItem[] {
-  return worktreeStackItems(worktree, {
-    surfaceMru: recency.surfaceMruByWorktree[worktree.id],
-    paneMruBySurface: recency.paneMruBySurface,
-    activePaneBySurface: recency.activePaneBySurface,
-    activeSurfaceOverride: recency.activeSurfaceByWorktree[worktree.id],
   });
 }

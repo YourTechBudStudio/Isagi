@@ -6,7 +6,7 @@ import { TOOL_LABELS, type StackItem } from '../lib/workspace/surface-presentati
 import type { AttentionState } from '../lib/workspace/types.js';
 import { AttentionDot } from './AttentionDot.js';
 import {
-  attentionBadgeCutout,
+  attentionBadgeMaskStyle,
   cardMotion,
   poseTransform,
   STACK_MAX,
@@ -26,12 +26,12 @@ const SLOT_CLASS = {
 } as const;
 
 /**
- * A surface's (or a collapsed worktree's) tools as up to three stacked tiles:
- * the most recently used in front, the rest fanning up and to the right behind
- * it. Cards are keyed by pane id, so promoting a pane moves the same card to the
- * front with the Crisp Spring Settle instead of remounting it. The first render
- * never animates; neither does a static stack (`animated={false}`) or a user who
- * prefers reduced motion — those snap straight to the resting poses.
+ * A surface's tools as up to three stacked tiles: the most recently used in
+ * front, the rest fanning up and to the right behind it. Cards are keyed by
+ * pane id, so promoting a pane moves the same card to the front with the Crisp
+ * Spring Settle instead of remounting it. The first render never animates;
+ * neither does a static stack (`animated={false}`) or a user who prefers
+ * reduced motion — those snap straight to the resting poses.
  *
  * With `showAttentionBadge`, a non-idle `attention` pins a corner badge to the
  * bottom right and cuts a ring-shaped hole out of the cards beneath it.
@@ -86,15 +86,9 @@ export function IconStack({
     }
   }, [orderKey, animated, reducedMotion]);
 
-  const cutout = badged ? attentionBadgeCutout(LAYER_BLEED) : undefined;
   const layerStyle: CSSProperties = {
     inset: -LAYER_BLEED,
-    ...(cutout && {
-      maskImage: cutout,
-      WebkitMaskImage: cutout,
-      maskRepeat: 'no-repeat',
-      WebkitMaskRepeat: 'no-repeat',
-    }),
+    ...(badged ? attentionBadgeMaskStyle(LAYER_BLEED) : undefined),
   };
 
   return (
