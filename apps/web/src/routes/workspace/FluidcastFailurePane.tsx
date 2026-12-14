@@ -18,6 +18,7 @@ import {
   setPaneInteraction,
   useInteractionSwitchPending,
 } from '../../lib/fluidcast/commits.js';
+import { failureDetail } from '../../lib/fluidcast/failure-detail.js';
 import { useAppRun } from '../../lib/state/registry.js';
 import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
@@ -160,15 +161,4 @@ export function FluidcastFailurePane({
       )}
     </PaneFrame>
   );
-}
-
-function failureDetail(failure: FluidcastHandoffFailure): string {
-  switch (failure.code) {
-    case 'fluidcast_session_unreadable':
-    case 'fluidcast_start_failed':
-      return failure.reason;
-    case 'terminal_stop_failed':
-    case 'fluidcast_preparation_failed':
-      return failure.diagnostic;
-  }
 }

@@ -1,14 +1,12 @@
 import '@yourtechbudstudio/fluidcast-react/styles.css';
 import { useAtomValue } from '@effect/atom-react';
 import { FluidcastPlayer } from '@yourtechbudstudio/fluidcast-react';
-import { Mic } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
 import { PaneActionCluster } from '../../components/PaneActionCluster.js';
 import { fluidcastCopy, ptyCopy } from '../../copy/index.js';
-import { useInteractionSwitchPending } from '../../lib/fluidcast/commits.js';
 import { fluidcastConnection } from '../../lib/fluidcast/connection.js';
 import { fluidcastPendingPausesAtom } from '../../lib/fluidcast/pending-pauses.js';
 import { runtimeUrlAtom } from '../../lib/runtime/runtime-url.js';
@@ -17,6 +15,7 @@ import { reassertActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import { NO_EXIT } from '../../lib/workspace/pane-session/presentation.js';
 import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
+import { useAgentPaneLeadingActions } from './agentPaneActions.js';
 import { PaneFrame } from './PaneFrame.js';
 import { usePaneChromeActions } from './usePaneChromeActions.js';
 import { usePaneMenu } from './usePaneMenu.js';
@@ -70,7 +69,7 @@ export function FluidcastPane({
     paneId: pane.id,
   });
   const withPaneMenu = usePaneMenu(chrome, true);
-  const switchPending = useInteractionSwitchPending(pane.id);
+  const leadingActions = useAgentPaneLeadingActions(pane.id, agentSession.interaction, chrome);
   const selectPaneAttention = useCallback(
     (sourcesByKey: Parameters<typeof attentionForPane>[0]) =>
       attentionForPane(sourcesByKey, pane.id),
@@ -113,13 +112,7 @@ export function FluidcastPane({
       // place for split, delete and the toggle, although it overlaps the player's dock when shown.
       cluster={
         <PaneActionCluster
-          leadingAction={{
-            label: fluidcastCopy.toggle.toTerminal,
-            icon: <Mic size={13} />,
-            pressed: true,
-            pending: switchPending,
-            onClick: chrome.onToggleInteraction,
-          }}
+          leadingActions={leadingActions}
           onSplitRight={chrome.onSplitRight}
           onSplitDown={chrome.onSplitDown}
           onDelete={() => chrome.onDelete('pane')}

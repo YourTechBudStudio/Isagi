@@ -289,7 +289,8 @@ function isPaneTargetedSurfaceCommand(commandId: string) {
     commandId === 'delete-active-pane' ||
     commandId === 'split-pane-right' ||
     commandId === 'split-pane-down' ||
-    commandId === 'toggle-pane-interaction'
+    commandId === 'toggle-pane-interaction' ||
+    commandId === 'toggle-pane-interface'
   );
 }
 

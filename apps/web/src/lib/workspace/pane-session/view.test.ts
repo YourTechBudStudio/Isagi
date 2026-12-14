@@ -50,7 +50,7 @@ function agentSession(overrides: {
     harnessSessionId: overrides.harnessSessionId ?? null,
     statusReason: null,
     recoveryAction: overrides.recoveryAction,
-    interaction: { mode: 'terminal', generation: 0, fluidcast: 'unavailable' },
+    interaction: { mode: 'terminal', generation: 0, fluidcast: 'unavailable', guiSupported: false },
     newline: '\n',
     status: overrides.status,
     processIncarnation: null,
@@ -498,7 +498,7 @@ describe('ptyPaneSession', () => {
 describe('claimInputForSession', () => {
   const session: PtyPaneSession = {
     ...agentSession({ status: 'running', recoveryAction: 'connect_existing' }),
-    interaction: { mode: 'terminal', generation: 6, fluidcast: 'unavailable' },
+    interaction: { mode: 'terminal', generation: 6, fluidcast: 'unavailable', guiSupported: false },
   } as PtyPaneSession;
 
   it('names the interaction generation an agent claim was made under', () => {

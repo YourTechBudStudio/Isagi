@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+/* The Chat UI's component classes; its tokens and keyframes follow below. */
+@import './controllers/gui/gui.css';
 
 /* Self-hosted fonts (desktop app — no CDN dependency). */
 @import '@fontsource-variable/sora';
@@ -448,4 +450,222 @@ body::after {
   background-clip: padding-box;
   border: 3px solid transparent;
   border-radius: 999px;
+}
+
+/* ── Chat UI ──────────────────────────────────────────────────────────────
+   The glow tokens the composer deck and tool sweep share with Fluidcast's
+   worker: --fc-activity follows the pane's attention (working violet,
+   waiting cyan), registered so it transitions as a colour. Component classes
+   are in controllers/gui/gui.css. */
+@property --fc-activity {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+.gui-pane {
+  --fc-activity: transparent;
+  --fc-glow-tint: 55%;
+  --fc-glow-core: 70%;
+  /* The transcript's reading column and the deck share one measure. */
+  --chat-measure: 820px;
+  --chat-deck-measure: 784px;
+}
+:root[data-theme='light'] .gui-pane {
+  --fc-glow-tint: 45%;
+  --fc-glow-core: 20%;
+}
+.gui-pane[data-state='working'] {
+  --fc-activity: var(--color-working);
+}
+.gui-pane[data-state='waiting'] {
+  --fc-activity: var(--color-waiting);
+}
+
+@keyframes chat-breathe {
+  0%,
+  100% {
+    opacity: 0.38;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes chat-prompt-land {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes chat-fc-worker-drift {
+  from {
+    background-position-x: -8%;
+  }
+  to {
+    background-position-x: 108%;
+  }
+}
+@keyframes chat-fc-worker-sweep {
+  from {
+    background-position-x: -30%;
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  to {
+    background-position-x: 130%;
+    opacity: 0;
+  }
+}
+@keyframes chat-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes chat-craft-pop {
+  0% {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes chat-shimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+@keyframes chat-conveyor-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes chat-sweep-ltr {
+  0% {
+    -webkit-mask-position: 100% 0;
+    mask-position: 100% 0;
+    opacity: 0.25;
+  }
+  100% {
+    -webkit-mask-position: 0% 0;
+    mask-position: 0% 0;
+    opacity: 1;
+  }
+}
+@keyframes chat-ring-turn {
+  from {
+    transform: rotate(-90deg);
+  }
+  to {
+    transform: rotate(270deg);
+  }
+}
+@keyframes chat-ring-draw {
+  from {
+    stroke-dashoffset: 43.98;
+  }
+  to {
+    stroke-dashoffset: var(--ring-offset);
+  }
+}
+@keyframes chat-ring-land {
+  0% {
+    scale: 1;
+  }
+  60% {
+    scale: 1.07;
+  }
+  100% {
+    scale: 1;
+  }
+}
+@keyframes chat-bar-rise {
+  0% {
+    transform: scaleY(0.15);
+  }
+  70% {
+    transform: scaleY(1.06);
+  }
+  100% {
+    transform: scaleY(1);
+  }
+}
+@keyframes chat-name-roll {
+  from {
+    transform: translateY(70%);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes chat-dot-pop {
+  0% {
+    scale: 0.35;
+  }
+  65% {
+    scale: 1.18;
+  }
+  100% {
+    scale: 1;
+  }
+}
+@keyframes chat-dot-halo {
+  from {
+    opacity: 0.55;
+    scale: 1;
+  }
+  to {
+    opacity: 0;
+    scale: 2.6;
+  }
+}
+@keyframes chat-q-load {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/* Without motion, the chat keeps its states but drops every travel: no
+   shimmer sweep, no breathing, no glow drift. */
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane *,
+  .gui-pane *::before,
+  .gui-pane *::after,
+  .quota-strip *,
+  .quota-pop * {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
 }

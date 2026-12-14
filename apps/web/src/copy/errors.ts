@@ -18,6 +18,7 @@ import type {
   WorktreeSetupRejectionReason,
 } from '@isagi/shared/contracts';
 
+import { guiErrorCodeCopy } from './chat.js';
 import { editorAttemptFailureCopy } from './editor.js';
 import { workflowLoadFailureReasonCopyOrFallback } from './workflows.js';
 
@@ -232,6 +233,7 @@ const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
   agent_interaction_changed: {
     summary: 'This agent changed before the switch reached it. Try again.',
   },
+  ...guiErrorCodeCopy,
   session_launch_rejected: {
     summary: "Couldn't start a session there.",
     byReason: {

@@ -51,6 +51,8 @@ function snapshotWith(
       harness,
       availability: availability[harness] ?? 'available',
       policy: policyValue[harness],
+      interface: 'terminal' as const,
+      chatUi: { supported: false, protocolLabel: null },
       launch: policyValue[harness].enabled
         ? { status: 'launchable' }
         : { status: 'blocked', reason: 'harness_disabled' },

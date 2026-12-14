@@ -74,6 +74,7 @@ const clientSettings = {
     },
   },
   appearance: { theme: 'light' },
+  chat: { verbosity: 'medium' },
 } satisfies ClientSettingsOutput;
 
 test.afterEach(() => {

@@ -1,5 +1,5 @@
 import { useAtomValue } from '@effect/atom-react';
-import { Bot, CircleDashed, CirclePlus, Mic, RotateCw, TriangleAlert } from 'lucide-react';
+import { Bot, CircleDashed, CirclePlus, RotateCw, TriangleAlert } from 'lucide-react';
 import { useCallback, useMemo, useRef, type ReactElement, type ReactNode } from 'react';
 
 import type {
@@ -11,13 +11,7 @@ import type {
 
 import { Button } from '../../components/Button.js';
 import { PaneActionCluster } from '../../components/PaneActionCluster.js';
-import {
-  agentSessionCopy,
-  fluidcastCopy,
-  ptyCopy,
-  type PaneRestorePrompt,
-} from '../../copy/index.js';
-import { useInteractionSwitchPending } from '../../lib/fluidcast/commits.js';
+import { agentSessionCopy, ptyCopy, type PaneRestorePrompt } from '../../copy/index.js';
 import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import {
@@ -27,6 +21,7 @@ import {
 import { ptyPaneSession, type PaneView } from '../../lib/workspace/pane-session/view.js';
 import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
 import type { TerminalPresentationController } from '../../lib/workspace/terminal-presentation/controller.js';
+import { useAgentPaneLeadingActions } from './agentPaneActions.js';
 import { BlockedPanePrompt } from './BlockedPanePrompt.js';
 import { PaneFrame } from './PaneFrame.js';
 import { PanePrompt } from './PanePrompt.js';
@@ -94,13 +89,15 @@ export function PtyPane({
   const { locked: actionsLocked, onSplitRight, onSplitDown, onDelete } = chrome;
   const sharedPaneActions = paneHasSharedActions(view.kind);
   const withPaneMenu = usePaneMenu(chrome, sharedPaneActions);
-  const switchPending = useInteractionSwitchPending(pane.id);
-  // Offered only where a switch can start: a terminal-mode agent the runtime reports Fluidcast
-  // available for. The runtime still decides at the switch.
-  const canSwitchToFluidcast =
-    session?.kind === 'agent_session' &&
-    session.interaction.mode === 'terminal' &&
-    session.interaction.fluidcast === 'available';
+  // Offered only where a switch can start: a terminal-mode agent whose harness has a Chat UI, or
+  // that the runtime reports Fluidcast available for. The runtime still decides at the switch.
+  const leadingActions = useAgentPaneLeadingActions(
+    pane.id,
+    session?.kind === 'agent_session' && session.interaction.mode === 'terminal'
+      ? session.interaction
+      : null,
+    chrome,
+  );
 
   const prompt = panePromptFor(view, {
     session,
@@ -131,17 +128,7 @@ export function PtyPane({
       cluster={
         sharedPaneActions ? (
           <PaneActionCluster
-            leadingAction={
-              canSwitchToFluidcast
-                ? {
-                    label: fluidcastCopy.toggle.toFluidcast,
-                    icon: <Mic size={13} />,
-                    pressed: false,
-                    pending: switchPending,
-                    onClick: chrome.onToggleInteraction,
-                  }
-                : undefined
-            }
+            leadingActions={leadingActions}
             onSplitRight={onSplitRight}
             onSplitDown={onSplitDown}
             onDelete={() => onDelete('pane')}

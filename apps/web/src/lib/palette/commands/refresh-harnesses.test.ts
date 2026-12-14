@@ -233,6 +233,8 @@ function entry(
     harness,
     availability: blocked === 'harness_missing' ? 'missing' : 'available',
     policy: { enabled: blocked !== 'harness_disabled', installIsagiDocs: false },
+    interface: 'terminal',
+    chatUi: { supported: false, protocolLabel: null },
     launch: blocked ? { status: 'blocked', reason: blocked } : { status: 'launchable' },
   };
 }

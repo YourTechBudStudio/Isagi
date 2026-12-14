@@ -10,6 +10,8 @@ import {
   type WorktreeCommandsOutput,
 } from '@isagi/shared/contracts';
 
+import { keptStorageAtom } from '../../chat/persisted.js';
+import { memoryStorage } from '../../chat/test-support.js';
 import { keys } from '../../state/keys.js';
 import { appReactivityAtom, runApp } from '../../state/runtime.js';
 import {
@@ -41,6 +43,7 @@ const watchedKeys = [
   keys.commandLog(10, 'other'),
   keys.controlPlane,
   keys.clientSettings,
+  keys.quotas,
   keys.workflowLive,
 ] as const;
 
@@ -377,6 +380,24 @@ const declaredRefreshes = {
     },
     refreshes: [],
   },
+  quotas_changed: {
+    event: {
+      id: 'evt_quotas_changed',
+      type: 'quotas_changed',
+      occurredAt: '2026-06-12T00:00:00.000Z',
+      payload: { harnesses: ['claude'] },
+    },
+    refreshes: [keys.quotas],
+  },
+  client_settings_changed: {
+    event: {
+      id: 'evt_client_settings_changed',
+      type: 'client_settings_changed',
+      occurredAt: '2026-06-12T00:00:00.000Z',
+      payload: { theme: 'dark', chatVerbosity: 'high' },
+    },
+    refreshes: [keys.clientSettings],
+  },
   editor_context_changed: { event: editorContextChangedEvent(), refreshes: [keys.surface(3)] },
   workspace_changed: { event: workspaceChangedEvent(), refreshes: [keys.workspace] },
   focus_requested: {
@@ -394,6 +415,24 @@ const declaredRefreshes = {
     readonly refreshes: readonly string[];
   };
 };
+
+test('a deleted agent session takes its kept Chat UI draft and outbox with it', async (t) => {
+  const storage = memoryStorage();
+  storage.set(
+    'isagi.chat.draft.1',
+    JSON.stringify({ text: 'half typed', skills: [], attachments: [] }),
+  );
+  storage.set('isagi.chat.draft.9', JSON.stringify({ text: 'other', skills: [], attachments: [] }));
+  const { apply } = eventSession(t, { initialValues: [[keptStorageAtom, storage]] });
+  await apply({
+    id: 'evt_deleted',
+    type: 'durable_session_deleted',
+    occurredAt: '2026-06-12T00:00:00.000Z',
+    payload: { kind: 'agent_session', sessionId: 1, worktreeId: 2 },
+  });
+  assert.equal(storage.get('isagi.chat.draft.1'), null);
+  assert.notEqual(storage.get('isagi.chat.draft.9'), null, "another session's draft stays");
+});
 
 test('every runtime event type refreshes exactly its declared resources', async (t) => {
   assert.deepEqual(

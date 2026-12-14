@@ -44,7 +44,9 @@ describe('PaneActionCluster', () => {
   });
 
   const leading = (
-    overrides: Partial<NonNullable<Parameters<typeof PaneActionCluster>[0]['leadingAction']>> = {},
+    overrides: Partial<
+      NonNullable<Parameters<typeof PaneActionCluster>[0]['leadingActions']>[number]
+    > = {},
   ) => ({
     label: 'Switch to Fluidcast',
     icon: <span data-icon="mic" />,
@@ -55,7 +57,7 @@ describe('PaneActionCluster', () => {
   });
 
   it('renders the leading action first, before the split buttons', () => {
-    const markup = render({ ...base, leadingAction: leading() });
+    const markup = render({ ...base, leadingActions: [leading()] });
     const labels = [...markup.matchAll(/aria-label="([^"]+)"/g)].map((match) => match[1]);
 
     assert.deepEqual(labels, [
@@ -67,8 +69,8 @@ describe('PaneActionCluster', () => {
   });
 
   it('marks the leading action as a toggle and lights it while pressed', () => {
-    const unpressed = render({ ...base, leadingAction: leading() });
-    const pressed = render({ ...base, leadingAction: leading({ pressed: true }) });
+    const unpressed = render({ ...base, leadingActions: [leading()] });
+    const pressed = render({ ...base, leadingActions: [leading({ pressed: true })] });
 
     assert.match(unpressed, /aria-pressed="false"/);
     assert.doesNotMatch(unpressed, /border-blue\/30 bg-blue\/10 text-blue/);
@@ -79,7 +81,7 @@ describe('PaneActionCluster', () => {
   });
 
   it('pins visible, goes inert and sweeps neutrally while the leading action runs', () => {
-    const markup = render({ ...base, leadingAction: leading({ pending: true }) });
+    const markup = render({ ...base, leadingActions: [leading({ pending: true })] });
 
     assert.match(markup, /opacity-100/);
     assert.equal(markup.match(/disabled=""/g)?.length, 4);
@@ -88,9 +90,31 @@ describe('PaneActionCluster', () => {
   });
 
   it('goes inert with the rest of the cluster while a delete runs', () => {
-    const markup = render({ ...base, leadingAction: leading(), deletePending: true });
+    const markup = render({ ...base, leadingActions: [leading()], deletePending: true });
 
     assert.equal(markup.match(/disabled=""/g)?.length, 4);
     assert.match(markup, /command-sweep-danger/);
+  });
+
+  it('renders several leading actions in order, and only the pending one stays lit', () => {
+    const markup = render({
+      ...base,
+      leadingActions: [
+        leading({ label: 'Switch to terminal', pending: true }),
+        leading({ label: 'Switch to Fluidcast' }),
+      ],
+    });
+    const labels = [...markup.matchAll(/aria-label="([^"]+)"/g)].map((match) => match[1]);
+
+    assert.deepEqual(labels, [
+      'Switch to terminal',
+      'Switch to Fluidcast',
+      'Split pane right',
+      'Split pane down',
+      'Delete pane',
+    ]);
+    assert.equal(markup.match(/disabled=""/g)?.length, 5);
+    assert.equal(markup.match(/disabled:opacity-40/g)?.length, 4);
+    assert.match(markup, /command-sweep command-sweep-pinned/);
   });
 });

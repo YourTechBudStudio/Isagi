@@ -23,6 +23,7 @@ import { worktreeCommandsAtom } from '../../lib/workspace/queries.js';
 import { branchLabel } from '../../lib/workspace/selectors.js';
 import { openDrawer as openWorkspaceDrawer } from '../../lib/workspace/store.js';
 import { CommandUrlBadge } from './CommandUrlBadge.js';
+import { QuotaPills } from './QuotaPills.js';
 import { ResolvedPortBadge } from './ResolvedPortBadge.js';
 
 type CommandChipItem = CommandSummary & {
@@ -30,8 +31,9 @@ type CommandChipItem = CommandSummary & {
 };
 
 /**
- * The always-on status strip — the worktree's running commands at a glance plus
- * the active branch. Commands sit beside each other (horizontal is cheap).
+ * The Global Status Bar — the worktree's running commands at a glance, the
+ * account-quota pills, and the active branch. It spans the whole window below
+ * the sidebar and work area, and hides in Zen mode. Commands sit beside each other (horizontal is cheap).
  * The label opens the Commands drawer; each command chip opens that command in
  * the drawer. Failed commands stay visible here too.
  *
@@ -126,11 +128,15 @@ export function StatusStrip() {
       {/* The kind is resolved before the label is formatted, never guessed. An
           unknown kind shows nothing rather than falling through to Git
           formatting, which would put `detached` on a folder environment. */}
-      {worktree && projectKind && branchLabel(worktree, projectKind) && (
-        <span className="ml-auto flex-none font-mono text-[11.5px] text-green">
-          {branchLabel(worktree, projectKind)}
-        </span>
-      )}
+      <span className="ml-auto flex flex-none items-center gap-3">
+        {/* Account quotas are global, so they sit in the global bar, left of the branch. */}
+        <QuotaPills />
+        {worktree && projectKind && branchLabel(worktree, projectKind) && (
+          <span className="flex-none font-mono text-[11.5px] text-green">
+            {branchLabel(worktree, projectKind)}
+          </span>
+        )}
+      </span>
 
       {/* One region for the whole strip, outside every badge, so a confirmation
           is announced even though the badge that produced it re-renders. */}

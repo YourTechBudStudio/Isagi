@@ -1,0 +1,2228 @@
+/*
+ * The Chat UI's component styles, ported from the reviewed mock (src/mock/chat/mock-chat.css).
+ * Every pane rule is scoped under .gui-pane, the GUI controller's root; the quota strip and its
+ * popover live in the Global Status Bar and carry their own roots. Tokens, @property and keyframes
+ * are in styles.css, which imports this file. Plain classes, not Tailwind utilities, so the reviewed
+ * motion (grid-collapse transitions, the sweep mask, conveyor exits) stays exact.
+ */
+.gui-pane .shimmer,
+.quota-pop .shimmer {
+  background: linear-gradient(
+    100deg,
+    var(--color-fg-muted) 25%,
+    var(--color-fg) 48%,
+    var(--color-working) 54%,
+    var(--color-fg-muted) 75%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: chat-shimmer 2s linear infinite;
+}
+.gui-pane .sweep-line {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    black 0%,
+    black 38%,
+    transparent 64%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(90deg, black 0%, black 38%, transparent 64%, transparent 100%);
+  -webkit-mask-size: 260% 100%;
+  mask-size: 260% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  animation: chat-sweep-ltr 480ms var(--ease-expo) both;
+}
+
+/* ── Chat Body ─────────────────────────────────────────────────────────── */
+.gui-pane .chat-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-terminal-surface);
+}
+
+.gui-pane .chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 22px 24px 28px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black 0%,
+    black calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 24px), transparent 100%);
+}
+
+.gui-pane .measure {
+  width: 100%;
+  max-width: var(--chat-measure);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.gui-pane .user-band {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: baseline;
+  padding: 9px 12px;
+  margin: 0 -6px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-tint) 4.2%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  animation: chat-prompt-land 280ms var(--ease-expo) both;
+}
+
+.gui-pane .user-band .chev {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-blue);
+  text-align: center;
+  user-select: none;
+}
+
+.gui-pane .user-band .text {
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 1.52;
+  color: var(--color-fg);
+}
+
+.gui-pane .skill-inline {
+  display: inline-flex;
+  padding: 0 6px;
+  margin-right: 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-violet);
+  background: color-mix(in srgb, var(--color-violet) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-violet) 26%, transparent);
+}
+
+/* ── Assistant prose ── */
+.gui-pane .gutter {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: start;
+}
+
+.gui-pane .g-dot {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 24px;
+  text-align: center;
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .g-dot.run {
+  color: var(--color-working);
+  animation: chat-breathe 1.8s var(--ease-expo) infinite;
+}
+
+.gui-pane .g-dot.ok,
+.gui-pane .g-dot.note-ok {
+  color: var(--color-green);
+}
+
+.gui-pane .g-dot.err {
+  color: var(--color-error);
+}
+
+.gui-pane .md {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.66;
+  color: var(--color-fg);
+  min-width: 0;
+}
+
+.gui-pane .md p {
+  margin: 0 0 11px;
+}
+
+.gui-pane .md p:last-child {
+  margin-bottom: 0;
+}
+
+.gui-pane .md h3 {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 14px 0 6px;
+  color: var(--color-fg);
+}
+
+.gui-pane .md ul {
+  margin: 4px 0 11px;
+  padding-left: 20px;
+}
+
+.gui-pane .md li {
+  margin-bottom: 4px;
+}
+
+.gui-pane .md code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+  color: var(--color-cyan);
+}
+
+.gui-pane .md blockquote {
+  margin: 10px 0;
+  padding: 6px 12px;
+  border-left: 2px solid color-mix(in srgb, var(--color-blue) 55%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 5%, transparent);
+  border-radius: 0 6px 6px 0;
+  color: var(--color-fg-muted);
+  font-size: 14px;
+}
+
+.gui-pane .md .code-block {
+  margin: 10px 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 40%, var(--color-canvas));
+  overflow: hidden;
+}
+
+:root[data-theme='light'] .gui-pane .md .code-block {
+  background: color-mix(in srgb, var(--color-canvas) 64%, var(--color-elevated));
+}
+
+.gui-pane .md .code-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 11px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .md .code-block pre {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.58;
+  overflow-x: auto;
+}
+.gui-pane .acc-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-fg-muted);
+  text-align: left;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    border-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .acc-btn:hover {
+  background: color-mix(in srgb, var(--color-tint) 5.5%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 16%, transparent);
+  color: var(--color-fg);
+}
+
+.gui-pane .acc-caret {
+  display: inline-block;
+  font-size: 10.5px;
+  opacity: 0.7;
+  transition: transform var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane [data-open='true'] .acc-caret {
+  transform: rotate(90deg);
+}
+
+/* Ephemeral Thinking line — takes zero permanent space once tools/text start */
+.gui-pane .think-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--duration-ui) var(--ease-expo),
+    opacity var(--duration-ui) var(--ease-expo),
+    margin-top var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .think-slot.collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-top: -20px;
+  pointer-events: none;
+}
+
+.gui-pane .think-inner {
+  overflow: hidden;
+}
+
+.gui-pane .think-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: center;
+  padding: 2px 0;
+}
+
+.gui-pane .think-text {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.gui-pane .think-sec {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .odo {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  line-height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--color-tint) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg);
+  overflow: hidden;
+}
+
+.gui-pane .odo.active {
+  color: var(--color-working);
+  border-color: color-mix(in srgb, var(--color-working) 38%, transparent);
+  background: color-mix(in srgb, var(--color-working) 12%, transparent);
+}
+
+.gui-pane .odo-win {
+  display: inline-block;
+  height: 19px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 18%,
+    black 82%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to bottom, transparent 0%, black 18%, black 82%, transparent 100%);
+}
+
+.gui-pane .odo-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform var(--duration-surface) var(--ease-expo);
+}
+
+.gui-pane .odo-strip span {
+  display: block;
+  height: 19px;
+  line-height: 19px;
+  text-align: center;
+}
+
+.gui-pane .conv-wrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--duration-surface) var(--ease-expo),
+    opacity var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .conv-wrap.folded {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.gui-pane .conv-inner {
+  overflow: hidden;
+}
+
+.gui-pane .conv-list {
+  display: flex;
+  flex-direction: column;
+  padding: 3px 0 3px 12px;
+  margin: 3px 0 0 14px;
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  max-height: 72px;
+  overflow: hidden;
+}
+
+.gui-pane .conv-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  height: 22px;
+  line-height: 22px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--color-fg-muted);
+  animation: chat-conveyor-in 280ms var(--ease-expo) both;
+  transition:
+    opacity 280ms var(--ease-expo),
+    transform 280ms var(--ease-expo),
+    height 280ms var(--ease-expo);
+  overflow: hidden;
+}
+
+.gui-pane .conv-row.leaving {
+  opacity: 0;
+  height: 0;
+  transform: translateY(-10px);
+}
+
+.gui-pane .conv-row.age-2 {
+  opacity: 0.48;
+}
+
+.gui-pane .conv-row.age-1 {
+  opacity: 0.76;
+}
+
+.gui-pane .conv-row.is-err {
+  color: var(--color-error);
+}
+
+.gui-pane .exp-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--duration-surface) var(--ease-expo);
+}
+
+.gui-pane [data-open='true'] .exp-wrap {
+  grid-template-rows: 1fr;
+}
+
+.gui-pane .exp-inner {
+  overflow: hidden;
+}
+
+.gui-pane .exp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 0 2px 10px;
+  margin: 3px 0 0 14px;
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+
+.gui-pane .t-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.gui-pane .t-row {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--color-fg-muted);
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    border-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .t-row:hover {
+  background: color-mix(in srgb, var(--color-tint) 5%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 14%, transparent);
+  color: var(--color-fg);
+}
+
+.gui-pane .t-row.is-err {
+  color: var(--color-error);
+}
+
+.gui-pane .t-row.is-err:hover {
+  background: color-mix(in srgb, var(--color-error) 8%, transparent);
+  border-color: color-mix(in srgb, var(--color-error) 22%, transparent);
+  color: var(--color-error);
+}
+
+.gui-pane .t-caret {
+  display: inline-block;
+  font-size: 9px;
+  opacity: 0.55;
+  flex: none;
+  transition:
+    transform var(--duration-ui) var(--ease-expo),
+    opacity var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .t-row:hover .t-caret,
+.gui-pane .t-item[data-open='true'] .t-caret {
+  opacity: 0.9;
+}
+
+.gui-pane .t-item[data-open='true'] .t-caret {
+  transform: rotate(90deg);
+}
+
+.gui-pane .t-detail-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .t-item[data-open='true'] .t-detail-wrap {
+  grid-template-rows: 1fr;
+}
+
+.gui-pane .t-detail-inner {
+  overflow: hidden;
+}
+
+.gui-pane .t-detail {
+  margin: 3px 0 6px 22px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 30%, var(--color-canvas));
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--color-fg-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+:root[data-theme='light'] .gui-pane .t-detail {
+  background: color-mix(in srgb, var(--color-canvas) 62%, var(--color-elevated));
+}
+
+.gui-pane .t-detail.is-err {
+  border-color: color-mix(in srgb, var(--color-error) 28%, transparent);
+  background: color-mix(in srgb, var(--color-error) 6%, var(--color-canvas));
+}
+
+.gui-pane .t-detail-lbl {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .t-detail pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.gui-pane .diff-del {
+  color: var(--color-error);
+  display: block;
+}
+
+.gui-pane .diff-add {
+  color: var(--color-green);
+  display: block;
+}
+
+.gui-pane[data-verbosity='high'] .medium-only {
+  display: none !important;
+}
+
+.gui-pane[data-verbosity='medium'] .high-only {
+  display: none !important;
+}
+.gui-pane .deck-wrap {
+  width: 100%;
+  max-width: var(--chat-measure);
+  margin: 0 auto;
+  padding: 0 18px 16px;
+  flex: none;
+  position: relative;
+}
+
+.gui-pane .deck-outer {
+  position: relative;
+  border-radius: 13px;
+}
+
+/* The deck's exterior aura, outside the box and in step with --shadow-soft. */
+.gui-pane .deck-aura {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity var(--duration-room) var(--ease-expo);
+}
+
+.gui-pane[data-state='idle'] .deck-aura {
+  opacity: 0;
+}
+
+.gui-pane .deck-aura::before {
+  content: '';
+  position: absolute;
+  inset: -6px -4px -2px -4px;
+  border-radius: 17px;
+  background: radial-gradient(
+      closest-side,
+      color-mix(in srgb, var(--fc-activity) 26%, transparent),
+      transparent
+    )
+    no-repeat;
+  background-size: 46% 36px;
+  background-position: 0% 0%;
+  filter: blur(10px);
+  animation: chat-fc-worker-drift 6.5s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+
+.gui-pane .deck-box {
+  position: relative;
+  z-index: 2;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 82%, var(--color-canvas));
+  box-shadow: var(--shadow-soft);
+  padding: 11px 14px 9px;
+  transition: border-color var(--duration-surface) var(--ease-expo);
+}
+
+.gui-pane[data-state='working'] .deck-box {
+  border-color: color-mix(in srgb, var(--color-working) 40%, transparent);
+}
+
+.gui-pane[data-state='waiting'] .deck-box {
+  border-color: color-mix(in srgb, var(--color-cyan) 44%, transparent);
+}
+
+/* Masked 1px border ring for exterior drift + per-tool sweep */
+.gui-pane .worker-glow-ring {
+  position: absolute;
+  inset: -1px;
+  padding: 1.25px;
+  border-radius: inherit;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(black 0 0) content-box,
+    linear-gradient(black 0 0);
+  mask:
+    linear-gradient(black 0 0) content-box,
+    linear-gradient(black 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 1;
+  transition: opacity var(--duration-room) var(--ease-expo);
+}
+
+.gui-pane[data-state='idle'] .worker-glow-ring {
+  opacity: 0;
+}
+
+.gui-pane .ring-drift {
+  background: radial-gradient(closest-side, var(--fc-activity), transparent) no-repeat;
+  background-size: 36% 44px;
+  background-position: 0% -22px;
+  animation: chat-fc-worker-drift 6.5s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+
+.gui-pane .ring-sweep {
+  background: radial-gradient(
+      closest-side,
+      color-mix(in srgb, var(--color-tint) var(--fc-glow-core), var(--fc-activity)),
+      var(--fc-activity) 45%,
+      transparent
+    )
+    no-repeat;
+  background-size: 24% 32px;
+  background-position: -30% -16px;
+  opacity: 0;
+}
+
+.gui-pane .ring-sweep.fire {
+  animation: chat-fc-worker-sweep 1.5s cubic-bezier(0.33, 0, 0.2, 1) both;
+}
+
+.gui-pane .chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.gui-pane .chip-row:empty {
+  display: none;
+}
+
+.gui-pane .skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1.5px 7px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-violet);
+  background: color-mix(in srgb, var(--color-violet) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-violet) 26%, transparent);
+  animation: chat-craft-pop 240ms var(--ease-craft);
+}
+
+.gui-pane .skill-chip button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  padding: 0;
+}
+
+.gui-pane .input-line {
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+}
+
+.gui-pane .prompt-chev {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-blue);
+  line-height: 24px;
+  user-select: none;
+}
+
+.gui-pane .prompt-ta {
+  flex: 1;
+  min-height: 24px;
+  max-height: 110px;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 24px;
+  padding: 0;
+}
+
+.gui-pane .prompt-ta::placeholder {
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .send-pill {
+  appearance: none;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-blue) 35%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  color: var(--color-blue);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .send-pill:hover {
+  background: var(--color-blue);
+  color: var(--color-on-accent);
+}
+
+/* Icon-only Composer Action Button (Send / Steer / Queue / Skip & Send) */
+.gui-pane .send-icon-btn {
+  position: relative;
+  appearance: none;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--color-blue) 38%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 14%, transparent);
+  color: var(--color-blue);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .send-icon-btn:hover {
+  background: var(--color-blue);
+  color: var(--color-on-accent);
+}
+
+.gui-pane .send-icon-btn[data-mode='steer'] {
+  border-color: color-mix(in srgb, var(--color-cyan) 40%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 13%, transparent);
+  color: var(--color-cyan);
+}
+
+.gui-pane .send-icon-btn[data-mode='steer']:hover {
+  background: var(--color-cyan);
+  color: var(--color-on-accent);
+}
+
+.gui-pane .send-icon-btn[data-mode='queue'] {
+  border-color: color-mix(in srgb, var(--color-amber) 44%, transparent);
+  background: color-mix(in srgb, var(--color-amber) 14%, transparent);
+  color: var(--color-amber);
+}
+
+.gui-pane .send-icon-btn[data-mode='queue']:hover {
+  background: var(--color-amber);
+  color: var(--color-on-accent);
+}
+
+.gui-pane .send-icon-btn[data-mode='skip'] {
+  border-color: color-mix(in srgb, var(--color-line) 28%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .send-icon-btn[data-mode='skip']:hover {
+  border-color: color-mix(in srgb, var(--color-cyan) 42%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 16%, transparent);
+  color: var(--color-cyan);
+}
+
+.gui-pane .send-icon-btn::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  white-space: nowrap;
+  pointer-events: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+  background: var(--color-overlay);
+  box-shadow: var(--shadow-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg);
+  opacity: 0;
+  transform: translateY(3px);
+  transition:
+    opacity var(--duration-micro) var(--ease-expo),
+    transform var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .send-icon-btn:hover::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.gui-pane .footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+}
+
+.gui-pane .ctrl-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.gui-pane .ctrl-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6.5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-fg-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .ctrl-pill:hover,
+.gui-pane .ctrl-pill[aria-expanded='true'] {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6.5%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 20%, transparent);
+}
+
+.gui-pane .ctrl-chev {
+  font-size: 9px;
+  opacity: 0.55;
+  transition: transform var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .ctrl-pill[aria-expanded='true'] .ctrl-chev {
+  transform: rotate(180deg);
+  opacity: 0.9;
+}
+
+.gui-pane .ctrl-sep {
+  width: 1px;
+  height: 12px;
+  background: color-mix(in srgb, var(--color-line) 18%, transparent);
+  margin: 0 2px;
+}
+
+.gui-pane .bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 10px;
+}
+
+.gui-pane .bars i {
+  display: block;
+  width: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--color-line) 32%, transparent);
+  transition: background-color var(--duration-micro);
+}
+
+.gui-pane .bars i:nth-child(1) {
+  height: 4px;
+}
+
+.gui-pane .bars i:nth-child(2) {
+  height: 7px;
+}
+
+.gui-pane .bars i:nth-child(3) {
+  height: 10px;
+}
+
+.gui-pane .bars[data-lvl='low'] i:nth-child(1) {
+  background: var(--color-blue);
+}
+
+.gui-pane .bars[data-lvl='medium'] i:nth-child(1),
+.gui-pane .bars[data-lvl='medium'] i:nth-child(2) {
+  background: var(--color-blue);
+}
+
+.gui-pane .bars[data-lvl='high'] i {
+  background: var(--color-blue);
+}
+
+.gui-pane .bars[data-lvl='max'] i {
+  background: var(--color-violet);
+}
+
+.gui-pane .mode-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-green);
+  flex: none;
+}
+
+.gui-pane .mode-dot[data-tone='plan'] {
+  background: var(--color-blue);
+}
+
+.gui-pane .mode-dot[data-tone='caution'] {
+  background: var(--color-amber);
+}
+
+.gui-pane .mode-dot[data-tone='danger'] {
+  background: var(--color-error);
+}
+
+.gui-pane .ctx-ring {
+  width: 14px;
+  height: 14px;
+  transform: rotate(-90deg);
+  flex: none;
+}
+
+.gui-pane .ctx-ring circle {
+  fill: none;
+  stroke-width: 2.2;
+}
+
+.gui-pane .ctx-ring .track {
+  stroke: color-mix(in srgb, var(--color-line) 24%, transparent);
+}
+
+.gui-pane .ctx-ring .fill {
+  stroke: var(--color-blue);
+  stroke-linecap: round;
+  transition: stroke-dashoffset var(--duration-surface) var(--ease-expo);
+}
+
+/* Upward Footer Popover Menus */
+.gui-pane .ctrl-pop {
+  display: none;
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 35;
+  min-width: 215px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+  background: var(--color-overlay);
+  box-shadow: var(--shadow-lift);
+  padding: 5px;
+  animation: chat-rise-in 170ms var(--ease-expo);
+}
+
+.gui-pane .ctrl-pop.right {
+  left: auto;
+  right: 0;
+  min-width: 256px;
+}
+
+.gui-pane .ctrl-pop.open {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gui-pane .ctrl-pop-head {
+  padding: 4px 8px 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .ctrl-opt {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--color-fg);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .ctrl-opt:hover {
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+
+.gui-pane .ctrl-opt[aria-checked='true'] {
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 28%, transparent);
+}
+
+.gui-pane .ctrl-opt-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gui-pane .ctrl-opt-name {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.gui-pane .ctrl-opt-desc {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .ctrl-opt-check {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-blue);
+  opacity: 0;
+}
+
+.gui-pane .ctrl-opt[aria-checked='true'] .ctrl-opt-check {
+  opacity: 1;
+}
+
+/* Unified Model + Reasoning popover */
+.gui-pane .ctrl-pop.unified {
+  padding: 0;
+  width: 410px;
+  max-width: calc(100vw - 48px);
+  overflow: hidden;
+}
+
+.gui-pane .uni-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr);
+}
+
+.gui-pane .uni-col {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gui-pane .uni-col + .uni-col {
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+}
+
+.gui-pane .uni-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 7px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+}
+
+.gui-pane .uni-search input {
+  width: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+.gui-pane .uni-search input::placeholder {
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .uni-col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 5px 8px 7px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .uni-col-head span {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+  padding: 1px 4.5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 4%, transparent);
+}
+
+/* Inline Slash-Command Card in Chat Stream (e.g. /usage) */
+.gui-pane .cmd-card {
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 62%, var(--color-canvas));
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: chat-rise-in 240ms var(--ease-expo) both;
+}
+
+.gui-pane .cmd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-muted);
+  padding-bottom: 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+}
+
+.gui-pane .cmd-card-head strong {
+  color: var(--color-fg);
+  font-weight: 600;
+}
+
+.gui-pane .cmd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px 16px;
+}
+
+/* Compact Context Breakdown Popover */
+.gui-pane .usage-card {
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.gui-pane .usage-row,
+.quota-pop .usage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gui-pane .usage-lbl,
+.quota-pop .usage-lbl {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .usage-lbl strong,
+.quota-pop .usage-lbl strong {
+  color: var(--color-fg);
+  font-weight: 500;
+}
+
+.gui-pane .usage-bar,
+.quota-pop .usage-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-line) 22%, transparent);
+  overflow: hidden;
+}
+
+.gui-pane .usage-bar i,
+.quota-pop .usage-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-blue);
+}
+
+.gui-pane .usage-bar i.amber,
+.quota-pop .usage-bar i.amber {
+  background: var(--color-amber);
+}
+
+.gui-pane .usage-foot {
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .slash-pop {
+  display: none;
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 26%, transparent);
+  background: var(--color-overlay);
+  box-shadow: var(--shadow-lift);
+  padding: 4px;
+  animation: chat-rise-in 180ms var(--ease-expo);
+}
+
+.gui-pane .slash-pop.open {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gui-pane .slash-opt {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--color-fg);
+  cursor: pointer;
+  text-align: left;
+}
+
+.gui-pane .slash-opt:hover {
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+}
+
+.gui-pane .slash-opt small {
+  color: var(--color-fg-subtle);
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+.gui-pane .pane-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  /* clip, not hidden: focus inside the plan reader must never scroll the split sideways */
+  overflow: clip;
+}
+
+.gui-pane .chat-body {
+  position: relative;
+  min-width: 0;
+}
+
+.gui-pane .pa-toast {
+  position: absolute;
+  right: 14px;
+  bottom: 54px;
+  z-index: 16;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--color-blue) 32%, transparent);
+  background: var(--color-overlay);
+  box-shadow: var(--shadow-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg);
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: all var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .pa-toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.gui-pane[data-narrow='true'] .pa-toast {
+  bottom: 160px;
+  right: 12px;
+}
+
+/* ── Global Status Bar: account-scoped quotas across harnesses (not under .gui-pane) ── */
+.quota-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  position: relative;
+}
+
+.q-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 5.5px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.q-pill:hover,
+.q-pill[aria-expanded='true'] {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6.5%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 18%, transparent);
+}
+
+.q-mini-bar {
+  width: 24px;
+  height: 3.5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-line) 24%, transparent);
+}
+
+.q-mini-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-blue);
+}
+
+.q-mini-bar i.amber {
+  background: var(--color-amber);
+}
+
+.q-mini-bar i.red {
+  background: var(--color-error);
+}
+
+.quota-pop {
+  display: none;
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 45;
+  width: 340px;
+  max-width: calc(100vw - 28px);
+  max-height: 70vh;
+  overflow-y: auto;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+  background: var(--color-overlay);
+  box-shadow: var(--shadow-lift);
+  padding: 8px;
+  animation: chat-rise-in 180ms var(--ease-expo);
+}
+
+.quota-pop.open {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.q-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.q-pop-head span {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--color-fg-subtle);
+}
+
+.q-harness {
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 2.5%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color var(--duration-micro);
+}
+
+.q-harness.focus {
+  border-color: color-mix(in srgb, var(--color-blue) 40%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 6%, transparent);
+}
+
+.q-h-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.q-h-title small {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--color-fg-subtle);
+}
+
+.q-subgrp {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-fg-subtle);
+  margin-top: 2px;
+}
+
+/* The real PaneActionCluster sits bottom-right; in a narrow chat pane it lifts clear of the composer deck. */
+.gui-pane[data-narrow='true'] [data-pane-action-cluster] {
+  bottom: 122px;
+  right: 12px;
+}
+.gui-pane .pa-toast {
+  bottom: 44px;
+  right: 10px;
+}
+
+.gui-pane .shimmer-off,
+.quota-pop .shimmer-off {
+  background: none;
+  color: inherit;
+  animation: none;
+}
+.gui-pane .md a {
+  color: var(--color-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.gui-pane .md strong {
+  font-weight: 600;
+}
+.gui-pane .usage-bar i.red,
+.quota-pop .usage-bar i.red {
+  background: var(--color-error);
+}
+.gui-pane .skill-inline.delivery-steered {
+  color: var(--color-cyan);
+  border-color: color-mix(in srgb, var(--color-cyan) 32%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 10%, transparent);
+}
+.gui-pane .skill-inline.delivery-queued {
+  color: var(--color-amber);
+  border-color: color-mix(in srgb, var(--color-amber) 32%, transparent);
+  background: color-mix(in srgb, var(--color-amber) 10%, transparent);
+}
+.gui-pane .chat-body {
+  flex: 1;
+}
+/* Tailwind preflight strips list markers; the reply's markdown wants them back. */
+.gui-pane .md ul {
+  list-style: disc;
+}
+.gui-pane .md ol {
+  list-style: decimal;
+}
+
+/* ── Context Ring: one full turn in place, fill redraws, then a single settle into the selected pose ── */
+.gui-pane .ctx-pill[aria-expanded='true'] {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 30%, transparent);
+}
+.gui-pane .ctx-pill[aria-expanded='true'] .ctx-ring {
+  animation:
+    chat-ring-turn 640ms var(--ease-expo) both,
+    chat-ring-land var(--duration-craft) var(--ease-craft) 520ms both;
+}
+.gui-pane .ctx-pill[aria-expanded='true'] .ctx-ring .fill {
+  animation: chat-ring-draw 640ms var(--ease-expo) both;
+}
+.gui-pane .ctx-pill[aria-expanded='true'] .ctx-ring .track {
+  stroke: color-mix(in srgb, var(--color-blue) 30%, transparent);
+  transition: stroke var(--duration-ui) var(--ease-expo) 420ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .ctx-pill[aria-expanded='true'] .ctx-ring,
+  .gui-pane .ctx-pill[aria-expanded='true'] .ctx-ring .fill {
+    animation: none;
+  }
+}
+
+/* ── Inline /context card: the used share of the window, with the auto-compact mark ── */
+.gui-pane .ctx-stack {
+  position: relative;
+  display: flex;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+.gui-pane .ctx-stack i {
+  display: block;
+  height: 100%;
+}
+.gui-pane .ctx-stack i + i {
+  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--color-canvas) 70%, transparent);
+}
+.gui-pane .ctx-stack-compact {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  background: color-mix(in srgb, var(--color-amber) 70%, transparent);
+}
+.gui-pane [data-cat='used'] {
+  background: var(--color-blue);
+}
+.gui-pane [data-cat='system'] {
+  background: var(--color-fg-subtle);
+}
+.gui-pane [data-cat='tools'] {
+  background: var(--color-cyan);
+}
+.gui-pane [data-cat='memory'] {
+  background: var(--color-green);
+}
+.gui-pane [data-cat='skills'] {
+  background: var(--color-violet);
+}
+.gui-pane [data-cat='messages'] {
+  background: var(--color-blue);
+}
+.gui-pane [data-cat='free'] {
+  background: color-mix(in srgb, var(--color-line) 32%, transparent);
+}
+.gui-pane .ctx-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 5px 16px;
+}
+.gui-pane .ctx-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+}
+.gui-pane .ctx-legend-row i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex: none;
+}
+.gui-pane .ctx-legend-row strong {
+  margin-left: auto;
+  font-weight: 500;
+  color: var(--color-fg);
+}
+
+.gui-pane .mode-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.gui-pane .mode-head span {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--color-fg-subtle);
+  opacity: 0.8;
+}
+.gui-pane .mode-default {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 400;
+  color: var(--color-fg-subtle);
+  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+}
+.gui-pane .ctrl-pop.mode-pop {
+  min-width: 280px;
+}
+
+/* ── Model pill: bars rise in sequence on open and on a pick; a new model name rolls up into place ── */
+.gui-pane .model-pill[aria-expanded='true'] {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 30%, transparent);
+}
+.gui-pane .bars.rise i {
+  transform-origin: bottom;
+  animation: chat-bar-rise 360ms var(--ease-expo) both;
+}
+.gui-pane .bars.rise i:nth-child(2) {
+  animation-delay: 60ms;
+}
+.gui-pane .bars.rise i:nth-child(3) {
+  animation-delay: 120ms;
+}
+.gui-pane .model-name-clip {
+  display: inline-flex;
+  overflow: hidden;
+}
+.gui-pane .model-name {
+  display: inline-block;
+}
+.gui-pane .model-name.roll {
+  animation: chat-name-roll 280ms var(--ease-expo) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .bars.rise i,
+  .gui-pane .model-name.roll {
+    animation: none;
+  }
+}
+
+/* ── Mode pill: the dot pops once and sends out a single halo in its own tone; a new label rolls up ── */
+.gui-pane .mode-pill[aria-expanded='true'] {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 30%, transparent);
+}
+.gui-pane .mode-dot {
+  position: relative;
+  transition: background-color var(--duration-ui) var(--ease-expo);
+}
+.gui-pane .mode-dot.pop {
+  animation: chat-dot-pop 380ms var(--ease-expo) both;
+}
+.gui-pane .mode-dot.pop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  animation: chat-dot-halo 560ms var(--ease-expo) 80ms both;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .mode-dot.pop,
+  .gui-pane .mode-dot.pop::after {
+    animation: none;
+  }
+  .gui-pane .mode-dot.pop::after {
+    opacity: 0;
+  }
+}
+
+/* ── Approval modes: pending picks, refusals, apply hints ── */
+.gui-pane .mode-when {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-waiting);
+  animation: chat-name-roll 280ms var(--ease-expo) both;
+}
+.gui-pane .mode-pill[data-pending='true'] .mode-dot {
+  background: transparent !important;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.gui-pane .mode-pill[data-pending='true'] .mode-dot[data-tone='safe'] {
+  color: var(--color-green);
+}
+.gui-pane .mode-pill[data-pending='true'] .mode-dot[data-tone='caution'] {
+  color: var(--color-amber);
+}
+.gui-pane .mode-pill[data-pending='true'] .mode-dot[data-tone='danger'] {
+  color: var(--color-error);
+}
+.gui-pane .mode-pill[data-pending='true'] .mode-dot[data-tone='plan'] {
+  color: var(--color-blue);
+}
+.gui-pane .mode-pill[data-plan='true']:not([aria-expanded='true']) {
+  opacity: 0.5;
+}
+.gui-pane .ctrl-opt[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+.gui-pane .ctrl-opt[aria-disabled='true'] .ctrl-opt-name,
+.gui-pane .ctrl-opt[aria-disabled='true'] .mode-dot {
+  opacity: 0.4;
+}
+.gui-pane .ctrl-opt[aria-disabled='true']:hover {
+  background: transparent;
+}
+.gui-pane .ctrl-opt-desc.mode-refused {
+  color: var(--color-amber);
+}
+.gui-pane .ctrl-opt[data-pending='true'] {
+  border-color: color-mix(in srgb, var(--color-waiting) 35%, transparent);
+  border-style: dashed;
+}
+.gui-pane .mode-pending-tag,
+.gui-pane .mode-apply-tag {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 400;
+}
+.gui-pane .mode-pending-tag {
+  color: var(--color-waiting);
+  border: 1px solid color-mix(in srgb, var(--color-waiting) 35%, transparent);
+}
+.gui-pane .mode-apply-tag {
+  color: var(--color-fg-subtle);
+  border: 1px dashed color-mix(in srgb, var(--color-line) 30%, transparent);
+}
+.gui-pane .mode-foot {
+  margin-top: 4px;
+  padding: 7px 8px 3px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+  opacity: 0.85;
+}
+.gui-pane .mode-foot code {
+  color: var(--color-fg-muted);
+}
+
+/* ── Plan chip ── */
+.gui-pane .plan-chip[aria-pressed='true'] {
+  color: var(--color-blue);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 30%, transparent);
+}
+.gui-pane .plan-chip[data-pending='true'] {
+  border-style: dashed;
+}
+.gui-pane .plan-icon.pop {
+  animation: chat-dot-pop 380ms var(--ease-expo) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .plan-icon.pop,
+  .gui-pane .mode-when {
+    animation: none;
+  }
+}
+
+/* ── Transcript notes ── */
+.gui-pane .note-text {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 24px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .note-text.note-ok {
+  font-size: 11.5px;
+  color: var(--color-fg-muted);
+}
+.gui-pane .note-text.note-info {
+  color: var(--color-fg-muted);
+}
+.gui-pane .note-text.note-warn {
+  color: var(--color-amber);
+}
+.gui-pane .g-dot.note-warn {
+  color: var(--color-amber);
+}
+.gui-pane .g-dot.note-info {
+  color: var(--color-blue);
+}
+
+/* ── Quota pill states ── */
+.q-pill[data-quota='unavailable'],
+.q-pill[data-quota='error'] {
+  color: var(--color-fg-subtle);
+}
+.q-pill[data-quota='error'] .q-dash {
+  color: var(--color-amber);
+}
+.q-dash {
+  font-family: var(--font-mono);
+}
+.q-pill[data-quota='stale'] .q-mini-bar,
+.q-pill[data-quota='stale'] > span:nth-child(3) {
+  opacity: 0.5;
+}
+.q-age {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-amber);
+}
+.q-loading {
+  position: relative;
+}
+.q-loading::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-fg-subtle) 60%, transparent);
+  animation: chat-q-load 1.1s var(--ease-expo) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .q-loading::after {
+    animation: none;
+    width: 100%;
+    opacity: 0.4;
+  }
+}
+.q-problem {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px 0 4px;
+  font-size: 12px;
+  color: var(--color-fg-muted);
+}
+.q-problem strong {
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.q-problem[data-quota='error'] strong {
+  color: var(--color-amber);
+}
+.q-problem p {
+  margin: 0;
+  line-height: 1.45;
+}
+.q-problem code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-scrim) 30%, transparent);
+}
+.q-refresh {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+  border: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+.q-refresh:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+.q-stale-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-amber);
+}
+
+/* ── Pasted images ── */
+.gui-pane .image-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 0;
+}
+.gui-pane .image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 4px 6px 4px 4px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 24%, transparent);
+  animation: chat-rise-in 220ms var(--ease-expo) both;
+}
+.gui-pane .image-chip img,
+.gui-pane .image-chip .image-thumb-empty {
+  width: 34px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex: none;
+}
+.gui-pane .image-chip[data-status='uploading'] img {
+  opacity: 0.5;
+}
+.gui-pane .image-chip[data-status='too-large'],
+.gui-pane .image-chip[data-status='invalid'] {
+  border-color: color-mix(in srgb, var(--color-error) 40%, transparent);
+}
+.gui-pane .image-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.gui-pane .image-name {
+  font-size: 11.5px;
+  color: var(--color-fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gui-pane .image-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .image-chip[data-status='uploading'] .image-sub {
+  animation: chat-breathe 1.6s ease-in-out infinite;
+}
+.gui-pane .image-chip[data-status='too-large'] .image-sub,
+.gui-pane .image-chip[data-status='invalid'] .image-sub {
+  color: var(--color-error);
+}
+.gui-pane .image-chip button {
+  color: var(--color-fg-subtle);
+  padding: 0 3px;
+}
+.gui-pane .image-chip button:hover {
+  color: var(--color-fg);
+}
+.gui-pane .send-icon-btn[data-blocked='true'] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.gui-pane .band-images {
+  display: flex;
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+.gui-pane .band-images img {
+  width: 96px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+}
+
+/* ── GUI lifecycle ── */
+.gui-pane .chat-scroll.faulted .measure {
+  opacity: 0.62;
+  transition: opacity var(--duration-panel, 300ms) var(--ease-expo);
+}
+.gui-pane .restart-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .restart-divider::before,
+.gui-pane .restart-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-line) 18%, transparent);
+}
+
+/* ── Pane screens: one standard surface for starting, reconnecting, faulted and voice failure ── */
+.gui-pane .pane-screen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  animation: chat-rise-in 220ms var(--ease-expo) both;
+}
+.gui-pane .pane-screen-prompt {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.gui-pane .pane-breathe {
+  animation: chat-breathe 2.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .pane-breathe {
+    animation: none;
+  }
+}
+.gui-pane .kept-card {
+  width: 100%;
+  max-width: var(--chat-deck-measure);
+  margin: 0 auto 16px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--color-line) 26%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 35%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gui-pane[data-narrow='true'] .kept-card {
+  width: calc(100% - 24px);
+}
+.gui-pane .kept-head {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .kept-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--color-fg-muted);
+}
+.gui-pane .kept-icon {
+  flex: none;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .kept-icon.failed {
+  color: var(--color-error);
+}
+.gui-pane .kept-icon.unsent {
+  color: var(--color-waiting);
+}
+.gui-pane .kept-kind {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .kept-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-fg);
+}
+.gui-pane .kept-note {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .kept-btn {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+  border: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+.gui-pane .kept-btn:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+.gui-pane[data-narrow='true'] .kept-note {
+  display: none;
+}
+.gui-pane .band-pending {
+  position: relative;
+}
+.gui-pane .band-pending .user-band {
+  opacity: 0.7;
+}
+.gui-pane .band-sending {
+  position: absolute;
+  right: 8px;
+  bottom: 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+  animation: chat-breathe 1.6s ease-in-out infinite;
+}
+
+/* Syntax highlighting: highlight.js classes on the theme's own roles. */
+.gui-pane .hljs-keyword,
+.gui-pane .hljs-built_in,
+.gui-pane .hljs-type,
+.gui-pane .hljs-literal,
+.gui-pane .hljs-meta {
+  color: var(--color-violet);
+}
+.gui-pane .hljs-title,
+.gui-pane .hljs-function,
+.gui-pane .hljs-attr,
+.gui-pane .hljs-property {
+  color: var(--color-blue);
+}
+.gui-pane .hljs-string,
+.gui-pane .hljs-regexp,
+.gui-pane .hljs-addition {
+  color: var(--color-green);
+}
+.gui-pane .hljs-number,
+.gui-pane .hljs-variable,
+.gui-pane .hljs-template-variable {
+  color: var(--color-amber);
+}
+.gui-pane .hljs-comment,
+.gui-pane .hljs-quote {
+  color: var(--color-fg-subtle);
+  font-style: italic;
+}
+.gui-pane .hljs-deletion {
+  color: var(--color-error);
+}
+
+/* Diff context and hunk headers, beside the add/del lines above. */
+.gui-pane .diff-ctx {
+  color: var(--color-fg-muted);
+  display: block;
+}
+.gui-pane .diff-hunk {
+  color: var(--color-fg-subtle);
+  display: block;
+}
+
+/* The empty transcript: one quiet line where the conversation will start. */
+.gui-pane .chat-empty {
+  padding: 18vh 4px 0;
+}
+.gui-pane .chat-empty-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 15px;
+  color: var(--color-fg);
+}
+.gui-pane .chat-empty-body {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .image-chip .image-thumb-empty {
+  background: color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+
+/* A note's runtime detail: framed as a diagnostic under the line, mono and subdued. */
+.gui-pane .note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.gui-pane .note-diag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  overflow-wrap: anywhere;
+}

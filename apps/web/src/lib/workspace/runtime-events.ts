@@ -20,6 +20,8 @@ import {
   type WorktreeCommandsOutput,
 } from '@isagi/shared/contracts';
 
+import { applyDocumentTheme } from '../appearance/theme.js';
+import { forgetChatSession } from '../chat/forget.js';
 import { RuntimeApi } from '../runtime/client.js';
 import { keys } from '../state/keys.js';
 import { patch } from '../state/policy.js';
@@ -71,7 +73,10 @@ export const handleRuntimeEvent = Effect.fnUntraced(function* (event: RuntimeEve
       yield* receiveWorkflowSignal({ type: 'run_event', event: event.payload });
       return;
     case 'durable_session_deleted':
-      // The terminal coordinator handles it from the published fact; no cached read changes.
+      // The terminal coordinator handles it from the published fact; no cached read changes. A
+      // deleted agent session's kept Chat UI work can never send, so it goes too.
+      if (event.payload.kind === 'agent_session')
+        forgetChatSession(registry, event.payload.sessionId);
       return;
     case 'focus_requested':
       // A request, not a fact: nothing cached changes until the activation it starts persists the
@@ -109,6 +114,16 @@ export const handleRuntimeEvent = Effect.fnUntraced(function* (event: RuntimeEve
           forgetPane(registry, event.payload.surfaceId, paneId);
         }
       }
+      return;
+    case 'quotas_changed':
+      // The quota reads changed (a probe finished); the pills and the popover read one key.
+      yield* Reactivity.invalidate([keys.quotas]);
+      return;
+    case 'client_settings_changed':
+      // `config.yaml` changed a live setting. The theme is painted now, so the page does not wait on
+      // the refetch; the settings read (chat verbosity) refreshes behind it.
+      applyDocumentTheme(event.payload.theme);
+      yield* Reactivity.invalidate([keys.clientSettings]);
       return;
     case 'command_changed': {
       // Flip the command's status in the cached catalog right away so its

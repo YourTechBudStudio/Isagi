@@ -34,6 +34,18 @@ export {
   worktreeSetupReviewCopy,
 } from './palette.js';
 export { fluidcastCopy } from './fluidcast.js';
+export {
+  chatCopy,
+  chatScreenCopy,
+  chatToggleCopy,
+  chatTranscriptCopy,
+  composerControlsCopy,
+  composerCopy,
+  guiErrorCodeCopy,
+  noticeCopy,
+  toolCategoryLabels,
+} from './chat.js';
+export { formatQuotaAge, formatQuotaReset, quotasCopy } from './quotas.js';
 export { docsResultCopy, onboardingCopy, startupCopy } from './startup.js';
 export { toastCopy } from './toasts.js';
 export { updateCopy } from './updates.js';

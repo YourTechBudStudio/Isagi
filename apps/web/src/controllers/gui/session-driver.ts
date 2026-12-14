@@ -1,0 +1,331 @@
+/**
+ * One Chat UI pane's connection to its hosted SDK session, without React. The lifecycle decisions
+ * are the pure machine in `lib/chat/lifecycle.ts`; the driver performs its effects (open the session,
+ * read the observation stream into the chat reducer, schedule retries) and drives the pane's outbox:
+ * it settles what the runtime recorded, holds what was in flight when the pane left `live`, and posts
+ * what is due once it is live again. `useGuiSession` is a thin subscription over it, so every effect
+ * path here runs under `tsx --test` against a fake `RuntimeApi`.
+ */
+import { Effect, Stream } from 'effect';
+import type { AtomRegistry } from 'effect/reactivity';
+
+import {
+  initialLifecycle,
+  stepLifecycle,
+  type GuiLifecycle,
+  type GuiLifecycleEffect,
+  type GuiLifecycleEvent,
+  type GuiProjection,
+} from '../../lib/chat/lifecycle.js';
+import {
+  chatOutboxAtom,
+  dueForSend,
+  isTransientSendFailure,
+  markAttempt,
+  markFailed,
+  markUnsent,
+  reconcile,
+  sendRequest,
+  updateOutbox,
+  type OutboxItem,
+} from '../../lib/chat/outbox.js';
+import {
+  chatReducer,
+  initialChatState,
+  recordedPromptIds,
+  type ChatAction,
+  type ChatState,
+} from '../../lib/chat/reducer.js';
+import {
+  apiErrorCode,
+  classifyStreamEnd,
+  guiObservations,
+  openGui,
+  sendGuiPrompt,
+} from '../../lib/chat/transport.js';
+import { runApp } from '../../lib/state/runtime.js';
+import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
+
+/** How long a send that failed in transport waits before it goes again. */
+export const transportResendMs = 2_000;
+/** Posts of one message that may fail in transport before it is shown as not sent. */
+export const maxTransportAttempts = 3;
+
+export interface GuiSessionView {
+  readonly lifecycle: GuiLifecycle;
+  readonly chat: ChatState;
+}
+
+export interface GuiSessionDriver {
+  readonly getView: () => GuiSessionView;
+  readonly subscribe: (listener: () => void) => () => void;
+  /** Starts from what the runtime reports now. */
+  readonly start: (projection: GuiProjection) => void;
+  readonly projection: (projection: GuiProjection) => void;
+  readonly reconnect: () => void;
+  readonly retryNow: () => void;
+  readonly localCard: (card: 'usage' | 'context') => void;
+  readonly dispose: () => void;
+}
+
+export interface GuiSessionDriverOptions {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly agentSessionId: number;
+  readonly now?: () => number;
+  readonly setTimer?: (run: () => void, ms: number) => () => void;
+}
+
+const defaultTimer = (run: () => void, ms: number) => {
+  const handle = setTimeout(run, ms);
+  return () => clearTimeout(handle);
+};
+
+export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessionDriver {
+  const { registry, agentSessionId } = options;
+  const now = options.now ?? Date.now;
+  const setTimer = options.setTimer ?? defaultTimer;
+
+  let view: GuiSessionView = {
+    lifecycle: { phase: 'connecting', executionId: null },
+    chat: initialChatState,
+  };
+  let disposed = false;
+  let stream: AbortController | null = null;
+  let cancelRetry: (() => void) | null = null;
+  const resendTimers = new Set<() => void>();
+  const listeners = new Set<() => void>();
+  let unsubscribeOutbox: (() => void) | null = null;
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+  const setView = (next: GuiSessionView) => {
+    if (next === view) return;
+    view = next;
+    emit();
+  };
+  const dispatchChat = (action: ChatAction) => {
+    const previousSession = view.chat.session;
+    const chat = chatReducer(view.chat, action);
+    if (chat === view.chat) return;
+    setView({ ...view, chat });
+    // The runtime records a prompt under the outbox id, which settles it.
+    if (action.type === 'observation' && chat.session !== previousSession) {
+      const recorded = recordedPromptIds(chat.session);
+      if (recorded.size > 0)
+        updateOutbox(registry, agentSessionId, (items) => reconcile(items, recorded));
+    }
+  };
+
+  const step = (event: GuiLifecycleEvent) => {
+    if (disposed) return;
+    const wasLive = view.lifecycle.phase === 'live';
+    const next = stepLifecycle(view.lifecycle, event, now());
+    setView({ ...view, lifecycle: next.state });
+    for (const effect of next.effects) perform(effect);
+    const isLive = next.state.phase === 'live';
+    if (wasLive && !isLive) updateOutbox(registry, agentSessionId, markUnsent);
+    if (isLive) flushOutbox();
+  };
+
+  const perform = (effect: GuiLifecycleEffect) => {
+    switch (effect.type) {
+      case 'open':
+        runApp(registry, openGui(agentSessionId, effect.relaunchFaulted)).then(
+          (output) => step({ type: 'openSucceeded', executionId: output.executionId }),
+          (error: unknown) => step({ type: 'openFailed', end: classifyStreamEnd(error) }),
+        );
+        return;
+      case 'connect': {
+        stream?.abort();
+        const controller = new AbortController();
+        stream = controller;
+        const current = () => !disposed && !controller.signal.aborted;
+        const read = Stream.runForEach(guiObservations(agentSessionId), (observation) =>
+          Effect.sync(() => {
+            if (!current()) return;
+            dispatchChat({ type: 'observation', observation });
+            if (observation._tag === 'Snapshot') step({ type: 'snapshot' });
+            else if (observation._tag === 'SessionFaulted') {
+              step({
+                type: 'streamEnded',
+                end: {
+                  kind: 'faulted',
+                  code: observation.code,
+                  diagnostic: observation.diagnostic,
+                },
+              });
+            }
+          }),
+        );
+        runApp(registry, read, { signal: controller.signal }).then(
+          () => current() && step({ type: 'streamEnded', end: { kind: 'transport' } }),
+          (error: unknown) =>
+            current() && step({ type: 'streamEnded', end: classifyStreamEnd(error) }),
+        );
+        return;
+      }
+      case 'disconnect':
+        stream?.abort();
+        stream = null;
+        return;
+      case 'scheduleRetry':
+        cancelRetry?.();
+        cancelRetry = setTimer(() => {
+          cancelRetry = null;
+          step({ type: 'retryDue' });
+        }, effect.delayMs);
+        return;
+      case 'cancelRetry':
+        cancelRetry?.();
+        cancelRetry = null;
+        return;
+      case 'restartMarker':
+        dispatchChat({ type: 'restartMarker', at: now() });
+        return;
+    }
+  };
+
+  const readOutbox = (): readonly OutboxItem[] => registry.get(chatOutboxAtom(agentSessionId));
+
+  /** Posts every due item once. A refusal that says the session is not live is a lifecycle fact. */
+  let flushing = false;
+  const flushOutbox = () => {
+    // Marking an attempt notifies the outbox subscription synchronously; the guard keeps that
+    // nested call from posting an item this loop is about to post. Each pass rereads the outbox.
+    if (flushing) return;
+    flushing = true;
+    try {
+      for (;;) {
+        if (disposed || view.lifecycle.phase !== 'live') return;
+        const item = dueForSend(readOutbox(), true)[0];
+        if (item === undefined) return;
+        post(item);
+      }
+    } finally {
+      flushing = false;
+    }
+  };
+
+  const post = (item: OutboxItem) => {
+    {
+      const request = sendRequest(item, view.chat.session?.busy ?? false);
+      updateOutbox(registry, agentSessionId, (items) => markAttempt(items, item.id));
+      runApp(registry, sendGuiPrompt(agentSessionId, request)).catch((error: unknown) => {
+        if (disposed) return;
+        const code = apiErrorCode(error);
+        if (code !== null && isTransientSendFailure(code)) {
+          // The session is not live after all. The machine hears it like a stream end; leaving
+          // `live` holds the item as unsent until the pane is live again. (A mode change leaves the
+          // item as it is: this pane is about to unmount, and the next mount resends it.)
+          step({ type: 'streamEnded', end: classifyStreamEnd(error) });
+          return;
+        }
+        if (code === null && item.attempts + 1 < maxTransportAttempts) {
+          const cancel = setTimer(() => {
+            resendTimers.delete(cancel);
+            updateOutbox(registry, agentSessionId, (items) =>
+              items.map((candidate) =>
+                candidate.id === item.id && candidate.status === 'sending'
+                  ? { ...candidate, status: 'unsent' }
+                  : candidate,
+              ),
+            );
+          }, transportResendMs);
+          resendTimers.add(cancel);
+          return;
+        }
+        updateOutbox(registry, agentSessionId, (items) =>
+          markFailed(items, item.id, formatRuntimeError(error)),
+        );
+      });
+    }
+  };
+
+  return {
+    getView: () => view,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    start: (projection) => {
+      // One driver is one connection: a disposed driver never comes back (see `makeGuiSessionHost`).
+      if (disposed) throw new Error('A disposed GUI session driver cannot start again.');
+      const first = initialLifecycle(projection);
+      setView({ ...view, lifecycle: first.state });
+      unsubscribeOutbox = registry.subscribe(chatOutboxAtom(agentSessionId), () => flushOutbox());
+      if (first.state.phase !== 'live') updateOutbox(registry, agentSessionId, markUnsent);
+      for (const effect of first.effects) perform(effect);
+    },
+    projection: (projection) => step({ type: 'projection', projection }),
+    reconnect: () => step({ type: 'reconnect' }),
+    retryNow: () => step({ type: 'retryNow' }),
+    localCard: (card) => dispatchChat({ type: 'localCard', card, at: now() }),
+    dispose: () => {
+      disposed = true;
+      stream?.abort();
+      stream = null;
+      cancelRetry?.();
+      cancelRetry = null;
+      for (const cancel of resendTimers) cancel();
+      resendTimers.clear();
+      unsubscribeOutbox?.();
+      listeners.clear();
+    },
+  };
+}
+
+/** The view a host shows while no driver is mounted (before the first effect, between StrictMode's runs). */
+const idleView: GuiSessionView = {
+  lifecycle: { phase: 'connecting', executionId: null },
+  chat: initialChatState,
+};
+
+export interface GuiSessionHost {
+  readonly getView: () => GuiSessionView;
+  readonly subscribe: (listener: () => void) => () => void;
+  /** Starts a fresh driver; the returned function disposes it. Each effect setup gets its own. */
+  readonly mount: (projection: GuiProjection) => () => void;
+  readonly projection: (projection: GuiProjection) => void;
+  readonly reconnect: () => void;
+  readonly retryNow: () => void;
+  readonly localCard: (card: 'usage' | 'context') => void;
+}
+
+/**
+ * A stable handle over whichever driver is mounted now. React's StrictMode runs an effect's setup,
+ * cleanup and setup again while keeping memoized values, so the hook cannot own one driver for its
+ * lifetime: each `mount` builds a new driver, and the host forwards reads and actions to it.
+ */
+export function makeGuiSessionHost(options: GuiSessionDriverOptions): GuiSessionHost {
+  let current: GuiSessionDriver | null = null;
+  const listeners = new Set<() => void>();
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    getView: () => current?.getView() ?? idleView,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    mount: (projection) => {
+      const driver = makeGuiSessionDriver(options);
+      current = driver;
+      driver.subscribe(emit);
+      driver.start(projection);
+      emit();
+      return () => {
+        driver.dispose();
+        if (current === driver) {
+          current = null;
+          emit();
+        }
+      };
+    },
+    projection: (projection) => current?.projection(projection),
+    reconnect: () => current?.reconnect(),
+    retryNow: () => current?.retryNow(),
+    localCard: (card) => current?.localCard(card),
+  };
+}

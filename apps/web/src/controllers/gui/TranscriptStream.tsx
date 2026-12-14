@@ -1,0 +1,542 @@
+import { useAtomValue } from '@effect/atom-react';
+import { Option } from 'effect';
+import { AsyncResult } from 'effect/reactivity';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+
+import type { AgentHarness, AttachmentRefWire } from '@isagi/shared/contracts';
+
+import {
+  chatTranscriptCopy,
+  composerControlsCopy,
+  noticeCopy,
+  quotasCopy,
+} from '../../copy/index.js';
+import { formatClock, formatCost, formatTokens } from '../../lib/chat/format.js';
+import { renderMarkdown, splitMarkdownBlocks } from '../../lib/chat/markdown.js';
+import type { OutboxItem } from '../../lib/chat/outbox.js';
+import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/reducer.js';
+import { transcriptItems, type TranscriptItem } from '../../lib/chat/transcript.js';
+import { quotasAtom } from '../../lib/quotas/queries.js';
+import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
+import { useRuntimeAssetUrl } from './runtime-assets.js';
+import { ToolRunBlock } from './ToolRunBlock.js';
+
+export interface TranscriptStreamProps {
+  readonly state: ChatState;
+  readonly harness: AgentHarness;
+  readonly harnessName: string;
+  /** Prompts handed over but not recorded yet, drawn as dimmed bands after the transcript. */
+  readonly outbox: readonly OutboxItem[];
+  readonly onKeepAsDraft: (id: string) => void;
+  /** Phase 5 slot: an intercepted spawn row (sub-agent, workflow, background shell). */
+  readonly renderSpawn?: ((spawnId: string, toolUseId: string) => ReactNode) | undefined;
+}
+
+/**
+ * The conversation, top to bottom: user bands, tool runs, the agent's replies (markdown, swept in
+ * left to right as they stream), turn notes and the client's own cards. Everything here is the
+ * runtime's history except the anchored extras and the outbox bands, so a reconnect redraws it
+ * exactly.
+ */
+export function TranscriptStream({
+  state,
+  harness,
+  harnessName,
+  outbox,
+  onKeepAsDraft,
+  renderSpawn,
+}: TranscriptStreamProps) {
+  const items = useMemo(() => transcriptItems(state), [state]);
+  const session = state.session;
+  if (session === null) return null;
+  const empty = items.length === 0 && outbox.length === 0 && session.thinkingStartedAt === null;
+  return (
+    <>
+      {empty ? (
+        <div className="chat-empty">
+          <p className="chat-empty-title">{chatTranscriptCopy.empty.title}</p>
+          <p className="chat-empty-body">{chatTranscriptCopy.empty.body(harnessName)}</p>
+        </div>
+      ) : null}
+      {items.map((item) => (
+        <TranscriptRow
+          key={item.key}
+          item={item}
+          session={session}
+          harness={harness}
+          harnessName={harnessName}
+          renderSpawn={renderSpawn}
+        />
+      ))}
+      <ThinkingLine since={session.thinkingStartedAt} />
+      {outbox.map((item) => (
+        <PendingBand key={item.id} item={item} onKeepAsDraft={onKeepAsDraft} />
+      ))}
+    </>
+  );
+}
+
+function TranscriptRow({
+  item,
+  session,
+  harness,
+  harnessName,
+  renderSpawn,
+}: {
+  readonly item: TranscriptItem;
+  readonly session: ChatSession;
+  readonly harness: AgentHarness;
+  readonly harnessName: string;
+  readonly renderSpawn: TranscriptStreamProps['renderSpawn'];
+}) {
+  switch (item.kind) {
+    case 'user':
+      return (
+        <UserBand
+          skills={item.skills}
+          attachments={item.attachments}
+          tag={
+            item.delivery === 'steer' || item.delivery === 'queue'
+              ? chatTranscriptCopy.delivery[item.delivery]
+              : null
+          }
+          skipped={item.skippedPrompt}
+        >
+          {item.text}
+        </UserBand>
+      );
+    case 'tools':
+      return <ToolRunBlock group={item} />;
+    case 'spawn':
+      return renderSpawn ? <>{renderSpawn(item.spawnId, item.toolUseId)}</> : null;
+    case 'reply':
+      return <Reply text={item.text} streaming={item.streaming} />;
+    case 'status':
+      return <Note tone="info" text={item.text} />;
+    case 'turnEnd':
+      return (
+        <Note
+          tone="warn"
+          text={turnEndText(item)}
+          diagnostic={
+            item.message !== null && item.outcome !== 'usage_limit'
+              ? { code: null, detail: item.message }
+              : null
+          }
+        />
+      );
+    case 'extra':
+      return (
+        <Extra extra={item.extra} session={session} harness={harness} harnessName={harnessName} />
+      );
+  }
+}
+
+function turnEndText(item: Extract<TranscriptItem, { kind: 'turnEnd' }>): string {
+  const copy = chatTranscriptCopy.turnEnd;
+  const base =
+    item.outcome === 'usage_limit'
+      ? copy.usage_limit(item.resetsAt === null ? null : formatClock(item.resetsAt))
+      : copy[item.outcome];
+  return item.message !== null && item.outcome !== 'usage_limit'
+    ? `${base} · ${item.message}`
+    : base;
+}
+
+export function UserBand({
+  tag = null,
+  skipped = false,
+  skills,
+  attachments = [],
+  children,
+}: {
+  readonly tag?: string | null;
+  readonly skipped?: boolean;
+  readonly skills: readonly string[];
+  readonly attachments?: readonly AttachmentRefWire[];
+  readonly children: ReactNode;
+}) {
+  const assetUrl = useRuntimeAssetUrl();
+  return (
+    <div className="user-band">
+      <span className="chev">❯</span>
+      <span className="text">
+        {attachments.length > 0 ? (
+          <span className="band-images">
+            {attachments.map((attachment) => {
+              const src = assetUrl(attachment.previewUrl);
+              return src === null ? null : (
+                <img key={attachment.id} src={src} alt={attachment.filename} />
+              );
+            })}
+          </span>
+        ) : null}
+        {tag ? (
+          <span className={`skill-inline delivery-${tag === 'steered' ? 'steered' : 'queued'}`}>
+            {tag}
+          </span>
+        ) : null}
+        {skipped ? <span className="skill-inline">{chatTranscriptCopy.skippedPrompt}</span> : null}
+        {skills.map((skill) => (
+          <span key={skill} className="skill-inline">
+            {skill}
+          </span>
+        ))}
+        {children}
+      </span>
+    </div>
+  );
+}
+
+function PendingBand({
+  item,
+  onKeepAsDraft,
+}: {
+  readonly item: OutboxItem;
+  readonly onKeepAsDraft: (id: string) => void;
+}) {
+  return (
+    <div className="band-pending">
+      <UserBand
+        skills={item.modifiers.map((modifier) => `/${modifier.name}`)}
+        attachments={item.attachments}
+      >
+        {item.text}
+      </UserBand>
+      {item.status === 'failed' ? (
+        <div className="gutter">
+          <span className="g-dot note-warn">!</span>
+          <span className="note-text note-warn">
+            {item.error}{' '}
+            <button type="button" className="kept-btn" onClick={() => onKeepAsDraft(item.id)}>
+              {chatTranscriptCopy.keepAsDraft}
+            </button>
+          </span>
+        </div>
+      ) : (
+        <span className="band-sending">{chatTranscriptCopy.sending}</span>
+      )}
+    </div>
+  );
+}
+
+/** The ephemeral `Thinking…` line: takes no space once the agent replies or calls a tool. */
+function ThinkingLine({ since }: { readonly since: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (since === null) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 100);
+    return () => window.clearInterval(timer);
+  }, [since]);
+  const elapsed = since === null ? 0 : Math.max(0, (now - since) / 1000);
+  return (
+    <div className={`think-slot ${since === null ? 'collapsed' : ''}`} aria-live="polite">
+      <div className="think-inner">
+        <div className="think-row">
+          <span className="g-dot run">⏺</span>
+          <span className="think-text">
+            <span className="shimmer">{chatTranscriptCopy.thinking}</span>
+            <span className="think-sec">
+              {since !== null && elapsed >= 0.4 ? `${elapsed.toFixed(1)}s` : ''}
+            </span>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** One markdown block, rendered once per change of its own source. */
+const MarkdownBlock = memo(function MarkdownBlock({
+  source,
+  sweep,
+}: {
+  readonly source: string;
+  readonly sweep: boolean;
+}) {
+  // Safe by construction: markdown-it runs with `html: false` and a link validator (see markdown.ts).
+  const html = useMemo(() => renderMarkdown(source), [source]);
+  return (
+    <div className={sweep ? 'sweep-line' : undefined} dangerouslySetInnerHTML={{ __html: html }} />
+  );
+});
+
+/**
+ * An agent reply. While it streams, each top-level block mounts once and sweeps in; only the last
+ * block keeps re-rendering as text arrives. A finalized reply renders still.
+ */
+function Reply({ text, streaming }: { readonly text: string; readonly streaming: boolean }) {
+  const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
+  return (
+    <div className="gutter">
+      <span className={`g-dot ${streaming ? 'run' : ''}`}>⏺</span>
+      <div className="md">
+        {blocks.map((block, index) => (
+          <MarkdownBlock key={index} source={block} sweep={streaming} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Note({
+  tone,
+  text,
+  diagnostic = null,
+}: {
+  readonly tone: 'ok' | 'info' | 'warn' | 'skip';
+  readonly text: string;
+  /** The runtime's own detail, framed as a diagnostic beneath the line, never as the line. */
+  readonly diagnostic?: { readonly code: string | null; readonly detail: string } | null;
+}) {
+  const glyph = tone === 'ok' ? '✓' : tone === 'skip' ? '–' : tone === 'warn' ? '!' : '↻';
+  return (
+    <div className="gutter note-row">
+      <span className={`g-dot note-${tone}`}>{glyph}</span>
+      <span className="note-body">
+        <span className={`note-text note-${tone}`}>{text}</span>
+        {diagnostic !== null ? (
+          <code className="note-diag">
+            {diagnostic.code === null
+              ? diagnostic.detail
+              : `${diagnostic.code} · ${diagnostic.detail}`}
+          </code>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
+/** The line a runtime `Notice` gets: this client's copy for its code, the mode name from settings. */
+function noticeLine(
+  code: string,
+  tone: 'info' | 'warn',
+  session: ChatSession,
+  harnessName: string,
+): string {
+  switch (code) {
+    case 'approval_mode_refused': {
+      const id = session.settings.effectiveApprovalMode ?? session.settings.approvalMode;
+      const mode = session.capabilities.approvalModes.find((option) => option.id === id);
+      return noticeCopy.approval_mode_refused(harnessName, mode?.label ?? null);
+    }
+    case 'relaunched_bypass':
+    case 'set_model_failed':
+    case 'set_effort_failed':
+    case 'AntigravityPromptRejected':
+    case 'AntigravityPromptFailed':
+      return noticeCopy[code](harnessName);
+    default:
+      return tone === 'info'
+        ? noticeCopy.fallbackInfo(harnessName)
+        : noticeCopy.fallback(harnessName);
+  }
+}
+
+function resolvedNote(extra: Extract<TranscriptExtra, { kind: 'resolved' }>): {
+  readonly tone: 'ok' | 'skip' | 'warn';
+  readonly text: string;
+} {
+  const copy = chatTranscriptCopy.interactionResolved;
+  const label = (() => {
+    switch (extra.outcome) {
+      case 'approved':
+        return copy.approval.approved;
+      case 'denied':
+        return copy.approval.denied;
+      case 'answered':
+        return copy.answered;
+      case 'skipped':
+        return copy.skipped;
+      case 'aborted':
+        return copy.aborted;
+      case 'revised':
+        return copy.revised;
+      default:
+        return copy.cancelled;
+    }
+  })();
+  const tone =
+    extra.outcome === 'approved' || extra.outcome === 'answered'
+      ? 'ok'
+      : extra.outcome === 'denied' || extra.outcome === 'aborted'
+        ? 'warn'
+        : 'skip';
+  return { tone, text: extra.summary === null ? label : `${label} · ${extra.summary}` };
+}
+
+function Extra({
+  extra,
+  session,
+  harness,
+  harnessName,
+}: {
+  readonly extra: TranscriptExtra;
+  readonly session: ChatSession;
+  readonly harness: AgentHarness;
+  readonly harnessName: string;
+}) {
+  switch (extra.kind) {
+    case 'notice':
+      return (
+        <Note
+          tone={extra.tone === 'warn' ? 'warn' : 'info'}
+          text={noticeLine(
+            extra.code,
+            extra.tone === 'warn' ? 'warn' : 'info',
+            session,
+            harnessName,
+          )}
+          diagnostic={{ code: extra.code, detail: extra.text }}
+        />
+      );
+    case 'resolved': {
+      const note = resolvedNote(extra);
+      return <Note tone={note.tone} text={note.text} />;
+    }
+    case 'planApproved': {
+      const mode = session.capabilities.approvalModes.find(
+        (candidate) => candidate.id === extra.plan.buildMode,
+      );
+      return (
+        <Note
+          tone="ok"
+          text={chatTranscriptCopy.planApproved(mode?.label ?? extra.plan.buildMode)}
+        />
+      );
+    }
+    case 'restart':
+      return (
+        <div className="restart-divider">
+          <span>{chatTranscriptCopy.restartDivider(harnessName, formatClock(extra.at))}</span>
+        </div>
+      );
+    case 'usage':
+      return <UsageCard harness={harness} session={session} />;
+    case 'context':
+      return <ContextCard session={session} />;
+  }
+}
+
+function sessionLine(session: ChatSession): string | null {
+  const cost = session.sessionCostUsd === null ? null : formatCost(session.sessionCostUsd);
+  const cache =
+    session.cacheHitRate === null
+      ? null
+      : composerControlsCopy.context.cached(session.cacheHitRate);
+  return cost === null && cache === null ? null : quotasCopy.usageCard.session(cost, cache);
+}
+
+/** `/usage`: the account quotas for this pane's harness, inline. Local; never sent to the agent. */
+function UsageCard({
+  harness,
+  session,
+}: {
+  readonly harness: AgentHarness;
+  readonly session: ChatSession;
+}) {
+  const result = useAtomValue(quotasAtom);
+  const snapshot = Option.getOrUndefined(AsyncResult.value(result))?.harnesses.find(
+    (candidate) => candidate.harness === harness,
+  );
+  const now = Date.now();
+  const sessionSummary = sessionLine(session);
+  return (
+    <div className="gutter">
+      <span className="g-dot ok">⏺</span>
+      <div className="cmd-card">
+        <div className="cmd-card-head">
+          <span>
+            <strong>{quotasCopy.usageCard.command}</strong>
+            {snapshot?.planLabel ? ` · ${snapshot.planLabel}` : ''}
+          </span>
+          {sessionSummary !== null ? <span>{sessionSummary}</span> : null}
+        </div>
+        {snapshot !== undefined && snapshot.status === 'ok' && snapshot.groups.length > 0 ? (
+          <div className="cmd-grid">
+            <QuotaGroups snapshot={snapshot} now={now} />
+          </div>
+        ) : (
+          <div className="usage-foot">
+            <span>{quotasCopy.usageCard.noQuota(harness)}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** `/context`: the context window as the runtime reports it (totals; no per-category split). */
+function ContextCard({ session }: { readonly session: ChatSession }) {
+  const copy = composerControlsCopy.context;
+  const context = session.context;
+  const model = session.capabilities.models.find(
+    (candidate) => candidate.id === session.settings.model,
+  );
+  const sessionSummary = sessionLine(session);
+  return (
+    <div className="gutter">
+      <span className="g-dot ok">⏺</span>
+      <div className="cmd-card">
+        <div className="cmd-card-head">
+          <span>
+            <strong>{copy.cardCommand}</strong>
+            {model ? ` · ${model.displayName}` : ''}
+          </span>
+          {sessionSummary !== null ? <span>{sessionSummary}</span> : null}
+        </div>
+        {context === null ? (
+          <div className="usage-foot">
+            <span>{copy.unknown}</span>
+          </div>
+        ) : (
+          <>
+            <div className="usage-row">
+              <div className="usage-lbl">
+                <span>{copy.cardWindow}</span>
+                <strong>
+                  {copy.usedValue(
+                    formatTokens(context.usedTokens),
+                    formatTokens(context.maxTokens),
+                    Math.round(context.percentage),
+                  )}
+                </strong>
+              </div>
+              <div className="ctx-stack" role="img" aria-label={copy.dialogLabel}>
+                <i data-cat="used" style={{ width: `${Math.min(100, context.percentage)}%` }} />
+                {context.autoCompactAtPercent !== null ? (
+                  <span
+                    className="ctx-stack-compact"
+                    style={{ left: `${context.autoCompactAtPercent}%` }}
+                    title={`${copy.autoCompact} ${context.autoCompactAtPercent}%`}
+                  />
+                ) : null}
+              </div>
+            </div>
+            <div className="usage-foot">
+              <span>
+                {[
+                  copy.breakdown(
+                    context.inputTokens === null ? null : formatTokens(context.inputTokens),
+                    context.cachedTokens === null ? null : formatTokens(context.cachedTokens),
+                  ),
+                  context.outputTokens === null
+                    ? null
+                    : copy.output(formatTokens(context.outputTokens)),
+                ]
+                  .filter((part) => part !== null && part !== '')
+                  .join(' · ')}
+              </span>
+              {context.autoCompactAtPercent !== null ? (
+                <span>
+                  {copy.autoCompact} {context.autoCompactAtPercent}%
+                </span>
+              ) : null}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -25,6 +25,8 @@ export function PaneFrame({
   onFocus,
   withPaneMenu,
   cluster,
+  rootClassName = '',
+  rootData,
   children,
 }: {
   readonly sectionRef: Ref<HTMLElement>;
@@ -43,11 +45,19 @@ export function PaneFrame({
   readonly withPaneMenu: WithPaneMenu;
   /** The pane's `PaneActionCluster`, floated lower-right; omitted when the pane offers none. */
   readonly cluster: ReactNode;
+  /**
+   * Extra classes and `data-*` state for the section root: the Chat UI scopes its component styles
+   * to its pane (`gui-pane`) and keys its glow and narrow layout off these attributes, cluster
+   * included.
+   */
+  readonly rootClassName?: string;
+  readonly rootData?: Readonly<Record<`data-${string}`, string>>;
   readonly children: ReactNode;
 }) {
   return (
     <section
       ref={sectionRef}
+      {...rootData}
       aria-label={title}
       tabIndex={-1}
       // Promoting a pane that is being deleted would retarget Cmd+W and the
@@ -55,7 +65,7 @@ export function PaneFrame({
       onPointerDown={locked ? undefined : onFocus}
       className={`group relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 backdrop-blur-sm transition-colors duration-ui ease-expo ${
         errored ? 'border-error/35' : focused ? 'border-blue/40' : 'border-line/20'
-      } ${dimmed ? 'bg-elevated/38' : ''}`}
+      } ${dimmed ? 'bg-elevated/38' : ''} ${rootClassName}`}
     >
       {withPaneMenu(
         <div className="flex min-h-9 items-center gap-2 border-b border-line/15 px-3 py-2">
