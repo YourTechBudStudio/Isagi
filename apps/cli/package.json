@@ -12,7 +12,9 @@
   },
   "files": [
     "dist",
-    "web"
+    "web",
+    "NOTICE",
+    "LOGO-LICENSE.md"
   ],
   "type": "module",
   "publishConfig": {

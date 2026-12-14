@@ -7,6 +7,8 @@ build/
 apps/runtime/.generated/
 apps/desktop/.generated/
 apps/cli/web/
+apps/cli/NOTICE
+apps/cli/LOGO-LICENSE.md
 release/
 .turbo/
 coverage/
