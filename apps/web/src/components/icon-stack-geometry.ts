@@ -131,9 +131,20 @@ export function cardMotion(
  * than the dot, centred where the badge lands (1px past the corner, 3.5px
  * radius). It is a real hole rather than a painted ring, so it reads correctly
  * over translucent headers, hover washes and the selected lift alike. Apply it
- * to the cards layer only, never to the badge.
+ * to the badged layer only, never to the badge.
  */
 export function attentionBadgeCutout(inset = 0): string {
   const center = `calc(100% - ${inset + 2.5}px)`;
   return `radial-gradient(circle at ${center} ${center}, transparent 4.75px, black 5.25px)`;
+}
+
+/** Inline CSS mask properties applying {@link attentionBadgeCutout} to a badged layer. */
+export function attentionBadgeMaskStyle(inset = 0) {
+  const cutout = attentionBadgeCutout(inset);
+  return {
+    maskImage: cutout,
+    WebkitMaskImage: cutout,
+    maskRepeat: 'no-repeat',
+    WebkitMaskRepeat: 'no-repeat',
+  } as const;
 }

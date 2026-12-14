@@ -1,4 +1,4 @@
-import { Bot, Code, Pencil, SquareTerminal, Trash2 } from 'lucide-react';
+import { Bot, Code, Folder, GitBranch, Pencil, SquareTerminal, Trash2 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   useCallback,
@@ -12,14 +12,10 @@ import {
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { ContextMenu } from '../../components/ContextMenu.js';
 import type { ContextMenuItem } from '../../components/ContextMenu.js';
+import { attentionBadgeMaskStyle } from '../../components/icon-stack-geometry.js';
 import { IconStack } from '../../components/IconStack.js';
 import { surfaceActionsCopy, worktreeActionsCopy } from '../../copy/index.js';
-import {
-  ROOM_COLLAPSE_SETTLE_MS,
-  surfaceTransition,
-  uiTransition,
-  worktreeStackFoldTransition,
-} from '../../lib/motion.js';
+import { ROOM_COLLAPSE_SETTLE_MS, surfaceTransition } from '../../lib/motion.js';
 import {
   useCommandDispatcher,
   useDispatchedCommandErrorHandler,
@@ -34,9 +30,9 @@ import {
   useRunDelete,
 } from '../../lib/workspace/pending-deletes.js';
 import { scopeKey, type RailOrderScope } from '../../lib/workspace/rail-order.js';
-import { surfaceStack, useStackRecency, worktreeStack } from '../../lib/workspace/stack-mru.js';
+import { surfaceStack, useStackRecency } from '../../lib/workspace/stack-mru.js';
 import type { StackItem } from '../../lib/workspace/surface-presentation.js';
-import type { Worktree, Surface } from '../../lib/workspace/types.js';
+import type { PresentProject, Surface, Worktree } from '../../lib/workspace/types.js';
 import { useRailDragLayer } from './rail-drag-context.js';
 import { RailOrderNotice } from './RailOrderNotice.js';
 import { worktreeMenuCommandIds, type WorktreeMenuCommandId } from './worktree-menu.js';
@@ -58,6 +54,7 @@ import { worktreeMenuCommandIds, type WorktreeMenuCommandId } from './worktree-m
  */
 export function WorktreeBlock({
   projectId,
+  projectKind,
   worktree,
   editorAvailable,
   active,
@@ -66,6 +63,7 @@ export function WorktreeBlock({
   onSelectSurface,
 }: {
   projectId: number;
+  projectKind: PresentProject['kind'];
   worktree: Worktree;
   editorAvailable: boolean;
   active: boolean;
@@ -116,12 +114,7 @@ export function WorktreeBlock({
           aria-current={active ? 'true' : undefined}
           className="block w-full rounded-sm text-left transition duration-micro ease-expo hover:bg-line/14 focus-visible:bg-line/14 focus-visible:outline-none"
         >
-          <WorktreeRowBody
-            worktree={worktree}
-            active={active}
-            stack={worktreeStack(worktree, recency)}
-            animated
-          />
+          <WorktreeRowBody projectKind={projectKind} worktree={worktree} active={active} />
         </button>
       </ContextMenu>
 
@@ -461,61 +454,43 @@ function SurfaceRow({
  * padding lives here rather than on the button, which is what lets the preview
  * render it at the same density inside the overlay's card.
  *
- * One line: a fixed-width left slot holds the worktree's status and tools so
- * titles stay aligned down the rail. A collapsed worktree with surfaces shows
- * its tools as an `IconStack` wearing the corner attention badge (shown for
- * any non-idle state, omitted when idle); expanding folds the stack away to
- * reveal the centered inline `AttentionDot` crowning the blue vertical spine,
- * because the surface rows below now show the tools individually. A worktree
- * with no surfaces renders only the centered inline `AttentionDot`.
+ * One line: a fixed-width left slot holds a quiet container icon (`GitBranch`
+ * for Git projects, `Folder` for folder projects) so worktrees read distinctly
+ * from the `IconStack` tool tiles on surface rows and stay visually stable
+ * across collapse and expand. When collapsed and non-idle, the icon wears the
+ * corner `AttentionDot` badge with a geometric cutout; when expanded, the
+ * child surface rows below carry their own attention badges instead.
  */
 export function WorktreeRowBody({
+  projectKind,
   worktree,
   active,
-  stack,
-  animated = false,
 }: {
+  projectKind: PresentProject['kind'];
   worktree: Worktree;
   active: boolean;
-  stack: readonly StackItem[];
-  animated?: boolean;
 }) {
+  const Icon = projectKind === 'folder' ? Folder : GitBranch;
+  const badged = !active && worktree.attention !== 'idle';
+
   return (
     <div className="flex w-full items-center gap-2.5 px-2.5 py-2">
       <span className="relative -my-1 grid h-6 w-6.5 flex-none place-items-center">
-        {stack.length > 0 ? (
-          <>
-            <motion.span
-              aria-hidden={active ? true : undefined}
-              data-worktree-stack={active ? 'folded' : 'shown'}
-              initial={false}
-              animate={active ? { opacity: 0, y: 7, scale: 0.68 } : { opacity: 1, y: 0, scale: 1 }}
-              transition={worktreeStackFoldTransition}
-              style={{ transformOrigin: 'center bottom' }}
-              className={`col-start-1 row-start-1 flex ${active ? 'pointer-events-none' : ''}`}
-            >
-              {/* While expanded the stack is invisible, so it holds still rather than replaying focus swaps. */}
-              <IconStack
-                items={stack}
-                attention={worktree.attention}
-                showAttentionBadge
-                animated={animated && !active}
-              />
-            </motion.span>
-            <motion.span
-              aria-hidden={!active ? true : undefined}
-              data-worktree-dot={active ? 'shown' : 'folded'}
-              initial={false}
-              animate={active ? { opacity: 1, y: 0, scale: 1 } : { opacity: 0, y: -4, scale: 0.72 }}
-              transition={uiTransition}
-              className={`col-start-1 row-start-1 grid place-items-center ${active ? '' : 'pointer-events-none'}`}
-            >
-              <AttentionDot state={worktree.attention} />
-            </motion.span>
-          </>
-        ) : (
-          <AttentionDot state={worktree.attention} />
-        )}
+        <span
+          data-worktree-icon={projectKind === 'folder' ? 'folder' : 'git'}
+          className="relative grid size-5 place-items-center"
+        >
+          <span
+            aria-hidden
+            className={`grid size-full place-items-center transition-colors duration-micro ease-expo ${
+              active ? 'text-fg' : 'text-fg-subtle'
+            }`}
+            style={badged ? attentionBadgeMaskStyle() : undefined}
+          >
+            <Icon size={15} />
+          </span>
+          {badged ? <AttentionDot state={worktree.attention} variant="badge" /> : null}
+        </span>
       </span>
       <span
         className={`min-w-0 flex-1 truncate text-[13px] ${active ? 'font-semibold text-fg' : 'font-medium text-fg-muted'}`}
