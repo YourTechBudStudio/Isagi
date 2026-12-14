@@ -6,7 +6,7 @@ import type { Options, SDKUserMessage, SlashCommand } from '@anthropic-ai/claude
 import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect } from 'effect';
 
-import { boundedListing } from '../../sdk/index.js';
+import { boundedListing } from '../../drivers/sdk/index.js';
 import { type ConnectOptions, queryOptions } from './connect.js';
 
 /** What listing needs of the SDK's `query`: its commands, and a way to close it. */
@@ -23,7 +23,7 @@ const noMessages: AsyncIterable<SDKUserMessage> = {
   [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }),
 };
 
-const skillOf = (command: SlashCommand): Skill => ({
+export const claudeSkillOf = (command: SlashCommand): Skill => ({
   name: command.name,
   description: command.description,
   ...(command.argumentHint === '' ? {} : { argumentHint: command.argumentHint }),
@@ -58,7 +58,7 @@ export const listSkillsWith =
             catch: (error) => error,
           });
           return commands.flatMap((command) =>
-            command.builtin === true ? [] : [skillOf(command)],
+            command.builtin === true ? [] : [claudeSkillOf(command)],
           );
         }),
       ),

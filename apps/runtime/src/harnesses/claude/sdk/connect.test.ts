@@ -3,12 +3,16 @@ import { describe, it } from 'node:test';
 
 import type { Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
-import type { WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
+import type { LiveSdkEvent, LiveSdkSourceCommand } from '../../drivers/sdk/index.js';
 import { Effect, Exit, Fiber, Queue, Ref, Stream } from 'effect';
 import { TestClock } from 'effect/testing';
 
-import type { InternalMessage } from '../../sdk/index.js';
-import { connectWith, queryOptions, runTracker, type QueryFunction } from './connect.js';
+import {
+  encodeClaudeUserMessage,
+  queryOptions,
+  runTracker,
+  spawnDetachedClaudeProcess,
+} from './connect.js';
 import { background, result, say, state } from './frames-testing.js';
 import { initialTurnState } from './turn.js';
 
@@ -21,9 +25,9 @@ const flush = Effect.gen(function* () {
 });
 
 /** Consumes a worker stream in the background, collecting its events. */
-const consume = (stream: Stream.Stream<WorkerEvent, ToolFault>) =>
+const consume = (stream: Stream.Stream<LiveSdkEvent, ToolFault>) =>
   Effect.gen(function* () {
-    const events = yield* Ref.make<ReadonlyArray<WorkerEvent>>([]);
+    const events = yield* Ref.make<ReadonlyArray<LiveSdkEvent>>([]);
     const fiber = yield* Effect.forkChild(
       Stream.runForEach(stream, (event) => Ref.update(events, (all) => [...all, event])),
     );
@@ -149,44 +153,24 @@ describe('runTracker', () => {
     ));
 });
 
-/** A fake SDK `query`: yields `frames`, then ends, or waits forever when `hold` is set. */
-const fakeQuery = (frames: ReadonlyArray<SDKMessage>, hold = false) => {
-  const calls = {
-    options: [] as Array<Options>,
-    prompts: [] as Array<AsyncIterable<SDKUserMessage>>,
-    closed: 0,
-  };
-  const query: QueryFunction = ({ prompt, options }) => {
-    calls.options.push(options);
-    calls.prompts.push(prompt);
-    async function* iterate() {
-      yield* frames;
-      if (hold) await new Promise(() => {});
-    }
-    return Object.assign(iterate(), {
-      close: () => {
-        calls.closed++;
-      },
-    });
-  };
-  return { query, calls };
-};
-
 const environment = { PATH: '/bin', HOME: '/home/someone' };
 const executable = '/usr/local/bin/claude';
 const sessionId = 'b0a1c2d3-0000-4000-8000-000000000001';
 const worker = { cwd: '/work', resume: undefined };
 
-describe('connectWith', () => {
+describe('queryOptions and encodeClaudeUserMessage', () => {
   it('passes exactly the agreed query options', () => {
-    assert.deepEqual(queryOptions({ executable, environment }, worker), {
+    const opts1 = queryOptions({ executable, environment }, worker);
+    assert.deepEqual(opts1, {
       cwd: '/work',
       pathToClaudeCodeExecutable: executable,
-      permissionMode: 'auto',
+      allowDangerouslySkipPermissions: true,
+      includePartialMessages: true,
       settingSources: ['user', 'project', 'local'],
-      disallowedTools: ['AskUserQuestion'],
+      disallowedTools: [],
       forwardSubagentText: true,
       agentProgressSummaries: true,
+      spawnClaudeCodeProcess: spawnDetachedClaudeProcess,
       env: {
         PATH: '/bin',
         HOME: '/home/someone',
@@ -194,102 +178,59 @@ describe('connectWith', () => {
         CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1',
       },
     });
-    assert.deepEqual(
-      queryOptions(
-        { executable, environment, permissionMode: 'acceptEdits' },
-        { ...worker, resume: sessionId },
-      ),
-      {
-        cwd: '/work',
-        pathToClaudeCodeExecutable: executable,
-        resume: sessionId,
-        permissionMode: 'acceptEdits',
-        settingSources: ['user', 'project', 'local'],
-        disallowedTools: ['AskUserQuestion'],
-        forwardSubagentText: true,
-        agentProgressSummaries: true,
-        env: {
-          PATH: '/bin',
-          HOME: '/home/someone',
-          CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
-          CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1',
-        },
-      },
+    const opts2 = queryOptions(
+      { executable, environment, permissionMode: 'acceptEdits' },
+      { ...worker, resume: sessionId },
     );
+    assert.deepEqual(opts2, {
+      cwd: '/work',
+      pathToClaudeCodeExecutable: executable,
+      resume: sessionId,
+      permissionMode: 'acceptEdits',
+      allowDangerouslySkipPermissions: true,
+      includePartialMessages: true,
+      settingSources: ['user', 'project', 'local'],
+      disallowedTools: [],
+      forwardSubagentText: true,
+      agentProgressSummaries: true,
+      spawnClaudeCodeProcess: spawnDetachedClaudeProcess,
+      env: {
+        PATH: '/bin',
+        HOME: '/home/someone',
+        CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+        CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1',
+      },
+    });
   });
 
-  it('sends input as ordinary user messages with their ids', () =>
-    run(
-      Effect.gen(function* () {
-        const fake = fakeQuery([], true);
-        const inbox = yield* Queue.unbounded<InternalMessage>();
-        const consumer = yield* consume(
-          connectWith(fake.query, { executable, environment })(worker, Stream.fromQueue(inbox)),
-        );
-        yield* Queue.offer(inbox, {
-          id: 'b0a1c2d3-0000-4000-8000-00000000000a',
-          text: '/plan Go.',
-        });
-        yield* flush;
-        const iterator = fake.calls.prompts[0]![Symbol.asyncIterator]();
-        const first = yield* Effect.promise(() => iterator.next());
-        assert.deepEqual(first.value, {
-          type: 'user',
-          message: { role: 'user', content: '/plan Go.' },
-          parent_tool_use_id: null,
-          uuid: 'b0a1c2d3-0000-4000-8000-00000000000a',
-        });
-        yield* Fiber.interrupt(consumer.fiber);
-      }),
-    ));
-
-  it('fails with ClaudeExited when the frames end, after their events, and closes the query', () =>
-    run(
-      Effect.gen(function* () {
-        const fake = fakeQuery([say('Bye.', ['m1'])]);
-        const consumer = yield* consume(
-          connectWith(fake.query, { executable, environment })(worker, Stream.empty),
-        );
-        assert.deepEqual(
-          yield* Fiber.await(consumer.fiber),
-          Exit.fail(new ToolFault({ reason: 'ClaudeExited' })),
-        );
-        assert.deepEqual(yield* consumer.tags, ['Entry:text', 'Consumed']);
-        assert.equal(fake.calls.closed, 1);
-      }),
-    ));
-
-  it('records nothing on interruption and closes the query', () =>
-    run(
-      Effect.gen(function* () {
-        const fake = fakeQuery([say('Working.')], true);
-        const consumer = yield* consume(
-          connectWith(fake.query, { executable, environment })(worker, Stream.never),
-        );
-        yield* flush;
-        const exit = yield* Fiber.interrupt(consumer.fiber).pipe(
-          Effect.andThen(Fiber.await(consumer.fiber)),
-        );
-        assert.ok(Exit.hasInterrupts(exit));
-        assert.equal(Exit.isFailure(exit) && Exit.findErrorOption(exit)._tag, 'None');
-        assert.deepEqual(yield* consumer.tags, ['Entry:text']);
-        assert.equal(fake.calls.closed, 1);
-      }),
-    ));
-
-  it('fails with ClaudeStartup when query throws', () =>
-    run(
-      Effect.gen(function* () {
-        const query: QueryFunction = () => {
-          throw new Error('spawn failed');
-        };
-        const consumer = yield* consume(
-          connectWith(query, { executable, environment })(worker, Stream.never),
-        );
-        assert.deepEqual(
-          yield* Fiber.await(consumer.fiber),
-          Exit.fail(new ToolFault({ reason: 'ClaudeStartup' })),
-        );
-      }),
-    ));
+  it('encodes user messages with explicit priority next/later (never now) and their ids', () => {
+    const first = encodeClaudeUserMessage({
+      id: 'b0a1c2d3-0000-4000-8000-00000000000a',
+      prompt: 'Go.',
+      modifiers: [{ name: 'plan' }],
+      attachments: [],
+      delivery: 'steer',
+    });
+    assert.deepEqual(first, {
+      type: 'user',
+      message: { role: 'user', content: '/plan Go.' },
+      parent_tool_use_id: null,
+      uuid: 'b0a1c2d3-0000-4000-8000-00000000000a',
+      priority: 'next',
+    });
+    const second = encodeClaudeUserMessage({
+      id: 'b0a1c2d3-0000-4000-8000-00000000000b',
+      prompt: 'Later.',
+      modifiers: [],
+      attachments: [],
+      delivery: 'queue',
+    });
+    assert.deepEqual(second, {
+      type: 'user',
+      message: { role: 'user', content: 'Later.' },
+      parent_tool_use_id: null,
+      uuid: 'b0a1c2d3-0000-4000-8000-00000000000b',
+      priority: 'later',
+    });
+  });
 });

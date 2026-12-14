@@ -13,7 +13,7 @@ import {
 import { Effect, Stream } from 'effect';
 import { LanguageModel } from 'effect/ai';
 
-import { maxContentLength } from '../../sdk/index.js';
+import { maxContentLength, projectEntryForFluidcast } from '../../drivers/sdk/index.js';
 import { parseAgyTranscriptLine, type AgyTranscriptStep } from '../transcript.js';
 import { decodeSessionUpdate, type AcpSessionUpdate } from './acp-updates.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
@@ -63,24 +63,19 @@ const child = (
 test('tool results: content text first, else rawOutput; errors from failed status or a non-zero exit code', () => {
   const result = (fields: Record<string, unknown>) =>
     toolResultEntry({ toolCallId: 'call_1', ...fields }, null);
-  assert.deepEqual(
-    result({
-      status: 'completed',
-      content: [
-        { type: 'content', content: { type: 'text', text: 'line 1' } },
-        { type: 'diff', path: '/work/a.ts', newText: 'x' },
-      ],
-      rawOutput: { output: 'ignored' },
-    }),
-    {
-      _tag: 'toolResult',
-      parentToolUseId: null,
-      toolUseId: 'call_1',
-      content: 'line 1\ndiff: /work/a.ts',
-      truncated: false,
-      isError: false,
-    },
-  );
+  const first = result({
+    status: 'completed',
+    content: [
+      { type: 'content', content: { type: 'text', text: 'line 1' } },
+      { type: 'diff', path: '/work/a.ts', newText: 'x' },
+    ],
+    rawOutput: { output: 'ignored' },
+  });
+  assert.equal(first._tag, 'toolResult');
+  assert.equal(first.toolUseId, 'call_1');
+  assert.equal(first.content, 'line 1\ndiff: /work/a.ts');
+  assert.equal(first.truncated, false);
+  assert.equal(first.isError, false);
   const failedCommand = result({
     status: 'completed',
     rawOutput: { output: 'boom', exit_code: 2 },
@@ -93,7 +88,8 @@ test('tool results: content text first, else rawOutput; errors from failed statu
   const failed = result({ status: 'failed' });
   assert.equal(failed._tag === 'toolResult' && failed.isError, true);
   const long = result({ status: 'completed', rawOutput: 'y'.repeat(5000) });
-  assert.equal(long._tag === 'toolResult' && long.truncated, true);
+  assert.equal(long._tag === 'toolResult' && long.truncated, false);
+  assert.equal(long._tag === 'toolResult' && long.content.length, 5000);
 });
 
 test('update_steps becomes one status line per step; no steps yet is nothing', () => {
@@ -295,8 +291,8 @@ test('replayToHistory: prompts, one thinking marker, whole texts, calls with res
   const command = history.find(
     (entry) => entry._tag === 'toolCall' && entry.toolUseId === 'call_C',
   );
-  assert.equal(command?._tag === 'toolCall' && command.truncated, true);
-  assert.equal(command?._tag === 'toolCall' && command.input.length, maxContentLength);
+  assert.equal(command?._tag === 'toolCall' && command.truncated, false);
+  assert.equal(command?._tag === 'toolCall' && command.input.length > maxContentLength, true);
   assert.ok(!history.some((entry) => entry._tag === 'turnEnd'));
 });
 
@@ -369,6 +365,6 @@ test('forwardAgentTool derives the ready opening from replayToHistory main-agent
       updates: fixture.updates,
       subagents: fixture.subagents ?? [],
     });
-    assert.deepEqual(await openingMessages(history), fixture.expected);
+    assert.deepEqual(await openingMessages(history.map(projectEntryForFluidcast)), fixture.expected);
   }
 });

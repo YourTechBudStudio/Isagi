@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import type { SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Effect, Exit } from 'effect';
 
-import { WorkerSetupError } from '../../sdk/index.js';
+import { WorkerSetupError } from '../../drivers/sdk/index.js';
 import { attachWith, type SessionStore } from './attach.js';
 import { stored, text, toolUse } from './frames-testing.js';
 

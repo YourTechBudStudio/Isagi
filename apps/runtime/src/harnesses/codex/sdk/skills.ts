@@ -1,12 +1,11 @@
-import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 /**
  * Listing a Codex worker's skills through a short-lived app-server, with the transport as a
- * parameter so it can be driven by synthetic replies. It starts no turn. Internal: `worker.ts`
- * builds `codexWorkerSource`'s `skills` from it.
+ * parameter so it can be driven by synthetic replies. It starts no turn.
  */
+import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect, Schema } from 'effect';
 
-import { boundedListing } from '../../sdk/index.js';
+import { boundedListing } from '../../drivers/sdk/index.js';
 import type { OpenTransport } from './process.js';
 import { SkillsListResponse } from './protocol.js';
 import { failureAnnotations, shortLived } from './rpc.js';

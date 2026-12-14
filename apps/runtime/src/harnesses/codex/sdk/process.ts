@@ -1,10 +1,12 @@
 /// <reference types="node" />
 /**
- * One `codex app-server --listen stdio://` process as a line transport, scoped. `node:child_process`
- * rather than Effect's process module, which needs a platform layer and kills with SIGTERM then
- * SIGKILL: SIGKILL orphans the commands Codex runs. Internal.
+ * One `codex app-server --listen stdio://` process as a line transport, scoped.
+ * Spawns in a detached process group (ADR 0012) so desktop whole-group `SIGTERM` never terminates
+ * it before scope finalizers run, closes stdin on release, and sends `-pid` `SIGTERM` (swallowing
+ * `ESRCH`) if it does not exit within `exitWait`. Never `SIGKILL`.
  */
 import { spawn as spawnChild, type ChildProcess } from 'node:child_process';
+import process from 'node:process';
 import { createInterface } from 'node:readline';
 
 import { Data, Effect, Stream, type Scope } from 'effect';
@@ -45,27 +47,43 @@ const waitForExitAfterClosingStdin = (child: ChildProcess) =>
     });
   });
 
+function terminateGroup(child: ChildProcess): void {
+  if (exited(child)) return;
+  const pid = child.pid;
+  if (process.platform !== 'win32' && pid !== undefined && pid > 0) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+    }
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+    throw error;
+  }
+}
+
 /**
  * Closes stdin, which makes the app-server stop its running commands and exit, then waits up to
- * `exitWait` milliseconds for the exit; after that, SIGTERM and no further wait. Never SIGKILL.
+ * `exitWait` milliseconds for the exit; after that, `-pid` SIGTERM and no further wait. Never SIGKILL.
  */
 const stop = (child: ChildProcess, exitWait: number) =>
   waitForExitAfterClosingStdin(child).pipe(
     Effect.timeout(exitWait),
-    Effect.catch(() =>
-      Effect.sync(() => {
-        if (!exited(child)) child.kill('SIGTERM');
-      }),
-    ),
+    Effect.catch(() => Effect.sync(() => terminateGroup(child))),
   );
 
-/** Starts a process and owns it for the scope. */
+/** Starts a detached process and owns it for the scope. */
 export const openProcess = (options: ProcessOptions): OpenTransport =>
   Effect.acquireRelease(
     Effect.callback<ChildProcess, SpawnFailed>((resume) => {
       const child = spawnChild(options.command, [...options.args], {
         env: options.environment,
         stdio: ['pipe', 'pipe', 'ignore'],
+        detached: process.platform !== 'win32',
       });
       // Later errors (a write after exit) surface as the end of stdout instead.
       child.stdin?.on('error', () => {});

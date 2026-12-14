@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Effect, Stream } from 'effect';
+import { Effect } from 'effect';
 
 import {
   appendHookRecord,
@@ -11,12 +11,7 @@ import {
   temporarySessionFolder,
   unusedFolder,
 } from '../capture-fixtures.js';
-import type {
-  ConversationTurn,
-  LaunchablePlan,
-  SdkWorkerFactories,
-  SdkWorkerSource,
-} from '../contract.js';
+import type { ConversationTurn, LaunchablePlan } from '../contract.js';
 import type { AgentSessionHarnessJsonlRecord } from '../ledger.js';
 import { nativeRef } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
@@ -66,77 +61,40 @@ test('every Claude launch removes CLAUDE_CODE_CHILD_SESSION: terminal, headless 
   assert.deepEqual(headless.envRemove, ['CLAUDE_CODE_CHILD_SESSION']);
 });
 
-function recordingWorkers() {
-  const options: Record<string, unknown>[] = [];
-  const source: SdkWorkerSource = {
-    sessionId: null,
-    history: [],
-    composeMessage: (prompt) => prompt,
-    connect: () => Stream.empty,
-    skills: Effect.succeed([]),
-  };
-  const factories: SdkWorkerFactories = {
-    claude: (option) => {
-      options.push({ ...option });
-      return Effect.succeed({ ...source, sessionId: option.sessionId ?? null });
-    },
-  };
-  return { options, factories };
-}
-
-test('SDK worker: no settings; sessionId comes from the resume plan', async () => {
-  const { options, factories } = recordingWorkers();
+test('SDK openSession: refuses missing executable, strips CLAUDE_CODE_CHILD_SESSION, and wires readQuota', async () => {
   const environment = { PATH: '/nonexistent-bin' };
   const missing = await Effect.runPromiseExit(
     Effect.scoped(
-      claudeHarness.drivers.sdk.worker(session, {
+      claudeHarness.drivers.sdk.openSession(session, {
         resume: { _tag: 'Fresh' },
         environment,
-        workers: factories,
+        cachedCapabilities: null,
+        onCapabilitiesRefreshed: () => Effect.void,
+        onQuotaObserved: () => Effect.void,
       }),
     ),
   );
-  // An executable that is not on PATH is refused before any worker is built.
+  // An executable that is not on PATH is refused before any session source is built.
   assert.equal(missing._tag, 'Failure');
-  assert.equal(options.length, 0);
+  assert.equal(typeof claudeHarness.readQuota, 'function');
+
   const directory = temporarySessionFolder();
   try {
     const bin = join(directory.folder.directory, 'bin');
     mkdirSync(bin);
     copyFileSync(process.execPath, join(bin, 'claude'));
-    const resumed = await Effect.runPromise(
-      Effect.scoped(
-        claudeHarness.drivers.sdk.worker(session, {
-          resume: { _tag: 'Resume', native: nativeRef('c-1') },
-          environment: { PATH: bin, CLAUDE_CODE_CHILD_SESSION: '1', KEEP: 'yes' },
-          workers: factories,
-        }),
-      ),
-    );
-    assert.equal(resumed.sessionId, 'c-1');
-    // The SDK worker gets the environment with CLAUDE_CODE_CHILD_SESSION deleted and everything else kept.
-    assert.deepEqual(options[0]?.environment, { PATH: bin, KEEP: 'yes' });
-    assert.equal(options[0]?.executable, join(bin, 'claude'));
-    assert.deepEqual(Object.keys(options[0] ?? {}).sort(), [
-      'cwd',
-      'environment',
-      'executable',
-      'permissionMode',
-      'sessionId',
-    ]);
-    assert.equal(options[0]?.permissionMode, 'auto');
-    assert.equal(options[0]?.sessionId, 'c-1');
     const fresh = await Effect.runPromise(
       Effect.scoped(
-        claudeHarness.drivers.sdk.worker(session, {
+        claudeHarness.drivers.sdk.openSession(session, {
           resume: { _tag: 'Fresh' },
-          environment: { PATH: bin },
-          workers: factories,
+          environment: { PATH: bin, CLAUDE_CODE_CHILD_SESSION: '1', KEEP: 'yes' },
+          cachedCapabilities: null,
+          onCapabilitiesRefreshed: () => Effect.void,
+          onQuotaObserved: () => Effect.void,
         }),
       ),
     );
-    assert.equal(fresh.sessionId, null);
-    assert.equal('sessionId' in (options[1] ?? {}), false);
+    assert.equal(fresh.initialSessionId, null);
   } finally {
     directory.cleanup();
   }

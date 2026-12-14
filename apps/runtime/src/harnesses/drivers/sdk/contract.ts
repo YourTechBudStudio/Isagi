@@ -145,6 +145,11 @@ export interface LiveSdkSourceCommand {
   readonly delivery: PromptDeliveryMode;
 }
 
+export interface LiveSdkSettingsUpdate {
+  readonly settings: SessionSettings;
+  readonly capabilities?: HarnessCapabilities | undefined;
+}
+
 /**
  * Per-harness SDK session source returned by `SdkDriver.openSession` inside one Effect `Scope`.
  *
@@ -176,10 +181,14 @@ export interface LiveSdkSessionSource {
     response: InteractionResponse,
   ) => Effect.Effect<void, ToolFault>;
   readonly cancelActivePrompt: (requestId: string) => Effect.Effect<void, ToolFault>;
-  readonly setModel: (modelId: string) => Effect.Effect<void, ToolFault>;
-  readonly setEffort: (effort: string | null) => Effect.Effect<void, ToolFault>;
-  readonly setApprovalMode: (modeId: ApprovalModeId) => Effect.Effect<void, ToolFault>;
-  readonly setPlan: (on: boolean) => Effect.Effect<void, ToolFault>;
+  readonly setModel: (modelId: string) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
+  readonly setEffort: (
+    effort: string | null,
+  ) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
+  readonly setApprovalMode: (
+    modeId: ApprovalModeId,
+  ) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
+  readonly setPlan: (on: boolean) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
   readonly messageSubagent: (spawnId: string, text: string) => Effect.Effect<void, ToolFault>;
   readonly stopSpawn: (spawnId: string) => Effect.Effect<void, ToolFault>;
   readonly readWorkflowAgentTranscript: (

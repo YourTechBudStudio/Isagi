@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { maxContentLength } from '../../sdk/index.js';
+import { maxContentLength } from '../../drivers/sdk/index.js';
 import { agentMessage, command, main, reasoning, spawn, userMessage } from './frames-testing.js';
 import { itemOf } from './protocol.js';
 import { completedEntries, historyEntries, toolCall, toolResult } from './transcript.js';
@@ -15,22 +15,24 @@ const item = (value: unknown) => {
 describe('tool items', () => {
   it('maps a command to its call and output, an error on a non-zero exit or failed status', () => {
     const ok = item(command('cmd'));
-    assert.deepEqual(toolCall(ok, null), {
+    const mappedCall = toolCall(ok, null, undefined, 1000).entry;
+    assert.deepEqual(mappedCall, {
       _tag: 'toolCall',
       parentToolUseId: null,
       toolUseId: 'cmd',
       name: 'commandExecution',
       input: '{"command":"ls","cwd":"/work"}',
       truncated: false,
+      category: 'cmd',
+      summary: 'ls',
+      startedAt: 1000,
     });
-    assert.deepEqual(toolResult(ok, null), {
-      _tag: 'toolResult',
-      parentToolUseId: null,
-      toolUseId: 'cmd',
-      content: 'a.txt',
-      truncated: false,
-      isError: false,
-    });
+    const mappedResult = toolResult(ok, null, 2000);
+    assert.equal(mappedResult._tag, 'toolResult');
+    assert.equal(mappedResult.content, 'a.txt');
+    assert.equal(mappedResult.isError, false);
+    assert.equal(mappedResult.truncated, false);
+    assert.equal(mappedResult.detail?.kind, 'command');
     const exit = (value: unknown) => {
       const entry = toolResult(item(value), null);
       return entry._tag === 'toolResult' && entry.isError;
@@ -129,7 +131,7 @@ describe('tool items', () => {
     ];
     for (const [value, name, input, content, isError] of cases) {
       const decoded = item(value);
-      const call = toolCall(decoded, 'parent');
+      const call = toolCall(decoded, 'parent').entry;
       const result = toolResult(decoded, 'parent');
       assert.deepEqual(call._tag === 'toolCall' && [call.name, call.input], [name, input], name);
       assert.deepEqual(
@@ -140,11 +142,11 @@ describe('tool items', () => {
     }
   });
 
-  it('caps long inputs and results', () => {
+  it('passes long inputs and results through without 4000-char capping', () => {
     const long = item(command('cmd', { output: 'x'.repeat(maxContentLength + 5) }));
     const result = toolResult(long, null);
-    assert.equal(result._tag === 'toolResult' && result.content.length, maxContentLength);
-    assert.equal(result._tag === 'toolResult' && result.truncated, true);
+    assert.equal(result._tag === 'toolResult' && result.content.length, maxContentLength + 5);
+    assert.equal(result._tag === 'toolResult' && result.truncated, false);
   });
 });
 

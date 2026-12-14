@@ -9,6 +9,8 @@ import {
 } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Cause, type Duration, Effect, Schema } from 'effect';
 
+import type { LiveSdkEvent } from './contract.js';
+
 /** The cap on a tool call's input JSON and a tool result's text in Fluidcast & sdk-events.jsonl, in characters. */
 export const maxContentLength = 4000;
 
@@ -113,3 +115,40 @@ export const boundedListing = <A, E>(
         new SkillsUnavailable({ reason: Cause.isTimeoutError(error) ? 'TimedOut' : 'Failed' }),
     ),
   );
+
+/**
+ * Builds the `LiveSdkEvent` sequence for a rejected/unreadable prompt command.
+ *
+ * When a real turn is already running (`turnRunning === true`), emits only a `Notice` so we never
+ * invent a synthetic `turnEnd`/`Settled` and prematurely close the live turn. When idle
+ * (`turnRunning === false`), also emits `turnEnd('error')` and `Settled` so the rejected send
+ * settles cleanly.
+ */
+export function commandRejectionEvents(input: {
+  readonly turnRunning: boolean;
+  readonly code: string;
+  readonly text: string;
+  readonly at?: number | undefined;
+}): readonly LiveSdkEvent[] {
+  const notice: LiveSdkEvent = {
+    _tag: 'Notice',
+    tone: 'warn',
+    code: input.code,
+    text: input.text,
+    at: input.at ?? Date.now(),
+  };
+  if (input.turnRunning) return [notice];
+  return [
+    notice,
+    {
+      _tag: 'Entry',
+      entry: {
+        _tag: 'turnEnd',
+        parentToolUseId: null,
+        outcome: 'error',
+        message: input.code,
+      },
+    },
+    { _tag: 'Settled' },
+  ];
+}

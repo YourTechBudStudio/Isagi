@@ -598,3 +598,203 @@ test('graceful scope close on Resume never resolves session.fault even when sour
     }),
   );
 });
+
+test('connected setters commit authoritative LiveSdkSettingsUpdate without flicker and persist refreshed capabilities', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+        const refreshedCaps: HarnessCapabilities[] = [];
+        const updatedCaps: HarnessCapabilities = {
+          ...baseCaps(),
+          approvalModes: [
+            {
+              id: 'ask',
+              label: 'Ask',
+              description: 'Ask before running tools',
+              tone: 'safe',
+              applies: 'now',
+              isHarnessDefault: true,
+              available: true,
+              disabledReason: null,
+            },
+            {
+              id: 'bypass',
+              label: 'Bypass',
+              description: 'Bypass all approvals',
+              tone: 'danger',
+              applies: 'now',
+              isHarnessDefault: false,
+              available: false,
+              disabledReason: 'Disabled by policy',
+            },
+          ],
+        };
+
+        const source = stubSource({
+          initialSessionId: 'native-setters',
+          connect: () => Stream.fromQueue(eventQueue),
+          setApprovalMode: () =>
+            Effect.succeed({
+              settings: {
+                ...baseSettings(),
+                approvalMode: 'ask',
+                effectiveApprovalMode: 'ask',
+                pendingApprovalMode: null,
+              },
+              capabilities: updatedCaps,
+            }),
+          setPlan: (on) =>
+            Effect.succeed({
+              settings: {
+                ...baseSettings(),
+                approvalMode: 'ask',
+                effectiveApprovalMode: 'ask',
+                plan: false,
+                pendingPlan: on,
+              },
+            }),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-setters',
+          harness: 'claude',
+          source,
+          cachedCapabilities: baseCaps(),
+          onCapabilitiesRefreshed: (caps) =>
+            Effect.sync(() => {
+              refreshedCaps.push(caps);
+            }),
+        });
+
+        yield* session.setApprovalMode('bypass');
+        const snap1 = yield* session.snapshot;
+        assert.equal(snap1.settings.approvalMode, 'ask');
+        assert.equal(snap1.settings.effectiveApprovalMode, 'ask');
+        assert.equal(snap1.capabilities.approvalModes[1]?.disabledReason, 'Disabled by policy');
+        assert.ok(refreshedCaps.some((c) => c.approvalModes.length === 2));
+
+        yield* session.setPlan(true);
+        const snap2 = yield* session.snapshot;
+        assert.equal(snap2.settings.plan, false);
+        assert.equal(snap2.settings.pendingPlan, true);
+      }),
+    ),
+  );
+});
+
+test('send while a plan waits routes to revise regardless of skipActivePrompt and PlanApproved increments version across restarts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-plan-revise-'));
+  const planPath = join(dir, 'approved-plan.json');
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+          const receivedCommands: LiveSdkSourceCommand[] = [];
+          const responses: Array<{ requestId: string; response: unknown }> = [];
+
+          const source = stubSource({
+            initialSessionId: 'native-plan',
+            connect: (input) => {
+              void Effect.runFork(
+                input.pipe(
+                  Stream.runForEach((cmd) =>
+                    Effect.sync(() => {
+                      receivedCommands.push(cmd);
+                    }),
+                  ),
+                ),
+              );
+              return Stream.fromQueue(eventQueue);
+            },
+            respondToPrompt: (requestId, response) =>
+              Effect.sync(() => {
+                responses.push({ requestId, response });
+              }),
+          });
+
+          const session = yield* makeLiveSdkSession({
+            executionId: 'sdk-plan',
+            harness: 'claude',
+            source,
+            cachedCapabilities: baseCaps(),
+            approvedPlanPath: planPath,
+          });
+
+          yield* Queue.offer(eventQueue, {
+            _tag: 'InteractionRequested',
+            interaction: {
+              kind: 'plan',
+              requestId: 'plan-req-1',
+              plan: { title: 'My Plan', markdown: '# Step 1', version: 1 },
+              buildModes: ['ask'],
+              requestedAt: 100,
+            },
+          });
+          yield* Effect.sleep('20 millis');
+
+          // Sending a composer message (even with skipActivePrompt: true) routes to revise
+          const receipt = yield* session.send({
+            id: 'revise-msg-1',
+            prompt: 'Please add rollback steps',
+            modifiers: [],
+            delivery: 'send',
+            skipActivePrompt: true,
+          });
+          assert.equal(receipt.id, 'revise-msg-1');
+          assert.equal(receivedCommands.length, 0);
+          assert.deepEqual(responses, [
+            {
+              requestId: 'plan-req-1',
+              response: {
+                kind: 'plan',
+                decision: 'revise',
+                feedback: 'Please add rollback steps',
+              },
+            },
+          ]);
+
+          const snapAfterRevise = yield* session.snapshot;
+          assert.ok(
+            snapAfterRevise.history.some(
+              (e) => e._tag === 'prompt' && e.text === 'Please add rollback steps',
+            ),
+          );
+
+          // Approve v1 then v2 (even if adapter emits version: 1 again, live-session increments)
+          yield* Queue.offer(eventQueue, {
+            _tag: 'PlanApproved',
+            plan: {
+              title: 'My Plan',
+              markdown: '# Step 1',
+              version: 1,
+              nativeSessionId: 'native-plan',
+              buildMode: 'ask',
+              approvedAt: 200,
+            },
+          });
+          yield* Queue.offer(eventQueue, {
+            _tag: 'PlanApproved',
+            plan: {
+              title: 'My Plan v2',
+              markdown: '# Step 1 + 2',
+              version: 1,
+              nativeSessionId: 'native-plan',
+              buildMode: 'ask',
+              approvedAt: 300,
+            },
+          });
+          yield* Effect.sleep('30 millis');
+
+          const snapAfterApprove = yield* session.snapshot;
+          assert.equal(snapAfterApprove.approvedPlan?.version, 2);
+          const persisted = JSON.parse(readFileSync(planPath, 'utf8')) as ApprovedPlan;
+          assert.equal(persisted.version, 2);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

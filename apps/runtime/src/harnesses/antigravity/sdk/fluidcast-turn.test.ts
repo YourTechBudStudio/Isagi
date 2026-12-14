@@ -97,7 +97,15 @@ const drive = (
     current = next;
     outputs.push(...produced);
   }
-  return { state: current, outputs, described: outputs.map(describe) };
+  return {
+    state: current,
+    outputs,
+    described: outputs
+      .filter(
+        (o) => o._tag !== 'TextDelta' && o._tag !== 'SpawnUpserted' && o._tag !== 'ContextUpdated',
+      )
+      .map(describe),
+  };
 };
 
 const describe = (output: TurnOutput): string => {
@@ -238,10 +246,15 @@ test('turn end: hidden upstream errors, refusal as usage_limit, other stop reaso
   assert.deepEqual(end(null, null), ['turnEnd:success']);
   assert.deepEqual(end('refusal', null), ['turnEnd:usage_limit']);
   assert.deepEqual(end('refusal', quota), ['turnEnd:usage_limit@1800000000']);
-  for (const stop of ['cancelled', 'max_tokens', 'max_turn_requests', 'something_new']) {
+  for (const [stop, expected] of [
+    ['cancelled', 'interrupted'],
+    ['max_tokens', 'error'],
+    ['max_turn_requests', 'error'],
+    ['something_new', 'error'],
+  ] as const) {
     assert.deepEqual(
       drive([sent('m'), answered(stop)]).described.filter((item) => item.startsWith('turnEnd')),
-      [`turnEnd:${stop}`],
+      [`turnEnd:${expected}`],
     );
   }
 });

@@ -5,7 +5,7 @@ import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
 import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 
-import { maxContentLength } from '../../sdk/index.js';
+import { maxContentLength, type LiveSdkEntry } from '../../drivers/sdk/index.js';
 import {
   assistant,
   progress,
@@ -17,7 +17,11 @@ import {
   toolResults,
   toolUse,
 } from './frames-testing.js';
-import { frameEntries, historyEntries, unplacedSubagent } from './transcript.js';
+import {
+  frameEntries,
+  historyEntries as rawHistoryEntries,
+  unplacedSubagent,
+} from './transcript.js';
 
 const call = (
   toolUseId: string,
@@ -82,20 +86,50 @@ const line = (value: string, parentToolUseId: string | null = null): TranscriptE
   text: value,
 });
 
+const stripMeta = (entries: ReadonlyArray<LiveSdkEntry>): ReadonlyArray<WorkerEntry> =>
+  entries.map((entry): WorkerEntry => {
+    if (entry._tag === 'toolCall') {
+      return {
+        _tag: 'toolCall',
+        parentToolUseId: entry.parentToolUseId,
+        toolUseId: entry.toolUseId,
+        name: entry.name,
+        input: entry.input,
+        truncated: entry.truncated,
+      };
+    }
+    if (entry._tag === 'toolResult') {
+      return {
+        _tag: 'toolResult',
+        parentToolUseId: entry.parentToolUseId,
+        toolUseId: entry.toolUseId,
+        content: entry.content,
+        truncated: entry.truncated,
+        isError: entry.isError,
+      };
+    }
+    return entry as WorkerEntry;
+  });
+
+const historyEntries = (...args: Parameters<typeof rawHistoryEntries>) =>
+  stripMeta(rawHistoryEntries(...args));
+
 describe('frame entries', () => {
   it('reads assistant text and tool calls, leaving thinking out', () => {
-    assert.deepEqual(
-      frameEntries(
-        assistant([
-          { type: 'thinking', thinking: 'Hmm.' },
-          { type: 'redacted_thinking', data: 'x' },
-          text('Looking.'),
-          toolUse('call_1', 'Grep', { pattern: 'todo' }),
-        ]),
-        undefined,
-      ),
-      [line('Looking.'), call('call_1', 'Grep', '{"pattern":"todo"}')],
+    const entries = frameEntries(
+      assistant([
+        { type: 'thinking', thinking: 'Hmm.' },
+        { type: 'redacted_thinking', data: 'x' },
+        text('Looking.'),
+        toolUse('call_1', 'Grep', { pattern: 'todo' }),
+      ]),
+      undefined,
     );
+    assert.deepEqual(stripMeta(entries), [
+      line('Looking.'),
+      call('call_1', 'Grep', '{"pattern":"todo"}'),
+    ]);
+    assert.equal(entries[1]?._tag === 'toolCall' && entries[1].category, 'explore');
   });
 
   it('nests a live subagent frame under its parent call', () => {
@@ -107,13 +141,15 @@ describe('frame entries', () => {
 
   it('reads tool results as strings or joined text blocks, with errors, and skips prompts and replays', () => {
     assert.deepEqual(
-      frameEntries(
-        toolResults([
-          text('An echoed prompt.'),
-          toolResult('call_1', 'Plain.'),
-          toolResult('call_2', [text('One.'), { type: 'image' }, text('Two.')], true),
-        ]),
-        undefined,
+      stripMeta(
+        frameEntries(
+          toolResults([
+            text('An echoed prompt.'),
+            toolResult('call_1', 'Plain.'),
+            toolResult('call_2', [text('One.'), { type: 'image' }, text('Two.')], true),
+          ]),
+          undefined,
+        ),
       ),
       [answer('call_1', 'Plain.'), { ...answer('call_2', 'One.\nTwo.'), isError: true }],
     );
@@ -123,30 +159,31 @@ describe('frame entries', () => {
     );
   });
 
-  it('caps tool input and result content', () => {
+  it('passes full tool input and result content through without 4000-char capping', () => {
     const long = 'x'.repeat(maxContentLength + 10);
     const [input] = frameEntries(
       assistant([toolUse('call_1', 'Write', { content: long })]),
       undefined,
     );
-    assert.equal(input?._tag === 'toolCall' && input.input.length, maxContentLength);
-    assert.equal(input?._tag === 'toolCall' && input.truncated, true);
+    assert.equal(input?._tag === 'toolCall' && input.input.length > maxContentLength, true);
+    assert.equal(input?._tag === 'toolCall' && input.truncated, false);
     const [output] = frameEntries(toolResults([toolResult('call_1', long)]), undefined);
-    assert.equal(output?._tag === 'toolResult' && output.content, 'x'.repeat(maxContentLength));
-    assert.equal(output?._tag === 'toolResult' && output.truncated, true);
+    assert.equal(output?._tag === 'toolResult' && output.content, long);
+    assert.equal(output?._tag === 'toolResult' && output.truncated, false);
   });
 
   it('turns results into turn ends', () => {
-    const end = (outcome: string, resetsAt?: number): TranscriptEntry => ({
+    const end = (outcome: string, resetsAt?: number, message?: string) => ({
       _tag: 'turnEnd',
       parentToolUseId: null,
       outcome,
+      ...(message === undefined ? {} : { message }),
       ...(resetsAt === undefined ? {} : { resetsAt }),
     });
     assert.deepEqual(frameEntries(result(), undefined), [end('success')]);
     assert.deepEqual(frameEntries(result({ isError: true }), undefined), [end('api_error')]);
     assert.deepEqual(frameEntries(result({ subtype: 'error_max_turns' }), undefined), [
-      end('error_max_turns'),
+      end('error', undefined, 'error_max_turns'),
     ]);
     assert.deepEqual(
       frameEntries(result({ subtype: 'error_during_execution' }), { resetsAt: 1_790_000_000 }),

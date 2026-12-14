@@ -15,9 +15,9 @@ export function claudeWorkerEnvironment(environment: NodeJS.ProcessEnv): NodeJS.
   return result;
 }
 
-/** Voice: the Claude Code worker with no hook settings; recorded `WorkerEvent`s are its only observation source. */
+/** Claude Code SDK driver (`openSession` + `sdkObserver`). */
 export const claudeSdkDriver: SdkDriver = {
-  worker: (session, context) =>
+  openSession: (session, context) =>
     // The SDK needs an absolute path, and must never fall back to its bundled Claude Code.
     resolveExecutableOnPath('claude', context.environment.PATH).pipe(
       Effect.mapError(
@@ -26,12 +26,12 @@ export const claudeSdkDriver: SdkDriver = {
       Effect.flatMap((executable) => {
         const sessionId =
           context.resume._tag === 'Resume' ? nativeValue(context.resume.native) : undefined;
-        const factory = context.workers?.claude ?? claudeWorkerSource;
-        return factory({
+        return claudeWorkerSource({
           cwd: session.cwd,
           executable,
-          permissionMode: 'auto',
           environment: claudeWorkerEnvironment(context.environment),
+          initialSettings: context.initialSettings,
+          onQuotaObserved: context.onQuotaObserved,
           ...(sessionId === undefined ? {} : { sessionId }),
         });
       }),

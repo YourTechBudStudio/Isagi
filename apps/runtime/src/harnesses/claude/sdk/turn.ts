@@ -1,25 +1,15 @@
 /**
- * The turn tracker: Claude Code frames and grace timers in, worker events out. Pure.
+ * The turn tracker: Claude Code frames and grace timers in, `LiveSdkEvent`s out. Pure.
  *
  * A worker is settled when a result has been seen since the latest turn start, no non-ambient
  * background task is live, and the session is `idle` (the SDK's authoritative turn-over signal).
- * Settling is evaluated only on a result, on `idle` and when a grace timer elapses. When the
- * background set empties after a result, an automatic turn usually starts about 50 ms later, so a
- * grace timer holds the evaluation back; a turn start cancels it, and a timer that is no longer
- * the pending one is rejected by identity.
- *
- * Thinking is marked per stretch: the first `thinking_tokens` frame (about one a second while the
- * main agent thinks; subagents send none) yields one top-level `thinking` entry, and the next
- * top-level entry ends the stretch. Subagent entries do not end it, since the main agent may go on
- * thinking while a background subagent works. The background set's size is reported whenever it
- * changes.
  */
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
-import type { WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
 
+import type { LiveSdkEvent, SpawnRecord } from '../../drivers/sdk/index.js';
 import { faultOf, type RateLimit } from './failure.js';
-import { frameEntries } from './transcript.js';
+import { frameEntries, type TrackedToolCallMeta } from './transcript.js';
 
 export interface TurnState {
   readonly session: 'idle' | 'running' | 'requires_action';
@@ -56,7 +46,7 @@ export type TrackerInput =
   | { readonly _tag: 'GraceElapsed'; readonly grace: number };
 
 export type TrackerOutput =
-  | WorkerEvent
+  | LiveSdkEvent
   | { readonly _tag: 'StartGrace'; readonly grace: number }
   | { readonly _tag: 'CancelGrace' }
   /** Ends the stream: nothing after it is processed. */
@@ -79,6 +69,20 @@ const consumedIds = (frame: SDKMessage): ReadonlyArray<string> => {
   if (frame.type !== 'assistant' && frame.type !== 'result') return [];
   if (frame.user_message_uuids !== undefined) return frame.user_message_uuids;
   return frame.user_message_uuid === undefined ? [] : [frame.user_message_uuid];
+};
+
+/** Extracts a `TextDelta` from a Claude `stream_event` (`content_block_delta` / `text_delta`). */
+const streamTextDelta = (frame: SDKMessage): LiveSdkEvent | null => {
+  if (frame.type !== 'stream_event') return null;
+  const ev = frame.event as unknown as Readonly<Record<string, unknown>> | undefined;
+  if (!ev || ev['type'] !== 'content_block_delta') return null;
+  const delta = ev['delta'] as Readonly<Record<string, unknown>> | undefined;
+  if (!delta || delta['type'] !== 'text_delta' || typeof delta['text'] !== 'string') return null;
+  return {
+    _tag: 'TextDelta',
+    parentToolUseId: frame.parent_tool_use_id ?? null,
+    delta: delta['text'],
+  };
 };
 
 const onFrame = (state: TurnState, frame: SDKMessage): Step => {
@@ -145,25 +149,46 @@ const onFrame = (state: TurnState, frame: SDKMessage): Step => {
   }
 };
 
+export interface StepOptions {
+  readonly toolMeta?: Map<string, TrackedToolCallMeta>;
+  readonly wasInterrupted?: boolean;
+  readonly nowMs?: number;
+}
+
 /**
- * One input. A frame first yields its transcript entries, then a fault (which ends the stream) or
- * the messages it reports consumed, then whatever its kind changes.
+ * One input. A frame first yields its transcript entries (plus any intercepted spawns or text
+ * deltas), then a fault (which ends the stream) or the messages it reports consumed, then whatever
+ * its kind changes.
  */
-export const step = (state: TurnState, input: TrackerInput): Step => {
+export const step = (state: TurnState, input: TrackerInput, options?: StepOptions): Step => {
   if (input._tag === 'GraceElapsed') {
     return input.grace === 0 || input.grace !== state.grace
       ? [state, []]
       : evaluate({ ...state, grace: 0 });
   }
   const { frame } = input;
-  const found = frameEntries(frame, state.rateLimit);
-  const entries = found.map((entry): TrackerOutput => ({ _tag: 'Entry', entry }));
+  const delta = streamTextDelta(frame);
+  if (delta !== null) {
+    return [state, [delta]];
+  }
+  const spawns: SpawnRecord[] = [];
+  const found = frameEntries(frame, state.rateLimit, {
+    ...(options?.toolMeta ? { toolMeta: options.toolMeta } : {}),
+    spawns,
+    ...(options?.wasInterrupted !== undefined ? { wasInterrupted: options.wasInterrupted } : {}),
+    ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+  });
+  const entries: TrackerOutput[] = found.map((entry): TrackerOutput => ({ _tag: 'Entry', entry }));
+  const spawnOutputs: TrackerOutput[] = spawns.map((spawn) => ({
+    _tag: 'SpawnUpserted',
+    spawn,
+  }));
   const fault = faultOf(frame);
-  if (fault !== undefined) return [state, [...entries, { _tag: 'Fault', fault }]];
+  if (fault !== undefined) return [state, [...entries, ...spawnOutputs, { _tag: 'Fault', fault }]];
   const ids = consumedIds(frame);
   const consumed: ReadonlyArray<TrackerOutput> =
     ids.length === 0 ? [] : [{ _tag: 'Consumed', ids }];
   const ended = found.some((entry) => entry.parentToolUseId === null);
   const [next, outputs] = onFrame(ended ? { ...state, thinking: false } : state, frame);
-  return [next, [...entries, ...consumed, ...outputs]];
+  return [next, [...entries, ...spawnOutputs, ...consumed, ...outputs]];
 };

@@ -5,14 +5,18 @@
  * Conventions follow Isagi's Claude and Codex workers: tool input and output are capped at 4000 characters,
  * thinking is an empty `thinking` marker (never its text), and stored history never has `turnEnd`.
  */
-import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
-
-import { capped, oneThinkingPerStretch } from '../../sdk/index.js';
+import {
+  classifyToolCall,
+  extractToolResultDetail,
+  oneThinkingPerStretch,
+  type LiveSdkEntry,
+  type SpawnRecord,
+} from '../../drivers/sdk/index.js';
 import type { AgyTranscriptStep } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 
-export const thinkingMarker = (parentToolUseId: string | null): WorkerEntry => ({
+export const thinkingMarker = (parentToolUseId: string | null): LiveSdkEntry => ({
   _tag: 'thinking',
   parentToolUseId,
   summary: '',
@@ -29,11 +33,36 @@ export const unplacedSubagent =
 /** agy's plan tool: shown as a `status` line, not as a call. */
 const stepsToolName = 'update_steps';
 
-/** A tool call's fields so far: a `tool_call_update` leaves absent fields unchanged. */
+const isNonEmptyPlainObject = (value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  !Array.isArray(value) &&
+  Object.keys(value as Record<string, unknown>).length > 0;
+
+const isEmptyPlainObject = (value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  !Array.isArray(value) &&
+  Object.keys(value as Record<string, unknown>).length === 0;
+
+/**
+ * A tool call's fields so far: a `tool_call_update` leaves absent fields unchanged, and preserves
+ * non-empty `known.rawInput` whenever `update.rawInput` is `undefined` or an empty plain object `{}`.
+ */
 export const mergeToolCall = (
   known: AcpToolCallFields | undefined,
   update: AcpToolCallFields,
-): AcpToolCallFields => (known === undefined ? update : { ...known, ...update });
+): AcpToolCallFields => {
+  if (known === undefined) return update;
+  const preserveRawInput =
+    isNonEmptyPlainObject(known.rawInput) &&
+    (update.rawInput === undefined || isEmptyPlainObject(update.rawInput));
+  return {
+    ...known,
+    ...update,
+    ...(preserveRawInput ? { rawInput: known.rawInput } : {}),
+  };
+};
 
 export const isStepsCall = (call: AcpToolCallFields) => call.name === stepsToolName;
 
@@ -52,18 +81,52 @@ const stringify = (value: unknown): string => {
   }
 };
 
+export const toolCallSpawn = (
+  call: AcpToolCallFields,
+  parentToolUseId: string | null,
+  nowMs = Date.now(),
+): SpawnRecord | null => {
+  const name = toolName(call);
+  const rawInput = recordOf(call.rawInput);
+  const classified = classifyToolCall({
+    toolUseId: call.toolCallId,
+    name,
+    rawInput: { ...rawInput },
+    kindHint: call.kind ?? null,
+    parentToolUseId,
+    startedAt: nowMs,
+  });
+  return classified.spawn;
+};
+
 export const toolCallEntry = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-): WorkerEntry => {
-  const input = capped(stringify(call.rawInput ?? {}));
+  nowMs = Date.now(),
+): LiveSdkEntry => {
+  const name = toolName(call);
+  const rawInput = recordOf(call.rawInput);
+  const inputText = stringify(call.rawInput ?? {});
+  const classified = classifyToolCall({
+    toolUseId: call.toolCallId,
+    name,
+    rawInput: { ...rawInput },
+    inputText,
+    kindHint: call.kind ?? null,
+    parentToolUseId,
+    startedAt: nowMs,
+  });
   return {
     _tag: 'toolCall',
     parentToolUseId,
     toolUseId: call.toolCallId,
-    name: toolName(call),
-    input: input.text,
-    truncated: input.truncated,
+    name,
+    input: inputText,
+    truncated: false,
+    category: classified.category,
+    summary: classified.summary,
+    startedAt: nowMs,
+    ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
   };
 };
 
@@ -97,19 +160,45 @@ const exitCode = (output: unknown): number | null => {
 export const toolResultEntry = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-): WorkerEntry => {
+  nowMs = Date.now(),
+): LiveSdkEntry => {
   const fromContent = contentText(call.content);
-  const content = capped(
-    fromContent !== '' || call.rawOutput === undefined ? fromContent : stringify(call.rawOutput),
-  );
+  const text =
+    fromContent !== '' || call.rawOutput === undefined ? fromContent : stringify(call.rawOutput);
   const code = exitCode(call.rawOutput);
+  const isError = call.status === 'failed' || (code !== null && code !== 0);
+  const name = toolName(call);
+  const rawInput = recordOf(call.rawInput);
+  const classified = classifyToolCall({
+    toolUseId: call.toolCallId,
+    name,
+    rawInput: { ...rawInput },
+    kindHint: call.kind ?? null,
+    parentToolUseId,
+    startedAt: nowMs,
+  });
+  const diffItem = (call.content ?? []).find(
+    (c) => isNonEmptyPlainObject(c) && recordOf(c)['type'] === 'diff',
+  );
+  const diffRec = diffItem ? recordOf(diffItem) : null;
+  const detail = extractToolResultDetail({
+    toolName: name,
+    category: classified.category,
+    rawInput: { ...rawInput },
+    content: text,
+    exitCode: code,
+    ...(diffRec && typeof diffRec['oldText'] === 'string' ? { before: diffRec['oldText'] } : {}),
+    ...(diffRec && typeof diffRec['newText'] === 'string' ? { after: diffRec['newText'] } : {}),
+  });
   return {
     _tag: 'toolResult',
     parentToolUseId,
     toolUseId: call.toolCallId,
-    content: content.text,
-    truncated: content.truncated,
-    isError: call.status === 'failed' || (code !== null && code !== 0),
+    content: text,
+    truncated: false,
+    isError,
+    detail,
+    finishedAt: nowMs,
   };
 };
 
@@ -117,7 +206,7 @@ export const toolResultEntry = (
 export const stepsStatus = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-): WorkerEntry | null => {
+): LiveSdkEntry | null => {
   const steps = recordOf(call.rawInput).steps;
   if (!Array.isArray(steps)) return null;
   const lines = steps.flatMap((step) => {
@@ -152,10 +241,10 @@ export function childStepsToEntries(
   state: ChildStepsState,
   steps: readonly AgyTranscriptStep[],
   child: { readonly conversationId: string; readonly parentToolUseId: string },
-): readonly [ChildStepsState, readonly WorkerEntry[]] {
+): readonly [ChildStepsState, readonly LiveSdkEntry[]] {
   const parentToolUseId = child.parentToolUseId;
   const waiting = [...state.waiting];
-  const entries: WorkerEntry[] = [];
+  const entries: LiveSdkEntry[] = [];
   for (const step of steps) {
     switch (step.type) {
       case 'PLANNER_RESPONSE': {
@@ -164,32 +253,32 @@ export function childStepsToEntries(
           entries.push({ _tag: 'text', parentToolUseId, text: step.content });
         step.toolCalls.forEach((call, index) => {
           const toolUseId = `${child.conversationId}:${step.stepIndex ?? 'x'}:${index}`;
-          const input = capped(stringify(call.args ?? {}));
+          const input = stringify(call.args ?? {});
           waiting.push(toolUseId);
           entries.push({
             _tag: 'toolCall',
             parentToolUseId,
             toolUseId,
             name: call.name,
-            input: input.text,
-            truncated: input.truncated,
+            input,
+            truncated: false,
           });
         });
         if (step.status === 'ERROR' && step.error) {
-          entries.push({ _tag: 'status', parentToolUseId, text: capped(step.error).text });
+          entries.push({ _tag: 'status', parentToolUseId, text: step.error });
         }
         break;
       }
       case 'GENERIC': {
         const toolUseId = waiting.shift();
         if (toolUseId === undefined) break;
-        const content = capped(step.content ?? step.error ?? '');
+        const content = step.content ?? step.error ?? '';
         entries.push({
           _tag: 'toolResult',
           parentToolUseId,
           toolUseId,
-          content: content.text,
-          truncated: content.truncated,
+          content,
+          truncated: false,
           isError: step.status === 'ERROR' || step.error !== null,
         });
         break;
@@ -198,7 +287,7 @@ export function childStepsToEntries(
         entries.push({
           _tag: 'status',
           parentToolUseId,
-          text: capped(step.error ?? step.content ?? 'The subagent hit an error.').text,
+          text: step.error ?? step.content ?? 'The subagent hit an error.',
         });
         break;
       default:
@@ -239,7 +328,7 @@ export function unplacedStatusParent(
 // ---------------------------------------------------------------------------------------------------------------
 
 /** The main agent's stored transcript, as `session/load` replays it, before subagents are nested into it. */
-function replayEntries(updates: readonly AcpSessionUpdate[]): WorkerEntry[] {
+function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
   // Every call's fields as finally known, so a call shows the input a later update filled in.
   const calls = new Map<string, AcpToolCallFields>();
   for (const update of updates) {
@@ -250,7 +339,7 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): WorkerEntry[] {
       );
     }
   }
-  const entries: WorkerEntry[] = [];
+  const entries: LiveSdkEntry[] = [];
   const shown = new Set<string>();
   const answered = new Set<string>();
   /** The message being read: consecutive chunks of one kind are one prompt or one text. */
@@ -322,7 +411,7 @@ export function replayToHistory(input: {
   readonly rootSessionId: string;
   readonly updates: readonly AcpSessionUpdate[];
   readonly subagents: readonly AgySubagentWithSteps[];
-}): ReadonlyArray<WorkerEntry> {
+}): ReadonlyArray<LiveSdkEntry> {
   const { rootSessionId } = input;
   const main = replayEntries(input.updates);
   const mainCalls = new Set(
@@ -353,13 +442,13 @@ export function replayToHistory(input: {
   const childrenOf = (parent: string) =>
     kept.filter((subagent) => subagent.parentConversationId === parent);
 
-  const render = (subagent: AgySubagentWithSteps): WorkerEntry[] => {
+  const render = (subagent: AgySubagentWithSteps): LiveSdkEntry[] => {
     const anchor = anchors.get(subagent.conversationId)!;
     const [, entries] = childStepsToEntries(initialChildSteps, subagent.steps, {
       conversationId: subagent.conversationId,
       parentToolUseId: anchor.parentToolUseId,
     });
-    const header: WorkerEntry[] = anchor.placed
+    const header: LiveSdkEntry[] = anchor.placed
       ? []
       : [
           {

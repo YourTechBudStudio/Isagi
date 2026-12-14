@@ -38,6 +38,7 @@ import type {
   LiveSdkObservation,
   LiveSdkSession,
   LiveSdkSessionSource,
+  LiveSdkSettingsUpdate,
   LiveSdkSnapshot,
   LiveSdkSourceCommand,
   LiveSdkTurnOutcome,
@@ -378,6 +379,7 @@ export const makeLiveSdkSession = (
         Effect.gen(function* () {
           if (state.closing || state.fault !== undefined) return;
           const event = sanitizeEvent(rawEvent);
+          let broadcastEvent: LiveSdkEvent = event;
           switch (event._tag) {
             case 'SessionStarted':
               if (
@@ -495,16 +497,26 @@ export const makeLiveSdkSession = (
                 state.capabilities = event.capabilities;
               }
               break;
-            case 'PlanApproved':
-              state.approvedPlan = event.plan;
-              yield* persistApprovedPlan(event.plan);
+            case 'PlanApproved': {
+              const previousVersion =
+                state.approvedPlan?.nativeSessionId === event.plan.nativeSessionId
+                  ? state.approvedPlan.version
+                  : 0;
+              const normalizedPlan: ApprovedPlan = {
+                ...event.plan,
+                version: Math.max(event.plan.version, previousVersion + 1),
+              };
+              state.approvedPlan = normalizedPlan;
+              broadcastEvent = { _tag: 'PlanApproved', plan: normalizedPlan };
+              yield* persistApprovedPlan(normalizedPlan);
               break;
+            }
             case 'Notice':
             case 'ToolOutputDelta':
             case 'SessionFaulted':
               break;
           }
-          yield* emitEvent(event);
+          yield* emitEvent(broadcastEvent);
         }),
       );
 
@@ -682,6 +694,33 @@ export const makeLiveSdkSession = (
             return { id: cmd.id, acceptedAt: existingAcceptedAt };
           }
 
+          if (state.activeInteraction?.kind === 'plan') {
+            const active = state.activeInteraction;
+            const nowMs = Date.now();
+            const acceptedAt = new Date(nowMs).toISOString();
+            yield* input.source.respondToPrompt(active.requestId, {
+              kind: 'plan',
+              decision: 'revise',
+              feedback: cmd.prompt,
+            });
+            recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
+            // Only `feedback: cmd.prompt` is forwarded to `respondToPrompt`; omit modifiers/attachments
+            // so the transcript never displays attachments or skills the harness did not receive.
+            const entry: LiveSdkEntry = {
+              _tag: 'prompt',
+              parentToolUseId: null,
+              text: cmd.prompt,
+              isMeta: false,
+              id: cmd.id,
+              delivery: 'send',
+              createdAt: nowMs,
+            };
+            state.busy = true;
+            state.history = [...state.history, entry];
+            yield* emitEvent({ _tag: 'Entry', entry });
+            return { id: cmd.id, acceptedAt };
+          }
+
           let skippedPrompt = false;
           if (cmd.skipActivePrompt && state.activeInteraction !== null) {
             const active = state.activeInteraction;
@@ -739,6 +778,35 @@ export const makeLiveSdkSession = (
         }),
       );
 
+    const commitSettingUpdate = (
+      field: 'model' | 'effort' | 'approvalMode' | 'plan',
+      fallbackSettings: SessionSettings,
+      updated: LiveSdkSettingsUpdate | void,
+    ) =>
+      Effect.gen(function* () {
+        state.userTouchedSettings.add(field);
+        if (updated !== undefined) {
+          state.sourceReportedSettings = true;
+          state.settings = updated.settings;
+          if (updated.capabilities !== undefined) {
+            state.capabilities = updated.capabilities;
+            if (input.onCapabilitiesRefreshed) {
+              yield* input.onCapabilitiesRefreshed(updated.capabilities).pipe(
+                Effect.catch(() => Effect.void),
+              );
+            }
+          }
+          yield* emitEvent({
+            _tag: 'SettingsChanged',
+            settings: state.settings,
+            ...(updated.capabilities !== undefined ? { capabilities: updated.capabilities } : {}),
+          });
+          return;
+        }
+        state.settings = fallbackSettings;
+        yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
+      });
+
     return {
       executionId: input.executionId,
       harness: input.harness,
@@ -774,48 +842,38 @@ export const makeLiveSdkSession = (
         lock.withPermits(1)(
           Effect.gen(function* () {
             if (state.fault !== undefined) return yield* state.fault;
-            if (state.connected) {
-              yield* input.source.setModel(modelId);
-            }
-            state.userTouchedSettings.add('model');
-            state.settings = { ...state.settings, model: modelId };
-            yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
+            const updated = state.connected ? yield* input.source.setModel(modelId) : undefined;
+            yield* commitSettingUpdate('model', { ...state.settings, model: modelId }, updated);
           }),
         ),
       setEffort: (effort) =>
         lock.withPermits(1)(
           Effect.gen(function* () {
             if (state.fault !== undefined) return yield* state.fault;
-            if (state.connected) {
-              yield* input.source.setEffort(effort);
-            }
-            state.userTouchedSettings.add('effort');
-            state.settings = { ...state.settings, effort };
-            yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
+            const updated = state.connected ? yield* input.source.setEffort(effort) : undefined;
+            yield* commitSettingUpdate('effort', { ...state.settings, effort }, updated);
           }),
         ),
       setApprovalMode: (modeId) =>
         lock.withPermits(1)(
           Effect.gen(function* () {
             if (state.fault !== undefined) return yield* state.fault;
-            if (state.connected) {
-              yield* input.source.setApprovalMode(modeId);
-            }
-            state.userTouchedSettings.add('approvalMode');
-            state.settings = { ...state.settings, approvalMode: modeId };
-            yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
+            const updated = state.connected
+              ? yield* input.source.setApprovalMode(modeId)
+              : undefined;
+            yield* commitSettingUpdate(
+              'approvalMode',
+              { ...state.settings, approvalMode: modeId },
+              updated,
+            );
           }),
         ),
       setPlan: (on) =>
         lock.withPermits(1)(
           Effect.gen(function* () {
             if (state.fault !== undefined) return yield* state.fault;
-            if (state.connected) {
-              yield* input.source.setPlan(on);
-            }
-            state.userTouchedSettings.add('plan');
-            state.settings = { ...state.settings, plan: on };
-            yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
+            const updated = state.connected ? yield* input.source.setPlan(on) : undefined;
+            yield* commitSettingUpdate('plan', { ...state.settings, plan: on }, updated);
           }),
         ),
       messageSubagent: (spawnId, text) => input.source.messageSubagent(spawnId, text),

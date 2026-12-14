@@ -3,15 +3,10 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Effect, Stream } from 'effect';
+import { Effect } from 'effect';
 
 import { fixturesDirectory, temporarySessionFolder, unusedFolder } from '../capture-fixtures.js';
-import type {
-  ConversationTurn,
-  LaunchablePlan,
-  SdkWorkerFactories,
-  SdkWorkerSource,
-} from '../contract.js';
+import type { ConversationTurn, LaunchablePlan } from '../contract.js';
 import { nativeRef } from '../native-ref.js';
 import { replyWindow } from '../observation/reply-window.js';
 import { readCodexTurnReply } from './conversation.js';
@@ -56,45 +51,20 @@ test('terminal launch: the SessionStart hook always; resume <id> last only for R
   ]);
 });
 
-test('SDK worker: no args and no thread; sessionId comes from the resume plan', async () => {
-  const options: Record<string, unknown>[] = [];
-  const source: SdkWorkerSource = {
-    sessionId: null,
-    history: [],
-    composeMessage: (prompt) => prompt,
-    connect: () => Stream.empty,
-    skills: Effect.succeed([]),
-  };
-  const factories: SdkWorkerFactories = {
-    codex: (option) => {
-      options.push({ ...option });
-      return Effect.succeed({ ...source, sessionId: option.sessionId ?? null });
-    },
-  };
-  const resumed = await Effect.runPromise(
-    Effect.scoped(
-      codexHarness.drivers.sdk.worker(session, {
-        resume: { _tag: 'Resume', native: nativeRef('thread-1') },
-        environment: { PATH: '/bin' },
-        workers: factories,
-      }),
-    ),
-  );
-  assert.deepEqual(options, [
-    { cwd: '/work/repo', environment: { PATH: '/bin' }, sessionId: 'thread-1' },
-  ]);
-  assert.equal(resumed.sessionId, 'thread-1');
+test('SDK openSession: fresh returns null initialSessionId and readQuota is wired', async () => {
   const fresh = await Effect.runPromise(
     Effect.scoped(
-      codexHarness.drivers.sdk.worker(session, {
+      codexHarness.drivers.sdk.openSession(session, {
         resume: { _tag: 'Fresh' },
         environment: {},
-        workers: factories,
+        cachedCapabilities: null,
+        onCapabilitiesRefreshed: () => Effect.void,
+        onQuotaObserved: () => Effect.void,
       }),
     ),
   );
-  assert.equal(fresh.sessionId, null);
-  assert.deepEqual(options[1], { cwd: '/work/repo', environment: {} });
+  assert.equal(fresh.initialSessionId, null);
+  assert.equal(typeof codexHarness.readQuota, 'function');
 });
 
 test('hook script: no harness.json writer; parse; tokens', () => {
