@@ -1,6 +1,10 @@
-# Isagi
+<p align="center">
+  <img src="./apps/desktop/assets/app-icon.png" width="96" height="96" alt="Isagi logo" />
+</p>
 
-`// a harness for the harness`
+<h1 align="center">Isagi</h1>
+
+<p align="center"><code>// a harness for the harness</code></p>
 
 Isagi is a meta-harness—the foundation for building AI software factories that are reliable, traceable, and empirically improvable. Durable TypeScript workflows handle prompts, handoffs, waits, retries, and human gates; every execution, reply, event, and checkpoint is recorded so you can inspect what happened, change the workflow, and see whether it actually got better; and resumable worktree rooms keep each line of work focused.
 
