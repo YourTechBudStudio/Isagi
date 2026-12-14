@@ -384,12 +384,14 @@ function SurfaceRow({
   const registry = useRegistry();
   const dispatchCommand = useCommandDispatcher();
   const onDispatchError = useDispatchedCommandErrorHandler();
-  // The right-click menu is the only way to delete a surface, so it is always the
-  // site that owns the running indicator. The row itself stays visually untouched
-  // and only goes unselectable — see ADR 0004.
+  const rail = useRailDragLayer();
+  // Both the right-click menu and the hover-revealed row button can delete a
+  // surface; whichever one started the delete owns the running indicator while
+  // the other goes inert — see ADR 0004.
   const surfaceKey = surfaceDeleteKey(surface.id);
   const surfaceDelete = useDeleteEntry(surfaceKey);
   const deleting = isDeletePending(surfaceDelete);
+  const rowDeletePending = showsDeleteSweep(surfaceDelete, 'row');
   const runDelete = useRunDelete();
 
   const surfaceValues = {
@@ -397,6 +399,12 @@ function SurfaceRow({
     surfaceId: String(surface.id),
     title: surface.title,
   };
+
+  const titleMaskClasses = rowDeletePending
+    ? '[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))]'
+    : rail.dragging
+      ? ''
+      : 'group-focus-within/surface:[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))] group-hover/surface:[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))]';
 
   return (
     <ContextMenu
@@ -430,17 +438,72 @@ function SurfaceRow({
         },
       ]}
     >
-      <button
-        type="button"
+      <div
         data-surface-id={surface.id}
-        onClick={deleting ? undefined : onSelect}
-        aria-current={active ? 'true' : undefined}
-        className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-micro ease-expo ${
-          active ? 'font-medium text-fg' : 'text-fg-muted hover:bg-tint/5 hover:text-fg'
-        }`}
+        className="group/surface relative overflow-hidden rounded-lg"
       >
-        <SurfaceRowContent surface={surface} stack={stack} active={active} animated />
-      </button>
+        <button
+          type="button"
+          onClick={deleting ? undefined : onSelect}
+          aria-current={active ? 'true' : undefined}
+          className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-micro ease-expo ${
+            active
+              ? 'font-medium text-fg'
+              : 'text-fg-muted group-hover/surface:bg-tint/5 group-hover/surface:text-fg'
+          }`}
+        >
+          <SurfaceRowContent
+            surface={surface}
+            stack={stack}
+            active={active}
+            animated
+            titleClassName={titleMaskClasses}
+          />
+        </button>
+
+        {/* Quiet overlay without a painted backdrop: the title span masks itself
+            out underneath while this button is shown, so it blends cleanly over
+            the translucent blurred rail and hover wash in both themes. */}
+        <span
+          className={`absolute inset-y-0 right-1.5 z-20 flex items-center transition-opacity duration-micro ease-expo ${
+            rowDeletePending
+              ? 'pointer-events-auto opacity-100'
+              : rail.dragging
+                ? 'pointer-events-none opacity-0'
+                : 'pointer-events-none opacity-0 group-focus-within/surface:pointer-events-auto group-focus-within/surface:opacity-100 group-hover/surface:pointer-events-auto group-hover/surface:opacity-100'
+          }`}
+        >
+          <button
+            type="button"
+            data-no-drag
+            data-surface-delete
+            aria-label={surfaceActionsCopy.menu.delete}
+            title={surfaceActionsCopy.menu.delete}
+            disabled={deleting}
+            onClick={() =>
+              runDelete({
+                key: surfaceKey,
+                origin: 'row',
+                commandId: 'delete-active-surface',
+                values: surfaceValues,
+              })
+            }
+            className={`grid size-5 place-items-center rounded-md border border-transparent transition duration-micro ease-expo focus-visible:border-error/40 focus-visible:bg-error/12 focus-visible:text-error focus-visible:outline-none disabled:cursor-default enabled:hover:border-error/30 enabled:hover:bg-error/12 enabled:hover:text-error ${
+              rowDeletePending
+                ? 'bg-error/10 text-error'
+                : deleting
+                  ? 'text-fg-subtle/80 disabled:opacity-40'
+                  : 'text-fg-subtle/80'
+            }`}
+          >
+            <Trash2 size={12} />
+          </button>
+        </span>
+
+        {rowDeletePending && (
+          <span aria-hidden className="command-sweep command-sweep-danger command-sweep-pinned" />
+        )}
+      </div>
     </ContextMenu>
   );
 }
@@ -527,11 +590,13 @@ function SurfaceRowContent({
   stack,
   active,
   animated,
+  titleClassName = '',
 }: {
   surface: Surface;
   stack: readonly StackItem[];
   active: boolean;
   animated: boolean;
+  titleClassName?: string;
 }) {
   const tilted = active && animated;
   return (
@@ -552,7 +617,11 @@ function SurfaceRowContent({
           animated={animated}
         />
       </span>
-      <span className={`relative z-10 truncate ${active ? 'text-fg' : ''}`}>{surface.title}</span>
+      <span
+        className={`relative z-10 min-w-0 flex-1 truncate ${active ? 'text-fg' : ''} ${titleClassName}`}
+      >
+        {surface.title}
+      </span>
     </>
   );
 }

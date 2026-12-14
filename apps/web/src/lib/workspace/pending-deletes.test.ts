@@ -49,6 +49,14 @@ describe('pending deletes', () => {
 
     assert.equal(showsDeleteSweep(entryFor(key), 'menu'), true);
     assert.equal(showsDeleteSweep(entryFor(key), 'pane'), false);
+    assert.equal(showsDeleteSweep(entryFor(key), 'row'), false);
+
+    const surfaceKey = surfaceDeleteKey(5);
+    beginDelete(registry, surfaceKey, 'row');
+
+    assert.equal(showsDeleteSweep(entryFor(surfaceKey), 'row'), true);
+    assert.equal(showsDeleteSweep(entryFor(surfaceKey), 'menu'), false);
+    assert.equal(showsDeleteSweep(entryFor(surfaceKey), 'pane'), false);
   });
 
   it('releases the target once a delete fails, and stops sweeping', () => {
