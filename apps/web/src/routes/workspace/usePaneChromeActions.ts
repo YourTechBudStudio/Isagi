@@ -43,6 +43,11 @@ export interface PaneChromeActions {
    * panel and that is the feedback.
    */
   readonly onToggleInteraction: () => void;
+  /**
+   * An agent pane's GUI ↔ TUI switch, which also saves the harness's default interface. Silent on
+   * success: the pane changing is the feedback. A refusal toasts like any pane command.
+   */
+  readonly onToggleInterface: () => void;
   readonly onDelete: (origin: DeleteOrigin) => void;
   /** A delete owning this pane or its surface is running; everything goes inert. */
   readonly locked: boolean;
@@ -83,7 +88,11 @@ export function usePaneChromeActions(input: {
 
   const dispatchPaneCommand = useCallback(
     (
-      commandId: 'split-pane-right' | 'split-pane-down' | 'toggle-pane-interaction',
+      commandId:
+        | 'split-pane-right'
+        | 'split-pane-down'
+        | 'toggle-pane-interaction'
+        | 'toggle-pane-interface',
       onError: (error: unknown) => void = onDispatchError,
     ) => {
       focusPane();
@@ -108,6 +117,10 @@ export function usePaneChromeActions(input: {
     );
   }, [dispatchPaneCommand, onDispatchError, registry]);
 
+  const onToggleInterface = useCallback(() => {
+    dispatchPaneCommand('toggle-pane-interface');
+  }, [dispatchPaneCommand]);
+
   const onDelete = useCallback(
     (origin: DeleteOrigin) => {
       focusPane();
@@ -131,6 +144,7 @@ export function usePaneChromeActions(input: {
     onSplitRight,
     onSplitDown,
     onToggleInteraction,
+    onToggleInterface,
     onDelete,
     locked,
     menuDeletePending: showsDeleteSweep(paneDelete, 'menu'),

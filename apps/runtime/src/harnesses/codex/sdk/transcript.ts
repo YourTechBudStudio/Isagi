@@ -1,19 +1,23 @@
 /**
- * Codex thread items and stored threads as `WorkerEntry`s. Pure.
+ * Codex thread items and stored threads as `LiveSdkEntry`s. Pure.
  *
- * Agent text becomes `text`; reasoning becomes a `thinking` marker (live on its start, see the turn
- * tracker; in stored history from the item), never its content; commands, file changes, MCP, dynamic tool,
- * web search, image and subagent calls, and subagent starts, become a `toolCall` and its
- * `toolResult`, sharing the item `id`; plans and compaction become `status`. Live user messages are not echoed (the live
- * worker records what it sends); stored ones are `prompt`s.
+ * Full structured inputs/outputs flow through `classifier.ts` and `LiveSdkSession` (bounded at
+ * 256 KiB in memory); Fluidcast and `sdk-events.jsonl` apply their own 4,000-char caps.
  */
-import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
-import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { basename } from 'node:path';
 
-import { capped, oneThinkingPerStretch } from '../../sdk/index.js';
+import {
+  classifyToolCall,
+  extractToolResultDetail,
+  oneThinkingPerStretch,
+  summarizeToolCall,
+  type LiveSdkEntry,
+  type LiveSdkTurnOutcome,
+  type SpawnRecord,
+} from '../../drivers/sdk/index.js';
 import { errorInfoName, type Item } from './protocol.js';
 
-type NonPromptEntry = Exclude<TranscriptEntry, { readonly _tag: 'prompt' }>;
+type NonPromptEntry = Exclude<LiveSdkEntry, { readonly _tag: 'prompt' }>;
 
 /** Items that are a tool call with a result. */
 const toolItems: ReadonlySet<string> = new Set([
@@ -27,20 +31,11 @@ const toolItems: ReadonlySet<string> = new Set([
   'collabAgentToolCall',
 ]);
 
-/**
- * A subagent's start, as Codex reports it in multi-agent mode: shown as a call, so the subagent's
- * entries have a call to nest under.
- */
 const isSubagentStart = (item: Item) => item.type === 'subAgentActivity' && item.kind === 'started';
 
 export const isToolItem = (item: Item): boolean =>
   toolItems.has(item.type) || isSubagentStart(item);
 
-/**
- * The subagent threads an item starts: a `spawnAgent` call's receivers, or a started
- * `subAgentActivity`'s thread (the form Codex 0.160.1 emits with current models). Empty for every
- * other item.
- */
 export const spawnedThreads = (item: Item): ReadonlyArray<string> => {
   if (item.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') {
     return item.receiverThreadIds ?? [];
@@ -51,14 +46,40 @@ export const spawnedThreads = (item: Item): ReadonlyArray<string> => {
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null;
 
-/** A tool item's name and input as the transcript shows them. */
-const callOf = (item: Item): { readonly name: string; readonly input: unknown } => {
+/**
+ * The name a Codex tool item's row shows. Codex items carry a protocol type (`commandExecution`, `fileChange`), not a
+ * tool name, so each gets the name the same kind of call has in the other harnesses. Sub-agent items keep their type:
+ * the classifier intercepts them by it.
+ */
+export const toolNameOf = (item: Pick<Item, 'type' | 'server' | 'tool'>): string => {
   switch (item.type) {
     case 'commandExecution':
-      return { name: item.type, input: { command: item.command, cwd: item.cwd } };
+      return 'Shell';
+    case 'fileChange':
+      return 'Edit';
+    case 'mcpToolCall':
+      return `mcp:${item.server ?? ''}/${item.tool ?? ''}`;
+    case 'dynamicToolCall':
+      return item.tool ?? 'Tool';
+    case 'webSearch':
+      return 'WebSearch';
+    case 'imageView':
+      return 'ViewImage';
+    case 'imageGeneration':
+      return 'GenerateImage';
+    default:
+      return item.type;
+  }
+};
+
+const callOf = (item: Item): { readonly name: string; readonly input: Record<string, unknown> } => {
+  const name = toolNameOf(item);
+  switch (item.type) {
+    case 'commandExecution':
+      return { name, input: { command: item.command, cwd: item.cwd } };
     case 'fileChange':
       return {
-        name: item.type,
+        name,
         input: {
           changes: (item.changes ?? []).map((change) => ({
             path: change.path,
@@ -67,26 +88,26 @@ const callOf = (item: Item): { readonly name: string; readonly input: unknown } 
         },
       };
     case 'mcpToolCall':
-      return { name: `mcp:${item.server ?? ''}/${item.tool ?? ''}`, input: item.arguments ?? {} };
+      return { name, input: isRecord(item.arguments) ? { ...item.arguments } : {} };
     case 'dynamicToolCall':
       return {
-        name: item.type,
+        name,
         input: { namespace: item.namespace, tool: item.tool, arguments: item.arguments },
       };
     case 'webSearch':
-      return { name: item.type, input: { query: item.query, action: item.action } };
+      return { name, input: { query: item.query, action: item.action } };
     case 'imageView':
-      return { name: item.type, input: { path: item.path } };
+      return { name, input: { path: item.path } };
     case 'imageGeneration':
-      return { name: item.type, input: { revisedPrompt: item.revisedPrompt } };
+      return { name, input: { revisedPrompt: item.revisedPrompt } };
     case 'subAgentActivity':
       return {
-        name: item.type,
+        name,
         input: { kind: item.kind, agentThreadId: item.agentThreadId, agentPath: item.agentPath },
       };
     default:
       return {
-        name: item.type,
+        name,
         input: {
           tool: item.tool,
           receiverThreadIds: item.receiverThreadIds,
@@ -98,7 +119,39 @@ const callOf = (item: Item): { readonly name: string; readonly input: unknown } 
   }
 };
 
-/** The text parts of MCP content blocks, else the blocks as JSON. */
+/** Codex runs every command through a login shell (`/bin/zsh -lc 'ls -la'`); the row shows the command itself. */
+const shellWrapper = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-(?:lc|cl|c)\s+([\s\S]+)$/;
+
+export const unwrappedShellCommand = (command: string): string => {
+  const inner = shellWrapper.exec(command.trim())?.[1]?.trim();
+  if (inner === undefined) return command;
+  if (inner.length >= 2 && inner.startsWith("'") && inner.endsWith("'")) {
+    return inner.slice(1, -1).replace(/'\\''/g, "'");
+  }
+  if (inner.length >= 2 && inner.startsWith('"') && inner.endsWith('"')) {
+    return inner.slice(1, -1).replace(/\\(["\\$`])/g, '$1');
+  }
+  return inner;
+};
+
+/** A row summary that reads better than the classifier's generic one, for the items that have one. */
+const summaryOf = (item: Item, name: string): string | null => {
+  switch (item.type) {
+    case 'commandExecution':
+      return item.command
+        ? summarizeToolCall(name, 'cmd', { command: unwrappedShellCommand(item.command) })
+        : null;
+    case 'fileChange': {
+      const files = (item.changes ?? []).map((change) => basename(change.path));
+      if (files.length === 0) return null;
+      const joined = files.join(', ');
+      return joined.length > 96 ? `${joined.slice(0, 93)}...` : joined;
+    }
+    default:
+      return null;
+  }
+};
+
 const mcpText = (result: unknown): string => {
   if (!isRecord(result)) return '';
   const content = result['content'];
@@ -113,7 +166,6 @@ const mcpText = (result: unknown): string => {
 
 const failedStatus = (item: Item) => item.status === 'failed' || item.status === 'declined';
 
-/** A tool item's result text and whether it failed. */
 const resultOf = (item: Item): { readonly content: string; readonly isError: boolean } => {
   switch (item.type) {
     case 'commandExecution':
@@ -157,33 +209,94 @@ const resultOf = (item: Item): { readonly content: string; readonly isError: boo
   }
 };
 
-export const toolCall = (item: Item, parentToolUseId: string | null): NonPromptEntry => {
+/** Synthesizes deterministic `(threadId, turnId, ordinal)` spawn key for Codex subagents. */
+export function codexSubagentSpawnKey(threadId: string, turnId: string, ordinal: number): string {
+  return `codex:${threadId}:${turnId}:${ordinal}`;
+}
+
+/** True only when the Codex item actually spawns a subagent (not `wait`/`sendInput`/`closeAgent`/`listAgents`). */
+export const isSubagentSpawnItem = (item: Item): boolean =>
+  (item.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') || isSubagentStart(item);
+
+export const toolCall = (
+  item: Item,
+  parentToolUseId: string | null,
+  spawnKey?: string,
+  nowMs = Date.now(),
+): { readonly entry: NonPromptEntry; readonly spawn: SpawnRecord | null } => {
   const { name, input } = callOf(item);
-  const text = capped(JSON.stringify(input ?? {}));
-  return {
-    _tag: 'toolCall',
-    parentToolUseId,
+  const inputText = JSON.stringify(input ?? {});
+  const classified = classifyToolCall({
     toolUseId: item.id,
     name,
-    input: text.text,
-    truncated: text.truncated,
+    rawInput: input,
+    inputText,
+    parentToolUseId,
+    startedAt: nowMs,
+  });
+  let spawn = classified.spawn;
+  if (spawn && spawn.kind === 'subagent') {
+    if (!isSubagentSpawnItem(item)) {
+      spawn = null;
+    } else {
+      spawn = {
+        ...spawn,
+        id: spawnKey ?? spawn.id,
+        canReply: false,
+        canStop: false,
+      };
+    }
+  }
+  return {
+    entry: {
+      _tag: 'toolCall',
+      parentToolUseId,
+      toolUseId: item.id,
+      name,
+      input: inputText,
+      truncated: false,
+      category: classified.category,
+      summary: summaryOf(item, name) ?? classified.summary,
+      startedAt: nowMs,
+      ...(spawn ? { spawnId: spawn.id } : {}),
+    },
+    spawn,
   };
 };
 
-export const toolResult = (item: Item, parentToolUseId: string | null): NonPromptEntry => {
+export const toolResult = (
+  item: Item,
+  parentToolUseId: string | null,
+  nowMs = Date.now(),
+): NonPromptEntry => {
+  const { name, input } = callOf(item);
   const { content, isError } = resultOf(item);
-  const text = capped(content);
+  const classified = classifyToolCall({
+    toolUseId: item.id,
+    name,
+    rawInput: input,
+    parentToolUseId,
+    startedAt: nowMs,
+  });
+  const detail = extractToolResultDetail({
+    toolName: name,
+    category: classified.category,
+    rawInput: input,
+    content,
+    exitCode: typeof item.exitCode === 'number' ? item.exitCode : null,
+  });
   return {
     _tag: 'toolResult',
     parentToolUseId,
     toolUseId: item.id,
-    content: text.text,
-    truncated: text.truncated,
+    content,
+    truncated: false,
     isError,
+    detail,
+    finishedAt: nowMs,
   };
 };
 
-/** A user message's text parts, joined by blank lines. */
 const promptText = (item: Item): string =>
   (item.content ?? [])
     .flatMap((part) =>
@@ -193,16 +306,11 @@ const promptText = (item: Item): string =>
     )
     .join('\n\n');
 
-/**
- * The entries of a finished item other than a tool call (those take a call and a result):
- * text, plan and compaction status, and, for stored history only (`history`), user prompts and a
- * `thinking` marker per reasoning item. Live, a reasoning item is marked when it starts instead.
- */
 export function completedEntries(
   item: Item,
   parentToolUseId: string | null,
   history: boolean,
-): ReadonlyArray<WorkerEntry> {
+): ReadonlyArray<LiveSdkEntry> {
   switch (item.type) {
     case 'reasoning':
       return history ? [{ _tag: 'thinking', parentToolUseId, summary: '' }] : [];
@@ -223,7 +331,6 @@ export function completedEntries(
   }
 }
 
-/** A `turn/plan/updated` as one status line per step, after its explanation. */
 export const planStatus = (
   explanation: string | undefined,
   plan: ReadonlyArray<{ readonly step: string; readonly status: string }>,
@@ -233,10 +340,6 @@ export const planStatus = (
     ...plan.map(({ step, status }) => `[${status}] ${step}`),
   ].join('\n');
 
-/**
- * How a main-thread turn ended: `success`, `interrupted`, else Codex's own error name (falling back
- * to `failed`), uninterpreted. `resetsAt` is attached to `usageLimitExceeded` when known.
- */
 export const turnEnd = (
   status: string,
   errorInfo: unknown,
@@ -246,36 +349,65 @@ export const turnEnd = (
   if (status === 'interrupted') {
     return { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' };
   }
-  const outcome = errorInfoName(errorInfo) ?? 'failed';
-  return outcome === 'usageLimitExceeded' && resetsAt !== undefined
-    ? { _tag: 'turnEnd', parentToolUseId: null, outcome, resetsAt }
-    : { _tag: 'turnEnd', parentToolUseId: null, outcome };
+  const rawName = errorInfoName(errorInfo);
+  if (rawName === 'usageLimitExceeded') {
+    return resetsAt !== undefined
+      ? { _tag: 'turnEnd', parentToolUseId: null, outcome: 'usage_limit', resetsAt }
+      : { _tag: 'turnEnd', parentToolUseId: null, outcome: 'usage_limit' };
+  }
+  const outcome: LiveSdkTurnOutcome = 'error';
+  return {
+    _tag: 'turnEnd',
+    parentToolUseId: null,
+    outcome,
+    ...(rawName ? { message: rawName } : {}),
+  };
 };
 
-/**
- * A stored thread and its subagents as entries. `threads` holds every thread's items in order,
- * by thread ID. Each subagent's entries come right after the item that started it
- * (before that call's result), nested under it. No `turnEnd` is invented, as for Claude Code.
- * Consecutive reasoning items of one thread are one stretch, so they show one marker.
- */
+export const historyWithSpawns = (
+  mainThreadId: string,
+  threads: ReadonlyMap<string, ReadonlyArray<Item>>,
+  turnIdsByItemId?: ReadonlyMap<string, string>,
+): {
+  readonly history: ReadonlyArray<LiveSdkEntry>;
+  readonly spawns: ReadonlyArray<SpawnRecord>;
+} => {
+  const rendered = new Set<string>();
+  const spawns: SpawnRecord[] = [];
+  const ordinalByTurn = new Map<string, number>();
+
+  const render = (
+    threadId: string,
+    parentToolUseId: string | null,
+  ): ReadonlyArray<LiveSdkEntry> => {
+    if (rendered.has(threadId)) return [];
+    rendered.add(threadId);
+    return (threads.get(threadId) ?? []).flatMap((item): ReadonlyArray<LiveSdkEntry> => {
+      if (!isToolItem(item)) return completedEntries(item, parentToolUseId, true);
+      let key: string | undefined;
+      if (isSubagentSpawnItem(item)) {
+        const turnId = turnIdsByItemId?.get(item.id) ?? 'history';
+        const bucket = `${threadId}:${turnId}`;
+        const nextOrd = ordinalByTurn.get(bucket) ?? 0;
+        ordinalByTurn.set(bucket, nextOrd + 1);
+        key = codexSubagentSpawnKey(threadId, turnId, nextOrd);
+      }
+      const mapped = toolCall(item, parentToolUseId, key);
+      if (mapped.spawn) {
+        const failed = item.status === 'failed' || item.status === 'declined';
+        spawns.push({ ...mapped.spawn, status: failed ? 'failed' : 'completed' });
+      }
+      return [
+        mapped.entry,
+        ...spawnedThreads(item).flatMap((child) => render(child, item.id)),
+        toolResult(item, parentToolUseId),
+      ];
+    });
+  };
+  return { history: oneThinkingPerStretch(render(mainThreadId, null)), spawns };
+};
+
 export const historyEntries = (
   mainThreadId: string,
   threads: ReadonlyMap<string, ReadonlyArray<Item>>,
-): ReadonlyArray<WorkerEntry> => {
-  const rendered = new Set<string>();
-  const render = (threadId: string, parentToolUseId: string | null): ReadonlyArray<WorkerEntry> => {
-    // A thread is shown once, even if several calls name it.
-    if (rendered.has(threadId)) return [];
-    rendered.add(threadId);
-    return (threads.get(threadId) ?? []).flatMap((item): ReadonlyArray<WorkerEntry> =>
-      isToolItem(item)
-        ? [
-            toolCall(item, parentToolUseId),
-            ...spawnedThreads(item).flatMap((child) => render(child, item.id)),
-            toolResult(item, parentToolUseId),
-          ]
-        : completedEntries(item, parentToolUseId, true),
-    );
-  };
-  return oneThinkingPerStretch(render(mainThreadId, null));
-};
+): ReadonlyArray<LiveSdkEntry> => historyWithSpawns(mainThreadId, threads).history;

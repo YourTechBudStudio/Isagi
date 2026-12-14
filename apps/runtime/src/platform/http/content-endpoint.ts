@@ -44,6 +44,8 @@ export interface ContentResponse {
   readonly byteSize: number;
   /** Used only when the route asks for an attachment. `null` means "let the client decide". */
   readonly filename: string | null;
+  readonly cacheControl?: string | undefined;
+  readonly noSniff?: boolean | undefined;
 }
 
 export interface RegisterContentEndpointOptions<Endpoint extends AnyApiContentEndpoint> {
@@ -129,7 +131,10 @@ export function sendContent<R>(
   reply.header('Content-Length', String(content.byteSize));
   // The bytes behind a reference are immutable by construction — the reference is their hash —
   // but they are one run's recorded content, so a shared cache must never hold them.
-  reply.header('Cache-Control', 'private, immutable');
+  reply.header('Cache-Control', content.cacheControl ?? 'private, immutable');
+  if (content.noSniff === true) {
+    reply.header('X-Content-Type-Options', 'nosniff');
+  }
   if (attachment && content.filename !== null) {
     reply.header('Content-Disposition', contentDisposition(content.filename));
   }

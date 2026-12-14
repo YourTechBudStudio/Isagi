@@ -407,6 +407,11 @@ export interface SessionFolder {
   readonly markerPath: string;
   readonly programStatusPath: string;
   readonly sdkEventsPath: string;
+  readonly approvedPlanPath: string;
+  /** The model, effort and approval mode the person chose for the session's SDK controller. */
+  readonly chosenSettingsPath: string;
+  /** The GUI transcript's markers and prompt tags, re-placed when the session is resumed. */
+  readonly transcriptMarksPath: string;
 }
 
 export function sessionFolder(directory: string): SessionFolder {
@@ -415,6 +420,9 @@ export function sessionFolder(directory: string): SessionFolder {
     markerPath: join(directory, 'harness.json'),
     programStatusPath: join(directory, 'program-status.jsonl'),
     sdkEventsPath: join(directory, 'sdk-events.jsonl'),
+    approvedPlanPath: join(directory, 'approved-plan.json'),
+    chosenSettingsPath: join(directory, 'gui-settings.json'),
+    transcriptMarksPath: join(directory, 'transcript-markers.jsonl'),
   };
 }
 

@@ -44,6 +44,7 @@ test('client settings endpoint projects normalized runtime settings at the versi
         cache: { idleTtlMinutes: 45, maxHiddenSessions: 8, maxEstimatedBufferMiB: 256 },
       },
       appearance: { theme: 'light' },
+      chat: { verbosity: 'medium' },
     });
     assert.equal('harnesses' in (payload.data ?? {}), false);
     assert.equal(typeof payload.meta?.requestId, 'string');

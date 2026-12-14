@@ -1,0 +1,1000 @@
+/**
+ * Shared host-owned `LiveSdkSession` runtime for all SDK drivers.
+ *
+ * Implements two-phase eager connect (Phase 1 zero-session capability handshake + Phase 2 native
+ * session on first prompt or immediate resume), idempotent `send`, atomic `Skip & Send`, `isSecret`
+ * answer and echoed `toolResult` redaction, 256 KiB / 128 KiB presentation bounds, per-native-session
+ * `ApprovedPlan` persistence, transcript markers that a relaunch re-places (`transcript-markers.ts`),
+ * the person's chosen model/effort/approval mode kept for the next launch (`chosen-settings.ts`),
+ * unified `onEvent` recording sink, and in-session `fault` reporting.
+ */
+import { readFileSync } from 'node:fs';
+
+import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import {
+  type Cause,
+  Deferred,
+  Effect,
+  Fiber,
+  Queue,
+  Schema,
+  type Scope,
+  Semaphore,
+  Stream,
+} from 'effect';
+
+import {
+  approvedPlanSchema,
+  type AgentHarness,
+  type ApprovalModeId,
+} from '@isagi/shared/contracts';
+
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
+import {
+  type ChosenSettingField,
+  type ChosenSettings,
+  writeChosenSettings,
+} from './chosen-settings.js';
+import type {
+  ApprovedPlan,
+  AttachmentRef,
+  HarnessCapabilities,
+  LiveSdkEntry,
+  LiveSdkEvent,
+  LiveSdkObservation,
+  LiveSdkSession,
+  LiveSdkSessionSource,
+  LiveSdkSettingsUpdate,
+  LiveSdkSnapshot,
+  LiveSdkSourceCommand,
+  LiveSdkTurnOutcome,
+  PendingInteraction,
+  ResolvedAttachment,
+  SendSdkPromptInput,
+  SendSdkPromptReceipt,
+  SessionContextUsage,
+  SessionSettings,
+  SpawnRecord,
+  ToolResultDetail,
+} from './contract.js';
+import {
+  boundStart,
+  boundTail,
+  maxPresentationBytes,
+  maxSpawnOutputBytes,
+  writeJsonFileAtomically,
+} from './shared.js';
+import {
+  anchorKeyAt,
+  appendTranscriptMark,
+  markerOf,
+  maxTranscriptMarkers,
+  readTranscriptMarks,
+  restoreTranscriptMarks,
+  type TranscriptMark,
+  type TranscriptMarker,
+} from './transcript-markers.js';
+
+const MAX_ACCEPTED_PROMPT_IDS = 512;
+const REDACTED_SECRET = '••••••••';
+
+export interface MakeLiveSdkSessionInput {
+  readonly executionId: string;
+  readonly harness: AgentHarness;
+  readonly source: LiveSdkSessionSource;
+  readonly cachedCapabilities: HarnessCapabilities | null;
+  readonly initialSettings?:
+    | {
+        readonly model?: string | undefined;
+        readonly effort?: string | undefined;
+        readonly approvalMode?: ApprovalModeId | null | undefined;
+      }
+    | undefined;
+  readonly approvedPlanPath?: string | null | undefined;
+  /** The session's `gui-settings.json`: each model, effort or approval mode the person sets is kept there. */
+  readonly chosenSettingsPath?: string | null | undefined;
+  /** What that file held at launch, so a later write keeps the fields this session did not touch. */
+  readonly chosenSettings?: ChosenSettings | undefined;
+  /** The session's `transcript-markers.jsonl`: read to re-place a resumed session's markers, appended to live. */
+  readonly transcriptMarksPath?: string | null | undefined;
+  readonly onCapabilitiesRefreshed?:
+    | ((capabilities: HarnessCapabilities) => Effect.Effect<void>)
+    | undefined;
+  readonly onEvent?: ((event: LiveSdkEvent) => Effect.Effect<void>) | undefined;
+}
+
+type Subscriber = Queue.Queue<LiveSdkObservation, ToolFault | Cause.Done>;
+
+interface LiveSessionState {
+  sessionId: string | null;
+  busy: boolean;
+  backgroundTasks: number;
+  history: LiveSdkEntry[];
+  capabilities: HarnessCapabilities;
+  settings: SessionSettings;
+  context: SessionContextUsage | null;
+  spawns: SpawnRecord[];
+  activeInteraction: PendingInteraction | null;
+  lastOutcome: LiveSdkTurnOutcome | null;
+  lastError: { readonly code: string; readonly diagnostic: string } | null;
+  usageLimitResetsAt: number | null;
+  sessionCostUsd: number | null;
+  cacheHitRate: number | null;
+  thinkingStartedAt: number | null;
+  approvedPlan: ApprovedPlan | null;
+  markers: TranscriptMarker[];
+  nextMarkerSeq: number;
+  fault: ToolFault | undefined;
+  closing: boolean;
+  connected: boolean;
+  sourceReportedSettings: boolean;
+  connectFiber: Fiber.Fiber<void, never> | null;
+  readonly userTouchedSettings: Set<'model' | 'effort' | 'approvalMode' | 'plan'>;
+  /** What `gui-settings.json` holds: the fields chosen at an earlier launch or in this one. */
+  chosen: ChosenSettings;
+  readonly acceptedPrompts: Map<string, string>;
+  readonly secretRequestIds: Set<string>;
+  readonly redactedToolUseIds: Map<string, string>;
+  readonly subscribers: Set<Subscriber>;
+}
+
+function emptyCapabilities(harness: AgentHarness): HarnessCapabilities {
+  return {
+    harness,
+    protocolLabel: harness,
+    models: [],
+    approvalModes: [],
+    plan: { supported: false, applies: 'now' },
+    supportsSteer: false,
+    supportsInterrupt: true,
+    supportsImages: false,
+    skills: [],
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
+function readApprovedPlan(
+  path: string | null | undefined,
+  sessionId: string | null,
+): ApprovedPlan | null {
+  if (!path || !sessionId) return null;
+  try {
+    const raw = readFileSync(path, 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    const decoded = Schema.decodeUnknownExit(approvedPlanSchema)(parsed);
+    if (decoded._tag !== 'Success') return null;
+    return decoded.value.nativeSessionId === sessionId ? decoded.value : null;
+  } catch {
+    return null;
+  }
+}
+
+function stripDiskPaths(
+  attachments: readonly ResolvedAttachment[] | undefined,
+): readonly AttachmentRef[] | undefined {
+  if (!attachments || attachments.length === 0) return undefined;
+  return attachments.map(({ id, filename, mimeType, byteSize, previewUrl }) => ({
+    id,
+    filename,
+    mimeType,
+    byteSize,
+    previewUrl,
+  }));
+}
+
+function boundDetail(detail: ToolResultDetail | undefined): ToolResultDetail | undefined {
+  if (!detail) return undefined;
+  switch (detail.kind) {
+    case 'diff':
+      return {
+        ...detail,
+        ...(detail.before !== undefined ? { before: boundStart(detail.before).text } : {}),
+        ...(detail.after !== undefined ? { after: boundStart(detail.after).text } : {}),
+        ...(detail.unified !== undefined ? { unified: boundStart(detail.unified).text } : {}),
+      };
+    case 'command':
+      return {
+        ...detail,
+        ...(detail.stdout !== undefined ? { stdout: boundStart(detail.stdout).text } : {}),
+        ...(detail.stderr !== undefined ? { stderr: boundStart(detail.stderr).text } : {}),
+      };
+    case 'output':
+      return {
+        ...detail,
+        text: boundStart(detail.text).text,
+      };
+  }
+}
+
+function boundEntry(entry: LiveSdkEntry): LiveSdkEntry {
+  switch (entry._tag) {
+    case 'toolCall': {
+      const bounded = boundStart(entry.input, maxPresentationBytes);
+      return {
+        ...entry,
+        input: bounded.text,
+        truncated: entry.truncated || bounded.truncated,
+      };
+    }
+    case 'toolResult': {
+      const bounded = boundStart(entry.content, maxPresentationBytes);
+      return {
+        ...entry,
+        content: bounded.text,
+        truncated: entry.truncated || bounded.truncated,
+        ...(entry.detail !== undefined ? { detail: boundDetail(entry.detail) } : {}),
+      };
+    }
+    default:
+      return entry;
+  }
+}
+
+function boundSpawn(spawn: SpawnRecord): SpawnRecord {
+  return {
+    ...spawn,
+    ...(spawn.outputTail !== undefined
+      ? { outputTail: boundTail(spawn.outputTail, maxSpawnOutputBytes) }
+      : {}),
+    ...(spawn.entries !== undefined ? { entries: spawn.entries.map(boundEntry) } : {}),
+  };
+}
+
+function recordAcceptedPrompt(map: Map<string, string>, id: string, acceptedAt: string): void {
+  map.set(id, acceptedAt);
+  if (map.size > MAX_ACCEPTED_PROMPT_IDS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+/** Merges slower Phase 1 handshake capabilities into already-live source capabilities without clobbering. */
+function mergeCapabilities(
+  live: HarnessCapabilities,
+  handshake: HarnessCapabilities,
+): HarnessCapabilities {
+  return {
+    ...handshake,
+    ...live,
+    models: live.models.length > 0 ? live.models : handshake.models,
+    approvalModes: live.approvalModes.length > 0 ? live.approvalModes : handshake.approvalModes,
+    skills: live.skills.length > 0 ? live.skills : handshake.skills,
+  };
+}
+
+export const makeLiveSdkSession = (
+  input: MakeLiveSdkSessionInput,
+): Effect.Effect<LiveSdkSession, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const sessionScope = yield* Effect.scope;
+    const lock = yield* Semaphore.make(1);
+    const inbox = yield* Queue.unbounded<LiveSdkSourceCommand, Cause.Done>();
+    const faultDeferred = yield* Deferred.make<ToolFault>();
+
+    const initialAccepted = new Map<string, string>();
+    for (const entry of input.source.initialHistory) {
+      if (entry._tag === 'prompt' && entry.id) {
+        const at =
+          typeof entry.createdAt === 'number'
+            ? new Date(entry.createdAt).toISOString()
+            : new Date(0).toISOString();
+        recordAcceptedPrompt(initialAccepted, entry.id, at);
+      }
+    }
+
+    const restoredMarks =
+      input.transcriptMarksPath && input.source.initialSessionId !== null
+        ? restoreTranscriptMarks(
+            input.source.initialHistory,
+            readTranscriptMarks(input.transcriptMarksPath, input.source.initialSessionId),
+          )
+        : { history: input.source.initialHistory, markers: [] };
+
+    const state: LiveSessionState = {
+      sessionId: input.source.initialSessionId,
+      busy: false,
+      backgroundTasks: 0,
+      history: restoredMarks.history.map(boundEntry),
+      capabilities: input.cachedCapabilities ?? emptyCapabilities(input.harness),
+      settings: {
+        model: input.initialSettings?.model ?? null,
+        effort: input.initialSettings?.effort ?? null,
+        approvalMode: input.initialSettings?.approvalMode ?? null,
+        effectiveApprovalMode: null,
+        pendingApprovalMode: null,
+        plan: false,
+        pendingPlan: null,
+      },
+      context: null,
+      spawns: input.source.initialSpawns.map(boundSpawn),
+      activeInteraction: null,
+      lastOutcome: null,
+      lastError: null,
+      usageLimitResetsAt: null,
+      sessionCostUsd: null,
+      cacheHitRate: null,
+      thinkingStartedAt: null,
+      approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
+      markers: [...restoredMarks.markers],
+      nextMarkerSeq: restoredMarks.markers.length,
+      fault: undefined,
+      closing: false,
+      connected: false,
+      sourceReportedSettings: false,
+      connectFiber: null,
+      userTouchedSettings: new Set(),
+      chosen: input.chosenSettings ?? {},
+      acceptedPrompts: initialAccepted,
+      secretRequestIds: new Set(),
+      redactedToolUseIds: new Map(),
+      subscribers: new Set(),
+    };
+
+    const currentSnapshot = (): LiveSdkSnapshot => ({
+      _tag: 'Snapshot',
+      sessionId: state.sessionId,
+      busy: state.busy,
+      backgroundTasks: state.backgroundTasks,
+      history: [...state.history],
+      capabilities: state.capabilities,
+      settings: state.settings,
+      context: state.context,
+      spawns: [...state.spawns],
+      activeInteraction: state.activeInteraction,
+      lastOutcome: state.lastOutcome,
+      lastError: state.lastError,
+      usageLimitResetsAt: state.usageLimitResetsAt,
+      sessionCostUsd: state.sessionCostUsd,
+      cacheHitRate: state.cacheHitRate,
+      thinkingStartedAt: state.thinkingStartedAt,
+      approvedPlan: state.approvedPlan,
+      markers: [...state.markers],
+    });
+
+    const emitEvent = (event: LiveSdkEvent) =>
+      Effect.gen(function* () {
+        if (input.onEvent) {
+          yield* input.onEvent(event).pipe(Effect.catch(() => Effect.void));
+        }
+        yield* Effect.forEach([...state.subscribers], (queue) => Queue.offer(queue, event), {
+          discard: true,
+        });
+      });
+
+    const sanitizeEvent = (event: LiveSdkEvent): LiveSdkEvent => {
+      if (event._tag === 'Entry') {
+        if (event.entry._tag === 'toolResult') {
+          const redacted = state.redactedToolUseIds.get(event.entry.toolUseId);
+          if (redacted !== undefined) {
+            return {
+              _tag: 'Entry',
+              entry: {
+                _tag: 'toolResult',
+                parentToolUseId: event.entry.parentToolUseId,
+                toolUseId: event.entry.toolUseId,
+                content: redacted,
+                truncated: false,
+                isError: event.entry.isError,
+                ...(event.entry.finishedAt !== undefined
+                  ? { finishedAt: event.entry.finishedAt }
+                  : {}),
+              },
+            };
+          }
+        }
+        return { _tag: 'Entry', entry: boundEntry(event.entry) };
+      }
+      if (event._tag === 'SpawnUpserted') {
+        return { _tag: 'SpawnUpserted', spawn: boundSpawn(event.spawn) };
+      }
+      if (
+        event._tag === 'InteractionResolved' &&
+        state.secretRequestIds.has(event.requestId) &&
+        event.summary !== undefined
+      ) {
+        return { ...event, summary: REDACTED_SECRET };
+      }
+      return event;
+    };
+
+    const bestEffort = (label: string, thunk: () => void) =>
+      Effect.try(thunk).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning(label).pipe(
+            Effect.annotateLogs({
+              executionId: input.executionId,
+              cause: describeOperationalCause(error),
+            }),
+          ),
+        ),
+      );
+
+    const persistApprovedPlan = (plan: ApprovedPlan) => {
+      if (!input.approvedPlanPath) return Effect.void;
+      const targetPath = input.approvedPlanPath;
+      return bestEffort('Failed to persist approved-plan.json', () =>
+        writeJsonFileAtomically(targetPath, plan),
+      );
+    };
+
+    /**
+     * Keeps a mark: a marker in memory at the current end of history (a prompt tag already lives on
+     * its prompt), and a line in `transcript-markers.jsonl` once the native session is known.
+     */
+    const recordMark = (mark: TranscriptMark) =>
+      Effect.gen(function* () {
+        const anchor = state.history.length;
+        const marker = markerOf(mark, `m${state.nextMarkerSeq}`, anchor);
+        if (marker !== null) {
+          state.nextMarkerSeq += 1;
+          state.markers = [...state.markers, marker].slice(-maxTranscriptMarkers);
+        }
+        if (!input.transcriptMarksPath || state.sessionId === null) return;
+        const path = input.transcriptMarksPath;
+        const line = {
+          schemaVersion: 1 as const,
+          nativeSessionId: state.sessionId,
+          after: anchorKeyAt(state.history, anchor),
+          mark,
+        };
+        yield* bestEffort('Failed to append transcript-markers.jsonl', () =>
+          appendTranscriptMark(path, line),
+        );
+      });
+
+    /** Rewrites `gui-settings.json` with `field` set to its value in `settings`; other fields keep theirs. */
+    const keepChosenSetting = (
+      field: ChosenSettingField,
+      settings: Pick<SessionSettings, ChosenSettingField>,
+    ) =>
+      Effect.gen(function* () {
+        if (!input.chosenSettingsPath) return;
+        const path = input.chosenSettingsPath;
+        state.chosen = { ...state.chosen, [field]: settings[field] };
+        const kept = state.chosen;
+        yield* bestEffort('Failed to persist gui-settings.json', () =>
+          writeChosenSettings(path, kept),
+        );
+      });
+
+    const handleEvent = (rawEvent: LiveSdkEvent) =>
+      lock.withPermits(1)(
+        Effect.gen(function* () {
+          if (state.closing || state.fault !== undefined) return;
+          const event = sanitizeEvent(rawEvent);
+          let broadcastEvent: LiveSdkEvent = event;
+          switch (event._tag) {
+            case 'SessionStarted':
+              if (
+                state.approvedPlan !== null &&
+                state.approvedPlan.nativeSessionId !== event.sessionId
+              ) {
+                state.approvedPlan = null;
+              }
+              state.sessionId = event.sessionId;
+              break;
+            case 'BackgroundTasks':
+              state.backgroundTasks = event.count;
+              break;
+            case 'Entry': {
+              const entry = event.entry;
+              state.busy = true;
+              if (entry._tag === 'thinking' && entry.parentToolUseId === null) {
+                if (state.thinkingStartedAt === null) {
+                  state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                }
+              } else if (
+                entry.parentToolUseId === null &&
+                (entry._tag === 'text' || entry._tag === 'toolCall' || entry._tag === 'turnEnd')
+              ) {
+                state.thinkingStartedAt = null;
+              }
+              if (entry._tag === 'turnEnd' && entry.parentToolUseId === null) {
+                state.lastOutcome = entry.outcome;
+                if (entry.resetsAt !== undefined) {
+                  state.usageLimitResetsAt = entry.resetsAt;
+                }
+              }
+              state.history = [...state.history, entry];
+              break;
+            }
+            case 'TextDelta':
+              if (event.parentToolUseId === null) {
+                state.thinkingStartedAt = null;
+              }
+              break;
+            case 'Consumed':
+              break;
+            case 'Settled':
+              state.busy = false;
+              state.thinkingStartedAt = null;
+              break;
+            case 'SpawnUpserted': {
+              const idx = state.spawns.findIndex((s) => s.id === event.spawn.id);
+              if (idx >= 0) {
+                state.spawns = [
+                  ...state.spawns.slice(0, idx),
+                  event.spawn,
+                  ...state.spawns.slice(idx + 1),
+                ];
+              } else {
+                state.spawns = [...state.spawns, event.spawn];
+              }
+              break;
+            }
+            case 'SpawnOutputDelta': {
+              const idx = state.spawns.findIndex((s) => s.id === event.spawnId);
+              if (idx >= 0) {
+                const existing = state.spawns[idx]!;
+                const nextTail = boundTail(
+                  `${existing.outputTail ?? ''}${event.delta}`,
+                  maxSpawnOutputBytes,
+                );
+                state.spawns = [
+                  ...state.spawns.slice(0, idx),
+                  { ...existing, outputTail: nextTail },
+                  ...state.spawns.slice(idx + 1),
+                ];
+              }
+              break;
+            }
+            case 'WorkflowUpdated': {
+              const idx = state.spawns.findIndex((s) => s.id === event.spawnId);
+              if (idx >= 0) {
+                const existing = state.spawns[idx]!;
+                state.spawns = [
+                  ...state.spawns.slice(0, idx),
+                  { ...existing, status: event.workflow.status, workflow: event.workflow },
+                  ...state.spawns.slice(idx + 1),
+                ];
+              }
+              break;
+            }
+            case 'InteractionRequested':
+              state.activeInteraction = event.interaction;
+              if (
+                event.interaction.kind === 'question' &&
+                event.interaction.questions.some((q) => q.isSecret)
+              ) {
+                state.secretRequestIds.add(event.interaction.requestId);
+                if (event.interaction.toolUseId) {
+                  state.redactedToolUseIds.set(event.interaction.toolUseId, REDACTED_SECRET);
+                }
+              }
+              break;
+            case 'InteractionResolved':
+              if (state.activeInteraction?.requestId === event.requestId) {
+                state.activeInteraction = null;
+              }
+              state.secretRequestIds.delete(event.requestId);
+              // `sanitizeEvent` already replaced a secret answer's summary.
+              yield* recordMark({
+                kind: 'interactionResolved',
+                interaction: event.kind,
+                outcome: event.outcome,
+                summary: event.summary ?? null,
+              });
+              break;
+            case 'ContextUpdated':
+              state.context = event.context;
+              state.sessionCostUsd = event.sessionCostUsd;
+              state.cacheHitRate = event.cacheHitRate;
+              break;
+            case 'SettingsChanged':
+              state.sourceReportedSettings = true;
+              state.settings = event.settings;
+              if (event.capabilities) {
+                state.capabilities = event.capabilities;
+              }
+              break;
+            case 'PlanApproved': {
+              const previousVersion =
+                state.approvedPlan?.nativeSessionId === event.plan.nativeSessionId
+                  ? state.approvedPlan.version
+                  : 0;
+              const normalizedPlan: ApprovedPlan = {
+                ...event.plan,
+                version: Math.max(event.plan.version, previousVersion + 1),
+              };
+              state.approvedPlan = normalizedPlan;
+              broadcastEvent = { _tag: 'PlanApproved', plan: normalizedPlan };
+              yield* persistApprovedPlan(normalizedPlan);
+              yield* recordMark({ kind: 'planApproved', plan: normalizedPlan });
+              break;
+            }
+            case 'Notice':
+            case 'ToolOutputDelta':
+            case 'SessionFaulted':
+              break;
+          }
+          yield* emitEvent(broadcastEvent);
+        }),
+      );
+
+    const handleFault = (fault: ToolFault) =>
+      lock.withPermits(1)(
+        Effect.gen(function* () {
+          // Graceful scope teardown must never report a fault.
+          if (state.closing || state.fault !== undefined) return;
+          state.fault = fault;
+          state.busy = false;
+          state.backgroundTasks = 0;
+          state.thinkingStartedAt = null;
+          state.lastError = { code: fault.reason, diagnostic: fault.reason };
+          const faultFrame: LiveSdkEvent = {
+            _tag: 'SessionFaulted',
+            code: fault.reason,
+            diagnostic: fault.reason,
+          };
+          const subscribers = [...state.subscribers];
+          state.subscribers.clear();
+          yield* Effect.forEach(
+            subscribers,
+            (queue) =>
+              Queue.offer(queue, faultFrame).pipe(Effect.andThen(Queue.fail(queue, fault))),
+            { discard: true },
+          );
+          yield* Deferred.succeed(faultDeferred, fault);
+        }),
+      );
+
+    const ensureConnected = Effect.gen(function* () {
+      if (state.connected) return;
+      state.connected = true;
+      const stagedSettings = state.settings;
+      const fiber = yield* input.source.connect(Stream.fromQueue(inbox), stagedSettings).pipe(
+        Stream.runForEach(handleEvent),
+        Effect.andThen(Effect.fail(new ToolFault({ reason: 'WorkerEnded' }))),
+        Effect.catch(handleFault),
+        Effect.catchDefect((defect) =>
+          Effect.logWarning('SDK session connection defected').pipe(
+            Effect.annotateLogs({
+              executionId: input.executionId,
+              harness: input.harness,
+              cause: describeOperationalCause(defect),
+            }),
+            Effect.andThen(handleFault(new ToolFault({ reason: 'WorkerDefect' }))),
+          ),
+        ),
+        Effect.forkIn(sessionScope),
+      );
+      state.connectFiber = fiber;
+    });
+
+    // Register teardown finalizer BEFORE forking Phase 1 / Phase 2 fibers so normal scope close
+    // marks `closing = true` and interrupts `connectFiber` before ending `inbox`.
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* () {
+        state.closing = true;
+        if (state.connectFiber !== null) {
+          yield* Fiber.interrupt(state.connectFiber);
+          state.connectFiber = null;
+        }
+        yield* lock.withPermits(1)(
+          Effect.gen(function* () {
+            yield* Queue.end(inbox);
+            const subscribers = [...state.subscribers];
+            state.subscribers.clear();
+            yield* Effect.forEach(subscribers, (queue) => Queue.end(queue), { discard: true });
+          }),
+        );
+      }),
+    );
+
+    // Phase 1: Eager zero-session capability handshake (non-blocking; never emits SessionStarted)
+    yield* input.source.handshake.pipe(
+      Effect.flatMap((result) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.closing || state.fault !== undefined) return;
+            const liveSourceReported = state.sourceReportedSettings;
+            state.capabilities = liveSourceReported
+              ? mergeCapabilities(state.capabilities, result.capabilities)
+              : result.capabilities;
+            state.settings = {
+              model: state.settings.model ?? result.settings.model,
+              effort: state.settings.effort ?? result.settings.effort,
+              approvalMode:
+                state.userTouchedSettings.has('approvalMode') || liveSourceReported
+                  ? state.settings.approvalMode
+                  : (state.settings.approvalMode ?? result.settings.approvalMode),
+              // Never overwrite live source-reported effective/pending modes from a slower Phase 1 handshake.
+              effectiveApprovalMode: liveSourceReported
+                ? state.settings.effectiveApprovalMode
+                : (state.settings.effectiveApprovalMode ?? result.settings.effectiveApprovalMode),
+              pendingApprovalMode: liveSourceReported
+                ? state.settings.pendingApprovalMode
+                : (state.settings.pendingApprovalMode ?? result.settings.pendingApprovalMode),
+              plan:
+                state.userTouchedSettings.has('plan') || liveSourceReported
+                  ? state.settings.plan
+                  : result.settings.plan,
+              pendingPlan: liveSourceReported
+                ? state.settings.pendingPlan
+                : (state.settings.pendingPlan ?? result.settings.pendingPlan),
+            };
+            if (result.context !== null && state.context === null) {
+              state.context = result.context;
+            }
+            if (input.onCapabilitiesRefreshed) {
+              yield* input
+                .onCapabilitiesRefreshed(state.capabilities)
+                .pipe(Effect.catch(() => Effect.void));
+            }
+            if (!liveSourceReported) {
+              yield* emitEvent({
+                _tag: 'SettingsChanged',
+                settings: state.settings,
+                capabilities: state.capabilities,
+              });
+            }
+          }),
+        ),
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning('SDK Phase 1 capability handshake failed').pipe(
+          Effect.annotateLogs({
+            executionId: input.executionId,
+            harness: input.harness,
+            reason: error.reason,
+          }),
+        ),
+      ),
+      Effect.forkIn(sessionScope),
+    );
+
+    // Phase 2 for Resume: attach immediately; for Fresh, defer until first send().
+    if (input.source.initialSessionId !== null) {
+      yield* lock.withPermits(1)(ensureConnected);
+    }
+
+    const observe: Stream.Stream<LiveSdkObservation, ToolFault> = Stream.unwrap(
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<LiveSdkObservation, ToolFault | Cause.Done>();
+        const initial = yield* lock.withPermits(1)(
+          Effect.sync(() => {
+            if (state.fault !== undefined) {
+              return { _tag: 'Faulted' as const, fault: state.fault };
+            }
+            const snapshot = currentSnapshot();
+            state.subscribers.add(queue);
+            return { _tag: 'Subscribed' as const, snapshot };
+          }),
+        );
+        if (initial._tag === 'Faulted') return Stream.fail(initial.fault);
+        yield* Effect.addFinalizer(() =>
+          lock.withPermits(1)(
+            Effect.sync(() => {
+              state.subscribers.delete(queue);
+            }).pipe(Effect.andThen(Queue.end(queue)), Effect.asVoid),
+          ),
+        );
+        return Stream.concat(Stream.make(initial.snapshot), Stream.fromQueue(queue));
+      }),
+    );
+
+    const sendLocked = (
+      cmd: SendSdkPromptInput,
+      autoDelivery: boolean,
+    ): Effect.Effect<SendSdkPromptReceipt, ToolFault> =>
+      lock.withPermits(1)(
+        Effect.gen(function* () {
+          if (state.fault !== undefined) return yield* state.fault;
+          const existingAcceptedAt = state.acceptedPrompts.get(cmd.id);
+          if (existingAcceptedAt !== undefined) {
+            return { id: cmd.id, acceptedAt: existingAcceptedAt };
+          }
+
+          if (state.activeInteraction?.kind === 'plan') {
+            const active = state.activeInteraction;
+            const nowMs = Date.now();
+            const acceptedAt = new Date(nowMs).toISOString();
+            yield* input.source.respondToPrompt(active.requestId, {
+              kind: 'plan',
+              decision: 'revise',
+              feedback: cmd.prompt,
+            });
+            recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
+            // Only `feedback: cmd.prompt` is forwarded to `respondToPrompt`; omit modifiers/attachments
+            // so the transcript never displays attachments or skills the harness did not receive.
+            const entry: LiveSdkEntry = {
+              _tag: 'prompt',
+              parentToolUseId: null,
+              text: cmd.prompt,
+              isMeta: false,
+              id: cmd.id,
+              delivery: 'send',
+              createdAt: nowMs,
+            };
+            state.busy = true;
+            state.history = [...state.history, entry];
+            yield* emitEvent({ _tag: 'Entry', entry });
+            return { id: cmd.id, acceptedAt };
+          }
+
+          let skippedPrompt = false;
+          if (cmd.skipActivePrompt && state.activeInteraction !== null) {
+            const active = state.activeInteraction;
+            yield* input.source.cancelActivePrompt(active.requestId);
+            state.activeInteraction = null;
+            state.secretRequestIds.delete(active.requestId);
+            skippedPrompt = true;
+            yield* recordMark({
+              kind: 'interactionResolved',
+              interaction: active.kind,
+              outcome: 'skipped',
+              summary: null,
+            });
+            yield* emitEvent({
+              _tag: 'InteractionResolved',
+              requestId: active.requestId,
+              kind: active.kind,
+              outcome: 'skipped',
+            });
+          }
+
+          const delivery = autoDelivery
+            ? state.busy
+              ? state.capabilities.supportsSteer
+                ? 'steer'
+                : 'queue'
+              : 'send'
+            : cmd.delivery;
+
+          const nowMs = Date.now();
+          const acceptedAt = new Date(nowMs).toISOString();
+          recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
+
+          yield* ensureConnected;
+
+          const entry: LiveSdkEntry = {
+            _tag: 'prompt',
+            parentToolUseId: null,
+            text: cmd.prompt,
+            isMeta: false,
+            id: cmd.id,
+            ...(cmd.modifiers.length > 0 ? { modifiers: cmd.modifiers } : {}),
+            delivery,
+            ...(cmd.attachments && cmd.attachments.length > 0
+              ? { attachments: stripDiskPaths(cmd.attachments) }
+              : {}),
+            ...(skippedPrompt ? { skippedPrompt: true } : {}),
+            createdAt: nowMs,
+          };
+          state.busy = true;
+          state.history = [...state.history, entry];
+          if (delivery !== 'send' || skippedPrompt) {
+            yield* recordMark({ kind: 'promptTag', delivery, skippedPrompt });
+          }
+          yield* emitEvent({ _tag: 'Entry', entry });
+          yield* Queue.offer(inbox, {
+            id: cmd.id,
+            prompt: cmd.prompt,
+            modifiers: cmd.modifiers,
+            attachments: cmd.attachments ?? [],
+            delivery,
+          });
+          return { id: cmd.id, acceptedAt };
+        }),
+      );
+
+    const commitSettingUpdate = (
+      field: 'model' | 'effort' | 'approvalMode' | 'plan',
+      fallbackSettings: SessionSettings,
+      updated: LiveSdkSettingsUpdate | void,
+    ) =>
+      Effect.gen(function* () {
+        state.userTouchedSettings.add(field);
+        if (updated !== undefined) {
+          state.sourceReportedSettings = true;
+          state.settings = updated.settings;
+          if (updated.capabilities !== undefined) {
+            state.capabilities = updated.capabilities;
+            if (input.onCapabilitiesRefreshed) {
+              yield* input
+                .onCapabilitiesRefreshed(updated.capabilities)
+                .pipe(Effect.catch(() => Effect.void));
+            }
+          }
+          yield* emitEvent({
+            _tag: 'SettingsChanged',
+            settings: state.settings,
+            ...(updated.capabilities !== undefined ? { capabilities: updated.capabilities } : {}),
+          });
+        } else {
+          state.settings = fallbackSettings;
+          yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
+        }
+        if (field !== 'plan') yield* keepChosenSetting(field, state.settings);
+      });
+
+    return {
+      executionId: input.executionId,
+      harness: input.harness,
+      observe,
+      send: (cmd) => sendLocked(cmd, false),
+      sendAutoDelivery: (cmd) => sendLocked({ ...cmd, delivery: 'send' }, true),
+      interrupt: lock.withPermits(1)(
+        Effect.gen(function* () {
+          if (state.fault !== undefined) return yield* state.fault;
+          yield* input.source.interrupt;
+        }),
+      ),
+      respondToPrompt: (requestId, response) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const active = state.activeInteraction;
+            if (
+              active !== null &&
+              active.requestId === requestId &&
+              active.kind === 'question' &&
+              active.questions.some((q) => q.isSecret)
+            ) {
+              state.secretRequestIds.add(requestId);
+              if (active.toolUseId) {
+                state.redactedToolUseIds.set(active.toolUseId, REDACTED_SECRET);
+              }
+            }
+            yield* input.source.respondToPrompt(requestId, response);
+            // Building a plan picks the mode the session continues in, as choosing it would.
+            if (response.kind === 'plan' && response.decision === 'build') {
+              yield* keepChosenSetting('approvalMode', {
+                ...state.settings,
+                approvalMode: response.buildMode,
+              });
+            }
+          }),
+        ),
+      setModel: (modelId) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const updated = state.connected ? yield* input.source.setModel(modelId) : undefined;
+            yield* commitSettingUpdate('model', { ...state.settings, model: modelId }, updated);
+          }),
+        ),
+      setEffort: (effort) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const updated = state.connected ? yield* input.source.setEffort(effort) : undefined;
+            yield* commitSettingUpdate('effort', { ...state.settings, effort }, updated);
+          }),
+        ),
+      setApprovalMode: (modeId) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const updated = state.connected
+              ? yield* input.source.setApprovalMode(modeId)
+              : undefined;
+            yield* commitSettingUpdate(
+              'approvalMode',
+              { ...state.settings, approvalMode: modeId },
+              updated,
+            );
+          }),
+        ),
+      setPlan: (on) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const updated = state.connected ? yield* input.source.setPlan(on) : undefined;
+            yield* commitSettingUpdate('plan', { ...state.settings, plan: on }, updated);
+          }),
+        ),
+      messageSubagent: (spawnId, text) => input.source.messageSubagent(spawnId, text),
+      stopSpawn: (spawnId) => input.source.stopSpawn(spawnId),
+      readWorkflowAgentTranscript: (spawnId, agentId) =>
+        input.source.readWorkflowAgentTranscript(spawnId, agentId),
+      capabilities: lock.withPermits(1)(Effect.sync(() => state.capabilities)),
+      skills: input.source.skills,
+      snapshot: lock.withPermits(1)(
+        Effect.suspend(() =>
+          state.fault !== undefined ? Effect.fail(state.fault) : Effect.succeed(currentSnapshot()),
+        ),
+      ),
+      fault: Deferred.await(faultDeferred),
+    };
+  });

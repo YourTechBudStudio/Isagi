@@ -1,0 +1,608 @@
+import { Schema } from 'effect';
+
+import { nonEmptyString, nonNegativeInteger, positiveInteger } from '../scalars.js';
+import { agentHarnessSchema, approvalModeIdSchema } from '../surfaces/types.js';
+
+export const guiAttachmentMimeTypeSchema = Schema.Literals([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+export const guiAttachmentAllowedMediaTypes = guiAttachmentMimeTypeSchema.literals;
+export const guiAttachmentMaxBytes = 10_485_760;
+
+export const guiModifierSchema = Schema.Struct({
+  name: Schema.String,
+});
+
+export const guiSkillSchema = Schema.Struct({
+  name: Schema.String,
+  description: Schema.String,
+  argumentHint: Schema.optionalKey(Schema.String),
+});
+
+export const modelCapabilitySchema = Schema.Struct({
+  id: Schema.String,
+  displayName: Schema.String,
+  description: Schema.optional(Schema.String),
+  supportedEfforts: Schema.Array(Schema.String),
+  defaultEffort: Schema.optional(Schema.NullOr(Schema.String)),
+  supportsImages: Schema.Boolean,
+});
+
+export const approvalModeToneSchema = Schema.Literals(['safe', 'caution', 'danger']);
+export const approvalModeAppliesSchema = Schema.Literals(['now', 'next-turn', 'relaunch']);
+
+export const approvalModeCapabilitySchema = Schema.Struct({
+  id: approvalModeIdSchema,
+  label: Schema.String,
+  description: Schema.String,
+  tone: approvalModeToneSchema,
+  applies: approvalModeAppliesSchema,
+  isHarnessDefault: Schema.Boolean,
+  available: Schema.Boolean,
+  disabledReason: Schema.NullOr(Schema.String),
+});
+
+export const planCapabilitySchema = Schema.Struct({
+  supported: Schema.Boolean,
+  applies: Schema.Literals(['now', 'next-turn']),
+});
+
+export const harnessCapabilitiesSchema = Schema.Struct({
+  harness: agentHarnessSchema,
+  protocolLabel: Schema.String,
+  models: Schema.Array(modelCapabilitySchema),
+  approvalModes: Schema.Array(approvalModeCapabilitySchema),
+  plan: planCapabilitySchema,
+  supportsSteer: Schema.Boolean,
+  supportsInterrupt: Schema.Boolean,
+  supportsImages: Schema.Boolean,
+  skills: Schema.Array(guiSkillSchema),
+  updatedAt: Schema.String,
+});
+
+export const sessionSettingsSchema = Schema.Struct({
+  model: Schema.NullOr(Schema.String),
+  effort: Schema.NullOr(Schema.String),
+  approvalMode: Schema.NullOr(approvalModeIdSchema),
+  effectiveApprovalMode: Schema.NullOr(approvalModeIdSchema),
+  pendingApprovalMode: Schema.NullOr(approvalModeIdSchema),
+  plan: Schema.Boolean,
+  pendingPlan: Schema.NullOr(Schema.Boolean),
+});
+
+export const sessionContextUsageSchema = Schema.Struct({
+  usedTokens: Schema.Number,
+  maxTokens: Schema.Number,
+  percentage: Schema.Number,
+  autoCompactAtPercent: Schema.NullOr(Schema.Number),
+  inputTokens: Schema.NullOr(Schema.Number),
+  cachedTokens: Schema.NullOr(Schema.Number),
+  outputTokens: Schema.NullOr(Schema.Number),
+});
+
+export const attachmentRefSchema = Schema.Struct({
+  id: Schema.String,
+  filename: Schema.String,
+  mimeType: guiAttachmentMimeTypeSchema,
+  byteSize: nonNegativeInteger,
+  previewUrl: Schema.String,
+});
+
+export const promptDeliveryModeSchema = Schema.Literals(['send', 'steer', 'queue']);
+export const toolCategorySchema = Schema.Literals(['explore', 'write', 'cmd']);
+
+export const toolResultDetailSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('diff'),
+    label: Schema.String,
+    path: Schema.String,
+    before: Schema.optional(Schema.String),
+    after: Schema.optional(Schema.String),
+    unified: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('command'),
+    label: Schema.String,
+    command: Schema.String,
+    cwd: Schema.optional(Schema.String),
+    exitCode: Schema.NullOr(Schema.Number),
+    stdout: Schema.optional(Schema.String),
+    stderr: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('output'),
+    label: Schema.String,
+    text: Schema.String,
+  }),
+]);
+
+export const liveSdkTurnOutcomeSchema = Schema.Literals([
+  'success',
+  'usage_limit',
+  'api_error',
+  'interrupted',
+  'error',
+]);
+
+export const liveSdkEntrySchema = Schema.Union([
+  Schema.Struct({
+    _tag: Schema.Literal('prompt'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    text: Schema.String,
+    isMeta: Schema.Boolean,
+    id: Schema.optional(Schema.String),
+    modifiers: Schema.optional(Schema.Array(guiModifierSchema)),
+    delivery: Schema.optional(promptDeliveryModeSchema),
+    attachments: Schema.optional(Schema.Array(attachmentRefSchema)),
+    skippedPrompt: Schema.optional(Schema.Boolean),
+    createdAt: Schema.optional(Schema.Number),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('text'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    text: Schema.String,
+    createdAt: Schema.optional(Schema.Number),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('toolCall'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    toolUseId: Schema.String,
+    name: Schema.String,
+    input: Schema.String,
+    truncated: Schema.Boolean,
+    category: Schema.optional(toolCategorySchema),
+    summary: Schema.optional(Schema.String),
+    startedAt: Schema.optional(Schema.Number),
+    spawnId: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('toolResult'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    toolUseId: Schema.String,
+    content: Schema.String,
+    truncated: Schema.Boolean,
+    isError: Schema.Boolean,
+    detail: Schema.optional(toolResultDetailSchema),
+    finishedAt: Schema.optional(Schema.Number),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('thinking'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    summary: Schema.String,
+    startedAt: Schema.optional(Schema.Number),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('status'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('turnEnd'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    outcome: liveSdkTurnOutcomeSchema,
+    message: Schema.optional(Schema.String),
+    resetsAt: Schema.optional(Schema.NullOr(Schema.Number)),
+  }),
+]);
+
+export const spawnKindSchema = Schema.Literals(['subagent', 'workflow', 'shell', 'artifact']);
+export const spawnStatusSchema = Schema.Literals(['running', 'completed', 'failed', 'stopped']);
+export const workflowViewTabSchema = Schema.Literals(['ledger', 'timeline', 'script']);
+
+export const workflowAgentRecordSchema = Schema.Struct({
+  index: nonNegativeInteger,
+  agentId: Schema.NullOr(Schema.String),
+  label: Schema.String,
+  phaseIndex: nonNegativeInteger,
+  phaseTitle: Schema.String,
+  model: Schema.NullOr(Schema.String),
+  state: Schema.Literals(['queued', 'running', 'completed', 'failed']),
+  queuedAt: Schema.NullOr(Schema.Number),
+  startedAt: Schema.NullOr(Schema.Number),
+  lastProgressAt: Schema.NullOr(Schema.Number),
+  endedAt: Schema.NullOr(Schema.Number),
+  durationMs: Schema.NullOr(Schema.Number),
+  tokens: Schema.NullOr(Schema.Number),
+  toolCalls: Schema.NullOr(Schema.Number),
+  promptPreview: Schema.NullOr(Schema.String),
+  resultPreview: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  canDrillDown: Schema.Boolean,
+});
+
+export const workflowPhaseRecordSchema = Schema.Struct({
+  index: nonNegativeInteger,
+  title: Schema.String,
+  kind: Schema.NullOr(Schema.String),
+});
+
+export const dynamicWorkflowStateSchema = Schema.Struct({
+  runId: Schema.String,
+  taskId: Schema.NullOr(Schema.String),
+  workflowName: Schema.String,
+  status: spawnStatusSchema,
+  tabs: Schema.Array(workflowViewTabSchema),
+  script: Schema.NullOr(Schema.String),
+  scriptLanguage: Schema.Literals(['javascript', 'python', 'text']),
+  phases: Schema.Array(workflowPhaseRecordSchema),
+  agents: Schema.Array(workflowAgentRecordSchema),
+  startedAt: Schema.Number,
+  endedAt: Schema.NullOr(Schema.Number),
+  totalTokens: Schema.NullOr(Schema.Number),
+  totalToolCalls: Schema.NullOr(Schema.Number),
+  summary: Schema.NullOr(Schema.String),
+});
+
+export const spawnRecordSchema = Schema.Struct({
+  id: Schema.String,
+  kind: spawnKindSchema,
+  title: Schema.String,
+  subtitle: Schema.NullOr(Schema.String),
+  status: spawnStatusSchema,
+  parentToolUseId: Schema.NullOr(Schema.String),
+  startedAt: Schema.Number,
+  endedAt: Schema.NullOr(Schema.Number),
+  canReply: Schema.Boolean,
+  canStop: Schema.Boolean,
+  outputTail: Schema.optional(Schema.String),
+  artifactPath: Schema.optional(Schema.String),
+  entries: Schema.optional(Schema.Array(liveSdkEntrySchema)),
+  workflow: Schema.optional(dynamicWorkflowStateSchema),
+});
+
+export const approvalOptionSchema = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  kind: Schema.Literals(['allow_once', 'allow_always', 'deny']),
+  shortcutDigit: Schema.Literals([1, 2, 3]),
+});
+
+export const questionOptionSchema = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  description: Schema.NullOr(Schema.String),
+  recommended: Schema.Boolean,
+});
+
+export const questionItemSchema = Schema.Struct({
+  id: Schema.String,
+  tabLabel: Schema.String,
+  question: Schema.String,
+  multiSelect: Schema.Boolean,
+  allowCustomAnswer: Schema.Boolean,
+  isSecret: Schema.Boolean,
+  options: Schema.Array(questionOptionSchema),
+});
+
+export const planDocumentSchema = Schema.Struct({
+  title: Schema.String,
+  markdown: Schema.String,
+  version: positiveInteger,
+});
+
+export const approvedPlanSchema = Schema.Struct({
+  title: Schema.String,
+  markdown: Schema.String,
+  version: positiveInteger,
+  nativeSessionId: Schema.String,
+  buildMode: approvalModeIdSchema,
+  approvedAt: Schema.Number,
+});
+
+export const pendingInteractionSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('approval'),
+    requestId: Schema.String,
+    toolName: Schema.String,
+    title: Schema.String,
+    command: Schema.NullOr(Schema.String),
+    cwd: Schema.NullOr(Schema.String),
+    detail: Schema.NullOr(Schema.String),
+    options: Schema.Array(approvalOptionSchema),
+    requestedAt: Schema.Number,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('question'),
+    requestId: Schema.String,
+    toolUseId: Schema.optional(Schema.NullOr(Schema.String)),
+    title: Schema.String,
+    questions: Schema.Array(questionItemSchema),
+    requestedAt: Schema.Number,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('plan'),
+    requestId: Schema.String,
+    plan: planDocumentSchema,
+    buildModes: Schema.Array(approvalModeIdSchema),
+    requestedAt: Schema.Number,
+  }),
+]);
+
+export const interactionResponseSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('approval'),
+    optionId: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('question'),
+    cancelled: Schema.Boolean,
+    answers: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('plan'),
+    decision: Schema.Literal('build'),
+    buildMode: approvalModeIdSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('plan'),
+    decision: Schema.Literal('revise'),
+    feedback: Schema.String,
+  }),
+]);
+
+export const interactionKindSchema = Schema.Literals(['approval', 'question', 'plan']);
+export const interactionOutcomeSchema = Schema.Literals([
+  'answered',
+  'approved',
+  'denied',
+  'cancelled',
+  'skipped',
+  'aborted',
+  'revised',
+]);
+
+/**
+ * A note the transcript shows between history entries, kept by the runtime so a reconnect's
+ * `Snapshot` and a relaunched session (after a controller switch or a runtime restart) show what
+ * the user saw live. `anchor` is the number of `history` entries it follows. A relaunched session
+ * re-places the notes of its native session against the restored history, so there `anchor` is
+ * best effort: a note whose entry the restored history no longer has follows the note before it.
+ */
+export const transcriptMarkerSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('interactionResolved'),
+    id: Schema.String,
+    anchor: nonNegativeInteger,
+    interaction: interactionKindSchema,
+    outcome: interactionOutcomeSchema,
+    summary: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('planApproved'),
+    id: Schema.String,
+    anchor: nonNegativeInteger,
+    plan: approvedPlanSchema,
+  }),
+]);
+
+export const liveSdkSnapshotSchema = Schema.Struct({
+  _tag: Schema.Literal('Snapshot'),
+  sessionId: Schema.NullOr(Schema.String),
+  busy: Schema.Boolean,
+  backgroundTasks: nonNegativeInteger,
+  history: Schema.Array(liveSdkEntrySchema),
+  capabilities: harnessCapabilitiesSchema,
+  settings: sessionSettingsSchema,
+  context: Schema.NullOr(sessionContextUsageSchema),
+  spawns: Schema.Array(spawnRecordSchema),
+  activeInteraction: Schema.NullOr(pendingInteractionSchema),
+  lastOutcome: Schema.NullOr(liveSdkTurnOutcomeSchema),
+  lastError: Schema.NullOr(Schema.Struct({ code: Schema.String, diagnostic: Schema.String })),
+  usageLimitResetsAt: Schema.NullOr(Schema.Number),
+  sessionCostUsd: Schema.NullOr(Schema.Number),
+  cacheHitRate: Schema.NullOr(Schema.Number),
+  thinkingStartedAt: Schema.NullOr(Schema.Number),
+  approvedPlan: Schema.NullOr(approvedPlanSchema),
+  markers: Schema.Array(transcriptMarkerSchema),
+});
+
+export const liveSdkEventSchema = Schema.Union([
+  Schema.Struct({ _tag: Schema.Literal('Entry'), entry: liveSdkEntrySchema }),
+  Schema.Struct({ _tag: Schema.Literal('Consumed'), ids: Schema.Array(Schema.String) }),
+  Schema.Struct({ _tag: Schema.Literal('Settled') }),
+  Schema.Struct({ _tag: Schema.Literal('BackgroundTasks'), count: nonNegativeInteger }),
+  Schema.Struct({ _tag: Schema.Literal('SessionStarted'), sessionId: Schema.String }),
+  Schema.Struct({
+    _tag: Schema.Literal('TextDelta'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    delta: Schema.String,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('ToolOutputDelta'),
+    toolUseId: Schema.String,
+    stream: Schema.Literals(['stdout', 'stderr', 'output']),
+    delta: Schema.String,
+  }),
+  Schema.Struct({ _tag: Schema.Literal('SpawnUpserted'), spawn: spawnRecordSchema }),
+  Schema.Struct({
+    _tag: Schema.Literal('SpawnOutputDelta'),
+    spawnId: Schema.String,
+    delta: Schema.String,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('WorkflowUpdated'),
+    spawnId: Schema.String,
+    workflow: dynamicWorkflowStateSchema,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('InteractionRequested'),
+    interaction: pendingInteractionSchema,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('InteractionResolved'),
+    requestId: Schema.String,
+    kind: interactionKindSchema,
+    outcome: interactionOutcomeSchema,
+    summary: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('ContextUpdated'),
+    context: sessionContextUsageSchema,
+    sessionCostUsd: Schema.NullOr(Schema.Number),
+    cacheHitRate: Schema.NullOr(Schema.Number),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('SettingsChanged'),
+    settings: sessionSettingsSchema,
+    capabilities: Schema.optional(harnessCapabilitiesSchema),
+  }),
+  Schema.Struct({ _tag: Schema.Literal('PlanApproved'), plan: approvedPlanSchema }),
+  Schema.Struct({
+    _tag: Schema.Literal('Notice'),
+    tone: Schema.Literals(['info', 'warn']),
+    code: Schema.String,
+    text: Schema.String,
+    at: Schema.Number,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('SessionFaulted'),
+    code: Schema.String,
+    diagnostic: Schema.String,
+  }),
+]);
+
+export const liveSdkObservationSchema = Schema.Union([liveSdkSnapshotSchema, liveSdkEventSchema]);
+
+// ---- Route params, query, inputs, outputs ----
+
+export const guiInteractionRouteParamsSchema = Schema.Struct({
+  agentSessionId: positiveInteger,
+  requestId: nonEmptyString,
+});
+
+export const guiSpawnRouteParamsSchema = Schema.Struct({
+  agentSessionId: positiveInteger,
+  spawnId: nonEmptyString,
+});
+
+export const guiWorkflowAgentRouteParamsSchema = Schema.Struct({
+  agentSessionId: positiveInteger,
+  spawnId: nonEmptyString,
+  agentId: nonEmptyString,
+});
+
+export const guiAttachmentRouteParamsSchema = Schema.Struct({
+  agentSessionId: positiveInteger,
+  attachmentId: nonEmptyString,
+});
+
+export const guiUploadAttachmentQuerySchema = Schema.Struct({
+  filename: Schema.optional(Schema.String),
+});
+
+export const openGuiSessionInputSchema = Schema.Struct({
+  relaunchFaulted: Schema.optional(Schema.Boolean),
+});
+
+export const openGuiSessionOutputSchema = Schema.Struct({
+  executionId: Schema.String,
+  generation: nonNegativeInteger,
+});
+
+export const sendGuiMessageInputSchema = Schema.Struct({
+  id: nonEmptyString,
+  prompt: Schema.String,
+  modifiers: Schema.Array(guiModifierSchema),
+  attachmentIds: Schema.optional(Schema.Array(nonEmptyString)),
+  delivery: promptDeliveryModeSchema,
+  skipActivePrompt: Schema.optional(Schema.Boolean),
+});
+
+export const sendGuiMessageOutputSchema = Schema.Struct({
+  id: Schema.String,
+  acceptedAt: Schema.String,
+});
+
+export const interruptGuiSessionOutputSchema = Schema.Struct({
+  interruptedAt: Schema.String,
+});
+
+export const respondGuiInteractionOutputSchema = Schema.Struct({
+  resolvedAt: Schema.String,
+});
+
+export const updateGuiSettingsInputSchema = Schema.Struct({
+  model: Schema.optional(nonEmptyString),
+  effort: Schema.optional(Schema.NullOr(Schema.String)),
+  approvalMode: Schema.optional(approvalModeIdSchema),
+  plan: Schema.optional(Schema.Boolean),
+});
+
+export const updateGuiSettingsOutputSchema = Schema.Struct({
+  settings: sessionSettingsSchema,
+});
+
+export const messageGuiSubagentInputSchema = Schema.Struct({
+  text: nonEmptyString,
+});
+
+export const messageGuiSubagentOutputSchema = Schema.Struct({
+  sentAt: Schema.String,
+});
+
+export const stopGuiSpawnOutputSchema = Schema.Struct({
+  stoppedAt: Schema.String,
+});
+
+export const workflowAgentTranscriptOutputSchema = Schema.Struct({
+  entries: Schema.Array(liveSdkEntrySchema),
+});
+
+export type GuiAttachmentMimeType = typeof guiAttachmentMimeTypeSchema.Type;
+export type GuiModifier = typeof guiModifierSchema.Type;
+export type GuiSkill = typeof guiSkillSchema.Type;
+export type ModelCapabilityWire = typeof modelCapabilitySchema.Type;
+export type ApprovalModeTone = typeof approvalModeToneSchema.Type;
+export type ApprovalModeApplies = typeof approvalModeAppliesSchema.Type;
+export type ApprovalModeCapabilityWire = typeof approvalModeCapabilitySchema.Type;
+export type PlanCapabilityWire = typeof planCapabilitySchema.Type;
+export type HarnessCapabilitiesWire = typeof harnessCapabilitiesSchema.Type;
+export type SessionSettingsWire = typeof sessionSettingsSchema.Type;
+export type SessionContextUsageWire = typeof sessionContextUsageSchema.Type;
+export type AttachmentRefWire = typeof attachmentRefSchema.Type;
+export type PromptDeliveryModeWire = typeof promptDeliveryModeSchema.Type;
+export type ToolCategoryWire = typeof toolCategorySchema.Type;
+export type ToolResultDetailWire = typeof toolResultDetailSchema.Type;
+export type LiveSdkTurnOutcomeWire = typeof liveSdkTurnOutcomeSchema.Type;
+export type LiveSdkEntryWire = typeof liveSdkEntrySchema.Type;
+export type SpawnKindWire = typeof spawnKindSchema.Type;
+export type SpawnStatusWire = typeof spawnStatusSchema.Type;
+export type WorkflowViewTabWire = typeof workflowViewTabSchema.Type;
+export type WorkflowAgentRecordWire = typeof workflowAgentRecordSchema.Type;
+export type WorkflowPhaseRecordWire = typeof workflowPhaseRecordSchema.Type;
+export type DynamicWorkflowStateWire = typeof dynamicWorkflowStateSchema.Type;
+export type SpawnRecordWire = typeof spawnRecordSchema.Type;
+export type ApprovalOptionWire = typeof approvalOptionSchema.Type;
+export type QuestionOptionWire = typeof questionOptionSchema.Type;
+export type QuestionItemWire = typeof questionItemSchema.Type;
+export type PlanDocumentWire = typeof planDocumentSchema.Type;
+export type ApprovedPlanWire = typeof approvedPlanSchema.Type;
+export type PendingInteractionWire = typeof pendingInteractionSchema.Type;
+export type InteractionResponseWire = typeof interactionResponseSchema.Type;
+export type InteractionKindWire = typeof interactionKindSchema.Type;
+export type InteractionOutcomeWire = typeof interactionOutcomeSchema.Type;
+export type TranscriptMarkerWire = typeof transcriptMarkerSchema.Type;
+export type LiveSdkSnapshotWire = typeof liveSdkSnapshotSchema.Type;
+export type LiveSdkEventWire = typeof liveSdkEventSchema.Type;
+export type LiveSdkObservationWire = typeof liveSdkObservationSchema.Type;
+export type GuiInteractionRouteParams = typeof guiInteractionRouteParamsSchema.Type;
+export type GuiSpawnRouteParams = typeof guiSpawnRouteParamsSchema.Type;
+export type GuiWorkflowAgentRouteParams = typeof guiWorkflowAgentRouteParamsSchema.Type;
+export type GuiAttachmentRouteParams = typeof guiAttachmentRouteParamsSchema.Type;
+export type GuiUploadAttachmentQuery = typeof guiUploadAttachmentQuerySchema.Type;
+export type OpenGuiSessionInput = typeof openGuiSessionInputSchema.Type;
+export type OpenGuiSessionOutput = typeof openGuiSessionOutputSchema.Type;
+export type SendGuiMessageInput = typeof sendGuiMessageInputSchema.Type;
+export type SendGuiMessageOutput = typeof sendGuiMessageOutputSchema.Type;
+export type InterruptGuiSessionOutput = typeof interruptGuiSessionOutputSchema.Type;
+export type RespondGuiInteractionOutput = typeof respondGuiInteractionOutputSchema.Type;
+export type UpdateGuiSettingsInput = typeof updateGuiSettingsInputSchema.Type;
+export type UpdateGuiSettingsOutput = typeof updateGuiSettingsOutputSchema.Type;
+export type MessageGuiSubagentInput = typeof messageGuiSubagentInputSchema.Type;
+export type MessageGuiSubagentOutput = typeof messageGuiSubagentOutputSchema.Type;
+export type StopGuiSpawnOutput = typeof stopGuiSpawnOutputSchema.Type;
+export type WorkflowAgentTranscriptOutput = typeof workflowAgentTranscriptOutputSchema.Type;

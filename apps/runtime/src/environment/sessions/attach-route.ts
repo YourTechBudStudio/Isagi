@@ -330,10 +330,21 @@ export function websocketError(error: SessionAttachError): {
     // Every session error code is also a socket error code: a new code that is not fails to compile here.
     case 'AgentSessionError':
       // The interaction-mode refusals: only a mode change raises them, never an attach.
-      if (error.code === 'session_not_placed' || error.code === 'session_deleting')
+      if (
+        error.code === 'session_not_placed' ||
+        error.code === 'session_deleting' ||
+        error.code === 'gui_mode_required' ||
+        error.code === 'gui_unavailable' ||
+        error.code === 'gui_session_faulted' ||
+        error.code === 'gui_session_not_live'
+      )
         return { code: 'unknown', message: error.message };
       // The agent's controller is not the terminal this attach was admitted for.
-      if (error.code === 'not_in_terminal_mode' || error.code === 'interaction_changed')
+      if (
+        error.code === 'not_in_terminal_mode' ||
+        error.code === 'agent_in_voice_mode' ||
+        error.code === 'interaction_changed'
+      )
         return { code: 'process_incarnation_stale', message: error.message };
       return { code: error.code, message: error.message };
     case 'TerminalSessionError':

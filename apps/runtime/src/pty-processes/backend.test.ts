@@ -67,6 +67,8 @@ function builtCatalog() {
   const service = {
     get: Effect.succeed(defaultRuntimeConfig),
     acceptHarnessPolicy: () => Effect.die('acceptHarnessPolicy is not used'),
+    updateHarnessInterface: () => Effect.die('updateHarnessInterface is not used'),
+    updateClientSettings: () => Effect.die('updateClientSettings is not used'),
   } satisfies RuntimeConfig['Service'];
   return Effect.gen(function* () {
     return yield* PtyBackendCatalog;

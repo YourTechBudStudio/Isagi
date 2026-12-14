@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-06-15
-updated: 2026-12-05
+updated: 2026-12-14
 
 ## Decision
 
@@ -22,9 +22,9 @@ Putting durable restoration identity above process incarnations lets Isagi recre
 
 - Durable entity records belong to the runtime-owned worktree environment state.
 - Surfaces and panes attach to durable entities, not directly to process records, whenever the user-facing concept is meant to survive process loss.
-- An agent session persists independently of its active PTY process.
+- An agent session persists independently of its active process incarnation (PTY or SDK session).
 - A durable entity may point to its current active process incarnation when one exists.
-- Initial pane creation eagerly boots the session's PTY process before binding the session to the pane, so background or CLI-created panes run immediately without waiting for a client attach and a concurrent attach cannot preempt per-invocation launch options. Pre-bind launch failures roll back the newly created surface or pane; OS spawn failures still leave the durable entity visible in a recoverable failed state.
+- Initial pane creation eagerly boots the session's active process incarnation (PTY or SDK session, according to its resolved interface) before binding the session to the pane, so background or CLI-created panes run immediately without waiting for a client attach and a concurrent attach cannot preempt per-invocation launch options; for a fresh SDK session, eager boot runs only the zero-session capability handshake and defers native session creation until the first prompt (ADR 0007). Pre-bind launch failures roll back the newly created surface or pane; OS spawn failures still leave the durable entity visible in a recoverable failed state.
 - After process loss, opening or attaching to a durable entity lazily creates a new process incarnation (alongside startup restoration for runtime-interrupted incarnations in ADR 0012).
 - The runtime names an entity's current process incarnation with an opaque token, on the entity's projection and on its attach stream. A client presentation is valid for one incarnation; clients compare tokens for equality only and re-attach when the token changes.
 - An automatic re-attach may only rejoin the existing live incarnation. It never launches a process, relocates a session, takes over another attachment, or moves focus; those stay with explicit user actions such as opening a pane, Reconnect or Resume.

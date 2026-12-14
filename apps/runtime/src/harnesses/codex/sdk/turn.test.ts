@@ -16,7 +16,8 @@ import {
   turnStarted,
   userMessage,
 } from './frames-testing.js';
-import type { Notification } from './protocol.js';
+import { itemOf, type Item, type Notification } from './protocol.js';
+import { historyWithSpawns } from './transcript.js';
 import { initialTurnState, step, type TrackerOutput } from './turn.js';
 
 /** Runs notifications through the tracker from a fresh state, collecting every output. */
@@ -152,7 +153,12 @@ describe('step', () => {
     assert.deepEqual(outputs.slice(0, 1), [
       {
         _tag: 'Entry',
-        entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'httpConnectionFailed' },
+        entry: {
+          _tag: 'turnEnd',
+          parentToolUseId: null,
+          outcome: 'error',
+          message: 'httpConnectionFailed',
+        },
       },
     ]);
     assert.deepEqual(tags(outputs), ['Entry:turnEnd', 'MainTurnCompleted', 'Settled']);
@@ -172,16 +178,19 @@ describe('step', () => {
     ]);
     assert.deepEqual(tags(outputs), [
       'Entry:toolCall',
+      'SpawnUpserted',
       'Entry:toolResult',
       'Entry:turnEnd',
       'MainTurnCompleted',
       'Entry:text',
+      'SpawnUpserted',
       'Settled',
     ]);
-    assert.deepEqual(outputs[4], {
+    assert.deepEqual(outputs[5], {
       _tag: 'Entry',
       entry: { _tag: 'text', parentToolUseId: 'call-spawn', text: 'Found it.' },
     });
+    assert.equal(outputs[6]?._tag === 'SpawnUpserted' && outputs[6].spawn.status, 'completed');
   });
 
   it('treats a started subAgentActivity as the spawn: busy, and nesting under it', () => {
@@ -204,13 +213,15 @@ describe('step', () => {
     ]);
     assert.deepEqual(tags(outputs), [
       'Entry:toolCall',
+      'SpawnUpserted',
       'Entry:toolResult',
       'Entry:turnEnd',
       'MainTurnCompleted',
       'Entry:text',
+      'SpawnUpserted',
       'Settled',
     ]);
-    assert.deepEqual(outputs[4], {
+    assert.deepEqual(outputs[5], {
       _tag: 'Entry',
       entry: { _tag: 'text', parentToolUseId: 'call-start', text: 'pong' },
     });
@@ -307,7 +318,7 @@ describe('step', () => {
         entry: {
           _tag: 'turnEnd',
           parentToolUseId: null,
-          outcome: 'usageLimitExceeded',
+          outcome: 'usage_limit',
           resetsAt: 1_900_000_000,
         },
       },
@@ -323,7 +334,7 @@ describe('step', () => {
         entry: {
           _tag: 'turnEnd',
           parentToolUseId: null,
-          outcome: 'usageLimitExceeded',
+          outcome: 'usage_limit',
           resetsAt: 1_800_000_000,
         },
       },
@@ -336,7 +347,7 @@ describe('step', () => {
       ]),
       {
         _tag: 'Entry',
-        entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'usageLimitExceeded' },
+        entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'usage_limit' },
       },
     );
     assert.deepEqual(
@@ -347,12 +358,17 @@ describe('step', () => {
       ]),
       {
         _tag: 'Entry',
-        entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'serverOverloaded' },
+        entry: {
+          _tag: 'turnEnd',
+          parentToolUseId: null,
+          outcome: 'error',
+          message: 'serverOverloaded',
+        },
       },
     );
     assert.deepEqual(outcome([turnStarted(), turnCompleted(main, 'failed', null)]), {
       _tag: 'Entry',
-      entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'failed' },
+      entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'error' },
     });
   });
 
@@ -364,5 +380,97 @@ describe('step', () => {
       { method: 'item/completed', params: { threadId: main } },
     ]);
     assert.deepEqual(outputs, []);
+  });
+
+  it('produces identical per-(threadId, turnId) subagent spawn keys live and in historyWithSpawns across multiple turns and nested threads', () => {
+    const s1 = spawn('call-1', ['thread-child-1']);
+    const s2 = spawn('call-2', ['thread-child-2']);
+    const sNested = spawn('call-nested', ['thread-grandchild']);
+    const s3 = spawn('call-3', ['thread-child-3']);
+
+    // Run live frames across turn-0 (two main spawns + one nested spawn) and a fresh reconnect for turn-1
+    const liveTurn0 = run([
+      {
+        method: 'turn/started',
+        params: { threadId: main, turn: { id: 'turn-0', status: 'inProgress', error: null } },
+      },
+      {
+        method: 'item/started',
+        params: { threadId: main, turnId: 'turn-0', item: { ...s1, status: 'inProgress' } },
+      },
+      { method: 'item/completed', params: { threadId: main, turnId: 'turn-0', item: s1 } },
+      {
+        method: 'turn/started',
+        params: {
+          threadId: 'thread-child-1',
+          turn: { id: 'child-turn-0', status: 'inProgress', error: null },
+        },
+      },
+      {
+        method: 'item/started',
+        params: {
+          threadId: 'thread-child-1',
+          turnId: 'child-turn-0',
+          item: { ...sNested, status: 'inProgress' },
+        },
+      },
+      {
+        method: 'item/completed',
+        params: { threadId: 'thread-child-1', turnId: 'child-turn-0', item: sNested },
+      },
+      {
+        method: 'item/started',
+        params: { threadId: main, turnId: 'turn-0', item: { ...s2, status: 'inProgress' } },
+      },
+      { method: 'item/completed', params: { threadId: main, turnId: 'turn-0', item: s2 } },
+    ]);
+    // Simulate a reconnect (fresh initialTurnState) before turn-1
+    const liveTurn1 = run([
+      {
+        method: 'turn/started',
+        params: { threadId: main, turn: { id: 'turn-1', status: 'inProgress', error: null } },
+      },
+      {
+        method: 'item/started',
+        params: { threadId: main, turnId: 'turn-1', item: { ...s3, status: 'inProgress' } },
+      },
+      { method: 'item/completed', params: { threadId: main, turnId: 'turn-1', item: s3 } },
+    ]);
+
+    const liveKeys = new Set<string>();
+    for (const out of [...liveTurn0.outputs, ...liveTurn1.outputs]) {
+      if (out._tag === 'SpawnUpserted') {
+        liveKeys.add(out.spawn.id);
+      }
+    }
+
+    const toItem = (raw: unknown): Item => {
+      const decoded = itemOf(raw);
+      assert.ok(decoded !== undefined);
+      return decoded;
+    };
+    const threads = new Map<string, ReadonlyArray<Item>>([
+      [main, [toItem(s1), toItem(s2), toItem(s3)]],
+      ['thread-child-1', [toItem(sNested)]],
+      ['thread-child-2', []],
+      ['thread-child-3', []],
+      ['thread-grandchild', []],
+    ]);
+    const turnIdsByItemId = new Map<string, string>([
+      ['call-1', 'turn-0'],
+      ['call-2', 'turn-0'],
+      ['call-nested', 'child-turn-0'],
+      ['call-3', 'turn-1'],
+    ]);
+    const { spawns: historySpawns } = historyWithSpawns(main, threads, turnIdsByItemId);
+    const historyKeys = new Set(historySpawns.map((s) => s.id));
+
+    assert.deepEqual([...liveKeys].sort(), [...historyKeys].sort());
+    assert.deepEqual([...historyKeys].sort(), [
+      'codex:thread-child-1:child-turn-0:0',
+      `codex:${main}:turn-0:0`,
+      `codex:${main}:turn-0:1`,
+      `codex:${main}:turn-1:0`,
+    ]);
   });
 });

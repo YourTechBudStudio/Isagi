@@ -53,6 +53,14 @@ export function hasSdkDriver(harness: AgentHarness): boolean {
   return implementation(harness)?.drivers.sdk !== undefined;
 }
 
+export function sdkProtocolLabel(harness: AgentHarness): string | null {
+  return implementation(harness)?.drivers.sdk?.protocolLabel ?? null;
+}
+
+export function hasQuotaReader(harness: AgentHarness): boolean {
+  return implementation(harness)?.readQuota !== undefined;
+}
+
 export function harnessInput(harness: AgentHarness): HarnessInput | null {
   return implementation(harness)?.input ?? null;
 }

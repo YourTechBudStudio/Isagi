@@ -1,10 +1,13 @@
-import { Context, Effect, Layer } from 'effect';
+import { Context, Effect, Layer, Stream } from 'effect';
 import { HttpClient } from 'effect/http';
 
 import {
   apiBasePath,
   apiEndpoints,
   fluidcastEndpoints,
+  guiBinaryUploadEndpoints,
+  guiContentEndpoints,
+  guiEventStreamEndpoints,
   workflowContentEndpoints,
   agentSessionPtyWebSocketEndpoint,
   commandLogStreamWebSocketEndpoint,
@@ -67,6 +70,18 @@ import {
   type CommandActionOutput,
   type CommandLogMetadataOutput,
   type ClientSettingsOutput,
+  type UpdateClientSettingsInput,
+  type AttachmentRefWire,
+  type InteractionResponseWire,
+  type OpenGuiSessionInput,
+  type OpenGuiSessionOutput,
+  type QuotasSnapshotOutput,
+  type RefreshQuotasInput,
+  type SendGuiMessageInput,
+  type SendGuiMessageOutput,
+  type UpdateGuiSettingsInput,
+  type UpdateGuiSettingsOutput,
+  type WorkflowAgentTranscriptOutput,
   type AdvanceWorkflowInput,
   type GetWorkflowExecutionOutput,
   type GetWorkflowRunOutput,
@@ -95,8 +110,10 @@ import {
   RuntimeClient as RuntimeHttpApi,
   RuntimeHttpClient,
   type ContentQuery,
+  type RuntimeBinaryUploadError,
   type RuntimeContentEndpointError,
   type RuntimeEndpointError,
+  type RuntimeEventStreamError,
 } from '@isagi/shared/runtime-client';
 
 import { signalAuthRequired } from '../auth/signal.js';
@@ -121,6 +138,14 @@ export const authAwareRuntimeHttpClient: Layer.Layer<HttpClient.HttpClient> = La
 
 /** A typed endpoint call's failure: the runtime-client failures, or no runtime URL to call. */
 export type RuntimeCallError<Endpoint> = RuntimeEndpointError<Endpoint> | RuntimeUrlUnavailable;
+/** An event stream's failure: on opening or while it runs. */
+export type RuntimeEventStreamCallError<Endpoint> =
+  | RuntimeEventStreamError<Endpoint>
+  | RuntimeUrlUnavailable;
+/** A binary upload's failure. */
+export type RuntimeUploadCallError<Endpoint> =
+  | RuntimeBinaryUploadError<Endpoint>
+  | RuntimeUrlUnavailable;
 /** A content endpoint call's failure. */
 export type RuntimeContentCallError<Endpoint> =
   | RuntimeContentEndpointError<Endpoint>
@@ -143,8 +168,24 @@ export interface RuntimeApiShape {
   ) => Effect.Effect<null, RuntimeCallError<typeof apiEndpoints.auth.login>>;
   readonly fetchClientSettings: () => Effect.Effect<
     ClientSettingsOutput,
-    RuntimeCallError<typeof apiEndpoints.clientSettings>
+    RuntimeCallError<typeof apiEndpoints.clientSettings.get>
   >;
+  /** Writes the live sections of `config.yaml`; the runtime broadcasts `client_settings_changed`. */
+  readonly updateClientSettings: (
+    input: UpdateClientSettingsInput,
+  ) => Effect.Effect<
+    ClientSettingsOutput,
+    RuntimeCallError<typeof apiEndpoints.clientSettings.update>
+  >;
+  /** The last account-quota read per harness; a plain read that never probes. */
+  readonly fetchQuotas: () => Effect.Effect<
+    QuotasSnapshotOutput,
+    RuntimeCallError<typeof apiEndpoints.quotas.get>
+  >;
+  /** Probes one harness (or every enabled one) now, zero-token, and returns the new reads. */
+  readonly refreshQuotas: (
+    input: RefreshQuotasInput,
+  ) => Effect.Effect<QuotasSnapshotOutput, RuntimeCallError<typeof apiEndpoints.quotas.refresh>>;
   readonly fetchWorkspace: () => Effect.Effect<
     WorkspaceSnapshot,
     RuntimeCallError<typeof apiEndpoints.workspace.get>
@@ -514,6 +555,71 @@ export interface RuntimeApiShape {
     fluidcastSessionId: string,
     command: unknown,
   ) => Effect.Effect<null, RuntimeCallError<typeof fluidcastEndpoints.command>>;
+  /** Starts (or joins) the agent's hosted SDK session; idempotent while it is starting or live. */
+  readonly openGuiSession: (
+    agentSessionId: number,
+    input: OpenGuiSessionInput,
+  ) => Effect.Effect<OpenGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.open>>;
+  /** Sends one prompt; the runtime deduplicates on `input.id`, so a resend is safe. */
+  readonly sendGuiMessage: (
+    agentSessionId: number,
+    input: SendGuiMessageInput,
+  ) => Effect.Effect<SendGuiMessageOutput, RuntimeCallError<typeof apiEndpoints.gui.send>>;
+  readonly interruptGuiSession: (
+    agentSessionId: number,
+  ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.interrupt>>;
+  readonly respondGuiInteraction: (
+    agentSessionId: number,
+    requestId: string,
+    response: InteractionResponseWire,
+  ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.respond>>;
+  readonly updateGuiSettings: (
+    agentSessionId: number,
+    input: UpdateGuiSettingsInput,
+  ) => Effect.Effect<
+    UpdateGuiSettingsOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.updateSettings>
+  >;
+  /** Sends a follow-up message to a running sub-agent the harness lets the user reply to. */
+  readonly messageGuiSubagent: (
+    agentSessionId: number,
+    spawnId: string,
+    text: string,
+  ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.messageSubagent>>;
+  /** Stops a running sub-agent or background shell the harness can stop. */
+  readonly stopGuiSpawn: (
+    agentSessionId: number,
+    spawnId: string,
+  ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.stopSpawn>>;
+  /** One dynamic-workflow agent's transcript, read when the user drills into it. */
+  readonly workflowAgentTranscript: (
+    agentSessionId: number,
+    spawnId: string,
+    agentId: string,
+  ) => Effect.Effect<
+    WorkflowAgentTranscriptOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.workflowAgentTranscript>
+  >;
+  /**
+   * The session's observation stream: one `Snapshot`, then every live event. A pure read: it never
+   * starts a session. Frames are undecoded; `lib/chat/transport.ts` decodes them.
+   */
+  readonly guiEvents: (
+    agentSessionId: number,
+  ) => Stream.Stream<unknown, RuntimeEventStreamCallError<typeof guiEventStreamEndpoints.events>>;
+  /** Uploads one pasted or dropped image for a later prompt. */
+  readonly uploadGuiAttachment: (
+    agentSessionId: number,
+    file: { readonly bytes: Uint8Array; readonly contentType: string; readonly filename: string },
+  ) => Effect.Effect<
+    AttachmentRefWire,
+    RuntimeUploadCallError<typeof guiBinaryUploadEndpoints.uploadAttachment>
+  >;
+  /** The URL an uploaded attachment's thumbnail loads from. No request is made. */
+  readonly guiAttachmentUrl: (
+    agentSessionId: number,
+    attachmentId: string,
+  ) => Effect.Effect<string, RuntimeUrlUnavailable>;
 }
 
 /**
@@ -571,7 +677,10 @@ export function makeRuntimeApi(
   return {
     fetchAuthSession: () => request(apiEndpoints.auth.session),
     signIn: (input) => request(apiEndpoints.auth.login, input),
-    fetchClientSettings: () => request(apiEndpoints.clientSettings),
+    fetchClientSettings: () => request(apiEndpoints.clientSettings.get),
+    updateClientSettings: (input) => request(apiEndpoints.clientSettings.update, input),
+    fetchQuotas: () => request(apiEndpoints.quotas.get),
+    refreshQuotas: (input) => request(apiEndpoints.quotas.refresh, input),
     fetchWorkspace: () => request(apiEndpoints.workspace.get),
     fetchDurableSessions: () => request(apiEndpoints.workspace.durableSessions),
     fetchWorktreeCommands: (worktreeId) =>
@@ -715,6 +824,47 @@ export function makeRuntimeApi(
       request(apiEndpoints.agentSessions.setInteractionMode, { agentSessionId }, input),
     sendFluidcastCommand: (fluidcastSessionId, command) =>
       request(fluidcastEndpoints.command, { fluidcastSessionId }, command),
+    openGuiSession: (agentSessionId, input) =>
+      request(apiEndpoints.gui.open, { agentSessionId }, input),
+    sendGuiMessage: (agentSessionId, input) =>
+      request(apiEndpoints.gui.send, { agentSessionId }, input),
+    interruptGuiSession: (agentSessionId) =>
+      request(apiEndpoints.gui.interrupt, { agentSessionId }),
+    respondGuiInteraction: (agentSessionId, requestId, response) =>
+      request(apiEndpoints.gui.respond, { agentSessionId, requestId }, response),
+    updateGuiSettings: (agentSessionId, input) =>
+      request(apiEndpoints.gui.updateSettings, { agentSessionId }, input),
+    messageGuiSubagent: (agentSessionId, spawnId, text) =>
+      request(apiEndpoints.gui.messageSubagent, { agentSessionId, spawnId }, { text }),
+    stopGuiSpawn: (agentSessionId, spawnId) =>
+      request(apiEndpoints.gui.stopSpawn, { agentSessionId, spawnId }),
+    workflowAgentTranscript: (agentSessionId, spawnId, agentId) =>
+      request(apiEndpoints.gui.workflowAgentTranscript, { agentSessionId, spawnId, agentId }),
+    guiEvents: (agentSessionId) =>
+      Stream.unwrap(
+        currentRuntimeUrl.pipe(
+          Effect.flatMap((runtimeUrl) => RuntimeHttpApi.make(runtimeUrl)),
+          Effect.map((api) =>
+            api.requestEventStream(guiEventStreamEndpoints.events, { agentSessionId }),
+          ),
+          Effect.provide(authAwareRuntimeHttpClient),
+        ),
+      ).pipe(Stream.provide(authAwareRuntimeHttpClient)),
+    uploadGuiAttachment: (agentSessionId, file) =>
+      withHttpApi((api) =>
+        api.requestBinaryUpload(guiBinaryUploadEndpoints.uploadAttachment, {
+          params: { agentSessionId },
+          query: { filename: file.filename },
+          body: { bytes: file.bytes, contentType: file.contentType },
+        }),
+      ),
+    guiAttachmentUrl: (agentSessionId, attachmentId) =>
+      atRuntimeUrl((runtimeUrl) =>
+        contentEndpointUrl(runtimeUrl, guiContentEndpoints.attachment, {
+          agentSessionId,
+          attachmentId,
+        }),
+      ),
   };
 }
 

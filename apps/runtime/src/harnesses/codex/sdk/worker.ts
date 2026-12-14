@@ -1,61 +1,1020 @@
 /**
- * Isagi's Codex SDK worker source, over the user's installed `codex app-server`
- * (JSON-RPC over stdio), found on `PATH`. No version is pinned or checked.
+ * Isagi's Codex `LiveSdkSessionSource`, over `codex app-server` (JSON-RPC over stdio).
+ *
+ * `CodexWorkerOptions` and test seams stay strictly private inside `harnesses/codex/sdk/`.
  */
 import process from 'node:process';
 
-import { type Modifier, modifierName } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import { Effect } from 'effect';
+import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { Effect, PubSub, Queue, Schema, Scope, Semaphore, Stream, type Cause } from 'effect';
 
-import type { CodexWorkerOptions } from '../../contract.js';
-import type { SdkWorkerSource, WorkerSetupError } from '../../sdk/index.js';
+import type { ApprovalModeId } from '@isagi/shared/contracts';
+
+import {
+  commandRejectionEvents,
+  type HarnessCapabilities,
+  type InteractionResponse,
+  type LiveSdkEvent,
+  type LiveSdkSessionSource,
+  type LiveSdkSourceCommand,
+  type PendingInteraction,
+  type SessionSettings,
+  type WorkerSetupError,
+} from '../../drivers/sdk/index.js';
+import {
+  buildCodexApprovalModes,
+  codexBuildModes,
+  matchCodexEffectiveMode,
+  type CodexConfigRequirements,
+} from './approval-modes.js';
 import { attachWith } from './attach.js';
-import { connectWith } from './connect.js';
-import { openAppServer } from './process.js';
+import {
+  buildCodexUserInput,
+  mapCodexApprovalRequest,
+  mapCodexAsyncQuestion,
+  mapCodexBlockingQuestion,
+  parseCodexModelList,
+  threadRequest,
+  turnStartParams,
+} from './connect.js';
+import { openAppServer, type OpenTransport } from './process.js';
+import {
+  errorInfoName,
+  frameOf,
+  SkillsListResponse,
+  ThreadResponse,
+  type Notification,
+} from './protocol.js';
+import {
+  initialize,
+  isNotSteerable,
+  makeRpc,
+  type Rpc,
+  type ServerRequest,
+  type ServerRequestReply,
+} from './rpc.js';
 import { listSkillsWith } from './skills.js';
+import { initialTurnState, step, type TurnState } from './turn.js';
 
-export type { CodexWorkerOptions } from '../../contract.js';
 export type { AttachedCodexThread } from './attach.js';
+export { composeCodexMessage } from './connect.js';
 
-/** One skill per message, for now: chaining several is not supported. */
-const maxModifiers = 1;
+/** Private options for constructing a Codex `LiveSdkSessionSource` (never in `harnesses/contract.ts`). */
+export interface CodexWorkerOptions {
+  readonly cwd: string;
+  readonly executable?: string | undefined;
+  readonly sessionId?: string | undefined;
+  readonly environment?: NodeJS.ProcessEnv | undefined;
+  readonly initialSettings?:
+    | {
+        readonly model?: string | undefined;
+        readonly effort?: string | undefined;
+        readonly approvalMode?: ApprovalModeId | null | undefined;
+      }
+    | undefined;
+  readonly onQuotaObserved?:
+    | ((event: {
+        readonly harness: 'codex';
+        readonly rejected: boolean;
+        readonly resetsAt: number | null;
+      }) => Effect.Effect<void>)
+    | undefined;
+  /** Test seam. */
+  readonly openTransport?: OpenTransport | undefined;
+}
 
-/** Codex invokes a skill named in the text as `$name`; the skill receives the whole prompt. */
-export const composeCodexMessage = (prompt: string, modifiers: ReadonlyArray<Modifier>): string => {
-  const [modifier] = modifiers;
-  if (modifier === undefined) return prompt;
-  if (modifiers.length > maxModifiers) {
-    throw new Error(`Codex takes at most ${maxModifiers} modifier, got ${modifiers.length}`);
+type UnknownRecord = Readonly<Record<string, unknown>>;
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function stripNullFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripNullFields);
+  if (!isRecord(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v !== null && v !== undefined) {
+      out[k] = stripNullFields(v);
+    }
   }
-  if (!modifierName.test(modifier.name)) throw new Error('Invalid Codex modifier name');
-  // No space before an empty prompt or one that starts on a new line.
-  const separator = /^(\s|$)/.test(prompt) ? '' : ' ';
-  return `$${modifier.name}${separator}${prompt}`;
-};
+  return out;
+}
 
-/**
- * Builds a Codex `SdkWorkerSource`. When `options.sessionId` is set, reads the stored thread's
- * directory, recorded effort, and history in one short-lived app-server up front (failing with
- * `WorkerSetupError` if unreadable), and resumes with the thread's recorded effort.
- */
+function extractPlanTitle(markdown: string): string {
+  for (const line of markdown.split('\n')) {
+    const match = /^#{1,3}\s+(.+)$/.exec(line.trim());
+    if (match?.[1]) return match[1].trim();
+  }
+  return 'Implementation Plan';
+}
+
+interface PendingBlockingServerRequest {
+  readonly kind: 'approval' | 'question';
+  readonly method: string;
+  readonly requestedPermissions?: unknown;
+  readonly respond: (reply: ServerRequestReply) => Effect.Effect<void>;
+}
+
+interface PendingAsyncQuestion {
+  readonly requestId: string;
+  readonly interaction: Extract<PendingInteraction, { readonly kind: 'question' }>;
+}
+
+interface PendingCodexPlan {
+  readonly requestId: string;
+  readonly title: string;
+  readonly markdown: string;
+}
+
+const INTERACTIVE_APPROVAL_METHODS = new Set([
+  'item/commandExecution/requestApproval',
+  'item/fileChange/requestApproval',
+  'item/permissions/requestApproval',
+]);
+
+function formatAsyncAnswerPrompt(
+  interaction: Extract<PendingInteraction, { readonly kind: 'question' }>,
+  answers: Readonly<Record<string, readonly string[]>>,
+): string {
+  const lines: string[] = [];
+  for (const q of interaction.questions) {
+    const vals = answers[q.id] ?? answers[q.question] ?? [];
+    if (vals.length > 0) {
+      lines.push(
+        interaction.questions.length > 1 ? `${q.question}: ${vals.join(', ')}` : vals.join(', '),
+      );
+    }
+  }
+  return lines.join('\n') || 'Continue.';
+}
+
 export const codexWorkerSource = (
   options: CodexWorkerOptions,
-): Effect.Effect<SdkWorkerSource, WorkerSetupError> =>
+): Effect.Effect<LiveSdkSessionSource, WorkerSetupError, Scope.Scope> =>
   Effect.gen(function* () {
-    const open = openAppServer(options.environment ?? process.env, options.executable);
+    const open =
+      options.openTransport ??
+      openAppServer(options.environment ?? process.env, options.executable);
     const attached =
       options.sessionId === undefined
-        ? { cwd: options.cwd, effort: undefined, history: [] }
+        ? { cwd: options.cwd, model: undefined, effort: undefined, history: [], spawns: [] }
         : yield* attachWith(open)(options.sessionId);
-    return {
-      sessionId: options.sessionId ?? null,
-      history: attached.history,
-      composeMessage: composeCodexMessage,
-      connect: (input) =>
-        connectWith(open, { effort: attached.effort })(
-          { cwd: attached.cwd, resume: options.sessionId },
-          input,
+
+    const skillPaths = new Map<string, string>();
+    const blockingRequests = new Map<string, PendingBlockingServerRequest>();
+    const sideEvents = yield* Queue.unbounded<LiveSdkEvent, Cause.Done>();
+    const completions = yield* PubSub.unbounded<void>();
+    const dispatchLock = yield* Semaphore.make(1);
+    const queuedCommands: LiveSdkSourceCommand[] = [];
+
+    let rpc: Rpc | null = null;
+    let threadId: string | null = options.sessionId ?? null;
+    let activeTurnId: string | null = null;
+    let turnBusy = false;
+    let turnStartInFlight = false;
+    let pendingInterrupt = false;
+    const completedTurnIds = new Set<string>();
+    let defaultModelId: string | null = attached.model ?? null;
+    let defaultEffortByModel = new Map<string, string>();
+    let savedRequirements: CodexConfigRequirements | undefined;
+    let heldApprovalMode: ApprovalModeId | null = options.initialSettings?.approvalMode ?? null;
+    let pendingAsyncQuestion: PendingAsyncQuestion | null = null;
+    let pendingPlan: PendingCodexPlan | null = null;
+    let latestPlanMarkdownInTurn: string | null = null;
+    let nextPlanSeq = 0;
+
+    let capabilities: HarnessCapabilities = {
+      harness: 'codex',
+      protocolLabel: 'Codex App Server',
+      models: [],
+      approvalModes: buildCodexApprovalModes(),
+      plan: { supported: false, applies: 'next-turn' },
+      supportsSteer: true,
+      supportsInterrupt: true,
+      supportsImages: true,
+      skills: [],
+      updatedAt: new Date().toISOString(),
+    };
+
+    let settings: SessionSettings = {
+      model: options.initialSettings?.model ?? attached.model ?? null,
+      effort: options.initialSettings?.effort ?? attached.effort ?? null,
+      approvalMode: options.initialSettings?.approvalMode ?? null,
+      effectiveApprovalMode: null,
+      pendingApprovalMode: null,
+      plan: false,
+      pendingPlan: null,
+    };
+
+    const emitSideEvent = (event: LiveSdkEvent): Effect.Effect<void> =>
+      Queue.offer(sideEvents, event).pipe(Effect.asVoid);
+
+    const onServerRequest = (req: ServerRequest): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const requestId = String(req.id);
+        if (INTERACTIVE_APPROVAL_METHODS.has(req.method)) {
+          const interaction = mapCodexApprovalRequest(requestId, req.method, req.params);
+          const rec = isRecord(req.params) ? req.params : {};
+          blockingRequests.set(requestId, {
+            kind: 'approval',
+            method: req.method,
+            ...(req.method === 'item/permissions/requestApproval'
+              ? { requestedPermissions: isRecord(rec['permissions']) ? rec['permissions'] : {} }
+              : {}),
+            respond: req.respond,
+          });
+          yield* emitSideEvent({ _tag: 'InteractionRequested', interaction });
+          return true;
+        }
+        if (req.method === 'item/tool/requestUserInput') {
+          const interaction = mapCodexBlockingQuestion(requestId, req.params);
+          blockingRequests.set(requestId, {
+            kind: 'question',
+            method: req.method,
+            respond: req.respond,
+          });
+          yield* emitSideEvent({ _tag: 'InteractionRequested', interaction });
+          return true;
+        }
+        // mcpServer/elicitation/request and unknown methods fall back to declineReply
+        return false;
+      });
+
+    const ensureRpcStarted = (): Effect.Effect<Rpc, ToolFault, Scope.Scope> =>
+      Effect.gen(function* () {
+        if (rpc !== null) return rpc;
+        const startup = () => new ToolFault({ reason: 'CodexStartup' });
+        const transport = yield* open.pipe(Effect.mapError(startup));
+        const client = yield* makeRpc(transport, { onServerRequest });
+        yield* initialize(client).pipe(Effect.mapError(startup));
+        rpc = client;
+        return client;
+      });
+
+    // Ensure the scope holds the single app-server lifecycle
+    const sourceScope = yield* Effect.scope;
+    yield* Effect.addFinalizer(() => Queue.end(sideEvents).pipe(Effect.asVoid));
+
+    const effectiveModelForTurn = (): string =>
+      settings.model ?? defaultModelId ?? capabilities.models[0]?.id ?? 'gpt-5-codex';
+
+    const effectiveEffortForTurn = (modelId: string): string =>
+      settings.effort ?? defaultEffortByModel.get(modelId) ?? 'medium';
+
+    const dispatchCommandLocked = (
+      client: Rpc,
+      command: LiveSdkSourceCommand,
+    ): Effect.Effect<void, ToolFault> =>
+      Effect.gen(function* () {
+        if (!threadId) return;
+
+        // Resolve any pending Codex 0.177.3 async question before dispatching a user message
+        if (pendingAsyncQuestion !== null) {
+          const asyncQ = pendingAsyncQuestion;
+          pendingAsyncQuestion = null;
+          yield* emitSideEvent({
+            _tag: 'InteractionResolved',
+            requestId: asyncQ.requestId,
+            kind: 'question',
+            outcome: 'answered',
+            summary: command.prompt,
+          });
+        }
+
+        // Apply pending next-turn settings as this turn starts
+        const activeApprovalMode = settings.pendingApprovalMode ?? settings.approvalMode;
+        const activePlan = settings.pendingPlan ?? settings.plan;
+        if (settings.pendingApprovalMode !== null || settings.pendingPlan !== null) {
+          if (activeApprovalMode !== null) heldApprovalMode = activeApprovalMode;
+          settings = {
+            ...settings,
+            approvalMode: activeApprovalMode,
+            effectiveApprovalMode: activeApprovalMode ?? settings.effectiveApprovalMode,
+            pendingApprovalMode: null,
+            plan: activePlan,
+            pendingPlan: null,
+          };
+          yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+        }
+
+        const model = effectiveModelForTurn();
+        const effort = effectiveEffortForTurn(model);
+
+        if (command.delivery === 'steer' && turnBusy && activeTurnId !== null) {
+          const steerResult = yield* client
+            .request('turn/steer', {
+              threadId,
+              expectedTurnId: activeTurnId,
+              input: buildCodexUserInput(command, skillPaths),
+              clientUserMessageId: command.id,
+            })
+            .pipe(Effect.result);
+          if (steerResult._tag === 'Success') return;
+          if (steerResult.failure._tag === 'RpcClosed') return;
+          if (!turnBusy) {
+            // Turn finished while steer was in flight (e.g. expectedTurnId mismatch): fall through to turn/start.
+          } else if (isNotSteerable(steerResult.failure)) {
+            queuedCommands.push(command);
+            return;
+          } else {
+            return yield* new ToolFault({ reason: 'CodexMessageRejected' });
+          }
+        }
+
+        if (command.delivery === 'queue' && turnBusy) {
+          queuedCommands.push(command);
+          return;
+        }
+
+        const params = turnStartParams({
+          threadId,
+          cwd: attached.cwd,
+          command,
+          model,
+          effort,
+          approvalMode: activeApprovalMode,
+          plan: activePlan,
+          skillPaths,
+        });
+
+        turnStartInFlight = true;
+        const startResult = yield* client.request('turn/start', params).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              turnStartInFlight = false;
+            }),
+          ),
+          Effect.result,
+        );
+        if (startResult._tag === 'Success') {
+          const res = isRecord(startResult.success) ? startResult.success : {};
+          const turnObj = isRecord(res['turn']) ? res['turn'] : {};
+          const startedId = typeof turnObj['id'] === 'string' ? turnObj['id'] : null;
+          if (startedId !== null && completedTurnIds.has(startedId)) {
+            // Fast-failing turn already completed on the notification fiber; never stick turnBusy=true.
+            pendingInterrupt = false;
+            return;
+          }
+          turnBusy = true;
+          if (startedId !== null) {
+            activeTurnId = startedId;
+            if (pendingInterrupt) {
+              pendingInterrupt = false;
+              yield* client
+                .request('turn/interrupt', { threadId, turnId: startedId })
+                .pipe(
+                  Effect.catch((err) =>
+                    Effect.logWarning('Codex deferred turn/interrupt failed').pipe(
+                      Effect.annotateLogs({ threadId, turnId: startedId, error: String(err) }),
+                    ),
+                  ),
+                );
+            }
+          }
+          return;
+        }
+        pendingInterrupt = false;
+        if (isNotSteerable(startResult.failure)) {
+          queuedCommands.push(command);
+          return;
+        }
+        if (startResult.failure._tag === 'RpcClosed') return;
+        return yield* new ToolFault({ reason: 'CodexMessageRejected' });
+      });
+
+    const dispatchCommandNow = (
+      client: Rpc,
+      command: LiveSdkSourceCommand,
+    ): Effect.Effect<void, ToolFault> =>
+      dispatchLock.withPermits(1)(dispatchCommandLocked(client, command));
+
+    const handleCommandRejection = (fault: ToolFault): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        yield* Effect.logWarning('Codex command dispatch failed').pipe(
+          Effect.annotateLogs({ threadId, reason: fault.reason }),
+        );
+        for (const ev of commandRejectionEvents({
+          turnRunning: turnBusy,
+          code: fault.reason,
+          text: `Codex rejected message (${fault.reason}).`,
+        })) {
+          yield* emitSideEvent(ev);
+        }
+      });
+
+    const drainQueuedCommands = (client: Rpc): Effect.Effect<void> =>
+      dispatchLock.withPermits(1)(
+        Effect.gen(function* () {
+          if (turnBusy || queuedCommands.length === 0) return;
+          const next = queuedCommands.shift()!;
+          yield* dispatchCommandLocked(client, { ...next, delivery: 'send' }).pipe(
+            Effect.catch(handleCommandRejection),
+          );
+        }),
+      );
+
+    const handshake: LiveSdkSessionSource['handshake'] = Effect.gen(function* () {
+      const client = yield* ensureRpcStarted().pipe(Scope.provide(sourceScope));
+
+      const [modelsRaw, collabRaw, skillsRaw, reqRaw] = yield* Effect.all([
+        client.request('model/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
+        client.request('collaborationMode/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
+        client.request('skills/list', { cwds: [attached.cwd] }).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(SkillsListResponse)),
+          Effect.catch(() => Effect.succeed({ data: [] })),
         ),
-      skills: listSkillsWith(open)(attached.cwd),
+        client
+          .request('configRequirements/read', {})
+          .pipe(Effect.catch(() => Effect.succeed(null))),
+      ]);
+
+      const parsedModels = parseCodexModelList(modelsRaw);
+      defaultModelId = parsedModels.defaultModelId ?? defaultModelId;
+      defaultEffortByModel = new Map(
+        parsedModels.models
+          .filter((m) => typeof m.defaultEffort === 'string')
+          .map((m) => [m.id, m.defaultEffort!]),
+      );
+
+      // Resilient Plan support check from collaborationMode/list
+      let planSupported = false;
+      if (isRecord(collabRaw)) {
+        const list = Array.isArray(collabRaw['data'])
+          ? collabRaw['data']
+          : Array.isArray(collabRaw['modes'])
+            ? collabRaw['modes']
+            : [];
+        planSupported = list.some(
+          (item) => isRecord(item) && (item['mode'] === 'plan' || item['id'] === 'plan'),
+        );
+      }
+
+      const skills: Skill[] = [];
+      for (const entry of skillsRaw.data) {
+        for (const skill of entry.skills) {
+          if (!skill.enabled) continue;
+          skills.push({ name: skill.name, description: skill.description });
+          if (skill.path) skillPaths.set(skill.name, skill.path);
+        }
+      }
+
+      let requirements: CodexConfigRequirements | undefined;
+      if (isRecord(reqRaw)) {
+        const req =
+          'requirements' in reqRaw
+            ? isRecord(reqRaw['requirements'])
+              ? reqRaw['requirements']
+              : {}
+            : reqRaw;
+        const allowedApprovalPolicies = Array.isArray(req['allowedApprovalPolicies'])
+          ? req['allowedApprovalPolicies'].filter((v): v is string => typeof v === 'string')
+          : undefined;
+        const allowedSandboxModes = Array.isArray(req['allowedSandboxModes'])
+          ? req['allowedSandboxModes'].filter((v): v is string => typeof v === 'string')
+          : undefined;
+        requirements = {
+          allowedApprovalPolicies,
+          allowedSandboxModes,
+        };
+      }
+
+      savedRequirements = requirements;
+      capabilities = {
+        ...capabilities,
+        models: parsedModels.models,
+        approvalModes: buildCodexApprovalModes({ requirements: savedRequirements }),
+        plan: { supported: planSupported, applies: 'next-turn' },
+        skills,
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (settings.model === null && defaultModelId !== null) {
+        settings = {
+          ...settings,
+          model: defaultModelId,
+          effort: settings.effort ?? defaultEffortByModel.get(defaultModelId) ?? null,
+        };
+      }
+
+      return { capabilities, settings, context: null };
+    });
+
+    const connect: LiveSdkSessionSource['connect'] = (input, initialSettings) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const client = yield* ensureRpcStarted().pipe(Scope.provide(sourceScope));
+
+          settings = {
+            ...settings,
+            model: initialSettings.model ?? settings.model,
+            effort: initialSettings.effort ?? settings.effort,
+            approvalMode: initialSettings.approvalMode,
+            plan: initialSettings.plan,
+          };
+          heldApprovalMode = initialSettings.approvalMode ?? heldApprovalMode;
+
+          const startup = () => new ToolFault({ reason: 'CodexStartup' });
+          const [method, params] = threadRequest(
+            { cwd: attached.cwd, resume: options.sessionId },
+            {
+              model: settings.model,
+              approvalMode: settings.approvalMode,
+            },
+          );
+          const threadResRaw = yield* client.request(method, params).pipe(Effect.mapError(startup));
+          const { thread } = yield* Schema.decodeUnknownEffect(ThreadResponse)(threadResRaw).pipe(
+            Effect.mapError(startup),
+          );
+          threadId = thread.id;
+
+          // Match effective policy returned by thread/start (preserving org configRequirements)
+          if (isRecord(threadResRaw)) {
+            const matched = matchCodexEffectiveMode({
+              approvalPolicy: threadResRaw['approvalPolicy'],
+              sandboxPolicy: threadResRaw['sandboxPolicy'],
+              sandbox: threadResRaw['sandbox'],
+            });
+            if (matched !== null) {
+              if (settings.approvalMode === null) {
+                capabilities = {
+                  ...capabilities,
+                  approvalModes: buildCodexApprovalModes({
+                    defaultMode: matched,
+                    requirements: savedRequirements,
+                  }),
+                  updatedAt: new Date().toISOString(),
+                };
+              }
+              settings = {
+                ...settings,
+                effectiveApprovalMode: settings.effectiveApprovalMode ?? matched,
+              };
+              yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
+            }
+          }
+
+          // Pipe incoming commands into dispatchCommandNow; handle per-command rejections without killing the pump.
+          yield* input.pipe(
+            Stream.runForEach((command) =>
+              dispatchCommandNow(client, command).pipe(Effect.catch(handleCommandRejection)),
+            ),
+            Effect.forkScoped,
+          );
+
+          const exited = new ToolFault({ reason: 'CodexExited' });
+          let trackerState: TurnState = initialTurnState(thread.id);
+
+          const processNotification = (
+            notification: Notification,
+          ): Effect.Effect<readonly LiveSdkEvent[]> =>
+            Effect.gen(function* () {
+              const frame = frameOf(notification.method, notification.params);
+              const extraBefore: LiveSdkEvent[] = [];
+              const extraAfter: LiveSdkEvent[] = [];
+
+              if (frame?._tag === 'TurnStarted' && frame.threadId === thread.id) {
+                turnBusy = true;
+                activeTurnId = frame.turnId ?? activeTurnId;
+                latestPlanMarkdownInTurn = null;
+                if (pendingInterrupt && activeTurnId !== null) {
+                  pendingInterrupt = false;
+                  const turnToInterrupt = activeTurnId;
+                  yield* client
+                    .request('turn/interrupt', { threadId: thread.id, turnId: turnToInterrupt })
+                    .pipe(
+                      Effect.catch((err) =>
+                        Effect.logWarning('Codex deferred turn/interrupt failed').pipe(
+                          Effect.annotateLogs({
+                            threadId: thread.id,
+                            turnId: turnToInterrupt,
+                            error: String(err),
+                          }),
+                        ),
+                      ),
+                    );
+                }
+              }
+
+              if (frame?._tag === 'ServerRequestResolved') {
+                const pending = blockingRequests.get(frame.requestId);
+                if (pending) {
+                  blockingRequests.delete(frame.requestId);
+                  extraBefore.push({
+                    _tag: 'InteractionResolved',
+                    requestId: frame.requestId,
+                    kind: pending.kind,
+                    outcome: 'aborted',
+                  });
+                }
+              }
+
+              if (frame?._tag === 'ItemCompleted' && frame.threadId === thread.id) {
+                if (frame.item.type === 'plan' && frame.item.text) {
+                  latestPlanMarkdownInTurn = frame.item.text;
+                }
+                const asyncQ = mapCodexAsyncQuestion(frame.item);
+                if (asyncQ !== null) {
+                  pendingAsyncQuestion = { requestId: asyncQ.requestId, interaction: asyncQ };
+                  extraAfter.push({ _tag: 'InteractionRequested', interaction: asyncQ });
+                }
+              }
+
+              if (frame?._tag === 'RateLimits' && options.onQuotaObserved) {
+                const rawReset = frame.fullResetsAt ?? frame.primaryResetsAt;
+                const resetsAtMs =
+                  rawReset !== null ? (rawReset < 1e12 ? rawReset * 1000 : rawReset) : null;
+                yield* options
+                  .onQuotaObserved({
+                    harness: 'codex',
+                    rejected: frame.fullResetsAt !== undefined,
+                    resetsAt: resetsAtMs,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+              }
+
+              if (
+                frame?._tag === 'TurnCompleted' &&
+                frame.threadId === thread.id &&
+                errorInfoName(frame.errorInfo) === 'usageLimitExceeded' &&
+                options.onQuotaObserved
+              ) {
+                const rawReset = trackerState.resetsAt ?? null;
+                const resetsAtMs =
+                  rawReset !== null ? (rawReset < 1e12 ? rawReset * 1000 : rawReset) : null;
+                yield* options
+                  .onQuotaObserved({
+                    harness: 'codex',
+                    rejected: true,
+                    resetsAt: resetsAtMs,
+                  })
+                  .pipe(Effect.catch(() => Effect.void));
+              }
+
+              if (frame?._tag === 'TurnCompleted' && frame.threadId === thread.id) {
+                const paramsRec = isRecord(notification.params) ? notification.params : {};
+                const turnRec = isRecord(paramsRec['turn']) ? paramsRec['turn'] : {};
+                if (typeof turnRec['id'] === 'string') {
+                  completedTurnIds.add(turnRec['id']);
+                }
+              }
+
+              // If turn was interrupted while an async question was pending, resolve it as aborted BEFORE turnEnd/Settled
+              if (
+                frame?._tag === 'TurnCompleted' &&
+                frame.threadId === thread.id &&
+                frame.status === 'interrupted' &&
+                pendingAsyncQuestion !== null
+              ) {
+                const asyncQ = pendingAsyncQuestion;
+                pendingAsyncQuestion = null;
+                extraBefore.push({
+                  _tag: 'InteractionResolved',
+                  requestId: asyncQ.requestId,
+                  kind: 'question',
+                  outcome: 'aborted',
+                });
+              }
+
+              const [nextState, outputs] = step(trackerState, notification);
+              trackerState = nextState;
+
+              const completedMain = outputs.some((o) => o._tag === 'MainTurnCompleted');
+              if (completedMain) {
+                const succeededMain = outputs.some(
+                  (o) =>
+                    o._tag === 'Entry' &&
+                    o.entry._tag === 'turnEnd' &&
+                    o.entry.outcome === 'success',
+                );
+                turnBusy = false;
+                activeTurnId = null;
+                yield* PubSub.publish(completions, undefined);
+
+                // Capture 1: If Plan mode turn succeeded with a plan item, raise PendingInteraction('plan')
+                if (settings.plan && succeededMain && latestPlanMarkdownInTurn !== null) {
+                  const markdown = latestPlanMarkdownInTurn;
+                  latestPlanMarkdownInTurn = null;
+                  const title = extractPlanTitle(markdown);
+                  const requestId = `codex-plan-${++nextPlanSeq}`;
+                  pendingPlan = { requestId, title, markdown };
+                  extraAfter.push({
+                    _tag: 'InteractionRequested',
+                    interaction: {
+                      kind: 'plan',
+                      requestId,
+                      plan: { title, markdown, version: 1 },
+                      buildModes: [
+                        ...codexBuildModes(heldApprovalMode, capabilities.approvalModes),
+                      ],
+                      requestedAt: Date.now(),
+                    },
+                  });
+                } else {
+                  latestPlanMarkdownInTurn = null;
+                  yield* drainQueuedCommands(client);
+                }
+              }
+
+              const mapped: LiveSdkEvent[] = [];
+              for (const o of outputs) {
+                if (o._tag !== 'MainTurnCompleted') mapped.push(o);
+              }
+              return [...extraBefore, ...mapped, ...extraAfter];
+            });
+
+          const frameStream = client.notifications.pipe(
+            Stream.concat(Stream.fail(exited)),
+            Stream.mapEffect(processNotification),
+            Stream.flattenIterable,
+          );
+
+          const started: Stream.Stream<LiveSdkEvent> =
+            options.sessionId === undefined
+              ? Stream.make({ _tag: 'SessionStarted', sessionId: thread.id })
+              : Stream.empty;
+
+          return Stream.concat(started, Stream.merge(frameStream, Stream.fromQueue(sideEvents)));
+        }),
+      );
+
+    const respondToPrompt = (
+      requestId: string,
+      response: InteractionResponse,
+    ): Effect.Effect<void, ToolFault> =>
+      Effect.gen(function* () {
+        // 1. Blocking server request
+        const blocking = blockingRequests.get(requestId);
+        if (blocking) {
+          if (response.kind !== blocking.kind) {
+            return yield* new ToolFault({ reason: 'InvalidInteractionResponse' });
+          }
+          blockingRequests.delete(requestId);
+          if (response.kind === 'approval' && blocking.kind === 'approval') {
+            if (blocking.method === 'item/permissions/requestApproval') {
+              const granted =
+                response.optionId === 'accept' || response.optionId === 'acceptForSession';
+              const scope = response.optionId === 'acceptForSession' ? 'session' : 'turn';
+              yield* blocking.respond({
+                result: {
+                  permissions: granted ? stripNullFields(blocking.requestedPermissions ?? {}) : {},
+                  scope,
+                },
+              });
+              yield* emitSideEvent({
+                _tag: 'InteractionResolved',
+                requestId,
+                kind: 'approval',
+                outcome: granted ? 'approved' : 'denied',
+              });
+              return;
+            }
+            const decision =
+              response.optionId === 'acceptForSession'
+                ? 'acceptForSession'
+                : response.optionId === 'accept'
+                  ? 'accept'
+                  : 'decline';
+            yield* blocking.respond({ result: { decision } });
+            yield* emitSideEvent({
+              _tag: 'InteractionResolved',
+              requestId,
+              kind: 'approval',
+              outcome: decision === 'decline' ? 'denied' : 'approved',
+            });
+            return;
+          }
+          if (response.kind === 'question' && blocking.kind === 'question') {
+            const answersObj: Record<string, { readonly answers: readonly string[] }> = {};
+            if (!response.cancelled) {
+              for (const [k, v] of Object.entries(response.answers)) {
+                answersObj[k] = { answers: v };
+              }
+            }
+            yield* blocking.respond({ result: { answers: answersObj } });
+            const summary = response.cancelled
+              ? undefined
+              : Object.values(response.answers).flat().join(', ');
+            yield* emitSideEvent({
+              _tag: 'InteractionResolved',
+              requestId,
+              kind: 'question',
+              outcome: response.cancelled ? 'cancelled' : 'answered',
+              ...(summary ? { summary } : {}),
+            });
+            return;
+          }
+        }
+
+        // 2. Codex 0.177.3 async question
+        if (
+          pendingAsyncQuestion &&
+          pendingAsyncQuestion.requestId === requestId &&
+          response.kind === 'question'
+        ) {
+          const asyncQ = pendingAsyncQuestion;
+          pendingAsyncQuestion = null;
+          if (response.cancelled) {
+            yield* emitSideEvent({
+              _tag: 'InteractionResolved',
+              requestId,
+              kind: 'question',
+              outcome: 'cancelled',
+            });
+            return;
+          }
+          const text = formatAsyncAnswerPrompt(asyncQ.interaction, response.answers);
+          yield* emitSideEvent({
+            _tag: 'InteractionResolved',
+            requestId,
+            kind: 'question',
+            outcome: 'answered',
+            summary: text,
+          });
+          if (rpc && threadId) {
+            yield* dispatchCommandNow(rpc, {
+              id: `async-answer-${Date.now()}`,
+              prompt: text,
+              modifiers: [],
+              attachments: [],
+              delivery: turnBusy ? 'steer' : 'send',
+            });
+          }
+          return;
+        }
+
+        // 3. Codex Capture 1 Plan hand-off
+        if (pendingPlan && pendingPlan.requestId === requestId && response.kind === 'plan') {
+          const plan = pendingPlan;
+          pendingPlan = null;
+          if (response.decision === 'build') {
+            heldApprovalMode = response.buildMode;
+            settings = {
+              ...settings,
+              approvalMode: response.buildMode,
+              effectiveApprovalMode: response.buildMode,
+              pendingApprovalMode: null,
+              plan: false,
+              pendingPlan: null,
+            };
+            yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+            yield* emitSideEvent({
+              _tag: 'PlanApproved',
+              plan: {
+                title: plan.title,
+                markdown: plan.markdown,
+                version: 1,
+                nativeSessionId: threadId ?? '',
+                buildMode: response.buildMode,
+                approvedAt: Date.now(),
+              },
+            });
+            yield* emitSideEvent({
+              _tag: 'InteractionResolved',
+              requestId,
+              kind: 'plan',
+              outcome: 'approved',
+            });
+            if (rpc && threadId) {
+              yield* dispatchCommandNow(rpc, {
+                id: `plan-build-${Date.now()}`,
+                prompt: 'Proceed with implementing the approved plan.',
+                modifiers: [],
+                attachments: [],
+                delivery: 'send',
+              });
+            }
+          } else {
+            yield* emitSideEvent({
+              _tag: 'InteractionResolved',
+              requestId,
+              kind: 'plan',
+              outcome: 'revised',
+              summary: response.feedback,
+            });
+            if (rpc && threadId) {
+              yield* dispatchCommandNow(rpc, {
+                id: `plan-revise-${Date.now()}`,
+                prompt: response.feedback,
+                modifiers: [],
+                attachments: [],
+                delivery: 'send',
+              });
+            }
+          }
+        }
+      });
+
+    const cancelActivePrompt = (requestId: string): Effect.Effect<void, ToolFault> =>
+      Effect.gen(function* () {
+        const blocking = blockingRequests.get(requestId);
+        if (blocking) {
+          blockingRequests.delete(requestId);
+          yield* blocking.respond(
+            blocking.method === 'item/permissions/requestApproval'
+              ? { result: { permissions: {}, scope: 'turn' } }
+              : blocking.kind === 'approval'
+                ? { result: { decision: 'decline' } }
+                : { result: { answers: {} } },
+          );
+          return;
+        }
+        if (pendingAsyncQuestion?.requestId === requestId) {
+          pendingAsyncQuestion = null;
+        }
+        if (pendingPlan?.requestId === requestId) {
+          pendingPlan = null;
+          if (rpc) yield* drainQueuedCommands(rpc);
+        }
+      });
+
+    return {
+      initialSessionId: options.sessionId ?? null,
+      initialHistory: attached.history,
+      initialSpawns: attached.spawns,
+      handshake,
+      connect,
+      interrupt: Effect.gen(function* () {
+        if (pendingAsyncQuestion !== null) {
+          const asyncQ = pendingAsyncQuestion;
+          pendingAsyncQuestion = null;
+          yield* emitSideEvent({
+            _tag: 'InteractionResolved',
+            requestId: asyncQ.requestId,
+            kind: 'question',
+            outcome: 'aborted',
+          });
+        }
+        if (!rpc || !threadId) return;
+        if (activeTurnId === null) {
+          if (turnStartInFlight) {
+            pendingInterrupt = true;
+          }
+          return;
+        }
+        yield* rpc
+          .request('turn/interrupt', {
+            threadId,
+            turnId: activeTurnId,
+          })
+          .pipe(
+            Effect.mapError(() => new ToolFault({ reason: 'CodexInterruptFailed' })),
+            Effect.asVoid,
+          );
+      }),
+      respondToPrompt,
+      cancelActivePrompt,
+      setModel: (modelId) =>
+        Effect.sync(() => {
+          settings = { ...settings, model: modelId };
+          return { settings };
+        }),
+      setEffort: (effort) =>
+        Effect.sync(() => {
+          settings = { ...settings, effort };
+          return { settings };
+        }),
+      setApprovalMode: (modeId) =>
+        Effect.gen(function* () {
+          const cap = capabilities.approvalModes.find((m) => m.id === modeId);
+          if (!cap || !cap.available) {
+            yield* emitSideEvent({
+              _tag: 'Notice',
+              tone: 'warn',
+              code: 'approval_mode_refused',
+              text: `Codex mode '${modeId}' is unavailable${cap?.disabledReason ? ` (${cap.disabledReason})` : ''}.`,
+              at: Date.now(),
+            });
+            return { settings };
+          }
+          heldApprovalMode = modeId;
+          settings = {
+            ...settings,
+            approvalMode: modeId,
+            pendingApprovalMode: modeId,
+          };
+          return { settings };
+        }),
+      setPlan: (on) =>
+        Effect.sync(() => {
+          settings = {
+            ...settings,
+            pendingPlan: on,
+          };
+          return { settings };
+        }),
+      messageSubagent: () => Effect.fail(new ToolFault({ reason: 'SubagentReplyUnsupported' })),
+      stopSpawn: () => Effect.fail(new ToolFault({ reason: 'StopSpawnUnsupported' })),
+      readWorkflowAgentTranscript: () =>
+        Effect.fail(new ToolFault({ reason: 'WorkflowTranscriptUnsupported' })),
+      skills: Effect.suspend(() =>
+        capabilities.skills.length > 0
+          ? Effect.succeed(capabilities.skills)
+          : (listSkillsWith(open)(attached.cwd) as Effect.Effect<
+              readonly Skill[],
+              SkillsUnavailable
+            >),
+      ),
     };
   });

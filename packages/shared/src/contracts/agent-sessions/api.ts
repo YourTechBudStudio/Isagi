@@ -6,7 +6,7 @@ import {
 } from '../api/errors.js';
 import { apiInfrastructureErrorSchema } from '../api/responses.js';
 import type { ApiEndpoint } from '../api/types.js';
-import { nonNegativeInteger } from '../scalars.js';
+import { nonNegativeInteger, positiveInteger } from '../scalars.js';
 import { agentSessionRouteParamsSchema } from '../surfaces/types.js';
 import {
   agentSessionConversationOutputSchema,
@@ -75,6 +75,30 @@ export const fluidcastUnavailableErrorSchema = Schema.Struct({
   }),
 });
 
+/** GUI chat mode is not supported by the agent's harness. */
+export const guiUnavailableErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_unavailable'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: Schema.Literal('harness_unsupported'),
+  }),
+});
+
+/** The agent's native session could not be attached for GUI mode. */
+export const guiSessionUnreadableErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_unreadable'),
+  status: Schema.Literal(422),
+  ...errorEnvelopeFields,
+});
+
+/** The GUI SDK session could not be started. */
+export const guiSessionStartFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_start_failed'),
+  status: Schema.Literal(500),
+  ...errorEnvelopeFields,
+});
+
 /** The agent's native session could not be attached; the terminal was stopped and nothing replaced it. */
 export const fluidcastSessionUnreadableErrorSchema = Schema.Struct({
   code: Schema.Literal('fluidcast_session_unreadable'),
@@ -115,6 +139,9 @@ export const agentInteractionModeApiErrorSchema = Schema.Union([
   fluidcastUnavailableErrorSchema,
   fluidcastSessionUnreadableErrorSchema,
   fluidcastStartFailedErrorSchema,
+  guiUnavailableErrorSchema,
+  guiSessionUnreadableErrorSchema,
+  guiSessionStartFailedErrorSchema,
   agentInteractionChangedErrorSchema,
   agentTerminalStopFailedErrorSchema,
 ]);
@@ -159,10 +186,14 @@ export const invalidPromptInputErrorSchema = Schema.Struct({
   }),
 });
 
-export const notInTerminalModeErrorSchema = Schema.Struct({
-  code: Schema.Literal('not_in_terminal_mode'),
+export const agentInVoiceModeErrorSchema = Schema.Struct({
+  code: Schema.Literal('agent_in_voice_mode'),
   status: Schema.Literal(409),
   ...errorEnvelopeFields,
+  data: Schema.Struct({
+    agentSessionId: positiveInteger,
+    mode: Schema.Literals(['fluidcast', 'fluidcast_failed']),
+  }),
 });
 
 export const agentNotRunningErrorSchema = Schema.Struct({
@@ -215,7 +246,7 @@ export const sendAgentPromptApiErrorSchema = Schema.Union([
   runtimeDatabaseFailedErrorSchema,
   invalidPromptInputErrorSchema,
   agentSessionNotFoundErrorSchema,
-  notInTerminalModeErrorSchema,
+  agentInVoiceModeErrorSchema,
   agentInteractionChangedErrorSchema,
   agentNotRunningErrorSchema,
   agentNotReadyErrorSchema,
@@ -234,7 +265,7 @@ export const interruptAgentSessionApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   runtimeDatabaseFailedErrorSchema,
   agentSessionNotFoundErrorSchema,
-  notInTerminalModeErrorSchema,
+  agentInVoiceModeErrorSchema,
   agentInteractionChangedErrorSchema,
   agentNotRunningErrorSchema,
   agentNotReadyErrorSchema,
@@ -362,7 +393,7 @@ export type AgentBusyReason = typeof agentBusyReasonSchema.Type;
 export type AgentConversationUnavailableReason =
   typeof agentConversationUnavailableReasonSchema.Type;
 export type InvalidPromptInputError = typeof invalidPromptInputErrorSchema.Type;
-export type NotInTerminalModeError = typeof notInTerminalModeErrorSchema.Type;
+export type AgentInVoiceModeError = typeof agentInVoiceModeErrorSchema.Type;
 export type AgentNotRunningError = typeof agentNotRunningErrorSchema.Type;
 export type AgentNotReadyError = typeof agentNotReadyErrorSchema.Type;
 export type AgentBusyError = typeof agentBusyErrorSchema.Type;

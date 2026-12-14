@@ -23,6 +23,7 @@ export interface AcpInitializeResult {
 export interface AcpMode {
   readonly id: string;
   readonly name: string | null;
+  readonly description?: string | null | undefined;
 }
 
 /** How a session's mode is switched: the ACP `session/set_mode` method, or a `mode` config option. */
@@ -41,6 +42,7 @@ export interface AcpModes {
 export interface AcpOpenedSession {
   readonly sessionId: string;
   readonly modes: AcpModes;
+  readonly configOptions?: readonly unknown[] | undefined;
 }
 
 export interface AcpSessionInfo {
@@ -147,13 +149,28 @@ export function decodeSessionPage(value: unknown): AcpSessionPage {
   return { sessions, nextCursor: typeof cursor === 'string' && cursor !== '' ? cursor : null };
 }
 
-/** A session open result's modes: `modes` when it lists any, else a `configOptions` entry of category `mode`. */
+/**
+ * A session open result's modes: prefers a `configOptions` entry of category `mode` (preserving
+ * descriptions), falling back to `modes.availableModes`.
+ */
 export function decodeModes(value: unknown): AcpModes {
   const result = recordOf(value);
+  const option = modeConfigOption(result.configOptions);
+  if (option !== null && option.available.length > 0) return option;
   const modes = recordOf(result.modes);
   const available = arrayOf(modes.availableModes).flatMap((item) => {
     const mode = recordOf(item);
-    return typeof mode.id === 'string' ? [{ id: mode.id, name: stringOrNull(mode.name) }] : [];
+    return typeof mode.id === 'string'
+      ? [
+          {
+            id: mode.id,
+            name: stringOrNull(mode.name),
+            ...(stringOrNull(mode.description) !== null
+              ? { description: stringOrNull(mode.description) }
+              : {}),
+          },
+        ]
+      : [];
   });
   if (available.length > 0) {
     return {
@@ -162,7 +179,6 @@ export function decodeModes(value: unknown): AcpModes {
       route: { _tag: 'SetMode' },
     };
   }
-  const option = modeConfigOption(result.configOptions);
   if (option !== null) return option;
   return { currentModeId: null, available: [], route: null };
 }
@@ -174,7 +190,15 @@ function modeConfigOption(value: unknown): AcpModes | null {
     const available = arrayOf(option.options).flatMap((entry) => {
       const choice = recordOf(entry);
       return typeof choice.value === 'string'
-        ? [{ id: choice.value, name: stringOrNull(choice.name) }]
+        ? [
+            {
+              id: choice.value,
+              name: stringOrNull(choice.name),
+              ...(stringOrNull(choice.description) !== null
+                ? { description: stringOrNull(choice.description) }
+                : {}),
+            },
+          ]
         : [];
     });
     return {
@@ -193,7 +217,13 @@ export function decodeOpenedSession(
 ): AcpOpenedSession | null {
   const result = recordOf(value);
   const sessionId = typeof result.sessionId === 'string' ? result.sessionId : fallbackSessionId;
-  return sessionId === null ? null : { sessionId, modes: decodeModes(value) };
+  if (sessionId === null) return null;
+  const configOptions = arrayOf(result.configOptions);
+  return {
+    sessionId,
+    modes: decodeModes(value),
+    ...(configOptions.length > 0 ? { configOptions } : {}),
+  };
 }
 
 export function decodePromptResult(value: unknown): AcpPromptResult {

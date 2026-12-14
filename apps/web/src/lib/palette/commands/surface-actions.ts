@@ -1,5 +1,5 @@
 import { Schema } from 'effect';
-import { Mic, PanelBottom, PanelRight, Pencil, Trash2 } from 'lucide-react';
+import { MessageSquare, Mic, PanelBottom, PanelRight, Pencil, Trash2 } from 'lucide-react';
 
 import {
   agentSessionInteractionOriginSchema,
@@ -9,8 +9,13 @@ import {
   type WorkflowRunSummary,
 } from '@isagi/shared/contracts';
 
-import { fluidcastCopy, surfaceActionsCopy } from '../../../copy/index.js';
-import { interactionOrigin, setPaneInteraction } from '../../fluidcast/commits.js';
+import { chatCopy, fluidcastCopy, surfaceActionsCopy } from '../../../copy/index.js';
+import {
+  fluidcastToggleTarget,
+  interactionOrigin,
+  interfaceToggleTarget,
+  setPaneInteraction,
+} from '../../fluidcast/commits.js';
 import { parseAgentHarness } from '../../harness-labels.js';
 import {
   deleteSurfaceFromPalette,
@@ -241,13 +246,14 @@ export const splitPaneDownCommand = splitPaneCommand({
 });
 
 /**
- * Switches the active agent pane between its terminal and the Fluidcast player. Offered only on a
- * surface that holds an agent pane. It never refuses silently: a non-agent pane is explained here,
- * and a switch Fluidcast cannot make (turned off, invalid config, unsupported harness, launch
- * blocked) reaches the runtime, whose reason becomes the palette's error. Only a terminal goes to
- * Fluidcast; a Fluidcast pane or a failed switch goes back to the terminal. The switch's `from` is
- * the preflight's fresh read, the same one that chose the direction, so a change while the request
- * waits is refused instead of acted on.
+ * Switches the active agent pane between its interface (terminal or Chat UI) and the Fluidcast
+ * player. Offered only on a surface that holds an agent pane. It never refuses silently: a non-agent
+ * pane is explained here, and a switch Fluidcast cannot make (turned off, invalid config,
+ * unsupported harness, launch blocked) reaches the runtime, whose reason becomes the palette's
+ * error. A terminal or Chat UI pane goes to Fluidcast; a Fluidcast pane or a failed switch goes back
+ * to the interface it came from (`fluidcastToggleTarget`). The switch's `from` is the preflight's
+ * fresh read, the same one that chose the direction, so a change while the request waits is refused
+ * instead of acted on.
  */
 export const togglePaneInteractionCommand: PaletteCommand = {
   id: 'toggle-pane-interaction',
@@ -277,7 +283,7 @@ export const togglePaneInteractionCommand: PaletteCommand = {
         worktreeId: String(target.worktreeId),
         paneId: String(pane.id),
         agentSessionId: String(agentSession.id),
-        mode: agentSession.interaction.mode === 'terminal' ? 'fluidcast' : 'terminal',
+        mode: fluidcastToggleTarget(agentSession.interaction),
       },
       payloads: { from: interactionOrigin(agentSession) },
     };
@@ -292,13 +298,89 @@ export const togglePaneInteractionCommand: PaletteCommand = {
       !target ||
       !Number.isInteger(paneId) ||
       !Number.isInteger(agentSessionId) ||
-      (mode !== 'terminal' && mode !== 'fluidcast') ||
+      (mode !== 'terminal' && mode !== 'gui' && mode !== 'fluidcast') ||
       !isInteractionOrigin(from)
     ) {
       return;
     }
     await ctx.app(
       setPaneInteraction({ surfaceId: target.surfaceId, paneId, agentSessionId, mode, from }),
+    );
+  },
+};
+
+/**
+ * Switches the active agent pane between its terminal (TUI) and the Chat UI (GUI), and saves the
+ * choice as the harness's default interface (`persistDefault`), silently: the pane changing is the
+ * feedback, so success shows no toast and asks nothing. Other open panes keep their interface. A
+ * pane the switch does not apply to (not an agent, a harness without a Chat UI, or in Fluidcast) is
+ * explained here; a switch the runtime refuses reports its reason as the palette's error.
+ */
+export const togglePaneInterfaceCommand: PaletteCommand = {
+  id: 'toggle-pane-interface',
+  label: chatCopy.toggle.paletteLabel,
+  icon: MessageSquare,
+  group: 'worktree-actions',
+  available: (ctx) =>
+    ctx.activeSurface?.panes.some((pane) => pane.kind === 'agent_session') === true,
+  preflight: async (ctx, values) => {
+    const target = activeSurfaceTargetFromValues(values, ctx);
+    if (!target) {
+      return { mode: 'unavailable' };
+    }
+    const detail = await fetchSurfaceDetail(ctx, target.surfaceId);
+    const explicitPaneId = Number(values.paneId);
+    const pane = Number.isInteger(explicitPaneId)
+      ? (detail.panes.find((candidate) => candidate.id === explicitPaneId) ?? null)
+      : resolveCommandPane(detail, ctx.activePaneId);
+    if (pane?.session?.kind !== 'agent_session') {
+      throw new UserVisibleError(chatCopy.toggle.notAnAgentPane);
+    }
+    const { agentSession } = pane.session;
+    const mode = interfaceToggleTarget(agentSession.interaction);
+    if (mode === null) {
+      throw new UserVisibleError(
+        agentSession.interaction.mode === 'terminal'
+          ? chatCopy.toggle.unsupported
+          : chatCopy.toggle.inVoice,
+      );
+    }
+    return {
+      mode: 'run',
+      values: {
+        surfaceId: String(target.surfaceId),
+        worktreeId: String(target.worktreeId),
+        paneId: String(pane.id),
+        agentSessionId: String(agentSession.id),
+        mode,
+      },
+      payloads: { from: interactionOrigin(agentSession) },
+    };
+  },
+  run: async (values, ctx, payloads) => {
+    const target = activeSurfaceTargetFromValues(values, ctx);
+    const paneId = Number(values.paneId);
+    const agentSessionId = Number(values.agentSessionId);
+    const mode = values.mode;
+    const from = payloads?.from;
+    if (
+      !target ||
+      !Number.isInteger(paneId) ||
+      !Number.isInteger(agentSessionId) ||
+      (mode !== 'terminal' && mode !== 'gui') ||
+      !isInteractionOrigin(from)
+    ) {
+      return;
+    }
+    await ctx.app(
+      setPaneInteraction({
+        surfaceId: target.surfaceId,
+        paneId,
+        agentSessionId,
+        mode,
+        from,
+        persistDefault: true,
+      }),
     );
   },
 };
@@ -310,6 +392,7 @@ export const surfaceActionCommands: readonly PaletteCommand[] = [
   deleteActiveSurfaceCommand,
   deleteActivePaneCommand,
   togglePaneInteractionCommand,
+  togglePaneInterfaceCommand,
 ];
 
 function splitPaneCommand(input: {

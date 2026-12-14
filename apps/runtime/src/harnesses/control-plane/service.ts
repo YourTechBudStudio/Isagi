@@ -23,7 +23,7 @@ import {
 import { displayNameForHarness } from '../display.js';
 import { HostInventory } from '../inventory/service.js';
 import { executableAvailability, type HostInventoryState } from '../inventory/types.js';
-import { isImplemented } from '../roster.js';
+import { hasSdkDriver, isImplemented, sdkProtocolLabel } from '../roster.js';
 import { docsReconciliationFingerprint, reconcileDocs } from './docs-reconciler.js';
 import { harnessLaunchDecision } from './launch-decision.js';
 
@@ -150,6 +150,8 @@ const make = Effect.gen(function* () {
         expectedPolicyRevision: input.expectedPolicyRevision,
         policy: input.policy as RuntimeHarnessPolicy,
       });
+      // `RuntimeConfig.acceptHarnessPolicy` already publishes `harness_policy_changed` when the
+      // revision changes; avoid a duplicate unconditional publish here.
       // Inventory is Ready and the committed policy is valid, so reconciliation
       // always yields a result. A null here would be a defect, never a
       // post-commit ControlPlaneNotReady that could strand the caller's
@@ -241,11 +243,16 @@ function snapshotOf(
               inventory.inventory.environment._tag === 'Available' ? 'trusted' : 'probe_failed',
           },
     harnesses: agentHarnesses.map((harness) => {
+      const protocolLabel = sdkProtocolLabel(harness);
+      const chatUi = { supported: hasSdkDriver(harness), protocolLabel };
+      const harnessInterface = policyState.interfaces[harness];
       if (!isImplemented(harness)) {
         return {
           harness,
           availability: 'unavailable',
           policy: policyState.policy[harness],
+          interface: harnessInterface,
+          chatUi,
           launch: { status: 'blocked', reason: 'harness_unavailable' },
         } as const;
       }
@@ -257,6 +264,8 @@ function snapshotOf(
             ? 'pending'
             : executableAvailability(inventory.inventory.harnesses[harness]),
         policy: policyState.policy[harness],
+        interface: harnessInterface,
+        chatUi,
         launch:
           decision.status === 'launchable'
             ? ({ status: 'launchable' } as const)

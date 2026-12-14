@@ -1,0 +1,435 @@
+import type { ApprovalModeApplies, ToolCategoryWire } from '@isagi/shared/contracts';
+
+// Copy for the Chat UI (an agent pane's `gui` interface): its pane screens, transcript, composer
+// and footer controls, plus the error-code copy its actions map to. Working chrome stays plain and
+// dry; a little voice is allowed in tooltips and the empty transcript.
+
+/** What a pane screen says while the pane cannot talk to its agent. */
+export const chatScreenCopy = {
+  starting: {
+    title: (name: string) => `Starting ${name}`,
+    body: 'Resuming this conversation.',
+    status: 'Starting…',
+  },
+  relaunching: {
+    title: (name: string) => `Relaunching ${name}`,
+    body: 'Isagi restarted, so this pane is picking the conversation up where it left off.',
+    status: 'Relaunching…',
+  },
+  reconnecting: {
+    title: (name: string) => `Reconnecting to ${name}`,
+    body: (name: string) =>
+      `The connection to the runtime dropped. ${name} keeps working, and everything it does will be here when this reconnects.`,
+    attempt: (attempt: number) => `attempt ${attempt}`,
+    retryingIn: (seconds: number) => `retrying in ${seconds}s`,
+    retrying: 'retrying…',
+    retryNow: 'Retry now',
+    status: 'Reconnecting…',
+  },
+  faulted: {
+    title: (name: string) => `${name} stopped unexpectedly`,
+    body: 'The agent process exited while this pane was open. Reconnect starts it again and resumes this conversation.',
+    reconnect: 'Reconnect',
+    switchToTerminal: 'Switch to terminal',
+    status: 'Stopped unexpectedly',
+    /** A fault the runtime reported without a code of its own. */
+    unknownCode: 'sdk_session_faulted',
+  },
+  voice: {
+    title: "Fluidcast couldn't start",
+    body: (name: string) =>
+      `${name} is still running in this pane, and nothing was lost. Back to chat returns to it instantly.`,
+    retryVoice: 'Retry voice',
+    backToChat: 'Back to chat',
+    status: "Fluidcast couldn't start",
+  },
+  /** The "Kept for you" card, where the composer was. */
+  kept: {
+    head: (when: string) => `Kept for you · ${when}`,
+    whenVoice: 'when you go back to chat',
+    whenFaulted: (name: string) => `once ${name} is back`,
+    whenReconnecting: 'as soon as this reconnects',
+    unsent: 'Unsent',
+    sendsAutomatically: 'sends automatically',
+    /** A send the runtime refused: it never goes again on its own. */
+    failed: 'Not sent',
+    keepAsDraft: 'Keep as draft',
+    draft: 'Draft',
+    backInComposer: 'back in the composer',
+    images: (count: number) => `${count} image${count === 1 ? '' : 's'}`,
+  },
+} as const;
+
+/** `Explored · Writes · Commands`: [while running, once settled]. */
+export const toolCategoryLabels: Readonly<Record<ToolCategoryWire, readonly [string, string]>> = {
+  explore: ['Exploring', 'Explored'],
+  write: ['Writing', 'Writes'],
+  cmd: ['Running', 'Commands'],
+};
+
+export const chatTranscriptCopy = {
+  empty: {
+    title: 'Nothing said yet.',
+    body: (name: string) => `Ask ${name} something. The conversation stays with this pane.`,
+  },
+  thinking: 'Thinking…',
+  sending: 'sending…',
+  keepAsDraft: 'Keep as draft',
+  delivery: { steer: 'steered', queue: 'queued' } as const,
+  skippedPrompt: 'skipped',
+  pastedImage: 'Pasted image',
+  live: 'live',
+  failed: (count: number) => `${count} failed`,
+  toolDetail: {
+    command: 'command',
+    stdout: 'stdout',
+    stderr: 'stderr',
+    exit: (code: number) => `exit ${code}`,
+    output: 'output',
+    diff: 'diff',
+    input: 'input',
+    truncated: '… truncated',
+  },
+  turnEnd: {
+    usage_limit: (resets: string | null) =>
+      resets === null ? 'Usage limit reached' : `Usage limit reached · resets ${resets}`,
+    api_error: 'The model API returned an error',
+    interrupted: 'Interrupted',
+    error: 'The turn ended with an error',
+  },
+  interactionResolved: {
+    approval: { approved: 'Approved', denied: 'Denied' },
+    answered: 'Answered',
+    cancelled: 'Cancelled',
+    skipped: 'Skipped',
+    aborted: 'Cancelled when the turn ended',
+    revised: 'Sent back for revision',
+  },
+  planApproved: (modeLabel: string) => `Plan approved · building in ${modeLabel}`,
+  planCard: { label: 'Plan', show: 'Show the plan', hide: 'Hide the plan' },
+  restartDivider: (name: string, time: string) =>
+    `Isagi restarted · ${name} relaunched and resumed this conversation · ${time}`,
+} as const;
+
+/**
+ * What a runtime `Notice` says to the user, by its code. The runtime's own `text` carries raw
+ * failure detail, so it is shown beneath as the diagnostic, never as the line itself. A mode or
+ * model name comes from the session's settings and capabilities, not from the runtime's string.
+ */
+export const noticeCopy = {
+  approval_mode_refused: (harness: string, runningIn: string | null) =>
+    runningIn === null
+      ? `${harness} didn't take that approval mode.`
+      : `${harness} didn't take that approval mode · running in ${runningIn}`,
+  relaunched_bypass: (harness: string) => `${harness} relaunched to change its approval mode.`,
+  set_model_failed: (harness: string) => `${harness} didn't switch models.`,
+  set_effort_failed: (harness: string) => `${harness} didn't change its reasoning effort.`,
+  AntigravityPromptRejected: (harness: string) => `${harness} couldn't run that message.`,
+  AntigravityPromptFailed: (harness: string) => `${harness} couldn't run that message.`,
+  /** A warning code this client has no line for. */
+  fallback: (harness: string) => `${harness} reported a problem.`,
+  /** An informational code this client has no line for. */
+  fallbackInfo: (harness: string) => `${harness} sent an update.`,
+} as const;
+
+/** The composer: placeholders, the Send/Steer/Queue/Skip button, the `/` menu, image chips. */
+export const composerCopy = {
+  placeholder: {
+    idle: (name: string) => `Ask ${name}, or type / to stack skills…`,
+    plan: (name: string) => `Plan with ${name}; nothing runs until you approve…`,
+    steer: 'Nudge mid-flight, or hold ⌘/Ctrl to queue…',
+    queue: 'Queued for after this turn finishes…',
+    approval: 'Type to skip the approval and send something else…',
+    question: 'Type to skip these questions and send something else…',
+    planReview: 'Type what to change and the plan goes back for revision…',
+  },
+  send: {
+    send: { label: 'Send message', tip: 'Send (↵) · ship it' },
+    steer: {
+      label: 'Steer agent',
+      tip: 'Steer (↵) · nudge mid-flight (hold ⌘/Ctrl to queue)',
+    },
+    queue: { label: 'Queue message', tip: 'Queue (⌘↵) · get in line behind this turn' },
+    skip: {
+      label: 'Skip prompt and send',
+      tip: 'Skip & send (↵) · dismiss the prompt and send this instead',
+    },
+    queueOnly: (name: string) =>
+      `Queue (↵) · ${name} can't take a message mid-turn, so this waits for the turn to end`,
+    removeToSend: (filename: string) => `Remove ${filename} to send`,
+    waitingForUpload: 'Waiting for the image to upload',
+  },
+  slash: {
+    usage: { name: '/usage', description: 'Show model quota limits inline in chat' },
+    context: { name: '/context', description: 'Show what is filling the context window' },
+    plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
+  },
+  removeSkill: (name: string) => `Remove ${name}`,
+  image: {
+    remove: (filename: string) => `Remove ${filename}`,
+    uploading: 'uploading…',
+    tooLarge: (size: string) => `${size} · over the 10 MB limit`,
+    invalid: 'not a png, jpeg, webp or gif',
+    failed: "upload didn't finish; remove it and paste again",
+    fallbackName: 'pasted-image.png',
+  },
+} as const;
+
+/** The footer: Model · Reasoning, Approval Mode, Plan and the Context Ring. */
+export const composerControlsCopy = {
+  model: {
+    dialogLabel: 'Model and reasoning selector',
+    search: 'Search models…',
+    reasoning: 'Reasoning',
+    noModel: 'Default model',
+    noEffort: 'Default',
+    noModels: 'No models reported yet.',
+  },
+  mode: {
+    title: 'Approval Mode',
+    applies: (name: string, applies: 'now' | 'next-turn') =>
+      `${name} · ${applies === 'now' ? 'applies now' : 'applies next turn'}`,
+    defaultTag: 'default',
+    pendingTag: 'pending',
+    applyTag: (applies: ApprovalModeApplies) =>
+      applies === 'now'
+        ? 'applies now'
+        : applies === 'next-turn'
+          ? 'next turn'
+          : 'relaunches when idle',
+    unavailable: (reason: string | null) =>
+      reason === null ? 'Unavailable' : `Unavailable · ${reason}`,
+    /** When a picked mode takes over, beside the pill while it is pending. */
+    whisper: (applies: ApprovalModeApplies, busy: boolean) =>
+      applies === 'relaunch' ? (busy ? 'after this turn · relaunch' : 'relaunching…') : 'next turn',
+    planDims: (label: string) => `Plan is on; ${label} resumes when you approve a plan`,
+    harnessDefault: 'Harness default',
+  },
+  plan: {
+    label: 'Plan',
+    tip: 'Plan: research and propose, nothing runs (/plan)',
+    tipNextTurn: 'Plan: research and propose, nothing runs · applies next turn',
+    nextTurn: '· next turn',
+  },
+  context: {
+    title: 'Context window usage',
+    dialogLabel: 'Context window breakdown',
+    head: 'Context Window',
+    used: 'Used',
+    usedValue: (used: string, max: string, percent: number) => `${used} / ${max} (${percent}%)`,
+    breakdown: (input: string | null, cached: string | null) =>
+      [input === null ? null : `Input ${input}`, cached === null ? null : `Cached ${cached}`]
+        .filter((part) => part !== null)
+        .join(' · '),
+    output: (output: string) => `Out ${output}`,
+    autoCompact: 'Auto-compact at',
+    session: 'Session',
+    cached: (rate: number) => `${Math.round(rate * 100)}% cached`,
+    unknown: 'No context reported yet.',
+    cardCommand: '/context',
+    cardWindow: 'Context window',
+    totalsOnly: (name: string) => `${name} reports totals only.`,
+  },
+} as const;
+
+/** Copy for an agent pane's GUI ↔ TUI switch. Switching is silent: the pane changing is the feedback. */
+export const chatToggleCopy = {
+  toTerminal: 'Switch to terminal (saves default)',
+  toGui: 'Switch to Chat UI (saves default)',
+  paletteLabel: 'Switch active pane between terminal and Chat UI',
+  notAnAgentPane: "The active pane isn't an agent, so there's no Chat UI to switch to.",
+  unsupported: "This agent's harness has no Chat UI, so it stays in the terminal.",
+  inVoice: 'This pane is in Fluidcast. Leave voice first, then switch interfaces.',
+} as const;
+
+const plural = (count: number, one: string, many = `${one}s`) =>
+  `${count} ${count === 1 ? one : many}`;
+
+/** The approval, question and plan shelf inside the deck. */
+export const interactionShelfCopy = {
+  collapse: 'Collapse ▾',
+  collapseTitle: 'Collapse to read chat',
+  expand: 'Expand ▴',
+  approval: {
+    head: (title: string) => `Needs approval · ${title}`,
+    collapsed: 'Needs approval',
+    /** What an edit or write preview leaves out past its limit. */
+    moreChanged: (count: number) => `… ${plural(count, 'more changed line')}`,
+    moreLines: (count: number) => `… ${plural(count, 'more line')}`,
+  },
+  question: {
+    collapsed: (answered: number, total: number) => `Questions (${answered}/${total} answered)`,
+    readyToSubmit: 'Ready to submit',
+    submitTab: 'Submit',
+    submit: 'Submit answers',
+    cancel: 'Cancel',
+    allAnswered: 'All answered · ready',
+    answeredCount: (answered: number, total: number) => `${answered}/${total} answered`,
+    unanswered: 'Unanswered —',
+    answerNow: 'answer now',
+    recommended: 'Recommended',
+    otherSingle: 'Type something else… (Enter to save)',
+    otherMulti: 'Add custom item… (Enter)',
+    freeTextPlaceholder: 'Type your answer…',
+    show: 'Show',
+    hide: 'Hide',
+    secretMask: '••••••••••••',
+    secretHint: 'Masked secret input · ',
+    freeTextHint: 'Enter to save & continue · ←/→ tabs',
+    saveAndContinue: 'Save & Continue →',
+    continue: 'Continue →',
+    multiHint: (count: number) => `1–${count} toggle · Enter/Continue when done`,
+    singleHint: (count: number, custom: boolean) =>
+      `1–${count} select${custom ? ` · ${count + 1} custom` : ''} · ←/→ tabs`,
+  },
+  plan: {
+    head: 'Plan ready · approve to build',
+    collapsed: 'Plan ready',
+    open: 'Open plan',
+    build: (mode: string) => `Build in ${mode}`,
+    requestChanges: 'Request changes',
+    requestHint: 'type what to change below',
+    sectionSteps: (steps: number) => plural(steps, 'step'),
+    meta: (sections: number, steps: number, files: number, minutes: number) =>
+      `${plural(sections, 'section')} · ${plural(steps, 'step')} · ${plural(files, 'file')} · ~${minutes} min read`,
+  },
+  failed: (message: string) => `Couldn't send that answer: ${message}`,
+} as const;
+
+/** The full-pane plan reader and the approved-plan strip. */
+export const planReaderCopy = {
+  label: 'Plan',
+  close: 'Close plan',
+  keys: { sections: 'sections', back: 'back' },
+  outline: 'Outline',
+  files: 'Files',
+  approved: (mode: string, version: number) =>
+    `Approved · building in ${mode}${version > 1 ? ` · v${version}` : ''}`,
+  approvedWhisper: '// kept for this session; a new session starts without it',
+  closeButton: 'Close',
+  feedbackPlaceholder: (name: string) =>
+    `What should ${name} change? Section numbers help, e.g. "3: also cover interrupts".`,
+  sendBack: 'Send back for revision',
+  cancel: 'Cancel',
+  strip: {
+    title: (name: string) => `Approved plan for this ${name} session · open to read it`,
+    label: (version: number) => `Plan${version > 1 ? ` v${version}` : ''}`,
+    building: (mode: string) => `building in ${mode}`,
+    approved: (mode: string) => `approved · ${mode}`,
+    open: 'Open',
+  },
+} as const;
+
+/** Spawn rows, the Overview and the right sidebar. */
+export const activityCopy = {
+  kind: {
+    subagent: 'Sub-agent',
+    workflow: 'Workflow',
+    shell: 'Shell',
+    artifact: 'File',
+  },
+  status: {
+    running: 'running',
+    completed: 'done',
+    failed: 'failed',
+    stopped: 'stopped',
+  },
+  overview: {
+    label: 'Pane activity overview',
+    title: 'Overview',
+    hide: 'Hide overview',
+    open: (active: number, total: number) =>
+      total === 0
+        ? 'Open Overview'
+        : active > 0
+          ? `Open Overview (${active} active · ${total} total)`
+          : `Open Overview (${plural(total, 'item')})`,
+    empty: 'No background activity yet…',
+    groups: {
+      subagent: 'Sub-agents',
+      workflow: 'Dynamic Workflow',
+      shell: 'Background Shells',
+      artifact: 'Files & Artifacts',
+    },
+  },
+  sidebar: {
+    label: 'Activity sidebar',
+    close: 'Close (Esc)',
+    resize: 'Drag to resize',
+    live: 'live',
+    ready: 'ready',
+    replyPlaceholder: 'Message sub-agent…',
+    send: 'Send ↵',
+    stop: 'Stop',
+    clear: 'Clear',
+    clearTitle: 'Clear this view; the full log stays in the session',
+    hiddenLines: (count: number) => `${plural(count, 'earlier line')} hidden · show`,
+    noStop: 'no stop',
+    noStopTitle: (name: string) => `${name} can't stop background commands from outside`,
+    running: (elapsed: string) => `running · ${elapsed}`,
+    actionFailed: (message: string) => `That didn't go through: ${message}`,
+    emptyThread: 'Nothing yet.',
+  },
+  workflow: {
+    agents: (count: number) => plural(count, 'agent'),
+    tabs: { ledger: 'Ledger', timeline: 'Timeline', script: 'Script' },
+    back: (name: string) => `← Back to ${name}`,
+    inspect: (label: string) => `Click to inspect ${label}`,
+    scriptOnly: (name: string) =>
+      `${name} reports the script, not per-agent progress, so there's no ledger or timeline.`,
+    noScript: 'No script reported.',
+    loading: 'Reading transcript…',
+    readFailed: (message: string) => `Couldn't read this agent's transcript: ${message}`,
+    noAgents: 'No agents yet.',
+    queued: 'queued',
+  },
+} as const;
+
+export const chatCopy = {
+  screen: chatScreenCopy,
+  notice: noticeCopy,
+  transcript: chatTranscriptCopy,
+  composer: composerCopy,
+  controls: composerControlsCopy,
+  toggle: chatToggleCopy,
+} as const;
+
+/**
+ * The Chat UI's runtime error codes, as `apiErrorCopy` rows (`errors.ts` spreads them in). A
+ * runtime message never becomes this copy; the diagnostic carries it.
+ */
+export const guiErrorCodeCopy = {
+  agent_in_voice_mode: {
+    summary: 'This agent is in a Fluidcast voice session. Leave voice to send it a prompt.',
+  },
+  gui_mode_required: { summary: "This pane isn't in the Chat UI anymore." },
+  gui_unavailable: {
+    summary: "This agent's harness has no Chat UI.",
+    byReason: { harness_unsupported: "This agent's harness has no Chat UI." },
+  },
+  gui_session_not_live: {
+    summary: "The agent isn't connected right now. Your message is kept and sends when it is.",
+  },
+  gui_session_faulted: { summary: 'The agent stopped. Reconnect starts it again.' },
+  gui_session_unreadable: {
+    summary: "The Chat UI couldn't read this conversation. The terminal was kept.",
+  },
+  gui_session_start_failed: {
+    summary: "The Chat UI didn't start. The terminal was kept.",
+  },
+  gui_action_failed: { summary: "The agent didn't take that. Try again." },
+  steer_unsupported: {
+    summary: "This harness can't take a message mid-turn. Queue it instead.",
+  },
+  invalid_attachment: { summary: 'Only png, jpeg, webp and gif images can be attached.' },
+  attachment_too_large: { summary: 'That image is over the 10 MB limit.' },
+  attachment_write_failed: { summary: "Couldn't save that image on the runtime." },
+  attachment_not_found: {
+    summary: "That image isn't on the runtime anymore. Remove it and paste it again.",
+  },
+  invalid_interaction_response: { summary: "That answer doesn't fit the question asked." },
+  interaction_not_found: { summary: 'That prompt was already answered or has gone.' },
+  invalid_gui_setting: { summary: "That setting isn't one this agent offers." },
+  approval_mode_unavailable: { summary: "That approval mode isn't available for this agent." },
+  plan_unsupported: { summary: "This agent doesn't support Plan." },
+} as const;

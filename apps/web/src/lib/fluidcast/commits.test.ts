@@ -60,7 +60,7 @@ test('a switch marks its pane pending until it lands, then re-reads the surface 
 
   const running = runApp(registry, setPaneInteraction(input));
   await flush();
-  assert.deepEqual([...registry.get(pendingInteractionSwitchesAtom)], [7]);
+  assert.deepEqual([...registry.get(pendingInteractionSwitchesAtom).keys()], [7]);
   assert.deepEqual(calls, [[11, { mode: 'fluidcast', from }]]);
 
   Effect.runSync(Deferred.succeed(gate, undefined));
@@ -107,13 +107,19 @@ const agentSession = (
 test('a switch origin names the controller the projection shows', () => {
   assert.deepEqual(
     interactionOrigin(
-      agentSession({ mode: 'terminal', generation: 2, fluidcast: 'available' }, 'pty:5'),
+      agentSession(
+        { mode: 'terminal', generation: 2, fluidcast: 'available', guiSupported: false },
+        'pty:5',
+      ),
     ),
     { generation: 2, fluidcastSessionId: null, processIncarnation: 'pty:5' },
   );
   assert.deepEqual(
     interactionOrigin(
-      agentSession({ mode: 'fluidcast', generation: 3, fluidcastSessionId: 'fc' }, null),
+      agentSession(
+        { mode: 'fluidcast', generation: 3, fluidcastSessionId: 'fc', returnInterface: 'terminal' },
+        null,
+      ),
     ),
     { generation: 3, fluidcastSessionId: 'fc', processIncarnation: null },
   );
@@ -122,6 +128,7 @@ test('a switch origin names the controller the projection shows', () => {
       agentSession(
         {
           mode: 'fluidcast_failed',
+          returnInterface: 'terminal',
           generation: 5,
           failure: { code: 'terminal_stop_failed', diagnostic: 'd' },
         },

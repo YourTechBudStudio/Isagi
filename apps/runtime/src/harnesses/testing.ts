@@ -1,15 +1,30 @@
-import { Effect, Layer } from 'effect';
+import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import { Effect, Layer, Queue, Stream, type Cause, type Scope } from 'effect';
+
+import type { AgentHarness, HarnessQuotaSnapshot } from '@isagi/shared/contracts';
 
 import { InternalEvents } from '../platform/events/index.js';
 import { DataDirectory, type DatabaseError } from '../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../platform/persistence/testing.js';
 import { PtyService, type ProgramStatusSnapshot } from '../pty-processes/index.js';
-import type { LaunchablePlan } from './contract.js';
+import type { LaunchablePlan, QuotaUnavailable } from './contract.js';
 import {
   HarnessControlPlane,
   HarnessLaunchBlocked,
   type HarnessLaunchBlockReason,
 } from './control-plane/service.js';
+import {
+  HarnessCapabilitiesCache,
+  makeLiveSdkSession,
+  type HarnessCapabilities,
+  type InteractionResponse,
+  type LiveSdkEntry,
+  type LiveSdkEvent,
+  type LiveSdkSession,
+  type LiveSdkSessionSource,
+  type LiveSdkSourceCommand,
+  type SessionSettings,
+} from './drivers/sdk/index.js';
 import { HarnessLaunchers } from './launchers.js';
 import { AgentSessionArtifacts } from './ledger.js';
 import { nativeRef, nativeValue } from './native-ref.js';
@@ -120,11 +135,163 @@ export function harnessLaunchersTestLayer(
 ): Layer.Layer<HarnessLaunchers> {
   const directory = Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot));
   return HarnessLaunchers.layerNoDeps.pipe(
-    Layer.provide([AgentSessionArtifacts.layer.pipe(Layer.provide(directory)), events, directory]),
+    Layer.provide([
+      AgentSessionArtifacts.layer.pipe(Layer.provide(directory)),
+      HarnessCapabilitiesCache.layer.pipe(Layer.provide(directory)),
+      events,
+      directory,
+    ]),
     // A test data root that cannot take the generated hook files is a broken test, not a case.
     Layer.orDie,
   );
 }
+
+export interface FakeLiveSdkSessionHandle {
+  readonly session: LiveSdkSession;
+  readonly emit: (event: LiveSdkEvent) => Effect.Effect<void>;
+  readonly fail: (fault: ToolFault) => Effect.Effect<void>;
+  readonly commands: readonly LiveSdkSourceCommand[];
+  readonly responses: readonly {
+    readonly requestId: string;
+    readonly response: InteractionResponse;
+  }[];
+  readonly cancelledRequestIds: readonly string[];
+}
+
+/** Harness-agnostic fake `LiveSdkSession` for controller and service tests outside `harnesses/`. */
+export function makeFakeLiveSdkSession(input: {
+  readonly executionId?: string;
+  readonly harness?: AgentHarness;
+  readonly sessionId?: string | null;
+  readonly initialHistory?: readonly LiveSdkEntry[];
+  readonly initialEvents?: readonly LiveSdkEvent[];
+  readonly initialFault?: ToolFault;
+  readonly onSend?: (
+    command: LiveSdkSourceCommand,
+    emit: (event: LiveSdkEvent) => Effect.Effect<void>,
+  ) => Effect.Effect<void, never, Scope.Scope>;
+  readonly capabilities?: Partial<HarnessCapabilities>;
+  readonly settings?: Partial<SessionSettings>;
+}): Effect.Effect<FakeLiveSdkSessionHandle, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const harness = input.harness ?? 'claude';
+    const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+    if (input.initialFault !== undefined) {
+      yield* Queue.fail(eventQueue, input.initialFault);
+    } else if (input.initialEvents !== undefined) {
+      for (const event of input.initialEvents) {
+        yield* Queue.offer(eventQueue, event);
+      }
+    }
+    const commands: LiveSdkSourceCommand[] = [];
+    const responses: { readonly requestId: string; readonly response: InteractionResponse }[] = [];
+    const cancelledRequestIds: string[] = [];
+
+    const caps: HarnessCapabilities = {
+      harness,
+      protocolLabel: 'Fake SDK',
+      models: [
+        {
+          id: 'fake-model',
+          displayName: 'Fake Model',
+          supportedEfforts: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+          supportsImages: true,
+        },
+      ],
+      approvalModes: [
+        {
+          id: 'ask',
+          label: 'Ask',
+          description: 'Ask before actions',
+          tone: 'safe',
+          applies: 'now',
+          isHarnessDefault: true,
+          available: true,
+          disabledReason: null,
+        },
+      ],
+      plan: { supported: true, applies: 'now' },
+      supportsSteer: true,
+      supportsInterrupt: true,
+      supportsImages: true,
+      skills: [],
+      updatedAt: new Date(0).toISOString(),
+      ...input.capabilities,
+    };
+
+    const settings: SessionSettings = {
+      model: 'fake-model',
+      effort: 'medium',
+      approvalMode: null,
+      effectiveApprovalMode: 'ask',
+      pendingApprovalMode: null,
+      plan: false,
+      pendingPlan: null,
+      ...input.settings,
+    };
+
+    const source: LiveSdkSessionSource = {
+      initialSessionId: input.sessionId ?? null,
+      initialHistory: input.initialHistory ?? [],
+      initialSpawns: [],
+      handshake: Effect.succeed({ capabilities: caps, settings, context: null }),
+      connect: (commandsStream) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            yield* commandsStream.pipe(
+              Stream.runForEach((cmd) =>
+                Effect.gen(function* () {
+                  commands.push(cmd);
+                  if (input.onSend !== undefined) {
+                    yield* input.onSend(cmd, (event) =>
+                      Queue.offer(eventQueue, event).pipe(Effect.asVoid),
+                    );
+                  }
+                }),
+              ),
+              Effect.forkScoped,
+            );
+            return Stream.fromQueue(eventQueue);
+          }),
+        ),
+      interrupt: Effect.void,
+      respondToPrompt: (requestId, response) =>
+        Effect.sync(() => void responses.push({ requestId, response })),
+      cancelActivePrompt: (requestId) =>
+        Effect.sync(() => void cancelledRequestIds.push(requestId)),
+      setModel: () => Effect.void,
+      setEffort: () => Effect.void,
+      setApprovalMode: () => Effect.void,
+      setPlan: () => Effect.void,
+      messageSubagent: () => Effect.void,
+      stopSpawn: () => Effect.void,
+      readWorkflowAgentTranscript: () => Effect.succeed([]),
+      skills: Effect.succeed(caps.skills),
+    };
+
+    const session = yield* makeLiveSdkSession({
+      executionId: input.executionId ?? 'sdk-fake-1',
+      harness,
+      source,
+      cachedCapabilities: caps,
+    });
+
+    return {
+      session,
+      emit: (event) => Queue.offer(eventQueue, event).pipe(Effect.asVoid),
+      fail: (fault) => Queue.fail(eventQueue, fault).pipe(Effect.asVoid),
+      commands,
+      responses,
+      cancelledRequestIds,
+    };
+  });
+}
+
+export type FakeQuotaReader = (
+  harness: AgentHarness,
+  environment: NodeJS.ProcessEnv,
+) => Effect.Effect<HarnessQuotaSnapshot, QuotaUnavailable>;
 
 /** A `Resume` plan for a native session ID, for tests outside `harnesses/` that cannot construct a `NativeRef`. */
 export function resumePlanForTest(nativeSessionId: string): LaunchablePlan {

@@ -7,8 +7,13 @@ import { TestClock } from 'effect/testing';
 import type { AgentHarness } from '@isagi/shared/contracts';
 
 import { makeLogCapture } from '../../../../test/test-support.js';
-import type { FluidcastSessionId } from '../../../fluidcast/index.js';
-import { makeFakeFluidcastSessions } from '../../../fluidcast/testing.js';
+import { ProcessTokens } from '../../../access/index.js';
+import { makeFakeFluidcastSessions } from '../../../controllers/fluidcast/testing.js';
+import {
+  ControllerRegistry,
+  type FluidcastSessionId,
+} from '../../../controllers/registry/index.js';
+import { TerminalController } from '../../../controllers/terminal/index.js';
 import {
   AgentObservations,
   HarnessLaunchBlocked,
@@ -26,12 +31,13 @@ import {
 } from '../../../harnesses/testing.js';
 import { InternalEvents } from '../../../platform/events/index.js';
 import { EntityLock } from '../../../platform/locks/index.js';
-import { PtyService, PtyWriteError } from '../../../pty-processes/index.js';
+import { LaunchEnvironment, PtyService, PtyWriteError } from '../../../pty-processes/index.js';
 import type { PtyProcessRow } from '../../../pty-processes/index.js';
 import { fakeTerminateMany } from '../../../pty-processes/testing.js';
+import { RuntimeConfig } from '../../../runtime-config/index.js';
+import { defaultRuntimeConfig } from '../../../runtime-config/testing.js';
 import { SessionLifecycle } from '../../sessions/lifecycle.js';
 import type { AgentSessionRow } from '../../sessions/types.js';
-import { AgentSessionInteraction } from '../interaction.js';
 import { AgentInputWriteError } from '../prompt-admission.js';
 import { AgentSessionRepository } from '../repository.js';
 import { AgentSessionError, AgentSessionService } from '../service.js';
@@ -377,7 +383,10 @@ test('stopUnlessPlaced leaves a placed session running and stops an unplaced one
     Effect.runPromise(
       Effect.gen(function* () {
         const service = yield* AgentSessionService;
-        return yield* service.stopUnlessPlaced({ agentSessionId: 10, ptyProcessId: 42 });
+        return yield* service.stopUnlessPlaced({
+          agentSessionId: 10,
+          execution: { kind: 'pty', ptyProcessId: 42, incarnation: 'pty:42' },
+        });
       }).pipe(
         Effect.provide(
           testLayer({
@@ -425,8 +434,36 @@ function testLayer(input: {
   readonly writeInput?: PtyService['Service']['writeInput'] | undefined;
   readonly terminalAdmission?: AgentObservations['Service']['terminalAdmission'] | undefined;
   readonly view?: AgentObservations['Service']['view'] | undefined;
-  readonly interactionLayer?: Layer.Layer<AgentSessionInteraction> | undefined;
+  readonly registryLayer?: Layer.Layer<ControllerRegistry> | undefined;
 }) {
+  const ptyLayer = Layer.succeed(
+    PtyService,
+    fakePtyService(input.ptyLaunches, input.terminate, input.writeInput),
+  );
+  const launchersLayer = Layer.succeed(HarnessLaunchers, fakeLaunchers(input.launchInputs));
+  const eventsLayer = InternalEvents.layer;
+  const launchEnvLayer = Layer.succeed(LaunchEnvironment, {
+    userEnvironment: process.env,
+    forProcess: () => Effect.succeed(process.env),
+  });
+  const registryLayer =
+    input.registryLayer ??
+    ControllerRegistry.layerNoDeps.pipe(
+      Layer.provide(launchersLayer),
+      Layer.provide(launchEnvLayer),
+      Layer.provide(ProcessTokens.layer),
+      Layer.provide(eventsLayer),
+    );
+  const terminalControllerLayer = TerminalController.layerNoDeps.pipe(
+    Layer.provide(ptyLayer),
+    Layer.provide(launchersLayer),
+  );
+  const runtimeConfigLayer = Layer.succeed(RuntimeConfig, {
+    get: Effect.succeed(defaultRuntimeConfig),
+    acceptHarnessPolicy: () => Effect.die('acceptHarnessPolicy is not used'),
+    updateHarnessInterface: () => Effect.succeed(defaultRuntimeConfig),
+    updateClientSettings: () => Effect.succeed(defaultRuntimeConfig),
+  });
   return AgentSessionService.layerNoDeps.pipe(
     Layer.provide(
       Layer.succeed(
@@ -434,13 +471,9 @@ function testLayer(input: {
         fakeRepository(input.state, input.createCalls, input.placement),
       ),
     ),
-    Layer.provide(
-      Layer.succeed(
-        PtyService,
-        fakePtyService(input.ptyLaunches, input.terminate, input.writeInput),
-      ),
-    ),
-    Layer.provide(Layer.succeed(HarnessLaunchers, fakeLaunchers(input.launchInputs))),
+    Layer.provide(ptyLayer),
+    Layer.provide(terminalControllerLayer),
+    Layer.provide(runtimeConfigLayer),
     Layer.provide(
       Layer.succeed(
         AgentObservations,
@@ -448,12 +481,9 @@ function testLayer(input: {
       ),
     ),
     Layer.provide(SessionLifecycle.layerNoDeps.pipe(Layer.provide(EntityLock.layer))),
-    Layer.provide(InternalEvents.layer),
+    Layer.provide(eventsLayer),
     Layer.provide(input.controlPlaneLayer ?? AllowAllHarnessControlPlaneLayer),
-    Layer.provide(
-      input.interactionLayer ??
-        AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(disabledFluidcast.layer)),
-    ),
+    Layer.provide(registryLayer),
     Layer.provide(disabledFluidcast.layer),
   );
 }
@@ -482,6 +512,10 @@ function fakeRepository(
             statusReason: null,
           }),
         };
+      }),
+    setInterfaceMode: (input) =>
+      Effect.sync(() => {
+        state.session = { ...state.session, interfaceMode: input.interfaceMode };
       }),
     find: () => Effect.sync(() => state.session),
     findByActivePtyProcessId: () => Effect.die('findByActivePtyProcessId is not used'),
@@ -549,7 +583,9 @@ function fakeLaunchers(launchInputs: RecordedLaunchInput[]): HarnessLaunchers['S
         };
       }),
     headless: () => Effect.die('headless is not used'),
-    sdkWorker: () => Effect.die('sdkWorker is not used'),
+    sdkSession: () => Effect.die('sdkSession is not used'),
+    readHarnessQuota: () => Effect.die('readHarnessQuota is not used'),
+    cachedCapabilities: () => Effect.succeed(null),
   } satisfies HarnessLaunchers['Service'];
 }
 
@@ -587,6 +623,7 @@ function mutableAgentSession(
       worktreeId: 1,
       harness: 'pi' as AgentSessionRow['harness'],
       cwd: '/repo/isagi',
+      interfaceMode: 'terminal' as AgentSessionRow['interfaceMode'],
       marker: { status: 'valid', diagnostic: null },
       resumeHint: { _tag: 'fresh' },
       nativeSessionIdForDiagnostics: null,
@@ -668,33 +705,30 @@ test('sendPrompt enforces gate order: invalid modifier fails before not_in_termi
     activePtyProcessId: 20,
     activePtyProcess: ptyProcess({ id: 20, status: 'running', statusReason: null }),
   });
-  const fluidcastInteraction = Layer.succeed(AgentSessionInteraction, {
-    get: () => ({
-      mode: 'fluidcast',
-      generation: 1,
-      fluidcastSessionId: 'fc-1' as FluidcastSessionId,
-      since: '2026-12-06T00:00:00.000Z',
-    }),
-    control: () => ({
-      mode: 'fluidcast',
-      generation: 1,
-      fluidcastSessionId: 'fc-1' as FluidcastSessionId,
-      since: '2026-12-06T00:00:00.000Z',
-      worker: { state: 'live', status: 'idle' },
-    }),
-    setFluidcast: () => 1,
-    setTerminal: () => 2,
-    setFailed: () => 2,
-    fluidcastAgentIds: () => [10],
+  const fluidcastRegistry = Layer.succeed(ControllerRegistry, {
+    getGeneration: () => Effect.succeed(1),
+    getVoiceOverlay: () =>
+      Effect.succeed({
+        mode: 'fluidcast',
+        fluidcastSessionId: 'fc-1' as FluidcastSessionId,
+        since: '2026-12-06T00:00:00.000Z',
+      }),
+    setVoiceOverlay: () => Effect.succeed(1),
+    clearVoiceOverlay: () => Effect.succeed(2),
+    bumpGeneration: () => Effect.succeed(2),
+    getHostedSdk: () => Effect.succeed(null),
+    listHostedSdkExecutions: Effect.succeed([]),
+    startSdkExecution: () => Effect.die('startSdkExecution is not used'),
+    closeSdkExecution: () => Effect.void,
     holdForDeletion: () => Effect.void,
-    isHeldForDeletion: () => false,
+    isHeldForDeletion: () => Effect.succeed(false),
   });
 
   const layer = testLayer({
     state,
     launchInputs: [],
     ptyLaunches: [],
-    interactionLayer: fluidcastInteraction,
+    registryLayer: fluidcastRegistry,
   });
 
   const result = await Effect.runPromise(
@@ -717,9 +751,9 @@ test('sendPrompt enforces gate order: invalid modifier fails before not_in_termi
   assert.ok(result.badModifier instanceof PromptInputError);
   assert.equal(result.badModifier.reason, 'invalid_modifier');
   assert.ok(result.fluidcastSend instanceof AgentSessionError);
-  assert.equal(result.fluidcastSend.code, 'not_in_terminal_mode');
+  assert.equal(result.fluidcastSend.code, 'agent_in_voice_mode');
   assert.ok(result.fluidcastInterrupt instanceof AgentSessionError);
-  assert.equal(result.fluidcastInterrupt.code, 'not_in_terminal_mode');
+  assert.equal(result.fluidcastInterrupt.code, 'agent_in_voice_mode');
 });
 
 test('sendPrompt refuses a starting PTY immediately with active_process_not_running while isControllerLive reports true', async () => {

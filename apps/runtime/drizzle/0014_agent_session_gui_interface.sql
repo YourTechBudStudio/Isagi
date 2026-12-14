@@ -1,0 +1,1 @@
+ALTER TABLE `agent_sessions` ADD `interface_mode` text DEFAULT 'terminal' NOT NULL;

@@ -7,7 +7,9 @@ import test from 'node:test';
 import { Deferred, Effect, Fiber, Layer, Ref, Tracer } from 'effect';
 
 import {
+  agentHarnesses,
   appearanceSettingsDefaults,
+  chatSettingsDefaults,
   terminalSettingsDefaults,
   type AgentHarness,
 } from '@isagi/shared/contracts';
@@ -17,6 +19,7 @@ import {
   UnavailableEditorProvisioningLayer,
   editorProvisioningStateLayer,
 } from '../../editor/testing.js';
+import { InternalEvents } from '../../platform/events/index.js';
 import { DataDirectory, type IsagiDataDirectory } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
 import {
@@ -145,14 +148,18 @@ test('start does not complete until initial host inventory is ready', async () =
             workflows: { additionalDirectories: [] },
             terminal: terminalSettingsDefaults,
             appearance: appearanceSettingsDefaults,
+            chat: chatSettingsDefaults,
             fluidcast: { status: 'disabled' },
             server: { allowedHosts: [], auth: { enabled: false } },
           }),
           acceptHarnessPolicy: () => Effect.die('policy mutation is not used'),
+          updateHarnessInterface: () => Effect.die('interface mutation is not used'),
+          updateClientSettings: () => Effect.die('client settings mutation is not used'),
         } satisfies RuntimeConfig['Service']),
       ),
       Layer.provide(Layer.succeed(DataDirectory, { paths: dataPaths(root) })),
       Layer.provide(UnavailableEditorProvisioningLayer),
+      Layer.provide(InternalEvents.layer),
     );
 
     const completedBeforeInventory = await Effect.runPromise(
@@ -341,6 +348,7 @@ test('acceptPolicy rejects with control_plane_not_ready before committing when i
       workflows: { additionalDirectories: [] },
       terminal: terminalSettingsDefaults,
       appearance: appearanceSettingsDefaults,
+      chat: chatSettingsDefaults,
       fluidcast: { status: 'disabled' },
       server: { allowedHosts: [], auth: { enabled: false } },
     }),
@@ -348,6 +356,8 @@ test('acceptPolicy rejects with control_plane_not_ready before committing when i
       committed = true;
       return Effect.die('policy must not be committed when inventory is unavailable');
     },
+    updateHarnessInterface: () => Effect.die('interface mutation is not used'),
+    updateClientSettings: () => Effect.die('client settings mutation is not used'),
   };
   const stuckInventory = Layer.succeed(HostInventory, {
     getCached: Effect.succeed<HostInventoryState>({ _tag: 'Pending' }),
@@ -363,6 +373,7 @@ test('acceptPolicy rejects with control_plane_not_ready before committing when i
       }),
     ),
     Layer.provide(UnavailableEditorProvisioningLayer),
+    Layer.provide(InternalEvents.layer),
   );
   const result = await Effect.runPromise(
     Effect.scoped(
@@ -440,10 +451,13 @@ function controlPlaneLayer(
       workflows: { additionalDirectories: [] },
       terminal: terminalSettingsDefaults,
       appearance: appearanceSettingsDefaults,
+      chat: chatSettingsDefaults,
       fluidcast: { status: 'disabled' },
       server: { allowedHosts: [], auth: { enabled: false } },
     }),
     acceptHarnessPolicy: () => Effect.die('policy mutation is not used'),
+    updateHarnessInterface: () => Effect.die('interface mutation is not used'),
+    updateClientSettings: () => Effect.die('client settings mutation is not used'),
   };
   const inventory = Layer.effect(
     HostInventory,
@@ -471,6 +485,7 @@ function controlPlaneLayer(
     Layer.provide(Layer.succeed(RuntimeConfig, config)),
     Layer.provide(Layer.succeed(DataDirectory, { paths: dataPaths(root) })),
     Layer.provide(provisioning),
+    Layer.provide(InternalEvents.layer),
   );
 }
 
@@ -482,6 +497,13 @@ function policyState(
     status,
     onboardingComplete: status === 'valid',
     policy,
+    interfaces: Object.fromEntries(
+      agentHarnesses.map((harness) => [harness, 'terminal']),
+    ) as Record<AgentHarness, 'terminal'>,
+    approvalModes: Object.fromEntries(agentHarnesses.map((harness) => [harness, null])) as Record<
+      AgentHarness,
+      null
+    >,
     revision: harnessPolicyRevision(status, policy),
     diagnostic: status === 'invalid' ? 'invalid policy' : null,
   };

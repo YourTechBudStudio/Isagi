@@ -1,6 +1,6 @@
 # Operate interactive agent sessions
 
-Use `isagi agents` to list agents, inspect live status, send prompts, wait for turn outcomes, read replies or full history, interrupt active turns, and switch an agent between its terminal and Fluidcast voice mode. For runtime targeting, `--json` output, exit codes, and CLI error codes, see [CLI basics](cli-investigate-runs.md#runtime-and-output). Run `isagi agents <command> --help` for exact flags.
+Use `isagi agents` to list agents, inspect live status, send prompts, wait for turn outcomes, read replies or full history, interrupt active turns, and switch an agent between terminal, GUI chat, and Fluidcast voice mode. For runtime targeting, `--json` output, exit codes, and CLI error codes, see [CLI basics](cli-investigate-runs.md#runtime-and-output). Run `isagi agents <command> --help` for exact flags.
 
 ## Choosing a session
 
@@ -8,7 +8,7 @@ To find which agents are waiting on the user or busy on a turn, run `isagi agent
 
 `agents history` keeps only message text, so it cannot show the tool call or question a `blocked` agent is waiting on. `harness`, `harnessSessionId` and `cwd` in `agents list` and `agents status` identify the harness's own transcript; read it there with what you know of that harness when you need the pending request, since Isagi does not promise its layout.
 
-Obtain `agentSessionId` from `isagi panes start` / `isagi panes split` when creating a pane, or from `isagi agents list` or `isagi surfaces show <surfaceId> --json` for an existing one (see [CLI workspace and layout](cli-workspace-and-layout.md#surfaces-and-panes)). Prefer panes you created with `panes start` or `panes split` over panes a person is actively using: `agents send` and `agents interrupt` write directly to the pane's terminal and merge with any unsent text in the composer.
+Obtain `agentSessionId` from `isagi panes start` / `isagi panes split` when creating a pane, or from `isagi agents list` or `isagi surfaces show <surfaceId> --json` for an existing one (see [CLI workspace and layout](cli-workspace-and-layout.md#surfaces-and-panes)). Prefer panes you created with `panes start` or `panes split` over panes a person is actively using: `agents send` and `agents interrupt` drive the session's active controller (and in terminal mode write directly into the pane's composer, merging with any unsent text).
 
 ## Send and wait
 
@@ -59,25 +59,29 @@ isagi agents send 7 "Stop refactoring and fix only the failing test" --wait --js
 
 Check `agents status <id> --json` before interrupting so you only interrupt an active or blocked turn. When interrupting a `blocked` prompt, an immediate `agents wait` can still observe the stale `blocked` state before the dismissal settles; if `agents wait` returns `outcome: "blocked"` right after `agents interrupt`, re-run `agents wait` instead of sending a second `agents interrupt`.
 
-## Switch to Fluidcast and back
+## Switch controllers and restart
 
 ```sh
 isagi agents wait 7 --timeout 300 --json
+isagi agents mode 7 gui --json
+isagi agents mode 7 gui --default --json
 isagi agents mode 7 fluidcast --json
 isagi agents mode 7 terminal --json
 ```
 
-`agents mode` moves the agent between its terminal (the TUI driver) and a Fluidcast voice session (the SDK driver), keeping its conversation. Every switch changes the driver, which stops the agent's process and starts another, so an active turn is cut off: wait until `agents status` shows `activity: "idle"` (or run `agents wait`) before switching. Under Fluidcast, `agents send` and `agents interrupt` refuse with `not_in_terminal_mode`.
+`agents mode` switches an agent between `terminal` (the TUI driver), `gui` (Isagi's Chat UI on the SDK driver), and `fluidcast` (voice on the SDK driver), keeping its conversation. Switching between `gui` and `fluidcast` keeps the live SDK process running—even mid-turn. Switching between `terminal` and either SDK mode (`gui` or `fluidcast`) changes the driver, which stops the outgoing process and resumes the native conversation, so wait until `agents status` shows `activity: "idle"` (or run `agents wait`) first. Pass `--default` with `terminal` or `gui` to also save that interface as the harness default in `config.yaml` for new panes without changing other open panes. Under Fluidcast, `agents send` and `agents interrupt` refuse with `agent_in_voice_mode`; both work in `terminal` and `gui` modes.
 
-`agents mode <id> terminal` on an agent already in terminal mode whose process has stopped (`live: false`, for example after a runtime restart) relaunches it and resumes its conversation; it does nothing to a running one. Use it instead of a new pane, which would start a fresh conversation.
+`agents mode <id> terminal` or `agents mode <id> gui` on a session already in that mode whose process has stopped (`live: false`, for example after a crash or restart) relaunches it and resumes its conversation; it does nothing to a running one. Use it instead of a new pane, which would start a fresh conversation.
 
 ## Recovery
 
 Every error document carries a concrete `recovery` step. The refusals specific to agent sessions:
 
 - **`agent_busy`**: `reason: "working"` means a turn is active—run `agents wait` or steer with `agents interrupt` → `agents wait`; `reason: "blocked"` means the harness is waiting on a person—inspect `blockedKind` with `agents status` or dismiss with `agents interrupt` → `agents wait`; `reason: "capture_advanced"` means output arrived right before writing—check `agents status` and retry.
-- **`not_in_terminal_mode`**: the session is in Fluidcast voice mode. Return it with `agents mode <id> terminal` once its turn has ended.
-- **`agent_not_running`**: the terminal process has stopped. Restart it in place with `agents mode <id> terminal`, then retry.
+- **`agent_in_voice_mode`**: the session is in Fluidcast voice mode. Return it with `agents mode <id> gui` (zero-restart when backed by GUI) or `agents mode <id> terminal` (wait for idle first), then retry.
+- **`agent_not_running`**: the session's process has stopped. Restart it in place with `agents mode <id> terminal` or `agents mode <id> gui`, then retry.
+- **`gui_unavailable`**: this harness has no SDK driver for GUI chat mode; keep it in `terminal` mode.
+- **`gui_session_unreadable` / `gui_session_start_failed`**: the GUI session could not start; keep using `terminal` mode or start a new pane.
 - **`fluidcast_unavailable`**: configure Fluidcast ([Fluidcast](config-fluidcast.md)), unless `reason` is `harness_unsupported`, which no setting changes.
-- **`agent_terminal_stop_failed` / `fluidcast_session_unreadable` / `fluidcast_start_failed`**: the handoff failed and left `mode: "fluidcast_failed"`; `agents mode <id> terminal` returns the agent to its terminal.
+- **`agent_terminal_stop_failed` / `fluidcast_session_unreadable` / `fluidcast_start_failed`**: the handoff to Fluidcast failed and left `mode: "fluidcast_failed"`; run `agents mode <id> gui` or `agents mode <id> terminal` to return.
 - **`agent_not_ready` / `conversation_unavailable`**: inspect `agents status <id> --json` and follow `recovery`.

@@ -8,13 +8,13 @@ import { useWorkspace } from '../../lib/workspace/hooks.js';
 import { zenAtom } from '../../lib/workspace/store.js';
 import { ActionBar } from './ActionBar.js';
 import { Canvas } from './Canvas.js';
-import { StatusStrip } from './StatusStrip.js';
 import { WorkbenchDrawer } from './WorkbenchDrawer.js';
 import { WorkflowBarContainer } from './WorkflowBarContainer.js';
 
 /**
- * The work area — everything right of the Rail: the canvas (hero), the always-on
- * status strip, the floating action bar, and the on-demand workbench drawer.
+ * The work area — everything right of the Rail: the canvas (hero), the floating
+ * action bar, and the on-demand workbench drawer. The status strip sits under the
+ * Rail and this area together, as `WorkspacePage`'s Global Status Bar.
  *
  * Zen mode shares one `layoutId` between the in-slot canvas and a fixed
  * fullscreen canvas, so toggling zen makes the canvas **expand out of its slot
@@ -36,7 +36,6 @@ export function WorkArea() {
       {error && !zen && <RuntimeErrorBanner error={error} />}
       <ActionBar />
       {!zen && <WorkflowBarContainer />}
-      <StatusStrip />
       <WorkbenchDrawer />
 
       {zen && (

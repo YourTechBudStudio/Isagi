@@ -1,7 +1,7 @@
 import { and, asc, eq, isNull, lt } from 'drizzle-orm';
 import { Context, Effect, Layer } from 'effect';
 
-import type { AgentHarness } from '@isagi/shared/contracts';
+import type { AgentHarness, HarnessInterface } from '@isagi/shared/contracts';
 
 import { AgentObservations, AgentSessionArtifacts } from '../../harnesses/index.js';
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
@@ -26,6 +26,7 @@ const make = Effect.gen(function* () {
             worktreeId: input.worktreeId,
             harness: input.harness,
             cwd: input.cwd,
+            interfaceMode: input.interfaceMode ?? 'terminal',
             activePtyProcessId: null,
             createdAt: now,
             updatedAt: now,
@@ -53,6 +54,13 @@ const make = Effect.gen(function* () {
       database.use('set_agent_session_active_process', (db) => {
         db.update(agentSessions)
           .set({ activePtyProcessId: input.ptyProcessId, updatedAt: new Date().toISOString() })
+          .where(eq(agentSessions.id, input.agentSessionId))
+          .run();
+      }),
+    setInterfaceMode: (input) =>
+      database.use('set_agent_session_interface_mode', (db) => {
+        db.update(agentSessions)
+          .set({ interfaceMode: input.interfaceMode, updatedAt: new Date().toISOString() })
           .where(eq(agentSessions.id, input.agentSessionId))
           .run();
       }),
@@ -191,10 +199,15 @@ export class AgentSessionRepository extends Context.Service<
       readonly worktreeId: number;
       readonly harness: AgentHarness;
       readonly cwd: string;
+      readonly interfaceMode?: HarnessInterface | undefined;
     }) => Effect.Effect<number, DatabaseError>;
     readonly setActivePtyProcess: (input: {
       readonly agentSessionId: number;
       readonly ptyProcessId: number;
+    }) => Effect.Effect<void, DatabaseError>;
+    readonly setInterfaceMode: (input: {
+      readonly agentSessionId: number;
+      readonly interfaceMode: HarnessInterface;
     }) => Effect.Effect<void, DatabaseError>;
     readonly find: (agentSessionId: number) => Effect.Effect<AgentSessionRow | null, DatabaseError>;
     readonly findByActivePtyProcessId: (

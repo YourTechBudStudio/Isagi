@@ -1,0 +1,397 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import { Effect, Layer } from 'effect';
+
+import { apiBasePath } from '@isagi/shared/contracts';
+
+import { AgentSessionService } from '../../environment/index.js';
+import { AgentSessionError } from '../../environment/testing.js';
+import type { LiveSdkSession } from '../../harnesses/index.js';
+import { makeFakeLiveSdkSession } from '../../harnesses/testing.js';
+import { withApiServer, withListeningServer } from '../../platform/http/testing.js';
+import { DataDirectory } from '../../platform/persistence/index.js';
+import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
+import { type HostedSdkExecution } from '../registry/index.js';
+import { registerGuiRoutes } from './api.js';
+
+function makeGuiTestLayer(input: {
+  readonly dataRoot: string;
+  readonly hosted?: () => HostedSdkExecution | null;
+  readonly requireGuiSession?: () => Effect.Effect<LiveSdkSession, AgentSessionError>;
+  readonly openGuiSession?: AgentSessionService['Service']['openGuiSession'];
+  readonly get?: AgentSessionService['Service']['get'];
+}) {
+  const defaultRequireGuiSession = (id: number) =>
+    Effect.suspend(() => {
+      const hosted = input.hosted ? input.hosted() : null;
+      if (hosted === null) {
+        return Effect.fail(
+          new AgentSessionError(
+            'gui_session_not_live',
+            `Agent session ${id} does not have a live GUI session.`,
+          ),
+        );
+      }
+      if (hosted.status === 'faulted') {
+        return Effect.fail(
+          new AgentSessionError('gui_session_faulted', `Agent session ${id} GUI session faulted.`, {
+            fault: hosted.fault,
+          }),
+        );
+      }
+      return Effect.succeed(hosted.session);
+    });
+
+  const agents = Layer.mock(AgentSessionService)({
+    ...(input.openGuiSession ? { openGuiSession: input.openGuiSession } : {}),
+    requireGuiSession: input.requireGuiSession
+      ? () => input.requireGuiSession!()
+      : defaultRequireGuiSession,
+    get:
+      input.get ??
+      ((id) =>
+        Effect.succeed({
+          id,
+          worktreeId: 1,
+          harness: 'claude',
+          cwd: '/repo',
+          interfaceMode: 'gui',
+          marker: { status: 'valid', diagnostic: null },
+          resumeHint: { _tag: 'fresh' },
+          nativeSessionIdForDiagnostics: null,
+          activePtyProcessId: null,
+          createdAt: new Date(0).toISOString(),
+          updatedAt: new Date(0).toISOString(),
+          lastSeenAt: null,
+          activePtyProcess: null,
+        })),
+  });
+
+  return Layer.mergeAll(
+    agents,
+    Layer.succeed(DataDirectory, makeTestDataDirectory(input.dataRoot)),
+  );
+}
+
+test('POST /gui/open is idempotent, returns 409 gui_session_faulted on faulted without relaunchFaulted, and relaunches when requested', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-open-'));
+  let state: 'live' | 'faulted' = 'live';
+  let executionSeq = 1;
+  try {
+    const layer = makeGuiTestLayer({
+      dataRoot,
+      openGuiSession: ({ relaunchFaulted }) => {
+        if (state === 'faulted' && !relaunchFaulted) {
+          return Effect.fail(
+            new AgentSessionError('gui_session_faulted', 'GUI session faulted.', {
+              fault: { code: 'worker_exited', detail: 'crashed' },
+            }),
+          );
+        }
+        if (state === 'faulted' && relaunchFaulted) {
+          state = 'live';
+          executionSeq += 1;
+        }
+        return Effect.succeed({
+          executionId: `exec-${executionSeq}`,
+          since: new Date(0).toISOString(),
+          generation: 0,
+        });
+      },
+    });
+
+    await withApiServer(layer, registerGuiRoutes, async (fastify) => {
+      const first = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/open`,
+        payload: {},
+      });
+      assert.equal(first.statusCode, 200);
+      assert.equal(first.json().data.executionId, 'exec-1');
+
+      const second = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/open`,
+        payload: {},
+      });
+      assert.equal(second.statusCode, 200);
+      assert.equal(second.json().data.executionId, 'exec-1');
+
+      state = 'faulted';
+      const faulted = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/open`,
+        payload: { relaunchFaulted: false },
+      });
+      assert.equal(faulted.statusCode, 409);
+      assert.equal(faulted.json().error.code, 'gui_session_faulted');
+      assert.deepEqual(faulted.json().error.data, { code: 'worker_exited', detail: 'crashed' });
+
+      const relaunched = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/open`,
+        payload: { relaunchFaulted: true },
+      });
+      assert.equal(relaunched.statusCode, 200);
+      assert.equal(relaunched.json().data.executionId, 'exec-2');
+    });
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('GET /gui/events is a pure read: rejects when not open without spawning, streams Snapshot, and emits terminal SessionFaulted on crash', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-events-'));
+  let openCalls = 0;
+  try {
+    // Not open -> 409 gui_session_not_open, never calls openGuiSession.
+    await withApiServer(
+      makeGuiTestLayer({
+        dataRoot,
+        hosted: () => null,
+        openGuiSession: () =>
+          Effect.sync(() => {
+            openCalls += 1;
+            return { executionId: 'never', since: new Date(0).toISOString(), generation: 0 };
+          }),
+      }),
+      registerGuiRoutes,
+      async (fastify) => {
+        const res = await fastify.inject({
+          method: 'GET',
+          url: `${apiBasePath}/agent-sessions/7/gui/events`,
+        });
+        assert.equal(res.statusCode, 409);
+        assert.equal(res.json().error.code, 'gui_session_not_live');
+        assert.equal(openCalls, 0);
+      },
+    );
+
+    // Live session -> streams Snapshot, then emits terminal SessionFaulted on ToolFault.
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = yield* makeFakeLiveSdkSession({
+            executionId: 'exec-live',
+            harness: 'claude',
+            sessionId: 'native-7',
+          });
+          const layer = makeGuiTestLayer({
+            dataRoot,
+            hosted: () => ({
+              status: 'live',
+              executionId: 'exec-live',
+              since: new Date(0).toISOString(),
+              session: fake.session,
+            }),
+          });
+          yield* Effect.promise(() =>
+            withListeningServer(layer, registerGuiRoutes, async (server) => {
+              const response = await fetch(
+                `${server.origin}${apiBasePath}/agent-sessions/7/gui/events`,
+              );
+              assert.equal(response.status, 200);
+              const reader = response.body!.getReader();
+              const decoder = new TextDecoder();
+              let text = '';
+              const nextEvent = async (): Promise<Record<string, unknown> | undefined> => {
+                for (;;) {
+                  const match = text.match(/^data: (.*)$/m);
+                  if (match) {
+                    text = text.slice(match.index! + match[0].length);
+                    return JSON.parse(match[1]!) as Record<string, unknown>;
+                  }
+                  const { value, done } = await reader.read();
+                  if (done) return undefined;
+                  text += decoder.decode(value, { stream: true });
+                }
+              };
+
+              const first = await nextEvent();
+              assert.equal(first?._tag, 'Snapshot');
+              assert.equal(first?.sessionId, 'native-7');
+
+              await Effect.runPromise(fake.fail(new ToolFault({ reason: 'ProcessCrashed' })));
+              const faultFrame = await nextEvent();
+              assert.equal(faultFrame?._tag, 'SessionFaulted');
+              assert.equal(faultFrame?.code, 'ProcessCrashed');
+              assert.equal(await nextEvent(), undefined);
+            }),
+          );
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('POST /gui/messages is idempotent on duplicate id and returns the original acceptedAt without delivering twice', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-messages-'));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = yield* makeFakeLiveSdkSession({
+            executionId: 'exec-msg',
+            harness: 'claude',
+            sessionId: 'native-7',
+          });
+          const layer = makeGuiTestLayer({
+            dataRoot,
+            hosted: () => ({
+              status: 'live',
+              executionId: 'exec-msg',
+              since: new Date(0).toISOString(),
+              session: fake.session,
+            }),
+          });
+          yield* Effect.promise(() =>
+            withApiServer(layer, registerGuiRoutes, async (fastify) => {
+              const payload = {
+                id: 'prompt-1',
+                prompt: 'Explain the diff.',
+                modifiers: [],
+                delivery: 'send',
+              };
+              const first = await fastify.inject({
+                method: 'POST',
+                url: `${apiBasePath}/agent-sessions/7/gui/messages`,
+                payload,
+              });
+              assert.equal(first.statusCode, 200);
+              const acceptedAt = first.json().data.acceptedAt;
+              assert.equal(typeof acceptedAt, 'string');
+
+              const duplicate = await fastify.inject({
+                method: 'POST',
+                url: `${apiBasePath}/agent-sessions/7/gui/messages`,
+                payload,
+              });
+              assert.equal(duplicate.statusCode, 200);
+              assert.equal(duplicate.json().data.acceptedAt, acceptedAt);
+              assert.equal(fake.commands.length, 1);
+            }),
+          );
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('POST /gui/attachments validates MIME type, stores under sessions/agent-sessions/<id>/attachments/, and GET serves with immutable cache and nosniff', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-attachments-'));
+  try {
+    const layer = makeGuiTestLayer({ dataRoot });
+    await withApiServer(layer, registerGuiRoutes, async (fastify) => {
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const upload = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/attachments?filename=shot.png`,
+        headers: { 'content-type': 'image/png' },
+        payload: pngBytes,
+      });
+      assert.equal(upload.statusCode, 200);
+      const attachment = upload.json().data;
+      assert.equal(attachment.mimeType, 'image/png');
+      assert.equal(attachment.filename, 'shot.png');
+      assert.equal(attachment.byteSize, pngBytes.length);
+      assert.ok(
+        existsSync(join(dataRoot, 'sessions', 'agent-sessions', '7', 'attachments', attachment.id)),
+      );
+
+      const preview = await fastify.inject({
+        method: 'GET',
+        url: `${apiBasePath}/agent-sessions/7/gui/attachments/${attachment.id}`,
+      });
+      assert.equal(preview.statusCode, 200);
+      assert.equal(preview.headers['content-type'], 'image/png');
+      assert.equal(preview.headers['cache-control'], 'private, max-age=3600, immutable');
+      assert.equal(preview.headers['x-content-type-options'], 'nosniff');
+      assert.deepEqual(preview.rawPayload, pngBytes);
+
+      const badMime = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/attachments?filename=evil.svg`,
+        headers: { 'content-type': 'image/svg+xml' },
+        payload: Buffer.from('<svg/>'),
+      });
+      assert.equal(badMime.statusCode, 400);
+      assert.equal(badMime.json().error.code, 'invalid_attachment');
+    });
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('every GUI action route refuses with 409 gui_mode_required when voice or another controller owns the agent', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-voice-gate-'));
+  try {
+    const layer = makeGuiTestLayer({
+      dataRoot,
+      requireGuiSession: () =>
+        Effect.fail(
+          new AgentSessionError(
+            'gui_mode_required',
+            'Agent session 7 is not in GUI mode (current controller: fluidcast).',
+          ),
+        ),
+    });
+
+    await withApiServer(layer, registerGuiRoutes, async (fastify) => {
+      const requests = [
+        {
+          method: 'GET' as const,
+          url: `${apiBasePath}/agent-sessions/7/gui/events`,
+        },
+        {
+          method: 'POST' as const,
+          url: `${apiBasePath}/agent-sessions/7/gui/messages`,
+          payload: { id: 'p1', prompt: 'Hi', modifiers: [], delivery: 'send' },
+        },
+        {
+          method: 'POST' as const,
+          url: `${apiBasePath}/agent-sessions/7/gui/interrupt`,
+        },
+        {
+          method: 'POST' as const,
+          url: `${apiBasePath}/agent-sessions/7/gui/interactions/req-1/respond`,
+          payload: { kind: 'approval', optionId: 'allow_once' },
+        },
+        {
+          method: 'PATCH' as const,
+          url: `${apiBasePath}/agent-sessions/7/gui/settings`,
+          payload: { plan: true },
+        },
+        {
+          method: 'POST' as const,
+          url: `${apiBasePath}/agent-sessions/7/gui/spawns/sp-1/messages`,
+          payload: { text: 'Continue' },
+        },
+        {
+          method: 'POST' as const,
+          url: `${apiBasePath}/agent-sessions/7/gui/spawns/sp-1/stop`,
+        },
+        {
+          method: 'GET' as const,
+          url: `${apiBasePath}/agent-sessions/7/gui/spawns/sp-1/agents/a-1/transcript`,
+        },
+      ];
+
+      for (const req of requests) {
+        const res = await fastify.inject(req);
+        assert.equal(res.statusCode, 409, `${req.method} ${req.url}`);
+        assert.equal(res.json().error.code, 'gui_mode_required', `${req.method} ${req.url}`);
+      }
+    });
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});

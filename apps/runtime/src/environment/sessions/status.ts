@@ -8,7 +8,7 @@ import type {
 
 import { ptyIncarnation, type Incarnation, type ResumeHint } from '../../harnesses/index.js';
 import { exitDetail } from '../../pty-processes/index.js';
-import type { AgentControl } from '../agent-sessions/interaction.js';
+import type { AgentControl } from '../agent-sessions/control.js';
 import type { DerivedAgentSessionState, DerivedTerminalSessionState } from '../surfaces/types.js';
 import type { AgentSessionRow, TerminalSessionRow } from './types.js';
 
@@ -40,15 +40,43 @@ export function deriveAgentSessionState(
     );
   }
   if (control.mode === 'fluidcast') {
-    return control.worker.state === 'live'
+    return control.worker.state === 'live' && control.hosted?.status === 'live'
       ? agentState('running', null, null, null, 'connect_existing')
       : agentState(
           'failed',
           'agent_worker_failed',
           null,
-          control.worker.reason,
+          control.hosted?.status === 'faulted'
+            ? control.hosted.fault.detail
+            : control.worker.state === 'ended'
+              ? control.worker.reason
+              : 'session_missing',
           'connect_existing',
         );
+  }
+  if (control.mode === 'fluidcast_failed') {
+    return agentState(
+      'failed',
+      'agent_worker_failed',
+      null,
+      control.failure.code,
+      'connect_existing',
+    );
+  }
+  if (control.mode === 'gui') {
+    if (control.hosted === null) {
+      return agentState('starting', null, null, null, 'connect_existing');
+    }
+    if (control.hosted.status === 'live') {
+      return agentState('running', null, null, null, 'connect_existing');
+    }
+    return agentState(
+      'failed',
+      'agent_worker_failed',
+      null,
+      control.hosted.fault.detail,
+      'connect_existing',
+    );
   }
   if (!session.activePtyProcessId) {
     return agentState('starting', null, null, null, 'connect_existing');

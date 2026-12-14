@@ -11,7 +11,12 @@ import type {
 } from '@isagi/shared/contracts';
 import { RuntimeApiError } from '@isagi/shared/runtime-client';
 
-import { fluidcastCopy, runtimeErrorCopy, surfaceActionsCopy } from '../../../copy/index.js';
+import {
+  chatToggleCopy,
+  fluidcastCopy,
+  runtimeErrorCopy,
+  surfaceActionsCopy,
+} from '../../../copy/index.js';
 import { runApp } from '../../state/runtime.js';
 import { makeTestRegistry } from '../../state/testing.js';
 import { formatRuntimeError, formatRuntimeErrorSummary } from '../../workspace/runtime-data.js';
@@ -27,6 +32,7 @@ import {
   deleteSurfaceReview,
   renameActiveSurfaceCommand,
   togglePaneInteractionCommand,
+  togglePaneInterfaceCommand,
 } from './surface-actions.js';
 
 const originalFetch = globalThis.fetch;
@@ -531,23 +537,24 @@ test('toggle-pane-interaction explains a non-agent active pane in the palette in
 
 for (const [interaction, target, from] of [
   [
-    { mode: 'terminal', generation: 0, fluidcast: 'available' },
+    { mode: 'terminal', generation: 0, fluidcast: 'available', guiSupported: false },
     'fluidcast',
     { generation: 0, fluidcastSessionId: null, processIncarnation: 'pty:801' },
   ],
   [
-    { mode: 'terminal', generation: 2, fluidcast: 'unavailable' },
+    { mode: 'terminal', generation: 2, fluidcast: 'unavailable', guiSupported: false },
     'fluidcast',
     { generation: 2, fluidcastSessionId: null, processIncarnation: 'pty:801' },
   ],
   [
-    { mode: 'fluidcast', generation: 3, fluidcastSessionId: 'fc-1' },
+    { mode: 'fluidcast', generation: 3, fluidcastSessionId: 'fc-1', returnInterface: 'terminal' },
     'terminal',
     { generation: 3, fluidcastSessionId: 'fc-1', processIncarnation: null },
   ],
   [
     {
       mode: 'fluidcast_failed',
+      returnInterface: 'terminal',
       generation: 4,
       failure: { code: 'fluidcast_start_failed', reason: 'executable_not_found' },
     },
@@ -593,7 +600,7 @@ test('toggle-pane-interaction sends the preflight origin as the switch `from`', 
       setAgentInteractionMode: (agentSessionId, input) =>
         Effect.sync(() => {
           calls.push([agentSessionId, input]);
-          return { mode: input.mode, fluidcastSessionId: 'fc-1' };
+          return { mode: input.mode, generation: 1, fluidcastSessionId: 'fc-1', executionId: null };
         }),
     },
   });
@@ -676,3 +683,107 @@ for (const reason of ['disabled', 'invalid_config', 'harness_unsupported'] as co
     assert.equal(formatRuntimeErrorSummary(error), runtimeErrorCopy.fromApiError(refusal.apiError));
   });
 }
+
+// --- toggle-pane-interface ---------------------------------------------------------------------
+
+for (const [interaction, target, from] of [
+  [
+    { mode: 'terminal', generation: 1, fluidcast: 'available', guiSupported: true },
+    'gui',
+    { generation: 1, fluidcastSessionId: null, processIncarnation: 'pty:801' },
+  ],
+  [
+    {
+      mode: 'gui',
+      generation: 2,
+      fluidcast: 'available',
+      executionId: 'exec-1',
+      executionState: 'live',
+      fault: null,
+    },
+    'terminal',
+    { generation: 2, fluidcastSessionId: null, processIncarnation: null },
+  ],
+] as const) {
+  test(`toggle-pane-interface runs ${interaction.mode} -> ${target} from the read it decided on`, async (t) => {
+    const session = surfaceSession(t, agentSurface(interaction));
+    const preflight = await togglePaneInterfaceCommand.preflight?.(
+      toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
+      {},
+    );
+    assert.deepEqual(preflight, {
+      mode: 'run',
+      values: {
+        surfaceId: '501',
+        worktreeId: '10',
+        paneId: '601',
+        agentSessionId: '701',
+        mode: target,
+      },
+      payloads: { from },
+    });
+  });
+}
+
+for (const [interaction, message] of [
+  [
+    { mode: 'terminal', generation: 0, fluidcast: 'available', guiSupported: false },
+    chatToggleCopy.unsupported,
+  ],
+  [
+    { mode: 'fluidcast', generation: 3, fluidcastSessionId: 'fc-1', returnInterface: 'gui' },
+    chatToggleCopy.inVoice,
+  ],
+] as const) {
+  test(`toggle-pane-interface explains why ${interaction.mode} cannot switch`, async (t) => {
+    const session = surfaceSession(t, agentSurface(interaction));
+    const error = await Promise.resolve(
+      togglePaneInterfaceCommand.preflight?.(
+        toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
+        {},
+      ),
+    ).then(
+      () => null,
+      (cause: unknown) => cause,
+    );
+    assert.equal(formatRuntimeError(error), message);
+  });
+}
+
+test('toggle-pane-interface saves the choice as the default', async (t) => {
+  const calls: unknown[] = [];
+  const registry = makeTestRegistry({
+    api: {
+      setAgentInteractionMode: (agentSessionId, input) =>
+        Effect.sync(() => {
+          calls.push([agentSessionId, input]);
+          return {
+            mode: input.mode,
+            generation: 2,
+            fluidcastSessionId: null,
+            executionId: 'exec-1',
+          };
+        }),
+    },
+  });
+  t.after(() => registry.dispose());
+  const session = paletteTestSession(registry);
+  await togglePaneInterfaceCommand.run(
+    { ...toggleValues, mode: 'gui' },
+    toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
+    { from: terminalOrigin },
+  );
+  assert.deepEqual(calls, [[701, { mode: 'gui', from: terminalOrigin, persistDefault: true }]]);
+});
+
+test('toggle-pane-interface never asks the runtime to switch to Fluidcast', async (t) => {
+  const registry = makeTestRegistry({ api: {} });
+  t.after(() => registry.dispose());
+  const session = paletteTestSession(registry);
+  // The fake API dies on any call, so reaching the runtime would reject.
+  await togglePaneInterfaceCommand.run(
+    toggleValues,
+    toggleContext(session, [{ id: 601, kind: 'agent_session', harness: 'claude' }]),
+    { from: terminalOrigin },
+  );
+});

@@ -52,7 +52,12 @@ function spawnWith(
     harness: 'claude',
   },
 ) {
-  const decisions: Array<{ readonly agentSessionId: number; readonly ptyProcessId: number }> = [];
+  const decisions: Array<{
+    readonly agentSessionId: number;
+    readonly execution:
+      | { readonly kind: 'pty'; readonly ptyProcessId: number }
+      | { readonly kind: 'sdk'; readonly executionId: string };
+  }> = [];
   const launches: Array<{ readonly agentSessionId: number; readonly options: unknown }> = [];
   const deletedPanes: number[] = [];
   const reads = [Effect.succeed(emptySurface)];
@@ -76,16 +81,18 @@ function spawnWith(
         Effect.sync(() => deletedPanes.push(input.paneId)),
     },
     agents: {
-      ensureActivePtyProcess: (agentSessionId: number, options: unknown) =>
+      ensureActiveExecution: (agentSessionId: number, options: unknown) =>
         Effect.sync(() => {
           launches.push({ agentSessionId, options });
-          return 42;
+          return { kind: 'pty' as const, ptyProcessId: 42 };
         }),
       requireTerminalMode: () => Effect.succeed(1),
       get: () => Effect.succeed({ cwd: '/repo' }),
       stopUnlessPlaced: (input: {
         readonly agentSessionId: number;
-        readonly ptyProcessId: number;
+        readonly execution:
+          | { readonly kind: 'pty'; readonly ptyProcessId: number }
+          | { readonly kind: 'sdk'; readonly executionId: string };
       }) =>
         Effect.sync(() => {
           decisions.push(input);
@@ -123,7 +130,9 @@ test("spawn launches the session's process with the model, effort and OpenCode o
 
 test('spawn asks the session domain to stop its process unless the session is placed', async () => {
   const { decisions } = await spawnWith({ kind: 'stopped' });
-  assert.deepEqual(decisions, [{ agentSessionId: 5, ptyProcessId: 42 }]);
+  assert.deepEqual(decisions, [
+    { agentSessionId: 5, execution: { kind: 'pty', ptyProcessId: 42 } },
+  ]);
 });
 
 test('an agent whose surface was closed while it launched is reported as stopped', async () => {
@@ -383,12 +392,16 @@ test('a controller change while admission waits refuses the send with interactio
   assert.deepEqual(world.writes, []);
 });
 
-test('a send to an agent not in terminal mode is refused before any admission read', async () => {
+test('a send to an agent in voice mode is refused before any admission read', async () => {
   const reads: number[] = [];
   const deps = {
     agents: {
-      requireTerminalMode: () =>
-        Effect.fail(new AgentSessionError('not_in_terminal_mode', 'refused: not_in_terminal_mode')),
+      sendPrompt: () =>
+        Effect.fail(
+          new AgentSessionError('agent_in_voice_mode', 'refused: agent_in_voice_mode', {
+            voiceMode: 'fluidcast',
+          }),
+        ),
     },
     observations: {
       terminalAdmission: () => Effect.sync(() => void reads.push(1)),
@@ -401,7 +414,7 @@ test('a send to an agent not in terminal mode is refused before any admission re
   );
   assert.ok(Result.isFailure(result));
   assert.ok(result.failure instanceof AgentSessionError);
-  assert.equal(result.failure.code, 'not_in_terminal_mode');
+  assert.equal(result.failure.code, 'agent_in_voice_mode');
   assert.deepEqual(reads, []);
 });
 
@@ -465,10 +478,10 @@ function slowStart(options: {
         }),
     },
     agents: {
-      ensureActivePtyProcess: () =>
+      ensureActiveExecution: () =>
         Effect.map(Clock.currentTimeMillis, (now) => {
           launchedAt = now;
-          return 42;
+          return { kind: 'pty' as const, ptyProcessId: 42, incarnation: 'pty:42' as const };
         }),
       requireTerminalMode: () => Effect.succeed(1),
       get: () => Effect.succeed({ id: 5, harness: 'claude', cwd: '/repo' }),
@@ -477,13 +490,40 @@ function slowStart(options: {
         _generation: number,
         use: (ptyProcessId: number) => Effect.Effect<A, E, R>,
       ) => use(42),
-      stopUnlessPlaced: (input: { readonly ptyProcessId: number }) =>
+      sendPrompt: (input: {
+        readonly agentSessionId: number;
+        readonly prompt: string;
+        readonly modifiers: HarnessPrompt['modifiers'];
+        readonly readyTimeoutMs?: number;
+      }) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          admitPrompt(
+            {
+              agents: deps.agents,
+              observations: deps.observations,
+              pty: deps.pty,
+            },
+            {
+              agentSessionId: input.agentSessionId,
+              generation: 1,
+              harness: 'claude',
+              cwd: '/repo',
+              prompt: { modifiers: input.modifiers, text: input.prompt },
+              deadline: now + (input.readyTimeoutMs ?? 30_000),
+            },
+          ),
+        ),
+      stopUnlessPlaced: (input: {
+        readonly execution:
+          | { readonly kind: 'pty'; readonly ptyProcessId: number }
+          | { readonly kind: 'sdk'; readonly executionId: string };
+      }) =>
         Effect.suspend(() => {
           if (deletedPanes.length === 0)
             return options.stallPlacement
               ? Effect.never
               : Effect.succeed({ kind: 'placed', surfaceId: 3, paneId: 7 });
-          stops.push(input.ptyProcessId);
+          if (input.execution.kind === 'pty') stops.push(input.execution.ptyProcessId);
           return Effect.succeed(options.stopAfterClose ?? { kind: 'stopped' });
         }),
     },
@@ -751,6 +791,68 @@ test("a PTY swapped behind the same generation is decided on its own evidence, n
   }
 });
 
+test('spawn launches and cleans up a GUI SDK execution via ActiveExecutionRef when its surface closes', async () => {
+  const decisions: Array<{
+    readonly agentSessionId: number;
+    readonly execution:
+      | { readonly kind: 'pty'; readonly ptyProcessId: number }
+      | { readonly kind: 'sdk'; readonly executionId: string };
+  }> = [];
+  const deps = {
+    surfaces: {
+      getSurfaceDetail: () => Effect.succeed(emptySurface),
+      startPane: () =>
+        Effect.succeed({
+          worktreeId: 1,
+          surfaceId: 3,
+          paneId: 7,
+          title: 'Claude',
+          agentSessionId: 5,
+          terminalSessionId: null,
+        }),
+      deleteSurfacePane: () => Effect.void,
+    },
+    agents: {
+      ensureActiveExecution: () =>
+        Effect.succeed({
+          kind: 'sdk' as const,
+          executionId: 'sdk-exec-9',
+          incarnation: 'sdk:sdk-exec-9' as const,
+        }),
+      stopUnlessPlaced: (input: {
+        readonly agentSessionId: number;
+        readonly execution:
+          | { readonly kind: 'pty'; readonly ptyProcessId: number }
+          | { readonly kind: 'sdk'; readonly executionId: string };
+      }) =>
+        Effect.sync(() => {
+          decisions.push(input);
+          return { kind: 'stopped' as const };
+        }),
+    },
+  } as unknown as AgentDeps;
+
+  const result = await Effect.runPromise(
+    Effect.result(
+      spawnAgentSession(deps, {
+        worktreeId: 1,
+        surfaceId: 3,
+        harness: 'claude',
+        prompt: { modifiers: [], text: 'Review in GUI.' },
+        onCreated: () => Effect.void,
+      }),
+    ),
+  );
+  assert.ok(Result.isFailure(result));
+  assert.deepEqual(decisions, [
+    {
+      agentSessionId: 5,
+      execution: { kind: 'sdk', executionId: 'sdk-exec-9', incarnation: 'sdk:sdk-exec-9' },
+    },
+  ]);
+  assert.match(String(result.failure), /execution sdk-exec-9 was stopped/);
+});
+
 test('sendAgentPrompt maps shared PromptAdmissionError to WorkflowOperationFailed with preserved code tokens', async () => {
   for (const [admission, expectedToken] of [
     [ready('working'), '(agent_busy)'],
@@ -764,6 +866,29 @@ test('sendAgentPrompt maps shared PromptAdmissionError to WorkflowOperationFaile
         ...world.deps.agents,
         requireTerminalMode: () => Effect.succeed(4),
         get: () => Effect.succeed({ id: 5, harness: 'claude', cwd: '/repo' }),
+        sendPrompt: (input: {
+          readonly agentSessionId: number;
+          readonly prompt: string;
+          readonly modifiers: HarnessPrompt['modifiers'];
+          readonly readyTimeoutMs?: number;
+        }) =>
+          Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            admitPrompt(
+              {
+                agents: world.deps.agents,
+                observations: world.deps.observations,
+                pty: world.deps.pty,
+              },
+              {
+                agentSessionId: input.agentSessionId,
+                generation: 4,
+                harness: 'claude',
+                cwd: '/repo',
+                prompt: { modifiers: input.modifiers, text: input.prompt },
+                deadline: now + (input.readyTimeoutMs ?? 30_000),
+              },
+            ),
+          ),
       },
     } as unknown as AgentDeps;
     const result = await onTestClock(

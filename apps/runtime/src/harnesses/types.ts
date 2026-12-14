@@ -38,7 +38,8 @@ export interface HarnessLaunchOptions {
 export type HarnessAdapterErrorCode =
   | 'unsupported_harness'
   | 'artifact_write_failed'
-  | 'invalid_launch_options';
+  | 'invalid_launch_options'
+  | 'sdk_start_timeout';
 
 /**
  * A harness launch could not be prepared. `code` is the reason the agent-session and surface API

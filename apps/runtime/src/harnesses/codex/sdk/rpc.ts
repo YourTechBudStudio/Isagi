@@ -1,7 +1,7 @@
 /**
- * JSON-RPC over an app-server transport: requests with IDs, notifications, and the server's own
- * requests, each answered at once with a decline or cancel so nothing waits on a human. The
- * app-server's framing has no `jsonrpc` field. Internal.
+ * JSON-RPC over an app-server transport: requests with IDs, notifications, and interactive
+ * server requests (falling back to `declineReply` for unhandled request methods).
+ * The app-server's framing has no `jsonrpc` field. Internal.
  */
 import { Cause, Data, Deferred, Effect, Queue, Stream, type Scope } from 'effect';
 
@@ -19,6 +19,17 @@ export class RpcFailure extends Data.TaggedError('RpcFailure')<{
 /** The process ended before answering. */
 export class RpcClosed extends Data.TaggedError('RpcClosed') {}
 
+export type ServerRequestReply =
+  | { readonly result: unknown }
+  | { readonly error: { readonly code: number; readonly message: string } };
+
+export interface ServerRequest {
+  readonly id: string | number;
+  readonly method: string;
+  readonly params: unknown;
+  readonly respond: (reply: ServerRequestReply) => Effect.Effect<void>;
+}
+
 export interface Rpc {
   readonly request: (
     method: string,
@@ -29,18 +40,13 @@ export interface Rpc {
   readonly notifications: Stream.Stream<Notification>;
 }
 
-/** Why Fluidcast declines: it runs unattended, so no human can answer. */
-const unattended = 'Fluidcast runs Codex unattended: no one can answer this request.';
+/** Why unhandled requests are declined. */
+const unattended = 'Isagi declined this Codex server request.';
 
 /**
- * The reply to a server request: the decline or cancel each request type expects, or an error
- * where its type has none. Every request is answered, so nothing waits on a human.
+ * Default reply to a server request when no interactive handler claims it.
  */
-export const declineReply = (
-  method: string,
-):
-  | { readonly result: unknown }
-  | { readonly error: { readonly code: number; readonly message: string } } => {
+export const declineReply = (method: string): ServerRequestReply => {
   switch (method) {
     case 'item/commandExecution/requestApproval':
     case 'item/fileChange/requestApproval':
@@ -57,7 +63,6 @@ export const declineReply = (
     case 'execCommandApproval':
       return { result: { decision: { denied: { rejection: unattended } } } };
     default:
-      // Permission grants, auth refresh, attestation and anything newer: no decline exists.
       return { error: { code: -32603, message: unattended } };
   }
 };
@@ -75,8 +80,19 @@ const parse = (line: string): Incoming | undefined => {
   }
 };
 
+export interface MakeRpcOptions {
+  /**
+   * Optional interactive server-request handler. Return `true` if claimed (the handler will call
+   * `req.respond(...)` asynchronously), or `false` to fall back to `declineReply`.
+   */
+  readonly onServerRequest?: (req: ServerRequest) => Effect.Effect<boolean>;
+}
+
 /** A JSON-RPC client over `transport` for the scope: its reader runs until the transport ends. */
-export const makeRpc = (transport: Transport): Effect.Effect<Rpc, never, Scope.Scope> =>
+export const makeRpc = (
+  transport: Transport,
+  options?: MakeRpcOptions,
+): Effect.Effect<Rpc, never, Scope.Scope> =>
   Effect.gen(function* () {
     const pending = new Map<
       number,
@@ -98,7 +114,29 @@ export const makeRpc = (transport: Transport): Effect.Effect<Rpc, never, Scope.S
           return Queue.offer(notifications, { method, params: message['params'] }).pipe(
             Effect.asVoid,
           );
-        return send({ id, ...declineReply(method) }).pipe(
+        const reqId = typeof id === 'string' || typeof id === 'number' ? id : String(id);
+        if (options?.onServerRequest) {
+          let replied = false;
+          const respond = (reply: ServerRequestReply) =>
+            Effect.suspend(() => {
+              if (replied) return Effect.void;
+              replied = true;
+              return send({ id: reqId, ...reply });
+            });
+          return options
+            .onServerRequest({ id: reqId, method, params: message['params'], respond })
+            .pipe(
+              Effect.flatMap((claimed) =>
+                claimed
+                  ? Effect.void
+                  : send({ id: reqId, ...declineReply(method) }).pipe(
+                      Effect.andThen(Effect.logWarning('Codex SDK worker server request declined')),
+                      Effect.annotateLogs({ method }),
+                    ),
+              ),
+            );
+        }
+        return send({ id: reqId, ...declineReply(method) }).pipe(
           Effect.andThen(Effect.logWarning('Codex SDK worker server request declined')),
           Effect.annotateLogs({ method }),
         );
@@ -166,19 +204,19 @@ const errorInfoOf = (data: unknown): unknown => {
     : undefined;
 };
 
-/** A `turn/start` refused because the running turn (a review or compaction) cannot be steered. */
+/** A `turn/start` or `turn/steer` refused because the running turn cannot be steered. */
 export const isNotSteerable = (error: RpcFailure | RpcClosed): boolean => {
   if (error._tag !== 'RpcFailure') return false;
   const info = errorInfoOf(error.data);
   return typeof info === 'object' && info !== null && 'activeTurnNotSteerable' in info;
 };
 
-/** Opens the conversation: `initialize`, then `initialized`. */
+/** Opens the conversation: `initialize` (with `experimentalApi: true`), then `initialized`. */
 export const initialize = (rpc: Rpc) =>
   rpc
     .request('initialize', {
-      clientInfo: { name: 'fluidcast', title: 'Fluidcast', version: '0.0.0' },
-      capabilities: null,
+      clientInfo: { name: 'isagi', title: 'Isagi', version: '0.0.0' },
+      capabilities: { experimentalApi: true, requestAttestation: false },
     })
     .pipe(Effect.andThen(rpc.notify('initialized')));
 

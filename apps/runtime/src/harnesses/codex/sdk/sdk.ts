@@ -3,16 +3,17 @@ import { nativeValue } from '../../native-ref.js';
 import { sdkObserver } from '../../observation/sdk-events.js';
 import { codexWorkerSource } from './worker.js';
 
-/** Voice: the Codex app-server worker with no hook `args` and no `thread`; recorded events are its only source. */
+/** Codex SDK driver (`openSession` + `sdkObserver`). */
 export const codexSdkDriver: SdkDriver = {
-  worker: (session, context) => {
+  protocolLabel: 'Codex App Server',
+  openSession: (session, context) => {
     const sessionId =
       context.resume._tag === 'Resume' ? nativeValue(context.resume.native) : undefined;
-    const factory = context.workers?.codex ?? codexWorkerSource;
-    // A bare name: the worker resolves `codex` on the environment's PATH when it launches.
-    return factory({
+    return codexWorkerSource({
       cwd: session.cwd,
       environment: context.environment,
+      initialSettings: context.initialSettings,
+      onQuotaObserved: context.onQuotaObserved,
       ...(sessionId === undefined ? {} : { sessionId }),
     });
   },

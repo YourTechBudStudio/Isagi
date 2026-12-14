@@ -157,6 +157,11 @@ export const agentHarnessSchema = Schema.Literals([
 /** The one harness roster. Every list of harnesses is derived from it, so adding a harness cannot miss a site. */
 export const agentHarnesses = agentHarnessSchema.literals;
 
+export const harnessInterfaceSchema = Schema.Literals(['terminal', 'gui']);
+
+/** Normalized approval-mode vocabulary shared by every SDK driver, safest first. */
+export const approvalModeIdSchema = Schema.Literals(['ask', 'auto-edit', 'auto', 'bypass']);
+
 // The reasons the runtime refuses to create a harness process. This is the single
 // canonical list; the PTY WebSocket error union, the session-launch rejection
 // reason, and the control-plane launch projection all compose it so the set can
@@ -193,9 +198,14 @@ const sessionProjectionFields = {
   lastSeenAt: Schema.NullOr(Schema.String),
 } as const;
 
+export const agentSessionSdkFaultSchema = Schema.Struct({
+  code: Schema.String,
+  detail: Schema.String,
+});
+
 /**
  * `generation` increases on every change of the agent's interaction record and never repeats
- * within one runtime; a restart returns every agent to terminal mode at generation 0.
+ * within one runtime; a restart returns every agent to its persisted interface mode at generation 0.
  * `fluidcast_failed` is a switch to Fluidcast that began cleanup but left no Fluidcast session
  * running.
  */
@@ -204,15 +214,26 @@ export const agentSessionInteractionSchema = Schema.Union([
     mode: Schema.Literal('terminal'),
     generation: nonNegativeInteger,
     fluidcast: Schema.Literals(['available', 'unavailable']),
+    guiSupported: Schema.Boolean,
+  }),
+  Schema.Struct({
+    mode: Schema.Literal('gui'),
+    generation: nonNegativeInteger,
+    fluidcast: Schema.Literals(['available', 'unavailable']),
+    executionId: Schema.NullOr(Schema.String),
+    executionState: Schema.Literals(['live', 'inactive', 'faulted']),
+    fault: Schema.NullOr(agentSessionSdkFaultSchema),
   }),
   Schema.Struct({
     mode: Schema.Literal('fluidcast'),
     generation: nonNegativeInteger,
     fluidcastSessionId: Schema.String,
+    returnInterface: harnessInterfaceSchema,
   }),
   Schema.Struct({
     mode: Schema.Literal('fluidcast_failed'),
     generation: nonNegativeInteger,
+    returnInterface: harnessInterfaceSchema,
     failure: fluidcastHandoffFailureSchema,
   }),
 ]);
@@ -537,6 +558,9 @@ export type AgentSessionRecoveryAction = typeof agentSessionRecoveryActionSchema
 export type PtyProcessBackend = typeof ptyProcessBackendSchema.Type;
 export type PtyProcessLogMode = typeof ptyProcessLogModeSchema.Type;
 export type AgentHarness = typeof agentHarnessSchema.Type;
+export type HarnessInterface = typeof harnessInterfaceSchema.Type;
+export type ApprovalModeId = typeof approvalModeIdSchema.Type;
+export type AgentSessionSdkFault = typeof agentSessionSdkFaultSchema.Type;
 export type HarnessLaunchBlockReason = typeof harnessLaunchBlockReasonSchema.Type;
 export type PaneSessionKind = typeof paneSessionKindSchema.Type;
 export type AgentSessionMetadata = typeof agentSessionMetadataSchema.Type;

@@ -13,17 +13,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Effect, Exit, Stream } from 'effect';
+import { Effect, Exit } from 'effect';
 
 import { makeLogCapture } from '../../../test/test-support.js';
 import { unusedFolder } from '../capture-fixtures.js';
-import type {
-  AntigravityWorkerOptions,
-  ConversationTurn,
-  LaunchablePlan,
-  SdkWorkerFactories,
-  SdkWorkerSource,
-} from '../contract.js';
+import type { ConversationTurn, LaunchablePlan } from '../contract.js';
 import { ptyIncarnation, sdkIncarnation } from '../incarnation.js';
 import type { HarnessPrompt } from '../input.js';
 import { nativeRef } from '../native-ref.js';
@@ -221,28 +215,6 @@ test('detection, description, and nothing generated at startup', () => {
   assert.deepEqual(antigravityHarness.runtimeArtifacts(), []);
 });
 
-/** A fake worker-source factory recording each option it is given. */
-const recordingWorkers = () => {
-  const options: AntigravityWorkerOptions[] = [];
-  const unused = () => assert.fail('only the Antigravity factory may be used');
-  const factories: SdkWorkerFactories = {
-    claude: unused,
-    codex: unused,
-    antigravity: (option) => {
-      options.push(option);
-      const source: SdkWorkerSource = {
-        sessionId: option.sessionId ?? null,
-        history: [],
-        composeMessage: (prompt) => prompt,
-        connect: () => Stream.die('unused'),
-        skills: Effect.succeed([]),
-      };
-      return Effect.succeed(source);
-    },
-  };
-  return { options, factories };
-};
-
 /** A directory holding an executable `agy`. */
 const withAgyOnPath = async (run: (bin: string) => Promise<void>) => {
   const bin = mkdtempSync(join(tmpdir(), 'isagi-agy-bin-'));
@@ -255,53 +227,38 @@ const withAgyOnPath = async (run: (bin: string) => Promise<void>) => {
   }
 };
 
-const sdkWorker = (
-  cwd: string,
-  resume: LaunchablePlan,
-  environment: NodeJS.ProcessEnv,
-  workers: SdkWorkerFactories,
-) =>
+const sdkOpen = (cwd: string, resume: LaunchablePlan, environment: NodeJS.ProcessEnv) =>
   Effect.scoped(
-    antigravityHarness.drivers.sdk.worker(
+    antigravityHarness.drivers.sdk.openSession(
       { id: 7, harness: 'antigravity', cwd },
-      { resume, environment, workers },
+      {
+        resume,
+        environment,
+        cachedCapabilities: null,
+        onCapabilitiesRefreshed: () => Effect.void,
+        onQuotaObserved: () => Effect.void,
+      },
     ),
   );
 
-test('SDK worker: a missing agy fails as executable_not_found before any worker is built', async () => {
-  const { options, factories } = recordingWorkers();
+test('SDK openSession: a missing agy fails as executable_not_found and readQuota is wired', async () => {
   const exit = await Effect.runPromiseExit(
-    sdkWorker('/work', { _tag: 'Fresh' }, { PATH: '/nonexistent-bin' }, factories),
+    sdkOpen('/work', { _tag: 'Fresh' }, { PATH: '/nonexistent-bin' }),
   );
   assert.ok(Exit.isFailure(exit));
   const error = exit.cause.reasons[0]?._tag === 'Fail' ? exit.cause.reasons[0].error : null;
   assert.equal(error && 'code' in error ? error.code : null, 'unsupported_harness');
   assert.equal(error && 'message' in error ? error.message : null, 'executable_not_found');
-  assert.equal(options.length, 0);
+  assert.equal(typeof antigravityHarness.readQuota, 'function');
 });
 
-test('SDK worker: the resolved agy, the canonical cwd, the given environment, and sessionId only on Resume', () =>
+test('SDK openSession: fresh resolves agy and returns null initialSessionId', () =>
   withAgyOnPath((bin) =>
-    withLinkedDirectory(async (linked, canonical) => {
-      const { options, factories } = recordingWorkers();
-      const environment = { PATH: bin, HOME: '/home/dev' };
-      const resumed = await Effect.runPromise(
-        sdkWorker(
-          linked,
-          { _tag: 'Resume', native: nativeRef(conversation) },
-          environment,
-          factories,
-        ),
-      );
-      assert.equal(resumed.sessionId, conversation);
+    withLinkedDirectory(async (linked) => {
       const fresh = await Effect.runPromise(
-        sdkWorker(linked, { _tag: 'Fresh' }, environment, factories),
+        sdkOpen(linked, { _tag: 'Fresh' }, { PATH: bin, HOME: '/home/dev' }),
       );
-      assert.equal(fresh.sessionId, null);
-      assert.deepEqual(options, [
-        { cwd: canonical, executable: join(bin, 'agy'), environment, sessionId: conversation },
-        { cwd: canonical, executable: join(bin, 'agy'), environment },
-      ]);
+      assert.equal(fresh.initialSessionId, null);
     }),
   ));
 

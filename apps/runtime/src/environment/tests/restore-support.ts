@@ -1,8 +1,14 @@
 import { eq } from 'drizzle-orm';
 import { Effect, Layer, Logger, References } from 'effect';
 
+import { ProcessTokens } from '../../access/index.js';
+import {
+  makeFakeFluidcastSessions,
+  type FakeFluidcastSessions,
+} from '../../controllers/fluidcast/testing.js';
+import { ControllerRegistry } from '../../controllers/registry/index.js';
+import { TerminalController } from '../../controllers/terminal/index.js';
 import { EditorContextService } from '../../editor/index.js';
-import { makeFakeFluidcastSessions, type FakeFluidcastSessions } from '../../fluidcast/testing.js';
 import {
   AgentObservations,
   AgentSessionArtifacts,
@@ -11,17 +17,22 @@ import {
 import {
   AgentObservationsWithInternalsLayerNoDeps,
   AllowAllHarnessControlPlaneLayer,
+  makeFakeLiveSdkSession,
   resumedIdForTest,
 } from '../../harnesses/testing.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { EntityLock } from '../../platform/locks/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
-import { PtyService } from '../../pty-processes/index.js';
-import type { LaunchPtyProcessInput } from '../../pty-processes/index.js';
+import {
+  LaunchEnvironment,
+  PtyService,
+  type LaunchPtyProcessInput,
+} from '../../pty-processes/index.js';
 import { ptyProcesses } from '../../pty-processes/tables.js';
 import { fakeTerminateMany } from '../../pty-processes/testing.js';
-import { AgentSessionInteraction } from '../agent-sessions/interaction.js';
+import { RuntimeConfig, type RuntimeConfigShape } from '../../runtime-config/index.js';
+import { defaultRuntimeConfig } from '../../runtime-config/testing.js';
 import { HarnessObservationTargetsLayerNoDeps } from '../agent-sessions/observation-targets.js';
 import { AgentSessionRepository } from '../agent-sessions/repository.js';
 import { AgentSessionService } from '../agent-sessions/service.js';
@@ -87,6 +98,14 @@ export interface SessionWorldOptions {
   readonly fluidcast?: FakeFluidcastSessions | undefined;
   /** Every agent session id a resume plan was asked for, in call order. */
   readonly resumePlans?: number[] | undefined;
+  /** Optional RuntimeConfig override (defaults to `defaultRuntimeConfig()`). */
+  readonly runtimeConfig?: RuntimeConfigShape | undefined;
+  /** Optional custom SDK session factory for GUI restore/launch tests. */
+  readonly sdkSession?:
+    | ((
+        input: Parameters<HarnessLaunchers['Service']['sdkSession']>[0],
+      ) => ReturnType<HarnessLaunchers['Service']['sdkSession']>)
+    | undefined;
 }
 
 /**
@@ -111,20 +130,40 @@ export function sessionWorldLayers(dataRoot: string, options: SessionWorldOption
     Effect.map(RuntimeDatabase, (db) => recordingPtyService(db, options)),
   ).pipe(Layer.provide(database));
 
-  const launchers = Layer.succeed(HarnessLaunchers, recordingLaunchers(options.harnessLaunches));
+  const launchers = Layer.succeed(
+    HarnessLaunchers,
+    recordingLaunchers(options.harnessLaunches, options.sdkSession),
+  );
+  const config = options.runtimeConfig ?? defaultRuntimeConfig;
+  const runtimeConfig = Layer.succeed(RuntimeConfig, {
+    get: Effect.succeed(config),
+    acceptHarnessPolicy: () => Effect.die('acceptHarnessPolicy is not used'),
+    updateHarnessInterface: () => Effect.succeed(config),
+    updateClientSettings: () => Effect.succeed(config),
+  });
+  const launchEnvironment = Layer.succeed(LaunchEnvironment, {
+    userEnvironment: process.env,
+    forProcess: () => Effect.succeed(process.env),
+  });
 
   // Off unless a test asks: restore and creation never switch an agent's controller.
   const fluidcast = (options.fluidcast ?? makeFakeFluidcastSessions({ availability: 'disabled' }))
     .layer;
-  const interaction = AgentSessionInteraction.layerNoDeps.pipe(Layer.provide(fluidcast));
+  const registry = ControllerRegistry.layerNoDeps.pipe(
+    Layer.provide(launchers),
+    Layer.provide(launchEnvironment),
+    Layer.provide(ProcessTokens.layer),
+    Layer.provide(events),
+  );
+  const terminalController = TerminalController.layerNoDeps.pipe(
+    Layer.provide(pty),
+    Layer.provide(launchers),
+  );
 
   // Real observation over the real records, so a launch asks the real resume plan.
   const realObservations = AgentObservationsWithInternalsLayerNoDeps.pipe(
     Layer.provide(
-      HarnessObservationTargetsLayerNoDeps.pipe(
-        Layer.provide(database),
-        Layer.provide(interaction),
-      ),
+      HarnessObservationTargetsLayerNoDeps.pipe(Layer.provide(database), Layer.provide(registry)),
     ),
     Layer.provide(artifacts),
     Layer.provide(events),
@@ -158,11 +197,12 @@ export function sessionWorldLayers(dataRoot: string, options: SessionWorldOption
   const agentService = AgentSessionService.layerNoDeps.pipe(
     Layer.provide(AllowAllHarnessControlPlaneLayer),
     Layer.provide(observations),
-    Layer.provide(interaction),
+    Layer.provide(registry),
     Layer.provide(fluidcast),
     Layer.provide(agentRepository),
     Layer.provide(pty),
-    Layer.provide(launchers),
+    Layer.provide(terminalController),
+    Layer.provide(runtimeConfig),
     Layer.provide(sessionLifecycle),
     Layer.provide(events),
   );
@@ -183,7 +223,7 @@ export function sessionWorldLayers(dataRoot: string, options: SessionWorldOption
     sessionLifecycle,
     surfaceRepository,
     agentService,
-    interaction,
+    registry,
     fluidcast,
     launchers,
     observations,
@@ -244,7 +284,7 @@ export function sessionCreationLayerFor(world: ReturnType<typeof sessionWorldLay
     Layer.provide(world.events),
     Layer.provide(Layer.succeed(EditorContextService, dyingEditorContextService)),
     Layer.provide(world.entityLock),
-    Layer.provide(world.interaction),
+    Layer.provide(world.registry),
     Layer.provide(world.fluidcast),
   );
   return Layer.mergeAll(
@@ -252,8 +292,8 @@ export function sessionCreationLayerFor(world: ReturnType<typeof sessionWorldLay
     world.artifacts,
     world.surfaceRepository,
     world.agentService,
-    // The same interaction the agent service and surfaces read, so a test can read its state.
-    world.interaction,
+    world.registry,
+    world.fluidcast,
     world.terminalService,
     surfaceService,
   );
@@ -346,7 +386,10 @@ export function recordingPtyService(
  * Launchers that record the resume plan each terminal launch was given and echo it into the arguments, so a test
  * can assert that a recorded identity reached both the plan and the resulting launch specification.
  */
-export function recordingLaunchers(launches: HarnessLaunchRecord[]): HarnessLaunchers['Service'] {
+export function recordingLaunchers(
+  launches: HarnessLaunchRecord[],
+  sdkSession?: SessionWorldOptions['sdkSession'],
+): HarnessLaunchers['Service'] {
   return {
     terminal: (input) =>
       Effect.sync(() => {
@@ -356,7 +399,15 @@ export function recordingLaunchers(launches: HarnessLaunchRecord[]): HarnessLaun
         return { command: 'pi', args, cwd: input.session.cwd };
       }),
     headless: () => Effect.die('headless launch is not used'),
-    sdkWorker: () => Effect.die('SDK workers are not used'),
+    sdkSession: (input) =>
+      sdkSession
+        ? sdkSession(input)
+        : makeFakeLiveSdkSession({
+            executionId: input.executionId,
+            harness: input.session.harness,
+          }).pipe(Effect.map((fake) => fake.session)),
+    readHarnessQuota: () => Effect.die('readHarnessQuota is not used'),
+    cachedCapabilities: () => Effect.succeed(null),
   } satisfies HarnessLaunchers['Service'];
 }
 

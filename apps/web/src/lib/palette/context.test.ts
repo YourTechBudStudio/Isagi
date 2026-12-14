@@ -204,7 +204,12 @@ function surfaceDetail(input: {
                   processIncarnation: 'pty:901',
                   statusReason: null,
                   recoveryAction: 'resume_existing',
-                  interaction: { mode: 'terminal', generation: 0, fluidcast: 'unavailable' },
+                  interaction: {
+                    mode: 'terminal',
+                    generation: 0,
+                    fluidcast: 'unavailable',
+                    guiSupported: false,
+                  },
                   newline: '\n',
                   diagnosticCode: null,
                   diagnosticDetail: null,

@@ -31,7 +31,12 @@ function agentSession(harness: AgentHarness): SurfacePaneSession {
       harnessSessionId: null,
       statusReason: null,
       recoveryAction: 'connect_existing',
-      interaction: { mode: 'terminal', generation: 0, fluidcast: 'unavailable' },
+      interaction: {
+        mode: 'terminal',
+        generation: 0,
+        fluidcast: 'unavailable',
+        guiSupported: false,
+      },
       newline: '\n',
       status: 'running',
       processIncarnation: 'pty:1',

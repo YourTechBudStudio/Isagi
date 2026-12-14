@@ -30,6 +30,7 @@ export const agentSessionRow = Effect.fnUntraced(function* (
     worktreeId: row.worktreeId,
     harness: row.harness,
     cwd: row.cwd,
+    interfaceMode: row.interfaceMode,
     activePtyProcessId: row.activePtyProcessId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

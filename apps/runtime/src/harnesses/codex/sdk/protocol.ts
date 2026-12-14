@@ -22,6 +22,15 @@ export const Item = Schema.Struct({
   content: maybe(Schema.Array(Schema.Unknown)),
   // agentMessage, plan
   text: maybe(Schema.String),
+  delivery: maybe(Schema.String),
+  questions: maybe(
+    Schema.Array(
+      Schema.Struct({
+        title: Schema.String,
+        options: maybe(Schema.Array(Schema.String)),
+      }),
+    ),
+  ),
   // commandExecution
   command: maybe(Schema.String),
   cwd: maybe(Schema.String),
@@ -95,12 +104,55 @@ const ThreadScoped = { threadId: Schema.String };
 const TurnNotification = Schema.Struct({
   ...ThreadScoped,
   turn: Schema.Struct({
+    id: maybe(Schema.String),
     status: Schema.String,
     error: maybe(Schema.Struct({ codexErrorInfo: Schema.optionalKey(Schema.Unknown) })),
   }),
 });
 
-const ItemNotification = Schema.Struct({ ...ThreadScoped, item: Schema.Unknown });
+const ItemNotification = Schema.Struct({
+  ...ThreadScoped,
+  turnId: maybe(Schema.String),
+  item: Schema.Unknown,
+});
+
+const AgentMessageDeltaNotification = Schema.Struct({
+  ...ThreadScoped,
+  delta: Schema.String,
+});
+
+const CommandOutputDeltaNotification = Schema.Struct({
+  ...ThreadScoped,
+  itemId: Schema.String,
+  delta: Schema.String,
+});
+
+const TokenUsageUpdatedNotification = Schema.Struct({
+  ...ThreadScoped,
+  tokenUsage: Schema.Struct({
+    last: maybe(
+      Schema.Struct({
+        totalTokens: Schema.Number,
+        inputTokens: maybe(Schema.Number),
+        cachedInputTokens: maybe(Schema.Number),
+        outputTokens: maybe(Schema.Number),
+      }),
+    ),
+    total: maybe(
+      Schema.Struct({
+        totalTokens: maybe(Schema.Number),
+        inputTokens: maybe(Schema.Number),
+        cachedInputTokens: maybe(Schema.Number),
+        outputTokens: maybe(Schema.Number),
+      }),
+    ),
+    modelContextWindow: maybe(Schema.Number),
+  }),
+});
+
+const ServerRequestResolvedNotification = Schema.Struct({
+  requestId: Schema.Union([Schema.String, Schema.Number]),
+});
 
 const StatusNotification = Schema.Struct({
   ...ThreadScoped,
@@ -127,10 +179,11 @@ export interface Notification {
 
 /** A server notification the tracker acts on, decoded. */
 export type Frame =
-  | { readonly _tag: 'TurnStarted'; readonly threadId: string }
+  | { readonly _tag: 'TurnStarted'; readonly threadId: string; readonly turnId: string | undefined }
   | {
       readonly _tag: 'TurnCompleted';
       readonly threadId: string;
+      readonly turnId: string | undefined;
       readonly status: string;
       /** The turn error's `codexErrorInfo`: a name, or an object keyed by the name. */
       readonly errorInfo: unknown;
@@ -138,8 +191,27 @@ export type Frame =
   | {
       readonly _tag: 'ItemStarted' | 'ItemCompleted';
       readonly threadId: string;
+      readonly turnId: string | undefined;
       readonly item: Item;
     }
+  | { readonly _tag: 'AgentMessageDelta'; readonly threadId: string; readonly delta: string }
+  | {
+      readonly _tag: 'CommandOutputDelta';
+      readonly threadId: string;
+      readonly itemId: string;
+      readonly delta: string;
+    }
+  | {
+      readonly _tag: 'TokenUsageUpdated';
+      readonly threadId: string;
+      readonly usedTokens: number;
+      readonly maxTokens: number;
+      readonly inputTokens: number | null;
+      readonly cachedTokens: number | null;
+      readonly outputTokens: number | null;
+      readonly cacheHitRate: number | null;
+    }
+  | { readonly _tag: 'ServerRequestResolved'; readonly requestId: string }
   | { readonly _tag: 'ThreadStatus'; readonly threadId: string; readonly status: string }
   | {
       readonly _tag: 'PlanUpdated';
@@ -148,7 +220,11 @@ export type Frame =
       readonly plan: ReadonlyArray<{ readonly step: string; readonly status: string }>;
     }
   /** The reset time of a usage window that is full, if any (the later one when both are). */
-  | { readonly _tag: 'RateLimits'; readonly fullResetsAt: number | undefined };
+  | {
+      readonly _tag: 'RateLimits';
+      readonly fullResetsAt: number | undefined;
+      readonly primaryResetsAt: number | null;
+    };
 
 const decode =
   <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
@@ -157,6 +233,10 @@ const decode =
 
 const decodeTurn = decode(TurnNotification);
 const decodeItem = decode(ItemNotification);
+const decodeAgentDelta = decode(AgentMessageDeltaNotification);
+const decodeCommandDelta = decode(CommandOutputDeltaNotification);
+const decodeTokenUsage = decode(TokenUsageUpdatedNotification);
+const decodeServerRequestResolved = decode(ServerRequestResolvedNotification);
 const decodeStatus = decode(StatusNotification);
 const decodePlan = decode(PlanNotification);
 const decodeRateLimits = decode(RateLimitsNotification);
@@ -183,7 +263,9 @@ export const frameOf = (method: string, params: unknown): Frame | undefined => {
   switch (method) {
     case 'turn/started': {
       const turn = decodeTurn(params);
-      return turn && { _tag: 'TurnStarted', threadId: turn.threadId };
+      return (
+        turn && { _tag: 'TurnStarted', threadId: turn.threadId, turnId: turn.turn.id ?? undefined }
+      );
     }
     case 'turn/completed': {
       const turn = decodeTurn(params);
@@ -191,6 +273,7 @@ export const frameOf = (method: string, params: unknown): Frame | undefined => {
         turn && {
           _tag: 'TurnCompleted',
           threadId: turn.threadId,
+          turnId: turn.turn.id ?? undefined,
           status: turn.turn.status,
           errorInfo: turn.turn.error?.codexErrorInfo,
         }
@@ -205,9 +288,50 @@ export const frameOf = (method: string, params: unknown): Frame | undefined => {
         item && {
           _tag: method === 'item/started' ? 'ItemStarted' : 'ItemCompleted',
           threadId: notification.threadId,
+          turnId: notification.turnId ?? undefined,
           item,
         }
       );
+    }
+    case 'item/agentMessage/delta': {
+      const d = decodeAgentDelta(params);
+      return d && { _tag: 'AgentMessageDelta', threadId: d.threadId, delta: d.delta };
+    }
+    case 'item/commandExecution/outputDelta': {
+      const d = decodeCommandDelta(params);
+      return (
+        d && {
+          _tag: 'CommandOutputDelta',
+          threadId: d.threadId,
+          itemId: d.itemId,
+          delta: d.delta,
+        }
+      );
+    }
+    case 'thread/tokenUsage/updated': {
+      const u = decodeTokenUsage(params);
+      if (!u || !u.tokenUsage.last) return undefined;
+      const usedTokens = u.tokenUsage.last.totalTokens;
+      const maxTokens = u.tokenUsage.modelContextWindow ?? 200_000;
+      const totalIn = u.tokenUsage.total?.inputTokens ?? u.tokenUsage.last.inputTokens ?? null;
+      const totalCached =
+        u.tokenUsage.total?.cachedInputTokens ?? u.tokenUsage.last.cachedInputTokens ?? null;
+      const cacheHitRate =
+        totalIn !== null && totalIn > 0 && totalCached !== null ? totalCached / totalIn : null;
+      return {
+        _tag: 'TokenUsageUpdated',
+        threadId: u.threadId,
+        usedTokens,
+        maxTokens,
+        inputTokens: u.tokenUsage.last.inputTokens ?? null,
+        cachedTokens: u.tokenUsage.last.cachedInputTokens ?? null,
+        outputTokens: u.tokenUsage.last.outputTokens ?? null,
+        cacheHitRate,
+      };
+    }
+    case 'serverRequest/resolved': {
+      const r = decodeServerRequestResolved(params);
+      return r && { _tag: 'ServerRequestResolved', requestId: String(r.requestId) };
     }
     case 'thread/status/changed': {
       const status = decodeStatus(params);
@@ -232,6 +356,7 @@ export const frameOf = (method: string, params: unknown): Frame | undefined => {
         limits && {
           _tag: 'RateLimits',
           fullResetsAt: fullResetsAt([limits.rateLimits.primary, limits.rateLimits.secondary]),
+          primaryResetsAt: limits.rateLimits.primary?.resetsAt ?? null,
         }
       );
     }
@@ -262,7 +387,9 @@ export const ThreadReadResponse = Schema.Struct({
 
 /** `thread/turns/list` response: one page of turns, oldest first when asked `asc`. Items: `itemOf`. */
 export const TurnsPage = Schema.Struct({
-  data: Schema.Array(Schema.Struct({ items: Schema.Array(Schema.Unknown) })),
+  data: Schema.Array(
+    Schema.Struct({ id: maybe(Schema.String), items: Schema.Array(Schema.Unknown) }),
+  ),
   nextCursor: maybe(Schema.String),
 });
 
@@ -271,7 +398,12 @@ export const SkillsListResponse = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({
       skills: Schema.Array(
-        Schema.Struct({ name: Schema.String, description: Schema.String, enabled: Schema.Boolean }),
+        Schema.Struct({
+          name: Schema.String,
+          description: Schema.String,
+          enabled: Schema.Boolean,
+          path: maybe(Schema.String),
+        }),
       ),
     }),
   ),

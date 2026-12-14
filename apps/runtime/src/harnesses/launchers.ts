@@ -1,30 +1,37 @@
 /**
- * `HarnessLaunchers` (program design §10): the one way other modules start a harness. It hands each launch to the
- * harness's own driver and never exposes the `Harness` value. It must not depend on `AgentObservations`: Fluidcast
- * depends on this service, and observation reaches Fluidcast through its targets port, so that dependency would be a
- * layer cycle. SDK capture losses therefore travel as internal events.
+ * `HarnessLaunchers`: the one way other modules start a harness or read harness quotas/capabilities.
+ * It hands each launch to the harness's own driver and never exposes the `Harness` value. It must
+ * not depend on `AgentObservations`: controllers depend on this service, and observation reaches
+ * live executions through its targets port, so that dependency would be a layer cycle. SDK capture
+ * losses therefore travel as internal events.
  */
-import type { Worker } from '@yourtechbudstudio/fluidcast-tool-agent';
 import { Clock, Context, Effect, Layer, type Scope } from 'effect';
 
-import type { AgentHarness } from '@isagi/shared/contracts';
+import type { AgentHarness, ApprovalModeId, HarnessQuotaSnapshot } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../platform/diagnostics/index.js';
 import { InternalEvents } from '../platform/events/index.js';
 import { DataDirectory } from '../platform/persistence/index.js';
 import type { LaunchPtyProcessInput } from '../pty-processes/index.js';
 import { prepareHarnessIntegrationArtifacts } from './artifacts.js';
-import type {
-  HeadlessLaunchContext,
-  LaunchablePlan,
-  ObservedSession,
-  SdkWorkerFactories,
+import {
+  QuotaUnavailable,
+  type HeadlessLaunchContext,
+  type LaunchablePlan,
+  type ObservedSession,
 } from './contract.js';
+import { launchSettings, readChosenSettings } from './drivers/sdk/chosen-settings.js';
+import {
+  HarnessCapabilitiesCache,
+  makeLiveSdkSession,
+  type HarnessCapabilities,
+  type LiveSdkSession,
+  type WorkerSetupError,
+} from './drivers/sdk/index.js';
 import { harnessEnvForProcess } from './env.js';
 import { AgentSessionArtifacts } from './ledger.js';
-import { recordSdkEvents } from './observation/sdk-recorder.js';
+import { createSdkEventRecorder } from './observation/sdk-recorder.js';
 import { implementation } from './roster.js';
-import { makeLiveWorker, type WorkerSetupError } from './sdk/index.js';
 import { HarnessAdapterError, type HarnessLaunchOptions } from './types.js';
 
 const unavailable = (harness: AgentHarness) =>
@@ -37,6 +44,7 @@ const make = Effect.gen(function* () {
   const directory = yield* DataDirectory;
   const artifacts = yield* AgentSessionArtifacts;
   const events = yield* InternalEvents;
+  const capabilitiesCache = yield* HarnessCapabilitiesCache;
   const dataRoot = directory.paths.root;
   yield* prepareHarnessIntegrationArtifacts(dataRoot);
 
@@ -62,16 +70,28 @@ const make = Effect.gen(function* () {
       if (harness === null) return yield* unavailable(input.harness);
       return yield* harness.headless.launch(input);
     }),
-    sdkWorker: Effect.fn('HarnessLaunchers.sdkWorker')(function* (input) {
+    sdkSession: Effect.fn('HarnessLaunchers.sdkSession')(function* (input) {
       const sdk = implementation(input.session.harness)?.drivers.sdk;
       if (sdk === undefined) return yield* unavailable(input.session.harness);
-      const source = yield* sdk.worker(input.session, {
+      const cached = yield* capabilitiesCache.get(input.session.harness);
+      const onCapabilitiesRefreshed = (caps: HarnessCapabilities) => capabilitiesCache.set(caps);
+      const paths = artifacts.paths({ agentSessionId: input.session.id });
+      const chosenSettings = readChosenSettings(paths.chosenSettingsPath);
+      const initialSettings = launchSettings(input.initialSettings ?? {}, chosenSettings);
+      const source = yield* sdk.openSession(input.session, {
         resume: input.resume,
         environment: input.environment,
-        workers: input.workers,
+        initialSettings,
+        cachedCapabilities: cached,
+        onCapabilitiesRefreshed,
+        onQuotaObserved: (ev) =>
+          events.publish({
+            type: 'harness_quota_observed',
+            harness: ev.harness,
+            rejected: ev.rejected,
+            resetsAt: ev.resetsAt,
+          }),
       });
-      // The recorder appends into the session folder, so it must exist; a failure here only degrades recording,
-      // which the recorder then reports as losses. Voice never refuses to start over it.
       const folder = yield* artifacts
         .prepareProcessArtifacts({ agentSessionId: input.session.id })
         .pipe(
@@ -83,28 +103,53 @@ const make = Effect.gen(function* () {
                 code: error.code,
                 cause: describeOperationalCause(error.cause),
               }),
-              Effect.as(artifacts.paths({ agentSessionId: input.session.id })),
+              Effect.as(paths),
             ),
           ),
         );
-      return yield* makeLiveWorker({
-        ...source,
-        connect: recordSdkEvents(source.connect, {
-          agentSessionId: input.session.id,
-          sdkExecutionId: input.executionId,
-          recordPath: folder.sdkEventsPath,
-          now,
-          publish: events.publish,
-        }),
+      const recorder = createSdkEventRecorder({
+        agentSessionId: input.session.id,
+        sdkExecutionId: input.executionId,
+        recordPath: folder.sdkEventsPath,
+        now,
+        publish: events.publish,
+      });
+      yield* Effect.addFinalizer(() => recorder.flushPendingGap);
+      return yield* makeLiveSdkSession({
+        executionId: input.executionId,
+        harness: input.session.harness,
+        source,
+        cachedCapabilities: cached,
+        initialSettings,
+        approvedPlanPath: folder.approvedPlanPath,
+        chosenSettingsPath: folder.chosenSettingsPath,
+        chosenSettings,
+        transcriptMarksPath: folder.transcriptMarksPath,
+        onCapabilitiesRefreshed,
+        onEvent: recorder.record,
       });
     }),
+    readHarnessQuota: Effect.fn('HarnessLaunchers.readHarnessQuota')(function* (
+      harness: AgentHarness,
+      environment: NodeJS.ProcessEnv,
+    ) {
+      const reader = implementation(harness)?.readQuota;
+      if (reader === undefined) {
+        return yield* new QuotaUnavailable({
+          harness,
+          reason: 'unsupported',
+          diagnostic: `Quota probing is not supported for ${harness}.`,
+        });
+      }
+      return yield* reader(environment);
+    }),
+    cachedCapabilities: (harness) => capabilitiesCache.get(harness),
   });
 });
 
 export class HarnessLaunchers extends Context.Service<
   HarnessLaunchers,
   {
-    /** A terminal launch envelope for `resume`, which the caller decided with `AgentObservations.resumePlan`. */
     readonly terminal: (input: {
       readonly session: ObservedSession;
       readonly resume: LaunchablePlan;
@@ -113,23 +158,40 @@ export class HarnessLaunchers extends Context.Service<
     readonly headless: (
       input: HeadlessLaunchContext & { readonly harness: AgentHarness },
     ) => Effect.Effect<LaunchPtyProcessInput, HarnessAdapterError>;
-    /**
-     * The harness's live Fluidcast `Worker`, built in the caller's scope with its raw connection
-     * events recorded to `sdk-events.jsonl`.
-     */
-    readonly sdkWorker: (input: {
+    readonly sdkSession: (input: {
       readonly session: ObservedSession;
       readonly executionId: string;
       readonly resume: LaunchablePlan;
-      /** The process-token environment; no `ISAGI_*` hook variables. */
+      /** The process-token environment only; no `ISAGI_*` hook variables. */
       readonly environment: NodeJS.ProcessEnv;
-      /** Optional test-seam overrides; production omits this so each driver uses its own worker. */
-      readonly workers?: SdkWorkerFactories | undefined;
-    }) => Effect.Effect<Worker, HarnessAdapterError | WorkerSetupError, Scope.Scope>;
+      /**
+       * `model` and `effort` are explicit launch options and win over what the person chose for the
+       * session (`gui-settings.json`); `approvalMode` is the harness default from config, which a
+       * chosen mode overrides.
+       */
+      readonly initialSettings?:
+        | {
+            readonly model?: string | undefined;
+            readonly effort?: string | undefined;
+            readonly approvalMode?: ApprovalModeId | null | undefined;
+          }
+        | undefined;
+    }) => Effect.Effect<LiveSdkSession, HarnessAdapterError | WorkerSetupError, Scope.Scope>;
+    readonly readHarnessQuota: (
+      harness: AgentHarness,
+      environment: NodeJS.ProcessEnv,
+    ) => Effect.Effect<HarnessQuotaSnapshot, QuotaUnavailable>;
+    readonly cachedCapabilities: (
+      harness: AgentHarness,
+    ) => Effect.Effect<HarnessCapabilities | null>;
   }
 >()('isagi/runtime/harnesses/HarnessLaunchers') {
   static readonly layerNoDeps = Layer.effect(HarnessLaunchers, make);
   static readonly layer = HarnessLaunchers.layerNoDeps.pipe(
-    Layer.provide([AgentSessionArtifacts.layer, InternalEvents.layer]),
+    Layer.provide([
+      AgentSessionArtifacts.layer,
+      InternalEvents.layer,
+      HarnessCapabilitiesCache.layer,
+    ]),
   );
 }

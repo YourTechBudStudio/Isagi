@@ -1,6 +1,6 @@
 import type { Readable } from 'node:stream';
 
-import { Cause, Clock, Duration, Effect, Exit } from 'effect';
+import { Cause, Clock, Duration, Effect, Exit, SchemaAST } from 'effect';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import type { ApiRouteContext } from './errors.js';
@@ -165,22 +165,75 @@ function withRequestDiagnostics<A, R>(
 }
 
 /**
- * Numeric-looking path and query values arrive as strings; schemas declare them as numbers.
+ * Path and query values arrive as strings; a schema that declares a field as a number gets a digit-only value as a
+ * number. Only fields whose encoded type accepts a number and not a string are coerced, so a string field (a Codex
+ * approval request id `0`, a command named `2048`) reaches its schema as the string it is.
  *
- * Only top-level string entries are coerced, so a repeated query parameter — which Fastify hands
- * over as an array — passes through untouched and is normalised by its own schema instead.
+ * Only top-level string entries are coerced, so a repeated query parameter — which Fastify hands over as an array —
+ * passes through untouched and is normalised by its own schema instead.
  */
-export function coerceRouteParams(params: unknown) {
-  if (!params || typeof params !== 'object') {
+export function coerceRouteParams(
+  schema: { readonly ast: SchemaAST.AST } | undefined,
+  params: unknown,
+) {
+  if (!params || typeof params !== 'object' || schema === undefined) {
+    return params;
+  }
+  const numericKeys = numericFieldsOf(schema.ast);
+  if (numericKeys.size === 0) {
     return params;
   }
 
   return Object.fromEntries(
     Object.entries(params).map(([key, value]) => {
-      const numeric = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+      const numeric =
+        numericKeys.has(key) && typeof value === 'string' && /^\d+$/.test(value)
+          ? Number(value)
+          : value;
       return [key, numeric];
     }),
   );
+}
+
+const numericFieldsCache = new WeakMap<SchemaAST.AST, ReadonlySet<string>>();
+
+/** The field names a params or query struct (or a union of structs) declares as numbers on the wire. */
+function numericFieldsOf(ast: SchemaAST.AST): ReadonlySet<string> {
+  const cached = numericFieldsCache.get(ast);
+  if (cached) {
+    return cached;
+  }
+  const keys = new Set<string>();
+  const collect = (node: SchemaAST.AST) => {
+    if (SchemaAST.isUnion(node)) {
+      node.types.forEach(collect);
+    } else if (SchemaAST.isObjects(node)) {
+      for (const property of node.propertySignatures) {
+        if (typeof property.name === 'string' && acceptsNumberOnly(property.type)) {
+          keys.add(property.name);
+        }
+      }
+    }
+  };
+  collect(SchemaAST.toEncoded(ast));
+  numericFieldsCache.set(ast, keys);
+  return keys;
+}
+
+function acceptsNumberOnly(ast: SchemaAST.AST) {
+  return accepts(ast, 'number') && !accepts(ast, 'string');
+}
+
+function accepts(ast: SchemaAST.AST, kind: 'number' | 'string'): boolean {
+  if (SchemaAST.isUnion(ast)) {
+    return ast.types.some((member) => accepts(member, kind));
+  }
+  if (SchemaAST.isLiteral(ast)) {
+    return typeof ast.literal === kind;
+  }
+  return kind === 'number'
+    ? SchemaAST.isNumber(ast)
+    : SchemaAST.isString(ast) || SchemaAST.isTemplateLiteral(ast);
 }
 
 interface RequestInterrupt {

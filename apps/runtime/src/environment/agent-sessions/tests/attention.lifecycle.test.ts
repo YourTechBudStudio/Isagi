@@ -592,8 +592,15 @@ test('voice attention follows the worker status: idle waits on you only once a t
     ({
       mode: 'fluidcast',
       generation: 1,
+      returnInterface: 'terminal',
       fluidcastSessionId: 'fc-1',
       since: '2026-11-29T21:00:00.000Z',
+      hosted: {
+        status: 'live',
+        executionId: 'exec-1',
+        since: '2026-11-29T21:00:00.000Z',
+        session: {},
+      },
       worker: { state: 'live', status },
     }) as unknown as Parameters<typeof deriveAgentSessionAttention>[1];
   const view = (conversationHasTurn: boolean) =>

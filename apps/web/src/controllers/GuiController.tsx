@@ -1,0 +1,407 @@
+import { useAtomValue } from '@effect/atom-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
+import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
+
+import { PaneActionCluster } from '../components/PaneActionCluster.js';
+import { chatScreenCopy } from '../copy/index.js';
+import {
+  paneScreenAttention,
+  paneScreenFor,
+  type GuiPaneScreenKind,
+} from '../lib/chat/lifecycle.js';
+import type { ChatState } from '../lib/chat/reducer.js';
+import { useChatVerbosity } from '../lib/client-settings/queries.js';
+import {
+  interactionOrigin,
+  setPaneInteraction,
+  useInteractionSwitchPending,
+} from '../lib/fluidcast/commits.js';
+import { harnessLabel } from '../lib/harness-labels.js';
+import { useAppRun } from '../lib/state/registry.js';
+import { usePaneFocusTarget } from '../lib/workspace/activation.js';
+import { attentionForPane, attentionSourcesAtom } from '../lib/workspace/attention.js';
+import { formatRuntimeError } from '../lib/workspace/runtime-data.js';
+import { paneToolIconId } from '../lib/workspace/surface-presentation.js';
+import type { AttentionState } from '../lib/workspace/types.js';
+import { useAgentPaneLeadingActions } from '../routes/workspace/agentPaneActions.js';
+import { PaneFrame } from '../routes/workspace/PaneFrame.js';
+import { usePaneChromeActions } from '../routes/workspace/usePaneChromeActions.js';
+import { usePaneMenu } from '../routes/workspace/usePaneMenu.js';
+import { ComposerControls } from './gui/ComposerControls.js';
+import { GlowingDeck } from './gui/GlowingDeck.js';
+import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
+import { InteractionShelf } from './gui/InteractionShelf.js';
+import { OverviewPopover } from './gui/OverviewPopover.js';
+import { PlanReader } from './gui/PlanReader.js';
+import { PlanStrip } from './gui/PlanStrip.js';
+import { RightSidebar } from './gui/RightSidebar.js';
+import { buildModeOption, shelfKeyboardHome } from './gui/shelf-model.js';
+import { useSidebarResize } from './gui/sidebar-resize.js';
+import { SpawnRow } from './gui/SpawnRow.js';
+import { TranscriptStream } from './gui/TranscriptStream.js';
+import { useGuiActivity } from './gui/useGuiActivity.js';
+import { useGuiSession } from './gui/useGuiSession.js';
+import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
+
+export type GuiAgentSession = AgentSessionMetadata & {
+  readonly interaction: Extract<AgentSessionMetadata['interaction'], { readonly mode: 'gui' }>;
+};
+
+/** At or below this width the pane takes its narrow layout (cluster lifted clear of the deck). */
+const narrowPaneWidth = 540;
+
+/** How many tool calls the main thread has started: each new one fires a sweep around the deck. */
+function toolStarts(chat: ChatState): number {
+  let count = 0;
+  for (const entry of chat.session?.history ?? []) {
+    if (entry._tag === 'toolCall' && entry.parentToolUseId === null) count += 1;
+  }
+  return count;
+}
+
+function useNarrow(element: React.RefObject<HTMLElement | null>): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const node = element.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setNarrow(entry.contentRect.width <= narrowPaneWidth);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [element]);
+  return narrow;
+}
+
+/** Keeps the transcript pinned to the bottom while new content arrives, unless the user scrolled up. */
+function useStickToBottom(revision: number, outboxLength: number) {
+  const scroll = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const onScroll = useCallback(() => {
+    const node = scroll.current;
+    if (!node) return;
+    pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+  }, []);
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (node && pinned.current) node.scrollTop = node.scrollHeight;
+  }, [revision, outboxLength]);
+  return { scroll, onScroll };
+}
+
+/**
+ * An agent pane in the Chat UI: the hosted SDK session drawn as the Editorial Terminal transcript
+ * over the Glowing Deck composer. While the pane cannot talk to its agent, one `GuiPaneScreen`
+ * replaces both, and the pane header says why; while live, the header is the runtime's own
+ * attention. Never mounts a terminal.
+ */
+export function GuiController({
+  pane,
+  surface,
+  agentSession,
+  focused,
+  onFocus,
+}: {
+  readonly pane: SurfacePane;
+  readonly surface: SurfaceDetail;
+  readonly agentSession: GuiAgentSession;
+  readonly focused: boolean;
+  readonly onFocus: () => void;
+}) {
+  const shellRef = useRef<HTMLElement>(null);
+  const run = useAppRun();
+  const chrome = usePaneChromeActions({
+    worktreeId: surface.worktreeId,
+    surfaceId: surface.id,
+    paneId: pane.id,
+  });
+  const withPaneMenu = usePaneMenu(chrome, true);
+  const leadingActions = useAgentPaneLeadingActions(pane.id, agentSession.interaction, chrome);
+  const switchPending = useInteractionSwitchPending(pane.id);
+  const verbosity = useChatVerbosity();
+  const selectPaneAttention = useCallback(
+    (sourcesByKey: Parameters<typeof attentionForPane>[0]) =>
+      attentionForPane(sourcesByKey, pane.id),
+    [pane.id],
+  );
+  const runtimeAttention = useAtomValue(attentionSourcesAtom, selectPaneAttention);
+  // A waiting request's shelf while the composer is empty, else the composer when live, else the
+  // pane itself; focus already inside the pane stays where it is.
+  const focusShell = useCallback(() => {
+    const shell = shellRef.current;
+    if (!shell || shell.contains(document.activeElement)) return;
+    const input = shell.querySelector<HTMLTextAreaElement>('.prompt-ta');
+    (shelfKeyboardHome(shell) ?? input ?? shell).focus({ preventScroll: true });
+  }, []);
+  usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
+
+  const { interaction } = agentSession;
+  const session = useGuiSession(agentSession.id, {
+    executionState: interaction.executionState,
+    executionId: interaction.executionId,
+    fault: interaction.fault,
+  });
+  const splitRef = useRef<HTMLDivElement>(null);
+  const narrow = useNarrow(splitRef);
+  const { scroll, onScroll } = useStickToBottom(session.chat.revision, session.outbox.length);
+  const sweep = useMemo(() => toolStarts(session.chat), [session.chat]);
+  const [screenError, setScreenError] = useState<string | null>(null);
+  const [screenPending, setScreenPending] = useState<'reconnect' | 'terminal' | null>(null);
+
+  const harnessName = harnessLabel(agentSession.harness);
+  const screen = paneScreenFor(session.lifecycle);
+  const chatSession = session.chat.session;
+  const answer = useInteractionAnswer(
+    chatSession?.activeInteraction?.requestId ?? null,
+    session.respond,
+  );
+  const activity = useGuiActivity({
+    agentSessionId: agentSession.id,
+    answer,
+    chatSession,
+    narrow,
+    focused,
+    paneRef: shellRef,
+  });
+  const sidebar = useSidebarResize(splitRef);
+  // A snapshot must land before the chat draws; until then, a quiet screen of the right kind.
+  const shown: GuiPaneScreenKind | 'blank' | null =
+    screen === null && chatSession === null ? 'blank' : screen;
+  const attention: AttentionState =
+    shown === null || shown === 'blank' ? runtimeAttention : paneScreenAttention(shown);
+  const statusLabel =
+    shown === 'starting'
+      ? chatScreenCopy.starting.status
+      : shown === 'relaunching'
+        ? chatScreenCopy.relaunching.status
+        : shown === 'reconnecting'
+          ? chatScreenCopy.reconnecting.status
+          : shown === 'faulted'
+            ? chatScreenCopy.faulted.status
+            : (chatSession?.capabilities.protocolLabel ?? '');
+
+  const switchToTerminal = () => {
+    setScreenPending('terminal');
+    setScreenError(null);
+    run(
+      setPaneInteraction({
+        surfaceId: surface.id,
+        paneId: pane.id,
+        agentSessionId: agentSession.id,
+        mode: 'terminal',
+        from: interactionOrigin(agentSession),
+      }),
+    )
+      .catch((error: unknown) => setScreenError(formatRuntimeError(error)))
+      .finally(() => setScreenPending(null));
+  };
+  const reconnect = () => {
+    setScreenError(null);
+    session.reconnect();
+  };
+  useEffect(() => {
+    if (session.lifecycle.phase !== 'faulted') setScreenPending(null);
+  }, [session.lifecycle.phase]);
+
+  const rootData = {
+    'data-verbosity': verbosity,
+    'data-narrow': narrow ? 'true' : 'false',
+    'data-state': attention === 'working' || attention === 'waiting' ? attention : 'idle',
+  } as const;
+
+  return (
+    <PaneFrame
+      sectionRef={shellRef}
+      title={pane.title}
+      tool={paneToolIconId(pane.session)}
+      attention={attention}
+      statusLabel={statusLabel}
+      focused={focused}
+      errored={shown === 'faulted'}
+      locked={chrome.locked}
+      onFocus={onFocus}
+      withPaneMenu={withPaneMenu}
+      rootClassName="gui-pane"
+      rootData={rootData}
+      cluster={
+        <PaneActionCluster
+          onSplitRight={chrome.onSplitRight}
+          onSplitDown={chrome.onSplitDown}
+          onDelete={() => chrome.onDelete('pane')}
+          disabled={chrome.locked}
+          deletePending={chrome.clusterDeletePending}
+          leadingActions={leadingActions}
+        />
+      }
+    >
+      {withPaneMenu(
+        <div
+          ref={splitRef}
+          className={`pane-split ${sidebar.resizing ? 'resizing' : ''}`}
+          data-side={
+            activity.activeSpawn !== null && chatSession !== null && shown === null
+              ? 'open'
+              : 'closed'
+          }
+        >
+          <div className="chat-body">
+            {shown === 'blank' ? null : shown !== null ? (
+              <GuiPaneScreen
+                key={shown}
+                screen={shown}
+                harnessName={harnessName}
+                draft={session.draft}
+                outbox={session.outbox}
+                attempt={
+                  session.lifecycle.phase === 'reconnecting' ? session.lifecycle.attempt : undefined
+                }
+                retryAt={
+                  session.lifecycle.phase === 'reconnecting' ? session.lifecycle.retryAt : null
+                }
+                diagnostic={
+                  session.lifecycle.phase === 'faulted'
+                    ? { code: session.lifecycle.code, detail: session.lifecycle.diagnostic }
+                    : null
+                }
+                error={screenError}
+                pending={screenPending}
+                disabled={chrome.locked || switchPending}
+                onReconnect={reconnect}
+                onSwitchToTerminal={switchToTerminal}
+                onRetryNow={session.retryNow}
+                onKeepAsDraft={session.keepAsDraft}
+              />
+            ) : chatSession !== null ? (
+              <>
+                <OverviewPopover
+                  open={activity.overviewOpen}
+                  spawns={chatSession.spawns}
+                  activeId={activity.activeSpawn?.id ?? null}
+                  onToggle={activity.setOverviewOpen}
+                  onOpenSpawn={activity.openSpawn}
+                />
+                <div ref={scroll} className="chat-scroll" onScroll={onScroll}>
+                  <div className="measure">
+                    <TranscriptStream
+                      state={session.chat}
+                      harness={agentSession.harness}
+                      harnessName={harnessName}
+                      outbox={session.outbox}
+                      onKeepAsDraft={session.keepAsDraft}
+                      renderSpawn={(spawnId) => (
+                        <SpawnRow
+                          spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}
+                          selected={activity.activeSpawn?.id === spawnId}
+                          onOpen={activity.openSpawn}
+                        />
+                      )}
+                    />
+                    {session.settingsError !== null ? (
+                      <div className="gutter note-row" role="alert">
+                        <span className="g-dot note-warn">!</span>
+                        <span className="note-text note-warn">{session.settingsError}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <GlowingDeck
+                  harnessName={harnessName}
+                  skills={chatSession.capabilities.skills}
+                  supportsSteer={chatSession.capabilities.supportsSteer}
+                  supportsImages={chatSession.capabilities.supportsImages}
+                  planSupported={chatSession.capabilities.plan.supported}
+                  busy={chatSession.busy}
+                  waiting={chatSession.activeInteraction?.kind ?? null}
+                  plan={chatSession.settings.plan}
+                  draft={session.draft}
+                  onDraft={session.updateDraft}
+                  onSend={session.send}
+                  onLocalCommand={(command) => {
+                    if (command === 'plan') {
+                      const settings = chatSession.settings;
+                      session.updateSettings({ plan: !(settings.pendingPlan ?? settings.plan) });
+                    } else session.localCard(command);
+                  }}
+                  onAddFiles={session.addFiles}
+                  onRemoveAttachment={session.removeAttachment}
+                  sweep={sweep}
+                  shelf={
+                    <InteractionShelf
+                      interaction={chatSession.activeInteraction}
+                      capabilities={chatSession.capabilities}
+                      paneRef={shellRef}
+                      focused={focused && !activity.reader.open}
+                      answer={answer}
+                      onOpenPlan={activity.openPlan}
+                      onRequestChanges={activity.focusComposer}
+                    />
+                  }
+                  strip={
+                    chatSession.approvedPlan !== null &&
+                    chatSession.activeInteraction?.kind !== 'plan' ? (
+                      <PlanStrip
+                        key={chatSession.approvedPlan.version}
+                        harnessName={harnessName}
+                        title={chatSession.approvedPlan.title}
+                        modeLabel={
+                          buildModeOption(
+                            chatSession.capabilities,
+                            chatSession.approvedPlan.buildMode,
+                          ).label
+                        }
+                        version={chatSession.approvedPlan.version}
+                        session={chatSession}
+                        onOpen={activity.openApprovedPlan}
+                      />
+                    ) : null
+                  }
+                  controls={
+                    <ComposerControls
+                      harnessName={harnessName}
+                      capabilities={chatSession.capabilities}
+                      settings={chatSession.settings}
+                      context={chatSession.context}
+                      sessionCostUsd={chatSession.sessionCostUsd}
+                      cacheHitRate={chatSession.cacheHitRate}
+                      busy={chatSession.busy}
+                      disabled={chrome.locked || switchPending}
+                      onModel={(model) => session.updateSettings({ model })}
+                      onEffort={(effort) => session.updateSettings({ effort })}
+                      onApprovalMode={(approvalMode) => session.updateSettings({ approvalMode })}
+                      onPlan={(plan) => session.updateSettings({ plan })}
+                    />
+                  }
+                />
+                <PlanReader
+                  open={activity.reader.open}
+                  plan={activity.reader.plan}
+                  startAt={activity.reader.at}
+                  harnessName={harnessName}
+                  focused={focused}
+                  mode={activity.reader.mode}
+                  onClose={activity.closePlan}
+                />
+              </>
+            ) : null}
+          </div>
+          {chatSession !== null && shown === null ? (
+            <RightSidebar
+              spawn={activity.activeSpawn}
+              chat={session.chat}
+              session={chatSession}
+              harness={agentSession.harness}
+              harnessName={harnessName}
+              width={sidebar.width}
+              resize={sidebar.handlers}
+              onClose={activity.closeSpawn}
+              messageSpawn={session.messageSpawn}
+              stopSpawn={session.stopSpawn}
+              readAgentTranscript={session.readAgentTranscript}
+            />
+          ) : null}
+        </div>,
+      )}
+    </PaneFrame>
+  );
+}

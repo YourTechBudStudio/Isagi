@@ -52,14 +52,14 @@ export class WebUiDocumentUnavailable extends Data.TaggedError('WebUiDocumentUna
 
 /**
  * The checked web root and its document loader. Each document request reads `index.html` from disk and renders it
- * with the runtime's loaded theme; if `index.html` is temporarily missing or unrenderable (such as mid-rebuild),
+ * with the live `appearance.theme`; if `index.html` is temporarily missing or unrenderable (such as mid-rebuild),
  * `readDocument` fails with {@link WebUiDocumentUnavailable} and the HTTP layer answers `503 web_ui_unavailable`
  * without exposing the filesystem path.
  */
 export interface WebUi {
   readonly root: string;
   /** `index.html` with `data-theme` set on `<html>`; served for `/`, `/index.html` and every deep page path. */
-  readDocument(): Effect.Effect<string, WebUiDocumentUnavailable>;
+  readDocument(theme: AppearanceTheme): Effect.Effect<string, WebUiDocumentUnavailable>;
 }
 
 async function readRenderedDocument(documentPath: string, theme: AppearanceTheme): Promise<string> {
@@ -72,12 +72,11 @@ async function readRenderedDocument(documentPath: string, theme: AppearanceTheme
 
 /**
  * Validates the web root's `index.html` at startup and returns a loader that reads and renders `index.html` on each
- * document request so rebuilds of `apps/web` take effect without restarting the runtime. The theme is the runtime's
- * loaded `appearance.theme`, which only changes on restart.
+ * document request so rebuilds of `apps/web` and live `appearance.theme` updates take effect without restarting the
+ * runtime.
  */
 export function prepareWebUi(
   webRoot: SourcedValue<string> | undefined,
-  theme: AppearanceTheme,
 ): Effect.Effect<WebUi, WebRootUnusable> {
   if (webRoot === undefined) {
     return Effect.fail(new WebRootUnusable({ webRoot, detail: null }));
@@ -85,10 +84,11 @@ export function prepareWebUi(
   const documentPath = join(webRoot.value, documentFile);
   return Effect.tryPromise({
     try: async () => {
-      await readRenderedDocument(documentPath, theme);
+      // Validate index.html exists and carries an <html> tag at startup.
+      await readRenderedDocument(documentPath, 'light');
       return {
         root: webRoot.value,
-        readDocument: () =>
+        readDocument: (theme) =>
           Effect.tryPromise({
             try: () => readRenderedDocument(documentPath, theme),
             catch: (error) =>
@@ -124,19 +124,21 @@ export function renderWebUiDocument(source: string, theme: AppearanceTheme): str
 }
 
 /**
- * Static serving over the web root, plus the rendered document at `/` and `/index.html`. Static files keep
- * `@fastify/static`'s normal caching; the raw `index.html` is never sent (`index: false`, and the explicit document
- * routes win over the wildcard). A missing file goes to the not-found handler through `reply.callNotFound()`, where
- * `isWebUiDocumentRequest` decides between the document and the JSON contract error.
+ * Static serving over the web root, plus the dynamically rendered document at `/` and `/index.html`.
+ * Static files keep `@fastify/static`'s normal caching; the raw `index.html` is never sent
+ * (`index: false`, and the explicit document routes win over the wildcard). A missing file goes to
+ * the not-found handler through `reply.callNotFound()`, where `isWebUiDocumentRequest` decides
+ * between the document and the JSON contract error.
  *
- * The web UI's routes are public to the access guard (they serve only files under the web root and the document),
- * so they are registered inside their own encapsulated scope whose `onRoute` hook marks exactly them; routes
- * registered later are not marked.
+ * The web UI's routes are public to the access guard (they serve only files under the web root and
+ * the document), so they are registered inside their own encapsulated scope whose `onRoute` hook
+ * marks exactly them; routes registered later are not marked.
  */
 export async function registerWebUi(
   fastify: FastifyInstance,
   webUi: WebUi,
   runtime: RouteRuntime<never>,
+  getTheme: () => Promise<AppearanceTheme> | AppearanceTheme,
 ): Promise<void> {
   await fastify.register(async (scope) => {
     scope.addHook('onRoute', (routeOptions) => {
@@ -144,7 +146,9 @@ export async function registerWebUi(
       routeOptions.config = { ...routeOptions.config, ...publicRoute };
     });
     for (const url of ['/', `/${documentFile}`]) {
-      scope.get(url, (request, reply) => sendWebUiDocument(request, reply, webUi, runtime));
+      scope.get(url, (request, reply) =>
+        sendWebUiDocument(request, reply, webUi, runtime, getTheme),
+      );
     }
     await scope.register(fastifyStatic, {
       root: webUi.root,
@@ -180,18 +184,19 @@ export function isWebUiDocumentRequest(request: FastifyRequest): boolean {
 
 /**
  * Answers with the rendered document; deep paths get it so the app can load. `no-store`, because it carries the
- * theme of the runtime that served it, and a runtime restarted with another theme must not be painted from a cache.
- * If `index.html` is temporarily unreadable or unrenderable, logs the detail and returns `503 web_ui_unavailable`
- * without exposing the filesystem path.
+ * live theme of the runtime that served it. If `index.html` is temporarily unreadable or unrenderable, logs the
+ * detail and returns `503 web_ui_unavailable` without exposing the filesystem path.
  */
 export async function sendWebUiDocument(
   request: FastifyRequest,
   reply: FastifyReply,
   webUi: WebUi,
   runtime: RouteRuntime<never>,
+  getTheme: () => Promise<AppearanceTheme> | AppearanceTheme,
 ): Promise<FastifyReply> {
+  const theme = await getTheme();
   const result = await runtime.runPromise(
-    webUi.readDocument().pipe(
+    webUi.readDocument(theme).pipe(
       Effect.matchEffect({
         onFailure: (error) =>
           Effect.logWarning('Web UI document unavailable').pipe(

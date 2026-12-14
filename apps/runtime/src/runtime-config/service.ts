@@ -1,10 +1,40 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import {
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  watch,
+  writeFileSync,
+  type FSWatcher,
+} from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
 
-import { Context, Data, Effect, Layer, Ref, Semaphore } from 'effect';
-import { Document, isMap } from 'yaml';
+import {
+  type Cause,
+  Context,
+  Data,
+  Duration,
+  Effect,
+  Layer,
+  Queue,
+  Ref,
+  Schema,
+  Semaphore,
+  Stream,
+} from 'effect';
+import { Document, isMap, isScalar, type YAMLMap } from 'yaml';
 
+import {
+  agentHarnessSchema,
+  agentHarnesses,
+  appearanceThemeSchema,
+  chatVerbositySchema,
+  harnessInterfaceSchema,
+  type AgentHarness,
+  type AppearanceTheme,
+  type ChatVerbosity,
+  type HarnessInterface,
+} from '@isagi/shared/contracts';
 import {
   globalConfigDocumentValue,
   globalConfigPath,
@@ -15,17 +45,23 @@ import {
 } from '@isagi/shared/global-config';
 
 import {
+  describeOperationalCause,
   describeSafely,
   safeSystemErrorCode,
   type SafeDescription,
   type SafeDiagnostic,
 } from '../platform/diagnostics/index.js';
+import { InternalEvents } from '../platform/events/index.js';
 import { DataDirectory } from '../platform/persistence/index.js';
 import {
   defaultRuntimeConfig,
-  parseRuntimeConfig,
+  parseAppearance,
+  parseChat,
+  parseHarnesses,
+  parseRuntimeConfigWithWarnings,
   RuntimeConfigIssues,
   type RuntimeConfigShape,
+  type RuntimeConfigWarning,
   type RuntimeHarnessPolicy,
 } from './policy.js';
 
@@ -95,19 +131,211 @@ function readFailure(failure: GlobalConfigReadFailure): RuntimeConfigFailure {
     ? { reason: 'read_failed', errno: safeSystemErrorCode(failure.systemErrorCode) }
     : failure;
 }
+
 export class RuntimeConfigConflict extends Data.TaggedError('RuntimeConfigConflict')<{
   readonly expectedRevision: string;
   readonly actualRevision: string;
 }> {}
+
 export class RuntimeHarnessConfigInvalid extends Data.TaggedError('RuntimeHarnessConfigInvalid')<{
   readonly diagnostic: string;
 }> {}
+
+const WATCH_DEBOUNCE_MS = 50;
+
 const make = Effect.gen(function* () {
   const directory = yield* DataDirectory;
+  const events = yield* InternalEvents;
   const path = globalConfigPath(directory.paths.root);
-  const initial = yield* readOrCreateRuntimeConfig(path);
+  const {
+    config: initial,
+    digest: initialDigest,
+    warnings,
+  } = yield* readOrCreateRuntimeConfig(path);
+  yield* logConfigWarnings(warnings);
   const state = yield* Ref.make(initial);
+  const lastDigest = yield* Ref.make(initialDigest);
   const semaphore = yield* Semaphore.make(1);
+
+  const reloadLiveSafeKeysFromDisk = semaphore.withPermits(1)(
+    Effect.gen(function* () {
+      const bytes = yield* readBytes(path).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning('config.yaml could not be read during live reload').pipe(
+            Effect.annotateLogs({ path, reason: error.failure.reason }),
+            Effect.as(null as string | null),
+          ),
+        ),
+      );
+      if (bytes === null) return;
+      const digest = identity(bytes);
+      const previousDigest = yield* Ref.get(lastDigest);
+      if (digest === previousDigest) return;
+      yield* Ref.set(lastDigest, digest);
+
+      const parsed = parseGlobalConfig(bytes);
+      if (parsed.status === 'failed') {
+        yield* Effect.logWarning('config.yaml edit ignored because YAML is invalid').pipe(
+          Effect.annotateLogs({ path, reason: parsed.failure.reason }),
+        );
+        return;
+      }
+      const value = parsed.value;
+      if (
+        value !== null &&
+        value !== undefined &&
+        (typeof value !== 'object' || Array.isArray(value))
+      ) {
+        yield* Effect.logWarning('config.yaml edit ignored because root is not a mapping').pipe(
+          Effect.annotateLogs({ path }),
+        );
+        return;
+      }
+
+      const current = yield* Ref.get(state);
+      let nextAppearance = current.appearance;
+      try {
+        nextAppearance = parseAppearance(value);
+      } catch (cause) {
+        if (cause instanceof RuntimeConfigIssues) {
+          yield* Effect.logWarning('config.yaml live reload ignored invalid appearance').pipe(
+            Effect.annotateLogs({ path, issuePaths: cause.issuePaths.join(',') }),
+          );
+        } else {
+          yield* Effect.logWarning('config.yaml live reload failed parsing appearance').pipe(
+            Effect.annotateLogs({ path, cause: describeOperationalCause(cause) }),
+          );
+        }
+      }
+
+      let nextChat = current.chat;
+      try {
+        nextChat = parseChat(value);
+      } catch (cause) {
+        if (cause instanceof RuntimeConfigIssues) {
+          yield* Effect.logWarning('config.yaml live reload ignored invalid chat').pipe(
+            Effect.annotateLogs({ path, issuePaths: cause.issuePaths.join(',') }),
+          );
+        } else {
+          yield* Effect.logWarning('config.yaml live reload failed parsing chat').pipe(
+            Effect.annotateLogs({ path, cause: describeOperationalCause(cause) }),
+          );
+        }
+      }
+
+      const reloadWarnings: RuntimeConfigWarning[] = [];
+      const parsedHarnesses = parseHarnesses(value, reloadWarnings);
+      yield* logConfigWarnings(reloadWarnings);
+
+      const nextHarnesses =
+        parsedHarnesses.status === 'invalid'
+          ? {
+              ...current.harnesses,
+              interfaces: parsedHarnesses.interfaces,
+              approvalModes: parsedHarnesses.approvalModes,
+            }
+          : parsedHarnesses;
+
+      const themeChanged = nextAppearance.theme !== current.appearance.theme;
+      const verbosityChanged = nextChat.verbosity !== current.chat.verbosity;
+      const policyChanged = nextHarnesses.revision !== current.harnesses.revision;
+      const interfacesChanged = agentHarnesses.some(
+        (h) => nextHarnesses.interfaces[h] !== current.harnesses.interfaces[h],
+      );
+      const approvalModesChanged = agentHarnesses.some(
+        (h) => nextHarnesses.approvalModes[h] !== current.harnesses.approvalModes[h],
+      );
+
+      if (
+        !themeChanged &&
+        !verbosityChanged &&
+        !policyChanged &&
+        !interfacesChanged &&
+        !approvalModesChanged
+      ) {
+        return;
+      }
+
+      const next: RuntimeConfigShape = {
+        ...current,
+        appearance: nextAppearance,
+        chat: nextChat,
+        harnesses: nextHarnesses,
+      };
+      yield* Ref.set(state, next);
+
+      if (themeChanged || verbosityChanged) {
+        yield* events.publish({
+          type: 'client_settings_changed',
+          theme: next.appearance.theme,
+          chatVerbosity: next.chat.verbosity,
+        });
+      }
+      if (policyChanged) {
+        yield* events.publish({ type: 'harness_policy_changed' });
+      }
+    }),
+  );
+
+  // Watch the parent directory so atomic rename replacements on macOS/Linux are observed.
+  const scope = yield* Effect.scope;
+  const reloadQueue = yield* Queue.unbounded<void, Cause.Done>();
+  const configDir = dirname(path);
+  const configFile = basename(path);
+  let closed = false;
+  let watcher: FSWatcher | null = null;
+
+  // Every watcher event restarts the window; one reload runs once the directory has been quiet for WATCH_DEBOUNCE_MS.
+  // Ending the queue flushes a pending event, so `closed` keeps shutdown from reloading.
+  yield* Stream.fromQueue(reloadQueue).pipe(
+    Stream.debounce(Duration.millis(WATCH_DEBOUNCE_MS)),
+    Stream.runForEach(() =>
+      Effect.suspend(() => (closed ? Effect.void : reloadLiveSafeKeysFromDisk)),
+    ),
+    Effect.forkIn(scope),
+  );
+
+  const scheduleReload = () => {
+    if (closed) return;
+    Queue.offerUnsafe(reloadQueue, undefined);
+  };
+
+  try {
+    watcher = watch(configDir, (_eventType, filename) => {
+      if (filename == null || filename === configFile) {
+        scheduleReload();
+      }
+    });
+    let watcherErrorLogged = false;
+    watcher.on('error', (error) => {
+      if (!watcherErrorLogged) {
+        watcherErrorLogged = true;
+        // Non-fatal: explicit mutations still work even if OS file watching degrades.
+        void Effect.runPromise(
+          Effect.logWarning('config.yaml file watcher reported an error').pipe(
+            Effect.annotateLogs({ path, cause: describeOperationalCause(error) }),
+          ),
+        );
+      }
+    });
+  } catch (error) {
+    yield* Effect.logWarning('config.yaml file watcher could not be started').pipe(
+      Effect.annotateLogs({ path, cause: describeOperationalCause(error) }),
+    );
+  }
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      closed = true;
+      if (watcher !== null) {
+        try {
+          watcher.close();
+        } catch {}
+        watcher = null;
+      }
+    }).pipe(Effect.andThen(Queue.end(reloadQueue)), Effect.asVoid),
+  );
+
   return RuntimeConfig.of({
     get: Ref.get(state),
     // One mutation at a time: each re-reads the file, so a second writer sees the first one's revision.
@@ -127,10 +355,9 @@ const make = Effect.gen(function* () {
           expectedRevision: input.expectedPolicyRevision,
           actualRevision: current.harnesses.revision,
         });
-      patchHarnessPolicy(document, input.policy);
+      yield* patchHarnessPolicyInPlace(document, input.policy, path);
       const nextBytes = document.toString();
       // Preserve edits made by an external YAML editor after this mutation read its source.
-      // This narrows the unavoidable check-to-rename race without exposing persistence tokens.
       const latest = yield* readBytes(path);
       if (identity(latest) !== sourceIdentity) {
         const { config: latestConfig } = yield* readRuntimeConfigDocument(path, latest);
@@ -141,7 +368,139 @@ const make = Effect.gen(function* () {
       }
       const next = yield* decodeRuntimeConfig(path, yield* documentValue(path, document));
       yield* atomicWrite(path, nextBytes);
+      yield* Ref.set(lastDigest, identity(nextBytes));
       yield* Ref.set(state, next);
+      if (next.harnesses.revision !== current.harnesses.revision) {
+        yield* events.publish({ type: 'harness_policy_changed' });
+      }
+      return next;
+    }, semaphore.withPermits(1)),
+
+    updateHarnessInterface: Effect.fn('RuntimeConfig.updateHarnessInterface')(function* (input: {
+      readonly harness: AgentHarness;
+      readonly interface: HarnessInterface;
+    }) {
+      if (
+        !Schema.is(agentHarnessSchema)(input.harness) ||
+        !Schema.is(harnessInterfaceSchema)(input.interface)
+      ) {
+        return yield* runtimeConfigError(path, {
+          reason: 'schema_invalid',
+          issuePaths: [`harnesses.${String(input.harness)}.interface`],
+        });
+      }
+      const bytes = yield* readBytes(path);
+      const sourceIdentity = identity(bytes);
+      const document = yield* parseDocumentOnly(path, bytes);
+      yield* setYamlPath(
+        document,
+        ['harnesses', input.harness, 'interface'],
+        input.interface,
+        path,
+      );
+      const nextBytes = document.toString();
+      const latest = yield* readBytes(path);
+      if (identity(latest) !== sourceIdentity) {
+        // Re-read and re-apply once on concurrent file change.
+        const latestDoc = yield* parseDocumentOnly(path, latest);
+        yield* setYamlPath(
+          latestDoc,
+          ['harnesses', input.harness, 'interface'],
+          input.interface,
+          path,
+        );
+        const retryBytes = latestDoc.toString();
+        yield* atomicWrite(path, retryBytes);
+        yield* Ref.set(lastDigest, identity(retryBytes));
+      } else {
+        yield* atomicWrite(path, nextBytes);
+        yield* Ref.set(lastDigest, identity(nextBytes));
+      }
+      const current = yield* Ref.get(state);
+      const next: RuntimeConfigShape = {
+        ...current,
+        harnesses: {
+          ...current.harnesses,
+          interfaces: {
+            ...current.harnesses.interfaces,
+            [input.harness]: input.interface,
+          },
+        },
+      };
+      yield* Ref.set(state, next);
+      return next;
+    }, semaphore.withPermits(1)),
+
+    updateClientSettings: Effect.fn('RuntimeConfig.updateClientSettings')(function* (input: {
+      readonly appearance?: { readonly theme: AppearanceTheme } | undefined;
+      readonly chat?: { readonly verbosity: ChatVerbosity } | undefined;
+    }) {
+      if (input.appearance === undefined && input.chat === undefined) {
+        return yield* runtimeConfigError(path, {
+          reason: 'schema_invalid',
+          issuePaths: ['clientSettings'],
+        });
+      }
+      if (
+        input.appearance !== undefined &&
+        !Schema.is(appearanceThemeSchema)(input.appearance.theme)
+      ) {
+        return yield* runtimeConfigError(path, {
+          reason: 'schema_invalid',
+          issuePaths: ['appearance.theme'],
+        });
+      }
+      if (input.chat !== undefined && !Schema.is(chatVerbositySchema)(input.chat.verbosity)) {
+        return yield* runtimeConfigError(path, {
+          reason: 'schema_invalid',
+          issuePaths: ['chat.verbosity'],
+        });
+      }
+
+      const applyEdits = (doc: Document) =>
+        Effect.gen(function* () {
+          if (input.appearance !== undefined) {
+            yield* setYamlPath(doc, ['appearance', 'theme'], input.appearance.theme, path);
+          }
+          if (input.chat !== undefined) {
+            yield* setYamlPath(doc, ['chat', 'verbosity'], input.chat.verbosity, path);
+          }
+        });
+
+      const bytes = yield* readBytes(path);
+      const sourceIdentity = identity(bytes);
+      const document = yield* parseDocumentOnly(path, bytes);
+      yield* applyEdits(document);
+      const nextBytes = document.toString();
+      const latest = yield* readBytes(path);
+      if (identity(latest) !== sourceIdentity) {
+        const latestDoc = yield* parseDocumentOnly(path, latest);
+        yield* applyEdits(latestDoc);
+        const retryBytes = latestDoc.toString();
+        yield* atomicWrite(path, retryBytes);
+        yield* Ref.set(lastDigest, identity(retryBytes));
+      } else {
+        yield* atomicWrite(path, nextBytes);
+        yield* Ref.set(lastDigest, identity(nextBytes));
+      }
+
+      const current = yield* Ref.get(state);
+      const next: RuntimeConfigShape = {
+        ...current,
+        appearance: input.appearance ? { theme: input.appearance.theme } : current.appearance,
+        chat: input.chat ? { verbosity: input.chat.verbosity } : current.chat,
+      };
+      yield* Ref.set(state, next);
+      if (
+        next.appearance.theme !== current.appearance.theme ||
+        next.chat.verbosity !== current.chat.verbosity
+      ) {
+        yield* events.publish({
+          type: 'client_settings_changed',
+          theme: next.appearance.theme,
+          chatVerbosity: next.chat.verbosity,
+        });
+      }
       return next;
     }, semaphore.withPermits(1)),
   });
@@ -158,10 +517,31 @@ export class RuntimeConfig extends Context.Service<
       RuntimeConfigShape,
       RuntimeConfigError | RuntimeConfigConflict | RuntimeHarnessConfigInvalid
     >;
+    readonly updateHarnessInterface: (input: {
+      readonly harness: AgentHarness;
+      readonly interface: HarnessInterface;
+    }) => Effect.Effect<RuntimeConfigShape, RuntimeConfigError>;
+    readonly updateClientSettings: (input: {
+      readonly appearance?: { readonly theme: AppearanceTheme } | undefined;
+      readonly chat?: { readonly verbosity: ChatVerbosity } | undefined;
+    }) => Effect.Effect<RuntimeConfigShape, RuntimeConfigError>;
   }
 >()('isagi/runtime/runtime-config/RuntimeConfig') {
-  static readonly layer = Layer.effect(RuntimeConfig, make);
+  static readonly layerNoDeps = Layer.effect(RuntimeConfig, make);
+  static readonly layer = RuntimeConfig.layerNoDeps.pipe(Layer.provide(InternalEvents.layer));
 }
+
+function logConfigWarnings(warnings: readonly RuntimeConfigWarning[]) {
+  return Effect.forEach(
+    warnings,
+    (warning) =>
+      Effect.logWarning('Ignored invalid optional config field; using default').pipe(
+        Effect.annotateLogs({ path: warning.path, reason: warning.reason }),
+      ),
+    { discard: true },
+  );
+}
+
 function readOrCreateRuntimeConfig(path: string) {
   return Effect.gen(function* () {
     const read = yield* Effect.sync(() => readGlobalConfigFile(path));
@@ -169,20 +549,31 @@ function readOrCreateRuntimeConfig(path: string) {
       return yield* Effect.fail(runtimeConfigError(path, readFailure(read.failure)));
     if (read.status === 'missing') {
       const document = new Document({ pty: { backend: defaultRuntimeConfig.pty.backend } });
+      const content = document.toString();
       yield* Effect.try({
-        try: () => writeFileSync(path, document.toString(), 'utf8'),
+        try: () => writeFileSync(path, content, 'utf8'),
         catch: (cause) => runtimeConfigError(path, ioFailure('write_failed', cause)),
       });
-      return defaultRuntimeConfig;
+      return {
+        config: defaultRuntimeConfig,
+        digest: identity(content),
+        warnings: [] as readonly RuntimeConfigWarning[],
+      };
     }
-    return yield* decodeRuntimeConfig(path, read.value);
+    const bytes = yield* readBytes(path);
+    const { config, warnings } = yield* decodeRuntimeConfigWithWarnings(path, read.value);
+    return { config, digest: identity(bytes), warnings };
   });
 }
 
 function decodeRuntimeConfig(path: string, value: unknown) {
+  return decodeRuntimeConfigWithWarnings(path, value).pipe(Effect.map((r) => r.config));
+}
+
+function decodeRuntimeConfigWithWarnings(path: string, value: unknown) {
   return Effect.suspend(() => {
     try {
-      return Effect.succeed(parseRuntimeConfig(value));
+      return Effect.succeed(parseRuntimeConfigWithWarnings(value));
     } catch (cause) {
       // Anything else `parseRuntimeConfig` throws is a defect, not a config failure.
       return cause instanceof RuntimeConfigIssues
@@ -193,12 +584,22 @@ function decodeRuntimeConfig(path: string, value: unknown) {
     }
   });
 }
+
 function readBytes(path: string) {
   return Effect.try({
     try: () => readFileSync(path, 'utf8'),
     catch: (cause) => runtimeConfigError(path, ioFailure('read_failed', cause)),
   });
 }
+
+function parseDocumentOnly(path: string, bytes: string) {
+  const parsed = parseGlobalConfig(bytes);
+  if (parsed.status === 'failed') {
+    return Effect.fail(runtimeConfigError(path, readFailure(parsed.failure)));
+  }
+  return Effect.succeed(parsed.document);
+}
+
 /** The document as plain values, with a conversion failure as a safe `RuntimeConfigError`. */
 function documentValue(path: string, document: Document) {
   const converted = globalConfigDocumentValue(document);
@@ -206,6 +607,7 @@ function documentValue(path: string, document: Document) {
     ? Effect.succeed(converted.value)
     : Effect.fail(runtimeConfigError(path, readFailure(converted.failure)));
 }
+
 /** Parses and converts `bytes`, then decodes the config: every failure is a safe `RuntimeConfigError`. */
 function readRuntimeConfigDocument(path: string, bytes: string) {
   return Effect.gen(function* () {
@@ -216,10 +618,91 @@ function readRuntimeConfigDocument(path: string, bytes: string) {
     return { document: parsed.document, config };
   });
 }
-function patchHarnessPolicy(document: Document, policy: RuntimeHarnessPolicy) {
-  if (!isMap(document.contents)) document.contents = document.createNode({});
-  document.set('harnesses', Object.fromEntries(Object.entries(policy)));
+
+/**
+ * Safely patches a YAML AST path on `document`:
+ * - Initializes an empty or null root to `{}`; refuses scalar/sequence roots with `schema_invalid`.
+ * - Replaces missing or null-scalar intermediate nodes with `{}` while migrating comments.
+ * - Refuses non-null scalar or sequence intermediate nodes with `schema_invalid`.
+ */
+export function setYamlPath(
+  document: Document,
+  pathSegments: readonly [string, ...string[]],
+  value: unknown,
+  configPath: string,
+): Effect.Effect<void, RuntimeConfigError> {
+  return Effect.suspend(() => {
+    const root = document.contents;
+    let current: YAMLMap;
+    if (root === null || root === undefined) {
+      current = document.createNode({}) as YAMLMap;
+      document.contents = current;
+    } else if (isScalar(root) && root.value === null) {
+      const nextRoot = document.createNode({}) as YAMLMap;
+      if (root.comment) nextRoot.comment = root.comment;
+      if (root.commentBefore) nextRoot.commentBefore = root.commentBefore;
+      document.contents = nextRoot;
+      current = nextRoot;
+    } else if (isMap(root)) {
+      current = root;
+    } else {
+      return Effect.fail(
+        runtimeConfigError(configPath, {
+          reason: 'schema_invalid',
+          issuePaths: [pathSegments.join('.')],
+        }),
+      );
+    }
+
+    for (let i = 0; i < pathSegments.length - 1; i++) {
+      const segment = pathSegments[i]!;
+      const existing = current.get(segment, true);
+      if (existing === undefined) {
+        const nextMap = document.createNode({}) as YAMLMap;
+        current.set(segment, nextMap);
+        current = nextMap;
+      } else if (isScalar(existing) && existing.value === null) {
+        const nextMap = document.createNode({}) as YAMLMap;
+        if (existing.comment) nextMap.comment = existing.comment;
+        if (existing.commentBefore) nextMap.commentBefore = existing.commentBefore;
+        current.set(segment, nextMap);
+        current = nextMap;
+      } else if (isMap(existing)) {
+        current = existing;
+      } else {
+        return Effect.fail(
+          runtimeConfigError(configPath, {
+            reason: 'schema_invalid',
+            issuePaths: [pathSegments.slice(0, i + 1).join('.')],
+          }),
+        );
+      }
+    }
+
+    const leaf = pathSegments[pathSegments.length - 1]!;
+    current.set(leaf, value);
+    return Effect.void;
+  });
 }
+
+function patchHarnessPolicyInPlace(
+  document: Document,
+  policy: RuntimeHarnessPolicy,
+  configPath: string,
+) {
+  return Effect.gen(function* () {
+    for (const [harness, entry] of Object.entries(policy)) {
+      yield* setYamlPath(document, ['harnesses', harness, 'enabled'], entry.enabled, configPath);
+      yield* setYamlPath(
+        document,
+        ['harnesses', harness, 'installIsagiDocs'],
+        entry.installIsagiDocs,
+        configPath,
+      );
+    }
+  });
+}
+
 function atomicWrite(path: string, content: string) {
   return Effect.try({
     try: () => {
@@ -237,7 +720,9 @@ function atomicWrite(path: string, content: string) {
     catch: (cause) => runtimeConfigError(path, ioFailure('write_failed', cause)),
   });
 }
+
 function identity(bytes: string) {
   return createHash('sha256').update(bytes).digest('hex');
 }
+
 export type { RuntimeConfigPtyBackend, RuntimeConfigShape };

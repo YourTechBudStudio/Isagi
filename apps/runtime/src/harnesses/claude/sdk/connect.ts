@@ -1,25 +1,65 @@
 /**
- * The effectful side of a Claude Code worker, with the SDK's `query` as a parameter so it can be
- * driven by synthetic frames.
+ * The effectful side of a Claude Code SDK session: detached process spawning, query options,
+ * `canUseTool` interactive routing (approvals, `AskUserQuestion`, `ExitPlanMode`), and the
+ * `runTracker` stream adapter.
  */
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import process from 'node:process';
+
 import type {
+  CanUseTool,
+  ModelInfo,
   Options,
   PermissionMode,
+  PermissionResult,
+  PermissionUpdate,
+  SDKControlGetContextUsageResponse,
   SDKMessage,
   SDKUserMessage,
+  SlashCommand,
+  SpawnedProcess,
+  SpawnOptions,
 } from '@anthropic-ai/claude-agent-sdk';
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
-import type { WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
+import { type Modifier, modifierName } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect, FiberHandle, Queue, Stream } from 'effect';
 
-import type { InternalMessage } from '../../sdk/index.js';
-import { initialTurnState, step, type TrackerInput, type TurnState } from './turn.js';
+import {
+  type ApprovalOption,
+  type LiveSdkEvent,
+  type LiveSdkSourceCommand,
+  type ModelCapability,
+  type PendingInteraction,
+  type QuestionItem,
+  type QuestionOption,
+  recommendedOptionLabel,
+  type ResolvedAttachment,
+  type SessionContextUsage,
+} from '../../drivers/sdk/index.js';
+import type { TrackedToolCallMeta } from './transcript.js';
+import { step, type TrackerInput, type TurnState } from './turn.js';
 
-/** What the adapter needs of the SDK's `query`: frames to iterate, and a way to close them. */
+/** Minimal handle shape expected from `@anthropic-ai/claude-agent-sdk`'s `query()`. */
+export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
+  readonly close: () => void;
+  readonly interrupt?: () => Promise<void>;
+  readonly setModel?: (model?: string) => Promise<void>;
+  readonly setPermissionMode?: (mode: PermissionMode) => Promise<void>;
+  readonly applyFlagSettings?: (settings: { readonly effortLevel?: string }) => Promise<void>;
+  readonly stopTask?: (taskId: string) => Promise<void>;
+  readonly supportedModels?: () => Promise<Array<ModelInfo>>;
+  readonly supportedCommands?: () => Promise<Array<SlashCommand>>;
+  readonly getContextUsage?: (opts?: {
+    readonly detail?: 'summary' | 'full';
+  }) => Promise<SDKControlGetContextUsageResponse>;
+}
+
+/** What the adapter needs of the SDK's `query`: frames, control methods, and a way to close it. */
 export type QueryFunction = (params: {
   readonly prompt: AsyncIterable<SDKUserMessage>;
   readonly options: Options;
-}) => AsyncIterable<SDKMessage> & { readonly close: () => void };
+}) => ClaudeQueryHandle;
 
 export interface ConnectOptions {
   /**
@@ -30,6 +70,8 @@ export interface ConnectOptions {
   readonly permissionMode?: PermissionMode | undefined;
   /** The whole worker environment: the SDK replaces the process environment, never merges. */
   readonly environment: Readonly<Record<string, string | undefined>>;
+  readonly canUseTool?: CanUseTool | undefined;
+  readonly spawnClaudeCodeProcess?: ((options: SpawnOptions) => SpawnedProcess) | undefined;
 }
 
 export interface WorkerConnection {
@@ -38,16 +80,80 @@ export interface WorkerConnection {
   readonly resume: string | undefined;
 }
 
-/** The query options of one worker. */
+/**
+ * Spawns Claude Code in its own detached process group (ADR 0012) so desktop whole-group `SIGTERM`
+ * never terminates it before `ControllerRegistry` scope finalizers run, and kills the full `-pid`
+ * process group on teardown while swallowing `ESRCH`.
+ */
+export function spawnDetachedClaudeProcess(options: SpawnOptions): SpawnedProcess {
+  const isPosix = process.platform !== 'win32';
+  const child = spawn(options.command, options.args, {
+    cwd: options.cwd,
+    env: options.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: isPosix,
+  });
+
+  const killGroup = (signal: NodeJS.Signals): boolean => {
+    const pid = child.pid;
+    if (isPosix && pid !== undefined && pid > 0) {
+      try {
+        process.kill(-pid, signal);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+        // Fallback to direct kill if process group no longer exists
+      }
+    }
+    try {
+      return child.kill(signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+      throw error;
+    }
+  };
+
+  if (options.signal) {
+    if (options.signal.aborted) {
+      killGroup('SIGTERM');
+    } else {
+      options.signal.addEventListener('abort', () => killGroup('SIGTERM'), { once: true });
+    }
+  }
+
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout,
+    get killed() {
+      return child.killed;
+    },
+    get exitCode() {
+      return child.exitCode;
+    },
+    get signalCode() {
+      return child.signalCode;
+    },
+    kill: killGroup,
+    on: child.on.bind(child) as SpawnedProcess['on'],
+    once: child.once.bind(child) as SpawnedProcess['once'],
+    off: child.off.bind(child) as SpawnedProcess['off'],
+  };
+}
+
+/** The query options of one Claude SDK session. */
 export const queryOptions = (options: ConnectOptions, worker: WorkerConnection): Options => ({
   cwd: worker.cwd,
   pathToClaudeCodeExecutable: options.executable,
   ...(worker.resume === undefined ? {} : { resume: worker.resume }),
-  permissionMode: options.permissionMode ?? 'auto',
+  ...(options.permissionMode !== undefined ? { permissionMode: options.permissionMode } : {}),
+  allowDangerouslySkipPermissions: true,
+  includePartialMessages: true,
   settingSources: ['user', 'project', 'local'],
-  disallowedTools: ['AskUserQuestion'],
+  disallowedTools: [],
   forwardSubagentText: true,
   agentProgressSummaries: true,
+  spawnClaudeCodeProcess: options.spawnClaudeCodeProcess ?? spawnDetachedClaudeProcess,
+  ...(options.canUseTool !== undefined ? { canUseTool: options.canUseTool } : {}),
   env: {
     ...options.environment,
     // Session state events carry the authoritative `idle`; startup failure results name known
@@ -57,21 +163,235 @@ export const queryOptions = (options: ConnectOptions, worker: WorkerConnection):
   },
 });
 
-/** An ordinary user message with default priority: it folds into a running turn. */
-const userMessage = ({ id, text }: InternalMessage): SDKUserMessage => ({
-  type: 'user',
-  message: { role: 'user', content: text },
-  parent_tool_use_id: null,
-  // Fluidcast's message IDs are UUIDs.
-  uuid: id as NonNullable<SDKUserMessage['uuid']>,
-});
+/**
+ * Composes prompt text with zero or more Claude Code slash modifiers (`/skill1 /skill2\n<prompt>`).
+ */
+export const composeClaudeMessage = (
+  prompt: string,
+  modifiers: ReadonlyArray<Modifier>,
+): string => {
+  if (modifiers.length === 0) return prompt;
+  const prefixes = modifiers.map((modifier) => {
+    if (!modifierName.test(modifier.name)) throw new Error('Invalid Claude Code modifier name');
+    return `/${modifier.name}`;
+  });
+  const prefix = prefixes.join(' ');
+  if (prompt.length === 0) return prefix;
+  const separator = prefixes.length > 1 ? '\n' : /^(\s|$)/.test(prompt) ? '' : ' ';
+  return `${prefix}${separator}${prompt}`;
+};
+
+type AnthropicContentBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | {
+      readonly type: 'image';
+      readonly source: {
+        readonly type: 'base64';
+        readonly media_type: ResolvedAttachment['mimeType'];
+        readonly data: string;
+      };
+    };
+
+/**
+ * Encodes a `LiveSdkSourceCommand` into an `SDKUserMessage` with explicit `priority`
+ * (`'next'` for `send`/`steer`, `'later'` for `queue` — never `'now'`) and optional base64
+ * `ImageBlockParam` attachments read from `diskPath`.
+ */
+export function encodeClaudeUserMessage(cmd: LiveSdkSourceCommand): SDKUserMessage {
+  const text = composeClaudeMessage(cmd.prompt, cmd.modifiers);
+  const priority: 'next' | 'later' = cmd.delivery === 'queue' ? 'later' : 'next';
+
+  if (cmd.attachments.length === 0) {
+    return {
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+      uuid: cmd.id as NonNullable<SDKUserMessage['uuid']>,
+      priority,
+    };
+  }
+
+  const blocks: AnthropicContentBlock[] = [];
+  for (const att of cmd.attachments) {
+    const data = readFileSync(att.diskPath).toString('base64');
+    blocks.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: att.mimeType,
+        data,
+      },
+    });
+  }
+  if (text.length > 0) {
+    blocks.push({ type: 'text', text });
+  }
+
+  return {
+    type: 'user',
+    message: {
+      role: 'user',
+      content: blocks as unknown as SDKUserMessage['message']['content'],
+    },
+    parent_tool_use_id: null,
+    uuid: cmd.id as NonNullable<SDKUserMessage['uuid']>,
+    priority,
+  };
+}
+
+/** Effectful wrapper that catches attachment read errors as a structured `ToolFault`. */
+export function encodeClaudeUserMessageEffect(
+  cmd: LiveSdkSourceCommand,
+): Effect.Effect<SDKUserMessage, ToolFault> {
+  return Effect.try({
+    try: () => encodeClaudeUserMessage(cmd),
+    catch: () => new ToolFault({ reason: 'AttachmentUnreadable' }),
+  });
+}
+
+/** Rewrites every `PermissionUpdate.destination` to `'session'` per ADR 0007 (never mutates user/project config). */
+export function rewritePermissionsToSessionOnly(
+  suggestions: readonly PermissionUpdate[] | undefined,
+): PermissionUpdate[] {
+  if (!suggestions || suggestions.length === 0) return [];
+  return suggestions.map((update) => ({ ...update, destination: 'session' }));
+}
+
+export function mapClaudeModels(models: readonly ModelInfo[]): readonly ModelCapability[] {
+  return models.map((model) => ({
+    id: model.value,
+    displayName: model.displayName,
+    ...(model.description ? { description: model.description } : {}),
+    supportedEfforts: model.supportedEffortLevels ? [...model.supportedEffortLevels] : [],
+    defaultEffort: model.supportedEffortLevels?.includes('medium')
+      ? 'medium'
+      : (model.supportedEffortLevels?.[0] ?? null),
+    supportsImages: true,
+  }));
+}
+
+export function mapClaudeContextUsage(
+  usage: SDKControlGetContextUsageResponse,
+): SessionContextUsage {
+  return {
+    usedTokens: usage.totalTokens,
+    maxTokens: usage.maxTokens,
+    percentage: Math.round(usage.percentage),
+    autoCompactAtPercent: null,
+    inputTokens: null,
+    cachedTokens: null,
+    outputTokens: null,
+  };
+}
+
+export function mapClaudeAskUserQuestion(
+  requestId: string,
+  toolUseId: string | null,
+  input: Record<string, unknown>,
+  nowMs = Date.now(),
+): Extract<PendingInteraction, { readonly kind: 'question' }> {
+  const rawQuestions = Array.isArray(input['questions']) ? input['questions'] : [];
+  const questions: QuestionItem[] = rawQuestions.map((raw, idx) => {
+    const rec =
+      typeof raw === 'object' && raw !== null ? (raw as Readonly<Record<string, unknown>>) : {};
+    const rawOptions = Array.isArray(rec['options']) ? rec['options'] : [];
+    const options: QuestionOption[] = rawOptions.map((opt, optIdx) => {
+      const o =
+        typeof opt === 'object' && opt !== null ? (opt as Readonly<Record<string, unknown>>) : {};
+      const label = typeof o['label'] === 'string' ? o['label'] : `Option ${optIdx + 1}`;
+      const description = typeof o['description'] === 'string' ? o['description'] : null;
+      return { id: label, ...recommendedOptionLabel(label), description };
+    });
+    const questionText =
+      typeof rec['question'] === 'string' ? rec['question'] : `Question ${idx + 1}`;
+    const header =
+      typeof rec['header'] === 'string' && rec['header'].length > 0 ? rec['header'] : `Q${idx + 1}`;
+    return {
+      id: questionText,
+      tabLabel: header,
+      question: questionText,
+      multiSelect: rec['multiSelect'] === true,
+      allowCustomAnswer: true,
+      isSecret: rec['isSecret'] === true,
+      options,
+    };
+  });
+  return {
+    kind: 'question',
+    requestId,
+    toolUseId,
+    title: questions[0]?.tabLabel ?? 'Claude has a question',
+    questions,
+    requestedAt: nowMs,
+  };
+}
+
+export function mapClaudeApprovalInteraction(
+  requestId: string,
+  toolName: string,
+  input: Record<string, unknown>,
+  opts: {
+    readonly title?: string;
+    readonly decisionReason?: string;
+    readonly suggestions?: readonly PermissionUpdate[];
+    readonly suppressAlwaysAllowRule?: boolean;
+  },
+  nowMs = Date.now(),
+): Extract<PendingInteraction, { readonly kind: 'approval' }> {
+  const canAlwaysAllow =
+    Array.isArray(opts.suggestions) &&
+    opts.suggestions.length > 0 &&
+    opts.suppressAlwaysAllowRule !== true;
+  const options: ApprovalOption[] = [
+    { id: 'allow_once', label: 'Allow once', kind: 'allow_once', shortcutDigit: 1 },
+    ...(canAlwaysAllow
+      ? [
+          {
+            id: 'allow_always',
+            label: 'Always allow',
+            kind: 'allow_always' as const,
+            shortcutDigit: 2 as const,
+          },
+        ]
+      : []),
+    { id: 'deny', label: 'Deny', kind: 'deny', shortcutDigit: canAlwaysAllow ? 3 : 2 },
+  ];
+  const command = typeof input['command'] === 'string' ? input['command'] : null;
+  const cwd = typeof input['cwd'] === 'string' ? input['cwd'] : null;
+  const detail = opts.decisionReason ?? (command ? null : JSON.stringify(input, null, 2));
+  return {
+    kind: 'approval',
+    requestId,
+    toolName,
+    title: opts.title ?? `Claude wants to use ${toolName}`,
+    command,
+    cwd,
+    detail,
+    options,
+    requestedAt: nowMs,
+  };
+}
+
+export function buildClaudeQuestionAllowResult(
+  input: Record<string, unknown>,
+  answers: Readonly<Record<string, readonly string[]>>,
+): PermissionResult {
+  const formatted: Record<string, string> = {};
+  for (const [key, values] of Object.entries(answers)) {
+    formatted[key] = values.join(', ');
+  }
+  return {
+    behavior: 'allow',
+    updatedInput: { ...input, answers: formatted },
+  };
+}
 
 /**
  * The frames without the iterator's `return`. Effect awaits `return()` when the stream closes, and
  * an async generator's `return()` waits behind a pending `next()`, so an idle worker would hang
  * teardown. `close()` in the query's release is the teardown instead.
  */
-const readOnly = <A>(iterable: AsyncIterable<A>): AsyncIterable<A> => ({
+export const readOnlyIterable = <A>(iterable: AsyncIterable<A>): AsyncIterable<A> => ({
   [Symbol.asyncIterator]: () => {
     const iterator = iterable[Symbol.asyncIterator]();
     return { next: () => iterator.next() };
@@ -80,17 +400,21 @@ const readOnly = <A>(iterable: AsyncIterable<A>): AsyncIterable<A> => ({
 
 const graceDelay = '1 second';
 
+export interface RunTrackerHooks {
+  readonly onFrame?: (frame: SDKMessage) => Effect.Effect<readonly LiveSdkEvent[]>;
+  readonly toolMeta?: Map<string, TrackedToolCallMeta>;
+  readonly wasInterrupted?: () => boolean;
+}
+
 /**
- * Frames through the turn tracker, one input at a time: one processing fiber over one queue of
- * frames and elapsed grace timers, the timer in a `FiberHandle`. A failure of `frames` (the
- * process ended or crashed) fails the stream after every earlier frame is processed; a fault a
- * frame reports fails it at once.
+ * Frames through the turn tracker, one input at a time.
  */
 export const runTracker = (
   frames: Stream.Stream<SDKMessage, ToolFault>,
   initial: TurnState,
-): Stream.Stream<WorkerEvent, ToolFault> =>
-  Stream.callback<WorkerEvent, ToolFault>((events) =>
+  hooks?: RunTrackerHooks,
+): Stream.Stream<LiveSdkEvent, ToolFault> =>
+  Stream.callback<LiveSdkEvent, ToolFault>((events) =>
     Effect.gen(function* () {
       const inputs = yield* Queue.unbounded<
         TrackerInput | { readonly _tag: 'Ended'; readonly fault: ToolFault }
@@ -106,7 +430,10 @@ export const runTracker = (
         Effect.gen(function* () {
           const input = yield* Queue.take(inputs);
           if (input._tag === 'Ended') return yield* Queue.fail(events, input.fault);
-          const [next, outputs] = step(state, input);
+          const [next, outputs] = step(state, input, {
+            ...(hooks?.toolMeta ? { toolMeta: hooks.toolMeta } : {}),
+            ...(hooks?.wasInterrupted ? { wasInterrupted: hooks.wasInterrupted() } : {}),
+          });
           for (const output of outputs) {
             switch (output._tag) {
               case 'StartGrace':
@@ -129,40 +456,14 @@ export const runTracker = (
                 yield* Queue.offer(events, output);
             }
           }
+          if (input._tag === 'Frame' && hooks?.onFrame) {
+            const extra = yield* hooks.onFrame(input.frame);
+            for (const ev of extra) {
+              yield* Queue.offer(events, ev);
+            }
+          }
           return yield* loop(next);
         });
       yield* loop(initial);
     }),
   );
-
-/**
- * One worker process for as long as the stream is consumed. Its input is `input` as ordinary user
- * messages; the scope's release closes the query. The end of the frames is a crash
- * (`ClaudeExited`); interruption is teardown and records nothing. `interrupt()` and
- * `backgroundTasks()` are never used.
- */
-export const connectWith =
-  (query: QueryFunction, options: ConnectOptions) =>
-  (
-    worker: WorkerConnection,
-    input: Stream.Stream<InternalMessage>,
-  ): Stream.Stream<WorkerEvent, ToolFault> =>
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const prompt = Stream.toAsyncIterable(input.pipe(Stream.map(userMessage)));
-        const frames = yield* Effect.acquireRelease(
-          Effect.try({
-            try: () => query({ prompt, options: queryOptions(options, worker) }),
-            catch: () => new ToolFault({ reason: 'ClaudeStartup' }),
-          }),
-          (opened) => Effect.sync(() => opened.close()),
-        );
-        const exited = () => new ToolFault({ reason: 'ClaudeExited' });
-        return runTracker(
-          Stream.fromAsyncIterable(readOnly(frames), exited).pipe(
-            Stream.concat(Stream.fail(exited())),
-          ),
-          initialTurnState(worker.resume === undefined),
-        );
-      }),
-    );

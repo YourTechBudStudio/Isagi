@@ -1,547 +1,1518 @@
 /**
- * The Antigravity Fluidcast worker source (`SdkWorkerSource`), over `agy acp` and agy's `brain/` folders.
- * `HarnessLaunchers` wraps `connect` with the SDK recorder and turns the source into a live Fluidcast `Worker`:
+ * Isagi's Antigravity `LiveSdkSessionSource`, over `agy acp` and `brain/` observation.
  *
- * - When `options.sessionId` is set, opens a short-lived `agy acp` up front (its recorded directory from
- *   `session/list`, its history replayed by `session/load`) and reads its subagents from `brain/`, nested under the
- *   calls that started them.
- * - `connect` runs one long-lived `agy acp` in `auto` mode (required: an unattended worker must never wait on an
- *   approval), declines any approval or question agy still asks, sends each message as a `session/prompt` (a second
- *   one steers the running turn), and tracks turns, subagents and background work through `fluidcast-turn.ts`.
- * - `skills` reads `available_commands_update` from a fresh session in a short-lived `agy acp`.
- *
- * agy runs with the user's own installation, sign-in and conversation store, so a Voice session and the agy TUI
- * share conversations both ways. Nothing here writes agy's configuration or its `brain/` folders.
+ * `AntigravityWorkerOptions` and test seams stay strictly private inside `harnesses/antigravity/sdk/`.
  */
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
-import type { WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
-import {
-  modifierName,
-  type Modifier,
-  type Skill,
-  type SkillsUnavailable,
-} from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import {
-  Cause,
-  Data,
-  Effect,
-  FiberHandle,
-  Option,
-  Queue,
-  Stream,
-  SubscriptionRef,
-  type Scope,
-} from 'effect';
+import { type Skill, type SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { Deferred, Effect, FiberHandle, Queue, Scope, Semaphore, Stream, type Cause } from 'effect';
+
+import type { ApprovalModeId } from '@isagi/shared/contracts';
 
 import {
-  boundedListing,
+  commandRejectionEvents,
   WorkerSetupError,
-  type InternalMessage,
-  type SdkWorkerSource,
-} from '../../sdk/index.js';
+  type HarnessCapabilities,
+  type InteractionResponse,
+  type LiveSdkEntry,
+  type LiveSdkEvent,
+  type LiveSdkSessionSource,
+  type LiveSdkSourceCommand,
+  type PendingInteraction,
+  type SessionSettings,
+  type SpawnRecord,
+} from '../../drivers/sdk/index.js';
 import {
   defaultAcpLaunch,
   openAcpProcess,
+  type AcpLaunch,
   type AcpLineTransport,
-  type AcpProcessExit,
+  type AcpSpawnFailed,
 } from './acp-process.js';
 import {
-  AcpRpcClosed,
   AcpRpcFailure,
   internalErrorReply,
   type AcpServerReply,
   type AcpServerRequest,
 } from './acp-rpc.js';
+import { AcpSessionNotFound, shortLivedAcp, type AcpConnection } from './acp-session.js';
+import { type AcpCommand, type AcpOpenedSession } from './acp-updates.js';
 import {
-  AcpModeUnavailable,
-  AcpSessionNotFound,
-  makeAcpConnection,
-  shortLivedAcp,
-  type AcpConnection,
-} from './acp-session.js';
-import type { AcpCommand } from './acp-updates.js';
+  antigravityBuildModes,
+  antigravityModeFromNative,
+  antigravityNativeMode,
+  buildAntigravityApprovalModes,
+  parseAgyModelsTsv,
+} from './approval-modes.js';
 import {
   currentParentStepIndex,
   hasPendingHighPriorityWake,
   readAntigravitySubagents,
   readAntigravitySubagentStates,
   readParentErrorAfterStep,
-  subagentStepCursor,
   watchAntigravityBrain,
 } from './brain-watch.js';
-import { replayToHistory } from './fluidcast-transcript.js';
-import { initialTurnState, step, type TurnInput, type TurnTiming } from './fluidcast-turn.js';
+import { replayToHistory, replayToSpawns } from './fluidcast-transcript.js';
+import {
+  defaultTurnTiming,
+  initialTurnState,
+  step as stepTurn,
+  type TurnCommand,
+  type TurnInput,
+  type TurnState,
+  type TurnTiming,
+} from './fluidcast-turn.js';
+import {
+  buildAgyElicitationAcceptContent,
+  composeAntigravityMessage,
+  extractAgyConfigCapabilities,
+  extractPlanTitle,
+  mapAgyElicitationRequest,
+  mapAgyPermissionRequest,
+} from './interactions.js';
+import { makeAntigravityConnectionManager } from './relaunch.js';
 
-/** The mode Voice requires: agy decides approvals itself. */
-export const voiceMode = 'auto';
-/** One skill or command per message, as Isagi's Claude Code and Codex workers. */
-const maxModifiers = 1;
+export {
+  buildAgyElicitationAcceptContent,
+  composeAntigravityMessage,
+  extractAgyConfigCapabilities,
+  mapAgyElicitationRequest,
+  mapAgyPermissionRequest,
+} from './interactions.js';
 
-/** The SDK driver's options (`AntigravityWorkerOptions` in `contract.ts`), with defaults and test seams. */
-export interface AntigravityWorkerSettings {
-  /** Where a new worker runs. */
+/** Private options for constructing an Antigravity `LiveSdkSessionSource` (never in `harnesses/contract.ts`). */
+export interface AntigravityWorkerOptions {
   readonly cwd: string;
-  /** The `agy` binary to run as `agy acp`. Default: `agy` on the environment's `PATH`. */
   readonly executable?: string | undefined;
-  /** Stored Antigravity conversation ID to resume; omit for a new session. */
   readonly sessionId?: string | undefined;
-  /** agy's complete environment. Default: the runtime's. */
   readonly environment?: NodeJS.ProcessEnv | undefined;
-  /** Test seam: opens one ACP transport for a process working in `cwd`. Default: `agy acp`. */
-  readonly open?: ((cwd: string) => Effect.Effect<AcpTransport, unknown, Scope.Scope>) | undefined;
-  /** Test seam: the home directory whose `.gemini/antigravity-cli/brain/` is read. */
-  readonly home?: string | undefined;
-  /** Test seams: the `brain/` poll interval, the tracker's delays and the skills timeout. */
-  readonly brainPollMs?: number | undefined;
-  readonly timing?: Partial<TurnTiming> | undefined;
-  readonly listSkillsTimeoutMs?: number | undefined;
+  readonly brainRoot?: string | undefined;
+  readonly initialSettings?:
+    | {
+        readonly model?: string | undefined;
+        readonly effort?: string | undefined;
+        readonly approvalMode?: ApprovalModeId | null | undefined;
+      }
+    | undefined;
+  readonly cachedCapabilities?: HarnessCapabilities | null | undefined;
+  readonly onCapabilitiesRefreshed?:
+    | ((caps: HarnessCapabilities) => Effect.Effect<void>)
+    | undefined;
+  readonly onQuotaObserved?:
+    | ((event: {
+        readonly harness: 'antigravity';
+        readonly rejected: boolean;
+        readonly resetsAt: number | null;
+      }) => Effect.Effect<void>)
+    | undefined;
+  /** Test seams. */
+  readonly openTransport?:
+    | ((options: {
+        readonly bypass: boolean;
+      }) => Effect.Effect<AcpLineTransport, AcpSpawnFailed, Scope.Scope>)
+    | undefined;
+  readonly listModelsTsv?: (() => Effect.Effect<string, unknown>) | undefined;
+  readonly timing?: TurnTiming | undefined;
 }
 
-/**
- * agy recognises a command or skill only at the start of a message, as `/name <prompt>`: the modifier receives the
- * whole prompt as its arguments.
- */
-export const composeMessage = (prompt: string, modifiers: ReadonlyArray<Modifier>): string => {
-  const [modifier] = modifiers;
-  if (modifier === undefined) return prompt;
-  if (modifiers.length > maxModifiers) {
-    throw new Error(`Antigravity takes at most ${maxModifiers} modifier, got ${modifiers.length}`);
-  }
-  if (!modifierName.test(modifier.name)) throw new Error('Invalid Antigravity modifier name');
-  // No space before an empty prompt or one that starts on a new line.
-  const separator = /^(\s|$)/.test(prompt) ? '' : ' ';
-  return `/${modifier.name}${separator}${prompt}`;
-};
+type UnknownRecord = Readonly<Record<string, unknown>>;
 
-/**
- * The answer to anything agy asks an unattended worker: a permission prompt (including `interaction_*` questions)
- * is cancelled, an elicitation (`ask_question`) is cancelled, and anything else gets JSON-RPC's internal error, so
- * agy never waits on a person who is not there.
- */
-export const declineServerRequest = (request: AcpServerRequest): Effect.Effect<AcpServerReply> => {
-  const reply: AcpServerReply =
-    request.method === 'session/request_permission'
-      ? { result: { outcome: { outcome: 'cancelled' } } }
-      : request.method === 'elicitation/create'
-        ? { result: { action: 'cancel' } }
-        : internalErrorReply('Isagi Voice does not answer this request.');
-  return Effect.logInfo('Antigravity worker declined a request').pipe(
-    Effect.annotateLogs({ method: request.method }),
-    Effect.as(reply),
-  );
-};
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-/** Structured, payload-free annotations for a failure: its tag, and the method and code of an RPC failure. */
-const failureAnnotations = (error: unknown): Record<string, unknown> => {
-  if (Cause.isTimeoutError(error)) return { failure: 'TimedOut' };
-  if (typeof error !== 'object' || error === null) return { failure: 'Unknown' };
-  const record = error as {
-    _tag?: unknown;
-    method?: unknown;
-    code?: unknown;
-    systemErrorCode?: unknown;
-  };
-  return {
-    failure: typeof record._tag === 'string' ? record._tag : 'Unknown',
-    ...(typeof record.method === 'string' ? { method: record.method } : {}),
-    ...(typeof record.code === 'number' ? { code: record.code } : {}),
-    ...(typeof record.systemErrorCode === 'string'
-      ? { systemErrorCode: record.systemErrorCode }
-      : {}),
-  };
-};
-
-/** An ACP transport, with the process's exit when it is one: its exit code and signal are its only diagnostics. */
-export type AcpTransport = AcpLineTransport & {
-  readonly exit?: Effect.Effect<AcpProcessExit> | undefined;
-};
-
-/** How long a closed transport's process may take to report its exit before it is logged as unknown. */
-const exitReportMs = 1000;
-
-/** The process's exit code and signal for a log, once it has exited; `exit: 'unknown'` when it does not say. */
-const exitAnnotations = (transport: AcpTransport): Effect.Effect<Record<string, unknown>> =>
-  transport.exit === undefined
-    ? Effect.succeed({})
-    : transport.exit.pipe(
-        Effect.timeoutOption(exitReportMs),
-        Effect.map((exit) =>
-          Option.match(exit, {
-            onNone: () => ({ exit: 'unknown' }),
-            onSome: ({ exitCode, signal }) => ({ exitCode, signal }),
-          }),
-        ),
-      );
-
-/** The commands that can be sent as modifiers: valid names, first of each, as `Skill`s. */
-export const skillsOf = (commands: readonly AcpCommand[]): Skill[] => {
-  const seen = new Set<string>();
-  return commands.flatMap((command) => {
-    if (!modifierName.test(command.name) || seen.has(command.name)) return [];
-    seen.add(command.name);
-    return [{ name: command.name, description: command.description ?? '' }];
-  });
-};
-
-/** The process ended before agy listed its commands. */
-class ListingEnded extends Data.TaggedError('ListingEnded')<{}> {}
-
-type LoopInput = TurnInput | { readonly _tag: 'Ended'; readonly fault: ToolFault };
-
-/** A new session holds no earlier work: no dormant subagents and no stale wake. */
-const freshBaseline = { dormantSubagents: new Map<string, number>(), staleWake: false } as const;
-
-/** Builds an Antigravity `SdkWorkerSource`. */
-export const antigravityWorkerSource = (
-  options: AntigravityWorkerSettings,
-): Effect.Effect<SdkWorkerSource, WorkerSetupError> =>
-  Effect.gen(function* () {
-    const environment = options.environment ?? process.env;
-    const launch = { ...defaultAcpLaunch, command: options.executable ?? defaultAcpLaunch.command };
-    const open = options.open ?? ((cwd: string) => openAcpProcess({ environment, cwd, launch }));
-    const brain = { home: options.home };
-
-    const attach = (sessionId: string) =>
-      Effect.gen(function* () {
-        const read = yield* shortLivedAcp(open(options.cwd), (connection) =>
-          Effect.gen(function* () {
-            const listed = yield* connection.findSession(sessionId);
-            const cwd = listed?.cwd ?? options.cwd;
-            const loaded = yield* connection.loadSession({ sessionId, cwd });
-            return { cwd, replay: loaded.replay };
-          }),
-        );
-        const subagents = yield* readAntigravitySubagents(sessionId, brain);
-        return {
-          cwd: read.cwd,
-          history: replayToHistory({ rootSessionId: sessionId, updates: read.replay, subagents }),
-          /**
-           * The subagent steps attach read: a resumed `connect` streams only what came after, however long
-           * after the read it connects (the live worker connects lazily on its first send).
-           */
-          attachedCursor: subagentStepCursor(subagents),
-        };
-      }).pipe(
-        Effect.tapError((error) =>
-          Effect.logWarning('Antigravity session could not be attached').pipe(
-            Effect.annotateLogs({ sessionId, ...failureAnnotations(error) }),
-          ),
-        ),
-        Effect.mapError(
-          (error) =>
-            new WorkerSetupError({
-              sessionId,
-              reason: error instanceof AcpSessionNotFound ? 'SessionNotFound' : 'SessionUnreadable',
-            }),
-        ),
-      );
-
-    const attached =
-      options.sessionId === undefined
-        ? { cwd: options.cwd, history: [] as const, attachedCursor: undefined }
-        : yield* attach(options.sessionId);
-
-    const skills: Effect.Effect<ReadonlyArray<Skill>, SkillsUnavailable> = boundedListing(
-      shortLivedAcp(open(attached.cwd), (connection) =>
-        Effect.gen(function* () {
-          const session = yield* connection.newSession({ cwd: attached.cwd });
-          const commands = yield* connection.updates.pipe(
-            Stream.filter(
-              (notification) =>
-                notification.sessionId === session.sessionId &&
-                notification.update.kind === 'available_commands_update',
-            ),
-            Stream.runHead,
-          );
-          if (Option.isNone(commands)) return yield* Effect.fail(new ListingEnded());
-          const { update } = commands.value;
-          return update.kind === 'available_commands_update' ? skillsOf(update.commands) : [];
-        }),
-      ),
-      (error) =>
-        Effect.logWarning('Antigravity skills unavailable').pipe(
-          Effect.annotateLogs(failureAnnotations(error)),
-        ),
-      options.listSkillsTimeoutMs,
+function readAgyModelsTsv(
+  executable: string,
+  environment: NodeJS.ProcessEnv,
+): Effect.Effect<string, unknown> {
+  return Effect.callback<string, unknown>((resume) => {
+    const child = execFile(
+      executable,
+      ['models'],
+      {
+        env: { ...environment, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+        timeout: 10_000,
+        maxBuffer: 1024 * 1024,
+      },
+      (error, stdout) => {
+        if (error) return resume(Effect.fail(error));
+        resume(Effect.succeed(stdout));
+      },
     );
+    return Effect.sync(() => {
+      child.kill('SIGTERM');
+    });
+  });
+}
 
-    /**
-     * What a resumed session already holds on disk: subagents left unfinished (with their highest step index), whose
-     * process may be gone with the TUI that ran them, and a wake already pending. Neither may hold this connection's
-     * turns until it changes (see `dormantSubagents` and `staleWake` in the tracker).
-     */
-    const connectBaseline = (rootSessionId: string) =>
-      Effect.gen(function* () {
-        const subagents = yield* readAntigravitySubagents(rootSessionId, brain);
-        const cursor = subagentStepCursor(subagents);
-        const dormantSubagents = new Map(
-          subagents.flatMap((subagent) =>
-            subagent.finished
-              ? []
-              : [[subagent.conversationId, cursor.get(subagent.conversationId) ?? -1] as const],
-          ),
-        );
-        const staleWake = yield* hasPendingHighPriorityWake(rootSessionId, brain);
-        if (dormantSubagents.size > 0 || staleWake) {
-          yield* Effect.logInfo('Antigravity session resumed with earlier work pending').pipe(
-            Effect.annotateLogs({
-              sessionId: rootSessionId,
-              dormantSubagents: dormantSubagents.size,
-              staleWake,
-            }),
-          );
-        }
-        return { dormantSubagents, staleWake };
+interface PendingAgyResponder {
+  readonly requestId: string;
+  readonly kind: 'approval' | 'question';
+  readonly interaction: PendingInteraction;
+  readonly otherFieldByQuestionId?: ReadonlyMap<string, string> | undefined;
+  readonly deferred: Deferred.Deferred<AcpServerReply>;
+}
+
+interface PendingAgyPlan {
+  readonly requestId: string;
+  readonly title: string;
+  readonly markdown: string;
+}
+
+export const antigravityWorkerSource = (
+  options: AntigravityWorkerOptions,
+): Effect.Effect<LiveSdkSessionSource, WorkerSetupError, Scope.Scope> =>
+  Effect.gen(function* () {
+    const sourceScope = yield* Effect.scope;
+    const env = options.environment ?? process.env;
+    const executable = options.executable ?? defaultAcpLaunch.command;
+    const brainRoot = options.brainRoot ?? env.HOME ?? homedir();
+    const timing = options.timing ?? defaultTurnTiming;
+
+    const openTransport =
+      options.openTransport ??
+      (({ bypass }: { readonly bypass: boolean }) => {
+        const launch: AcpLaunch = {
+          command: executable,
+          args: bypass ? ['acp', '--dangerously-skip-permissions'] : ['acp'],
+        };
+        return openAcpProcess({ environment: env, cwd: options.cwd, launch });
       });
 
-    /**
-     * Every input through the turn tracker, one at a time, on one queue: the session's updates, prompt dispatches and
-     * answers, `brain/` events and elapsed reads and timers. The end of the process fails the stream once every input
-     * before it is processed; a rejected prompt fails it in order too. Interruption tears everything down.
-     */
-    const track = (context: {
-      readonly connection: AcpConnection;
-      readonly transport: AcpTransport;
-      readonly rootSessionId: string;
-      readonly input: Stream.Stream<InternalMessage>;
-      readonly resumeAfter: ReadonlyMap<string, number> | undefined;
-      readonly baseline: {
-        readonly dormantSubagents: ReadonlyMap<string, number>;
-        readonly staleWake: boolean;
-      };
-    }): Stream.Stream<WorkerEvent, ToolFault> =>
-      Stream.callback<WorkerEvent, ToolFault>((events) =>
+    // For Resume, attach stored history up front via a short-lived ACP session/load
+    let initialHistory: readonly LiveSdkEntry[] = [];
+    let initialSpawns: readonly SpawnRecord[] = [];
+    let resolvedCwd = options.cwd;
+    if (options.sessionId !== undefined) {
+      const attached = yield* shortLivedAcp(openTransport({ bypass: false }), (conn) =>
         Effect.gen(function* () {
-          const { connection, rootSessionId } = context;
-          const inputs = yield* Queue.unbounded<LoopInput>();
-          const offer = (value: LoopInput) => Effect.asVoid(Queue.offer(inputs, value));
-          const grace = yield* FiberHandle.make();
-          const silence = yield* FiberHandle.make();
-          const forwarded = yield* SubscriptionRef.make(0);
-
-          // The session's updates, in order; the process's end follows the last of them.
-          yield* connection.updates.pipe(
-            Stream.runForEach((notification) =>
-              (notification.sessionId === rootSessionId
-                ? offer({ _tag: 'Update', update: notification.update })
-                : Effect.void
-              ).pipe(Effect.andThen(SubscriptionRef.update(forwarded, (count) => count + 1))),
-            ),
-            Effect.andThen(
-              exitAnnotations(context.transport).pipe(
-                Effect.flatMap((exited) =>
-                  Effect.logWarning('Antigravity worker process ended').pipe(
-                    Effect.annotateLogs({ sessionId: rootSessionId, ...exited }),
-                  ),
+          const info = yield* conn
+            .findSession(options.sessionId!)
+            .pipe(
+              Effect.catch((err) =>
+                Effect.logWarning('Antigravity session/list lookup failed during attach').pipe(
+                  Effect.annotateLogs({ sessionId: options.sessionId, error: String(err) }),
+                  Effect.as(undefined),
                 ),
               ),
-            ),
-            Effect.andThen(
-              offer({ _tag: 'Ended', fault: new ToolFault({ reason: 'AntigravityExited' }) }),
-            ),
-            Effect.forkScoped,
-          );
-
-          yield* watchAntigravityBrain(rootSessionId, {
-            ...brain,
-            pollIntervalMs: options.brainPollMs,
-            resumeAfter: context.resumeAfter,
-          }).pipe(
-            Stream.runForEach((event) => offer({ _tag: 'Brain', event })),
-            Effect.forkScoped,
-          );
-
-          /** Waits until every update agy sent before now is in the queue. */
-          const updatesQueued = Effect.gen(function* () {
-            const received = yield* connection.received;
-            yield* SubscriptionRef.changes(forwarded).pipe(
-              Stream.filter((count) => count >= received),
-              Stream.runHead,
             );
+          const cwd = info?.cwd ?? options.cwd;
+          const loaded = yield* conn.loadSession({ sessionId: options.sessionId!, cwd });
+          const subagents = yield* readAntigravitySubagents(options.sessionId!, {
+            home: brainRoot,
           });
-
-          /**
-           * Sends one message: recorded as sent before it is written (so its turn's updates follow it), written in
-           * order, then answered on its own fiber, since a later message may steer the turn before it ends. A refused
-           * prompt is a fault: the session would otherwise wait for its turn forever. A closed connection stops sending;
-           * the updates' end reports it.
-           */
-          const send = (message: InternalMessage) =>
-            Effect.gen(function* () {
-              const parentStep = yield* currentParentStepIndex(rootSessionId, brain);
-              yield* offer({ _tag: 'PromptSent', id: message.id, parentStep });
-              const answer = yield* connection.beginPrompt({
-                sessionId: rootSessionId,
-                text: message.text,
-              });
-              yield* answer.pipe(
-                Effect.flatMap((result) =>
-                  updatesQueued.pipe(
-                    Effect.andThen(
-                      offer({ _tag: 'PromptAnswered', stopReason: result.stopReason }),
-                    ),
-                  ),
-                ),
-                Effect.catch((error) =>
-                  error instanceof AcpRpcFailure
-                    ? Effect.logWarning('Antigravity prompt rejected').pipe(
-                        Effect.annotateLogs({
-                          sessionId: rootSessionId,
-                          ...failureAnnotations(error),
-                        }),
-                        // After what agy sent before refusing, as an answer is.
-                        Effect.andThen(updatesQueued),
-                        Effect.andThen(
-                          offer({
-                            _tag: 'Ended',
-                            fault: new ToolFault({ reason: 'AntigravityPromptRejected' }),
-                          }),
-                        ),
-                      )
-                    : Effect.void,
-                ),
-                Effect.forkScoped,
-              );
-            });
-          yield* context.input.pipe(
-            Stream.runForEach(send),
-            Effect.catch(() => Effect.never),
-            Effect.forkScoped,
-          );
-
-          let state = initialTurnState({
-            rootSessionId,
-            timing: options.timing,
-            dormantSubagents: context.baseline.dormantSubagents,
-            staleWake: context.baseline.staleWake,
+          const entries = replayToHistory({
+            rootSessionId: options.sessionId!,
+            updates: loaded.replay,
+            subagents,
           });
-          while (true) {
-            const next = yield* Queue.take(inputs);
-            if (next._tag === 'Ended') return yield* Queue.fail(events, next.fault);
-            const [after, outputs] = step(state, next);
-            state = after;
-            for (const output of outputs) {
-              switch (output._tag) {
-                case 'CheckUpstream':
-                  yield* Effect.sleep(output.delayMs).pipe(
-                    Effect.andThen(
-                      readParentErrorAfterStep(rootSessionId, output.afterStep, brain),
-                    ),
-                    Effect.flatMap((error) =>
-                      offer({
-                        _tag: 'UpstreamChecked',
-                        check: output.check,
-                        attempt: output.attempt,
-                        error,
-                      }),
-                    ),
-                    Effect.forkScoped,
-                  );
-                  break;
-                case 'StartGrace':
-                  yield* FiberHandle.run(
-                    grace,
-                    Effect.sleep(output.delayMs).pipe(
-                      Effect.andThen(
-                        Effect.all([
-                          hasPendingHighPriorityWake(rootSessionId, brain),
-                          readAntigravitySubagentStates(rootSessionId, brain),
-                        ]),
-                      ),
-                      Effect.flatMap(([wakePending, subagents]) =>
-                        offer({
-                          _tag: 'GraceElapsed',
-                          grace: output.grace,
-                          wakePending,
-                          unfinishedSubagents: subagents.flatMap((subagent) =>
-                            subagent.finished ? [] : [subagent.conversationId],
-                          ),
-                        }),
-                      ),
-                    ),
-                  );
-                  break;
-                case 'CancelGrace':
-                  yield* FiberHandle.clear(grace);
-                  break;
-                case 'StartSilence':
-                  yield* FiberHandle.run(
-                    silence,
-                    Effect.sleep(output.delayMs).pipe(
-                      Effect.andThen(offer({ _tag: 'SilenceElapsed', silence: output.silence })),
-                    ),
-                  );
-                  break;
-                case 'CancelSilence':
-                  yield* FiberHandle.clear(silence);
-                  break;
-                default:
-                  yield* Queue.offer(events, output);
-              }
-            }
-          }
+          return { cwd, entries, spawns: replayToSpawns(loaded.replay) };
         }),
+      ).pipe(
+        Effect.mapError((error) =>
+          error instanceof AcpSessionNotFound
+            ? new WorkerSetupError({ sessionId: options.sessionId!, reason: 'SessionNotFound' })
+            : new WorkerSetupError({ sessionId: options.sessionId!, reason: 'SessionUnreadable' }),
+        ),
       );
+      resolvedCwd = attached.cwd;
+      initialHistory = attached.entries;
+      initialSpawns = attached.spawns;
+    }
 
-    const connect = (
-      input: Stream.Stream<InternalMessage>,
-    ): Stream.Stream<WorkerEvent, ToolFault> =>
+    const idleDrainLock = yield* Semaphore.make(1);
+    const pendingResponders = new Map<string, PendingAgyResponder>();
+    const sideEvents = yield* Queue.unbounded<LiveSdkEvent, Cause.Done>();
+    const queuedCommands: LiveSdkSourceCommand[] = [];
+
+    let attachConnUpdates: ((conn: AcpConnection) => Effect.Effect<void>) | null = null;
+    let dispatchFollowUpPrompt: ((command: LiveSdkSourceCommand) => Effect.Effect<void>) | null =
+      null;
+    let failOutEvents: ((fault: ToolFault) => Effect.Effect<void>) | null = null;
+    let runIdleDrain: (() => Effect.Effect<void>) | null = null;
+
+    let currentSessionId: string | null = options.sessionId ?? null;
+    let turnBusy = false;
+    let heldApprovalMode: ApprovalModeId | null = options.initialSettings?.approvalMode ?? null;
+    let pendingPlan: PendingAgyPlan | null = null;
+    let lastTurnText = '';
+    let planFileWrittenPath: string | null = null;
+    let nextPlanSeq = 0;
+
+    let capabilities: HarnessCapabilities = options.cachedCapabilities ?? {
+      harness: 'antigravity',
+      protocolLabel: 'Antigravity ACP',
+      models: [],
+      approvalModes: buildAntigravityApprovalModes(),
+      plan: { supported: true, applies: 'now' },
+      supportsSteer: true,
+      supportsInterrupt: true,
+      supportsImages: true,
+      skills: [],
+      updatedAt: new Date().toISOString(),
+    };
+
+    let settings: SessionSettings = {
+      model: options.initialSettings?.model ?? null,
+      effort: options.initialSettings?.effort ?? null,
+      approvalMode: options.initialSettings?.approvalMode ?? null,
+      effectiveApprovalMode:
+        options.initialSettings?.approvalMode === 'bypass'
+          ? null
+          : (options.initialSettings?.approvalMode ?? 'ask'),
+      pendingApprovalMode: options.initialSettings?.approvalMode === 'bypass' ? 'bypass' : null,
+      plan: false,
+      pendingPlan: null,
+    };
+
+    const emitSideEvent = (event: LiveSdkEvent): Effect.Effect<void> =>
+      Queue.offer(sideEvents, event).pipe(Effect.asVoid);
+
+    const abortPendingResponders = (): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const snapshot = [...pendingResponders.values()];
+        pendingResponders.clear();
+        for (const pending of snapshot) {
+          yield* Deferred.succeed(
+            pending.deferred,
+            pending.kind === 'approval'
+              ? { result: { outcome: { outcome: 'cancelled' } } }
+              : { result: { action: 'cancel' } },
+          );
+          yield* emitSideEvent({
+            _tag: 'InteractionResolved',
+            requestId: pending.requestId,
+            kind: pending.kind,
+            outcome: 'aborted',
+          });
+        }
+      });
+
+    const handleServerRequest = (request: AcpServerRequest): Effect.Effect<AcpServerReply> =>
+      Effect.gen(function* () {
+        const requestId = String(request.id);
+
+        if (request.method === 'session/request_permission') {
+          const interaction = mapAgyPermissionRequest(requestId, request.params);
+          const deferred = yield* Deferred.make<AcpServerReply>();
+          pendingResponders.set(requestId, {
+            requestId,
+            kind: 'approval',
+            interaction,
+            deferred,
+          });
+          yield* emitSideEvent({ _tag: 'InteractionRequested', interaction });
+          return yield* Deferred.await(deferred).pipe(
+            Effect.onInterrupt(() =>
+              Effect.gen(function* () {
+                if (pendingResponders.delete(requestId)) {
+                  yield* emitSideEvent({
+                    _tag: 'InteractionResolved',
+                    requestId,
+                    kind: 'approval',
+                    outcome: 'aborted',
+                  });
+                }
+              }),
+            ),
+          );
+        }
+
+        if (request.method === 'elicitation/create') {
+          const mapped = mapAgyElicitationRequest(requestId, request.params);
+          if (mapped === null) {
+            return { result: { action: 'cancel' } };
+          }
+          const deferred = yield* Deferred.make<AcpServerReply>();
+          pendingResponders.set(requestId, {
+            requestId,
+            kind: 'question',
+            interaction: mapped.interaction,
+            otherFieldByQuestionId: mapped.otherFieldByQuestionId,
+            deferred,
+          });
+          yield* emitSideEvent({ _tag: 'InteractionRequested', interaction: mapped.interaction });
+          return yield* Deferred.await(deferred).pipe(
+            Effect.onInterrupt(() =>
+              Effect.gen(function* () {
+                if (pendingResponders.delete(requestId)) {
+                  yield* emitSideEvent({
+                    _tag: 'InteractionResolved',
+                    requestId,
+                    kind: 'question',
+                    outcome: 'aborted',
+                  });
+                }
+              }),
+            ),
+          );
+        }
+
+        return internalErrorReply(`Unsupported ACP server request: ${request.method}`);
+      });
+
+    const refreshCapabilitiesFromConfigOptions = (
+      configOptions: readonly unknown[],
+      persist: boolean,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (configOptions.length === 0) return;
+        const extracted = extractAgyConfigCapabilities(configOptions);
+        const approvalModes = buildAntigravityApprovalModes(extracted.modes.available);
+        capabilities = {
+          ...capabilities,
+          ...(extracted.models.length > 0 ? { models: extracted.models } : {}),
+          approvalModes,
+          updatedAt: new Date().toISOString(),
+        };
+        const effective = antigravityModeFromNative(
+          extracted.currentModeId,
+          connManager.isBypassLaunched(),
+        );
+        settings = {
+          ...settings,
+          ...(extracted.currentModel ? { model: extracted.currentModel } : {}),
+          ...(extracted.currentEffort !== null ? { effort: extracted.currentEffort } : {}),
+          ...(effective === 'plan'
+            ? { plan: true, pendingPlan: null }
+            : effective !== null
+              ? { effectiveApprovalMode: effective, plan: false, pendingPlan: null }
+              : {}),
+        };
+        if (persist && options.onCapabilitiesRefreshed) {
+          yield* options
+            .onCapabilitiesRefreshed(capabilities)
+            .pipe(
+              Effect.catch((err) =>
+                Effect.logWarning('Antigravity capability cache persistence failed').pipe(
+                  Effect.annotateLogs({ sessionId: currentSessionId, error: String(err) }),
+                ),
+              ),
+            );
+        }
+      });
+
+    const connManager = yield* makeAntigravityConnectionManager({
+      sourceScope,
+      resolvedCwd,
+      openTransport,
+      onServerRequest: handleServerRequest,
+      abortPendingResponders,
+      emitSideEvent,
+      refreshCapabilitiesFromConfigOptions,
+      getState: () => ({ sessionId: currentSessionId, settings, capabilities }),
+      setModeState: (update) => {
+        heldApprovalMode = update.heldApprovalMode;
+        settings = update.settings;
+      },
+      onConnectionAttached: (conn) =>
+        attachConnUpdates !== null ? attachConnUpdates(conn) : Effect.void,
+      onFatalDisconnect: (fault) => (failOutEvents !== null ? failOutEvents(fault) : Effect.void),
+    });
+
+    yield* Effect.addFinalizer(() =>
+      connManager.close().pipe(Effect.andThen(Queue.end(sideEvents)), Effect.asVoid),
+    );
+
+    const handshake: LiveSdkSessionSource['handshake'] = Effect.gen(function* () {
+      // Phase 1: initialize agy acp (ZERO session/new!), skipping if connect already opened a live connection
+      yield* connManager.openIfNone(false);
+
+      if (capabilities.models.length === 0) {
+        const tsv = yield* (
+          options.listModelsTsv ? options.listModelsTsv() : readAgyModelsTsv(executable, env)
+        ).pipe(
+          Effect.catch((err) =>
+            Effect.logWarning('Antigravity agy models listing failed during handshake').pipe(
+              Effect.annotateLogs({ error: String(err) }),
+              Effect.as(''),
+            ),
+          ),
+        );
+        const parsedModels = parseAgyModelsTsv(tsv);
+        if (parsedModels.length > 0) {
+          capabilities = {
+            ...capabilities,
+            models: parsedModels,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      }
+
+      if (settings.model === null && capabilities.models.length > 0) {
+        settings = {
+          ...settings,
+          model: capabilities.models[0]!.id,
+          effort: settings.effort ?? capabilities.models[0]!.defaultEffort ?? null,
+        };
+      }
+
+      return { capabilities, settings, context: null };
+    });
+
+    const connect: LiveSdkSessionSource['connect'] = (input, initialSettings) =>
       Stream.unwrap(
         Effect.gen(function* () {
-          let transport: AcpTransport | undefined;
-          const fail = (reason: string, stage: string) => (error: unknown) =>
-            Effect.gen(function* () {
-              // A closed connection means the process ended: its exit says why.
-              const exited =
-                error instanceof AcpRpcClosed && transport !== undefined
-                  ? yield* exitAnnotations(transport)
-                  : {};
-              yield* Effect.logWarning('Antigravity worker could not start').pipe(
-                Effect.annotateLogs({ stage, ...failureAnnotations(error), ...exited }),
+          let wantBypass = initialSettings.approvalMode === 'bypass';
+          let conn: AcpConnection;
+          const existingConn = connManager.getConnection();
+          if (existingConn !== null && connManager.isBypassLaunched() === wantBypass) {
+            conn = existingConn;
+          } else {
+            const openAttempt = yield* connManager.openConnection(wantBypass).pipe(Effect.result);
+            if (openAttempt._tag === 'Success') {
+              conn = openAttempt.success;
+            } else if (wantBypass) {
+              // Fall back cleanly to non-bypass on initial Bypass launch failure and clear pendingApprovalMode
+              wantBypass = false;
+              conn = yield* connManager.openConnection(false);
+              heldApprovalMode = 'ask';
+              settings = {
+                ...settings,
+                approvalMode: 'ask',
+                effectiveApprovalMode: 'ask',
+                pendingApprovalMode: null,
+              };
+              yield* emitSideEvent({
+                _tag: 'Notice',
+                tone: 'warn',
+                code: 'approval_mode_refused',
+                text: `Antigravity failed to start in Bypass (${openAttempt.failure.reason}). Running in ask.`,
+                at: Date.now(),
+              });
+            } else {
+              return yield* openAttempt.failure;
+            }
+          }
+
+          let session: AcpOpenedSession;
+          if (options.sessionId === undefined) {
+            session = yield* conn
+              .newSession({ cwd: resolvedCwd })
+              .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravityStartup' })));
+          } else {
+            const loadRes = yield* conn
+              .loadSession({ sessionId: options.sessionId, cwd: resolvedCwd })
+              .pipe(Effect.result);
+            if (loadRes._tag === 'Failure') {
+              yield* Effect.logWarning(
+                'Antigravity connect session/load failed before resume',
+              ).pipe(
+                Effect.annotateLogs({
+                  sessionId: options.sessionId,
+                  error: String(loadRes.failure),
+                }),
               );
-              return yield* Effect.fail(new ToolFault({ reason }));
+            }
+            session = yield* conn
+              .resumeSession({ sessionId: options.sessionId, cwd: resolvedCwd })
+              .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravityStartup' })));
+          }
+          connManager.setOpenedSession(session);
+          currentSessionId = session.sessionId;
+
+          if (session.configOptions) {
+            yield* refreshCapabilitiesFromConfigOptions(session.configOptions, true);
+          } else if (session.modes.available.length > 0) {
+            capabilities = {
+              ...capabilities,
+              approvalModes: buildAntigravityApprovalModes(session.modes.available),
+              updatedAt: new Date().toISOString(),
+            };
+          }
+
+          // Apply staged initialSettings onto the newly opened session
+          if (initialSettings.model) {
+            const nextOpts = yield* conn
+              .setConfigOption({
+                sessionId: session.sessionId,
+                configId: 'model',
+                value: initialSettings.model,
+              })
+              .pipe(
+                Effect.catch((err) =>
+                  Effect.logWarning('Antigravity initial setConfigOption(model) failed').pipe(
+                    Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                    Effect.as([] as readonly unknown[]),
+                  ),
+                ),
+              );
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+          }
+          if (initialSettings.effort) {
+            const nextOpts = yield* conn
+              .setConfigOption({
+                sessionId: session.sessionId,
+                configId: 'thought_level',
+                value: initialSettings.effort,
+              })
+              .pipe(
+                Effect.catch((err) =>
+                  Effect.logWarning(
+                    'Antigravity initial setConfigOption(thought_level) failed',
+                  ).pipe(
+                    Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                    Effect.as([] as readonly unknown[]),
+                  ),
+                ),
+              );
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+          }
+          if (initialSettings.plan) {
+            const planRes = yield* conn
+              .setConfigOption({
+                sessionId: session.sessionId,
+                configId: 'mode',
+                value: 'plan',
+              })
+              .pipe(Effect.result);
+            if (planRes._tag === 'Success') {
+              if (planRes.success.length > 0) {
+                yield* refreshCapabilitiesFromConfigOptions(planRes.success, true);
+              }
+              settings = { ...settings, plan: true, pendingPlan: null };
+            } else {
+              yield* Effect.logWarning(
+                'Antigravity initial setConfigOption(mode=plan) failed',
+              ).pipe(
+                Effect.annotateLogs({
+                  sessionId: session.sessionId,
+                  error: String(planRes.failure),
+                }),
+              );
+            }
+          } else if (initialSettings.approvalMode && initialSettings.approvalMode !== 'bypass') {
+            heldApprovalMode = initialSettings.approvalMode;
+            const modeRes = yield* conn
+              .setConfigOption({
+                sessionId: session.sessionId,
+                configId: 'mode',
+                value: antigravityNativeMode(initialSettings.approvalMode),
+              })
+              .pipe(Effect.result);
+            if (modeRes._tag === 'Success') {
+              if (modeRes.success.length > 0) {
+                yield* refreshCapabilitiesFromConfigOptions(modeRes.success, true);
+              }
+              settings = {
+                ...settings,
+                approvalMode: initialSettings.approvalMode,
+                effectiveApprovalMode: initialSettings.approvalMode,
+                pendingApprovalMode: null,
+              };
+            } else {
+              yield* Effect.logWarning('Antigravity initial setConfigOption(mode) failed').pipe(
+                Effect.annotateLogs({
+                  sessionId: session.sessionId,
+                  error: String(modeRes.failure),
+                }),
+              );
+            }
+          } else if (wantBypass) {
+            heldApprovalMode = 'bypass';
+            settings = {
+              ...settings,
+              approvalMode: 'bypass',
+              effectiveApprovalMode: 'bypass',
+              pendingApprovalMode: null,
+            };
+          }
+
+          yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
+
+          const turnInputs = yield* Queue.unbounded<TurnInput>();
+          const outEvents = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+          const graceHandle = yield* FiberHandle.make<void, never>();
+          const silenceHandle = yield* FiberHandle.make<void, never>();
+          const updatesHandle = yield* FiberHandle.make<void, never>();
+          const closedHandle = yield* FiberHandle.make<void, never>();
+
+          failOutEvents = (fault: ToolFault) => Queue.fail(outEvents, fault).pipe(Effect.asVoid);
+
+          // Ordering barrier: ensure every update received by the connection before a prompt answer
+          // has been pushed into `turnInputs` before `PromptAnswered` is queued.
+          let updatesProcessed = 0;
+          const updateWaiters: Array<{
+            readonly target: number;
+            readonly deferred: Deferred.Deferred<void>;
+          }> = [];
+          const notifyUpdateWaiters = (): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              for (let i = updateWaiters.length - 1; i >= 0; i -= 1) {
+                const waiter = updateWaiters[i]!;
+                if (updatesProcessed >= waiter.target) {
+                  updateWaiters.splice(i, 1);
+                  yield* Deferred.succeed(waiter.deferred, undefined);
+                }
+              }
             });
-          const startup = (stage: string) => fail('AntigravityStartup', stage);
-          transport = yield* open(attached.cwd).pipe(Effect.catch(startup('spawn')));
-          const connection = yield* makeAcpConnection(transport, {
-            onServerRequest: declineServerRequest,
-          });
-          yield* connection.initialize().pipe(Effect.catch(startup('initialize')));
-          const resume = options.sessionId;
-          const session = yield* (
-            resume === undefined
-              ? connection.newSession({ cwd: attached.cwd })
-              : connection.resumeSession({ sessionId: resume, cwd: attached.cwd })
-          ).pipe(Effect.catch(startup(resume === undefined ? 'session/new' : 'session/resume')));
-          yield* connection
-            .setMode(session, voiceMode)
-            .pipe(
-              Effect.catch((error) =>
-                error instanceof AcpModeUnavailable || error instanceof AcpRpcFailure
-                  ? fail('AntigravityAutoModeUnavailable', 'set_mode')(error)
-                  : startup('set_mode')(error),
+          const flushUpdateWaiters = (): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              const all = updateWaiters.splice(0, updateWaiters.length);
+              for (const waiter of all) {
+                yield* Deferred.succeed(waiter.deferred, undefined);
+              }
+            });
+          const waitForUpdates = (target: number): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              if (updatesProcessed >= target) return;
+              const deferred = yield* Deferred.make<void>();
+              updateWaiters.push({ target, deferred });
+              yield* Deferred.await(deferred);
+            });
+
+          // Forward live ACP updates into turnInputs & watch unexpected connection close;
+          // re-attached automatically whenever Bypass relaunches `agy acp`.
+          const subscribeConnection = (targetConn: AcpConnection): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              updatesProcessed = 0;
+              yield* flushUpdateWaiters();
+
+              yield* FiberHandle.run(
+                updatesHandle,
+                targetConn.updates.pipe(
+                  Stream.runForEach((n) =>
+                    Effect.gen(function* () {
+                      if (n.sessionId === session.sessionId) {
+                        const u = n.update;
+                        if (u.kind === 'available_commands_update') {
+                          const skills: Skill[] = u.commands.map((c: AcpCommand) => ({
+                            name: c.name,
+                            description: c.description ?? '',
+                          }));
+                          capabilities = {
+                            ...capabilities,
+                            skills,
+                            updatedAt: new Date().toISOString(),
+                          };
+                          if (options.onCapabilitiesRefreshed) {
+                            yield* options.onCapabilitiesRefreshed(capabilities).pipe(
+                              Effect.catch((err) =>
+                                Effect.logWarning(
+                                  'Antigravity capability cache persist failed',
+                                ).pipe(
+                                  Effect.annotateLogs({
+                                    sessionId: session.sessionId,
+                                    error: String(err),
+                                  }),
+                                ),
+                              ),
+                            );
+                          }
+                          yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
+                        } else if (u.kind === 'current_mode_update') {
+                          const effective = antigravityModeFromNative(
+                            u.currentModeId,
+                            connManager.isBypassLaunched(),
+                          );
+                          if (effective === 'plan') {
+                            settings = { ...settings, plan: true, pendingPlan: null };
+                          } else if (effective !== null) {
+                            heldApprovalMode = effective;
+                            settings = {
+                              ...settings,
+                              effectiveApprovalMode: effective,
+                              plan: false,
+                              pendingPlan: null,
+                            };
+                          }
+                          yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+                        } else if (u.kind === 'config_option_update') {
+                          yield* refreshCapabilitiesFromConfigOptions(u.configOptions, true);
+                          yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
+                        } else {
+                          if (u.kind === 'agent_message_chunk' && u.text) {
+                            lastTurnText += u.text;
+                          }
+                          if (u.kind === 'tool_call' || u.kind === 'tool_call_update') {
+                            const rawIn = isRecord(u.toolCall.rawInput) ? u.toolCall.rawInput : {};
+                            const targetPath =
+                              typeof rawIn['Path'] === 'string'
+                                ? rawIn['Path']
+                                : typeof rawIn['TargetFile'] === 'string'
+                                  ? rawIn['TargetFile']
+                                  : null;
+                            if (targetPath && targetPath.endsWith('implementation_plan.md')) {
+                              planFileWrittenPath = targetPath;
+                            }
+                          }
+                          yield* Queue.offer(turnInputs, { _tag: 'Update', update: u });
+                        }
+                      }
+                      updatesProcessed += 1;
+                      yield* notifyUpdateWaiters();
+                    }),
+                  ),
+                  Effect.ensuring(flushUpdateWaiters()),
+                ),
+              );
+
+              yield* FiberHandle.run(
+                closedHandle,
+                targetConn.closed.pipe(
+                  Effect.andThen(
+                    Effect.gen(function* () {
+                      yield* flushUpdateWaiters();
+                      if (
+                        connManager.isRelaunching() ||
+                        connManager.getConnection() !== targetConn
+                      ) {
+                        return;
+                      }
+                      yield* abortPendingResponders();
+                      yield* Queue.fail(outEvents, new ToolFault({ reason: 'AntigravityExited' }));
+                    }),
+                  ),
+                ),
+              );
+            });
+
+          attachConnUpdates = subscribeConnection;
+          yield* subscribeConnection(conn);
+
+          const handlePromptCommandError = (fault: ToolFault): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              yield* Effect.logWarning('Antigravity prompt command failed').pipe(
+                Effect.annotateLogs({ sessionId: currentSessionId, reason: fault.reason }),
+              );
+              for (const ev of commandRejectionEvents({
+                turnRunning: turnBusy,
+                code: fault.reason,
+                text: `Antigravity could not send message (${fault.reason}).`,
+              })) {
+                yield* emitSideEvent(ev);
+              }
+            });
+
+          const sendPromptOnConnection = (
+            targetConn: AcpConnection,
+            sessionId: string,
+            command: LiveSdkSourceCommand,
+          ): Effect.Effect<void, ToolFault> =>
+            Effect.gen(function* () {
+              const text = composeAntigravityMessage(command.prompt, command.modifiers);
+              const images: Array<{ readonly data: string; readonly mimeType: string }> = [];
+              for (const att of command.attachments) {
+                const data = yield* Effect.try({
+                  try: () => readFileSync(att.diskPath).toString('base64'),
+                  catch: () => new ToolFault({ reason: 'AttachmentUnreadable' }),
+                });
+                images.push({ data, mimeType: att.mimeType });
+              }
+              const parentStep = yield* currentParentStepIndex(sessionId, { home: brainRoot }).pipe(
+                Effect.catch((err) =>
+                  Effect.logWarning('Antigravity parent step index lookup failed').pipe(
+                    Effect.annotateLogs({ sessionId, error: String(err) }),
+                    Effect.as(-1),
+                  ),
+                ),
+              );
+              const beginRes = yield* targetConn
+                .beginPrompt({ sessionId, text, ...(images.length > 0 ? { images } : {}) })
+                .pipe(Effect.result);
+              if (beginRes._tag === 'Failure') {
+                if (beginRes.failure instanceof AcpRpcFailure) {
+                  return yield* new ToolFault({ reason: 'AntigravityPromptRejected' });
+                }
+                return yield* new ToolFault({ reason: 'AntigravityPromptFailed' });
+              }
+
+              lastTurnText = '';
+              planFileWrittenPath = null;
+              turnBusy = true;
+              yield* Queue.offer(turnInputs, { _tag: 'PromptSent', id: command.id, parentStep });
+
+              yield* beginRes.success.pipe(
+                Effect.flatMap((res) =>
+                  Effect.gen(function* () {
+                    const received = yield* targetConn.received;
+                    yield* waitForUpdates(received);
+                    yield* Queue.offer(turnInputs, {
+                      _tag: 'PromptAnswered',
+                      stopReason: res.stopReason,
+                    });
+                  }),
+                ),
+                Effect.catch((err) =>
+                  Effect.gen(function* () {
+                    if (connManager.isRelaunching() || connManager.getConnection() !== targetConn) {
+                      return;
+                    }
+                    const reason =
+                      err instanceof AcpRpcFailure
+                        ? 'AntigravityPromptRejected'
+                        : 'AntigravityPromptFailed';
+                    yield* Effect.logWarning('Antigravity prompt response failed').pipe(
+                      Effect.annotateLogs({ sessionId, reason, error: String(err) }),
+                    );
+                    yield* emitSideEvent({
+                      _tag: 'Notice',
+                      tone: 'warn',
+                      code: reason,
+                      text: `Antigravity prompt failed (${reason}).`,
+                      at: Date.now(),
+                    });
+                    // Settle the in-flight prompt cleanly in the turn tracker so turnBusy cannot stick
+                    yield* Queue.offer(turnInputs, {
+                      _tag: 'PromptAnswered',
+                      stopReason: reason,
+                    });
+                  }),
+                ),
+                Effect.forkIn(sourceScope),
+              );
+            });
+
+          const dispatchCommand = (command: LiveSdkSourceCommand): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              const activeConn = connManager.getConnection();
+              if (!activeConn || !currentSessionId) {
+                if (connManager.isRelaunching()) {
+                  queuedCommands.push(command);
+                  return;
+                }
+                yield* handlePromptCommandError(
+                  new ToolFault({ reason: 'AntigravityDisconnected' }),
+                );
+                return;
+              }
+              if (command.delivery === 'queue' && turnBusy) {
+                queuedCommands.push(command);
+                return;
+              }
+              yield* sendPromptOnConnection(activeConn, currentSessionId, command).pipe(
+                Effect.catch(handlePromptCommandError),
+              );
+            });
+
+          dispatchFollowUpPrompt = dispatchCommand;
+
+          // Serialized, decoupled idle drain: runs deferred Bypass relaunch when idle, then drains queued prompts.
+          const maybeRunDeferredIdleWork = (): Effect.Effect<void> =>
+            idleDrainLock.withPermits(1)(
+              Effect.gen(function* () {
+                if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) return;
+
+                if (settings.pendingApprovalMode !== null) {
+                  const target = settings.pendingApprovalMode;
+                  yield* connManager.performBypassRelaunch(target === 'bypass', target).pipe(
+                    Effect.catch((err) =>
+                      Effect.logWarning('Deferred Antigravity Bypass relaunch failed').pipe(
+                        Effect.annotateLogs({
+                          sessionId: currentSessionId,
+                          target,
+                          reason: err.reason,
+                        }),
+                      ),
+                    ),
+                  );
+                }
+
+                const liveConn = connManager.getConnection();
+                if (
+                  !turnBusy &&
+                  pendingResponders.size === 0 &&
+                  pendingPlan === null &&
+                  queuedCommands.length > 0 &&
+                  liveConn &&
+                  currentSessionId
+                ) {
+                  const nextCmd = queuedCommands.shift()!;
+                  yield* dispatchCommand({ ...nextCmd, delivery: 'send' });
+                }
+              }),
+            );
+
+          runIdleDrain = maybeRunDeferredIdleWork;
+
+          // Watch brain/ for subagents
+          yield* watchAntigravityBrain(session.sessionId, { home: brainRoot }).pipe(
+            Stream.runForEach((event) => Queue.offer(turnInputs, { _tag: 'Brain', event })),
+            Effect.catch((err) =>
+              Effect.logWarning('Antigravity brain watcher stopped').pipe(
+                Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+              ),
+            ),
+            Effect.forkScoped,
+          );
+
+          // Pipe incoming commands without ever letting a single command failure kill the pump
+          yield* input.pipe(
+            Stream.runForEach((command) => dispatchCommand(command)),
+            Effect.forkScoped,
+          );
+
+          // Initialize resume state (`dormantSubagents` + `staleWake`) if resuming an existing session
+          const dormantSubagents = new Map<string, number>();
+          let staleWake = false;
+          if (options.sessionId !== undefined) {
+            const existingSubs = yield* readAntigravitySubagents(session.sessionId, {
+              home: brainRoot,
+            }).pipe(
+              Effect.catch((err) =>
+                Effect.logWarning('Antigravity resume subagent read failed').pipe(
+                  Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                  Effect.as([]),
+                ),
               ),
             );
-          const rootSessionId = session.sessionId;
-          const baseline =
-            resume === undefined ? freshBaseline : yield* connectBaseline(rootSessionId);
-          const resumeAfter = attached.attachedCursor;
-          const started: Stream.Stream<WorkerEvent> =
-            resume === undefined
-              ? Stream.make({ _tag: 'SessionStarted', sessionId: rootSessionId })
+            for (const sub of existingSubs) {
+              if (!sub.finished) {
+                dormantSubagents.set(sub.conversationId, sub.steps.length);
+              }
+            }
+            staleWake = yield* hasPendingHighPriorityWake(session.sessionId, {
+              home: brainRoot,
+            }).pipe(
+              Effect.catch((err) =>
+                Effect.logWarning('Antigravity resume wake check failed').pipe(
+                  Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                  Effect.as(false),
+                ),
+              ),
+            );
+          }
+
+          // Turn tracker loop
+          let trackerState: TurnState = initialTurnState({
+            rootSessionId: session.sessionId,
+            timing,
+            dormantSubagents,
+            staleWake,
+          });
+          const runCommand = (cmd: TurnCommand): Effect.Effect<void> => {
+            switch (cmd._tag) {
+              case 'CheckUpstream':
+                return Effect.sleep(`${cmd.delayMs} millis`).pipe(
+                  Effect.andThen(
+                    readParentErrorAfterStep(session.sessionId, cmd.afterStep, {
+                      home: brainRoot,
+                    }).pipe(
+                      Effect.catch((err) =>
+                        Effect.logWarning('Antigravity upstream error check failed').pipe(
+                          Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                          Effect.as(null),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Effect.flatMap((error) =>
+                    Queue.offer(turnInputs, {
+                      _tag: 'UpstreamChecked',
+                      check: cmd.check,
+                      attempt: cmd.attempt,
+                      error,
+                    }),
+                  ),
+                  Effect.forkIn(sourceScope),
+                  Effect.asVoid,
+                );
+              case 'StartGrace':
+                return FiberHandle.run(
+                  graceHandle,
+                  Effect.sleep(`${cmd.delayMs} millis`).pipe(
+                    Effect.andThen(
+                      Effect.all([
+                        hasPendingHighPriorityWake(session.sessionId, { home: brainRoot }).pipe(
+                          Effect.catch((err) =>
+                            Effect.logWarning('Antigravity grace wake check failed').pipe(
+                              Effect.annotateLogs({
+                                sessionId: session.sessionId,
+                                error: String(err),
+                              }),
+                              Effect.as(false),
+                            ),
+                          ),
+                        ),
+                        readAntigravitySubagentStates(session.sessionId, { home: brainRoot }).pipe(
+                          Effect.map((list) =>
+                            list.filter((s) => !s.finished).map((s) => s.conversationId),
+                          ),
+                          Effect.catch((err) =>
+                            Effect.logWarning('Antigravity grace subagent state read failed').pipe(
+                              Effect.annotateLogs({
+                                sessionId: session.sessionId,
+                                error: String(err),
+                              }),
+                              Effect.as([] as readonly string[]),
+                            ),
+                          ),
+                        ),
+                      ]),
+                    ),
+                    Effect.flatMap(([wakePending, unfinishedSubagents]) =>
+                      Queue.offer(turnInputs, {
+                        _tag: 'GraceElapsed',
+                        grace: cmd.grace,
+                        wakePending,
+                        unfinishedSubagents,
+                      }),
+                    ),
+                    Effect.asVoid,
+                  ),
+                );
+              case 'CancelGrace':
+                return FiberHandle.clear(graceHandle);
+              case 'StartSilence':
+                return FiberHandle.run(
+                  silenceHandle,
+                  Effect.sleep(`${cmd.delayMs} millis`).pipe(
+                    Effect.andThen(
+                      Queue.offer(turnInputs, { _tag: 'SilenceElapsed', silence: cmd.silence }),
+                    ),
+                    Effect.asVoid,
+                  ),
+                );
+              case 'CancelSilence':
+                return FiberHandle.clear(silenceHandle);
+            }
+          };
+
+          yield* Stream.fromQueue(turnInputs).pipe(
+            Stream.runForEach((turnInput) =>
+              Effect.gen(function* () {
+                const [nextState, outputs] = stepTurn(trackerState, turnInput);
+                trackerState = nextState;
+
+                for (const output of outputs) {
+                  if (
+                    output._tag === 'CheckUpstream' ||
+                    output._tag === 'StartGrace' ||
+                    output._tag === 'CancelGrace' ||
+                    output._tag === 'StartSilence' ||
+                    output._tag === 'CancelSilence'
+                  ) {
+                    yield* runCommand(output);
+                    continue;
+                  }
+
+                  if (
+                    output._tag === 'Entry' &&
+                    output.entry._tag === 'turnEnd' &&
+                    output.entry.outcome === 'usage_limit' &&
+                    options.onQuotaObserved
+                  ) {
+                    yield* options
+                      .onQuotaObserved({
+                        harness: 'antigravity',
+                        rejected: true,
+                        resetsAt: output.entry.resetsAt ?? null,
+                      })
+                      .pipe(
+                        Effect.catch((err) =>
+                          Effect.logWarning('Antigravity quota observation callback failed').pipe(
+                            Effect.annotateLogs({
+                              sessionId: session.sessionId,
+                              error: String(err),
+                            }),
+                          ),
+                        ),
+                      );
+                  }
+
+                  yield* Queue.offer(outEvents, output);
+
+                  if (output._tag === 'Settled') {
+                    turnBusy = false;
+
+                    // Capture 2: Plan-mode turn ended -> read implementation_plan.md (fallback to final text)
+                    if (
+                      settings.plan &&
+                      (planFileWrittenPath !== null || lastTurnText.trim().length > 0)
+                    ) {
+                      let markdown = '';
+                      const defaultPlanPath = join(
+                        brainRoot,
+                        '.gemini',
+                        'antigravity-cli',
+                        'brain',
+                        session.sessionId,
+                        'implementation_plan.md',
+                      );
+                      const candidatePath = planFileWrittenPath ?? defaultPlanPath;
+                      if (existsSync(candidatePath)) {
+                        try {
+                          markdown = readFileSync(candidatePath, 'utf8');
+                        } catch {
+                          markdown = lastTurnText;
+                        }
+                      } else {
+                        markdown = lastTurnText;
+                      }
+                      if (markdown.trim().length > 0) {
+                        const title = extractPlanTitle(markdown);
+                        const requestId = `agy-plan-${++nextPlanSeq}`;
+                        pendingPlan = { requestId, title, markdown };
+                        yield* Queue.offer(outEvents, {
+                          _tag: 'InteractionRequested',
+                          interaction: {
+                            kind: 'plan',
+                            requestId,
+                            plan: { title, markdown, version: 1 },
+                            buildModes: [
+                              ...antigravityBuildModes(
+                                heldApprovalMode,
+                                capabilities.approvalModes,
+                              ),
+                            ],
+                            requestedAt: Date.now(),
+                          },
+                        });
+                      }
+                    }
+
+                    // Run deferred Bypass relaunch (if idle and no plan waiting) and drain queued prompts
+                    yield* maybeRunDeferredIdleWork();
+                  }
+                }
+              }),
+            ),
+            Effect.forkScoped,
+          );
+
+          const started: Stream.Stream<LiveSdkEvent> =
+            options.sessionId === undefined
+              ? Stream.make({ _tag: 'SessionStarted', sessionId: session.sessionId })
               : Stream.empty;
+
           return Stream.concat(
             started,
-            track({ connection, transport, rootSessionId, input, resumeAfter, baseline }),
+            Stream.merge(Stream.fromQueue(outEvents), Stream.fromQueue(sideEvents)),
           );
         }),
       );
 
+    const respondToPrompt = (
+      requestId: string,
+      response: InteractionResponse,
+    ): Effect.Effect<void, ToolFault> =>
+      Effect.gen(function* () {
+        const pending = pendingResponders.get(requestId);
+        if (pending) {
+          if (response.kind === 'approval' && pending.kind === 'approval') {
+            pendingResponders.delete(requestId);
+            const opt =
+              pending.interaction.kind === 'approval'
+                ? pending.interaction.options.find((o) => o.id === response.optionId)
+                : undefined;
+            const denied = opt?.kind === 'deny';
+            yield* emitSideEvent({
+              _tag: 'InteractionResolved',
+              requestId,
+              kind: 'approval',
+              outcome: denied ? 'denied' : 'approved',
+            });
+            yield* Deferred.succeed(pending.deferred, {
+              result: { outcome: { outcome: 'selected', optionId: response.optionId } },
+            });
+            if (runIdleDrain) yield* runIdleDrain();
+            return;
+          }
+          if (response.kind === 'question' && pending.kind === 'question') {
+            pendingResponders.delete(requestId);
+            if (response.cancelled) {
+              yield* emitSideEvent({
+                _tag: 'InteractionResolved',
+                requestId,
+                kind: 'question',
+                outcome: 'cancelled',
+              });
+              yield* Deferred.succeed(pending.deferred, { result: { action: 'cancel' } });
+            } else {
+              const content =
+                pending.interaction.kind === 'question'
+                  ? buildAgyElicitationAcceptContent(
+                      pending.interaction,
+                      pending.otherFieldByQuestionId ?? new Map(),
+                      response.answers,
+                    )
+                  : {};
+              const summary = Object.values(response.answers).flat().join(', ');
+              yield* emitSideEvent({
+                _tag: 'InteractionResolved',
+                requestId,
+                kind: 'question',
+                outcome: 'answered',
+                ...(summary.length > 0 ? { summary } : {}),
+              });
+              yield* Deferred.succeed(pending.deferred, {
+                result: { action: 'accept', content },
+              });
+            }
+            if (runIdleDrain) yield* runIdleDrain();
+            return;
+          }
+          return yield* new ToolFault({ reason: 'InvalidInteractionResponse' });
+        }
+
+        // Capture 2 Plan hand-off
+        if (pendingPlan && pendingPlan.requestId === requestId && response.kind === 'plan') {
+          const plan = pendingPlan;
+          const activeConn = connManager.getConnection();
+          const bypassNow = connManager.isBypassLaunched();
+          if (response.decision === 'build') {
+            const buildMode = response.buildMode;
+            if (buildMode === 'bypass' && !bypassNow) {
+              yield* connManager.performBypassRelaunch(true, 'bypass', { exitPlan: true });
+            } else if (buildMode === 'bypass' && bypassNow) {
+              if (activeConn && currentSessionId) {
+                const nextOpts = yield* activeConn
+                  .setConfigOption({
+                    sessionId: currentSessionId,
+                    configId: 'mode',
+                    value: 'default',
+                  })
+                  .pipe(
+                    Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModeFailed' })),
+                  );
+                if (nextOpts.length > 0) {
+                  yield* refreshCapabilitiesFromConfigOptions(nextOpts, false);
+                }
+              }
+              heldApprovalMode = 'bypass';
+              settings = {
+                ...settings,
+                approvalMode: 'bypass',
+                effectiveApprovalMode: 'bypass',
+                pendingApprovalMode: null,
+                plan: false,
+                pendingPlan: null,
+              };
+              yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+            } else if (buildMode !== 'bypass' && bypassNow) {
+              // Leaving Bypass: must relaunch WITHOUT --dangerously-skip-permissions!
+              yield* connManager.performBypassRelaunch(false, buildMode, { exitPlan: true });
+            } else {
+              const nonBypassMode = buildMode === 'bypass' ? 'ask' : buildMode;
+              if (activeConn && currentSessionId) {
+                const nextOpts = yield* activeConn
+                  .setConfigOption({
+                    sessionId: currentSessionId,
+                    configId: 'mode',
+                    value: antigravityNativeMode(nonBypassMode),
+                  })
+                  .pipe(
+                    Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModeFailed' })),
+                  );
+                if (nextOpts.length > 0) {
+                  yield* refreshCapabilitiesFromConfigOptions(nextOpts, false);
+                }
+              }
+              heldApprovalMode = nonBypassMode;
+              settings = {
+                ...settings,
+                approvalMode: nonBypassMode,
+                effectiveApprovalMode: nonBypassMode,
+                pendingApprovalMode: null,
+                plan: false,
+                pendingPlan: null,
+              };
+              yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+            }
+
+            pendingPlan = null;
+            yield* emitSideEvent({
+              _tag: 'PlanApproved',
+              plan: {
+                title: plan.title,
+                markdown: plan.markdown,
+                version: 1,
+                nativeSessionId: currentSessionId ?? '',
+                buildMode,
+                approvedAt: Date.now(),
+              },
+            });
+            yield* emitSideEvent({
+              _tag: 'InteractionResolved',
+              requestId,
+              kind: 'plan',
+              outcome: 'approved',
+            });
+            if (dispatchFollowUpPrompt) {
+              yield* dispatchFollowUpPrompt({
+                id: `plan-build-${Date.now()}`,
+                prompt: 'Proceed with implementing the approved plan.',
+                modifiers: [],
+                attachments: [],
+                delivery: 'send',
+              });
+            }
+            if (runIdleDrain) yield* runIdleDrain();
+          } else {
+            pendingPlan = null;
+            yield* emitSideEvent({
+              _tag: 'InteractionResolved',
+              requestId,
+              kind: 'plan',
+              outcome: 'revised',
+              summary: response.feedback,
+            });
+            if (dispatchFollowUpPrompt) {
+              yield* dispatchFollowUpPrompt({
+                id: `plan-revise-${Date.now()}`,
+                prompt: response.feedback,
+                modifiers: [],
+                attachments: [],
+                delivery: 'send',
+              });
+            }
+          }
+          return;
+        }
+
+        if (response.kind === 'plan') {
+          return yield* new ToolFault({ reason: 'InvalidInteractionResponse' });
+        }
+      });
+
+    const cancelActivePrompt = (requestId: string): Effect.Effect<void, ToolFault> =>
+      Effect.gen(function* () {
+        const pending = pendingResponders.get(requestId);
+        if (pending) {
+          pendingResponders.delete(requestId);
+          yield* Deferred.succeed(
+            pending.deferred,
+            pending.kind === 'approval'
+              ? { result: { outcome: { outcome: 'cancelled' } } }
+              : { result: { action: 'cancel' } },
+          );
+          yield* emitSideEvent({
+            _tag: 'InteractionResolved',
+            requestId,
+            kind: pending.kind,
+            outcome: 'aborted',
+          });
+          if (runIdleDrain) yield* runIdleDrain();
+          return;
+        }
+        if (pendingPlan?.requestId === requestId) {
+          pendingPlan = null;
+          yield* emitSideEvent({
+            _tag: 'InteractionResolved',
+            requestId,
+            kind: 'plan',
+            outcome: 'aborted',
+          });
+          if (runIdleDrain) yield* runIdleDrain();
+        }
+      });
+
     return {
-      sessionId: options.sessionId ?? null,
-      history: attached.history,
-      composeMessage,
+      initialSessionId: options.sessionId ?? null,
+      initialHistory,
+      initialSpawns,
+      handshake,
       connect,
-      skills,
+      interrupt: Effect.gen(function* () {
+        yield* abortPendingResponders();
+        const activeConn = connManager.getConnection();
+        if (!activeConn || !currentSessionId) return;
+        yield* activeConn.cancel(currentSessionId);
+      }),
+      respondToPrompt,
+      cancelActivePrompt,
+      setModel: (modelId) =>
+        Effect.gen(function* () {
+          const activeConn = connManager.getConnection();
+          if (activeConn && currentSessionId) {
+            const nextOpts = yield* activeConn
+              .setConfigOption({ sessionId: currentSessionId, configId: 'model', value: modelId })
+              .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModelFailed' })));
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+          }
+          settings = { ...settings, model: modelId };
+          return { settings, capabilities };
+        }),
+      setEffort: (effort) =>
+        Effect.gen(function* () {
+          const activeConn = connManager.getConnection();
+          if (activeConn && currentSessionId && effort !== null) {
+            const nextOpts = yield* activeConn
+              .setConfigOption({
+                sessionId: currentSessionId,
+                configId: 'thought_level',
+                value: effort,
+              })
+              .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetEffortFailed' })));
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+          }
+          settings = { ...settings, effort };
+          return { settings, capabilities };
+        }),
+      setApprovalMode: (modeId) =>
+        Effect.gen(function* () {
+          const bypassNow = connManager.isBypassLaunched();
+          const needsRelaunch =
+            (modeId === 'bypass' && !bypassNow) || (modeId !== 'bypass' && bypassNow);
+          if (needsRelaunch) {
+            if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) {
+              settings = { ...settings, approvalMode: modeId, pendingApprovalMode: modeId };
+              return { settings };
+            }
+            yield* connManager.performBypassRelaunch(modeId === 'bypass', modeId);
+            // Drain any prompts queued while the immediate idle relaunch was running
+            if (runIdleDrain) yield* runIdleDrain();
+            return { settings, capabilities };
+          }
+          if (settings.plan) {
+            heldApprovalMode = modeId;
+            settings = { ...settings, approvalMode: modeId };
+            return { settings, capabilities };
+          }
+          const activeConn = connManager.getConnection();
+          if (modeId !== 'bypass' && activeConn && currentSessionId) {
+            const nextOpts = yield* activeConn
+              .setConfigOption({
+                sessionId: currentSessionId,
+                configId: 'mode',
+                value: antigravityNativeMode(modeId),
+              })
+              .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModeFailed' })));
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+          }
+          heldApprovalMode = modeId;
+          settings = {
+            ...settings,
+            approvalMode: modeId,
+            effectiveApprovalMode: modeId,
+            pendingApprovalMode: null,
+          };
+          return { settings, capabilities };
+        }),
+      setPlan: (on) =>
+        Effect.gen(function* () {
+          const activeConn = connManager.getConnection();
+          if (activeConn && currentSessionId) {
+            const targetValue = on
+              ? 'plan'
+              : heldApprovalMode && heldApprovalMode !== 'bypass'
+                ? antigravityNativeMode(heldApprovalMode)
+                : 'default';
+            const nextOpts = yield* activeConn
+              .setConfigOption({
+                sessionId: currentSessionId,
+                configId: 'mode',
+                value: targetValue,
+              })
+              .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetPlanFailed' })));
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+          }
+          settings = { ...settings, plan: on, pendingPlan: null };
+          return { settings, capabilities };
+        }),
+      messageSubagent: () => Effect.fail(new ToolFault({ reason: 'SubagentReplyUnsupported' })),
+      stopSpawn: () => Effect.fail(new ToolFault({ reason: 'StopSpawnUnsupported' })),
+      readWorkflowAgentTranscript: () =>
+        Effect.fail(new ToolFault({ reason: 'WorkflowTranscriptUnsupported' })),
+      skills: Effect.sync(() => capabilities.skills) as Effect.Effect<
+        readonly Skill[],
+        SkillsUnavailable
+      >,
     };
   });

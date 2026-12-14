@@ -2,7 +2,25 @@ import { isIP } from 'node:net';
 
 import { Schema } from 'effect';
 
-import { terminalSettingsBounds, type AgentHarness } from '../contracts/index.js';
+import {
+  approvalModeIdSchema,
+  chatVerbositySchema,
+  harnessInterfaceSchema,
+  terminalSettingsBounds,
+  type AgentHarness,
+  type ApprovalModeId,
+  type ChatVerbosity,
+  type HarnessInterface,
+} from '../contracts/index.js';
+
+export {
+  approvalModeIdSchema,
+  chatVerbositySchema,
+  harnessInterfaceSchema,
+  type ApprovalModeId,
+  type ChatVerbosity,
+  type HarnessInterface,
+};
 
 function optionalBoundedInteger(maximum: number, description: string) {
   return Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum }))).annotate({
@@ -18,11 +36,19 @@ export const runtimeConfigPtyBackendSchema = Schema.Literals(['node-pty']).annot
 export const runtimeHarnessPolicyEntrySchema = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean).annotate({
     description:
-      'Whether Isagi may create new processes for this harness. Missing defaults to false. Existing live processes remain attachable when disabled.',
+      'Whether Isagi may create new processes for this harness. Missing defaults to false. Existing live processes remain attachable when disabled. Applied live.',
   }),
   installIsagiDocs: Schema.optional(Schema.Boolean).annotate({
     description:
-      'Whether Isagi maintains the reserved global isagi-docs skill in this harness native skill directory. Missing defaults to false and the value is ignored unless enabled is true. Isagi replaces the whole isagi-docs folder when it reconciles, so local edits to it are lost; each harness gets a complete copy. Disabling does not uninstall prior content.',
+      'Whether Isagi maintains the reserved global isagi-docs skill in this harness native skill directory. Missing defaults to false and the value is ignored unless enabled is true. Isagi replaces the whole isagi-docs folder when it reconciles, so local edits to it are lost; each harness gets a complete copy. Disabling does not uninstall prior content. Applied live.',
+  }),
+  interface: Schema.optional(harnessInterfaceSchema).annotate({
+    description:
+      'Preferred interface for newly created panes of this harness: terminal (native TUI) or gui (custom Chat UI, when the harness has an SDK driver). Missing defaults to terminal. Applied live to new panes.',
+  }),
+  approvalMode: Schema.optional(approvalModeIdSchema).annotate({
+    description:
+      'Starting approval mode for new GUI panes of this harness: ask, auto-edit, auto, or bypass. Omitted uses the harness default. Does not affect terminal panes. Applied live to new panes.',
   }),
 });
 
@@ -83,11 +109,19 @@ export const runtimeTerminalSettingsSchema = Schema.Struct({
 export const runtimeAppearanceSettingsSchema = Schema.Struct({
   theme: Schema.optional(Schema.Literals(['dark', 'light'])).annotate({
     description:
-      'Color theme for the Isagi app: dark (Catppuccin Macchiato) or light (Catppuccin Latte). Missing defaults to light; any other value prevents Isagi from starting. Terminals and Fluidcast follow it; embedded editors keep their own theme. Changing it requires restarting Isagi.',
+      'Color theme for the Isagi app: dark (Catppuccin Macchiato) or light (Catppuccin Latte). Missing defaults to light; any other value prevents Isagi from starting. Terminals and Fluidcast follow it; embedded editors keep their own theme. Applied live.',
   }),
 }).annotate({
-  description:
-    'How the Isagi app looks. Missing fields use defaults. Changes require restarting Isagi.',
+  description: 'How the Isagi app looks. Missing fields use defaults. Applied live.',
+});
+
+export const runtimeChatSettingsSchema = Schema.Struct({
+  verbosity: Schema.optional(chatVerbositySchema).annotate({
+    description:
+      'Tool-run detail level in Chat UI: medium (accordion and 3-line conveyor) or high (always expanded). Missing defaults to medium; any other value prevents Isagi from starting. Applied live.',
+  }),
+}).annotate({
+  description: 'Custom Chat UI settings. Missing fields use defaults. Applied live.',
 });
 
 const hostnamePattern = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
@@ -348,11 +382,12 @@ export const runtimeConfigSchema = Schema.Struct({
   ),
   harnesses: Schema.optional(runtimeHarnessPolicySchema).annotate({
     description:
-      'Harness policy. A missing section means onboarding is incomplete; use an explicit empty object to complete onboarding with every harness disabled. Changes made in the app apply live; a manual edit needs a restart.',
+      'Harness policy and per-harness GUI preferences. A missing section means onboarding is incomplete; use an explicit empty object to complete onboarding with every harness disabled. Live-safe keys apply live.',
   }),
   workflows: Schema.optional(runtimeWorkflowSettingsSchema),
   terminal: Schema.optional(runtimeTerminalSettingsSchema),
   appearance: Schema.optional(runtimeAppearanceSettingsSchema),
+  chat: Schema.optional(runtimeChatSettingsSchema),
   fluidcast: Schema.optional(runtimeFluidcastSchema),
   server: Schema.optional(runtimeServerSettingsSchema),
 }).annotate({ description: 'Runtime Isagi config from <dataRoot>/config.yaml.' });

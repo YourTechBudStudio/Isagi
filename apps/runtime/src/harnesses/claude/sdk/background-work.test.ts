@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+
+import type { LiveSdkEvent, SpawnRecord } from '../../drivers/sdk/index.js';
+import { ClaudeBackgroundWork } from './background-work.js';
+import { assistant, toolResult, toolUse } from './frames-testing.js';
+
+const frame = (value: Readonly<Record<string, unknown>>) => value as unknown as SDKMessage;
+
+const taskStarted = (taskId: string, toolUseId: string, taskType: string) =>
+  frame({
+    type: 'system',
+    subtype: 'task_started',
+    task_id: taskId,
+    tool_use_id: toolUseId,
+    task_type: taskType,
+    description: 'Task',
+    is_backgrounded: true,
+  });
+
+const liveTasks = (...taskIds: ReadonlyArray<string>) =>
+  frame({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: taskIds.map((task_id) => ({ task_id, task_type: 'local_agent', description: 'Task' })),
+  });
+
+const notification = (
+  taskId: string,
+  extra: { readonly summary?: string; readonly outputFile?: string; readonly status?: string } = {},
+) =>
+  frame({
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: taskId,
+    status: extra.status ?? 'completed',
+    summary: extra.summary ?? 'Task finished',
+    output_file: extra.outputFile ?? `/tmp/tasks/${taskId}.output`,
+  });
+
+const userResult = (
+  content: ReadonlyArray<Readonly<Record<string, unknown>>>,
+  toolUseResult?: unknown,
+  parent?: string,
+) =>
+  frame({
+    type: 'user',
+    message: { role: 'user', content },
+    parent_tool_use_id: parent ?? null,
+    ...(toolUseResult === undefined ? {} : { tool_use_result: toolUseResult }),
+  });
+
+/** Drives `ClaudeBackgroundWork` the way the Claude worker does. */
+function harness(readOutputTail: (path: string) => string | null = () => null) {
+  const work = new ClaudeBackgroundWork();
+  const spawns = new Map<string, SpawnRecord>();
+  const emit = (events: ReadonlyArray<LiveSdkEvent>) => {
+    for (const event of events) {
+      if (event._tag === 'SpawnUpserted' && event.spawn.kind !== 'workflow') {
+        work.register(event.spawn);
+        spawns.set(event.spawn.id, event.spawn);
+      }
+    }
+    return events;
+  };
+  return {
+    work,
+    spawns,
+    /** A spawn the classifier intercepted from a tool call. */
+    intercepted: (spawn: SpawnRecord) => emit([{ _tag: 'SpawnUpserted', spawn }]),
+    frame: (value: SDKMessage) => emit(work.onFrame(value, readOutputTail, 1_000)),
+  };
+}
+
+const spawnOf = (id: string, kind: 'subagent' | 'shell'): SpawnRecord => ({
+  id,
+  kind,
+  title: kind === 'shell' ? 'Print ticks' : 'Sleep 90 then finish',
+  subtitle: null,
+  status: 'running',
+  parentToolUseId: null,
+  startedAt: 0,
+  endedAt: null,
+  canReply: false,
+  canStop: true,
+  ...(kind === 'shell' ? { outputTail: '' } : { entries: [] }),
+});
+
+describe('Claude background sub-agents', () => {
+  test('an interim notification while the agent waits on its own background shell keeps it running', () => {
+    const h = harness();
+    h.frame(
+      assistant([
+        toolUse('agent_1', 'Agent', { description: 'Sleep 90', run_in_background: true }),
+      ]),
+    );
+    h.intercepted(spawnOf('agent_1', 'subagent'));
+    h.frame(taskStarted('a_task', 'agent_1', 'local_agent'));
+    h.frame(liveTasks('a_task'));
+    h.frame(userResult([toolResult('agent_1', 'Async agent launched successfully.')]));
+    // Inside the agent: a background `sleep 90` of its own.
+    h.frame(
+      assistant([toolUse('bash_1', 'Bash', { command: 'sleep 90', run_in_background: true })], {
+        parent: 'agent_1',
+      }),
+    );
+    h.frame(taskStarted('b_task', 'bash_1', 'local_bash'));
+    h.frame(liveTasks('a_task', 'b_task'));
+    // The agent stops while its shell still runs: the level drops it, then the interim edge says `completed`.
+    h.frame(liveTasks('b_task'));
+    h.frame(
+      notification('a_task', { summary: 'Agent "Sleep 90" is waiting on its own background work' }),
+    );
+
+    assert.equal(h.spawns.get('agent_1')?.status, 'running');
+
+    // The shell finishes, the agent resumes, then really finishes.
+    h.frame(liveTasks());
+    h.frame(liveTasks('a_task'));
+    h.frame(liveTasks());
+    h.frame(notification('a_task', { summary: 'Agent "Sleep 90" finished' }));
+
+    assert.equal(h.spawns.get('agent_1')?.status, 'completed');
+    assert.equal(h.spawns.get('agent_1')?.endedAt, 1_000);
+  });
+
+  test('a completion is not held back by an unrelated background task', () => {
+    const h = harness();
+    h.frame(assistant([toolUse('agent_1', 'Agent', { description: 'Count exports' })]));
+    h.intercepted(spawnOf('agent_1', 'subagent'));
+    h.frame(
+      assistant([toolUse('bash_main', 'Bash', { command: 'sleep 5', run_in_background: true })]),
+    );
+    h.frame(taskStarted('a_task', 'agent_1', 'local_agent'));
+    h.frame(taskStarted('b_task', 'bash_main', 'local_bash'));
+    h.frame(liveTasks('a_task', 'b_task'));
+    // Ordering of level and edge is unspecified: the agent's own task may still be listed.
+    h.frame(notification('a_task'));
+
+    assert.equal(h.spawns.get('agent_1')?.status, 'completed');
+  });
+});
+
+describe('Claude background shells', () => {
+  const outputPath = '/tmp/session/tasks/bsl9.output';
+
+  const launch = (h: ReturnType<typeof harness>) => {
+    h.frame(
+      assistant([
+        toolUse('shell_1', 'Bash', {
+          command: 'for i in 1 2 3; do echo tick $i; sleep 4; done',
+          run_in_background: true,
+        }),
+      ]),
+    );
+    h.intercepted(spawnOf('shell_1', 'shell'));
+    h.frame(taskStarted('bsl9', 'shell_1', 'local_bash'));
+    h.frame(
+      userResult(
+        [
+          toolResult(
+            'shell_1',
+            `Command running in background with ID: bsl9. Output is being written to: ${outputPath}. You will be notified when it completes.`,
+          ),
+        ],
+        { stdout: '', stderr: '', backgroundTaskId: 'bsl9', backgroundOutputPath: outputPath },
+      ),
+    );
+  };
+
+  test("Claude's reads of the output file become the shell's output tail", () => {
+    const h = harness();
+    launch(h);
+    h.frame(assistant([toolUse('read_1', 'Read', { file_path: outputPath })]));
+    h.frame(
+      userResult([toolResult('read_1', '1\ttick 1\n2\ttick 2\n3\t')], {
+        type: 'text',
+        file: { filePath: outputPath, content: 'tick 1\ntick 2\n', numLines: 3 },
+      }),
+    );
+
+    assert.equal(h.spawns.get('shell_1')?.outputTail, 'tick 1\ntick 2\n');
+    assert.equal(h.spawns.get('shell_1')?.status, 'running');
+  });
+
+  test('a read without a structured result falls back to the rendered text without line numbers', () => {
+    const h = harness();
+    launch(h);
+    h.frame(assistant([toolUse('read_1', 'Read', { file_path: outputPath })]));
+    h.frame(userResult([toolResult('read_1', '1\ttick 1\n2\ttick 2\n')]));
+
+    assert.equal(h.spawns.get('shell_1')?.outputTail, 'tick 1\ntick 2\n');
+  });
+
+  test('the completion notification reads the whole output file and ends the shell', () => {
+    const reads: string[] = [];
+    const h = harness((path) => {
+      reads.push(path);
+      return 'tick 1\ntick 2\ntick 3\n\n[exited with code 0]\n';
+    });
+    launch(h);
+    h.frame(
+      notification('bsl9', {
+        outputFile: outputPath,
+        summary: 'Background command "Print ticks" completed (exit code 0)',
+      }),
+    );
+
+    assert.deepEqual(reads, [outputPath]);
+    assert.equal(h.spawns.get('shell_1')?.status, 'completed');
+    assert.match(h.spawns.get('shell_1')?.outputTail ?? '', /tick 3/);
+  });
+
+  test('a non-zero exit code ends the shell as failed, keeping the last output it saw', () => {
+    const h = harness(() => null);
+    launch(h);
+    h.frame(assistant([toolUse('read_1', 'Read', { file_path: outputPath })]));
+    h.frame(userResult([toolResult('read_1', '1\tboom\n')]));
+    h.frame(
+      notification('bsl9', {
+        outputFile: outputPath,
+        summary: 'Background command "Print ticks" completed (exit code 2)',
+      }),
+    );
+
+    assert.equal(h.spawns.get('shell_1')?.status, 'failed');
+    assert.equal(h.spawns.get('shell_1')?.outputTail, 'boom\n');
+  });
+
+  test('tracks local_agent task_started, exposes taskIdForSpawn, ignores mcp_task, and settles on notification', () => {
+    const h = harness();
+    assert.deepEqual(h.frame(taskStarted('task_mcp_1', 'toolu_mcp_1', 'mcp_task')), []);
+    assert.equal(h.work.taskIdForSpawn('toolu_mcp_1'), null);
+
+    const started = h.frame(taskStarted('task_sub_1', 'toolu_sub_1', 'local_agent'));
+    assert.equal(started.length, 1);
+    assert.equal(started[0]?._tag, 'SpawnUpserted');
+    assert.equal(h.work.taskIdForSpawn('toolu_sub_1'), 'task_sub_1');
+
+    const done = h.frame(notification('task_sub_1', { status: 'completed' }));
+    assert.equal(done.length, 1);
+    assert.equal(done[0]?._tag, 'SpawnUpserted');
+    assert.equal(h.spawns.get('toolu_sub_1')?.status, 'completed');
+  });
+});

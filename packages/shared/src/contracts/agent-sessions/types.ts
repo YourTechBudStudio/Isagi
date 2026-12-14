@@ -6,7 +6,7 @@ export const agentSessionActivityOutputSchema = Schema.Struct({
   workingAgentCount: Schema.Natural,
 });
 
-export const agentSessionInteractionModeSchema = Schema.Literals(['terminal', 'fluidcast']);
+export const agentSessionInteractionModeSchema = Schema.Literals(['terminal', 'gui', 'fluidcast']);
 
 export const fluidcastSessionUnreadableReasonSchema = Schema.Literals([
   'SessionNotFound',
@@ -50,12 +50,15 @@ export const agentSessionInteractionOriginSchema = Schema.Struct({
 export const setAgentSessionInteractionModeInputSchema = Schema.Struct({
   mode: agentSessionInteractionModeSchema,
   from: agentSessionInteractionOriginSchema,
+  persistDefault: Schema.optional(Schema.Boolean),
 });
 
-/** The agent's controller after the switch; `fluidcastSessionId` addresses the session's routes. */
+/** The agent's controller after the switch; `fluidcastSessionId` or `executionId` addresses its live routes. */
 export const setAgentSessionInteractionModeOutputSchema = Schema.Struct({
   mode: agentSessionInteractionModeSchema,
+  generation: nonNegativeInteger,
   fluidcastSessionId: Schema.NullOr(Schema.String),
+  executionId: Schema.NullOr(Schema.String),
 });
 
 export type AgentSessionActivityOutput = typeof agentSessionActivityOutputSchema.Type;

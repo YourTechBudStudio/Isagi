@@ -17,6 +17,8 @@ function harnessEntry(harness: AgentHarness, launch: HarnessLaunchProjection) {
     harness,
     availability: 'available' as const,
     policy: { enabled: launch.status === 'launchable', installIsagiDocs: false },
+    interface: 'terminal' as const,
+    chatUi: { supported: false, protocolLabel: null },
     launch,
   };
 }

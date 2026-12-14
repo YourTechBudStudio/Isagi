@@ -6,6 +6,7 @@ import { AsyncResult } from 'effect/reactivity';
 
 import {
   appearanceSettingsDefaults,
+  chatSettingsDefaults,
   terminalSettingsDefaults,
   type ClientSettingsOutput,
 } from '@isagi/shared/contracts';
@@ -24,7 +25,11 @@ test('the client settings atom is read once and kept for the app session', async
         Effect.sync(
           () => (
             reads++,
-            { terminal: terminalSettingsDefaults, appearance: appearanceSettingsDefaults }
+            {
+              terminal: terminalSettingsDefaults,
+              appearance: appearanceSettingsDefaults,
+              chat: chatSettingsDefaults,
+            }
           ),
         ),
     },
@@ -42,6 +47,7 @@ test('the client settings atom is read once and kept for the app session', async
   assert.deepEqual(AsyncResult.getOrThrow(registry.get(clientSettingsAtom)), {
     terminal: terminalSettingsDefaults,
     appearance: appearanceSettingsDefaults,
+    chat: chatSettingsDefaults,
   });
   unmount();
 });

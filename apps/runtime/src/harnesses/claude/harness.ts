@@ -13,6 +13,7 @@ import { readClaudeLatestConversation, readClaudeTurnReply } from './conversatio
 import { claudeEnvRemove } from './environment.js';
 import { extractClaudeHeadlessProvenance } from './headless-provenance.js';
 import { claudeIdentityTracker, claudeRecords } from './identity.js';
+import { readClaudeQuota } from './quota.js';
 import { claudeSdkDriver } from './sdk/sdk.js';
 import { claudeHookPath, claudeSettingsPath, claudeTerminalDriver } from './terminal/terminal.js';
 
@@ -80,6 +81,7 @@ export const claudeHarness = {
     },
   },
   drivers: { terminal: claudeTerminalDriver, sdk: claudeSdkDriver },
+  readQuota: readClaudeQuota,
   runtimeArtifacts: (dataRoot) => {
     const hookPath = claudeHookPath(dataRoot);
     return [

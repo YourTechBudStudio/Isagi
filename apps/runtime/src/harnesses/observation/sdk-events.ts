@@ -5,6 +5,7 @@
 import { Effect } from 'effect';
 
 import type {
+  BlockedKind,
   Degraded,
   GroupedSdkLine,
   IncarnationObserver,
@@ -24,6 +25,8 @@ type DecodedEvent =
   | { readonly _tag: 'TurnEnd'; readonly outcome: string }
   | { readonly _tag: 'Settled' }
   | { readonly _tag: 'SessionStarted'; readonly sessionId: string }
+  | { readonly _tag: 'InteractionRequested'; readonly blockedKind: BlockedKind }
+  | { readonly _tag: 'InteractionResolved' }
   | { readonly _tag: 'Ignored' }
   | { readonly _tag: 'Unrecognised' };
 
@@ -51,6 +54,23 @@ function decode(event: unknown): DecodedEvent {
       return typeof value.sessionId === 'string' && value.sessionId
         ? { _tag: 'SessionStarted', sessionId: value.sessionId }
         : { _tag: 'Unrecognised' };
+    case 'InteractionRequested': {
+      const kind =
+        typeof value.kind === 'string'
+          ? value.kind
+          : value.interaction &&
+              typeof value.interaction === 'object' &&
+              typeof (value.interaction as { readonly kind?: unknown }).kind === 'string'
+            ? (value.interaction as { readonly kind: string }).kind
+            : null;
+      if (kind === 'approval') return { _tag: 'InteractionRequested', blockedKind: 'permission' };
+      if (kind === 'question' || kind === 'plan') {
+        return { _tag: 'InteractionRequested', blockedKind: 'question' };
+      }
+      return { _tag: 'Unrecognised' };
+    }
+    case 'InteractionResolved':
+      return { _tag: 'InteractionResolved' };
     default:
       return { _tag: 'Unrecognised' };
   }
@@ -92,6 +112,14 @@ export function sdkObservations(lines: readonly RecordedSdkLine[]): {
         }
         open = false;
         turnEnd = null;
+        break;
+      case 'InteractionRequested':
+        observations.push({ _tag: 'Blocked', at, kind: event.blockedKind });
+        break;
+      case 'InteractionResolved':
+        if (open) {
+          observations.push({ _tag: 'Activity', at, state: 'working', turnStart: 'ineligible' });
+        }
         break;
       case 'SessionStarted':
       case 'Ignored':

@@ -2,11 +2,12 @@ import type { FastifyInstance } from 'fastify';
 
 import { registerAccessRoutes, type Access } from '../access/index.js';
 import { registerCommandsRoutes } from '../commands/index.js';
+import { registerFluidcastRoutes, registerGuiRoutes } from '../controllers/index.js';
 import { registerEditorRoutes } from '../editor/index.js';
 import { registerEnvironmentRoutes } from '../environment/index.js';
-import { registerFluidcastRoutes } from '../fluidcast/index.js';
 import { registerHarnessesRoutes } from '../harnesses/index.js';
 import type { RouteRuntime } from '../platform/http/index.js';
+import { registerQuotasRoutes } from '../quotas/index.js';
 import { registerRuntimeConfigRoutes } from '../runtime-config/index.js';
 import { registerRuntimeEventsRoutes } from '../runtime-events/index.js';
 import { registerWorkflowsRoutes } from '../workflows/index.js';
@@ -34,4 +35,6 @@ export function registerRuntimeRoutes(
   registerEditorRoutes(fastify, runtime);
   registerWorkflowsRoutes(fastify, runtime);
   registerFluidcastRoutes(fastify, runtime);
+  registerGuiRoutes(fastify, runtime);
+  registerQuotasRoutes(fastify, runtime);
 }

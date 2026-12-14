@@ -19,8 +19,9 @@ export const fluidcastCopy = {
   toggle: {
     toFluidcast: 'Switch to Fluidcast',
     toTerminal: 'Switch to terminal',
+    toChat: 'Back to Chat UI',
   },
-  paletteLabel: 'Switch active pane between terminal and Fluidcast',
+  paletteLabel: 'Switch active pane between its interface and Fluidcast',
   /** The palette's answer when the active pane is not an agent. */
   notAnAgentPane: "The active pane isn't an agent, so there's nothing to switch to Fluidcast.",
   /** The pane's body when there is no runtime URL to point the player at. */

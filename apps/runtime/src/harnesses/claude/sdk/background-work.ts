@@ -1,0 +1,215 @@
+/**
+ * Background sub-agents and shells after their launching tool call returns. Pure, apart from the output reader the
+ * caller passes in.
+ *
+ * A backgrounded `Agent` or `Bash` call answers at once ("Async agent launched", "Command running in background"), so
+ * its tool result says nothing about the work. The work's own lifecycle arrives as `task_*` frames:
+ *
+ * - A background agent's `task_notification` fires each time it stops with nothing of its own left to wait on, and
+ *   also when it stops while its own background children (a shell, a monitor) are still live: that interim
+ *   notification says `completed` too. The spawn stays `running` while any live background task descends from it.
+ * - A background shell writes to an output file that Claude reads with `Read`, and its notification names that file
+ *   and the exit code. Those reads and the final file content become the spawn's `outputTail` (bounded by
+ *   `LiveSdkSession`).
+ */
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+
+import type { LiveSdkEvent, SpawnRecord } from '../../drivers/sdk/index.js';
+import {
+  asString,
+  blocksOf,
+  blockText,
+  isRecord,
+  settledTaskStatus,
+  type UnknownRecord,
+} from './blocks.js';
+
+/** Reads the bounded tail of a background task's output file; `null` when it cannot be read. */
+export type ReadOutputTail = (path: string) => string | null;
+
+const outputPathInText = /Output is being written to: (\S+\.output)/;
+
+/** `Read`'s rendered text without its `N\t` line-number gutter. */
+const withoutLineNumbers = (text: string) => text.replace(/^\s*\d+\t/gm, '');
+
+export class ClaudeBackgroundWork {
+  /** Each tool call's parent tool call (`null`: the main agent). */
+  private readonly parentOf = new Map<string, string | null>();
+  /** Each background task's launching tool call. */
+  private readonly toolUseOfTask = new Map<string, string>();
+  /** Each tracked non-workflow spawn's background task ID (for stop requests). */
+  private readonly taskIdBySpawnId = new Map<string, string>();
+  /** The live background tasks, replaced by each `background_tasks_changed`. */
+  private live: ReadonlySet<string> = new Set();
+  /** The latest record of each sub-agent and background-shell spawn. */
+  private readonly spawns = new Map<string, SpawnRecord>();
+  /** A background shell's output file, to its spawn. */
+  private readonly shellByOutputPath = new Map<string, string>();
+  /** A `Read` of a background shell's output file, to that shell's spawn. */
+  private readonly shellByRead = new Map<string, string>();
+
+  /** Records the latest state of a sub-agent or background-shell spawn the session emitted. */
+  register(spawn: SpawnRecord): void {
+    if (spawn.kind === 'subagent' || spawn.kind === 'shell') this.spawns.set(spawn.id, spawn);
+  }
+
+  /** Returns the Claude task ID for a tracked sub-agent or background-shell spawn, if known. */
+  taskIdForSpawn(spawnId: string): string | null {
+    return this.taskIdBySpawnId.get(spawnId) ?? null;
+  }
+
+  /** The non-workflow spawn events to emit for `frame`. */
+  onFrame(
+    frame: SDKMessage,
+    readOutputTail: ReadOutputTail,
+    nowMs = Date.now(),
+  ): ReadonlyArray<LiveSdkEvent> {
+    const raw = frame as unknown as UnknownRecord;
+    if (frame.type === 'assistant') {
+      this.observeToolCalls(frame.message.content, frame.parent_tool_use_id ?? null);
+      return [];
+    }
+    if (frame.type === 'user') {
+      return this.observeToolResults(raw);
+    }
+    if (frame.type !== 'system') return [];
+
+    if (frame.subtype === 'task_started') {
+      const taskId = asString(raw['task_id']);
+      const toolUseId = asString(raw['tool_use_id']);
+      if (taskId !== undefined && toolUseId !== undefined) {
+        this.toolUseOfTask.set(taskId, toolUseId);
+      }
+      const taskType = asString(raw['task_type']);
+      const isTracked =
+        taskType === 'local_agent' || taskType === 'local_bash' || taskType === 'shell';
+      if (!isTracked || taskId === undefined || toolUseId === undefined) return [];
+      this.taskIdBySpawnId.set(toolUseId, taskId);
+      if (this.spawns.has(toolUseId)) return [];
+      const kind = taskType === 'local_bash' || taskType === 'shell' ? 'shell' : 'subagent';
+      const spawn: SpawnRecord = {
+        id: toolUseId,
+        kind,
+        title:
+          asString(raw['description']) ?? (kind === 'shell' ? 'Background shell' : 'Sub-agent'),
+        subtitle: null,
+        status: 'running',
+        parentToolUseId: null,
+        startedAt: nowMs,
+        endedAt: null,
+        canReply: false,
+        canStop: true,
+      };
+      this.spawns.set(toolUseId, spawn);
+      return [{ _tag: 'SpawnUpserted', spawn }];
+    }
+
+    if (frame.subtype === 'background_tasks_changed') {
+      this.live = new Set(frame.tasks.map((task) => task.task_id));
+      return [];
+    }
+
+    if (frame.subtype === 'task_notification') {
+      const taskId = asString(raw['task_id']);
+      const toolUseId =
+        asString(raw['tool_use_id']) ??
+        (taskId === undefined ? undefined : this.toolUseOfTask.get(taskId));
+      const existing = toolUseId === undefined ? undefined : this.spawns.get(toolUseId);
+      if (existing === undefined) return [];
+
+      const summary = asString(raw['summary']);
+      if (existing.kind === 'shell') {
+        return [
+          {
+            _tag: 'SpawnUpserted',
+            spawn: this.finishedShell(existing, raw, readOutputTail, nowMs),
+          },
+        ];
+      }
+      const status = settledTaskStatus(raw['status'], summary);
+      if (status === 'completed' && this.hasLiveDescendant(existing.id)) {
+        // An interim stop: the agent waits on its own background work and resumes when that reports.
+        return [];
+      }
+      const updated: SpawnRecord = { ...existing, status, endedAt: nowMs };
+      this.spawns.set(existing.id, updated);
+      return [{ _tag: 'SpawnUpserted', spawn: updated }];
+    }
+
+    return [];
+  }
+
+  private observeToolCalls(content: unknown, parentToolUseId: string | null) {
+    for (const block of blocksOf(content)) {
+      const id = asString(block['id']);
+      if (block['type'] !== 'tool_use' || id === undefined) continue;
+      this.parentOf.set(id, parentToolUseId);
+      const input = isRecord(block['input']) ? block['input'] : {};
+      const path = asString(input['file_path']);
+      const shell = path === undefined ? undefined : this.shellByOutputPath.get(path);
+      if (block['name'] === 'Read' && shell !== undefined) this.shellByRead.set(id, shell);
+    }
+  }
+
+  private observeToolResults(raw: UnknownRecord): ReadonlyArray<LiveSdkEvent> {
+    const message = isRecord(raw['message']) ? raw['message'] : {};
+    const results = blocksOf(message['content']).filter((block) => block['type'] === 'tool_result');
+    // `tool_use_result` describes the frame's result only when the frame carries exactly one.
+    const structured =
+      results.length === 1 && isRecord(raw['tool_use_result']) ? raw['tool_use_result'] : undefined;
+    const events: LiveSdkEvent[] = [];
+    for (const block of results) {
+      const toolUseId = asString(block['tool_use_id']);
+      if (toolUseId === undefined) continue;
+      if (this.spawns.get(toolUseId)?.kind === 'shell') {
+        const path =
+          asString(structured?.['backgroundOutputPath']) ??
+          outputPathInText.exec(blockText(block))?.[1];
+        if (path !== undefined) this.shellByOutputPath.set(path, toolUseId);
+        continue;
+      }
+      const shellId = this.shellByRead.get(toolUseId);
+      if (shellId === undefined) continue;
+      this.shellByRead.delete(toolUseId);
+      const shell = this.spawns.get(shellId);
+      if (shell === undefined || block['is_error'] === true) continue;
+      const file = isRecord(structured?.['file']) ? structured['file'] : undefined;
+      const content = asString(file?.['content']) ?? withoutLineNumbers(blockText(block));
+      const spawn: SpawnRecord = { ...shell, outputTail: content };
+      this.spawns.set(shellId, spawn);
+      events.push({ _tag: 'SpawnUpserted', spawn });
+    }
+    return events;
+  }
+
+  /** True when a live background task was launched, at any depth, from inside `spawnId`. */
+  private hasLiveDescendant(spawnId: string): boolean {
+    for (const taskId of this.live) {
+      const seen = new Set<string>();
+      let call = this.toolUseOfTask.get(taskId);
+      let ancestor = call === undefined ? undefined : this.parentOf.get(call);
+      while (ancestor !== undefined && ancestor !== null && !seen.has(ancestor)) {
+        if (ancestor === spawnId) return true;
+        seen.add(ancestor);
+        call = ancestor;
+        ancestor = this.parentOf.get(call);
+      }
+    }
+    return false;
+  }
+
+  private finishedShell(
+    existing: SpawnRecord,
+    raw: UnknownRecord,
+    readOutputTail: ReadOutputTail,
+    nowMs: number,
+  ): SpawnRecord {
+    const outputFile = asString(raw['output_file']);
+    const tail =
+      (outputFile === undefined ? null : readOutputTail(outputFile)) ?? existing.outputTail ?? '';
+    const status = settledTaskStatus(raw['status'], asString(raw['summary']), tail);
+    const spawn: SpawnRecord = { ...existing, status, endedAt: nowMs, outputTail: tail };
+    this.spawns.set(existing.id, spawn);
+    return spawn;
+  }
+}

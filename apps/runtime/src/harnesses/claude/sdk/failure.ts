@@ -5,6 +5,8 @@
 import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 
+import type { LiveSdkTurnOutcome } from '../../drivers/sdk/index.js';
+
 /** Assistant errors that no retry fixes: the account or its credentials need attention. */
 const authErrors: ReadonlySet<string> = new Set([
   'authentication_failed',
@@ -40,23 +42,30 @@ export interface RateLimit {
 
 /** How a turn ended, as its `turnEnd` entry records it. */
 export interface TurnOutcome {
-  readonly outcome: string;
+  readonly outcome: LiveSdkTurnOutcome;
+  readonly message?: string;
   readonly resetsAt?: number;
 }
 
 /**
  * `success`; `usage_limit` for a failed turn that saw a rejected rate-limit event; `api_error` for
- * a `success` result flagged `is_error`; else the error subtype.
+ * a `success` result flagged `is_error`; `interrupted` for interrupted runs; else `error`.
  */
 export const turnOutcome = (
   result: SDKResultMessage,
   rateLimit: RateLimit | undefined,
+  wasInterrupted = false,
 ): TurnOutcome => {
+  if (wasInterrupted) return { outcome: 'interrupted' };
   if (result.subtype === 'success' && !result.is_error) return { outcome: 'success' };
   if (rateLimit !== undefined) {
     return rateLimit.resetsAt === undefined
       ? { outcome: 'usage_limit' }
       : { outcome: 'usage_limit', resetsAt: rateLimit.resetsAt };
   }
-  return { outcome: result.subtype === 'success' ? 'api_error' : result.subtype };
+  if (result.subtype === 'success') return { outcome: 'api_error' };
+  if (String(result.subtype).toLowerCase().includes('interrupt')) {
+    return { outcome: 'interrupted' };
+  }
+  return { outcome: 'error', message: String(result.subtype) };
 };

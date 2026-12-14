@@ -12,6 +12,7 @@
     ".agents",
     ".pi",
     "apps/runtime/.generated",
+    "apps/runtime/drizzle/meta",
     "apps/runtime/src/harnesses/skill-content/*.md"
   ],
   "semi": true,

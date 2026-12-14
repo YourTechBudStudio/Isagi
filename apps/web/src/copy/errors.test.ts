@@ -266,6 +266,9 @@ test('every interaction-mode refusal has its own copy, refined by reason where i
     copyFor('agent_terminal_stop_failed', 500),
     copyFor('agent_interaction_changed', 409),
     copyFor('surface_rejected', 409, { reason: 'process_incarnation_stale' }),
+    copyFor('gui_unavailable', 409, { reason: 'harness_unsupported' }),
+    copyFor('gui_session_unreadable', 422),
+    copyFor('gui_session_start_failed', 500),
   ];
 
   for (const line of lines) assert.notEqual(line, generic);
@@ -288,4 +291,40 @@ test('api_host_not_allowed names the setting that admits the address', () => {
     } as ApiError),
     'The runtime turned this address away. List it in server.allowedHosts on the runtime, then restart it.',
   );
+});
+
+test('every Chat UI error code has its own copy', () => {
+  const generic = runtimeErrorCopy.fromApiError({
+    code: 'not_a_real_code',
+    status: 500,
+    message: 'diagnostic',
+    requestId: 'r',
+  } as ApiError);
+  const codes = [
+    'agent_in_voice_mode',
+    'gui_mode_required',
+    'gui_session_not_live',
+    'gui_session_faulted',
+    'gui_action_failed',
+    'steer_unsupported',
+    'invalid_attachment',
+    'attachment_too_large',
+    'attachment_write_failed',
+    'attachment_not_found',
+    'invalid_interaction_response',
+    'interaction_not_found',
+    'invalid_gui_setting',
+    'approval_mode_unavailable',
+    'plan_unsupported',
+  ];
+  const lines = codes.map((code) =>
+    runtimeErrorCopy.fromApiError({
+      code,
+      status: 409,
+      message: 'diagnostic',
+      requestId: 'r',
+    } as ApiError),
+  );
+  for (const line of lines) assert.notEqual(line, generic);
+  assert.equal(new Set(lines).size, lines.length);
 });

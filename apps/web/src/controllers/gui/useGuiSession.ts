@@ -1,0 +1,277 @@
+import { useAtomValue } from '@effect/atom-react';
+import type { Effect } from 'effect';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+
+import type {
+  InteractionResponseWire,
+  LiveSdkEntryWire,
+  UpdateGuiSettingsInput,
+} from '@isagi/shared/contracts';
+
+import {
+  chatDraftAtom,
+  patchAttachment,
+  precheckAttachment,
+  prependToDraft,
+  readyAttachment,
+  updateDraft,
+  type ChatDraft,
+  type DraftAttachment,
+} from '../../lib/chat/draft-store.js';
+import type { GuiLifecycle, GuiProjection } from '../../lib/chat/lifecycle.js';
+import {
+  chatOutboxAtom,
+  enqueue,
+  keepAsDraft,
+  newPromptId,
+  updateOutbox,
+  type OutboxItem,
+} from '../../lib/chat/outbox.js';
+import type { ChatState } from '../../lib/chat/reducer.js';
+import {
+  apiErrorCode,
+  messageGuiSubagent,
+  readWorkflowAgentTranscript,
+  respondGui,
+  skillModifiers,
+  stopGuiSpawn,
+  updateGuiSettings,
+  uploadGuiAttachment,
+} from '../../lib/chat/transport.js';
+import { useRegistry } from '../../lib/state/registry.js';
+import { runApp, type AppRequirements } from '../../lib/state/runtime.js';
+import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
+import type { ComposerSend } from './GlowingDeck.js';
+import { makeGuiSessionHost } from './session-driver.js';
+
+export interface GuiSession {
+  readonly lifecycle: GuiLifecycle;
+  readonly chat: ChatState;
+  readonly draft: ChatDraft;
+  readonly outbox: readonly OutboxItem[];
+  /** The last settings refusal, shown until the next pick. */
+  readonly settingsError: string | null;
+  readonly updateDraft: (update: (draft: ChatDraft) => ChatDraft) => void;
+  readonly send: (send: ComposerSend) => void;
+  readonly keepAsDraft: (id: string) => void;
+  readonly addFiles: (files: readonly File[]) => void;
+  readonly removeAttachment: (localId: string) => void;
+  readonly localCard: (card: 'usage' | 'context') => void;
+  readonly updateSettings: (input: UpdateGuiSettingsInput) => void;
+  readonly reconnect: () => void;
+  readonly retryNow: () => void;
+  /**
+   * Answers the active approval, question or plan. Resolves once the runtime accepted the answer;
+   * the shelf closes on `InteractionResolved`. Rejects with the formatted refusal.
+   */
+  readonly respond: (requestId: string, response: InteractionResponseWire) => Promise<void>;
+  readonly messageSpawn: (spawnId: string, text: string) => Promise<void>;
+  readonly stopSpawn: (spawnId: string) => Promise<void>;
+  readonly readAgentTranscript: (
+    spawnId: string,
+    agentId: string,
+  ) => Promise<readonly LiveSdkEntryWire[]>;
+}
+
+/**
+ * One Chat UI pane's connection to its hosted SDK session: a React subscription over
+ * `makeGuiSessionDriver` (lifecycle effects, the event stream, the outbox), plus the composer's
+ * draft and attachment actions.
+ */
+export function useGuiSession(agentSessionId: number, projection: GuiProjection): GuiSession {
+  const registry = useRegistry();
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const draft = useAtomValue(chatDraftAtom(agentSessionId));
+  const outbox = useAtomValue(chatOutboxAtom(agentSessionId));
+
+  // A stable host; each effect setup mounts a fresh driver under it, so StrictMode's
+  // setup → cleanup → setup leaves a live connection rather than a disposed one.
+  const driver = useMemo(
+    () => makeGuiSessionHost({ registry, agentSessionId }),
+    [registry, agentSessionId],
+  );
+  const view = useSyncExternalStore(driver.subscribe, driver.getView, driver.getView);
+
+  // Mount: start from what the runtime reports now.
+  const projectionRef = useRef(projection);
+  projectionRef.current = projection;
+  useEffect(() => driver.mount(projectionRef.current), [driver]);
+
+  // A projection change (faulted, relaunched elsewhere) is an event for the machine.
+  const { executionState, executionId } = projection;
+  const faultCode = projection.fault?.code ?? null;
+  const faultDetail = projection.fault?.detail ?? null;
+  const firstProjection = useRef(true);
+  useEffect(() => {
+    if (firstProjection.current) {
+      firstProjection.current = false;
+      return;
+    }
+    driver.projection({
+      executionState,
+      executionId,
+      fault: faultCode === null ? null : { code: faultCode, detail: faultDetail ?? '' },
+    });
+  }, [driver, executionState, executionId, faultCode, faultDetail]);
+
+  const editDraft = useCallback(
+    (update: (draft: ChatDraft) => ChatDraft) => updateDraft(registry, agentSessionId, update),
+    [registry, agentSessionId],
+  );
+
+  const send = useCallback(
+    (input: ComposerSend) => {
+      const current = registry.get(chatDraftAtom(agentSessionId));
+      const attachments = current.attachments.flatMap((attachment) =>
+        attachment.ref === null ? [] : [attachment.ref],
+      );
+      updateOutbox(registry, agentSessionId, (items) =>
+        enqueue(items, {
+          id: newPromptId(),
+          text: input.text,
+          modifiers: skillModifiers(input.skills),
+          attachments,
+          delivery: input.delivery,
+          skipActivePrompt: input.skipActivePrompt,
+          createdAt: Date.now(),
+        }),
+      );
+      for (const attachment of current.attachments) {
+        if (attachment.localPreviewUrl !== null) URL.revokeObjectURL(attachment.localPreviewUrl);
+      }
+      updateDraft(registry, agentSessionId, () => ({ text: '', skills: [], attachments: [] }));
+    },
+    [registry, agentSessionId],
+  );
+
+  const keep = useCallback(
+    (id: string) => {
+      let kept: OutboxItem | null = null;
+      updateOutbox(registry, agentSessionId, (items) => {
+        const result = keepAsDraft(items, id);
+        kept = result.kept;
+        return result.items;
+      });
+      const item = kept as OutboxItem | null;
+      if (item === null) return;
+      updateDraft(registry, agentSessionId, (current) =>
+        prependToDraft(current, {
+          text: item.text,
+          skills: item.modifiers.map((modifier) => `/${modifier.name}`),
+          attachments: item.attachments,
+        }),
+      );
+    },
+    [registry, agentSessionId],
+  );
+
+  const addFiles = useCallback(
+    (files: readonly File[]) => {
+      for (const file of files) {
+        const status = precheckAttachment(file);
+        const localId = `local-${newPromptId()}`;
+        const attachment: DraftAttachment = {
+          localId,
+          filename: file.name || 'pasted-image.png',
+          byteSize: file.size,
+          mimeType: file.type,
+          status,
+          ref: null,
+          localPreviewUrl: URL.createObjectURL(file),
+        };
+        updateDraft(registry, agentSessionId, (current) => ({
+          ...current,
+          attachments: [...current.attachments, attachment],
+        }));
+        if (status !== 'uploading') continue;
+        runApp(registry, uploadGuiAttachment(agentSessionId, file, attachment.filename)).then(
+          (ref) =>
+            updateDraft(registry, agentSessionId, (current) =>
+              patchAttachment(current, localId, (chip) => ({
+                ...readyAttachment(ref),
+                localId: chip.localId,
+                localPreviewUrl: chip.localPreviewUrl,
+              })),
+            ),
+          (error: unknown) => {
+            const code = apiErrorCode(error);
+            updateDraft(registry, agentSessionId, (current) =>
+              patchAttachment(current, localId, (chip) => ({
+                ...chip,
+                status:
+                  code === 'attachment_too_large'
+                    ? 'too-large'
+                    : code === 'invalid_attachment'
+                      ? 'invalid'
+                      : 'failed',
+              })),
+            );
+          },
+        );
+      }
+    },
+    [registry, agentSessionId],
+  );
+
+  const removeAttachment = useCallback(
+    (localId: string) =>
+      updateDraft(registry, agentSessionId, (current) => {
+        const removed = current.attachments.find((attachment) => attachment.localId === localId);
+        if (removed?.localPreviewUrl) URL.revokeObjectURL(removed.localPreviewUrl);
+        return {
+          ...current,
+          attachments: current.attachments.filter((attachment) => attachment.localId !== localId),
+        };
+      }),
+    [registry, agentSessionId],
+  );
+
+  const settings = useCallback(
+    (input: UpdateGuiSettingsInput) => {
+      setSettingsError(null);
+      // The pills move on `SettingsChanged`; a refusal arrives as an error here or a `Notice`.
+      runApp(registry, updateGuiSettings(agentSessionId, input)).catch((error: unknown) =>
+        setSettingsError(formatRuntimeError(error)),
+      );
+    },
+    [registry, agentSessionId],
+  );
+
+  const actions = useMemo(() => {
+    // Every action rejects with the formatted refusal, so a component shows it as it is.
+    const call = <A, E>(effect: Effect.Effect<A, E, AppRequirements>): Promise<A> =>
+      runApp(registry, effect).catch((error: unknown) => {
+        throw new Error(formatRuntimeError(error));
+      });
+    return {
+      respond: (requestId: string, response: InteractionResponseWire) =>
+        call(respondGui(agentSessionId, requestId, response)).then(() => undefined),
+      messageSpawn: (spawnId: string, text: string) =>
+        call(messageGuiSubagent(agentSessionId, spawnId, text)).then(() => undefined),
+      stopSpawn: (spawnId: string) =>
+        call(stopGuiSpawn(agentSessionId, spawnId)).then(() => undefined),
+      readAgentTranscript: (spawnId: string, agentId: string) =>
+        call(readWorkflowAgentTranscript(agentSessionId, spawnId, agentId)).then(
+          (output) => output.entries,
+        ),
+    };
+  }, [registry, agentSessionId]);
+
+  return {
+    lifecycle: view.lifecycle,
+    chat: view.chat,
+    draft,
+    outbox,
+    settingsError,
+    updateDraft: editDraft,
+    send,
+    keepAsDraft: keep,
+    addFiles,
+    removeAttachment,
+    localCard: driver.localCard,
+    updateSettings: settings,
+    reconnect: driver.reconnect,
+    retryNow: driver.retryNow,
+    ...actions,
+  };
+}

@@ -1,4 +1,5 @@
 export { registerEnvironmentRoutes } from './api.js';
+export { sessionLaunchRejection } from './surfaces/api.js';
 export { SurfaceError, SurfaceOrderError } from './surfaces/errors.js';
 export {
   SurfaceService, // Re-exported so launch-time placement validation refuses a title by the same rule that creation
@@ -24,11 +25,17 @@ export type {
   SplitSurfacePaneInput,
   SplitSurfacePaneOutput,
 } from './surfaces/types.js';
-export type { AgentSessionRow, PaneSessionBinding, TerminalSessionRow } from './sessions/types.js';
+export type {
+  ActiveExecutionRef,
+  AgentSessionRow,
+  PaneSessionBinding,
+  TerminalSessionRow,
+} from './sessions/types.js';
 // Observation's `HarnessObservationTargets` port, implemented over agent sessions. Only the
 // composition root wires it.
 export { HarnessObservationTargetsLayer } from './agent-sessions/observation-targets.js';
 export { AgentSessionAttentionProjection } from './agent-sessions/attention.js';
+export { isSdkExecutionInterruptedByRuntime } from './agent-sessions/control.js';
 export { AgentSessionService } from './agent-sessions/service.js';
 export {
   admitPrompt,

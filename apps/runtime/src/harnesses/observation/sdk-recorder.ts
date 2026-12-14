@@ -1,16 +1,18 @@
 /**
- * The SDK recorder (program design §11.2): wraps a worker source's `connect` function so every
- * `WorkerEvent` its connection emits is appended raw to the session's `sdk-events.jsonl` before it
- * continues. It never writes at `connect`, never records snapshot history or send-time prompts,
- * never fails the stream, and follows the gap-line rule: losses are written as one gap line before
- * the next successful append, or when the connection ends.
+ * The SDK recorder: records bounded observation envelopes from `LiveSdkSession`'s `onEvent` sink
+ * into the session's `sdk-events.jsonl`.
+ *
+ * Writes ONLY the 5 Fluidcast event tags (projected via `projectEntryForFluidcast` with `capped(4000)`,
+ * stripping heavy `detail` and `attachments`) plus sanitized `InteractionRequested` (`{ requestId, kind }`)
+ * and `InteractionResolved` (`{ requestId, kind, outcome }`, never raw answers or secrets).
+ * Streaming deltas, spawns, workflows, context, settings, notices, and faults are never recorded.
  */
 import { appendFileSync } from 'node:fs';
 
-import { Effect, Stream } from 'effect';
+import { Effect } from 'effect';
 
 import type { InternalEvent } from '../../platform/events/index.js';
-import type { SdkWorkerSource } from '../contract.js';
+import { projectEntryForFluidcast, type LiveSdkEvent } from '../drivers/sdk/index.js';
 
 export interface SdkRecorderInput {
   readonly agentSessionId: number;
@@ -26,14 +28,46 @@ export interface SdkRecorderInput {
 const defaultAppend = (path: string, line: string) =>
   appendFileSync(path, line, { encoding: 'utf8', mode: 0o600 });
 
-export function recordSdkEvents(
-  connect: SdkWorkerSource['connect'],
-  input: SdkRecorderInput,
-): SdkWorkerSource['connect'] {
+/** Projects a `LiveSdkEvent` into the bounded, secret-free record written to `sdk-events.jsonl`, or `null` to skip. */
+export function sanitizeEventForRecording(event: LiveSdkEvent): unknown | null {
+  switch (event._tag) {
+    case 'Entry':
+      return { _tag: 'Entry', entry: projectEntryForFluidcast(event.entry) };
+    case 'Consumed':
+      return { _tag: 'Consumed', ids: event.ids };
+    case 'Settled':
+      return { _tag: 'Settled' };
+    case 'BackgroundTasks':
+      return { _tag: 'BackgroundTasks', count: event.count };
+    case 'SessionStarted':
+      return { _tag: 'SessionStarted', sessionId: event.sessionId };
+    case 'InteractionRequested':
+      return {
+        _tag: 'InteractionRequested',
+        requestId: event.interaction.requestId,
+        kind: event.interaction.kind,
+      };
+    case 'InteractionResolved':
+      return {
+        _tag: 'InteractionResolved',
+        requestId: event.requestId,
+        kind: event.kind,
+        outcome: event.outcome,
+      };
+    default:
+      return null;
+  }
+}
+
+export interface SdkEventRecorder {
+  readonly record: (event: LiveSdkEvent) => Effect.Effect<void>;
+  readonly flushPendingGap: Effect.Effect<void>;
+}
+
+export function createSdkEventRecorder(input: SdkRecorderInput): SdkEventRecorder {
   const append = input.append ?? defaultAppend;
   const line = (fields: object) =>
     `${JSON.stringify({ schemaVersion: 1, ...fields, sdkExecutionId: input.sdkExecutionId })}\n`;
-  // Shared across connections of this execution: a loss is owed until a gap line is written.
   let pending: { lost: number; firstAt: string } | null = null;
 
   const writeGap = () => {
@@ -45,12 +79,13 @@ export function recordSdkEvents(
     pending = null;
   };
 
-  const recordEvent = (event: unknown) =>
+  const record = (rawEvent: LiveSdkEvent) =>
     Effect.gen(function* () {
+      const event = sanitizeEventForRecording(rawEvent);
+      if (event === null) return;
       const receivedAt = yield* input.now;
       const recorded = yield* Effect.sync(() => {
         try {
-          // A gap is written before the line it precedes; if it cannot be, the line is lost too.
           writeGap();
           append(input.recordPath, line({ receivedAt, event }));
           return true;
@@ -91,6 +126,5 @@ export function recordSdkEvents(
     }
   });
 
-  return (messages) =>
-    connect(messages).pipe(Stream.tap(recordEvent), Stream.ensuring(flushPendingGap));
+  return { record, flushPendingGap };
 }

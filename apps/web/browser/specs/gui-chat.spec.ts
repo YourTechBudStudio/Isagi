@@ -1,0 +1,1157 @@
+import { expect, test, type Page } from '@playwright/test';
+
+/**
+ * Chat UI panes over a scripted hosted SDK session: what only a browser can show. The shelf's
+ * keyboard state machine and its coexistence with app shortcuts, the plan reader's scroll-spy and
+ * keys, the sidebar's two layouts either side of 540px, the capability-driven workflow views, the
+ * quota pills, and both themes. The rest of the story (lifecycle screens, kept work, local cards,
+ * delivery) gets a smoke pass; unit tests own their rules.
+ *
+ * Every answer is read back from the requests the fake runtime recorded, so a test says what the
+ * runtime would have received. Every test fails on a route the fake does not answer.
+ */
+
+interface RecordedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly body: unknown;
+}
+
+const GUI = '/agent-sessions/181/gui';
+
+const play = (page: Page, scenario: string) =>
+  page.evaluate((name) => window.guiChat!.play(name as never), scenario);
+const requests = (page: Page) =>
+  page.evaluate(() => window.guiChat!.requests()) as Promise<RecordedRequest[]>;
+const bodiesOf = async (page: Page, method: string, pattern: RegExp) =>
+  (await requests(page))
+    .filter((request) => request.method === method && pattern.test(request.path))
+    .map((request) => request.body);
+const responses = (page: Page) => bodiesOf(page, 'POST', /\/interactions\/[^/]+\/respond$/);
+
+const pane = (page: Page) => page.locator('.gui-pane');
+const shelf = (page: Page) => page.locator('.wait-shelf');
+const composer = (page: Page) => page.locator('.prompt-ta');
+const shelfFocus = (page: Page) => shelf(page).locator('.wait-focus');
+
+/** Pushes one approval for a non-command tool, its detail the tool input as Claude's runtime sends it. */
+async function pushApproval(page: Page, requestId: string, toolName: string, input: unknown) {
+  await page.evaluate(
+    ([id, tool, detail]) =>
+      window.guiChat!.push({
+        _tag: 'InteractionRequested',
+        interaction: {
+          kind: 'approval',
+          requestId: id,
+          toolName: tool,
+          title: `Claude wants to use ${tool}`,
+          command: null,
+          cwd: null,
+          detail,
+          options: [
+            { id: 'allow_once', label: 'Allow once', kind: 'allow_once', shortcutDigit: 1 },
+            { id: 'deny', label: 'Deny', kind: 'deny', shortcutDigit: 2 },
+          ],
+          requestedAt: Date.now(),
+        },
+      } as never),
+    [requestId, toolName, JSON.stringify(input, null, 2)] as const,
+  );
+}
+
+/** Pushes one finished `Read`-style call into the main thread, as the runtime streams a burst. */
+async function pushTool(page: Page, id: string, summary: string) {
+  await page.evaluate(
+    ([toolUseId, text]) => {
+      const now = Date.now();
+      window.guiChat!.push({
+        _tag: 'Entry',
+        entry: {
+          _tag: 'toolCall',
+          parentToolUseId: null,
+          toolUseId,
+          name: 'Read',
+          input: '{}',
+          truncated: false,
+          category: 'explore',
+          summary: text,
+          startedAt: now,
+        },
+      } as never);
+      window.guiChat!.push({
+        _tag: 'Entry',
+        entry: {
+          _tag: 'toolResult',
+          parentToolUseId: null,
+          toolUseId,
+          content: 'ok',
+          truncated: false,
+          isError: false,
+          finishedAt: now + 100,
+        },
+      } as never);
+    },
+    [id, summary] as const,
+  );
+}
+
+async function open(page: Page, query = '') {
+  await page.goto(`./${query}`);
+  await expect(page.getByText('The registry keeps one live SDK session')).toBeVisible();
+}
+
+test.afterEach(async ({ page }) => {
+  const unmatched = await page.evaluate(() => window.guiChat?.unmatched() ?? []);
+  expect(unmatched).toEqual([]);
+});
+
+test.describe('approval shelf', () => {
+  test('digits answer through each option’s shortcut and the shelf closes on resolution', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'approval');
+    await expect(shelf(page)).toHaveClass(/open/);
+    await expect(shelf(page)).toContainText('pnpm test --filter runtime');
+    await page.keyboard.press('2');
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'approval', optionId: 'allow_always' }]);
+    await expect(shelf(page)).not.toHaveClass(/open/);
+  });
+
+  test('collapsed, the shelf ignores digits; typed in the composer, digits are text', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'approval');
+    await page.getByRole('button', { name: 'Collapse ▾' }).click();
+    await expect(page.locator('.wait-collapsed-bar')).toContainText('Needs approval');
+    await page.keyboard.press('1');
+    await composer(page).click();
+    await page.keyboard.type('12');
+    await expect(composer(page)).toHaveValue('12');
+    expect(await responses(page)).toEqual([]);
+    await page.locator('.wait-collapsed-bar').click();
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('3');
+    await expect.poll(() => responses(page)).toEqual([{ kind: 'approval', optionId: 'deny' }]);
+  });
+
+  test('Mod+K and Mod+W reach the app, not the shelf', async ({ page }) => {
+    await open(page, '?shortcuts=1');
+    await play(page, 'approval');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('ControlOrMeta+k');
+    await page.keyboard.press('ControlOrMeta+w');
+    await expect(page.locator('[data-shortcut-runs]')).toHaveText(
+      JSON.stringify({ 'toggle-palette': 1, 'delete-active-pane': 1 }),
+    );
+    expect(await responses(page)).toEqual([]);
+    await expect(shelf(page)).toHaveClass(/open/);
+  });
+
+  test('Escape never cancels the shelf', async ({ page }) => {
+    await open(page);
+    await play(page, 'approval');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('Escape');
+    await expect(shelf(page)).toHaveClass(/open/);
+    expect(await responses(page)).toEqual([]);
+  });
+
+  test('an answered shelf is inert while it folds shut, then gone from the page', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'approval');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('1');
+    await expect(shelf(page)).not.toHaveClass(/open/);
+    await expect(shelf(page)).toHaveAttribute('aria-hidden', 'true');
+    await expect(shelf(page)).toHaveJSProperty('inert', true);
+    // Not hidden behind the composer: removed, so no locator or Tab can reach its buttons.
+    await expect(shelf(page).locator('.wait-btn')).toHaveCount(0);
+    await expect(page.getByText('Always allow')).toHaveCount(0);
+    // Focus that was on the shelf went back to the composer.
+    await expect(composer(page)).toBeFocused();
+  });
+
+  test('a request arriving at the empty composer takes the keys; a draft keeps them', async ({
+    page,
+  }) => {
+    await open(page);
+    await composer(page).click();
+    await play(page, 'approval');
+    await expect(shelfFocus(page)).toBeFocused();
+    await page.keyboard.press('1');
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'approval', optionId: 'allow_once' }]);
+    await expect(composer(page)).toHaveValue('');
+
+    await composer(page).fill('half a thought');
+    await pushApproval(page, 'approval-2', 'WebFetch', { url: 'https://example.com' });
+    await expect(shelf(page)).toHaveClass(/open/);
+    await expect(composer(page)).toBeFocused();
+    await page.keyboard.type('1');
+    await expect(composer(page)).toHaveValue('half a thought1');
+    expect(await responses(page)).toHaveLength(1);
+  });
+
+  test('Edit and Write approvals read as a path and a change, not raw JSON', async ({ page }) => {
+    await open(page);
+    await pushApproval(page, 'edit-1', 'Edit', {
+      file_path: '/work/isagi/src/greet.ts',
+      old_string: "export const greet = () => 'hi';",
+      new_string: 'export const greet = (name: string) => `hi ${name}`;',
+      replace_all: false,
+    });
+    await expect(shelf(page).locator('.wait-path')).toHaveText('/work/isagi/src/greet.ts');
+    await expect(shelf(page).locator('.wait-diff .diff-del')).toHaveText(
+      "- export const greet = () => 'hi';",
+    );
+    await expect(shelf(page).locator('.wait-diff .diff-add')).toHaveText(
+      '+ export const greet = (name: string) => `hi ${name}`;',
+    );
+    await expect(shelf(page)).not.toContainText('old_string');
+    await expect(shelf(page)).not.toContainText('replace_all');
+    await page.keyboard.press('1');
+    await expect(shelf(page).locator('.wait-btn')).toHaveCount(0);
+
+    await pushApproval(page, 'write-1', 'Write', {
+      file_path: '/work/isagi/NOTES.md',
+      content: '# Notes\nSecond line\n',
+    });
+    await expect(shelf(page).locator('.wait-path')).toHaveText('/work/isagi/NOTES.md');
+    await expect(shelf(page).locator('.wait-diff .diff-ctx')).toHaveText([
+      '# Notes',
+      'Second line',
+    ]);
+    await expect(shelf(page)).not.toContainText('\\n');
+    await expect(shelf(page)).not.toContainText('"content"');
+  });
+});
+
+test.describe('question shelf', () => {
+  test('tabs, single and multi select, free text and a masked secret, then a guarded submit', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'questions');
+    const tabs = page.locator('.wait-tab');
+    await page.locator('.wait-head').click();
+
+    await page.keyboard.press('ArrowLeft');
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
+    // Single select picks and moves on to the next unanswered tab.
+    await page.keyboard.press('1');
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    // Multi select toggles and stays; Enter moves on.
+    await page.keyboard.press('1');
+    await page.keyboard.press('3');
+    await page.keyboard.press('1');
+    await expect(page.locator('.wait-opt[aria-checked="true"]')).toHaveText(/E2E/);
+    await page.keyboard.press('Enter');
+    await expect(tabs.nth(2)).toHaveAttribute('aria-selected', 'true');
+    // A 0-option question takes free text; Enter saves and moves on.
+    const free = page.locator('.wait-free-input');
+    await expect(free).toBeFocused();
+    await page.keyboard.type('feat/handoff');
+    await page.keyboard.press('Enter');
+    // The secret is a password field until shown.
+    await expect(tabs.nth(3)).toHaveAttribute('aria-selected', 'true');
+    await expect(free).toHaveAttribute('type', 'password');
+    await page.keyboard.type('sk-live-1');
+    await page.getByRole('button', { name: 'Show' }).click();
+    await expect(free).toHaveAttribute('type', 'text');
+    await free.press('Enter');
+
+    await expect(tabs.nth(4)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.wait-review')).toContainText('••••••••••••');
+    await expect(page.locator('.wait-review')).not.toContainText('sk-live-1');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('Enter');
+    await expect
+      .poll(() => responses(page))
+      .toEqual([
+        {
+          kind: 'question',
+          cancelled: false,
+          answers: {
+            scope: ['runtime'],
+            checks: ['e2e'],
+            branch: ['feat/handoff'],
+            token: ['sk-live-1'],
+          },
+        },
+      ]);
+  });
+
+  test('N+1 opens the write-in, and Submit waits until every question is answered', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'questions');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('3');
+    await expect(page.locator('[data-wait-other]')).toBeFocused();
+    // The key that opened the write-in is consumed, not typed into it.
+    await expect(page.locator('[data-wait-other]')).toHaveValue('');
+    await page.keyboard.type('Both apps');
+    await page.keyboard.press('Enter');
+    await page.getByRole('tab', { name: 'Submit' }).click();
+    await expect(page.locator('.wait-review')).toContainText('Both apps');
+    await expect(page.getByRole('button', { name: /Submit answers/ })).toBeDisabled();
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('Enter');
+    expect(await responses(page)).toEqual([]);
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'question', cancelled: true, answers: {} }]);
+    // The resolved question's tabs and Submit leave the page with it.
+    await expect(shelf(page).locator('.wait-tab')).toHaveCount(0);
+  });
+
+  test('a recommended option shows one Recommended tag, not a second in its label', async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() =>
+      window.guiChat!.push({
+        _tag: 'InteractionRequested',
+        interaction: {
+          kind: 'question',
+          requestId: 'question-rec',
+          title: 'Language',
+          requestedAt: Date.now(),
+          questions: [
+            {
+              id: 'lang',
+              tabLabel: 'Language',
+              question: 'Which language?',
+              multiSelect: false,
+              allowCustomAnswer: false,
+              isSecret: false,
+              options: [
+                { id: 'py', label: 'Python (recommended)', description: null, recommended: true },
+                { id: 'en', label: '(Recommended) English', description: null, recommended: true },
+                { id: 'go', label: 'Go', description: null, recommended: false },
+              ],
+            },
+          ],
+        },
+      } as never),
+    );
+    const labels = shelf(page).locator('.wait-opt-meta strong');
+    await expect(labels).toHaveText(['PythonRecommended', 'EnglishRecommended', 'Go']);
+    await expect(shelf(page)).not.toContainText(/\(recommended\)/i);
+  });
+
+  test('Skip & send leaves the question in one prompt', async ({ page }) => {
+    await open(page);
+    await play(page, 'questions');
+    await composer(page).fill('Never mind, run everything.');
+    await composer(page).press('Enter');
+    await expect
+      .poll(() => bodiesOf(page, 'POST', /\/gui\/messages$/))
+      .toEqual([
+        expect.objectContaining({
+          prompt: 'Never mind, run everything.',
+          delivery: 'steer',
+          skipActivePrompt: true,
+        }),
+      ]);
+  });
+});
+
+test.describe('plan flow', () => {
+  test('shelf → reader (j/k, scroll-spy, Escape) → build → approved strip → read-only reader', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'plan');
+    await expect(shelf(page)).toContainText('5 sections · 30 steps · 5 files');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('o');
+
+    const reader = page.locator('.plan-reader');
+    await expect(reader).toHaveClass(/open/);
+    const current = reader.locator('.plan-toc-item[aria-current="true"]');
+    await expect(current).toContainText('Context');
+    await page.keyboard.press('j');
+    await expect(current).toContainText('Worker');
+    await page.keyboard.press('k');
+    await expect(current).toContainText('Context');
+    // Scroll-spy follows the column.
+    await reader.locator('.plan-doc').evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
+    await expect(current).toContainText('Tests');
+
+    await page.keyboard.press('Escape');
+    await expect(reader).not.toHaveClass(/open/);
+    await expect(shelf(page)).toHaveClass(/open/);
+
+    // A section in the shelf outline opens the reader there; `1` builds in the held mode.
+    await shelf(page)
+      .getByRole('button', { name: /Admission/ })
+      .click();
+    await expect(current).toContainText('Admission');
+    await page.keyboard.press('1');
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'plan', decision: 'build', buildMode: 'ask' }]);
+    await expect(reader).not.toHaveClass(/open/);
+
+    const strip = page.locator('.plan-strip');
+    await expect(strip).toBeVisible();
+    await expect(strip).toContainText('Swap controllers without restarting');
+    await strip.click();
+    await expect(reader).toHaveClass(/open/);
+    await expect(reader.locator('.plan-approved-foot')).toContainText('Approved · building in Ask');
+    await page.keyboard.press('1');
+    expect(await responses(page)).toHaveLength(1);
+    await page.keyboard.press('Escape');
+    await expect(reader).not.toHaveClass(/open/);
+  });
+
+  test('the approved strip slides up on approval, and drops its status when narrow', async ({
+    page,
+  }) => {
+    for (const width of [null, 520]) {
+      await open(page, width === null ? '' : `?width=${width}`);
+      await play(page, 'plan');
+      await page.locator('.wait-head').click();
+      await page.keyboard.press('1');
+      const strip = page.locator('.plan-strip');
+      await expect(strip).toBeVisible();
+      const animations = await strip.evaluate((node) =>
+        node.getAnimations().map((animation) => (animation as CSSAnimation).animationName),
+      );
+      const docked = await strip.evaluate((node) => getComputedStyle(node).animationName);
+      expect(docked).toBe('chat-strip-dock');
+      expect(animations.length === 0 || animations.includes('chat-strip-dock')).toBe(true);
+      const status = strip.locator('.plan-strip-status');
+      if (width === null) await expect(status).toBeVisible();
+      else await expect(status).toBeHidden();
+    }
+  });
+
+  test('an open palette owns the keyboard: Escape closes it, and digits never build behind it', async ({
+    page,
+  }) => {
+    await open(page, '?palette=1');
+    await play(page, 'plan');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('o');
+    const reader = page.locator('.plan-reader');
+    await expect(reader).toHaveClass(/open/);
+
+    await page.keyboard.press('ControlOrMeta+k');
+    // The palette's scrim and focusable panel, as `command-palette.spec.ts` finds them.
+    const palette = page.locator('div.fixed.inset-0.z-50 > div[tabindex="-1"]');
+    await expect(palette).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+    await expect(reader).toHaveClass(/open/);
+
+    // Reopened, a digit is the palette's (or nobody's), never a plan build.
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(palette).toBeVisible();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press('1');
+    await page.keyboard.press('j');
+    expect(await responses(page)).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(reader).toHaveClass(/open/);
+  });
+
+  test('a build from the reader is the one answer: the shelf stays pending behind it', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'plan');
+    await page.evaluate(() => window.guiChat!.holdResponds());
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('o');
+    await page.keyboard.press('1');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.plan-reader')).not.toHaveClass(/open/);
+    await expect(shelf(page).locator('.wait-focus')).toHaveAttribute('data-pending', 'true');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('1');
+    await page.keyboard.press('2');
+    await page.evaluate(() => window.guiChat!.releaseResponds());
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'plan', decision: 'build', buildMode: 'ask' }]);
+    await expect(shelf(page)).not.toHaveClass(/open/);
+  });
+
+  test('Request changes hands over to the composer; the reader sends revisions itself', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'plan');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('3');
+    await expect(composer(page)).toBeFocused();
+    // The digit that asked for changes is consumed: what is typed next is the whole message.
+    await expect(composer(page)).toHaveValue('');
+    await page.keyboard.type('Also print the current date.');
+    await expect(composer(page)).toHaveValue('Also print the current date.');
+    await composer(page).fill('');
+
+    await shelf(page)
+      .getByRole('button', { name: /Open plan/ })
+      .click();
+    const reader = page.locator('.plan-reader');
+    await reader.getByRole('button', { name: /Request changes/ }).click();
+    await page.keyboard.type('3: also cover interrupts');
+    await page.keyboard.press('Enter');
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'plan', decision: 'revise', feedback: '3: also cover interrupts' }]);
+    await expect(reader).not.toHaveClass(/open/);
+  });
+
+  test('after a build from the reader, the next approval answers to its digit, not the composer', async ({
+    page,
+  }) => {
+    // Once by keys alone, once with focus moved into the reader by a click.
+    for (const via of ['keys', 'click'] as const) {
+      await open(page);
+      // The prompt that asked for the plan went out from here.
+      await composer(page).click();
+      await play(page, 'plan');
+      await expect(shelfFocus(page)).toBeFocused();
+      await page.keyboard.press('o');
+      const reader = page.locator('.plan-reader');
+      await expect(reader).toHaveClass(/open/);
+      if (via === 'click') await reader.locator('.plan-toc-item').nth(1).click();
+      await page.keyboard.press('2');
+      await expect
+        .poll(() => responses(page))
+        .toEqual([{ kind: 'plan', decision: 'build', buildMode: 'auto-edit' }]);
+      await expect(reader).not.toHaveClass(/open/);
+      await expect(composer(page)).toBeFocused();
+
+      await play(page, 'approval');
+      await expect(shelf(page)).toHaveClass(/open/);
+      await expect(shelfFocus(page)).toBeFocused();
+      await page.keyboard.press('1');
+      await expect
+        .poll(() => responses(page))
+        .toEqual([
+          { kind: 'plan', decision: 'build', buildMode: 'auto-edit' },
+          { kind: 'approval', optionId: 'allow_once' },
+        ]);
+      await expect(composer(page)).toHaveValue('');
+    }
+  });
+});
+
+test.describe('overview and sidebar', () => {
+  test('wide: inline, resizable within 300–640px, the Overview steps aside, Reply and Stop by capability', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'spawns');
+    const overview = page.getByRole('region', { name: 'Pane activity overview' });
+    await expect(overview).toBeVisible();
+    await expect(overview.locator('.ov-sec-title')).toHaveText([
+      'Sub-agents',
+      'Dynamic Workflow',
+      'Background Shells',
+      'Files & Artifacts',
+    ]);
+
+    await page.locator('.spawn-btn', { hasText: 'Audit driver handoff' }).click();
+    const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expect(panel).toContainText('Sub-agent: the registry rebinds in place.');
+    await expect(panel).not.toContainText('The registry keeps one live SDK session');
+    // The inline sidebar takes the right edge, so the floating Overview closes instead of covering
+    // the transcript.
+    await expect(overview).toBeHidden();
+    await expect(page.locator('.side-scrim')).toBeHidden();
+
+    // Once the panel has slid open, drag the resizer far left, then far right: the width clamps.
+    const panelWidth = async () => Math.round((await panel.boundingBox())!.width);
+    await expect.poll(panelWidth).toBe(440);
+    const resizer = page.locator('.split-resizer');
+    const box = (await resizer.boundingBox())!;
+    await page.mouse.move(box.x + 2, box.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(100, box.y + 200, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(panelWidth).toBe(640);
+    const moved = (await resizer.boundingBox())!;
+    await page.mouse.move(moved.x + 2, moved.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(1270, moved.y + 200, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(panelWidth).toBe(300);
+
+    await panel.locator('.side-input').fill('Also check Codex.');
+    await panel.locator('.side-input').press('Enter');
+    await expect
+      .poll(() => bodiesOf(page, 'POST', /\/spawns\/task-1\/messages$/))
+      .toEqual([{ text: 'Also check Codex.' }]);
+    await panel.getByRole('button', { name: 'Stop' }).click();
+    await expect.poll(() => bodiesOf(page, 'POST', /\/spawns\/task-1\/stop$/)).toHaveLength(1);
+    await expect(panel.locator('.side-foot')).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Stop' })).toHaveCount(0);
+
+    // The artifact has neither; Escape closes the sidebar, then a reopened Overview.
+    await page.locator('.ov-trigger').click();
+    await overview.getByRole('button', { name: /Files & Artifacts/ }).click();
+    await overview.getByRole('button', { name: /HANDOFF.md/ }).click();
+    await expect(panel.locator('h1')).toHaveText('Controller handoff');
+    await expect(panel.locator('.side-foot')).toHaveCount(0);
+    await expect(overview).toBeHidden();
+    await page.locator('.ov-trigger').click();
+    await expect(overview).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+    await page.keyboard.press('Escape');
+    await expect(overview).toBeHidden();
+  });
+
+  test('a shell streams, clears locally and restores', async ({ page }) => {
+    await open(page);
+    await play(page, 'spawns');
+    await page.locator('.spawn-btn', { hasText: 'pnpm dev' }).click();
+    const log = page.locator('.shell-log');
+    await expect(log).toContainText('vite v7 ready');
+    await page.evaluate(() =>
+      window.guiChat!.push({ _tag: 'SpawnOutputDelta', spawnId: 'shell-1', delta: 'hmr update\n' }),
+    );
+    await expect(log).toContainText('hmr update');
+    await page.getByRole('button', { name: 'Clear' }).click();
+    await expect(log).toHaveText('');
+    await page.locator('.shell-cleared').click();
+    await expect(log).toContainText('vite v7 ready');
+  });
+
+  test('narrow: a sheet over a scrim, and picking from the Overview closes it', async ({
+    page,
+  }) => {
+    await open(page, '?width=520');
+    await expect(pane(page)).toHaveAttribute('data-narrow', 'true');
+    await play(page, 'spawns');
+    const overview = page.getByRole('region', { name: 'Pane activity overview' });
+    await expect(overview).toBeHidden();
+    await page.locator('.ov-trigger').click();
+    await overview.getByRole('button', { name: /Background Shells/ }).click();
+    await overview.getByRole('button', { name: /pnpm dev/ }).click();
+    await expect(overview).toBeHidden();
+    const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expect(panel).toContainText('vite v7 ready');
+    const width = (await panel.boundingBox())!.width;
+    const paneWidth = (await page.locator('.pane-split').boundingBox())!.width;
+    expect(Math.round(width)).toBe(Math.round(Math.min(450, paneWidth - 36)));
+    await expect(page.locator('.split-resizer')).toBeHidden();
+    await page.locator('.side-scrim').click({ position: { x: 10, y: 200 } });
+    await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+  });
+});
+
+test.describe('workflow visualizer', () => {
+  test('Claude: Ledger, Timeline and a static Script; agents drill in and back', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'spawns');
+    await page.locator('.spawn-btn', { hasText: 'Handoff verification' }).click();
+    const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expect(panel.getByRole('tab')).toHaveText(['Ledger', 'Timeline', 'Script']);
+
+    await panel.locator('.wf-agent-row', { hasText: 'Driver handoff' }).click();
+    await expect(panel).toContainText('rebinding keeps the same worker pid');
+    await expect
+      .poll(() => bodiesOf(page, 'GET', /\/spawns\/wf-1\/agents\/agent-1\/transcript$/))
+      .toHaveLength(1);
+    await panel.getByRole('button', { name: '← Back to Handoff verification' }).click();
+
+    await panel.getByRole('tab', { name: 'Timeline' }).click();
+    const bars = panel.locator('.wf-tl-bar');
+    await expect(bars).toHaveCount(3);
+    await expect(bars.nth(1)).toHaveAttribute('data-state', 'running');
+    await panel.locator('.wf-tl-row', { hasText: 'Inspect ADR 0007' }).click();
+    await expect(panel.locator('.wf-drill-head')).toContainText('Inspect ADR 0007');
+    await panel.locator('.wf-back').click();
+
+    await panel.getByRole('tab', { name: 'Script' }).click();
+    await expect(panel.locator('.wf-script .hljs')).toContainText('Inspect ADR 0007');
+    await expect(panel.locator('.wf-script .active, .wf-code-line')).toHaveCount(0);
+  });
+
+  test('Antigravity: the Script alone, with no Ledger or Timeline', async ({ page }) => {
+    await open(page, '?harness=antigravity');
+    await play(page, 'agyWorkflow');
+    await page.locator('.spawn-btn', { hasText: 'Handoff verification' }).click();
+    const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expect(panel.locator('.wf-script')).toContainText(
+      'from antigravity.workflow import agent',
+    );
+    await expect(panel.getByRole('tab')).toHaveCount(0);
+    await expect(panel).not.toContainText('Ledger');
+    await expect(panel).toContainText('Antigravity reports the script');
+  });
+});
+
+test.describe('composer and lifecycle smoke', () => {
+  test('busy: Enter steers, Mod+Enter queues; without steer support Enter queues', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'busy');
+    await composer(page).fill('steer this');
+    await composer(page).press('Enter');
+    await composer(page).fill('queue this');
+    await composer(page).press('ControlOrMeta+Enter');
+    await expect
+      .poll(async () =>
+        (await bodiesOf(page, 'POST', /\/gui\/messages$/)).map(
+          (body) => (body as { delivery: string }).delivery,
+        ),
+      )
+      .toEqual(['steer', 'queue']);
+
+    await open(page, '?harness=antigravity');
+    await play(page, 'busy');
+    await composer(page).fill('agy cannot steer');
+    await composer(page).press('Enter');
+    await expect
+      .poll(() => bodiesOf(page, 'POST', /\/gui\/messages$/))
+      .toEqual([expect.objectContaining({ delivery: 'queue' })]);
+  });
+
+  test('holding ⌘/Ctrl while busy flips the send button from steer to queue', async ({ page }) => {
+    await open(page);
+    await play(page, 'busy');
+    const button = page.locator('.send-icon-btn');
+    await expect(button).toHaveAttribute('data-mode', 'steer');
+    await expect(button).toHaveAttribute('aria-label', 'Steer agent');
+    await page.keyboard.down('Control');
+    await expect(button).toHaveAttribute('data-mode', 'queue');
+    await expect(button).toHaveAttribute('aria-label', 'Queue message');
+    await page.keyboard.up('Control');
+    await expect(button).toHaveAttribute('data-mode', 'steer');
+  });
+
+  test('medium shows the odometer over a 3-line conveyor; high lists every call', async ({
+    page,
+  }) => {
+    await open(page);
+    await composer(page).fill('Read the controllers.');
+    await composer(page).press('Enter');
+    const block = pane(page).locator('.medium-only').last();
+    const odometer = block.locator('.odo-strip');
+    const conveyor = block.locator('.conv-row:not(.leaving)');
+    await pushTool(page, 'r-1', 'Read a.ts');
+    await pushTool(page, 'r-2', 'Read b.ts');
+    await expect(odometer).toHaveAttribute('style', /translateY\(-38px\)/);
+    await expect(conveyor).toHaveCount(2);
+    await pushTool(page, 'r-3', 'Read c.ts');
+    await pushTool(page, 'r-4', 'Read d.ts');
+    await expect(odometer).toHaveAttribute('style', /translateY\(-76px\)/);
+    // The window keeps the last three, oldest dimmed most; the first row has left upward.
+    await expect(conveyor).toHaveCount(3);
+    await expect(conveyor.first()).toContainText('b.ts');
+    await expect(conveyor.first()).toHaveClass(/age-2/);
+    await expect(conveyor.last()).toContainText('d.ts');
+    await expect(pane(page).locator('.high-only').last()).toBeHidden();
+
+    await open(page, '?verbosity=high');
+    await composer(page).fill('Read the controllers.');
+    await composer(page).press('Enter');
+    for (const name of ['a', 'b', 'c', 'd']) await pushTool(page, `r-${name}`, `Read ${name}.ts`);
+    const rows = pane(page).locator('.high-only').last().locator('.t-row');
+    await expect(rows).toHaveCount(4);
+    await expect(rows.first()).toBeVisible();
+    await expect(rows.first()).toContainText('a.ts');
+    await expect(pane(page).locator('.medium-only').last()).toBeHidden();
+  });
+
+  test('an unsent prompt is kept through a disconnect and goes out once on reconnect', async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() => {
+      window.guiChat!.failMessages('gui_session_not_live');
+      window.guiChat!.failOpens('gui_session_start_failed');
+    });
+    await composer(page).fill('deliver me later');
+    await composer(page).press('Enter');
+    const kept = page.locator('.kept-card');
+    await expect(kept).toContainText('Kept for you');
+    await expect(kept.locator('.kept-row[data-status="unsent"]')).toContainText('deliver me later');
+
+    await page.evaluate(() => {
+      window.guiChat!.failMessages(null);
+      window.guiChat!.failOpens(null);
+    });
+    await page.getByRole('button', { name: 'Reconnect' }).click();
+    await expect.poll(() => bodiesOf(page, 'POST', /\/gui\/messages$/)).toHaveLength(2);
+    const sends = (await bodiesOf(page, 'POST', /\/gui\/messages$/)) as { id: string }[];
+    await expect(pane(page).locator('.band-pending')).toHaveCount(0);
+    await expect(pane(page).locator('.user-band', { hasText: 'deliver me later' })).toBeVisible();
+    expect(sends[1]!.id).toBe(sends[0]!.id);
+    await expect(kept).toHaveCount(0);
+  });
+
+  test('a refused prompt says why and Keep as draft puts it back in the composer', async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() => window.guiChat!.failMessages('gui_action_failed'));
+    await composer(page).fill('this one fails');
+    await composer(page).press('Enter');
+    const band = pane(page).locator('.band-pending');
+    await expect(band).toContainText('gui_action_failed');
+    await band.getByRole('button', { name: 'Keep as draft' }).click();
+    await expect(band).toHaveCount(0);
+    await expect(composer(page)).toHaveValue('this one fails');
+  });
+
+  test('/usage and /context draw their cards in the transcript', async ({ page }) => {
+    await open(page);
+    await composer(page).fill('/context');
+    await composer(page).press('Enter');
+    const cards = pane(page).locator('.cmd-card');
+    await expect(cards.first()).toContainText('/context');
+    await expect(composer(page)).toHaveValue('');
+    await composer(page).fill('/usage');
+    await composer(page).press('Enter');
+    await expect(cards.nth(1)).toContainText('/usage');
+    await expect(cards.nth(1).locator('.usage-row').first()).toBeVisible();
+    expect(await bodiesOf(page, 'POST', /\/gui\/messages$/)).toEqual([]);
+  });
+
+  test('pasted images: a valid one uploads, the wrong type or an oversized one blocks the send', async ({
+    page,
+  }) => {
+    await open(page);
+    await composer(page).focus();
+    await composer(page).evaluate((textarea) => {
+      const paste = (name: string, type: string, size: number) => {
+        const data = new DataTransfer();
+        data.items.add(new File([new Uint8Array(size)], name, { type }));
+        textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
+      };
+      paste('shot.png', 'image/png', 68);
+      paste('scan.bmp', 'image/bmp', 68);
+      paste('huge.png', 'image/png', 11 * 1024 * 1024);
+    });
+    const chips = page.locator('.image-chip');
+    await expect(chips).toHaveCount(3);
+    await expect(chips.nth(0)).toHaveAttribute('data-status', 'ready');
+    await expect(chips.nth(1)).toContainText('not a png, jpeg, webp or gif');
+    await expect(chips.nth(2)).toContainText('over the 10 MB limit');
+    await expect
+      .poll(async () =>
+        (await requests(page)).filter((request) => request.path.endsWith('/attachments')),
+      )
+      .toHaveLength(1);
+    await composer(page).fill('look at this');
+    await composer(page).press('Enter');
+    expect(await bodiesOf(page, 'POST', /\/gui\/messages$/)).toEqual([]);
+  });
+
+  test('an inactive session opens, then draws; a fault keeps the draft for you', async ({
+    page,
+  }) => {
+    await open(page, '?execution=inactive');
+    expect(await bodiesOf(page, 'POST', new RegExp(`^${GUI}/open$`))).toHaveLength(1);
+    await composer(page).fill('half-written thought');
+    await play(page, 'fault');
+    await expect(pane(page)).toContainText('Claude stopped unexpectedly');
+    await expect(pane(page)).toContainText('Kept for you');
+    await expect(pane(page)).toContainText('half-written thought');
+    await expect(page.getByRole('button', { name: 'Reconnect' })).toBeVisible();
+  });
+});
+
+const at = (agoMs: number) => new Date(Date.now() - agoMs).toISOString();
+const quota = (
+  harness: 'claude' | 'codex' | 'antigravity',
+  overrides: Record<string, unknown> = {},
+) => ({
+  harness,
+  status: 'ok',
+  planLabel: null,
+  sourceLabel: 'probe',
+  groups: [
+    {
+      id: 'all',
+      label: 'All models',
+      buckets: [{ id: 's', label: 'Session', window: '5h', usedPercent: 30, resetsAt: null }],
+    },
+  ],
+  fetchedAt: at(0),
+  lastAttemptAt: at(0),
+  consecutiveFailures: 0,
+  diagnostic: null,
+  ...overrides,
+});
+const setQuotas = (page: Page, snapshots: unknown[]) =>
+  page.evaluate((list) => window.guiChat!.setQuotas(list as never), snapshots);
+const pill = (page: Page, name: string) =>
+  page.locator('[data-status-bar] .q-pill', { hasText: name });
+
+test.describe('global status bar quotas', () => {
+  test('first read: one shimmer, then a pill per harness the runtime lists', async ({ page }) => {
+    await open(page, '?quotas=hold');
+    const pills = page.locator('[data-status-bar] .q-pill');
+    await expect(pills).toHaveCount(1);
+    await expect(pills.first()).toHaveAttribute('data-quota', 'loading');
+    await page.evaluate(() => window.guiChat!.releaseQuotas());
+    await expect(pills).toHaveCount(3);
+    await expect(pill(page, 'Claude')).toHaveAttribute('data-quota', 'ok');
+  });
+
+  test('ok, stale and unavailable each read differently on the pill and in the popover', async ({
+    page,
+  }) => {
+    await open(page, '?quotas=hold');
+    await setQuotas(page, [
+      quota('claude', { planLabel: 'Max' }),
+      quota('codex', { fetchedAt: at(5 * 60_000), consecutiveFailures: 2 }),
+      quota('antigravity', { status: 'unavailable', groups: [] }),
+    ]);
+    await page.evaluate(() => window.guiChat!.releaseQuotas());
+
+    await expect(pill(page, 'Claude')).toHaveAttribute('data-quota', 'ok');
+    await expect(pill(page, 'Claude')).toContainText('30%');
+    await expect(pill(page, 'Codex')).toHaveAttribute('data-quota', 'stale');
+    await expect(pill(page, 'Codex').locator('.q-age')).toBeVisible();
+    await expect(pill(page, 'Antigravity')).toHaveAttribute('data-quota', 'unavailable');
+    await expect(pill(page, 'Antigravity')).toContainText('—');
+
+    await pill(page, 'Codex').click();
+    const popover = page.locator('.quota-pop');
+    await expect(popover.locator('.q-stale-note')).toContainText('the last 2 probes failed');
+    await expect(popover.locator('.q-problem[data-quota="unavailable"]')).toContainText(
+      'Quota unavailable',
+    );
+    await expect(popover.locator('.q-harness', { hasText: 'Claude' })).toContainText('Max');
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+  });
+
+  test('Refresh names its harness, shimmers only that pill, then shows the new read', async ({
+    page,
+  }) => {
+    await open(page);
+    await pill(page, 'Codex').click();
+    await page.evaluate(() => window.guiChat!.holdQuotas());
+    const card = page.locator('.quota-pop .q-harness', { hasText: 'Codex' });
+    await expect(card.locator('.q-problem[data-quota="error"]')).toContainText(
+      'quota_probe_failed',
+    );
+    await card.getByRole('button', { name: 'Refresh' }).click();
+    await expect(pill(page, 'Codex')).toHaveAttribute('data-quota', 'loading');
+    await expect(pill(page, 'Claude')).toHaveAttribute('data-quota', 'ok');
+    expect(await bodiesOf(page, 'POST', /^\/quotas\/refresh$/)).toEqual([{ harness: 'codex' }]);
+
+    await setQuotas(page, [
+      quota('claude'),
+      quota('codex', {
+        groups: [
+          {
+            id: 'all',
+            label: 'All',
+            buckets: [{ id: 's', label: 'Session', window: '5h', usedPercent: 12, resetsAt: null }],
+          },
+        ],
+      }),
+      quota('antigravity'),
+    ]);
+    await page.evaluate(() => window.guiChat!.releaseQuotas());
+    await expect(pill(page, 'Codex')).toHaveAttribute('data-quota', 'ok');
+    await expect(pill(page, 'Codex')).toContainText('12%');
+  });
+
+  test('pills per harness, an error shows a dash, grouped Antigravity buckets in the popover', async ({
+    page,
+  }) => {
+    await open(page);
+    const bar = page.locator('[data-status-bar]');
+    await expect(bar).toContainText('Claude');
+    await expect(bar).toContainText('64%');
+    await expect(bar).toContainText('Codex');
+    await expect(bar).toContainText('—');
+    await bar.getByRole('button', { name: /Antigravity/ }).click();
+    const popover = page.locator('.quota-pop');
+    await expect(popover).toContainText('Gemini Models');
+    await expect(popover).toContainText('Claude & GPT Models');
+  });
+});
+
+test.describe('themes', () => {
+  const tokens = (page: Page) =>
+    page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      const dot = document.querySelector('.wait-dot');
+      return {
+        fg: root.getPropertyValue('--color-fg').trim(),
+        cyan: root.getPropertyValue('--color-cyan').trim(),
+        shelfDot: dot === null ? null : getComputedStyle(dot).backgroundColor,
+        paneText: getComputedStyle(document.querySelector('.gui-pane .md')!).color,
+      };
+    });
+
+  test('Macchiato and Latte paint the chat from their own tokens', async ({ page }) => {
+    await open(page);
+    await play(page, 'approval');
+    const dark = await tokens(page);
+    await open(page, '?theme=light');
+    await play(page, 'approval');
+    const light = await tokens(page);
+    expect(dark.fg).toBe('#cad3f5');
+    expect(light.fg).toBe('#4c4f69');
+    expect(dark.shelfDot).not.toBeNull();
+    expect(dark.shelfDot).not.toBe(light.shelfDot);
+    expect(dark.paneText).not.toBe(light.paneText);
+    expect(dark.cyan).not.toBe(light.cyan);
+  });
+
+  test('verbosity reaches the pane', async ({ page }) => {
+    await open(page, '?verbosity=high');
+    await expect(pane(page)).toHaveAttribute('data-verbosity', 'high');
+  });
+});
+
+test.describe('acceptance regressions: strip, spawn status, Overview, rows, local cards', () => {
+  test('the Overview opens by itself once per session, not again after a reload', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'spawns');
+    const overview = page.getByRole('region', { name: 'Pane activity overview' });
+    await expect(overview).toBeVisible();
+    await overview.getByRole('button', { name: 'Hide overview' }).click();
+    await expect(overview).toBeHidden();
+
+    await page.reload();
+    await expect(page.getByText('The registry keeps one live SDK session')).toBeVisible();
+    await play(page, 'spawns');
+    await expect(page.locator('.spawn-btn', { hasText: 'Audit driver handoff' })).toBeVisible();
+    await expect(overview).toBeHidden();
+  });
+
+  test('row, Overview and sidebar agree when a script-only workflow finishes', async ({ page }) => {
+    await open(page, '?harness=antigravity');
+    await play(page, 'agyWorkflow');
+    // The spawn finishes; its workflow state never gets a final update.
+    await page.evaluate(() => {
+      const now = Date.now();
+      window.guiChat!.push({
+        _tag: 'SpawnUpserted',
+        spawn: {
+          id: 'wf-1',
+          kind: 'workflow',
+          title: 'Handoff verification',
+          subtitle: null,
+          status: 'completed',
+          parentToolUseId: null,
+          startedAt: now - 20_000,
+          endedAt: now - 8_000,
+          canReply: false,
+          canStop: false,
+          workflow: {
+            runId: 'run-1',
+            taskId: null,
+            workflowName: 'Handoff verification',
+            status: 'running',
+            tabs: ['script'],
+            script: 'adr = agent("Inspect ADR 0007")',
+            scriptLanguage: 'python',
+            phases: [],
+            agents: [],
+            startedAt: now - 20_000,
+            endedAt: null,
+            totalTokens: null,
+            totalToolCalls: null,
+            summary: null,
+          },
+        },
+      } as never);
+    });
+    const row = page.locator('.spawn-btn', { hasText: 'Handoff verification' });
+    await expect(row.locator('.spawn-status')).toHaveText('done');
+    await row.click();
+    const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expect(panel.locator('.wf-meta')).toContainText('done');
+    await expect(panel.locator('.wf-meta')).toContainText('12s');
+    await expect(panel.locator('.wf-meta')).not.toContainText('running');
+    await expect(panel.locator('.wf-meta .ov-state-dot.run')).toHaveCount(0);
+  });
+
+  test('with the sidebar open, a spawn row keeps its title and truncates the status', async ({
+    page,
+  }) => {
+    await open(page, '?width=900');
+    await play(page, 'spawns');
+    await page.evaluate(() => {
+      const now = Date.now();
+      window.guiChat!.push({
+        _tag: 'SpawnUpserted',
+        spawn: {
+          id: 'artifact:docs/HANDOFF.md',
+          kind: 'artifact',
+          title: 'HANDOFF.md',
+          subtitle:
+            '/private/tmp/isagi-acceptance/worktrees/one/two/three/docs/overview/HANDOFF.md',
+          status: 'completed',
+          parentToolUseId: null,
+          startedAt: now,
+          endedAt: now,
+          canReply: false,
+          canStop: false,
+          artifactPath: 'docs/HANDOFF.md',
+          outputTail: '# Controller handoff',
+        },
+      } as never);
+    });
+    await page.locator('.spawn-btn', { hasText: 'pnpm dev' }).click();
+    await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'open');
+    const row = page.locator('.spawn-btn', { hasText: 'HANDOFF.md' });
+    const title = row.locator('.spawn-title');
+    // The title is drawn whole; the long path is what gives way.
+    await expect
+      .poll(() => title.evaluate((node) => node.scrollWidth <= node.clientWidth + 1))
+      .toBe(true);
+    expect((await title.boundingBox())!.width).toBeGreaterThan(40);
+    const status = row.locator('.spawn-status');
+    expect(await status.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+  });
+
+  test('a /usage card typed below the fold scrolls into view', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      for (let index = 0; index < 30; index += 1) {
+        window.guiChat!.push({
+          _tag: 'Entry',
+          entry: {
+            _tag: 'text',
+            parentToolUseId: null,
+            text: `Paragraph ${index}: the registry rebinds the live SDK session in place, so the transcript grows well past one screen.`,
+          },
+        } as never);
+      }
+    });
+    const scroller = pane(page).locator('.chat-scroll');
+    await expect
+      .poll(() => scroller.evaluate((node) => node.scrollHeight > node.clientHeight * 1.5))
+      .toBe(true);
+    // Scroll up away from the bottom, then type the local command.
+    await scroller.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    await composer(page).fill('/usage');
+    await composer(page).press('Enter');
+    await expect(pane(page).locator('.cmd-card').last()).toBeInViewport();
+  });
+});

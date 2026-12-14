@@ -73,6 +73,14 @@ export default defineConfig({
       },
     },
     {
+      name: 'gui-chat',
+      testMatch: /gui-chat\.spec\.ts/,
+      use: {
+        baseURL: `http://127.0.0.1:${fixturePort}/test-support/gui-chat/`,
+        viewport: { width: 1280, height: 860 },
+      },
+    },
+    {
       name: 'rail-reorder',
       testMatch: /rail-reorder\.spec\.ts/,
       use: { baseURL: `http://127.0.0.1:${fixturePort}/rail-reorder/` },

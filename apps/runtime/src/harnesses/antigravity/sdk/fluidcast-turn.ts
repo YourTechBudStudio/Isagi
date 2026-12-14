@@ -16,8 +16,7 @@
  * - Settling: a seen result, no prompt in flight, no background work, no reply under way and no pending wake. After
  *   background work ends or a wake reply ends, a short grace lets agy start its reply first.
  */
-import type { WorkerEntry, WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
-
+import type { LiveSdkEntry, LiveSdkEvent, LiveSdkTurnOutcome } from '../../drivers/sdk/index.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
 import type { AgyUpstreamError } from './brain-records.js';
 import type { AgyBrainEvent, AgySubagent } from './brain-watch.js';
@@ -27,10 +26,12 @@ import {
   isStepsCall,
   isTerminalStatus,
   mergeToolCall,
+  settledSpawn,
   stepsStatus,
   subagentAnchor,
   thinkingMarker,
   toolCallEntry,
+  toolCallSpawn,
   toolResultEntry,
   unplacedStatusParent,
   unplacedSubagent,
@@ -84,7 +85,7 @@ export type TurnCommand =
   | { readonly _tag: 'StartSilence'; readonly silence: number; readonly delayMs: number }
   | { readonly _tag: 'CancelSilence' };
 
-export type TurnOutput = WorkerEvent | TurnCommand;
+export type TurnOutput = LiveSdkEvent | TurnCommand;
 
 interface PendingCheck {
   readonly check: number;
@@ -115,7 +116,7 @@ export interface TurnState {
   /** The main agent's text not yet flushed. */
   readonly text: string;
   /** The tag of the last entry emitted per `parentToolUseId`, for one thinking marker per stretch. */
-  readonly lastTag: ReadonlyMap<string | null, WorkerEntry['_tag']>;
+  readonly lastTag: ReadonlyMap<string | null, LiveSdkEntry['_tag']>;
   /** The main agent's calls without a shown result, fields merged; a call leaves once its result is shown. */
   readonly calls: ReadonlyMap<string, AcpToolCallFields>;
   /** Calls shown, for good: a dropped call's late result is shown without showing the call again. */
@@ -225,7 +226,7 @@ class Step {
     this.state = { ...this.state, ...patch };
   }
 
-  emit(entry: WorkerEntry) {
+  emit(entry: LiveSdkEntry) {
     if (entry.parentToolUseId === null && entry._tag !== 'text') this.flush();
     const last = this.state.lastTag.get(entry.parentToolUseId);
     if (entry._tag === 'thinking' && last === 'thinking') return;
@@ -300,6 +301,7 @@ const updateStep = (s: Step, update: AcpSessionUpdate) => {
     case 'agent_message_chunk':
       if (update.text === null || update.text === '') return;
       startsReply();
+      s.outputs.push({ _tag: 'TextDelta', parentToolUseId: null, delta: update.text });
       s.set({ text: s.state.text + update.text, mainOutput: true });
       return;
     case 'agent_thought_chunk':
@@ -325,6 +327,8 @@ const updateStep = (s: Step, update: AcpSessionUpdate) => {
       }
       if (!known) {
         s.emit(toolCallEntry(call, null));
+        const spawn = toolCallSpawn(call, null);
+        if (spawn) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
         s.set({
           shown: new Set(s.state.shown).add(id),
           open: new Set(s.state.open).add(id),
@@ -333,6 +337,8 @@ const updateStep = (s: Step, update: AcpSessionUpdate) => {
       }
       if (!isTerminalStatus(call.status)) return;
       s.emit(toolResultEntry(call, null));
+      const doneSpawn = settledSpawn(call, call.status === 'failed' ? 'failed' : 'completed');
+      if (doneSpawn) s.outputs.push({ _tag: 'SpawnUpserted', spawn: doneSpawn });
       const open = new Set(s.state.open);
       open.delete(id);
       const backgroundCalls = new Set(s.state.backgroundCalls);
@@ -348,6 +354,22 @@ const updateStep = (s: Step, update: AcpSessionUpdate) => {
     }
     case 'usage_update':
       s.flush();
+      if (update.used !== null && update.size !== null && update.size > 0) {
+        s.outputs.push({
+          _tag: 'ContextUpdated',
+          context: {
+            usedTokens: update.used,
+            maxTokens: update.size,
+            percentage: Math.min(100, Math.round((update.used / update.size) * 100)),
+            autoCompactAtPercent: null,
+            inputTokens: null,
+            cachedTokens: null,
+            outputTokens: null,
+          },
+          sessionCostUsd: null,
+          cacheHitRate: null,
+        });
+      }
       if (s.state.wakeReply && s.state.inFlight === 0) endWakeReply(s);
       return;
     case 'user_message_chunk':
@@ -439,15 +461,28 @@ const promptAnswered = (s: Step, stopReason: string | null) => {
   endTurn(s, { outcome: reason });
 };
 
+function normalizeAgyOutcome(raw: string): {
+  readonly outcome: LiveSdkTurnOutcome;
+  readonly message?: string;
+} {
+  if (raw === 'success') return { outcome: 'success' };
+  if (raw === 'usage_limit') return { outcome: 'usage_limit' };
+  if (raw === 'api_error') return { outcome: 'api_error' };
+  if (raw === 'cancelled' || raw === 'interrupted') return { outcome: 'interrupted' };
+  return { outcome: 'error', message: raw };
+}
+
 const endTurn = (
   s: Step,
   end: { readonly outcome: string; readonly resetsAt?: number | null | undefined },
 ) => {
   s.flush();
+  const normalized = normalizeAgyOutcome(end.outcome);
   s.emit({
     _tag: 'turnEnd',
     parentToolUseId: null,
-    outcome: end.outcome,
+    outcome: normalized.outcome,
+    ...(normalized.message ? { message: normalized.message } : {}),
     ...(end.resetsAt === undefined || end.resetsAt === null ? {} : { resetsAt: end.resetsAt }),
   });
   s.set({ pendingCheck: null, resultSeen: true });

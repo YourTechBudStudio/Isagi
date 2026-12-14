@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { Effect, Logger, References } from 'effect';
 
-import { WorkerSetupError } from '../../sdk/index.js';
+import { WorkerSetupError } from '../../drivers/sdk/index.js';
 import { attachWith } from './attach.js';
 import {
   agentMessage,
@@ -90,6 +90,10 @@ describe('attachWith', () => {
             ['toolResult', null],
           ],
         );
+        assert.deepEqual(
+          attached.spawns.map((s) => s.id),
+          ['codex:thread-main:turn-0:0', 'codex:thread-main:turn-1:0'],
+        );
         assert.deepEqual(server.requests('thread/turns/list')[0]?.['params'], {
           threadId: main,
           itemsView: 'full',
@@ -109,8 +113,10 @@ describe('attachWith', () => {
         );
         assert.deepEqual(yield* attachWith(server.open)(main), {
           cwd: '/recorded',
+          model: 'invented-model',
           effort: 'high',
           history: [],
+          spawns: [],
         });
       }),
     ));

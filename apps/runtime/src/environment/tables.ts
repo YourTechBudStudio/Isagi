@@ -1,6 +1,6 @@
 import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
-import { agentHarnesses } from '@isagi/shared/contracts';
+import { agentHarnesses, harnessInterfaceSchema } from '@isagi/shared/contracts';
 
 import { worktrees } from '../projects/tables.js';
 import { ptyProcesses } from '../pty-processes/tables.js';
@@ -32,6 +32,9 @@ export const surfacePanes = sqliteTable('surface_panes', {
   updatedAt: text('updated_at').notNull(),
 });
 
+export const agentSessionInterfaceModes = harnessInterfaceSchema.literals;
+export type AgentSessionInterfaceMode = (typeof agentSessionInterfaceModes)[number];
+
 export const agentSessions = sqliteTable('agent_sessions', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   worktreeId: integer('worktree_id')
@@ -39,6 +42,9 @@ export const agentSessions = sqliteTable('agent_sessions', {
     .references(() => worktrees.id, { onDelete: 'cascade' }),
   harness: text('harness', { enum: agentHarnesses }).notNull(),
   cwd: text('cwd').notNull(),
+  interfaceMode: text('interface_mode', { enum: agentSessionInterfaceModes })
+    .notNull()
+    .default('terminal'),
   activePtyProcessId: integer('active_pty_process_id').references(() => ptyProcesses.id),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),

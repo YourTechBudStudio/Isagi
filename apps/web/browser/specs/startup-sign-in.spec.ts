@@ -37,6 +37,7 @@ const CLIENT_SETTINGS = {
     cache: { idleTtlMinutes: 180, maxHiddenSessions: 4, maxEstimatedBufferMiB: 64 },
   },
   appearance: { theme: 'dark' },
+  chat: { verbosity: 'medium' },
 };
 
 /** The runtime's answers for an empty, onboarded workspace, by method and path under `/api/v1`. */
@@ -47,6 +48,7 @@ const READS: Record<string, unknown> = {
   'GET /workspace/active-context': { activeContext: { projectId: null, worktreeId: null } },
   'GET /workspace/durable-sessions': { sessions: [] },
   'GET /auth/session': { credential: 'cookie' },
+  'GET /quotas': { harnesses: [] },
 };
 
 interface FakeRuntime {

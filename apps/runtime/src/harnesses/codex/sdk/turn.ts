@@ -1,28 +1,12 @@
 /**
- * The turn tracker: `codex app-server` notifications in, worker events out. Pure.
- *
- * A worker is settled when a main-thread `turn/completed` has been seen since the latest
- * main-thread `turn/started`, the main thread's last status is `idle` (or `systemError`, where a
- * failed turn leaves it), and no subagent thread is busy. It is evaluated after every frame,
- * because ordering varies (`idle` arrives just before `turn/completed`). Background commands are
- * not tracked: an entry that arrives once settled (such as a background command's late result) is
- * followed by another `Settled`, since the worker session treats any entry as running.
- *
- * Every thread other than the main one is a subagent: one app-server process hosts only this
- * worker's thread and its descendants. A subagent is busy between its own `turn/started` and
- * `turn/completed`; the item that starts it (a `spawnAgent` call, or a started `subAgentActivity`)
- * marks it busy only while none of its turn frames has been seen, so a child that finished before its spawn item completed is not resurrected.
- *
- * Thinking is marked per stretch and thread: a reasoning item's start yields one `thinking` entry
- * unless its thread is already in a stretch (Codex splits one stretch into several reasoning
- * items). Any other entry of that thread, or its turn starting or completing, ends the stretch.
- * Reasoning completions yield nothing.
+ * The turn tracker: `codex app-server` notifications in, `LiveSdkEvent`s out. Pure.
  */
-import type { WorkerEntry, WorkerEvent } from '@yourtechbudstudio/fluidcast-tool-agent';
-
+import type { LiveSdkEntry, LiveSdkEvent, SpawnRecord } from '../../drivers/sdk/index.js';
 import { frameOf, type Frame, type Item, type Notification } from './protocol.js';
 import {
+  codexSubagentSpawnKey,
   completedEntries,
+  isSubagentSpawnItem,
   isToolItem,
   planStatus,
   spawnedThreads,
@@ -33,33 +17,32 @@ import {
 
 export interface TurnState {
   readonly mainThreadId: string;
-  /** The main thread's last status, `systemError` counting as `idle`. */
+  readonly activeTurnId: string | null;
   readonly mainIdle: boolean;
-  /** A main-thread `turn/completed` arrived since the latest main-thread `turn/started`. */
   readonly turnCompleted: boolean;
-  /** `Settled` was the last activity reported. */
   readonly settled: boolean;
-  /** Subagent threads by ID: busy or not. Present once any of its turn frames or its spawn is seen. */
   readonly subagents: ReadonlyMap<string, boolean>;
-  /** Each known subagent thread's starting item (shown as a call). */
   readonly spawnedBy: ReadonlyMap<string, string>;
-  /** Threads in a thinking stretch that already has its marker. */
+  readonly subagentOrdinalByTurn: ReadonlyMap<string, number>;
+  readonly spawnKeyByItemId: ReadonlyMap<string, string>;
+  readonly spawnByChildThread: ReadonlyMap<string, SpawnRecord>;
   readonly thinking: ReadonlySet<string>;
-  /** Tool items whose call was shown on `item/started` and whose result is pending. */
   readonly openCalls: ReadonlySet<string>;
-  /** Message IDs already reported consumed. */
   readonly consumed: ReadonlySet<string>;
-  /** The reset time of the latest rate-limit snapshot's full window, if any. */
   readonly resetsAt: number | undefined;
 }
 
 export const initialTurnState = (mainThreadId: string): TurnState => ({
   mainThreadId,
+  activeTurnId: null,
   mainIdle: true,
   turnCompleted: false,
   settled: false,
   subagents: new Map(),
   spawnedBy: new Map(),
+  subagentOrdinalByTurn: new Map(),
+  spawnKeyByItemId: new Map(),
+  spawnByChildThread: new Map(),
   thinking: new Set(),
   openCalls: new Set(),
   consumed: new Set(),
@@ -67,23 +50,17 @@ export const initialTurnState = (mainThreadId: string): TurnState => ({
 });
 
 export type TrackerOutput =
-  | WorkerEvent
+  | LiveSdkEvent
   /** A main-thread turn completed: a held message may be sent again. */
   | { readonly _tag: 'MainTurnCompleted' };
 
 type Step = readonly [TurnState, ReadonlyArray<TrackerOutput>];
 
-const entry = (value: WorkerEntry): TrackerOutput => ({ _tag: 'Entry', entry: value });
+const entry = (value: LiveSdkEntry): TrackerOutput => ({ _tag: 'Entry', entry: value });
 
-/**
- * Where a thread's entries nest: the main thread at the top level; a subagent under the item that
- * started it, or, before that item is known, under its own thread ID. Never `null` for a
- * subagent: top-level text becomes the forward result, which a subagent must never write.
- */
 const parentOf = (state: TurnState, threadId: string): string | null =>
   threadId === state.mainThreadId ? null : (state.spawnedBy.get(threadId) ?? threadId);
 
-/** Records the subagents an item starts: nesting, and busy while their turns are unseen. */
 const noteSpawn = (state: TurnState, item: Item): TurnState => {
   const children = spawnedThreads(item);
   if (children.length === 0) return state;
@@ -112,7 +89,13 @@ const consumedOf = (state: TurnState, threadId: string, item: Item): Step => {
   ];
 };
 
-const onItem = (state: TurnState, threadId: string, item: Item, completed: boolean): Step => {
+const onItem = (
+  state: TurnState,
+  threadId: string,
+  turnId: string | undefined,
+  item: Item,
+  completed: boolean,
+): Step => {
   if (item.type === 'userMessage') return consumedOf(state, threadId, item);
   const next = noteSpawn(state, item);
   const parent = parentOf(next, threadId);
@@ -127,19 +110,82 @@ const onItem = (state: TurnState, threadId: string, item: Item, completed: boole
   if (!isToolItem(item)) {
     return [next, completed ? completedEntries(item, parent, false).map(entry) : []];
   }
+  const isSubagentItem = isSubagentSpawnItem(item);
+  const existingKey = next.spawnKeyByItemId.get(item.id);
+  const effectiveTurnId = turnId ?? state.activeTurnId ?? 'turn';
+  const ordinalBucket = `${threadId}:${effectiveTurnId}`;
+  const currentOrdinal = next.subagentOrdinalByTurn.get(ordinalBucket) ?? 0;
+  const spawnKey = isSubagentItem
+    ? (existingKey ?? codexSubagentSpawnKey(threadId, effectiveTurnId, currentOrdinal))
+    : undefined;
+  const subagentOrdinalByTurn =
+    isSubagentItem && existingKey === undefined
+      ? new Map(next.subagentOrdinalByTurn).set(ordinalBucket, currentOrdinal + 1)
+      : next.subagentOrdinalByTurn;
+  const spawnKeyByItemId =
+    isSubagentItem && existingKey === undefined && spawnKey !== undefined
+      ? new Map(next.spawnKeyByItemId).set(item.id, spawnKey)
+      : next.spawnKeyByItemId;
+
   if (!completed) {
-    return next.openCalls.has(item.id)
-      ? [next, []]
-      : [
-          { ...next, openCalls: new Set([...next.openCalls, item.id]) },
-          [entry(toolCall(item, parent))],
-        ];
+    if (next.openCalls.has(item.id)) return [next, []];
+    const mapped = toolCall(item, parent, spawnKey);
+    const spawnByChildThread =
+      mapped.spawn !== null
+        ? (() => {
+            const m = new Map(next.spawnByChildThread);
+            for (const child of spawnedThreads(item)) m.set(child, mapped.spawn!);
+            return m;
+          })()
+        : next.spawnByChildThread;
+    return [
+      {
+        ...next,
+        openCalls: new Set([...next.openCalls, item.id]),
+        subagentOrdinalByTurn,
+        spawnKeyByItemId,
+        spawnByChildThread,
+      },
+      [
+        entry(mapped.entry),
+        ...(mapped.spawn ? [{ _tag: 'SpawnUpserted' as const, spawn: mapped.spawn }] : []),
+      ],
+    ];
   }
   const openCalls = new Set(next.openCalls);
   const shown = openCalls.delete(item.id);
+  const outputs: TrackerOutput[] = [];
+  const mapped = toolCall(item, parent, spawnKey);
+  let spawnByChildThread = next.spawnByChildThread;
+  if (!shown) {
+    outputs.push(entry(mapped.entry));
+  }
+  if (mapped.spawn) {
+    const children = spawnedThreads(item);
+    const hasBusyChild = children.some((child) => next.subagents.get(child) === true);
+    const failed = item.status === 'failed' || item.status === 'declined';
+    if (hasBusyChild && !failed) {
+      const m = new Map(spawnByChildThread);
+      for (const child of children) m.set(child, mapped.spawn);
+      spawnByChildThread = m;
+      if (!shown) {
+        outputs.push({ _tag: 'SpawnUpserted', spawn: mapped.spawn });
+      }
+    } else {
+      outputs.push({
+        _tag: 'SpawnUpserted',
+        spawn: {
+          ...mapped.spawn,
+          status: failed ? 'failed' : 'completed',
+          endedAt: Date.now(),
+        },
+      });
+    }
+  }
+  outputs.push(entry(toolResult(item, parent)));
   return [
-    { ...next, openCalls },
-    [...(shown ? [] : [entry(toolCall(item, parent))]), entry(toolResult(item, parent))],
+    { ...next, openCalls, subagentOrdinalByTurn, spawnKeyByItemId, spawnByChildThread },
+    outputs,
   ];
 };
 
@@ -153,25 +199,110 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
   switch (frame._tag) {
     case 'TurnStarted':
       return main
-        ? [{ ...state, turnCompleted: false, settled: false }, []]
+        ? [
+            {
+              ...state,
+              activeTurnId: frame.turnId ?? state.activeTurnId,
+              turnCompleted: false,
+              settled: false,
+            },
+            [],
+          ]
         : [{ ...setSubagent(state, frame.threadId, true), settled: false }, []];
     case 'TurnCompleted':
-      return main
-        ? [
-            { ...state, turnCompleted: true },
-            [
-              entry(turnEnd(frame.status, frame.errorInfo, state.resetsAt)),
-              { _tag: 'MainTurnCompleted' },
-            ],
-          ]
-        : [setSubagent(state, frame.threadId, false), []];
+      if (main) {
+        return [
+          { ...state, turnCompleted: true, activeTurnId: null },
+          [
+            entry(turnEnd(frame.status, frame.errorInfo, state.resetsAt)),
+            { _tag: 'MainTurnCompleted' },
+          ],
+        ];
+      }
+      {
+        const nextState = setSubagent(state, frame.threadId, false);
+        const childSpawn = nextState.spawnByChildThread.get(frame.threadId);
+        if (!childSpawn) return [nextState, []];
+        const spawnByChildThread = new Map(nextState.spawnByChildThread);
+        spawnByChildThread.delete(frame.threadId);
+        const failed = frame.status === 'failed' || frame.status === 'interrupted';
+        return [
+          { ...nextState, spawnByChildThread },
+          [
+            {
+              _tag: 'SpawnUpserted',
+              spawn: {
+                ...childSpawn,
+                status: failed ? 'failed' : 'completed',
+                endedAt: Date.now(),
+              },
+            },
+          ],
+        ];
+      }
     case 'ThreadStatus':
       return main
         ? [{ ...state, mainIdle: frame.status === 'idle' || frame.status === 'systemError' }, []]
         : [state, []];
     case 'ItemStarted':
     case 'ItemCompleted':
-      return onItem(state, frame.threadId, frame.item, frame._tag === 'ItemCompleted');
+      return onItem(
+        state,
+        frame.threadId,
+        frame.turnId,
+        frame.item,
+        frame._tag === 'ItemCompleted',
+      );
+    case 'AgentMessageDelta':
+      return [
+        state,
+        [
+          {
+            _tag: 'TextDelta',
+            parentToolUseId: parentOf(state, frame.threadId),
+            delta: frame.delta,
+          },
+        ],
+      ];
+    case 'CommandOutputDelta':
+      return [
+        state,
+        [
+          {
+            _tag: 'ToolOutputDelta',
+            toolUseId: frame.itemId,
+            stream: 'stdout',
+            delta: frame.delta,
+          },
+        ],
+      ];
+    case 'TokenUsageUpdated':
+      return main
+        ? [
+            state,
+            [
+              {
+                _tag: 'ContextUpdated',
+                context: {
+                  usedTokens: frame.usedTokens,
+                  maxTokens: frame.maxTokens,
+                  percentage:
+                    frame.maxTokens > 0
+                      ? Math.min(100, Math.round((frame.usedTokens / frame.maxTokens) * 100))
+                      : 0,
+                  autoCompactAtPercent: null,
+                  inputTokens: frame.inputTokens,
+                  cachedTokens: frame.cachedTokens,
+                  outputTokens: frame.outputTokens,
+                },
+                sessionCostUsd: null,
+                cacheHitRate: frame.cacheHitRate,
+              },
+            ],
+          ]
+        : [state, []];
+    case 'ServerRequestResolved':
+      return [state, []];
     case 'PlanUpdated':
       return [
         state,
@@ -188,7 +319,6 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
   }
 };
 
-/** Ends the thread's thinking stretch on its turn's start or completion, or any other entry of it. */
 const endStretch = (frame: Frame, [state, outputs]: Step): Step => {
   if (!('threadId' in frame) || !state.thinking.has(frame.threadId)) return [state, outputs];
   const boundary =
@@ -203,10 +333,6 @@ const endStretch = (frame: Frame, [state, outputs]: Step): Step => {
 
 const busySubagent = (state: TurnState) => [...state.subagents.values()].some((busy) => busy);
 
-/**
- * One notification: its entries and consumed messages, then `Settled` when it settles the worker,
- * or again when it brought entries to an already settled worker.
- */
 export const step = (state: TurnState, notification: Notification): Step => {
   const frame = frameOf(notification.method, notification.params);
   if (frame === undefined) return [state, []];

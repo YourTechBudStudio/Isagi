@@ -12,6 +12,7 @@ import { codexHookSource } from './artifacts.js';
 import { readCodexLatestConversation, readCodexTurnReply } from './conversation.js';
 import { codexIdentityTracker } from './identity.js';
 import { codexHookPath } from './paths.js';
+import { readCodexQuota } from './quota.js';
 import { codexSdkDriver } from './sdk/sdk.js';
 import { codexTerminalDriver } from './terminal/terminal.js';
 
@@ -73,6 +74,7 @@ export const codexHarness = {
     }),
   },
   drivers: { terminal: codexTerminalDriver, sdk: codexSdkDriver },
+  readQuota: readCodexQuota,
   runtimeArtifacts: (dataRoot) => [{ path: codexHookPath(dataRoot), content: codexHookSource() }],
 } as const satisfies Harness;
 

@@ -12,6 +12,7 @@ import { nativeValue } from '../native-ref.js';
 import { readAntigravityConversation } from './conversation.js';
 import { buildAntigravityHeadlessLaunch, parseAntigravityHeadless } from './headless.js';
 import { antigravityIdentityTracker } from './identity.js';
+import { readAntigravityQuota } from './quota.js';
 import { antigravitySdkDriver } from './sdk/sdk.js';
 import { antigravityTerminalDriver } from './terminal/terminal.js';
 
@@ -59,5 +60,6 @@ export const antigravityHarness = {
   },
   headless: { launch: buildAntigravityHeadlessLaunch, parse: parseAntigravityHeadless },
   drivers: { terminal: antigravityTerminalDriver, sdk: antigravitySdkDriver },
+  readQuota: readAntigravityQuota,
   runtimeArtifacts: () => [],
 } as const satisfies Harness;

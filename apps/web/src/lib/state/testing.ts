@@ -89,6 +89,20 @@ const runtimeApiMembers = {
   resolveRuntimeUrl: true,
   setAgentInteractionMode: true,
   sendFluidcastCommand: true,
+  updateClientSettings: true,
+  fetchQuotas: true,
+  refreshQuotas: true,
+  openGuiSession: true,
+  sendGuiMessage: true,
+  interruptGuiSession: true,
+  respondGuiInteraction: true,
+  updateGuiSettings: true,
+  messageGuiSubagent: true,
+  stopGuiSpawn: true,
+  workflowAgentTranscript: true,
+  guiEvents: true,
+  uploadGuiAttachment: true,
+  guiAttachmentUrl: true,
 } satisfies Record<keyof RuntimeApiShape, true>;
 
 /**

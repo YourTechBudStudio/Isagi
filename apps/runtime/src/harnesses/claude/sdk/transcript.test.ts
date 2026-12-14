@@ -5,7 +5,7 @@ import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
 import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 
-import { maxContentLength } from '../../sdk/index.js';
+import { maxContentLength, type LiveSdkEntry } from '../../drivers/sdk/index.js';
 import {
   assistant,
   progress,
@@ -17,7 +17,12 @@ import {
   toolResults,
   toolUse,
 } from './frames-testing.js';
-import { frameEntries, historyEntries, unplacedSubagent } from './transcript.js';
+import {
+  frameEntries,
+  historyWithSpawns,
+  historyEntries as rawHistoryEntries,
+  unplacedSubagent,
+} from './transcript.js';
 
 const call = (
   toolUseId: string,
@@ -82,20 +87,50 @@ const line = (value: string, parentToolUseId: string | null = null): TranscriptE
   text: value,
 });
 
+const stripMeta = (entries: ReadonlyArray<LiveSdkEntry>): ReadonlyArray<WorkerEntry> =>
+  entries.map((entry): WorkerEntry => {
+    if (entry._tag === 'toolCall') {
+      return {
+        _tag: 'toolCall',
+        parentToolUseId: entry.parentToolUseId,
+        toolUseId: entry.toolUseId,
+        name: entry.name,
+        input: entry.input,
+        truncated: entry.truncated,
+      };
+    }
+    if (entry._tag === 'toolResult') {
+      return {
+        _tag: 'toolResult',
+        parentToolUseId: entry.parentToolUseId,
+        toolUseId: entry.toolUseId,
+        content: entry.content,
+        truncated: entry.truncated,
+        isError: entry.isError,
+      };
+    }
+    return entry as WorkerEntry;
+  });
+
+const historyEntries = (...args: Parameters<typeof rawHistoryEntries>) =>
+  stripMeta(rawHistoryEntries(...args));
+
 describe('frame entries', () => {
   it('reads assistant text and tool calls, leaving thinking out', () => {
-    assert.deepEqual(
-      frameEntries(
-        assistant([
-          { type: 'thinking', thinking: 'Hmm.' },
-          { type: 'redacted_thinking', data: 'x' },
-          text('Looking.'),
-          toolUse('call_1', 'Grep', { pattern: 'todo' }),
-        ]),
-        undefined,
-      ),
-      [line('Looking.'), call('call_1', 'Grep', '{"pattern":"todo"}')],
+    const entries = frameEntries(
+      assistant([
+        { type: 'thinking', thinking: 'Hmm.' },
+        { type: 'redacted_thinking', data: 'x' },
+        text('Looking.'),
+        toolUse('call_1', 'Grep', { pattern: 'todo' }),
+      ]),
+      undefined,
     );
+    assert.deepEqual(stripMeta(entries), [
+      line('Looking.'),
+      call('call_1', 'Grep', '{"pattern":"todo"}'),
+    ]);
+    assert.equal(entries[1]?._tag === 'toolCall' && entries[1].category, 'explore');
   });
 
   it('nests a live subagent frame under its parent call', () => {
@@ -107,13 +142,15 @@ describe('frame entries', () => {
 
   it('reads tool results as strings or joined text blocks, with errors, and skips prompts and replays', () => {
     assert.deepEqual(
-      frameEntries(
-        toolResults([
-          text('An echoed prompt.'),
-          toolResult('call_1', 'Plain.'),
-          toolResult('call_2', [text('One.'), { type: 'image' }, text('Two.')], true),
-        ]),
-        undefined,
+      stripMeta(
+        frameEntries(
+          toolResults([
+            text('An echoed prompt.'),
+            toolResult('call_1', 'Plain.'),
+            toolResult('call_2', [text('One.'), { type: 'image' }, text('Two.')], true),
+          ]),
+          undefined,
+        ),
       ),
       [answer('call_1', 'Plain.'), { ...answer('call_2', 'One.\nTwo.'), isError: true }],
     );
@@ -123,30 +160,31 @@ describe('frame entries', () => {
     );
   });
 
-  it('caps tool input and result content', () => {
+  it('passes full tool input and result content through without 4000-char capping', () => {
     const long = 'x'.repeat(maxContentLength + 10);
     const [input] = frameEntries(
       assistant([toolUse('call_1', 'Write', { content: long })]),
       undefined,
     );
-    assert.equal(input?._tag === 'toolCall' && input.input.length, maxContentLength);
-    assert.equal(input?._tag === 'toolCall' && input.truncated, true);
+    assert.equal(input?._tag === 'toolCall' && input.input.length > maxContentLength, true);
+    assert.equal(input?._tag === 'toolCall' && input.truncated, false);
     const [output] = frameEntries(toolResults([toolResult('call_1', long)]), undefined);
-    assert.equal(output?._tag === 'toolResult' && output.content, 'x'.repeat(maxContentLength));
-    assert.equal(output?._tag === 'toolResult' && output.truncated, true);
+    assert.equal(output?._tag === 'toolResult' && output.content, long);
+    assert.equal(output?._tag === 'toolResult' && output.truncated, false);
   });
 
   it('turns results into turn ends', () => {
-    const end = (outcome: string, resetsAt?: number): TranscriptEntry => ({
+    const end = (outcome: string, resetsAt?: number, message?: string) => ({
       _tag: 'turnEnd',
       parentToolUseId: null,
       outcome,
+      ...(message === undefined ? {} : { message }),
       ...(resetsAt === undefined ? {} : { resetsAt }),
     });
     assert.deepEqual(frameEntries(result(), undefined), [end('success')]);
     assert.deepEqual(frameEntries(result({ isError: true }), undefined), [end('api_error')]);
     assert.deepEqual(frameEntries(result({ subtype: 'error_max_turns' }), undefined), [
-      end('error_max_turns'),
+      end('error', undefined, 'error_max_turns'),
     ]);
     assert.deepEqual(
       frameEntries(result({ subtype: 'error_during_execution' }), { resetsAt: 1_790_000_000 }),
@@ -562,5 +600,64 @@ describe('meta prompts', () => {
       prompt('  <task-notification>done</task-notification>', null, true),
       prompt('Origin task notification.', null, true),
     ]);
+  });
+});
+
+describe('restored background task status', () => {
+  const notify = (toolUseId: string, status: string, summary: string, note = '') =>
+    stored(
+      'user',
+      `<task-notification>\n<task-id>task-${toolUseId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n${note ? `<note>${note}</note>\n` : ''}</task-notification>`,
+    );
+  const launch = [
+    stored('assistant', [
+      toolUse('sh-ok', 'Bash', { command: 'echo ok', run_in_background: true }),
+      toolUse('sh-bad', 'Bash', { command: 'false', run_in_background: true }),
+      toolUse('sh-lost', 'Bash', { command: 'sleep 99', run_in_background: true }),
+      toolUse('ag-done', 'Agent', { description: 'a', prompt: 'p', run_in_background: true }),
+      toolUse('ag-lost', 'Agent', { description: 'b', prompt: 'p', run_in_background: true }),
+    ]),
+    stored('user', [
+      toolResult('sh-ok', 'Command running in background with ID: 1'),
+      toolResult('sh-bad', 'Command running in background with ID: 2'),
+      toolResult('sh-lost', 'Command running in background with ID: 3'),
+      toolResult('ag-done', 'Async agent launched successfully.\nagentId: agent-a (internal)'),
+      toolResult('ag-lost', 'Async agent launched'),
+    ]),
+  ];
+
+  it('takes each shell and background agent status from its last final notification', () => {
+    const { spawns } = historyWithSpawns(
+      [
+        ...launch,
+        notify('sh-ok', 'completed', 'Background command "x" completed (exit code 0)'),
+        notify('sh-bad', 'completed', 'Background command "y" completed (exit code 1)'),
+        notify(
+          'ag-done',
+          'completed',
+          'Agent "a" is waiting',
+          'This agent stopped with background work of its own still running.',
+        ),
+        stored(
+          'user',
+          '<task-notification>\n<task-id>agent-a</task-id>\n<status>completed</status>\n<summary>Agent "a" completed</summary>\n</task-notification>',
+        ),
+        notify(
+          'ag-lost',
+          'completed',
+          'Agent "b" is waiting',
+          'This agent stopped with background work of its own still running.',
+        ),
+      ],
+      [],
+    );
+    const status = Object.fromEntries(spawns.map((s) => [s.id, s.status]));
+    assert.deepEqual(status, {
+      'sh-ok': 'completed',
+      'sh-bad': 'failed',
+      'sh-lost': 'stopped',
+      'ag-done': 'completed',
+      'ag-lost': 'stopped',
+    });
   });
 });

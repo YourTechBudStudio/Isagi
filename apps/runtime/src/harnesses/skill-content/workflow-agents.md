@@ -37,7 +37,7 @@ Send one prompt per controlled turn and let it settle before the next prompt or 
 
 If Isagi lost part of an agent's status, the wait keeps waiting until a turn it can trust answers; the next turn may not count, so prompt or Continue again. In Claude and OpenCode, a background command or shell started in a turn keeps that turn open and the agent busy until it ends: the wait answers with the agent's follow-up, and prompts are refused meanwhile. That includes a Claude monitor and a command OpenCode moved to the background after its 2-minute timeout. Prompt workflow agents to avoid long-lived background work.
 
-`sendAgentPrompt` types into the agent's terminal, so it fails while the pane is in Fluidcast mode; switch the pane back to the terminal and Retry. A prompt sent before the pane switched away keeps waiting; cancel the run to get out.
+`sendAgentPrompt` drives the session's active chat controller (`terminal` or `gui`), so it fails while the pane is in Fluidcast voice mode; switch the pane back to `gui` or `terminal` and Retry. A prompt sent before the pane switched away keeps waiting; cancel the run to get out.
 
 Isagi records every spawn, prompt, headless launch and pane close with its full request, plus the agent's last reply when its turn is delivered, so a run's dialogue is readable later without author code.
 

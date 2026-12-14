@@ -70,13 +70,30 @@ export const appearanceSettingsSchema = Schema.Struct({
   theme: appearanceThemeSchema,
 });
 
+export const chatVerbositySchema = Schema.Literals(['medium', 'high']);
+
+export const chatSettingsDefaults = { verbosity: 'medium' } as const;
+
+export const chatSettingsSchema = Schema.Struct({
+  verbosity: chatVerbositySchema,
+});
+
 export const clientSettingsOutputSchema = Schema.Struct({
   terminal: terminalSettingsSchema,
   appearance: appearanceSettingsSchema,
+  chat: chatSettingsSchema,
+});
+
+export const updateClientSettingsInputSchema = Schema.Struct({
+  appearance: Schema.optional(appearanceSettingsSchema),
+  chat: Schema.optional(chatSettingsSchema),
 });
 
 export type TerminalCacheSettings = typeof terminalCacheSettingsSchema.Type;
 export type TerminalSettings = typeof terminalSettingsSchema.Type;
 export type AppearanceTheme = typeof appearanceThemeSchema.Type;
 export type AppearanceSettings = typeof appearanceSettingsSchema.Type;
+export type ChatVerbosity = typeof chatVerbositySchema.Type;
+export type ChatSettings = typeof chatSettingsSchema.Type;
 export type ClientSettingsOutput = typeof clientSettingsOutputSchema.Type;
+export type UpdateClientSettingsInput = typeof updateClientSettingsInputSchema.Type;

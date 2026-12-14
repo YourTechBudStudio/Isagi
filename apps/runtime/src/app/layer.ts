@@ -3,9 +3,9 @@ import { Layer } from 'effect';
 import { AccessLayer, type LauncherToken } from '../access/index.js';
 import { CliAccessLayer, type CliEntry } from '../cli-access/index.js';
 import { CommandsLayer } from '../commands/index.js';
+import { ControllersLayer } from '../controllers/index.js';
 import { EditorLayer } from '../editor/index.js';
 import { EnvironmentLayer, HarnessObservationTargetsLayer } from '../environment/index.js';
-import { FluidcastLayer } from '../fluidcast/index.js';
 import { HarnessesLayer } from '../harnesses/index.js';
 import { EventLoopWatchdog } from '../platform/diagnostics/index.js';
 import { EventsLayer } from '../platform/events/index.js';
@@ -17,6 +17,7 @@ import {
 import { UserShell } from '../platform/process/index.js';
 import { ProjectsLayer } from '../projects/index.js';
 import { PtyProcessesLayer } from '../pty-processes/index.js';
+import { QuotasLayer } from '../quotas/index.js';
 import { RuntimeConfig } from '../runtime-config/index.js';
 import {
   WorkflowEnvironmentDeletion,
@@ -56,7 +57,8 @@ export const ModulesLayer = Layer.mergeAll(
   CommandsLayer,
   EditorLayer,
   HarnessesLayer,
-  FluidcastLayer,
+  ControllersLayer,
+  QuotasLayer,
   EnvironmentLayer,
   WorkspaceLayer,
   WorkflowsLayer,

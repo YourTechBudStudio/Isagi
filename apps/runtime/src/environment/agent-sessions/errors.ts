@@ -21,24 +21,42 @@ export type AgentSessionErrorCode =
   | 'session_not_placed'
   /** A worktree or project delete holds the session's worktree or project. */
   | 'session_deleting'
-  /** The agent is not in terminal mode: Fluidcast controls it, or a switch to Fluidcast failed. */
+  /** The agent is not in terminal mode (used by terminal-only PTY attach guards). */
   | 'not_in_terminal_mode'
+  /** The agent is under Fluidcast voice control (or failed voice handoff), refusing prompt/interrupt. */
+  | 'agent_in_voice_mode'
+  /** The request requires GUI mode, but the agent is under another controller. */
+  | 'gui_mode_required'
+  /** The agent's harness does not support GUI mode. */
+  | 'gui_unavailable'
+  /** The agent's hosted GUI SDK session faulted in-session; explicit relaunch is required. */
+  | 'gui_session_faulted'
+  /** The agent is in GUI mode, but no live hosted SDK session is currently open. */
+  | 'gui_session_not_live'
   /** The request was made under an earlier controller than the agent's current one. */
   | 'interaction_changed';
 
 /**
- * An agent session operation was refused. Constructed positionally (`new AgentSessionError(code, message)`), as it was
- * before it became a tagged error, so existing call sites keep their shape.
+ * An agent session operation was refused.
  */
 export class AgentSessionError
   extends Data.TaggedError('AgentSessionError')<{
     readonly code: AgentSessionErrorCode;
     readonly message: string;
+    readonly voiceMode?: 'fluidcast' | 'fluidcast_failed' | undefined;
+    readonly fault?: { readonly code: string; readonly detail: string } | undefined;
   }>
   implements SafeDiagnostic
 {
-  constructor(code: AgentSessionErrorCode, message: string) {
-    super({ code, message });
+  constructor(
+    code: AgentSessionErrorCode,
+    message: string,
+    extra?: {
+      readonly voiceMode?: 'fluidcast' | 'fluidcast_failed' | undefined;
+      readonly fault?: { readonly code: string; readonly detail: string } | undefined;
+    },
+  ) {
+    super({ code, message, ...extra });
   }
 
   [describeSafely](): SafeDescription {
@@ -46,7 +64,7 @@ export class AgentSessionError
   }
 }
 
-/** The terminal stop that precedes a switch to Fluidcast reported an error, so Fluidcast was not started. */
+/** The terminal stop that precedes a driver switch reported an error, so the switch aborted. */
 export class AgentTerminalStopFailed extends Data.TaggedError('AgentTerminalStopFailed')<{
   readonly agentSessionId: number;
   readonly ptyProcessId: number;
@@ -54,17 +72,24 @@ export class AgentTerminalStopFailed extends Data.TaggedError('AgentTerminalStop
   readonly diagnostic: string;
 }> {}
 
-/**
- * The refusal of terminal work while the agent is not in terminal mode. A workflow author reads it
- * on a failed `send_prompt`, so it says what to do.
- */
 export function notInTerminalMode(
+  agentSessionId: number,
+  mode: 'gui' | 'fluidcast' | 'fluidcast_failed',
+): AgentSessionError {
+  return new AgentSessionError(
+    'not_in_terminal_mode',
+    `Agent session ${agentSessionId} is not in terminal mode (current controller: ${mode}).`,
+  );
+}
+
+export function agentInVoiceMode(
   agentSessionId: number,
   mode: 'fluidcast' | 'fluidcast_failed',
 ): AgentSessionError {
   return new AgentSessionError(
-    'not_in_terminal_mode',
-    `Agent session ${agentSessionId} isn't in terminal mode: ${mode === 'fluidcast' ? 'Fluidcast controls it' : 'its switch to Fluidcast failed'}. Switch its pane back to the terminal, then retry.`,
+    'agent_in_voice_mode',
+    `Agent session ${agentSessionId} is in ${mode} voice mode. Switch it back to gui or terminal mode, then retry.`,
+    { voiceMode: mode },
   );
 }
 

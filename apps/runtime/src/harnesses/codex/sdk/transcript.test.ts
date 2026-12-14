@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { maxContentLength } from '../../sdk/index.js';
+import { maxContentLength } from '../../drivers/sdk/index.js';
 import { agentMessage, command, main, reasoning, spawn, userMessage } from './frames-testing.js';
 import { itemOf } from './protocol.js';
 import { completedEntries, historyEntries, toolCall, toolResult } from './transcript.js';
@@ -15,22 +15,24 @@ const item = (value: unknown) => {
 describe('tool items', () => {
   it('maps a command to its call and output, an error on a non-zero exit or failed status', () => {
     const ok = item(command('cmd'));
-    assert.deepEqual(toolCall(ok, null), {
+    const mappedCall = toolCall(ok, null, undefined, 1000).entry;
+    assert.deepEqual(mappedCall, {
       _tag: 'toolCall',
       parentToolUseId: null,
       toolUseId: 'cmd',
-      name: 'commandExecution',
+      name: 'Shell',
       input: '{"command":"ls","cwd":"/work"}',
       truncated: false,
+      category: 'cmd',
+      summary: 'ls',
+      startedAt: 1000,
     });
-    assert.deepEqual(toolResult(ok, null), {
-      _tag: 'toolResult',
-      parentToolUseId: null,
-      toolUseId: 'cmd',
-      content: 'a.txt',
-      truncated: false,
-      isError: false,
-    });
+    const mappedResult = toolResult(ok, null, 2000);
+    assert.equal(mappedResult._tag, 'toolResult');
+    assert.equal(mappedResult.content, 'a.txt');
+    assert.equal(mappedResult.isError, false);
+    assert.equal(mappedResult.truncated, false);
+    assert.equal(mappedResult.detail?.kind, 'command');
     const exit = (value: unknown) => {
       const entry = toolResult(item(value), null);
       return entry._tag === 'toolResult' && entry.isError;
@@ -49,7 +51,7 @@ describe('tool items', () => {
           status: 'completed',
           changes: [{ path: 'a.ts', kind: { type: 'update', move_path: null }, diff: '+x' }],
         },
-        'fileChange',
+        'Edit',
         '{"changes":[{"path":"a.ts","kind":"update"}]}',
         '+x',
         false,
@@ -97,21 +99,21 @@ describe('tool items', () => {
           contentItems: [{ type: 'inputText', text: 'found' }],
           success: true,
         },
-        'dynamicToolCall',
+        'lookup',
         '{"namespace":null,"tool":"lookup","arguments":{"id":1}}',
         'found',
         false,
       ],
       [
         { type: 'webSearch', id: 'w', query: 'effect', action: null, results: null },
-        'webSearch',
+        'WebSearch',
         '{"query":"effect","action":null}',
         '',
         false,
       ],
       [
         { type: 'imageView', id: 'i', path: '/work/a.png' },
-        'imageView',
+        'ViewImage',
         '{"path":"/work/a.png"}',
         '',
         false,
@@ -129,7 +131,7 @@ describe('tool items', () => {
     ];
     for (const [value, name, input, content, isError] of cases) {
       const decoded = item(value);
-      const call = toolCall(decoded, 'parent');
+      const call = toolCall(decoded, 'parent').entry;
       const result = toolResult(decoded, 'parent');
       assert.deepEqual(call._tag === 'toolCall' && [call.name, call.input], [name, input], name);
       assert.deepEqual(
@@ -140,11 +142,61 @@ describe('tool items', () => {
     }
   });
 
-  it('caps long inputs and results', () => {
+  it('names tool rows like the other harnesses and shows a command without its login-shell wrapper', () => {
+    const row = (value: unknown) => {
+      const entry = toolCall(item(value), null).entry;
+      assert.equal(entry._tag, 'toolCall');
+      return entry._tag === 'toolCall' ? [entry.name, entry.category, entry.summary] : [];
+    };
+    assert.deepEqual(row({ ...command('c1'), command: "/bin/zsh -lc 'ls -la && cat math.js'" }), [
+      'Shell',
+      'cmd',
+      'ls -la && cat math.js',
+    ]);
+    assert.deepEqual(row({ ...command('c2'), command: `/bin/bash -lc "echo \\"hi\\""` }), [
+      'Shell',
+      'cmd',
+      'echo "hi"',
+    ]);
+    assert.deepEqual(row({ ...command('c3'), command: "bash -lc 'echo '\\''x'\\'''" }), [
+      'Shell',
+      'cmd',
+      "echo 'x'",
+    ]);
+    assert.deepEqual(row({ ...command('c4'), command: 'git status' }), [
+      'Shell',
+      'cmd',
+      'git status',
+    ]);
+    assert.deepEqual(
+      row({
+        type: 'fileChange',
+        id: 'f',
+        status: 'completed',
+        changes: [
+          { path: '/work/src/a.ts', kind: { type: 'update' }, diff: '' },
+          { path: '/work/b.ts', kind: { type: 'add' }, diff: '' },
+        ],
+      }),
+      ['Edit', 'write', 'a.ts, b.ts'],
+    );
+    assert.deepEqual(row({ type: 'webSearch', id: 'w', query: 'effect v4', action: null }), [
+      'WebSearch',
+      'explore',
+      'effect v4',
+    ]);
+    assert.deepEqual(row({ type: 'imageView', id: 'i', path: '/work/a.png' }), [
+      'ViewImage',
+      'explore',
+      '/work/a.png',
+    ]);
+  });
+
+  it('passes long inputs and results through without 4000-char capping', () => {
     const long = item(command('cmd', { output: 'x'.repeat(maxContentLength + 5) }));
     const result = toolResult(long, null);
-    assert.equal(result._tag === 'toolResult' && result.content.length, maxContentLength);
-    assert.equal(result._tag === 'toolResult' && result.truncated, true);
+    assert.equal(result._tag === 'toolResult' && result.content.length, maxContentLength + 5);
+    assert.equal(result._tag === 'toolResult' && result.truncated, false);
   });
 });
 

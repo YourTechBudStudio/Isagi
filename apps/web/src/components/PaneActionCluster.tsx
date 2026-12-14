@@ -15,9 +15,10 @@ import { Tooltip } from './Tooltip.js';
  * That also gives `Cmd+W` — which has no affordance of its own — somewhere
  * visible to report from.
  *
- * A pane may add one `leadingAction` before the split buttons (the agent pane's
- * terminal/Fluidcast toggle). `pressed` lights it; while it is `pending` the
- * cluster pins visible, goes inert and sweeps in the neutral tone, as for a delete.
+ * A pane may add `leadingActions` before the split buttons (an agent pane's
+ * GUI ↔ TUI switch and its Fluidcast toggle). `pressed` lights one; while any is
+ * `pending` the cluster pins visible, goes inert and sweeps in the neutral tone, as
+ * for a delete, and the pending button stays lit while the others recede.
  */
 export interface PaneLeadingAction {
   readonly label: string;
@@ -28,7 +29,7 @@ export interface PaneLeadingAction {
 }
 
 export function PaneActionCluster({
-  leadingAction,
+  leadingActions = [],
   onSplitRight,
   onSplitDown,
   onDelete,
@@ -36,7 +37,7 @@ export function PaneActionCluster({
   deletePending = false,
   className = '',
 }: {
-  leadingAction?: PaneLeadingAction | undefined;
+  leadingActions?: readonly PaneLeadingAction[] | undefined;
   onSplitRight: () => void;
   onSplitDown: () => void;
   onDelete: () => void;
@@ -46,7 +47,7 @@ export function PaneActionCluster({
   deletePending?: boolean;
   className?: string;
 }) {
-  const actionPending = leadingAction?.pending === true;
+  const actionPending = leadingActions.some((action) => action.pending);
   const inert = disabled || deletePending || actionPending;
   const pinned = deletePending || actionPending;
 
@@ -57,17 +58,18 @@ export function PaneActionCluster({
         pinned ? 'opacity-100' : 'opacity-0'
       } ${className}`}
     >
-      {leadingAction ? (
+      {leadingActions.map((action) => (
         <PaneActionButton
-          label={leadingAction.label}
-          pressed={leadingAction.pressed}
+          key={action.label}
+          label={action.label}
+          pressed={action.pressed}
           disabled={inert}
-          dimWhenDisabled={!actionPending}
-          onClick={leadingAction.onClick}
+          dimWhenDisabled={!action.pending}
+          onClick={action.onClick}
         >
-          {leadingAction.icon}
+          {action.icon}
         </PaneActionButton>
-      ) : null}
+      ))}
       <PaneActionButton label="Split pane right" disabled={inert} onClick={onSplitRight}>
         <PanelRight size={13} />
       </PaneActionButton>

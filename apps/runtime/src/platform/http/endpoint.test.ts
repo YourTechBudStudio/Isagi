@@ -132,6 +132,61 @@ test('API endpoint decodes route params before running handlers', async () => {
   }
 });
 
+test('API endpoint keeps a digit-only path param a string when its schema declares a string', async () => {
+  // Codex JSON-RPC and Antigravity elicitation request ids are `0`, `1`, …: the param must reach the handler as
+  // the string the contract declares, while the numeric `agentSessionId` beside it is still coerced.
+  const fastify = Fastify({ logger: false });
+  let decoded: { agentSessionId: unknown; requestId: unknown } | null = null;
+  registerApiEndpoint(fastify, serviceFreeRouteRuntime, apiEndpoints.gui.respond, (request) =>
+    Effect.sync(() => {
+      decoded = {
+        agentSessionId: request.params.agentSessionId,
+        requestId: request.params.requestId,
+      };
+      return { resolvedAt: '2026-12-14T00:00:00.000Z' };
+    }),
+  );
+
+  try {
+    const response = await fastify.inject({
+      method: 'POST',
+      url: '/api/v1/agent-sessions/7/gui/interactions/0/respond',
+      payload: { kind: 'approval', optionId: 'allow' },
+    });
+
+    assert.deepEqual(decoded, { agentSessionId: 7, requestId: '0' }, response.body);
+  } finally {
+    await fastify.close();
+  }
+});
+
+test('API endpoint coerces numeric query values only where the query schema declares a number', async () => {
+  const fastify = Fastify({ logger: false });
+  let decoded: unknown = null;
+  registerApiEndpoint(
+    fastify,
+    serviceFreeRouteRuntime,
+    apiEndpoints.workflows.listRuns,
+    (request) =>
+      Effect.sync(() => {
+        decoded = request.query;
+        return { items: [], nextCursor: null };
+      }),
+  );
+
+  try {
+    const response = await fastify.inject({
+      method: 'GET',
+      url: '/api/v1/workflows/runs?workflowKey=2048&limit=5&projectId=3',
+    });
+
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(decoded, { workflowKey: '2048', limit: 5, projectId: 3 });
+  } finally {
+    await fastify.close();
+  }
+});
+
 /** A handler that signals when it starts and when its fiber is interrupted, and otherwise never finishes. */
 function interruptibleHandler() {
   let resolveStarted!: () => void;

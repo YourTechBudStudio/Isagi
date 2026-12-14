@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { ensureDocumentTheme, readDocumentTheme } from './theme.js';
+import { applyDocumentTheme, ensureDocumentTheme, readDocumentTheme } from './theme.js';
 
 function root(theme?: string) {
   return { dataset: theme === undefined ? {} : { theme } } as unknown as HTMLElement;
@@ -37,5 +37,12 @@ describe('document theme', () => {
       Reflect.deleteProperty(globalThis, 'window');
       Reflect.deleteProperty(globalThis, 'localStorage');
     }
+  });
+
+  it('repaints a theme the runtime pushed live', () => {
+    const served = root('light');
+    applyDocumentTheme('dark', served);
+    assert.equal(served.dataset.theme, 'dark');
+    applyDocumentTheme('dark', undefined);
   });
 });

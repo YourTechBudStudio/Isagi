@@ -1,52 +1,72 @@
+import { randomUUID } from 'node:crypto';
+
+import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { Clock, Context, Effect, Layer, Result, type Scope } from 'effect';
 
 import type {
   AgentHarness,
   AgentSessionConversationOutput,
   AgentSessionConversationQuery,
+  AgentSessionInteractionMode,
   AgentSessionInteractionOrigin,
   AgentSessionStatusOutput,
   AgentSessionSummary,
-  ListAgentSessionsQuery,
   FluidcastHandoffFailure,
+  HarnessInterface,
   InterruptAgentSessionOutput,
+  ListAgentSessionsQuery,
+  OpenGuiSessionOutput,
   SendAgentPromptOutput,
+  SetAgentSessionInteractionModeOutput,
 } from '@isagi/shared/contracts';
 
 import {
-  FluidcastSessions,
-  FluidcastUnavailable,
-  type FluidcastSessionId,
   FluidcastSessionUnreadable,
-  type FluidcastStartFailed,
-} from '../../fluidcast/index.js';
+  FluidcastSessions,
+  FluidcastStartFailed,
+  FluidcastUnavailable,
+} from '../../controllers/fluidcast/index.js';
+import { ControllerRegistry, type HostedSdkExecution } from '../../controllers/registry/index.js';
+import { TerminalController } from '../../controllers/terminal/index.js';
 import {
   AgentObservations,
-  HarnessControlPlane,
-  type ConversationUnavailable,
-  type HarnessLaunchBlocked,
-  HarnessLaunchers,
   HarnessAdapterError,
+  HarnessControlPlane,
   hasSdkDriver,
-  type HarnessLaunchOptions,
-  type Incarnation,
-  type LaunchablePlan,
   normalizePromptForHarness,
-  type ObservedSession,
   PromptInputError,
-  type PromptModifier,
   ptyIncarnation,
   sdkIncarnation,
+  WorkerSetupError,
+  type ConversationUnavailable,
+  HarnessLaunchBlocked,
+  type HarnessLaunchOptions,
+  type LiveSdkSession,
+  type Incarnation,
+  type LaunchablePlan,
+  type ObservedSession,
+  type PromptModifier,
 } from '../../harnesses/index.js';
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { DatabaseError } from '../../platform/persistence/index.js';
 import { PtyService, type PtyLaunchError } from '../../pty-processes/index.js';
+import { RuntimeConfig } from '../../runtime-config/index.js';
 import { SessionLifecycle } from '../sessions/lifecycle.js';
 import { sessionProcessIncarnation } from '../sessions/status.js';
-import type { AgentSessionRow, StopUnlessPlacedOutcome } from '../sessions/types.js';
+import type {
+  ActiveExecutionRef,
+  AgentSessionRow,
+  StopUnlessPlacedOutcome,
+} from '../sessions/types.js';
+import {
+  isSdkExecutionInterruptedByRuntime,
+  readAgentControl,
+  type AgentControl,
+} from './control.js';
 import { readAgentSessionConversation } from './conversation.js';
 import {
+  agentInVoiceMode,
   AgentSessionError,
   AgentTerminalStopFailed,
   findAgentSessionOrFail,
@@ -54,10 +74,9 @@ import {
   notInTerminalMode,
   type AgentSessionErrorCode,
 } from './errors.js';
-import { AgentSessionInteraction, type AgentControl } from './interaction.js';
 import {
-  AgentInputWriteError,
   admitPrompt,
+  AgentInputWriteError,
   defaultSendReadyTimeoutMs,
   interruptTerminal,
   mapPtyInputFailure,
@@ -67,8 +86,10 @@ import { AgentSessionRepository } from './repository.js';
 import { getAgentSessionStatus, isControllerLiveForSession, listAgentSessions } from './status.js';
 
 export {
+  agentInVoiceMode,
   AgentSessionError,
   AgentTerminalStopFailed,
+  isSdkExecutionInterruptedByRuntime,
   notInTerminalMode,
   type AgentSessionErrorCode,
 };
@@ -76,6 +97,7 @@ export type { StopUnlessPlacedOutcome };
 
 export interface AgentSessionEnsureActiveOptions extends HarnessLaunchOptions {
   readonly replaceEphemeralProcess?: boolean | undefined;
+  readonly relaunchFaulted?: boolean | undefined;
   /**
    * Attach to this live incarnation only: never launch or replace a process, and refuse with
    * `process_incarnation_stale` when the session's live process is another one or none.
@@ -88,21 +110,32 @@ export interface AgentSessionEnsureActiveOptions extends HarnessLaunchOptions {
   readonly controllerGeneration?: number | undefined;
 }
 
-export interface InteractionModeResult {
-  readonly mode: 'terminal' | 'fluidcast';
-  readonly fluidcastSessionId: FluidcastSessionId | null;
-}
-
 export type SetInteractionModeError =
   | DatabaseError
   | AgentSessionError
   | HarnessLaunchBlocked
   | HarnessAdapterError
+  | WorkerSetupError
   | PtyLaunchError
   | FluidcastUnavailable
   | FluidcastSessionUnreadable
   | FluidcastStartFailed
   | AgentTerminalStopFailed;
+
+export type EnsureActiveExecutionError =
+  | DatabaseError
+  | AgentSessionError
+  | PtyLaunchError
+  | HarnessAdapterError
+  | WorkerSetupError
+  | HarnessLaunchBlocked;
+
+export type OpenGuiSessionError =
+  | DatabaseError
+  | AgentSessionError
+  | HarnessLaunchBlocked
+  | HarnessAdapterError
+  | WorkerSetupError;
 
 export type SendAgentPromptError =
   | DatabaseError
@@ -125,13 +158,14 @@ export type ReadAgentConversationError =
 const make = Effect.gen(function* () {
   const repository = yield* AgentSessionRepository;
   const pty = yield* PtyService;
-  const launchers = yield* HarnessLaunchers;
+  const terminalController = yield* TerminalController;
+  const registry = yield* ControllerRegistry;
+  const fluidcast = yield* FluidcastSessions;
   const eventBus = yield* InternalEvents;
   const lifecycle = yield* SessionLifecycle;
   const controlPlane = yield* HarnessControlPlane;
   const observations = yield* AgentObservations;
-  const interaction = yield* AgentSessionInteraction;
-  const fluidcast = yield* FluidcastSessions;
+  const runtimeConfig = yield* RuntimeConfig;
 
   const publishChanged = (agentSessionId: number) =>
     eventBus.publish({ type: 'agent_session_changed', agentSessionId });
@@ -156,13 +190,20 @@ const make = Effect.gen(function* () {
       yield* publishChanged(agentSessionId);
     });
 
-  /**
-   * A new controller is created only for a session a pane still holds, in a worktree and project
-   * no delete holds. Every delete makes one of these false before its release takes the session's
-   * lock, so a switch queued behind a release is refused. Holds are on the worktree or project, so
-   * they also refuse agents (and, for a project, worktrees) created after the delete read its
-   * inventory.
-   */
+  const persistHarnessInterface = (harness: AgentHarness, iface: HarnessInterface) =>
+    runtimeConfig.updateHarnessInterface({ harness, interface: iface }).pipe(
+      Effect.asVoid,
+      Effect.catch((error) =>
+        Effect.logWarning('Failed to persist default harness interface in config.yaml').pipe(
+          Effect.annotateLogs({
+            harness,
+            interface: iface,
+            cause: describeOperationalCause(error),
+          }),
+        ),
+      ),
+    );
+
   const assertMayCreateController = Effect.fnUntraced(function* (session: AgentSessionRow) {
     if ((yield* repository.findPlacement(session.id)) === null)
       return yield* new AgentSessionError(
@@ -170,35 +211,33 @@ const make = Effect.gen(function* () {
         `Agent session ${session.id} is not placed in a pane.`,
       );
     const projectId = yield* repository.findProjectId(session.worktreeId);
-    if (interaction.isHeldForDeletion({ worktreeId: session.worktreeId, projectId }))
+    if (yield* registry.isHeldForDeletion({ worktreeId: session.worktreeId, projectId }))
       return yield* new AgentSessionError(
         'session_deleting',
         `Agent session ${session.id} is being deleted with its worktree.`,
       );
   });
 
-  /**
-   * The agent's generation when it is in terminal mode. Reads in-memory state when run, and takes
-   * no lock: a caller that needs the answer to stay current runs it while holding the agent's lock.
-   */
   const requireTerminalMode = (agentSessionId: number, expectedGeneration?: number) =>
-    Effect.suspend(() => {
-      const current = interaction.get(agentSessionId);
-      if (current.mode !== 'terminal')
-        return Effect.fail(notInTerminalMode(agentSessionId, current.mode));
-      if (expectedGeneration !== undefined && expectedGeneration !== current.generation)
-        return Effect.logDebug('agent session request refused: controller changed').pipe(
+    Effect.gen(function* () {
+      const session = yield* findAgentSessionOrFail(repository, agentSessionId);
+      const control = yield* readAgentControl(registry, fluidcast, session);
+      if (control.mode !== 'terminal') {
+        return yield* notInTerminalMode(agentSessionId, control.mode);
+      }
+      if (expectedGeneration !== undefined && expectedGeneration !== control.generation) {
+        return yield* Effect.logDebug('agent session request refused: controller changed').pipe(
           Effect.annotateLogs({
             agentSessionId,
             expectedGeneration,
-            currentGeneration: current.generation,
+            currentGeneration: control.generation,
           }),
           Effect.andThen(Effect.fail(interactionChanged(agentSessionId))),
         );
-      return Effect.succeed(current.generation);
+      }
+      return control.generation;
     });
 
-  /** A switch's `from` must name the controller the agent is under now, read under its lock. */
   const assertCurrentController = (
     session: AgentSessionRow,
     control: AgentControl,
@@ -220,19 +259,81 @@ const make = Effect.gen(function* () {
         );
   };
 
-  /**
-   * Records a switch to Fluidcast that failed after cleanup began, so the agent is never quietly
-   * back in terminal mode. Taps expected errors and defects separately, so either continues as it
-   * was. A reported stop failure ended nothing, so it publishes no null interval: the terminal's
-   * own interval is still open.
-   */
-  const recordHandoffFailure =
-    (agentSessionId: number) =>
+  const stopTerminalForHandoff = (agentSessionId: number, ptyProcessId: number) =>
+    terminalController.stopForHandoff(ptyProcessId, 1_000).pipe(
+      Effect.mapError(
+        (error) =>
+          new AgentTerminalStopFailed({
+            agentSessionId,
+            ptyProcessId,
+            diagnostic: describeOperationalCause(error),
+          }),
+      ),
+    );
+
+  const planOrFail = Effect.fnUntraced(function* (session: AgentSessionRow) {
+    yield* controlPlane.assertCanCreateProcess(session.harness);
+    const plan = yield* observations.resumePlan(observedSession(session));
+    if (plan._tag !== 'Unknown') return plan;
+    yield* Effect.logWarning(
+      plan.code === 'harness_metadata_missing'
+        ? 'Agent session restoration blocked: missing harness metadata'
+        : 'Agent session restoration blocked: its native session could not be determined',
+    ).pipe(Effect.annotateLogs({ agentSessionId: session.id, harness: session.harness }));
+    return yield* unknownPlanError(session.id, plan.code);
+  });
+
+  const launchTerminalForSession = Effect.fnUntraced(function* (
+    session: AgentSessionRow,
+    plan: LaunchablePlan,
+    options?: HarnessLaunchOptions,
+  ) {
+    yield* controlPlane.assertCanCreateProcess(session.harness);
+    const launched = yield* terminalController.launch({
+      session: observedSession(session),
+      resume: plan,
+      options,
+    });
+    yield* repository.setActivePtyProcess({
+      agentSessionId: session.id,
+      ptyProcessId: launched.ptyProcessId,
+    });
+    yield* publishSwitched(session.id, ptyIncarnation(launched.ptyProcessId), launched.since);
+    return launched.ptyProcessId;
+  });
+
+  const startSdkForSession = Effect.fnUntraced(function* (
+    session: AgentSessionRow,
+    plan: LaunchablePlan,
+    options?: HarnessLaunchOptions,
+  ) {
+    yield* controlPlane.assertCanCreateProcess(session.harness);
+    const config = yield* runtimeConfig.get;
+    const approvalMode = config.harnesses.approvalModes[session.harness];
+    const started = yield* registry.startSdkExecution({
+      agentSessionId: session.id,
+      session: observedSession(session),
+      resume: plan,
+      options,
+      approvalMode,
+    });
+    yield* publishSwitched(session.id, sdkIncarnation(started.executionId), started.since);
+    return started;
+  });
+
+  const recordVoiceHandoffFailure =
+    (agentSessionId: number, keepSdkAlive: boolean) =>
     <A, R>(handoff: Effect.Effect<A, HandoffError, R>) => {
       const record = (failure: FluidcastHandoffFailure) =>
         Effect.gen(function* () {
-          const generation = interaction.setFailed(agentSessionId, failure);
-          yield* failure.code === 'terminal_stop_failed'
+          if (!keepSdkAlive) {
+            yield* registry.closeSdkExecution(agentSessionId);
+          }
+          const generation = yield* registry.setVoiceOverlay(agentSessionId, {
+            mode: 'fluidcast_failed',
+            failure,
+          });
+          yield* failure.code === 'terminal_stop_failed' || keepSdkAlive
             ? publishChanged(agentSessionId)
             : publishControllerEnded(agentSessionId);
           yield* Effect.logWarning('agent session fluidcast handoff failed').pipe(
@@ -250,198 +351,352 @@ const make = Effect.gen(function* () {
       );
     };
 
-  /** The only cleanup failure a switch to Fluidcast honours: `PtyService.terminate` failing. */
-  const stopTerminalForHandoff = (agentSessionId: number, ptyProcessId: number) =>
-    pty.terminate({ ptyProcessId, gracefulTimeoutMs: 1_000 }).pipe(
-      Effect.mapError(
-        (error) =>
-          new AgentTerminalStopFailed({
-            agentSessionId,
-            ptyProcessId,
-            diagnostic: describeOperationalCause(error),
-          }),
-      ),
-      Effect.asVoid,
-    );
-
-  /** Best-effort: a PTY that does not stop is logged, and the caller carries on. */
-  const terminatePty = (agentSessionId: number, ptyProcessId: number) =>
-    pty.terminate({ ptyProcessId, gracefulTimeoutMs: 1_000 }).pipe(
-      Effect.as(true),
-      Effect.catch((error) =>
-        Effect.logWarning('agent session PTY not stopped').pipe(
-          Effect.annotateLogs({ agentSessionId, ptyProcessId, reason: error._tag }),
-          Effect.as(false),
-        ),
-      ),
-    );
-
-  /**
-   * The plan a relaunch continues with: the launch gate first, so an unavailable harness is refused before any plan
-   * (A §13.1), then a fresh `resumePlan`. An `Unknown` plan is refused with its code, as missing or invalid harness
-   * metadata always was.
-   */
-  const planOrFail = Effect.fnUntraced(function* (session: AgentSessionRow) {
-    yield* controlPlane.assertCanCreateProcess(session.harness);
-    const plan = yield* observations.resumePlan(observedSession(session));
-    if (plan._tag !== 'Unknown') return plan;
-    yield* Effect.logWarning(
-      plan.code === 'harness_metadata_missing'
-        ? 'Agent session restoration blocked: missing harness metadata'
-        : 'Agent session restoration blocked: its native session could not be determined',
-    ).pipe(Effect.annotateLogs({ agentSessionId: session.id, harness: session.harness }));
-    return yield* unknownPlanError(session.id, plan.code);
+  const ensureTerminalRunning = Effect.fnUntraced(function* (session: AgentSessionRow) {
+    if (isLivePty(session.activePtyProcess)) return false;
+    yield* launchTerminalForSession(session, yield* planOrFail(session));
+    return true;
   });
 
-  const launchProcessForSession = Effect.fnUntraced(function* (
-    session: AgentSessionRow,
-    plan: LaunchablePlan,
-    options?: HarnessLaunchOptions,
-  ) {
-    yield* controlPlane.assertCanCreateProcess(session.harness);
-    const launch = yield* launchers.terminal({
-      session: observedSession(session),
-      resume: plan,
-      options,
-    });
-    // Read before the process exists: the start of its execution interval.
-    const since = new Date(yield* Clock.currentTimeMillis).toISOString();
-    const process = yield* pty.launch(launch);
-    yield* repository.setActivePtyProcess({
-      agentSessionId: session.id,
-      ptyProcessId: process.ptyProcessId,
-    });
-    yield* eventBus.publish({
-      type: 'agent_session_execution_changed',
-      agentSessionId: session.id,
-      change: {
-        _tag: 'switched',
-        interval: { incarnation: ptyIncarnation(process.ptyProcessId), since },
-      },
-    });
-    return process.ptyProcessId;
-  });
+  const mapSdkStartFailureForFluidcast = (
+    error: HarnessAdapterError | WorkerSetupError | HarnessLaunchBlocked,
+  ): FluidcastSessionUnreadable | FluidcastStartFailed | HarnessLaunchBlocked => {
+    if (error instanceof HarnessLaunchBlocked) return error;
+    if (error instanceof WorkerSetupError) {
+      return new FluidcastSessionUnreadable({ reason: error.reason });
+    }
+    switch (error.code) {
+      case 'artifact_write_failed':
+        return new FluidcastStartFailed({ reason: 'instrumentation_failed' });
+      case 'sdk_start_timeout':
+      case 'unsupported_harness':
+      case 'invalid_launch_options':
+        return new FluidcastStartFailed({ reason: 'session_build_failed' });
+    }
+  };
 
   const switchToFluidcast = Effect.fnUntraced(function* (
     agentSessionId: number,
     from: AgentSessionInteractionOrigin,
-  ) {
+  ): Effect.fn.Return<SetAgentSessionInteractionModeOutput, SetInteractionModeError> {
     const session = yield* findAgentSessionOrFail(repository, agentSessionId);
-    const control = interaction.control(agentSessionId);
+    const control = yield* readAgentControl(registry, fluidcast, session);
     yield* assertCurrentController(session, control, from);
-    if (control.mode === 'fluidcast')
-      return { mode: 'fluidcast', fluidcastSessionId: control.fluidcastSessionId } as const;
-    // Admission: every refusal happens before anything stops and leaves the state as it is,
-    // including a `fluidcast_failed` record.
+    if (control.mode === 'fluidcast') {
+      return {
+        mode: 'fluidcast',
+        generation: control.generation,
+        fluidcastSessionId: control.fluidcastSessionId,
+        executionId: control.hosted?.executionId ?? null,
+      };
+    }
     yield* assertMayCreateController(session);
-    if (fluidcast.availability !== 'ready')
+    if (fluidcast.availability !== 'ready') {
       return yield* new FluidcastUnavailable({
         reason: fluidcast.availability === 'invalid' ? 'invalid_config' : 'disabled',
       });
-    // The launch gate before the SDK check, so an unavailable harness reads as `harness_unavailable`, not as voice
-    // being unsupported.
+    }
     yield* controlPlane.assertCanCreateProcess(session.harness);
-    if (!hasSdkDriver(session.harness))
+    if (!hasSdkDriver(session.harness)) {
       return yield* new FluidcastUnavailable({ reason: 'harness_unsupported' });
-    return yield* handOffToFluidcast(session).pipe(recordHandoffFailure(agentSessionId));
-  });
+    }
 
-  /** Cleanup, then the replacement. Every failure from here on is recorded as `fluidcast_failed`. */
-  const handOffToFluidcast = Effect.fnUntraced(function* (session: AgentSessionRow) {
-    // A stop that reports an error ends the handoff here: starting Fluidcast over a terminal that
-    // may still be running would knowingly create a second writer.
-    if (session.activePtyProcessId !== null && isLive(session.activePtyProcess))
-      yield* stopTerminalForHandoff(session.id, session.activePtyProcessId);
-    // Asked only now, after the stop: the terminal's final hooks may have recorded its identity. A known identity
-    // always attaches; neither Isagi nor the SDK falls back to a new conversation for it.
-    const plan = yield* observations.resumePlan(observedSession(session));
-    // The handoff-failure contract names only `SessionNotFound` and `SessionUnreadable`; the plan's code is logged.
-    if (plan._tag === 'Unknown')
-      return yield* Effect.logWarning('agent session voice handoff has no resume plan').pipe(
-        Effect.annotateLogs({ agentSessionId: session.id, code: plan.code }),
-        Effect.andThen(
-          Effect.fail(new FluidcastSessionUnreadable({ reason: 'SessionUnreadable' })),
-        ),
+    if (session.interfaceMode === 'gui') {
+      // Zero-restart `gui -> fluidcast`: keep/reuse live `LiveSdkSession`, and on voice attach
+      // failure keep the hosted `LiveSdkSession` alive in `ControllerRegistry`.
+      return yield* Effect.gen(function* () {
+        const existing = yield* registry.getHostedSdk(session.id);
+        let live: Extract<HostedSdkExecution, { readonly status: 'live' }>;
+        if (existing?.status === 'live') {
+          live = existing;
+        } else {
+          const plan = yield* observations.resumePlan(observedSession(session));
+          if (plan._tag === 'Unknown') {
+            return yield* Effect.logWarning('agent session voice handoff has no resume plan').pipe(
+              Effect.annotateLogs({ agentSessionId: session.id, code: plan.code }),
+              Effect.andThen(
+                Effect.fail(new FluidcastSessionUnreadable({ reason: 'SessionUnreadable' })),
+              ),
+            );
+          }
+          live = yield* startSdkForSession(session, plan).pipe(
+            Effect.mapError(mapSdkStartFailureForFluidcast),
+          );
+        }
+        const attached = yield* fluidcast.attach({
+          agentSessionId: session.id,
+          harness: session.harness,
+        });
+        const generation = yield* registry.setVoiceOverlay(session.id, {
+          mode: 'fluidcast',
+          fluidcastSessionId: attached.fluidcastSessionId,
+          since: attached.since,
+        });
+        yield* publishChanged(session.id);
+        return {
+          mode: 'fluidcast' as const,
+          generation,
+          fluidcastSessionId: attached.fluidcastSessionId,
+          executionId: live.executionId,
+        };
+      }).pipe(recordVoiceHandoffFailure(session.id, true));
+    }
+
+    // `terminal -> fluidcast`: stop PTY, start SDK, attach voice; on failure close orphaned SDK.
+    return yield* Effect.gen(function* () {
+      if (session.activePtyProcessId !== null && isLivePty(session.activePtyProcess)) {
+        yield* stopTerminalForHandoff(session.id, session.activePtyProcessId);
+      }
+      const plan = yield* observations.resumePlan(observedSession(session));
+      if (plan._tag === 'Unknown') {
+        return yield* Effect.logWarning('agent session voice handoff has no resume plan').pipe(
+          Effect.annotateLogs({ agentSessionId: session.id, code: plan.code }),
+          Effect.andThen(
+            Effect.fail(new FluidcastSessionUnreadable({ reason: 'SessionUnreadable' })),
+          ),
+        );
+      }
+      const started = yield* startSdkForSession(session, plan).pipe(
+        Effect.mapError(mapSdkStartFailureForFluidcast),
       );
-    const started = yield* fluidcast.start({
-      agentSessionId: session.id,
-      harness: session.harness,
-      cwd: session.cwd,
-      resume: plan,
-    });
-    interaction.setFluidcast(session.id, started);
-    yield* publishSwitched(session.id, sdkIncarnation(started.fluidcastSessionId), started.since);
-    yield* publishChanged(session.id);
-    return { mode: 'fluidcast', fluidcastSessionId: started.fluidcastSessionId } as const;
+      const attached = yield* fluidcast.attach({
+        agentSessionId: session.id,
+        harness: session.harness,
+      });
+      const generation = yield* registry.setVoiceOverlay(session.id, {
+        mode: 'fluidcast',
+        fluidcastSessionId: attached.fluidcastSessionId,
+        since: attached.since,
+      });
+      yield* publishChanged(session.id);
+      return {
+        mode: 'fluidcast' as const,
+        generation,
+        fluidcastSessionId: attached.fluidcastSessionId,
+        executionId: started.executionId,
+      };
+    }).pipe(recordVoiceHandoffFailure(session.id, false));
   });
 
-  /**
-   * Keeps a live PTY; otherwise launches one under the session's resume plan. Whether it launched, so the caller
-   * decides what to publish.
-   */
-  const ensureTerminalRunning = Effect.fnUntraced(function* (session: AgentSessionRow) {
-    if (isLive(session.activePtyProcess)) return false;
-    yield* launchProcessForSession(session, yield* planOrFail(session));
-    return true;
+  const switchToGui = Effect.fnUntraced(function* (
+    agentSessionId: number,
+    from: AgentSessionInteractionOrigin,
+    persistDefault: boolean,
+  ): Effect.fn.Return<SetAgentSessionInteractionModeOutput, SetInteractionModeError> {
+    const session = yield* findAgentSessionOrFail(repository, agentSessionId);
+    const control = yield* readAgentControl(registry, fluidcast, session);
+    yield* assertCurrentController(session, control, from);
+    yield* assertMayCreateController(session);
+    yield* controlPlane.assertCanCreateProcess(session.harness);
+    if (!hasSdkDriver(session.harness)) {
+      return yield* new AgentSessionError(
+        'gui_unavailable',
+        `Harness ${session.harness} does not support GUI mode.`,
+      );
+    }
+
+    if (control.mode === 'gui') {
+      const live =
+        control.hosted?.status === 'live'
+          ? control.hosted
+          : yield* startSdkForSession(session, yield* planOrFail(session));
+      if (control.hosted?.status !== 'live') yield* publishChanged(agentSessionId);
+      if (persistDefault) yield* persistHarnessInterface(session.harness, 'gui');
+      return {
+        mode: 'gui',
+        generation: control.generation,
+        fluidcastSessionId: null,
+        executionId: live.executionId,
+      };
+    }
+
+    if (control.mode === 'fluidcast') {
+      // Zero-restart `fluidcast -> gui` (whether started from `gui` or `terminal`).
+      yield* fluidcast.detach(control.fluidcastSessionId);
+      if (session.interfaceMode !== 'gui') {
+        yield* repository.setInterfaceMode({ agentSessionId, interfaceMode: 'gui' });
+      }
+      const generation = yield* registry.clearVoiceOverlay(agentSessionId);
+      const hosted = yield* registry.getHostedSdk(agentSessionId);
+      const live =
+        hosted?.status === 'live'
+          ? hosted
+          : yield* startSdkForSession(session, yield* planOrFail(session));
+      if (persistDefault) yield* persistHarnessInterface(session.harness, 'gui');
+      yield* publishChanged(agentSessionId);
+      return {
+        mode: 'gui',
+        generation,
+        fluidcastSessionId: null,
+        executionId: live.executionId,
+      };
+    }
+
+    if (control.mode === 'fluidcast_failed') {
+      const existing = yield* registry.getHostedSdk(agentSessionId);
+      if (existing?.status === 'live') {
+        if (session.interfaceMode !== 'gui') {
+          yield* repository.setInterfaceMode({ agentSessionId, interfaceMode: 'gui' });
+        }
+        const generation = yield* registry.clearVoiceOverlay(agentSessionId);
+        if (persistDefault) yield* persistHarnessInterface(session.harness, 'gui');
+        yield* publishChanged(agentSessionId);
+        return {
+          mode: 'gui',
+          generation,
+          fluidcastSessionId: null,
+          executionId: existing.executionId,
+        };
+      }
+      if (session.activePtyProcessId !== null && isLivePty(session.activePtyProcess)) {
+        yield* stopTerminalForHandoff(session.id, session.activePtyProcessId);
+      }
+      const plan = yield* planOrFail(session);
+      const started = yield* startSdkForSession(session, plan).pipe(
+        Effect.tapError(() => publishControllerEnded(agentSessionId)),
+      );
+      if (session.interfaceMode !== 'gui') {
+        yield* repository.setInterfaceMode({ agentSessionId, interfaceMode: 'gui' });
+      }
+      const generation = yield* registry.clearVoiceOverlay(agentSessionId);
+      if (persistDefault) yield* persistHarnessInterface(session.harness, 'gui');
+      yield* publishChanged(agentSessionId);
+      return {
+        mode: 'gui',
+        generation,
+        fluidcastSessionId: null,
+        executionId: started.executionId,
+      };
+    }
+
+    // `terminal -> gui`: stop PTY, compute fresh ResumePlan, start SDK.
+    // On SDK start failure after PTY stop, keep `interface_mode = 'terminal'` (do not persist
+    // `interface_mode` or `persistDefault`) and publish execution-ended so the stopped terminal
+    // reflects its honest resumable state.
+    if (session.activePtyProcessId !== null && isLivePty(session.activePtyProcess)) {
+      yield* stopTerminalForHandoff(session.id, session.activePtyProcessId);
+    }
+    const plan = yield* planOrFail(session).pipe(
+      Effect.tapError(() => publishControllerEnded(agentSessionId)),
+    );
+    const started = yield* startSdkForSession(session, plan).pipe(
+      Effect.tapError(() => publishControllerEnded(agentSessionId)),
+    );
+    yield* repository.setInterfaceMode({ agentSessionId, interfaceMode: 'gui' });
+    const generation = yield* registry.bumpGeneration(agentSessionId);
+    if (persistDefault) yield* persistHarnessInterface(session.harness, 'gui');
+    yield* publishChanged(agentSessionId);
+    return {
+      mode: 'gui',
+      generation,
+      fluidcastSessionId: null,
+      executionId: started.executionId,
+    };
   });
 
   const switchToTerminal = Effect.fnUntraced(function* (
     agentSessionId: number,
     from: AgentSessionInteractionOrigin,
-  ) {
+    persistDefault: boolean,
+  ): Effect.fn.Return<SetAgentSessionInteractionModeOutput, SetInteractionModeError> {
     const session = yield* findAgentSessionOrFail(repository, agentSessionId);
-    const control = interaction.control(agentSessionId);
+    const control = yield* readAgentControl(registry, fluidcast, session);
     yield* assertCurrentController(session, control, from);
-    // A terminal switch must not launch a PTY for an owner that is going away either.
     yield* assertMayCreateController(session);
+
     if (control.mode === 'terminal') {
       if (yield* ensureTerminalRunning(session)) yield* publishChanged(agentSessionId);
-      return terminalResult;
+      if (persistDefault) yield* persistHarnessInterface(session.harness, 'terminal');
+      return {
+        mode: 'terminal',
+        generation: control.generation,
+        fluidcastSessionId: null,
+        executionId: null,
+      };
     }
+
     if (control.mode === 'fluidcast_failed') {
-      // Back to terminal: terminal mode first, so a launch that fails leaves the pane's own
-      // recovery (Resume / Start fresh) in charge. The record changed either way. A terminal whose
-      // stop failed is still live and is kept; its interval never closed.
-      interaction.setTerminal(agentSessionId);
+      yield* registry.closeSdkExecution(agentSessionId);
+      if (session.interfaceMode !== 'terminal') {
+        yield* repository.setInterfaceMode({ agentSessionId, interfaceMode: 'terminal' });
+      }
+      const generation = yield* registry.clearVoiceOverlay(agentSessionId);
       yield* ensureTerminalRunning(session).pipe(Effect.ensuring(publishChanged(agentSessionId)));
-      return terminalResult;
+      if (persistDefault) yield* persistHarnessInterface(session.harness, 'terminal');
+      return {
+        mode: 'terminal',
+        generation,
+        fluidcastSessionId: null,
+        executionId: null,
+      };
     }
-    interaction.setTerminal(agentSessionId);
-    // Final once the worker's scope has closed: every `SessionStarted` it saw is already recorded, so the plan asked
-    // next resumes the conversation the worker was in.
-    yield* fluidcast.stop(control.fluidcastSessionId);
+
+    if (control.mode === 'fluidcast') {
+      // Detach voice first, then close SDK execution so `sdk-events.jsonl` flushes cleanly.
+      yield* fluidcast.detach(control.fluidcastSessionId);
+      yield* registry.closeSdkExecution(agentSessionId);
+      if (session.interfaceMode !== 'terminal') {
+        yield* repository.setInterfaceMode({ agentSessionId, interfaceMode: 'terminal' });
+      }
+      const generation = yield* registry.clearVoiceOverlay(agentSessionId);
+      yield* Effect.gen(function* () {
+        const latest = yield* findAgentSessionOrFail(repository, agentSessionId);
+        yield* launchTerminalForSession(latest, yield* planOrFail(latest));
+      }).pipe(Effect.tapError(() => publishControllerEnded(agentSessionId)));
+      if (persistDefault) yield* persistHarnessInterface(session.harness, 'terminal');
+      yield* publishChanged(agentSessionId);
+      return {
+        mode: 'terminal',
+        generation,
+        fluidcastSessionId: null,
+        executionId: null,
+      };
+    }
+
+    // `gui -> terminal`: close SDK execution (flushes `sdk-events.jsonl`), persist `'terminal'`, launch PTY.
+    yield* registry.closeSdkExecution(agentSessionId);
+    yield* repository.setInterfaceMode({ agentSessionId, interfaceMode: 'terminal' });
+    const generation = yield* registry.bumpGeneration(agentSessionId);
     yield* Effect.gen(function* () {
       const latest = yield* findAgentSessionOrFail(repository, agentSessionId);
-      yield* launchProcessForSession(latest, yield* planOrFail(latest));
-    }).pipe(
-      // The Fluidcast session is already gone and nothing replaced it.
-      Effect.tapError(() => publishControllerEnded(agentSessionId)),
-    );
+      yield* launchTerminalForSession(latest, yield* planOrFail(latest));
+    }).pipe(Effect.tapError(() => publishControllerEnded(agentSessionId)));
+    if (persistDefault) yield* persistHarnessInterface(session.harness, 'terminal');
     yield* publishChanged(agentSessionId);
-    return terminalResult;
+    return {
+      mode: 'terminal',
+      generation,
+      fluidcastSessionId: null,
+      executionId: null,
+    };
   });
 
-  /** Ends the agent's current controller, whichever kind, read under its lock. */
+  /** Ends the agent's current controller, detaching Fluidcast before closing `LiveSdkSession`. */
   const releaseController = (agentSessionId: number) =>
     Effect.uninterruptible(
       lifecycle.withRestoreLock(
         { kind: 'agent_session', sessionId: agentSessionId },
         Effect.gen(function* () {
           let ended = false;
-          const current = interaction.get(agentSessionId);
-          if (current.mode === 'fluidcast') {
-            interaction.setTerminal(agentSessionId);
-            yield* fluidcast.stop(current.fluidcastSessionId);
+          const overlay = yield* registry.getVoiceOverlay(agentSessionId);
+          if (overlay?.mode === 'fluidcast') {
+            yield* fluidcast.detach(overlay.fluidcastSessionId);
+            yield* registry.clearVoiceOverlay(agentSessionId);
             ended = true;
-          } else if (current.mode === 'fluidcast_failed') {
-            interaction.setTerminal(agentSessionId);
+          } else if (overlay?.mode === 'fluidcast_failed') {
+            yield* registry.clearVoiceOverlay(agentSessionId);
             ended = true;
           }
-          // Read now, under the lock: a terminal switch that held the lock before this release
-          // may have launched a replacement after the caller read its pointers.
+          const hosted = yield* registry.getHostedSdk(agentSessionId);
+          if (hosted !== null) {
+            yield* registry.closeSdkExecution(agentSessionId);
+            ended = true;
+          }
           const row = yield* repository.find(agentSessionId);
-          if (row !== null && row.activePtyProcessId !== null && isLive(row.activePtyProcess))
-            ended = (yield* terminatePty(agentSessionId, row.activePtyProcessId)) || ended;
+          if (row !== null && row.activePtyProcessId !== null && isLivePty(row.activePtyProcess)) {
+            ended =
+              (yield* terminalController.stopBestEffort(agentSessionId, row.activePtyProcessId)) ||
+              ended;
+          }
           if (ended) yield* publishControllerEnded(agentSessionId);
         }),
       ),
@@ -469,36 +724,98 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.withSpan('AgentSessionService.withRunningTerminal'));
 
+  const ensureActivePtyProcessUnlocked = Effect.fnUntraced(function* (
+    agentSessionId: number,
+    options?: AgentSessionEnsureActiveOptions,
+  ) {
+    yield* requireTerminalMode(agentSessionId, options?.controllerGeneration);
+    const session = yield* findAgentSessionOrFail(repository, agentSessionId);
+    if (options?.expectedIncarnation !== undefined) {
+      return yield* expectLiveIncarnation(session, options.expectedIncarnation);
+    }
+    const process = session.activePtyProcess;
+    const replaceEphemeralProcess = options?.replaceEphemeralProcess === true;
+    const canReuseActiveProcess =
+      session.activePtyProcessId &&
+      !replaceEphemeralProcess &&
+      (process?.status === 'running' || process?.status === 'starting');
+    if (canReuseActiveProcess) {
+      return session.activePtyProcessId;
+    }
+    return yield* launchTerminalForSession(session, yield* planOrFail(session), options);
+  });
+
   return AgentSessionService.of({
     setInteractionMode: Effect.fn('AgentSessionService.setInteractionMode')(function* (input) {
-      // Waiting for the lock stays interruptible, so a caller that has gone away does not run a
-      // stale switch later. Once held, the switch cannot be cut in half.
       return yield* lifecycle.withRestoreLock(
         { kind: 'agent_session', sessionId: input.agentSessionId },
-        Effect.uninterruptible<InteractionModeResult, SetInteractionModeError, never>(
+        Effect.uninterruptible<
+          SetAgentSessionInteractionModeOutput,
+          SetInteractionModeError,
+          never
+        >(
           input.mode === 'fluidcast'
             ? switchToFluidcast(input.agentSessionId, input.from)
-            : switchToTerminal(input.agentSessionId, input.from),
+            : input.mode === 'gui'
+              ? switchToGui(input.agentSessionId, input.from, input.persistDefault === true)
+              : switchToTerminal(input.agentSessionId, input.from, input.persistDefault === true),
         ),
       );
     }),
-    // Deletes call this after they have committed (or while holding the agents), so even the wait
-    // for the lock is uninterruptible: a skipped release would leave a controller running until
-    // restart. Each wait is bounded by the switch it queues behind.
+    openGuiSession: Effect.fn('AgentSessionService.openGuiSession')(function* (input) {
+      return yield* lifecycle.withRestoreLock(
+        { kind: 'agent_session', sessionId: input.agentSessionId },
+        Effect.gen(function* () {
+          const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
+          yield* assertMayCreateController(session);
+          const control = yield* readAgentControl(registry, fluidcast, session);
+          if (control.mode !== 'gui') {
+            return yield* new AgentSessionError(
+              'gui_mode_required',
+              `Agent session ${input.agentSessionId} is not in GUI mode.`,
+            );
+          }
+          if (control.hosted?.status === 'live') {
+            return {
+              executionId: control.hosted.executionId,
+              generation: control.generation,
+            } satisfies OpenGuiSessionOutput;
+          }
+          if (control.hosted?.status === 'faulted' && input.relaunchFaulted !== true) {
+            return yield* new AgentSessionError(
+              'gui_session_faulted',
+              `Agent session ${input.agentSessionId} GUI session faulted.`,
+              { fault: control.hosted.fault },
+            );
+          }
+          const started = yield* startSdkForSession(session, yield* planOrFail(session));
+          yield* publishChanged(session.id);
+          return {
+            executionId: started.executionId,
+            generation: control.generation,
+          } satisfies OpenGuiSessionOutput;
+        }),
+      );
+    }),
     releaseControllers: (agentSessionIds) =>
       Effect.forEach(agentSessionIds, releaseController, {
         concurrency: 'unbounded',
         discard: true,
       }).pipe(Effect.withSpan('AgentSessionService.releaseControllers')),
     holdWorktreesForDeletion: (worktreeIds) =>
-      interaction.holdForDeletion(worktreeIds.map((worktreeId) => ({ worktreeId }))),
-    holdProjectForDeletion: (projectId) => interaction.holdForDeletion([{ projectId }]),
+      registry.holdForDeletion(worktreeIds.map((worktreeId) => ({ worktreeId }))),
+    holdProjectForDeletion: (projectId) => registry.holdForDeletion([{ projectId }]),
     startFresh: Effect.fn('AgentSessionService.startFresh')(function* (input) {
       yield* controlPlane.assertCanCreateProcess(input.harness);
+      const config = yield* runtimeConfig.get;
+      const interfaceMode: HarnessInterface = hasSdkDriver(input.harness)
+        ? config.harnesses.interfaces[input.harness]
+        : 'terminal';
       const agentSessionId = yield* repository.create({
         worktreeId: input.worktreeId,
         harness: input.harness,
         cwd: input.cwd,
+        interfaceMode,
       });
       yield* publishChanged(agentSessionId);
       return { agentSessionId };
@@ -510,24 +827,63 @@ const make = Effect.gen(function* () {
       function* (agentSessionId, options) {
         return yield* lifecycle.withRestoreLock(
           { kind: 'agent_session', sessionId: agentSessionId },
+          ensureActivePtyProcessUnlocked(agentSessionId, options),
+        );
+      },
+    ),
+    ensureActiveExecution: Effect.fn('AgentSessionService.ensureActiveExecution')(
+      function* (agentSessionId, options) {
+        return yield* lifecycle.withRestoreLock(
+          { kind: 'agent_session', sessionId: agentSessionId },
           Effect.gen(function* () {
-            // Every branch below creates or hands out a terminal controller, so none runs while
-            // Fluidcast controls the agent or its switch failed. Switches launch directly, never
-            // through here.
-            yield* requireTerminalMode(agentSessionId, options?.controllerGeneration);
             const session = yield* findAgentSessionOrFail(repository, agentSessionId);
-            if (options?.expectedIncarnation !== undefined)
-              return yield* expectLiveIncarnation(session, options.expectedIncarnation);
-            const process = session.activePtyProcess;
-            const replaceEphemeralProcess = options?.replaceEphemeralProcess === true;
-            const canReuseActiveProcess =
-              session.activePtyProcessId &&
-              !replaceEphemeralProcess &&
-              (process?.status === 'running' || process?.status === 'starting');
-            if (canReuseActiveProcess) {
-              return session.activePtyProcessId;
+            const control = yield* readAgentControl(registry, fluidcast, session);
+            if (control.mode === 'fluidcast' || control.mode === 'fluidcast_failed') {
+              return yield* notInTerminalMode(agentSessionId, control.mode);
             }
-            return yield* launchProcessForSession(session, yield* planOrFail(session), options);
+            if (
+              options?.controllerGeneration !== undefined &&
+              options.controllerGeneration !== control.generation
+            ) {
+              return yield* interactionChanged(agentSessionId);
+            }
+            if (session.interfaceMode === 'gui') {
+              if (control.mode === 'gui' && control.hosted?.status === 'live') {
+                return {
+                  kind: 'sdk',
+                  executionId: control.hosted.executionId,
+                  incarnation: `sdk:${control.hosted.executionId}` as const,
+                } satisfies ActiveExecutionRef;
+              }
+              if (
+                control.mode === 'gui' &&
+                control.hosted?.status === 'faulted' &&
+                options?.relaunchFaulted !== true
+              ) {
+                return yield* new AgentSessionError(
+                  'gui_session_faulted',
+                  `Agent session ${agentSessionId} GUI session faulted.`,
+                  { fault: control.hosted.fault },
+                );
+              }
+              const started = yield* startSdkForSession(
+                session,
+                yield* planOrFail(session),
+                options,
+              );
+              yield* publishChanged(session.id);
+              return {
+                kind: 'sdk',
+                executionId: started.executionId,
+                incarnation: `sdk:${started.executionId}` as const,
+              } satisfies ActiveExecutionRef;
+            }
+            const ptyProcessId = yield* ensureActivePtyProcessUnlocked(agentSessionId, options);
+            return {
+              kind: 'pty',
+              ptyProcessId,
+              incarnation: `pty:${ptyProcessId}` as const,
+            } satisfies ActiveExecutionRef;
           }),
         );
       },
@@ -538,8 +894,16 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const placement = yield* repository.findPlacement(input.agentSessionId);
           if (placement) return { kind: 'placed', ...placement } as const;
+          if (input.execution.kind === 'sdk') {
+            const hosted = yield* registry.getHostedSdk(input.agentSessionId);
+            if (hosted?.executionId === input.execution.executionId) {
+              yield* registry.closeSdkExecution(input.agentSessionId);
+              yield* publishControllerEnded(input.agentSessionId);
+            }
+            return { kind: 'stopped' } as const;
+          }
           const stopped = yield* pty
-            .terminate({ ptyProcessId: input.ptyProcessId, gracefulTimeoutMs: 1_000 })
+            .terminate({ ptyProcessId: input.execution.ptyProcessId, gracefulTimeoutMs: 1_000 })
             .pipe(Effect.result);
           return Result.isSuccess(stopped)
             ? ({ kind: 'stopped' } as const)
@@ -548,18 +912,43 @@ const make = Effect.gen(function* () {
       );
     }),
     requireTerminalMode,
+    requireGuiSession: Effect.fn('AgentSessionService.requireGuiSession')(function* (
+      agentSessionId: number,
+    ) {
+      const session = yield* findAgentSessionOrFail(repository, agentSessionId);
+      const control = yield* readAgentControl(registry, fluidcast, session);
+      if (control.mode !== 'gui') {
+        return yield* new AgentSessionError(
+          'gui_mode_required',
+          `Agent session ${agentSessionId} is not in GUI mode (current controller: ${control.mode}).`,
+        );
+      }
+      if (control.hosted === null) {
+        return yield* new AgentSessionError(
+          'gui_session_not_live',
+          `Agent session ${agentSessionId} does not have a live GUI session.`,
+        );
+      }
+      if (control.hosted.status === 'faulted') {
+        return yield* new AgentSessionError(
+          'gui_session_faulted',
+          `Agent session ${agentSessionId} GUI session faulted.`,
+          { fault: control.hosted.fault },
+        );
+      }
+      return control.hosted.session;
+    }),
     withRunningTerminal,
     isControllerLive: Effect.fn('AgentSessionService.isControllerLive')(function* (agentSessionId) {
-      const control = interaction.control(agentSessionId);
-      if (control.mode === 'fluidcast') return control.worker.state === 'live';
       const session = yield* findAgentSessionOrFail(repository, agentSessionId);
+      const control = yield* readAgentControl(registry, fluidcast, session);
       return isControllerLiveForSession(session, control);
     }),
     getStatus: Effect.fn('AgentSessionService.getStatus')(function* (input) {
-      return yield* getAgentSessionStatus({ repository, interaction, observations }, input);
+      return yield* getAgentSessionStatus({ repository, registry, fluidcast, observations }, input);
     }),
     list: Effect.fn('AgentSessionService.list')(function* (query) {
-      return yield* listAgentSessions({ repository, interaction, observations }, query);
+      return yield* listAgentSessions({ repository, registry, fluidcast, observations }, query);
     }),
     sendPrompt: Effect.fn('AgentSessionService.sendPrompt')(function* (input) {
       const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
@@ -568,13 +957,75 @@ const make = Effect.gen(function* () {
         modifiers: input.modifiers,
       });
       if (Result.isFailure(normalized)) return yield* Effect.fail(normalized.failure);
-      const generation = yield* requireTerminalMode(input.agentSessionId);
+      const control = yield* readAgentControl(registry, fluidcast, session);
+      if (control.mode === 'fluidcast' || control.mode === 'fluidcast_failed') {
+        return yield* agentInVoiceMode(input.agentSessionId, control.mode);
+      }
+      if (control.mode === 'gui') {
+        if (control.hosted === null) {
+          return yield* new AgentSessionError(
+            'active_process_missing',
+            `Agent session ${input.agentSessionId} has no live GUI session.`,
+          );
+        }
+        if (control.hosted.status !== 'live') {
+          return yield* new AgentSessionError(
+            'active_process_not_running',
+            `Agent session ${input.agentSessionId} GUI session is not live.`,
+          );
+        }
+        const liveSession = control.hosted.session;
+        const snapshot = yield* liveSession.snapshot.pipe(
+          Effect.mapError(
+            (fault: ToolFault) =>
+              new AgentInputWriteError({
+                agentSessionId: input.agentSessionId,
+                ptyProcessId: null,
+                diagnostic: fault.reason,
+              }),
+          ),
+        );
+        if (snapshot.activeInteraction !== null) {
+          return yield* new PromptAdmissionError({
+            agentSessionId: input.agentSessionId,
+            code: 'agent_busy',
+            reason: 'blocked',
+            message: `Cannot send a prompt into agent session ${input.agentSessionId}: the agent is waiting on a prompt (blocked).`,
+          });
+        }
+        if (snapshot.busy) {
+          return yield* new PromptAdmissionError({
+            agentSessionId: input.agentSessionId,
+            code: 'agent_busy',
+            reason: 'working',
+            message: `Cannot send a prompt into agent session ${input.agentSessionId}: the agent is working (working).`,
+          });
+        }
+        const receipt = yield* liveSession
+          .send({
+            id: randomUUID(),
+            prompt: normalized.success.text ?? '',
+            modifiers: normalized.success.modifiers.map((modifier) => ({ name: modifier.name })),
+            delivery: 'send',
+          })
+          .pipe(
+            Effect.mapError(
+              (fault: ToolFault) =>
+                new AgentInputWriteError({
+                  agentSessionId: input.agentSessionId,
+                  ptyProcessId: null,
+                  diagnostic: fault.reason,
+                }),
+            ),
+          );
+        return { agentSessionId: input.agentSessionId, sentAt: receipt.acceptedAt };
+      }
       const nowMs = yield* Clock.currentTimeMillis;
       const admitted = yield* admitPrompt(
         { agents: { withRunningTerminal }, observations, pty },
         {
           agentSessionId: input.agentSessionId,
-          generation,
+          generation: control.generation,
           harness: session.harness,
           cwd: session.cwd,
           prompt: normalized.success,
@@ -582,6 +1033,10 @@ const make = Effect.gen(function* () {
         },
       ).pipe(
         Effect.catchTags({
+          AgentSessionError: (error) =>
+            error.code === 'not_in_terminal_mode'
+              ? Effect.fail(interactionChanged(input.agentSessionId))
+              : Effect.fail(error),
           PtyServiceError: (error) => mapPtyInputFailure(input.agentSessionId, error),
           PtyWriteError: (error) => mapPtyInputFailure(input.agentSessionId, error),
           PtyResizeError: (error) => mapPtyInputFailure(input.agentSessionId, error),
@@ -594,12 +1049,44 @@ const make = Effect.gen(function* () {
     }),
     interrupt: Effect.fn('AgentSessionService.interrupt')(function* (agentSessionId) {
       const session = yield* findAgentSessionOrFail(repository, agentSessionId);
-      const generation = yield* requireTerminalMode(agentSessionId);
-      yield* interruptTerminal(
+      const control = yield* readAgentControl(registry, fluidcast, session);
+      if (control.mode === 'fluidcast' || control.mode === 'fluidcast_failed') {
+        return yield* agentInVoiceMode(agentSessionId, control.mode);
+      }
+      if (control.mode === 'gui') {
+        if (control.hosted === null) {
+          return yield* new AgentSessionError(
+            'active_process_missing',
+            `Agent session ${agentSessionId} has no live GUI session.`,
+          );
+        }
+        if (control.hosted.status !== 'live') {
+          return yield* new AgentSessionError(
+            'active_process_not_running',
+            `Agent session ${agentSessionId} GUI session is not live.`,
+          );
+        }
+        yield* control.hosted.session.interrupt.pipe(
+          Effect.mapError(
+            (fault: ToolFault) =>
+              new AgentInputWriteError({
+                agentSessionId,
+                ptyProcessId: null,
+                diagnostic: fault.reason,
+              }),
+          ),
+        );
+        return { agentSessionId, interrupted: true as const };
+      }
+      yield* interruptTerminal<AgentSessionError>(
         { agents: { withRunningTerminal }, pty },
-        { agentSessionId, generation, harness: session.harness },
+        { agentSessionId, generation: control.generation, harness: session.harness },
       ).pipe(
         Effect.catchTags({
+          AgentSessionError: (error) =>
+            error.code === 'not_in_terminal_mode'
+              ? Effect.fail(interactionChanged(agentSessionId))
+              : Effect.fail(error),
           PtyServiceError: (error) => mapPtyInputFailure(agentSessionId, error),
           PtyWriteError: (error) => mapPtyInputFailure(agentSessionId, error),
           PtyResizeError: (error) => mapPtyInputFailure(agentSessionId, error),
@@ -632,30 +1119,26 @@ export class AgentSessionService extends Context.Service<
       | HarnessAdapterError
       | HarnessLaunchBlocked
     >;
-    /**
-     * The agent's generation when it is in terminal mode; `not_in_terminal_mode` otherwise, and
-     * `interaction_changed` when `expectedGeneration` is given and differs. Reads in-memory state
-     * only and takes no lock: a caller that needs the answer to stay current calls it while
-     * holding the agent's lock.
-     */
+    readonly ensureActiveExecution: (
+      agentSessionId: number,
+      options?: AgentSessionEnsureActiveOptions,
+    ) => Effect.Effect<ActiveExecutionRef, EnsureActiveExecutionError>;
+    readonly openGuiSession: (input: {
+      readonly agentSessionId: number;
+      readonly relaunchFaulted?: boolean | undefined;
+    }) => Effect.Effect<OpenGuiSessionOutput, OpenGuiSessionError>;
     readonly requireTerminalMode: (
       agentSessionId: number,
       expectedGeneration?: number,
-    ) => Effect.Effect<number, AgentSessionError>;
-    /**
-     * Under the agent's lock: refuses unless the agent is in terminal mode at `generation`,
-     * resolves its running PTY, then runs `use` with the lock still held. `use` must not take the
-     * agent's lock again.
-     */
+    ) => Effect.Effect<number, DatabaseError | AgentSessionError>;
+    readonly requireGuiSession: (
+      agentSessionId: number,
+    ) => Effect.Effect<LiveSdkSession, DatabaseError | AgentSessionError>;
     readonly withRunningTerminal: <A, E, R>(
       agentSessionId: number,
       generation: number,
       use: (ptyProcessId: number) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | DatabaseError | AgentSessionError, R>;
-    /**
-     * Whether the agent's current controller can still act: its Fluidcast worker in `fluidcast`
-     * mode, otherwise a `starting` or `running` PTY.
-     */
     readonly isControllerLive: (
       agentSessionId: number,
     ) => Effect.Effect<boolean, DatabaseError | AgentSessionError>;
@@ -679,45 +1162,20 @@ export class AgentSessionService extends Context.Service<
     readonly interrupt: (
       agentSessionId: number,
     ) => Effect.Effect<InterruptAgentSessionOutput, InterruptAgentSessionError>;
-    /**
-     * Stops a process its launcher started, unless a pane holds the session. The
-     * placement read and the stop happen under the session's lock, which a claim
-     * also takes to bind the session, so a claim can never land between them: a
-     * session placed at any point up to the decision keeps its process.
-     */
     readonly stopUnlessPlaced: (input: {
       readonly agentSessionId: number;
-      readonly ptyProcessId: number;
+      readonly execution: ActiveExecutionRef;
     }) => Effect.Effect<StopUnlessPlacedOutcome, DatabaseError>;
-    /**
-     * Switches the agent between its terminal and a Fluidcast session under its lock: the `from`
-     * check, admission, cleanup of the old controller, then the replacement. Idempotent per mode
-     * for a current `from`. A switch to Fluidcast that fails after cleanup began leaves the agent
-     * in `fluidcast_failed`; switching to terminal from there is Back to terminal, and to
-     * Fluidcast is Retry.
-     */
     readonly setInteractionMode: (input: {
       readonly agentSessionId: number;
-      readonly mode: 'terminal' | 'fluidcast';
+      readonly mode: AgentSessionInteractionMode;
       readonly from: AgentSessionInteractionOrigin;
-    }) => Effect.Effect<InteractionModeResult, SetInteractionModeError>;
-    /**
-     * Ends each agent's current controller (Fluidcast session or PTY), read under its lock. Never
-     * fails, launches nothing, and is idempotent.
-     */
+      readonly persistDefault?: boolean | undefined;
+    }) => Effect.Effect<SetAgentSessionInteractionModeOutput, SetInteractionModeError>;
     readonly releaseControllers: (agentSessionIds: ReadonlyArray<number>) => Effect.Effect<void>;
-    /**
-     * Holds every agent of these worktrees against new controllers, including agents created
-     * later, until the calling scope closes (worktree and project delete). Take it before reading
-     * the agents to release.
-     */
     readonly holdWorktreesForDeletion: (
       worktreeIds: ReadonlyArray<number>,
     ) => Effect.Effect<void, never, Scope.Scope>;
-    /**
-     * Holds every agent of the project, including agents of worktrees added later, until the
-     * calling scope closes (project delete). Take it before listing the worktrees.
-     */
     readonly holdProjectForDeletion: (projectId: number) => Effect.Effect<void, never, Scope.Scope>;
   }
 >()('isagi/runtime/environment/AgentSessionService') {
@@ -725,23 +1183,21 @@ export class AgentSessionService extends Context.Service<
   static readonly layer = AgentSessionService.layerNoDeps.pipe(
     Layer.provide([
       AgentObservations.layer,
-      AgentSessionInteraction.layer,
       AgentSessionRepository.layer,
+      ControllerRegistry.layer,
       FluidcastSessions.layer,
-      HarnessLaunchers.layer,
       HarnessControlPlane.layer,
       InternalEvents.layer,
       PtyService.layer,
       SessionLifecycle.layer,
+      TerminalController.layer,
     ]),
   );
 }
 
-const terminalResult: InteractionModeResult = { mode: 'terminal', fluidcastSessionId: null };
-
 function expectLiveIncarnation(session: AgentSessionRow, expected: Incarnation) {
   return session.activePtyProcessId !== null &&
-    isLive(session.activePtyProcess) &&
+    isLivePty(session.activePtyProcess) &&
     ptyIncarnation(session.activePtyProcessId) === expected
     ? Effect.succeed(session.activePtyProcessId)
     : Effect.fail(
@@ -752,12 +1208,12 @@ function expectLiveIncarnation(session: AgentSessionRow, expected: Incarnation) 
       );
 }
 
-/** Everything a handoff to Fluidcast can fail with once cleanup has begun. */
 type HandoffError =
   | AgentTerminalStopFailed
   | FluidcastUnavailable
   | FluidcastSessionUnreadable
   | FluidcastStartFailed
+  | HarnessLaunchBlocked
   | DatabaseError
   | AgentSessionError;
 
@@ -769,15 +1225,14 @@ function classifyHandoffError(error: HandoffError): FluidcastHandoffFailure {
       return { code: 'fluidcast_session_unreadable', reason: error.reason };
     case 'FluidcastStartFailed':
       return { code: 'fluidcast_start_failed', reason: error.reason };
-    // `FluidcastUnavailable` here is the start's own re-check losing a race with a config change.
     case 'FluidcastUnavailable':
+    case 'HarnessLaunchBlocked':
     case 'DatabaseError':
     case 'AgentSessionError':
       return { code: 'fluidcast_preparation_failed', diagnostic: describeOperationalCause(error) };
   }
 }
 
-/** The session's PTY when it is running; the refusals a write into it needs. */
 function runningPtyProcessId(session: AgentSessionRow) {
   if (!session.activePtyProcessId || !session.activePtyProcess)
     return Effect.fail(
@@ -796,16 +1251,14 @@ function runningPtyProcessId(session: AgentSessionRow) {
   return Effect.succeed(session.activePtyProcessId);
 }
 
-function isLive(process: AgentSessionRow['activePtyProcess']) {
+function isLivePty(process: AgentSessionRow['activePtyProcess']) {
   return process?.status === 'starting' || process?.status === 'running';
 }
 
-/** The session facts every harness driver and tracker needs. */
 function observedSession(session: AgentSessionRow): ObservedSession {
   return { id: session.id, harness: session.harness, cwd: session.cwd };
 }
 
-/** An `Unknown` plan, refused with the codes and copy missing or invalid harness metadata always had. */
 function unknownPlanError(
   agentSessionId: number,
   code: 'harness_metadata_missing' | 'harness_metadata_invalid',

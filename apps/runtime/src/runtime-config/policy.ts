@@ -6,16 +6,22 @@ import { type Redacted, Schema } from 'effect';
 import {
   agentHarnesses,
   appearanceSettingsDefaults,
+  approvalModeIdSchema,
+  chatSettingsDefaults,
+  harnessInterfaceSchema,
   terminalSettingsDefaults,
   type AgentHarness,
   type AppearanceSettings,
+  type ApprovalModeId,
+  type ChatSettings,
+  type HarnessInterface,
   type TerminalSettings,
 } from '@isagi/shared/contracts';
 import {
   parseAppearance as parseAppearanceSection,
+  runtimeChatSettingsSchema,
   runtimeConfigPtyBackendSchema,
   runtimeFluidcastSchema,
-  runtimeHarnessPolicySchema,
   runtimeServerSettingsSchema,
   runtimeTerminalSettingsSchema,
   runtimeWorkflowSettingsSchema,
@@ -31,13 +37,24 @@ export interface RuntimeHarnessPolicyEntry {
   readonly installIsagiDocs: boolean;
 }
 export type RuntimeHarnessPolicy = Readonly<Record<AgentHarness, RuntimeHarnessPolicyEntry>>;
+export type RuntimeHarnessInterfaces = Readonly<Record<AgentHarness, HarnessInterface>>;
+export type RuntimeHarnessApprovalModes = Readonly<Record<AgentHarness, ApprovalModeId | null>>;
+
 export interface RuntimeHarnessPolicyState {
   readonly status: 'missing' | 'valid' | 'invalid';
   readonly onboardingComplete: boolean;
   readonly policy: RuntimeHarnessPolicy;
+  readonly interfaces: RuntimeHarnessInterfaces;
+  readonly approvalModes: RuntimeHarnessApprovalModes;
   readonly revision: string;
   readonly diagnostic: string | null;
 }
+
+export interface RuntimeConfigWarning {
+  readonly path: string;
+  readonly reason: string;
+}
+
 type FluidcastSection = typeof runtimeFluidcastSchema.Type;
 /** The decoded `fluidcast` section with its defaults applied. Keys stay `Redacted`. */
 export type FluidcastConfig = Omit<FluidcastSection, 'speech' | 'preset' | 'history'> & {
@@ -56,12 +73,14 @@ export type FluidcastConfigState =
   | { readonly status: 'disabled' }
   | { readonly status: 'ready'; readonly config: FluidcastConfig }
   | { readonly status: 'invalid'; readonly issuePaths: ReadonlyArray<string> };
+
 export interface RuntimeConfigShape {
   readonly pty: { readonly backend: RuntimeConfigPtyBackend };
   readonly harnesses: RuntimeHarnessPolicyState;
   readonly workflows: { readonly additionalDirectories: readonly string[] };
   readonly terminal: TerminalSettings;
   readonly appearance: AppearanceSettings;
+  readonly chat: ChatSettings;
   readonly fluidcast: FluidcastConfigState;
   /** Listen settings; `serve` flags and environment variables outrank them. */
   readonly server: {
@@ -97,35 +116,87 @@ export const disabledHarnessPolicy: RuntimeHarnessPolicy = harnessPolicyOf(() =>
   enabled: false,
   installIsagiDocs: false,
 }));
+
+export const defaultHarnessInterfaces: RuntimeHarnessInterfaces = harnessMapOf(() => 'terminal');
+export const defaultHarnessApprovalModes: RuntimeHarnessApprovalModes = harnessMapOf(() => null);
+
 export const defaultRuntimeConfig: RuntimeConfigShape = {
   pty: { backend: 'node-pty' },
   harnesses: policyState('missing', disabledHarnessPolicy),
   workflows: { additionalDirectories: [] },
   terminal: terminalSettingsDefaults,
   appearance: appearanceSettingsDefaults,
+  chat: chatSettingsDefaults,
   fluidcast: { status: 'disabled' },
   server: { allowedHosts: [], auth: { enabled: false } },
 };
 
+const policyOnlyEntrySchema = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  installIsagiDocs: Schema.optional(Schema.Boolean),
+});
+
+const optionalPolicyOnlyEntry = Schema.optional(policyOnlyEntrySchema);
+
+const policyOnlyHarnessesSchema = Schema.Struct({
+  pi: optionalPolicyOnlyEntry,
+  opencode: optionalPolicyOnlyEntry,
+  claude: optionalPolicyOnlyEntry,
+  codex: optionalPolicyOnlyEntry,
+  antigravity: optionalPolicyOnlyEntry,
+} satisfies Record<AgentHarness, typeof optionalPolicyOnlyEntry>);
+
 /** Throws `RuntimeConfigIssues` for a section that must fail; `harnesses` and `fluidcast` never do. */
 export function parseRuntimeConfig(value: unknown): RuntimeConfigShape {
+  return parseRuntimeConfigWithWarnings(value).config;
+}
+
+export function parseRuntimeConfigWithWarnings(value: unknown): {
+  readonly config: RuntimeConfigShape;
+  readonly warnings: readonly RuntimeConfigWarning[];
+} {
+  const warnings: RuntimeConfigWarning[] = [];
   const pty = parsePty(value);
   const workflows = parseWorkflows(value);
   const terminal = parseTerminal(value);
   const appearance = parseAppearance(value);
+  const chat = parseChat(value);
   const fluidcast = parseFluidcast(value);
   const server = parseServer(value);
-  if (!isRecord(value) || !Object.prototype.hasOwnProperty.call(value, 'harnesses'))
-    return {
+  const harnesses = parseHarnesses(value, warnings);
+  return {
+    config: {
       pty,
-      harnesses: policyState('missing', disabledHarnessPolicy),
+      harnesses,
       workflows,
       terminal,
       appearance,
+      chat,
       fluidcast,
       server,
-    };
-  const decoded = Schema.decodeUnknownExit(runtimeHarnessPolicySchema)(value.harnesses);
+    },
+    warnings,
+  };
+}
+
+/**
+ * Decodes `harnesses` policy (`enabled`, `installIsagiDocs`) independently from `interface` and
+ * `approvalMode` so an invalid `interface` or `approvalMode` logs a warning and falls back to its
+ * default without disabling harnesses.
+ */
+export function parseHarnesses(
+  value: unknown,
+  warnings: RuntimeConfigWarning[] = [],
+): RuntimeHarnessPolicyState {
+  if (!isRecord(value) || !Object.prototype.hasOwnProperty.call(value, 'harnesses')) {
+    return policyState('missing', disabledHarnessPolicy);
+  }
+  const rawHarnesses = value.harnesses;
+  const interfaces = decodeHarnessInterfaces(rawHarnesses, warnings);
+  const approvalModes = decodeHarnessApprovalModes(rawHarnesses, warnings);
+
+  const policyInput = stripNonPolicyHarnessKeys(rawHarnesses);
+  const decoded = Schema.decodeUnknownExit(policyOnlyHarnessesSchema)(policyInput);
   if (decoded._tag === 'Success') {
     const entries = decoded.value;
     const policy = harnessPolicyOf((id) => {
@@ -133,28 +204,69 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfigShape {
       const enabled = entry?.enabled === true;
       return { enabled, installIsagiDocs: enabled && entry?.installIsagiDocs === true };
     });
-    return {
-      pty,
-      harnesses: policyState('valid', policy),
-      workflows,
-      terminal,
-      appearance,
-      fluidcast,
-      server,
-    };
+    return policyState('valid', policy, interfaces, approvalModes);
   }
   return {
-    pty,
-    harnesses: {
-      ...policyState('invalid', disabledHarnessPolicy),
-      diagnostic: `invalid harness policy at ${schemaIssuePaths(decoded.cause).join(', ')}`,
-    },
-    workflows,
-    terminal,
-    appearance,
-    fluidcast,
-    server,
+    ...policyState('invalid', disabledHarnessPolicy, interfaces, approvalModes),
+    diagnostic: `invalid harness policy at ${schemaIssuePaths(decoded.cause).join(', ')}`,
   };
+}
+
+function stripNonPolicyHarnessKeys(rawHarnesses: unknown): unknown {
+  if (!isRecord(rawHarnesses)) return rawHarnesses;
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(rawHarnesses)) {
+    if (isRecord(entry)) {
+      const next: Record<string, unknown> = {};
+      for (const [field, fieldValue] of Object.entries(entry)) {
+        if (field === 'interface' || field === 'approvalMode') continue;
+        next[field] = fieldValue;
+      }
+      cleaned[key] = next;
+    } else {
+      cleaned[key] = entry;
+    }
+  }
+  return cleaned;
+}
+
+function decodeHarnessInterfaces(
+  rawHarnesses: unknown,
+  warnings: RuntimeConfigWarning[],
+): RuntimeHarnessInterfaces {
+  if (!isRecord(rawHarnesses)) return defaultHarnessInterfaces;
+  return harnessMapOf((id) => {
+    const entry = rawHarnesses[id];
+    if (!isRecord(entry) || !Object.prototype.hasOwnProperty.call(entry, 'interface')) {
+      return 'terminal';
+    }
+    if (entry.interface === undefined || entry.interface === null) return 'terminal';
+    const decoded = Schema.decodeUnknownExit(harnessInterfaceSchema)(entry.interface);
+    if (decoded._tag === 'Success') return decoded.value;
+    warnings.push({ path: `harnesses.${id}.interface`, reason: 'invalid_interface_fallback' });
+    return 'terminal';
+  });
+}
+
+function decodeHarnessApprovalModes(
+  rawHarnesses: unknown,
+  warnings: RuntimeConfigWarning[],
+): RuntimeHarnessApprovalModes {
+  if (!isRecord(rawHarnesses)) return defaultHarnessApprovalModes;
+  return harnessMapOf((id) => {
+    const entry = rawHarnesses[id];
+    if (!isRecord(entry) || !Object.prototype.hasOwnProperty.call(entry, 'approvalMode')) {
+      return null;
+    }
+    if (entry.approvalMode === undefined || entry.approvalMode === null) return null;
+    const decoded = Schema.decodeUnknownExit(approvalModeIdSchema)(entry.approvalMode);
+    if (decoded._tag === 'Success') return decoded.value;
+    warnings.push({
+      path: `harnesses.${id}.approvalMode`,
+      reason: 'invalid_approval_mode_fallback',
+    });
+    return null;
+  });
 }
 
 /**
@@ -209,10 +321,23 @@ function parseTerminal(value: unknown): TerminalSettings {
   };
 }
 
-function parseAppearance(value: unknown): AppearanceSettings {
+export function parseAppearance(value: unknown): AppearanceSettings {
   const parsed = parseAppearanceSection(value);
   if (parsed.status === 'invalid') throw new RuntimeConfigIssues(parsed.issuePaths);
   return parsed.appearance;
+}
+
+export function parseChat(value: unknown): ChatSettings {
+  if (!isRecord(value) || !Object.prototype.hasOwnProperty.call(value, 'chat')) {
+    return chatSettingsDefaults;
+  }
+  if (value.chat === undefined || value.chat === null) {
+    return chatSettingsDefaults;
+  }
+  const decoded = decodeSection(runtimeChatSettingsSchema, value.chat, ['chat']);
+  return {
+    verbosity: decoded.verbosity ?? chatSettingsDefaults.verbosity,
+  };
 }
 
 function parseServer(value: unknown): RuntimeConfigShape['server'] {
@@ -266,11 +391,15 @@ export function harnessPolicyRevision(
 function policyState(
   status: RuntimeHarnessPolicyState['status'],
   policy: RuntimeHarnessPolicy,
+  interfaces: RuntimeHarnessInterfaces = defaultHarnessInterfaces,
+  approvalModes: RuntimeHarnessApprovalModes = defaultHarnessApprovalModes,
 ): RuntimeHarnessPolicyState {
   return {
     status,
     onboardingComplete: status === 'valid',
     policy,
+    interfaces,
+    approvalModes,
     revision: harnessPolicyRevision(status, policy),
     diagnostic: null,
   };
@@ -302,8 +431,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function harnessPolicyOf(
   entry: (harness: AgentHarness) => RuntimeHarnessPolicyEntry,
 ): RuntimeHarnessPolicy {
+  return harnessMapOf(entry);
+}
+
+function harnessMapOf<V>(entry: (harness: AgentHarness) => V): Readonly<Record<AgentHarness, V>> {
   // `Object.fromEntries` cannot carry the key type; iterating the roster is what makes it total.
-  return Object.fromEntries(
-    agentHarnesses.map((harness) => [harness, entry(harness)]),
-  ) as RuntimeHarnessPolicy;
+  return Object.fromEntries(agentHarnesses.map((harness) => [harness, entry(harness)])) as Record<
+    AgentHarness,
+    V
+  >;
 }

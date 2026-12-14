@@ -70,8 +70,15 @@ export function runtimeRecovery({ code, reason }: RuntimeErrorHintInput): string
       return invalidPromptInputRecovery(reason);
     case 'agent_session_not_found':
       return 'Run `isagi workspace show --json` and `isagi surfaces show <surfaceId> --json` to find a valid `agentSessionId`, or start one with `isagi panes start <surfaceId> --agent <harness> --json`.';
+    case 'agent_in_voice_mode':
+      return 'The agent is in Fluidcast voice mode. Run `isagi agents mode <agentSessionId> gui --json` (zero-restart when backed by GUI) or `isagi agents mode <agentSessionId> terminal --json` to leave voice mode, then retry.';
     case 'not_in_terminal_mode':
       return 'The agent is under Fluidcast voice mode. Run `isagi agents mode <agentSessionId> terminal --json` to return it to its terminal (this restarts its process, so wait until `isagi agents status` shows it idle), then retry.';
+    case 'gui_unavailable':
+      return "This agent's harness does not support GUI chat mode; keep it in terminal mode.";
+    case 'gui_session_unreadable':
+    case 'gui_session_start_failed':
+      return 'The GUI session could not be started. Keep using terminal mode or start a new agent pane, or report `requestId`.';
     case 'agent_interaction_changed':
       return 'The agent session controller changed while the request was running. Run `isagi agents status <agentSessionId> --json` and retry.';
     case 'agent_session_deleting':

@@ -12,9 +12,14 @@ import {
   apiErrorResponseSchema,
   apiInfrastructureErrorSchema,
   apiSuccessResponseSchema,
+  type AnyApiBinaryUploadEndpoint,
   type AnyApiContentEndpoint,
   type AnyApiEndpoint,
   type AnyApiEventStreamEndpoint,
+  type ApiBinaryUploadEndpointError,
+  type ApiBinaryUploadEndpointOutput,
+  type ApiBinaryUploadEndpointParams,
+  type ApiBinaryUploadEndpointQuery,
   type ApiContentEndpointError,
   type ApiEndpointError,
   type ApiEndpointOutput,
@@ -57,6 +62,28 @@ export type EndpointRequester = <Endpoint extends AnyApiEndpoint>(
   endpoint: Endpoint,
   ...args: ApiEndpointRequestArgs<Endpoint>
 ) => Effect.Effect<ApiEndpointOutput<Endpoint>, RuntimeEndpointError<Endpoint>>;
+
+/** The same three failures for a binary upload route, read from the upload descriptor's `errors`. */
+export type RuntimeBinaryUploadError<Endpoint> =
+  | RuntimeApiError<
+      Extract<ApiBinaryUploadEndpointError<Endpoint>, ApiError> | ApiInfrastructureError
+    >
+  | RuntimeDecodeError
+  | RuntimeTransportError;
+
+export interface BinaryUploadPayload {
+  readonly bytes: Uint8Array;
+  readonly contentType: string;
+}
+
+export type BinaryUploadRequester = <Endpoint extends AnyApiBinaryUploadEndpoint>(
+  endpoint: Endpoint,
+  input: {
+    readonly params: ApiBinaryUploadEndpointParams<Endpoint>;
+    readonly query?: ApiBinaryUploadEndpointQuery<Endpoint>;
+    readonly body: BinaryUploadPayload;
+  },
+) => Effect.Effect<ApiBinaryUploadEndpointOutput<Endpoint>, RuntimeBinaryUploadError<Endpoint>>;
 
 /**
  * A content route's bytes, unread. The body is read once: either as a `stream` (the CLI writes it to
@@ -242,7 +269,32 @@ export const makeRequesters = Effect.fnUntraced(function* (runtimeUrl: string) {
       }),
     ) as Stream.Stream<unknown, RuntimeEventStreamError<typeof endpoint>>;
 
-  return { runtimeUrl, request, requestContent, requestEventStream } as const;
+  const requestBinaryUpload: BinaryUploadRequester = (endpoint, input) =>
+    Effect.gen(function* () {
+      const url = yield* urlFor(endpoint.id, endpoint.path, input.params, input.query);
+      const httpRequest = HttpClientRequest.bodyUint8Array(
+        HttpClientRequest.make(endpoint.method)(url),
+        input.body.bytes,
+        input.body.contentType,
+      );
+      const response = yield* send(endpoint.id, httpRequest);
+      const payload = yield* readJson(endpoint.id, response);
+      if (!isOk(response)) {
+        return yield* failWithEnvelope(endpoint.id, endpoint.errors, payload);
+      }
+      const envelope = yield* decode(
+        endpoint.id,
+        apiSuccessResponseSchema(endpoint.output),
+        payload,
+      );
+      return envelope.data as ApiBinaryUploadEndpointOutput<typeof endpoint>;
+    }).pipe(
+      Effect.withSpan('RuntimeClient.requestBinaryUpload', {
+        attributes: { endpointId: endpoint.id },
+      }),
+    );
+
+  return { runtimeUrl, request, requestContent, requestEventStream, requestBinaryUpload } as const;
 });
 
 function isOk(response: HttpClientResponse.HttpClientResponse) {

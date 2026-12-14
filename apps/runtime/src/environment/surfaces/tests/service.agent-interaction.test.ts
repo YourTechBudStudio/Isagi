@@ -9,15 +9,15 @@ import { Deferred, Effect, Fiber, type Layer, Result } from 'effect';
 
 import type { AgentSessionMetadata } from '@isagi/shared/contracts';
 
-import type { FluidcastAvailability } from '../../../fluidcast/index.js';
+import type { FluidcastAvailability } from '../../../controllers/fluidcast/index.js';
 import {
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
-} from '../../../fluidcast/testing.js';
+} from '../../../controllers/fluidcast/testing.js';
+import { ControllerRegistry } from '../../../controllers/registry/index.js';
 import { tapInternalEvents } from '../../../platform/events/testing.js';
 import { RuntimeDatabase } from '../../../platform/persistence/index.js';
 import { AgentSessionAttentionProjection } from '../../agent-sessions/attention.js';
-import { AgentSessionInteraction } from '../../agent-sessions/interaction.js';
 import { SurfaceError, SurfaceService } from '../../index.js';
 import { SessionLifecycle } from '../../sessions/lifecycle.js';
 import { agentSessions } from '../../tables.js';
@@ -84,7 +84,12 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
     );
     assert.deepEqual(
       agent.interaction,
-      { mode: 'terminal', generation: 0, fluidcast: expected },
+      {
+        mode: 'terminal',
+        generation: 0,
+        fluidcast: expected,
+        guiSupported: harness === 'claude' || harness === 'codex' || harness === 'antigravity',
+      },
       harness,
     );
   }
@@ -115,7 +120,7 @@ test('a Fluidcast-mode pane reports its session, and its status and rail attenti
     { fluidcast },
     Effect.gen(function* () {
       const { surfaceId, agentSessionId } = yield* agentPane('claude');
-      const interaction = yield* AgentSessionInteraction;
+      const registry = yield* ControllerRegistry;
       const attention = yield* AgentSessionAttentionProjection;
       const railFor = Effect.map(
         attention.listAttentionSources,
@@ -123,13 +128,16 @@ test('a Fluidcast-mode pane reports its session, and its status and rail attenti
       );
 
       const terminal = yield* paneAgent(surfaceId);
-      const started = yield* fluidcast.service.start({
+      yield* registry.startSdkExecution({
         agentSessionId,
-        harness: 'claude',
-        cwd: '/repo/isagi',
+        session: { id: agentSessionId, harness: 'claude', cwd: '/repo' },
         resume: { _tag: 'Fresh' },
       });
-      interaction.setFluidcast(agentSessionId, started);
+      const started = yield* fluidcast.service.attach({
+        agentSessionId,
+        harness: 'claude',
+      });
+      yield* registry.setVoiceOverlay(agentSessionId, { mode: 'fluidcast', ...started });
       const live = yield* paneAgent(surfaceId);
       const liveRail = yield* railFor;
       const liveCount = yield* attention.workingAgentCount;
@@ -146,6 +154,7 @@ test('a Fluidcast-mode pane reports its session, and its status and rail attenti
     mode: 'fluidcast',
     generation: 1,
     fluidcastSessionId: 'fc-1',
+    returnInterface: 'terminal',
   });
   assert.equal(result.live.status, 'running');
   assert.equal(result.live.statusReason, null);
@@ -164,7 +173,7 @@ test('a failed switch projects its failure and generation, offers no terminal, a
     { fluidcast },
     Effect.gen(function* () {
       const { worktreeId, surfaceId, agentSessionId } = yield* agentPane('claude');
-      const interaction = yield* AgentSessionInteraction;
+      const registry = yield* ControllerRegistry;
       const surfaces = yield* SurfaceService;
       // The terminal whose stop failed is still running and still the agent's pointer.
       const host = yield* surfaces.createSinglePaneSurface({ worktreeId, titleBase: 'Host' });
@@ -181,20 +190,21 @@ test('a failed switch projects its failure and generation, offers no terminal, a
           .where(eq(agentSessions.id, agentSessionId))
           .run(),
       );
-      const started = yield* fluidcast.service.start({
+      const started = yield* fluidcast.service.attach({
         agentSessionId,
         harness: 'claude',
-        cwd: '/repo/isagi',
-        resume: { _tag: 'Fresh' },
       });
-      interaction.setFluidcast(agentSessionId, started);
-      interaction.setTerminal(agentSessionId);
-      interaction.setFailed(agentSessionId, {
-        code: 'terminal_stop_failed',
-        diagnostic: 'PTY kill error',
+      yield* registry.setVoiceOverlay(agentSessionId, { mode: 'fluidcast', ...started });
+      yield* registry.clearVoiceOverlay(agentSessionId);
+      yield* registry.setVoiceOverlay(agentSessionId, {
+        mode: 'fluidcast_failed',
+        failure: {
+          code: 'terminal_stop_failed',
+          diagnostic: 'PTY kill error',
+        },
       });
       const failed = yield* paneAgent(surfaceId);
-      interaction.setTerminal(agentSessionId);
+      yield* registry.clearVoiceOverlay(agentSessionId);
       const back = yield* paneAgent(surfaceId);
       return { failed, back, pty };
     }),
@@ -202,14 +212,16 @@ test('a failed switch projects its failure and generation, offers no terminal, a
   assert.deepEqual(result.failed.interaction, {
     mode: 'fluidcast_failed',
     generation: 3,
+    returnInterface: 'terminal',
     failure: { code: 'terminal_stop_failed', diagnostic: 'PTY kill error' },
   });
   assert.equal(result.failed.processIncarnation, null);
-  assert.equal(result.failed.status, 'running');
+  assert.equal(result.failed.status, 'failed');
   assert.deepEqual(result.back.interaction, {
     mode: 'terminal',
     generation: 4,
     fluidcast: 'available',
+    guiSupported: true,
   });
   assert.equal(result.back.processIncarnation, `pty:${result.pty.ptyProcessId}`);
 });
@@ -263,13 +275,14 @@ test('a pane carries the incarnation of its live terminal process, and none with
       });
       const exitedDetail = yield* surfaces.getSurfaceDetail(exitedSurface.surfaceId);
 
-      const started = yield* fluidcast.service.start({
+      const started = yield* fluidcast.service.attach({
         agentSessionId,
         harness: 'claude',
-        cwd: '/repo/isagi',
-        resume: { _tag: 'Fresh' },
       });
-      (yield* AgentSessionInteraction).setFluidcast(agentSessionId, started);
+      yield* (yield* ControllerRegistry).setVoiceOverlay(agentSessionId, {
+        mode: 'fluidcast',
+        ...started,
+      });
       const fluidcastMode = yield* paneAgent(surfaceId);
       return {
         neverLaunched,
@@ -317,7 +330,7 @@ test('a claim made under an earlier controller is refused before it binds, displ
       const { worktreeId, surfaceId, paneId, agentSessionId } = yield* agentPane('claude');
       const surfaces = yield* SurfaceService;
       const lifecycle = yield* SessionLifecycle;
-      const interaction = yield* AgentSessionInteraction;
+      const registry = yield* ControllerRegistry;
       const key = { kind: 'agent_session', sessionId: agentSessionId } as const;
       const spare = yield* surfaces.createSinglePaneSurface({ worktreeId, titleBase: 'Spare' });
 
@@ -332,15 +345,13 @@ test('a claim made under an earlier controller is refused before it binds, displ
       });
 
       // Terminal era N (generation 0) → Fluidcast → terminal era M (generation 2).
-      const started = yield* fluidcast.service.start({
+      const started = yield* fluidcast.service.attach({
         agentSessionId,
         harness: 'claude',
-        cwd: '/repo/isagi',
-        resume: { _tag: 'Fresh' },
       });
-      interaction.setFluidcast(agentSessionId, started);
-      interaction.setTerminal(agentSessionId);
-      const generation = interaction.control(agentSessionId).generation;
+      yield* registry.setVoiceOverlay(agentSessionId, { mode: 'fluidcast', ...started });
+      yield* registry.clearVoiceOverlay(agentSessionId);
+      const generation = yield* registry.getGeneration(agentSessionId);
 
       const claim = (input: {
         readonly paneId: number;

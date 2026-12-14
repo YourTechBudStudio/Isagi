@@ -82,7 +82,11 @@ test('initialize sends protocol version 1 without client fs or terminal and read
       });
       assert.deepEqual(peer.requests()[0]?.params, {
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+          elicitation: { form: {} },
+        },
         clientInfo: { name: 'isagi', title: 'Isagi', version: '0.0.0' },
       });
     }),
@@ -191,27 +195,34 @@ test('loadSession captures the replay sent before its answer; other and later up
     }),
   ));
 
-test('loadSession and resumeSession map -32002 to AcpSessionNotFound; other errors stay AcpRpcFailure', () =>
+test('loadSession and resumeSession map -32002 and -32603 to AcpSessionNotFound; other errors stay AcpRpcFailure', () =>
   run(
     Effect.gen(function* () {
       const peer = yield* makeFakeAcpPeer;
       peer.on('session/load', (request) =>
         request.params.sessionId === sessionA
           ? peer.fail(request.id, -32002, `Session not found: ${sessionA}`)
-          : peer.fail(request.id, -32603, 'internal'),
+          : request.params.sessionId === sessionB
+            ? peer.fail(request.id, -32603, 'session read error')
+            : peer.fail(request.id, -32000, 'other error'),
       );
-      peer.on('session/resume', (request) => peer.fail(request.id, -32002, 'Session not found'));
+      peer.on('session/resume', (request) => peer.fail(request.id, -32603, 'Session not found'));
       const connection = yield* connect(peer);
       const notFound = failureOf(
         yield* Effect.exit(connection.loadSession({ sessionId: sessionA, cwd: '/' })),
       );
       assert.ok(notFound instanceof AcpSessionNotFound);
       assert.equal(notFound.sessionId, sessionA);
-      const other = failureOf(
+      const readErr = failureOf(
         yield* Effect.exit(connection.loadSession({ sessionId: sessionB, cwd: '/' })),
       );
+      assert.ok(readErr instanceof AcpSessionNotFound);
+      assert.equal(readErr.sessionId, sessionB);
+      const other = failureOf(
+        yield* Effect.exit(connection.loadSession({ sessionId: 'session-c', cwd: '/' })),
+      );
       assert.ok(other instanceof AcpRpcFailure);
-      assert.equal(other.code, -32603);
+      assert.equal(other.code, -32000);
       const resume = failureOf(
         yield* Effect.exit(connection.resumeSession({ sessionId: sessionA, cwd: '/' })),
       );

@@ -53,11 +53,13 @@ const fluidcast = (fluidcastSessionId: string): AgentSessionInteraction => ({
   mode: 'fluidcast',
   generation: 1,
   fluidcastSessionId,
+  returnInterface: 'terminal',
 });
 const terminal: AgentSessionInteraction = {
   mode: 'terminal',
   generation: 0,
   fluidcast: 'available',
+  guiSupported: false,
 };
 
 function detail(surfaceId: number, panes: readonly SurfacePane[]): SurfaceDetail {

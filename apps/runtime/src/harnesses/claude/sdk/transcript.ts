@@ -1,51 +1,45 @@
 /**
- * Claude Code frames and stored history as `WorkerEntry`s. Pure.
+ * Claude Code frames and stored history as `LiveSdkEntry`s. Pure.
  *
- * Live frames and stored messages share one block normaliser. Message content is read through
- * small guards because stored messages are untyped (`SessionMessage.message` is `unknown`).
+ * Live frames and stored messages share one block normaliser. Full structured tool inputs/outputs
+ * flow through `classifier.ts` and `LiveSdkSession` (bounded at 256 KiB in memory); Fluidcast and
+ * `sdk-events.jsonl` apply their own 4,000-char caps at their boundaries.
  */
 import type { SDKMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
-import type { TranscriptEntry } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 
-import { capped, oneThinkingPerStretch } from '../../sdk/index.js';
+import {
+  classifyToolCall,
+  extractToolResultDetail,
+  oneThinkingPerStretch,
+  type LiveSdkEntry,
+  type SpawnRecord,
+  type ToolCategory,
+} from '../../drivers/sdk/index.js';
+import {
+  blocksOf,
+  blockText,
+  isRecord,
+  settledTaskStatus,
+  stringField,
+  type UnknownRecord,
+} from './blocks.js';
 import { type RateLimit, turnOutcome } from './failure.js';
 
-type Block = Readonly<Record<string, unknown>>;
-type NonPromptEntry = Exclude<TranscriptEntry, { readonly _tag: 'prompt' }>;
+type NonPromptEntry = Exclude<LiveSdkEntry, { readonly _tag: 'prompt' }>;
 
-const isRecord = (value: unknown): value is Block => typeof value === 'object' && value !== null;
+export interface TrackedToolCallMeta {
+  readonly name: string;
+  readonly category: ToolCategory;
+  readonly rawInput: Record<string, unknown>;
+}
 
-const blocksOf = (content: unknown): ReadonlyArray<Block> =>
-  Array.isArray(content) ? content.filter(isRecord) : [];
-
-const stringField = (block: Block, key: string): string | undefined => {
-  const value = block[key];
-  return typeof value === 'string' ? value : undefined;
-};
-
-/** A `tool_result` block's text: a string, or its text blocks joined. Uncapped. */
-const toolResultText = (block: Block): string => {
-  const content = block['content'];
-  if (typeof content === 'string') return content;
-  return blocksOf(content)
-    .flatMap((part) => {
-      const text = part['type'] === 'text' ? stringField(part, 'text') : undefined;
-      return text === undefined ? [] : [text];
-    })
-    .join('\n');
-};
-
-/**
- * Assistant content: text and tool calls, and, when `history` is set (stored messages), a
- * `thinking` marker per thinking block. Live thinking blocks are left out: they arrive only after
- * the thinking ends, and the turn tracker marks the stretch from `thinking_tokens` frames instead.
- * Other blocks are left out.
- */
 const assistantEntries = (
   content: unknown,
   parentToolUseId: string | null,
   history: boolean,
+  toolMeta?: Map<string, TrackedToolCallMeta>,
+  spawns?: SpawnRecord[],
+  nowMs = Date.now(),
 ): ReadonlyArray<NonPromptEntry> =>
   blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
     if (block['type'] === 'thinking' || block['type'] === 'redacted_thinking') {
@@ -58,48 +52,77 @@ const assistantEntries = (
     const toolUseId = stringField(block, 'id');
     const name = stringField(block, 'name');
     if (block['type'] !== 'tool_use' || toolUseId === undefined || name === undefined) return [];
-    const input = capped(JSON.stringify(block['input'] ?? {}));
+    const rawInput = isRecord(block['input']) ? (block['input'] as Record<string, unknown>) : {};
+    const inputText = JSON.stringify(rawInput);
+    const classified = classifyToolCall({
+      toolUseId,
+      name,
+      rawInput,
+      inputText,
+      parentToolUseId,
+      startedAt: nowMs,
+    });
+    toolMeta?.set(toolUseId, { name, category: classified.category, rawInput });
+    if (classified.spawn && spawns) {
+      // Restored background shells from prior runtimes restore as stopped
+      const spawn: SpawnRecord =
+        history && classified.spawn.kind === 'shell'
+          ? { ...classified.spawn, status: 'stopped' }
+          : classified.spawn;
+      spawns.push(spawn);
+    }
     return [
       {
         _tag: 'toolCall',
         parentToolUseId,
         toolUseId,
         name,
-        input: input.text,
-        truncated: input.truncated,
+        input: inputText,
+        truncated: false,
+        category: classified.category,
+        summary: classified.summary,
+        startedAt: nowMs,
+        ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
       },
     ];
   });
 
-/** Tool results from a user message's content blocks. */
 const toolResultEntries = (
   content: unknown,
   parentToolUseId: string | null,
+  toolMeta?: ReadonlyMap<string, TrackedToolCallMeta>,
+  nowMs = Date.now(),
 ): ReadonlyArray<NonPromptEntry> =>
   blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
     const toolUseId = stringField(block, 'tool_use_id');
     if (block['type'] !== 'tool_result' || toolUseId === undefined) return [];
-    const result = capped(toolResultText(block));
+    const text = blockText(block);
+    const isError = block['is_error'] === true;
+    const meta = toolMeta?.get(toolUseId);
+    const detail = meta
+      ? extractToolResultDetail({
+          toolName: meta.name,
+          category: meta.category,
+          rawInput: meta.rawInput,
+          content: text,
+        })
+      : undefined;
     return [
       {
         _tag: 'toolResult',
         parentToolUseId,
         toolUseId,
-        content: result.text,
-        truncated: result.truncated,
-        isError: block['is_error'] === true,
+        content: text,
+        truncated: false,
+        isError,
+        ...(detail !== undefined ? { detail } : {}),
+        finishedAt: nowMs,
       },
     ];
   });
 
-/**
- * Whether a stored Claude user message is synthetic/meta rather than a real user turn:
- * `isMeta: true` or `is_meta: true` (the SDK's runtime field for `isMeta`, `isCompactSummary`, and
- * `isVisibleInTranscriptOnly`), `isCompactSummary: true`, `origin.kind === 'task-notification'`, or
- * text whose trimmed content starts with `<task-notification>`.
- */
 const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
-  const raw = message as unknown as Block;
+  const raw = message as unknown as UnknownRecord;
   if (raw['isMeta'] === true || raw['is_meta'] === true || raw['isCompactSummary'] === true) {
     return true;
   }
@@ -108,15 +131,12 @@ const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
   return text.trimStart().startsWith('<task-notification>');
 };
 
-/**
- * Stored user content: prompt text (marked with `isMeta`) and any tool results. Live user echoes
- * use `toolResultEntries` directly: `makeLiveWorker` emits prompts it sends.
- */
 const storedUserEntries = (
   message: SessionMessage,
   content: unknown,
   parentToolUseId: string | null,
-): ReadonlyArray<WorkerEntry> => {
+  toolMeta?: ReadonlyMap<string, TrackedToolCallMeta>,
+): ReadonlyArray<LiveSdkEntry> => {
   if (typeof content === 'string') {
     return [
       {
@@ -134,7 +154,7 @@ const storedUserEntries = (
       return value === undefined ? [] : [value];
     })
     .join('\n\n');
-  const prompt: ReadonlyArray<WorkerEntry> =
+  const prompt: ReadonlyArray<LiveSdkEntry> =
     text !== ''
       ? [
           {
@@ -145,7 +165,7 @@ const storedUserEntries = (
           },
         ]
       : [];
-  return [...prompt, ...toolResultEntries(content, parentToolUseId)];
+  return [...prompt, ...toolResultEntries(content, parentToolUseId, toolMeta)];
 };
 
 /**
@@ -156,16 +176,41 @@ const storedUserEntries = (
 export const frameEntries = (
   frame: SDKMessage,
   rateLimit: RateLimit | undefined,
-): ReadonlyArray<WorkerEntry> => {
+  options?: {
+    readonly toolMeta?: Map<string, TrackedToolCallMeta>;
+    readonly spawns?: SpawnRecord[];
+    readonly wasInterrupted?: boolean;
+    readonly nowMs?: number;
+  },
+): ReadonlyArray<LiveSdkEntry> => {
+  const nowMs = options?.nowMs ?? Date.now();
   switch (frame.type) {
     case 'assistant':
-      return assistantEntries(frame.message.content, frame.parent_tool_use_id, false);
+      return assistantEntries(
+        frame.message.content,
+        frame.parent_tool_use_id,
+        false,
+        options?.toolMeta,
+        options?.spawns,
+        nowMs,
+      );
     case 'user':
       return 'isReplay' in frame && frame.isReplay
         ? []
-        : toolResultEntries(frame.message.content, frame.parent_tool_use_id);
+        : toolResultEntries(
+            frame.message.content,
+            frame.parent_tool_use_id,
+            options?.toolMeta,
+            nowMs,
+          );
     case 'result':
-      return [{ _tag: 'turnEnd', parentToolUseId: null, ...turnOutcome(frame, rateLimit) }];
+      return [
+        {
+          _tag: 'turnEnd',
+          parentToolUseId: null,
+          ...turnOutcome(frame, rateLimit, options?.wasInterrupted),
+        },
+      ];
     case 'system':
       return frame.subtype === 'task_progress' && frame.summary !== undefined
         ? [{ _tag: 'status', parentToolUseId: frame.tool_use_id ?? null, text: frame.summary }]
@@ -175,25 +220,26 @@ export const frameEntries = (
   }
 };
 
-/** A stored message's entries, all with `parentToolUseId` (stored sessions record no results). */
-const storedEntries = (
+/** Stored messages mapped to `LiveSdkEntry`s (used for main chain and workflow agent drill-down). */
+export const storedMessageEntries = (
   messages: ReadonlyArray<SessionMessage>,
   parentToolUseId: string | null,
-): ReadonlyArray<WorkerEntry> =>
+  toolMeta?: Map<string, TrackedToolCallMeta>,
+  spawns?: SpawnRecord[],
+): ReadonlyArray<LiveSdkEntry> =>
   messages.flatMap((message) => {
     if (!isRecord(message.message)) return [];
     const content = message.message['content'];
     switch (message.type) {
       case 'assistant':
-        return assistantEntries(content, parentToolUseId, true);
+        return assistantEntries(content, parentToolUseId, true, toolMeta, spawns);
       case 'user':
-        return storedUserEntries(message, content, parentToolUseId);
+        return storedUserEntries(message, content, parentToolUseId, toolMeta);
       default:
         return [];
     }
   });
 
-/** Every tool call in stored messages, in order, with its name and its full result text. */
 const storedCalls = (messages: ReadonlyArray<SessionMessage>) => {
   const calls: Array<{ readonly toolUseId: string; readonly name: string }> = [];
   const results = new Map<string, string>();
@@ -207,7 +253,7 @@ const storedCalls = (messages: ReadonlyArray<SessionMessage>) => {
       }
       const answered = stringField(block, 'tool_use_id');
       if (block['type'] === 'tool_result' && answered !== undefined) {
-        results.set(answered, toolResultText(block));
+        results.set(answered, blockText(block));
       }
     }
   }
@@ -219,37 +265,59 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 /** The status under an unanswered `Agent` call whose subagent history could not be placed. */
 export const unplacedSubagent = "This subagent's history could not be placed in this session.";
 
-/** Where a list's entries live: the main chain (`null`), or a subagent by ID. */
 type Owner = string | null;
 
+const tagText = (text: string, tag: string) =>
+  new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(text)?.[1]?.trim();
+
 /**
- * A stored session as entries: the main chain, with each earlier subagent inserted right after the
- * tool call that started it (before that call's result) and its entries nested under that call.
- * No `turnEnd` is invented: stored sessions record no turn results.
- *
- * A subagent's starting call is found by the first rule that matches:
- * 1. the `parent_tool_use_id` its messages report, when that call is in the history (in the main
- *    chain or another subagent, so subagents started by subagents nest under their parent's call);
- * 2. the earliest `Agent` (or older `Task`) call whose result has a line starting with exactly
- *    `agentId: <id>` followed by whitespace or the end of the line. Other tools mention agent IDs
- *    too (`SendMessage` results carry them in JSON), so nothing looser is accepted.
- * A subagent matched by no rule, or whose calls lead back to itself, is left out: its call is not
- * in this history (it was on a branch a rewind abandoned, for one), so it is not part of it. Its
- * prompt and timing are not evidence of which branch it ran on, so nothing weaker places it. An
- * unanswered `Agent` call with no subagent placed under it gets a `status` line under it saying so,
- * so incomplete history is never shown as complete. (Claude Code records each subagent's starting
- * call in a sidecar the SDK reports as `parent_tool_use_id`, so rule 1 places a subagent whose
- * call was stopped before its result was recorded.)
- *
- * Consecutive thinking blocks of one agent are one stretch, so they show one marker.
+ * The final status of each background task the stored main chain was notified about, keyed by the
+ * tool use that started it. An interim notification (an agent still waiting on its own background
+ * work) is not final, and a later notification for the same tool use replaces an earlier one.
  */
-export const historyEntries = (
+const settledBackgroundTasks = (
+  messages: ReadonlyArray<SessionMessage>,
+): ReadonlyMap<string, SpawnRecord['status']> => {
+  const settled = new Map<string, SpawnRecord['status']>();
+  // A later notification may name only its task id, so remember which tool use started each task:
+  // from the launch result (`agentId: …`, `… with ID: …`) and from notifications that name both.
+  const toolUseOfTask = new Map<string, string>();
+  for (const message of messages) {
+    if (message.type !== 'user' || !isRecord(message.message)) continue;
+    const content = message.message['content'];
+    for (const block of blocksOf(content)) {
+      const answered = stringField(block, 'tool_use_id');
+      if (block['type'] !== 'tool_result' || answered === undefined) continue;
+      const launched = /(?:^agentId: |background with ID: )([\w-]+)/m.exec(blockText(block));
+      if (launched?.[1] !== undefined) toolUseOfTask.set(launched[1], answered);
+    }
+    const text = blockText({ content });
+    if (!text.includes('<task-notification>')) continue;
+    const taskId = tagText(text, 'task-id');
+    const named = tagText(text, 'tool-use-id');
+    if (named !== undefined && taskId !== undefined) toolUseOfTask.set(taskId, named);
+    const toolUseId = named ?? (taskId === undefined ? undefined : toolUseOfTask.get(taskId));
+    const status = tagText(text, 'status');
+    if (toolUseId === undefined || status === undefined) continue;
+    if (tagText(text, 'note')?.includes('background work of its own still running')) {
+      settled.delete(toolUseId);
+      continue;
+    }
+    settled.set(toolUseId, settledTaskStatus(status, tagText(text, 'summary')));
+  }
+  return settled;
+};
+
+export const historyWithSpawns = (
   mainMessages: ReadonlyArray<SessionMessage>,
   subagents: ReadonlyArray<{
     readonly agentId: string;
     readonly messages: ReadonlyArray<SessionMessage>;
   }>,
-): ReadonlyArray<WorkerEntry> => {
+): {
+  readonly history: ReadonlyArray<LiveSdkEntry>;
+  readonly spawns: ReadonlyArray<SpawnRecord>;
+} => {
   const lists: ReadonlyArray<{
     readonly owner: Owner;
     readonly messages: ReadonlyArray<SessionMessage>;
@@ -283,7 +351,6 @@ export const historyEntries = (
   const unanswered = calls.filter(
     (call) => (call.name === 'Agent' || call.name === 'Task') && call.result === undefined,
   );
-  // A subagent whose chain of starting calls leads back to itself cannot be placed.
   const inCycle = (agentId: string) => {
     const seen = new Set<Owner>();
     let owner: Owner | undefined = callOwner.get(anchors.get(agentId)!);
@@ -307,11 +374,14 @@ export const historyEntries = (
   );
   const messagesOf = new Map(subagents.map(({ agentId, messages }) => [agentId, messages]));
 
+  const toolMeta = new Map<string, TrackedToolCallMeta>();
+  const collectedSpawns: SpawnRecord[] = [];
+
   const render = (
     messages: ReadonlyArray<SessionMessage>,
     parentToolUseId: string | null,
-  ): ReadonlyArray<WorkerEntry> =>
-    storedEntries(messages, parentToolUseId).flatMap((entry) =>
+  ): ReadonlyArray<LiveSdkEntry> =>
+    storedMessageEntries(messages, parentToolUseId, toolMeta, collectedSpawns).flatMap((entry) =>
       entry._tag === 'toolCall'
         ? [
             entry,
@@ -331,5 +401,41 @@ export const historyEntries = (
         : [entry],
     );
 
-  return oneThinkingPerStretch(render(mainMessages, null));
+  const history = oneThinkingPerStretch(render(mainMessages, null));
+  // Mark completed spawns whose toolResult exists in history
+  const completedToolIds = new Set(
+    history
+      .filter((e): e is Extract<LiveSdkEntry, { _tag: 'toolResult' }> => e._tag === 'toolResult')
+      .map((e) => e.toolUseId),
+  );
+  const settled = settledBackgroundTasks(mainMessages);
+  const spawns = collectedSpawns
+    .filter((s) => s.kind !== 'workflow') // Workflows are restored with full disk state by restoreClaudeWorkflows
+    .map((s): SpawnRecord => {
+      const final = settled.get(s.id);
+      if (final !== undefined && (s.kind === 'shell' || s.kind === 'subagent')) {
+        return { ...s, status: final };
+      }
+      // A background agent or shell's tool result only says it launched. Without a final
+      // notification it was still working when its process went away, so it restores as stopped.
+      if (
+        s.kind === 'shell' ||
+        (s.kind === 'subagent' && toolMeta.get(s.id)?.rawInput['run_in_background'] === true)
+      ) {
+        return { ...s, status: 'stopped' };
+      }
+      return s.status === 'running' && completedToolIds.has(s.id)
+        ? { ...s, status: 'completed' }
+        : s;
+    });
+
+  return { history, spawns };
 };
+
+export const historyEntries = (
+  mainMessages: ReadonlyArray<SessionMessage>,
+  subagents: ReadonlyArray<{
+    readonly agentId: string;
+    readonly messages: ReadonlyArray<SessionMessage>;
+  }>,
+): ReadonlyArray<LiveSdkEntry> => historyWithSpawns(mainMessages, subagents).history;

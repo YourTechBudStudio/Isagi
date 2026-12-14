@@ -15,6 +15,7 @@ export const keys = {
     `command-log:${worktreeId}:${commandName}`,
   controlPlane: 'control-plane',
   clientSettings: 'client-settings',
+  quotas: 'quotas',
   workflowLive: 'workflow:live',
   workflowRun: (runId: number) => `workflow:run:${runId}`,
   workflowEvents: (runId: number) => `workflow:events:${runId}`,

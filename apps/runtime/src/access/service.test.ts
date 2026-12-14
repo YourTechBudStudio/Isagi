@@ -38,6 +38,8 @@ function accessLayer(
           server: { ...defaultRuntimeConfig.server, auth },
         }),
         acceptHarnessPolicy: () => Effect.die('access tests change no config'),
+        updateHarnessInterface: () => Effect.die('access tests change no config'),
+        updateClientSettings: () => Effect.die('access tests change no config'),
       }),
     ),
     Layer.provide(testUserShellLayer({ environment: options.environment ?? shellEnvironment })),

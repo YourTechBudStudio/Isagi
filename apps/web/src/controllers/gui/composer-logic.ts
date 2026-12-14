@@ -1,0 +1,62 @@
+/**
+ * The composer's decisions, apart from its markup: which send the button makes, what reaches the
+ * wire for it, where an effort sits on a model's scale, and how kept work reads in one line.
+ */
+import type { PromptDeliveryModeWire } from '@isagi/shared/contracts';
+
+import { chatScreenCopy } from '../../copy/index.js';
+
+export type SendMode = 'send' | 'steer' | 'queue' | 'skip';
+
+/** A pending approval, question or plan the user is being asked about. */
+export type WaitingKind = 'approval' | 'question' | 'plan';
+
+/**
+ * The send button's mode. A pending prompt makes it Skip & send; a busy agent takes a steer (or a
+ * queued message, holding ⌘/Ctrl, or always when the harness cannot steer); an idle one a send.
+ */
+export function sendMode(input: {
+  readonly waiting: WaitingKind | null;
+  readonly busy: boolean;
+  readonly supportsSteer: boolean;
+  readonly queueHeld: boolean;
+}): SendMode {
+  if (input.waiting !== null && input.waiting !== 'plan') return 'skip';
+  if (input.busy) return input.queueHeld || !input.supportsSteer ? 'queue' : 'steer';
+  return 'send';
+}
+
+/** The wire delivery for a mode; Skip lands in the turn it interrupts, so it steers when it can. */
+export function deliveryFor(
+  mode: SendMode,
+  supportsSteer: boolean,
+): { readonly delivery: PromptDeliveryModeWire; readonly skipActivePrompt: boolean } {
+  switch (mode) {
+    case 'send':
+      return { delivery: 'send', skipActivePrompt: false };
+    case 'steer':
+      return { delivery: 'steer', skipActivePrompt: false };
+    case 'queue':
+      return { delivery: 'queue', skipActivePrompt: false };
+    case 'skip':
+      return { delivery: supportsSteer ? 'steer' : 'queue', skipActivePrompt: true };
+  }
+}
+
+/** The three reasoning bars: how far up a model's own effort scale the pick sits. */
+export function effortBars(effort: string | null, efforts: readonly string[]): string {
+  if (effort === null || efforts.length === 0) return 'medium';
+  const index = efforts.indexOf(effort);
+  if (index < 0) return 'medium';
+  if (efforts.length >= 4 && index === efforts.length - 1) return 'max';
+  const position = efforts.length === 1 ? 1 : index / (efforts.length - 1);
+  return position < 0.34 ? 'low' : position < 0.67 ? 'medium' : 'high';
+}
+
+/** One line of kept work: the first line of text, quoted and clipped, then its image count. */
+export function keptPreview(skills: readonly string[], text: string, images: number): string {
+  const line = [...skills, text].join(' ').split('\n')[0]?.trim() ?? '';
+  const clipped = line.length > 72 ? `${line.slice(0, 72)}…` : line;
+  const media = images > 0 ? chatScreenCopy.kept.images(images) : '';
+  return [clipped && `“${clipped}”`, media].filter(Boolean).join(' · ');
+}

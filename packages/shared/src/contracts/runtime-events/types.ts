@@ -1,9 +1,11 @@
 import { Schema } from 'effect';
 
+import { appearanceThemeSchema, chatVerbositySchema } from '../client-settings/types.js';
 import { commandStatusSchema } from '../commands/types.js';
 import { sessionStatusSchema } from '../processes/types.js';
 import { nonEmptyString, positiveInteger } from '../scalars.js';
 import {
+  agentHarnessSchema,
   agentSessionStatusReasonSchema,
   sessionDiagnosticCodeSchema,
   terminalSessionStatusReasonSchema,
@@ -63,6 +65,8 @@ export const runtimeEventTypeSchema = Schema.Literals([
   'editor_context_changed',
   'workspace_changed',
   'focus_requested',
+  'quotas_changed',
+  'client_settings_changed',
 ]);
 
 export const runtimeEventInputTypeSchema = Schema.Literals([
@@ -248,6 +252,25 @@ export const focusRequestedEventSchema = Schema.Struct({
   }),
 });
 
+export const quotasChangedEventSchema = Schema.Struct({
+  id: nonEmptyString,
+  type: Schema.Literal('quotas_changed'),
+  occurredAt: nonEmptyString,
+  payload: Schema.Struct({
+    harnesses: Schema.Array(agentHarnessSchema),
+  }),
+});
+
+export const clientSettingsChangedEventSchema = Schema.Struct({
+  id: nonEmptyString,
+  type: Schema.Literal('client_settings_changed'),
+  occurredAt: nonEmptyString,
+  payload: Schema.Struct({
+    theme: appearanceThemeSchema,
+    chatVerbosity: chatVerbositySchema,
+  }),
+});
+
 export const runtimeEventSchema = Schema.Union([
   agentSessionChangedEventSchema,
   terminalSessionChangedEventSchema,
@@ -263,6 +286,8 @@ export const runtimeEventSchema = Schema.Union([
   editorContextChangedEventSchema,
   workspaceChangedEventSchema,
   focusRequestedEventSchema,
+  quotasChangedEventSchema,
+  clientSettingsChangedEventSchema,
 ]);
 
 export type AttentionState = typeof attentionStateSchema.Type;
@@ -288,3 +313,5 @@ export type DurableSessionDeletedEvent = typeof durableSessionDeletedEventSchema
 export type EditorContextChangedEvent = typeof editorContextChangedEventSchema.Type;
 export type WorkspaceChangedEvent = typeof workspaceChangedEventSchema.Type;
 export type FocusRequestedEvent = typeof focusRequestedEventSchema.Type;
+export type QuotasChangedEvent = typeof quotasChangedEventSchema.Type;
+export type ClientSettingsChangedEvent = typeof clientSettingsChangedEventSchema.Type;

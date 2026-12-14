@@ -390,18 +390,29 @@ export async function installFakeRuntime(): Promise<FluidcastRuntimeControls> {
       if (outcome.kind === 'handoff_failure') {
         interactions.set(agentSessionId, {
           mode: 'fluidcast_failed',
+          returnInterface: 'terminal',
           generation,
           failure: outcome.failure,
         });
         return handoffFailureResponse(outcome.failure);
       }
       if (body.mode === 'terminal') {
-        interactions.set(agentSessionId, { mode: 'terminal', generation, fluidcast: 'available' });
+        interactions.set(agentSessionId, {
+          mode: 'terminal',
+          generation,
+          fluidcast: 'available',
+          guiSupported: false,
+        });
         return success({ mode: 'terminal', fluidcastSessionId: null });
       }
       const fluidcastSessionId = `fc-session-${nextSessionNumber++}`;
       sessions.set(fluidcastSessionId, await buildHarnessSession());
-      interactions.set(agentSessionId, { mode: 'fluidcast', generation, fluidcastSessionId });
+      interactions.set(agentSessionId, {
+        mode: 'fluidcast',
+        generation,
+        fluidcastSessionId,
+        returnInterface: 'terminal',
+      });
       return success({ mode: 'fluidcast', fluidcastSessionId });
     }
 
@@ -482,12 +493,29 @@ const agentIdOf = (paneId: number) => paneId + 100;
 function seededInteractions(): Array<readonly [number, AgentSessionInteraction]> {
   const failed = (handoff: FluidcastHandoffFailure): AgentSessionInteraction => ({
     mode: 'fluidcast_failed',
+    returnInterface: 'terminal',
     generation: 2,
     failure: handoff,
   });
   return [
-    [agentIdOf(PANE_A), { mode: 'fluidcast', generation: 1, fluidcastSessionId: SESSION_A }],
-    [agentIdOf(PANE_B), { mode: 'fluidcast', generation: 1, fluidcastSessionId: SESSION_B }],
+    [
+      agentIdOf(PANE_A),
+      {
+        mode: 'fluidcast',
+        generation: 1,
+        fluidcastSessionId: SESSION_A,
+        returnInterface: 'terminal',
+      },
+    ],
+    [
+      agentIdOf(PANE_B),
+      {
+        mode: 'fluidcast',
+        generation: 1,
+        fluidcastSessionId: SESSION_B,
+        returnInterface: 'terminal',
+      },
+    ],
     [
       agentIdOf(STOP_FAILED_PANE),
       failed({ code: 'terminal_stop_failed', diagnostic: 'PTY kill error (ptyProcess=30): Error' }),
@@ -504,7 +532,10 @@ function seededInteractions(): Array<readonly [number, AgentSessionInteraction]>
       agentIdOf(PREPARATION_FAILED_PANE),
       failed({ code: 'fluidcast_preparation_failed', diagnostic: 'Error' }),
     ],
-    [agentIdOf(TERMINAL_PANE), { mode: 'terminal', generation: 0, fluidcast: 'available' }],
+    [
+      agentIdOf(TERMINAL_PANE),
+      { mode: 'terminal', generation: 0, fluidcast: 'available', guiSupported: false },
+    ],
   ];
 }
 

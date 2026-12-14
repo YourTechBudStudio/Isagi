@@ -11,7 +11,7 @@ Read only the references the task needs; links are relative to the file they app
 
 | What | Path | Takes effect |
 | --- | --- | --- |
-| Global config | `{{DATA_ROOT}}/config.yaml` (may not exist yet; create it) | Restart Isagi |
+| Global config | `{{DATA_ROOT}}/config.yaml` (may not exist yet; create it) | Live for `appearance`, `chat`, and `harnesses`; restart Isagi for `fluidcast`, `server`, `terminal`, `pty`, and `workflows` |
 | Global workflows | `{{DATA_ROOT}}/workflows/<key>/` | Next listing or launch |
 | `isagi` CLI fallback | `{{DATA_ROOT}}/tools/isagi-cli/<version>/bin/isagi` | — |
 | Worktree setup hooks | `<project root>/.isagi/config.yaml`, `worktrees.hooks` | Next worktree creation |
@@ -26,7 +26,7 @@ The project root is the project's main checkout; from inside an Isagi worktree, 
 
 | Task | Read |
 | --- | --- |
-| Theme (`appearance`), terminal history and cache (`terminal`), PTY backend (`pty`), harness enablement and Docs installation (`harnesses`), listen address and port (`server`) | The [global schema](references/config-global.schema.ts); edit that section of the global config |
+| Theme (`appearance`), chat UI settings (`chat`), harness policy, interface and approval mode (`harnesses`), terminal history and cache (`terminal`), PTY backend (`pty`), listen address and port (`server`) | The [global schema](references/config-global.schema.ts); edit that section of the global config |
 | Fluidcast voice mode (`fluidcast`): providers, local model servers, speech, summary model, history compaction | [Fluidcast](references/config-fluidcast.md) |
 | Copying `.env` files, linking or installing into new worktrees (`worktrees.hooks`) | [Worktree setup](references/config-worktree-setup.md) |
 | Named commands, fixed or allocated ports, URLs, start/stop automation (`commands`) | [Commands](references/config-commands.md) |
@@ -51,7 +51,7 @@ The project root is the project's main checkout; from inside an Isagi worktree, 
 | Read what a run did, wait for it, advance user waits, or control/dismiss it (`isagi workflows runs wait\|advance\|dismiss`) | [CLI investigation](references/cli-investigate-runs.md) |
 | Launch a run from the CLI (`isagi workflows runs launch`), or rebuild a checkpoint in a new worktree and launch there | [CLI reconstruction](references/cli-reconstruct-and-launch.md) |
 | Operate workspace, projects, worktrees, setup trust, commands and logs, surfaces, and agent/terminal panes in the background, or bring a surface or pane into focus in the app (`isagi workspace\|projects\|worktrees\|commands\|surfaces\|panes`) | [CLI workspace and layout](references/cli-workspace-and-layout.md) |
-| Find which agents are waiting on the user or working, and inspect, prompt, await, read, interrupt, restart, or switch an interactive agent to or from Fluidcast (`isagi agents list\|status\|send\|wait\|reply\|history\|interrupt\|mode`) | [CLI agent sessions](references/cli-agent-sessions.md) |
+| Find which agents are waiting on the user or working, and inspect, prompt, await, read, interrupt, restart, or switch an interactive agent between terminal, GUI chat, and Fluidcast (`isagi agents list\|status\|send\|wait\|reply\|history\|interrupt\|mode`) | [CLI agent sessions](references/cli-agent-sessions.md) |
 | Run a runtime yourself (`isagi serve`): address, port, data directory, which setting wins; remote access and login (`server.auth`, `auth_required`) | [CLI serve](references/cli-serve.md) |
 
 Report a request as unsupported when neither the schemas, the SDK nor these references support it; do not infer support from this index alone.

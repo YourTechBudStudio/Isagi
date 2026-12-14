@@ -1,0 +1,540 @@
+import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import { Clock, Effect, Schema, Stream } from 'effect';
+import type { FastifyInstance } from 'fastify';
+
+import {
+  guiBinaryUploadEndpoints,
+  guiContentEndpoints,
+  guiEndpoints,
+  guiEventStreamEndpoints,
+  liveSdkObservationSchema,
+} from '@isagi/shared/contracts';
+
+import { AgentSessionService, sessionLaunchRejection } from '../../environment/index.js';
+import type {
+  LiveSdkObservation,
+  LiveSdkSession,
+  ResolvedAttachment,
+} from '../../harnesses/index.js';
+import {
+  registerApiEndpoint,
+  registerBinaryUploadEndpoint,
+  registerContentEndpoint,
+  registerEventStreamEndpoint,
+  type RouteRuntime,
+} from '../../platform/http/index.js';
+import { DataDirectory } from '../../platform/persistence/index.js';
+import {
+  openGuiAttachmentContent,
+  resolveGuiAttachment,
+  saveGuiAttachment,
+} from './attachments.js';
+
+type GuiRouteServices = AgentSessionService | DataDirectory;
+
+const nowIso = Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis).toISOString());
+
+export function registerGuiRoutes(
+  fastify: FastifyInstance,
+  runtime: RouteRuntime<GuiRouteServices>,
+) {
+  registerApiEndpoint(fastify, runtime, guiEndpoints.open, (request) =>
+    AgentSessionService.use((agents) =>
+      agents.openGuiSession({
+        agentSessionId: request.params.agentSessionId,
+        relaunchFaulted: request.body.relaunchFaulted ?? false,
+      }),
+    ).pipe(
+      Effect.catchTags({
+        AgentSessionError: (error) => {
+          switch (error.code) {
+            case 'session_not_found':
+            case 'session_not_placed':
+              return request.reject({
+                code: 'agent_session_not_found',
+                status: 404,
+                message: error.message,
+              });
+            case 'session_deleting':
+              return request.reject({
+                code: 'agent_session_deleting',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_mode_required':
+              return request.reject({
+                code: 'gui_mode_required',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_session_faulted':
+              return request.reject({
+                code: 'gui_session_faulted',
+                status: 409,
+                message: error.message,
+                ...(error.fault !== undefined ? { data: error.fault } : {}),
+              });
+            case 'harness_metadata_missing':
+            case 'harness_metadata_invalid':
+              return request.reject({
+                code: 'gui_session_unreadable',
+                status: 422,
+                message: error.message,
+              });
+            default:
+              return Effect.die(error);
+          }
+        },
+        HarnessLaunchBlocked: (blocked) => request.reject(sessionLaunchRejection(blocked)),
+        WorkerSetupError: (error) =>
+          request.reject({
+            code: 'gui_session_unreadable',
+            status: 422,
+            message: `GUI session could not be attached: ${error.reason}.`,
+          }),
+        HarnessAdapterError: (error) =>
+          request.reject({
+            code: 'gui_session_start_failed',
+            status: 500,
+            message: error.message,
+          }),
+      }),
+    ),
+  );
+
+  // Pure read SSE: never spawns a process or acquires ProcessTokens.
+  registerEventStreamEndpoint(fastify, runtime, guiEventStreamEndpoints.events, (request) =>
+    Effect.map(
+      requireLiveGuiSession(request.params.agentSessionId, request.reject),
+      guiObservationStream,
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.send, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      const attachmentIds = request.body.attachmentIds ?? [];
+      if (
+        request.body.prompt.trim().length === 0 &&
+        request.body.modifiers.length === 0 &&
+        attachmentIds.length === 0
+      ) {
+        return yield* request.reject({
+          code: 'invalid_prompt_input',
+          status: 400,
+          message: 'Prompt text, modifiers, or attachments must be provided.',
+          data: { reason: 'empty_input' },
+        });
+      }
+      if (request.body.delivery === 'steer') {
+        const capabilities = yield* hosted.capabilities;
+        if (!capabilities.supportsSteer) {
+          return yield* request.reject({
+            code: 'steer_unsupported',
+            status: 409,
+            message: `Harness ${hosted.harness} does not support steering.`,
+          });
+        }
+      }
+      const dataRoot = (yield* DataDirectory).paths.root;
+      const attachments: ResolvedAttachment[] = [];
+      for (const attachmentId of attachmentIds) {
+        const resolved = yield* resolveGuiAttachment({
+          dataRoot,
+          agentSessionId: request.params.agentSessionId,
+          attachmentId,
+        }).pipe(
+          Effect.catchTag('GuiAttachmentError', (error) =>
+            request.reject({
+              code: 'invalid_attachment',
+              status: 400,
+              message: error.message,
+            }),
+          ),
+        );
+        attachments.push(resolved);
+      }
+      return yield* hosted
+        .send({
+          id: request.body.id,
+          prompt: request.body.prompt,
+          modifiers: request.body.modifiers,
+          attachments,
+          delivery: request.body.delivery,
+          skipActivePrompt: request.body.skipActivePrompt,
+        })
+        .pipe(
+          Effect.catch((fault: ToolFault) =>
+            request.reject({
+              code: 'gui_action_failed',
+              status: 500,
+              message: `Sending message failed: ${fault.reason}.`,
+            }),
+          ),
+        );
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.interrupt, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      yield* hosted.interrupt.pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Interrupting GUI session failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      return { interruptedAt: yield* nowIso };
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.respond, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      const snapshot = yield* hosted.snapshot.pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Reading GUI snapshot failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      if (snapshot.activeInteraction?.requestId !== request.params.requestId) {
+        return yield* request.reject({
+          code: 'interaction_not_found',
+          status: 404,
+          message: `Interaction ${request.params.requestId} is not active.`,
+        });
+      }
+      if (snapshot.activeInteraction.kind !== request.body.kind) {
+        return yield* request.reject({
+          code: 'invalid_interaction_response',
+          status: 400,
+          message: `Expected a ${snapshot.activeInteraction.kind} response, got ${request.body.kind}.`,
+        });
+      }
+      yield* hosted.respondToPrompt(request.params.requestId, request.body).pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Responding to interaction failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      return { resolvedAt: yield* nowIso };
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.updateSettings, (request) =>
+    Effect.gen(function* () {
+      const { model, effort, approvalMode, plan } = request.body;
+      if (
+        model === undefined &&
+        effort === undefined &&
+        approvalMode === undefined &&
+        plan === undefined
+      ) {
+        return yield* request.reject({
+          code: 'invalid_gui_setting',
+          status: 400,
+          message: 'At least one setting field must be provided.',
+        });
+      }
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      const capabilities = yield* hosted.capabilities;
+      if (approvalMode !== undefined) {
+        const entry = capabilities.approvalModes.find((candidate) => candidate.id === approvalMode);
+        if (!entry || !entry.available) {
+          return yield* request.reject({
+            code: 'approval_mode_unavailable',
+            status: 409,
+            message:
+              entry?.disabledReason ??
+              `Approval mode ${approvalMode} is not available for ${hosted.harness}.`,
+          });
+        }
+      }
+      if (plan !== undefined && !capabilities.plan.supported) {
+        return yield* request.reject({
+          code: 'plan_unsupported',
+          status: 409,
+          message: `Plan mode is not supported for ${hosted.harness}.`,
+        });
+      }
+      const mapFault = (fault: ToolFault) =>
+        request.reject({
+          code: 'gui_action_failed',
+          status: 500,
+          message: `Updating GUI settings failed: ${fault.reason}.`,
+        });
+      if (model !== undefined) yield* hosted.setModel(model).pipe(Effect.catch(mapFault));
+      if (effort !== undefined) yield* hosted.setEffort(effort).pipe(Effect.catch(mapFault));
+      if (approvalMode !== undefined)
+        yield* hosted.setApprovalMode(approvalMode).pipe(Effect.catch(mapFault));
+      if (plan !== undefined) yield* hosted.setPlan(plan).pipe(Effect.catch(mapFault));
+      const snapshot = yield* hosted.snapshot.pipe(Effect.catch(mapFault));
+      return { settings: snapshot.settings };
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.messageSubagent, (request) =>
+    Effect.gen(function* () {
+      if (request.body.text.trim().length === 0) {
+        return yield* request.reject({
+          code: 'invalid_prompt_input',
+          status: 400,
+          message: 'Sub-agent message text must not be empty.',
+          data: { reason: 'empty_input' },
+        });
+      }
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      const snapshot = yield* hosted.snapshot.pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Reading GUI snapshot failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      const spawn = snapshot.spawns.find((candidate) => candidate.id === request.params.spawnId);
+      if (!spawn) {
+        return yield* request.reject({
+          code: 'spawn_not_found',
+          status: 404,
+          message: `Spawn ${request.params.spawnId} was not found.`,
+        });
+      }
+      if (!spawn.canReply) {
+        return yield* request.reject({
+          code: 'spawn_action_unsupported',
+          status: 409,
+          message: `Spawn ${request.params.spawnId} does not support replies.`,
+        });
+      }
+      yield* hosted.messageSubagent(request.params.spawnId, request.body.text).pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Messaging sub-agent failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      return { sentAt: yield* nowIso };
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.stopSpawn, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      const snapshot = yield* hosted.snapshot.pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Reading GUI snapshot failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      const spawn = snapshot.spawns.find((candidate) => candidate.id === request.params.spawnId);
+      if (!spawn) {
+        return yield* request.reject({
+          code: 'spawn_not_found',
+          status: 404,
+          message: `Spawn ${request.params.spawnId} was not found.`,
+        });
+      }
+      if (!spawn.canStop) {
+        return yield* request.reject({
+          code: 'spawn_action_unsupported',
+          status: 409,
+          message: `Spawn ${request.params.spawnId} cannot be stopped.`,
+        });
+      }
+      yield* hosted.stopSpawn(request.params.spawnId).pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Stopping spawn failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      return { stoppedAt: yield* nowIso };
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.workflowAgentTranscript, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      const snapshot = yield* hosted.snapshot.pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Reading GUI snapshot failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      const spawn = snapshot.spawns.find((candidate) => candidate.id === request.params.spawnId);
+      if (!spawn) {
+        return yield* request.reject({
+          code: 'spawn_not_found',
+          status: 404,
+          message: `Spawn ${request.params.spawnId} was not found.`,
+        });
+      }
+      const entries = yield* hosted
+        .readWorkflowAgentTranscript(request.params.spawnId, request.params.agentId)
+        .pipe(
+          Effect.catch((fault: ToolFault) =>
+            request.reject({
+              code: 'gui_action_failed',
+              status: 500,
+              message: `Reading workflow agent transcript failed: ${fault.reason}.`,
+            }),
+          ),
+        );
+      return { entries: [...entries] };
+    }),
+  );
+
+  registerBinaryUploadEndpoint(
+    fastify,
+    runtime,
+    guiBinaryUploadEndpoints.uploadAttachment,
+    (request) =>
+      Effect.gen(function* () {
+        const agents = yield* AgentSessionService;
+        yield* agents.get(request.params.agentSessionId).pipe(
+          Effect.catchTag('AgentSessionError', (error) =>
+            error.code === 'session_not_found'
+              ? request.reject({
+                  code: 'agent_session_not_found',
+                  status: 404,
+                  message: error.message,
+                })
+              : Effect.die(error),
+          ),
+          Effect.catchTag('DatabaseError', (error) => Effect.die(error)),
+        );
+        const dataRoot = (yield* DataDirectory).paths.root;
+        return yield* saveGuiAttachment({
+          dataRoot,
+          agentSessionId: request.params.agentSessionId,
+          bytes: request.body,
+          mediaType: request.mediaType,
+          filename: request.query.filename,
+        }).pipe(
+          Effect.catchTag('GuiAttachmentError', (error) =>
+            error.code === 'invalid_attachment'
+              ? request.reject({
+                  code: 'invalid_attachment',
+                  status: 400,
+                  message: error.message,
+                })
+              : request.reject({
+                  code: 'attachment_write_failed',
+                  status: 500,
+                  message: error.message,
+                }),
+          ),
+        );
+      }),
+  );
+
+  registerContentEndpoint(fastify, runtime, guiContentEndpoints.attachment, (request) =>
+    Effect.gen(function* () {
+      const dataRoot = (yield* DataDirectory).paths.root;
+      const content = yield* openGuiAttachmentContent({
+        dataRoot,
+        agentSessionId: request.params.agentSessionId,
+        attachmentId: request.params.attachmentId,
+      }).pipe(
+        Effect.catchTag('GuiAttachmentError', (error) =>
+          request.reject({
+            code: 'attachment_not_found',
+            status: 404,
+            message: error.message,
+          }),
+        ),
+      );
+      return {
+        ...content,
+        cacheControl: 'private, max-age=3600, immutable',
+        noSniff: true,
+      };
+    }),
+  );
+}
+
+/**
+ * Streams `LiveSdkObservation` frames encoded for SSE. If the session faults mid-stream and did
+ * not already emit a terminal `SessionFaulted` frame, emits one before closing cleanly.
+ */
+function guiObservationStream(session: LiveSdkSession): Stream.Stream<unknown> {
+  const encode = Schema.encodeUnknownEffect(liveSdkObservationSchema);
+  let sawSessionFaulted = false;
+  return session.observe.pipe(
+    Stream.tap((frame: LiveSdkObservation) =>
+      Effect.sync(() => {
+        if (frame._tag === 'SessionFaulted') sawSessionFaulted = true;
+      }),
+    ),
+    Stream.catch((fault: ToolFault) =>
+      sawSessionFaulted
+        ? Stream.empty
+        : Stream.make({
+            _tag: 'SessionFaulted' as const,
+            code: fault.reason,
+            diagnostic: fault.reason,
+          } satisfies LiveSdkObservation),
+    ),
+    Stream.mapEffect((frame) => Effect.orDie(encode(frame))),
+  );
+}
+
+function requireLiveGuiSession<E>(
+  agentSessionId: number,
+  reject: (
+    rejection:
+      | { readonly code: 'agent_session_not_found'; readonly status: 404; readonly message: string }
+      | { readonly code: 'gui_mode_required'; readonly status: 409; readonly message: string }
+      | { readonly code: 'gui_session_not_live'; readonly status: 409; readonly message: string }
+      | {
+          readonly code: 'gui_session_faulted';
+          readonly status: 409;
+          readonly message: string;
+          readonly data?: { readonly code: string; readonly detail: string };
+        },
+  ) => Effect.Effect<never, E>,
+): Effect.Effect<LiveSdkSession, E, AgentSessionService> {
+  return AgentSessionService.use((agents) => agents.requireGuiSession(agentSessionId)).pipe(
+    Effect.catchTag('AgentSessionError', (error) => {
+      switch (error.code) {
+        case 'session_not_found':
+          return reject({ code: 'agent_session_not_found', status: 404, message: error.message });
+        case 'gui_mode_required':
+          return reject({ code: 'gui_mode_required', status: 409, message: error.message });
+        case 'gui_session_not_live':
+          return reject({ code: 'gui_session_not_live', status: 409, message: error.message });
+        case 'gui_session_faulted':
+          return reject({
+            code: 'gui_session_faulted',
+            status: 409,
+            message: error.message,
+            ...(error.fault !== undefined ? { data: error.fault } : {}),
+          });
+        default:
+          return Effect.die(error);
+      }
+    }),
+    Effect.catchTag('DatabaseError', (error) => Effect.die(error)),
+  );
+}

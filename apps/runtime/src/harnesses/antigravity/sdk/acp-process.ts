@@ -8,6 +8,7 @@
  */
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import process from 'node:process';
 import { createInterface } from 'node:readline';
 
 import { Data, Deferred, Effect, Option, Stream, type Scope } from 'effect';
@@ -62,16 +63,34 @@ export interface AcpProcessOptions {
 
 export const acpExitWaitMs = 3000;
 
+function terminateGroup(child: ChildProcess): void {
+  const pid = child.pid;
+  if (process.platform !== 'win32' && pid !== undefined && pid > 0) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+    }
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+    throw error;
+  }
+}
+
 /**
- * Closes stdin, which asks agy to stop, then waits up to `exitWaitMs` for the exit; after that, `SIGTERM` and no
- * further wait. Never `SIGKILL`.
+ * Closes stdin, which asks agy to stop, then waits up to `exitWaitMs` for the exit; after that, `-pid` `SIGTERM`
+ * (swallowing `ESRCH`) and no further wait. Never `SIGKILL`.
  */
 const stop = (child: ChildProcess, exited: Deferred.Deferred<AcpProcessExit>, exitWaitMs: number) =>
   Effect.gen(function* () {
     if (yield* Deferred.isDone(exited)) return;
     child.stdin?.end();
     const exit = yield* Effect.timeoutOption(Deferred.await(exited), exitWaitMs);
-    if (Option.isNone(exit)) child.kill('SIGTERM');
+    if (Option.isNone(exit)) terminateGroup(child);
   });
 
 const start = (options: AcpProcessOptions, launch: AcpLaunch) =>
@@ -86,6 +105,7 @@ const start = (options: AcpProcessOptions, launch: AcpLaunch) =>
         env: options.environment,
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         stdio: ['pipe', 'pipe', 'ignore'],
+        detached: process.platform !== 'win32',
       });
     } catch (cause) {
       return resume(Effect.fail(spawnFailed(launch.command, cause)));

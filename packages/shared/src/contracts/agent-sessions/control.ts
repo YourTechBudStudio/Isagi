@@ -64,6 +64,7 @@ export const agentSessionStatusQuerySchema = Schema.Struct({
  */
 export const agentSessionControllerModeSchema = Schema.Literals([
   'terminal',
+  'gui',
   'fluidcast',
   'fluidcast_failed',
 ]);

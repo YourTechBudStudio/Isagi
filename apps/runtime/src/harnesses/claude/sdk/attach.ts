@@ -8,16 +8,21 @@ import type {
   getSubagentMessages,
   listSubagents,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { WorkerEntry } from '@yourtechbudstudio/fluidcast-tool-agent';
 import { Effect } from 'effect';
 
-import { WorkerSetupError } from '../../sdk/index.js';
-import { historyEntries } from './transcript.js';
+import { WorkerSetupError, type LiveSdkEntry, type SpawnRecord } from '../../drivers/sdk/index.js';
+import { historyWithSpawns } from './transcript.js';
+import {
+  restoreClaudeWorkflowSpawnsWithMeta,
+  type RestoredWorkflowMeta,
+} from './workflow-tracker.js';
 
-/** A stored Claude Code session's recorded directory and normalized history. */
+/** A stored Claude Code session's recorded directory, normalized history, and restored spawns. */
 export interface AttachedClaudeSession {
   readonly cwd: string;
-  readonly history: ReadonlyArray<WorkerEntry>;
+  readonly history: ReadonlyArray<LiveSdkEntry>;
+  readonly spawns: ReadonlyArray<SpawnRecord>;
+  readonly workflowMeta: ReadonlyArray<RestoredWorkflowMeta>;
 }
 
 /** The SDK's session readers. */
@@ -29,11 +34,12 @@ export interface SessionStore {
 }
 
 /**
- * Checks a session exists and reads its directory (its recorded one, else `cwd`) and its history,
- * with each earlier subagent nested under its starting call. Spawns nothing.
+ * Checks a session exists and reads its directory (its recorded one, else `cwd`), its history
+ * (with each earlier subagent nested under its starting call), and restored spawns/workflows.
+ * Spawns nothing.
  */
 export const attachWith =
-  (store: SessionStore, cwd: string) =>
+  (store: SessionStore, cwd: string, environment?: NodeJS.ProcessEnv) =>
   (sessionId: string): Effect.Effect<AttachedClaudeSession, WorkerSetupError> =>
     Effect.gen(function* () {
       const read = <A>(promise: () => Promise<A>) =>
@@ -55,5 +61,17 @@ export const attachWith =
           Effect.map((messages) => ({ agentId, messages })),
         ),
       );
-      return { cwd: dir, history: historyEntries(main, subagents) };
+      const { history, spawns } = historyWithSpawns(main, subagents);
+      const workflows = restoreClaudeWorkflowSpawnsWithMeta({
+        sessionId,
+        cwd: dir,
+        mainMessages: main,
+        environment,
+      });
+      return {
+        cwd: dir,
+        history,
+        spawns: [...spawns, ...workflows.spawns],
+        workflowMeta: workflows.meta,
+      };
     });
