@@ -13,6 +13,7 @@ import {
   type Cause,
   Context,
   Data,
+  Duration,
   Effect,
   Layer,
   Queue,
@@ -146,9 +147,11 @@ const make = Effect.gen(function* () {
   const directory = yield* DataDirectory;
   const events = yield* InternalEvents;
   const path = globalConfigPath(directory.paths.root);
-  const { config: initial, digest: initialDigest, warnings } = yield* readOrCreateRuntimeConfig(
-    path,
-  );
+  const {
+    config: initial,
+    digest: initialDigest,
+    warnings,
+  } = yield* readOrCreateRuntimeConfig(path);
   yield* logConfigWarnings(warnings);
   const state = yield* Ref.make(initial);
   const lastDigest = yield* Ref.make(initialDigest);
@@ -178,7 +181,11 @@ const make = Effect.gen(function* () {
         return;
       }
       const value = parsed.value;
-      if (value !== null && value !== undefined && (typeof value !== 'object' || Array.isArray(value))) {
+      if (
+        value !== null &&
+        value !== undefined &&
+        (typeof value !== 'object' || Array.isArray(value))
+      ) {
         yield* Effect.logWarning('config.yaml edit ignored because root is not a mapping').pipe(
           Effect.annotateLogs({ path }),
         );
@@ -275,23 +282,22 @@ const make = Effect.gen(function* () {
   const reloadQueue = yield* Queue.unbounded<void, Cause.Done>();
   const configDir = dirname(path);
   const configFile = basename(path);
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
   let watcher: FSWatcher | null = null;
 
+  // Every watcher event restarts the window; one reload runs once the directory has been quiet for WATCH_DEBOUNCE_MS.
+  // Ending the queue flushes a pending event, so `closed` keeps shutdown from reloading.
   yield* Stream.fromQueue(reloadQueue).pipe(
-    Stream.runForEach(() => reloadLiveSafeKeysFromDisk),
+    Stream.debounce(Duration.millis(WATCH_DEBOUNCE_MS)),
+    Stream.runForEach(() =>
+      Effect.suspend(() => (closed ? Effect.void : reloadLiveSafeKeysFromDisk)),
+    ),
     Effect.forkIn(scope),
   );
 
   const scheduleReload = () => {
     if (closed) return;
-    if (debounceTimer !== null) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      debounceTimer = null;
-      if (closed) return;
-      Queue.offerUnsafe(reloadQueue, undefined);
-    }, WATCH_DEBOUNCE_MS);
+    Queue.offerUnsafe(reloadQueue, undefined);
   };
 
   try {
@@ -321,10 +327,6 @@ const make = Effect.gen(function* () {
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       closed = true;
-      if (debounceTimer !== null) {
-        clearTimeout(debounceTimer);
-        debounceTimer = null;
-      }
       if (watcher !== null) {
         try {
           watcher.close();
@@ -390,7 +392,12 @@ const make = Effect.gen(function* () {
       const bytes = yield* readBytes(path);
       const sourceIdentity = identity(bytes);
       const document = yield* parseDocumentOnly(path, bytes);
-      yield* setYamlPath(document, ['harnesses', input.harness, 'interface'], input.interface, path);
+      yield* setYamlPath(
+        document,
+        ['harnesses', input.harness, 'interface'],
+        input.interface,
+        path,
+      );
       const nextBytes = document.toString();
       const latest = yield* readBytes(path);
       if (identity(latest) !== sourceIdentity) {

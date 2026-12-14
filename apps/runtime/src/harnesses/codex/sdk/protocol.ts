@@ -263,7 +263,9 @@ export const frameOf = (method: string, params: unknown): Frame | undefined => {
   switch (method) {
     case 'turn/started': {
       const turn = decodeTurn(params);
-      return turn && { _tag: 'TurnStarted', threadId: turn.threadId, turnId: turn.turn.id ?? undefined };
+      return (
+        turn && { _tag: 'TurnStarted', threadId: turn.threadId, turnId: turn.turn.id ?? undefined }
+      );
     }
     case 'turn/completed': {
       const turn = decodeTurn(params);
@@ -385,7 +387,9 @@ export const ThreadReadResponse = Schema.Struct({
 
 /** `thread/turns/list` response: one page of turns, oldest first when asked `asc`. Items: `itemOf`. */
 export const TurnsPage = Schema.Struct({
-  data: Schema.Array(Schema.Struct({ id: maybe(Schema.String), items: Schema.Array(Schema.Unknown) })),
+  data: Schema.Array(
+    Schema.Struct({ id: maybe(Schema.String), items: Schema.Array(Schema.Unknown) }),
+  ),
   nextCursor: maybe(Schema.String),
 });
 

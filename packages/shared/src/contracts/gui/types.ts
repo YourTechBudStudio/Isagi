@@ -344,6 +344,41 @@ export const interactionResponseSchema = Schema.Union([
   }),
 ]);
 
+export const interactionKindSchema = Schema.Literals(['approval', 'question', 'plan']);
+export const interactionOutcomeSchema = Schema.Literals([
+  'answered',
+  'approved',
+  'denied',
+  'cancelled',
+  'skipped',
+  'aborted',
+  'revised',
+]);
+
+/**
+ * A note the transcript shows between history entries, kept by the runtime so a reconnect's
+ * `Snapshot` and a relaunched session (after a controller switch or a runtime restart) show what
+ * the user saw live. `anchor` is the number of `history` entries it follows. A relaunched session
+ * re-places the notes of its native session against the restored history, so there `anchor` is
+ * best effort: a note whose entry the restored history no longer has follows the note before it.
+ */
+export const transcriptMarkerSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('interactionResolved'),
+    id: Schema.String,
+    anchor: nonNegativeInteger,
+    interaction: interactionKindSchema,
+    outcome: interactionOutcomeSchema,
+    summary: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('planApproved'),
+    id: Schema.String,
+    anchor: nonNegativeInteger,
+    plan: approvedPlanSchema,
+  }),
+]);
+
 export const liveSdkSnapshotSchema = Schema.Struct({
   _tag: Schema.Literal('Snapshot'),
   sessionId: Schema.NullOr(Schema.String),
@@ -362,6 +397,7 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   cacheHitRate: Schema.NullOr(Schema.Number),
   thinkingStartedAt: Schema.NullOr(Schema.Number),
   approvedPlan: Schema.NullOr(approvedPlanSchema),
+  markers: Schema.Array(transcriptMarkerSchema),
 });
 
 export const liveSdkEventSchema = Schema.Union([
@@ -399,16 +435,8 @@ export const liveSdkEventSchema = Schema.Union([
   Schema.Struct({
     _tag: Schema.Literal('InteractionResolved'),
     requestId: Schema.String,
-    kind: Schema.Literals(['approval', 'question', 'plan']),
-    outcome: Schema.Literals([
-      'answered',
-      'approved',
-      'denied',
-      'cancelled',
-      'skipped',
-      'aborted',
-      'revised',
-    ]),
+    kind: interactionKindSchema,
+    outcome: interactionOutcomeSchema,
     summary: Schema.optional(Schema.String),
   }),
   Schema.Struct({
@@ -555,6 +583,9 @@ export type PlanDocumentWire = typeof planDocumentSchema.Type;
 export type ApprovedPlanWire = typeof approvedPlanSchema.Type;
 export type PendingInteractionWire = typeof pendingInteractionSchema.Type;
 export type InteractionResponseWire = typeof interactionResponseSchema.Type;
+export type InteractionKindWire = typeof interactionKindSchema.Type;
+export type InteractionOutcomeWire = typeof interactionOutcomeSchema.Type;
+export type TranscriptMarkerWire = typeof transcriptMarkerSchema.Type;
 export type LiveSdkSnapshotWire = typeof liveSdkSnapshotSchema.Type;
 export type LiveSdkEventWire = typeof liveSdkEventSchema.Type;
 export type LiveSdkObservationWire = typeof liveSdkObservationSchema.Type;

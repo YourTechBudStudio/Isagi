@@ -126,75 +126,73 @@ const make = Effect.gen(function* () {
       // Run the probe inside `layerScope` (not the caller's fiber) so an HTTP client disconnect
       // can never abort a shared probe or leave other waiters hanging. `Effect.onExit` guarantees
       // `deferred` is always completed even on defect or service shutdown.
-      const probeFiberEffect = launchers
-        .readHarnessQuota(harness, probeEnvironment)
-        .pipe(
-          Effect.timeoutOption(`${QUOTA_PROBE_TIMEOUT_MS} millis`),
-          Effect.result,
-          Effect.flatMap((result) =>
-            Effect.gen(function* () {
-              const attemptIso = new Date(yield* Clock.currentTimeMillis).toISOString();
-              const previous = snapshots.get(harness);
-              let next: HarnessQuotaSnapshot;
+      const probeFiberEffect = launchers.readHarnessQuota(harness, probeEnvironment).pipe(
+        Effect.timeoutOption(`${QUOTA_PROBE_TIMEOUT_MS} millis`),
+        Effect.result,
+        Effect.flatMap((result) =>
+          Effect.gen(function* () {
+            const attemptIso = new Date(yield* Clock.currentTimeMillis).toISOString();
+            const previous = snapshots.get(harness);
+            let next: HarnessQuotaSnapshot;
 
-              if (result._tag === 'Success' && Option.isSome(result.success)) {
-                next = {
-                  ...result.success.value,
-                  lastAttemptAt: attemptIso,
-                  consecutiveFailures: 0,
-                };
-              } else {
-                const reason =
-                  result._tag === 'Failure' ? result.failure.reason : ('timed_out' as const);
-                const diagnostic =
-                  result._tag === 'Failure'
-                    ? result.failure.diagnostic
-                    : `Quota probe timed out after ${QUOTA_PROBE_TIMEOUT_MS}ms.`;
-                next = buildFailureSnapshot(harness, previous, attemptIso, reason, diagnostic);
-              }
+            if (result._tag === 'Success' && Option.isSome(result.success)) {
+              next = {
+                ...result.success.value,
+                lastAttemptAt: attemptIso,
+                consecutiveFailures: 0,
+              };
+            } else {
+              const reason =
+                result._tag === 'Failure' ? result.failure.reason : ('timed_out' as const);
+              const diagnostic =
+                result._tag === 'Failure'
+                  ? result.failure.diagnostic
+                  : `Quota probe timed out after ${QUOTA_PROBE_TIMEOUT_MS}ms.`;
+              next = buildFailureSnapshot(harness, previous, attemptIso, reason, diagnostic);
+            }
 
-              // Re-check enabled policy so a harness disabled mid-probe is never re-added.
-              const stillEnabled = yield* enabledQuotaHarnesses;
-              if (!stillEnabled.includes(harness)) {
-                return null;
-              }
+            // Re-check enabled policy so a harness disabled mid-probe is never re-added.
+            const stillEnabled = yield* enabledQuotaHarnesses;
+            if (!stillEnabled.includes(harness)) {
+              return null;
+            }
 
-              snapshots.set(harness, next);
-              yield* events.publish({ type: 'quotas_changed', harnesses: [harness] });
-              return next;
-            }),
-          ),
-          Effect.onExit((exit) =>
-            Effect.gen(function* () {
-              inFlight.delete(harness);
-              if (Exit.isSuccess(exit)) {
-                yield* Deferred.succeed(deferred, exit.value);
-                return;
-              }
-              const attemptIso = new Date(yield* Clock.currentTimeMillis).toISOString();
-              const diagnostic = describeOperationalCause(Cause.squash(exit.cause));
-              const stillEnabled = yield* enabledQuotaHarnesses.pipe(
-                Effect.catch(() => Effect.succeed([] as readonly AgentHarness[])),
-              );
-              if (!stillEnabled.includes(harness)) {
-                yield* Deferred.succeed(deferred, null);
-                return;
-              }
-              const fallback = buildFailureSnapshot(
-                harness,
-                snapshots.get(harness),
-                attemptIso,
-                'probe_failed',
-                diagnostic,
-              );
-              snapshots.set(harness, fallback);
-              yield* events
-                .publish({ type: 'quotas_changed', harnesses: [harness] })
-                .pipe(Effect.catch(() => Effect.void));
-              yield* Deferred.succeed(deferred, fallback);
-            }),
-          ),
-        );
+            snapshots.set(harness, next);
+            yield* events.publish({ type: 'quotas_changed', harnesses: [harness] });
+            return next;
+          }),
+        ),
+        Effect.onExit((exit) =>
+          Effect.gen(function* () {
+            inFlight.delete(harness);
+            if (Exit.isSuccess(exit)) {
+              yield* Deferred.succeed(deferred, exit.value);
+              return;
+            }
+            const attemptIso = new Date(yield* Clock.currentTimeMillis).toISOString();
+            const diagnostic = describeOperationalCause(Cause.squash(exit.cause));
+            const stillEnabled = yield* enabledQuotaHarnesses.pipe(
+              Effect.catch(() => Effect.succeed([] as readonly AgentHarness[])),
+            );
+            if (!stillEnabled.includes(harness)) {
+              yield* Deferred.succeed(deferred, null);
+              return;
+            }
+            const fallback = buildFailureSnapshot(
+              harness,
+              snapshots.get(harness),
+              attemptIso,
+              'probe_failed',
+              diagnostic,
+            );
+            snapshots.set(harness, fallback);
+            yield* events
+              .publish({ type: 'quotas_changed', harnesses: [harness] })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* Deferred.succeed(deferred, fallback);
+          }),
+        ),
+      );
 
       yield* Effect.forkIn(probeFiberEffect, layerScope);
       return yield* Deferred.await(deferred);

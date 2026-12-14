@@ -7,8 +7,10 @@ import { foldObservation, initialChatState, type ChatState } from './reducer.js'
 import { prompt, snapshot, text, toolCall, toolResult } from './test-support.js';
 import {
   conveyorWindow,
+  entryItems,
   formatDuration,
   presentCategories,
+  threadItems,
   transcriptItems,
   type ToolRunGroupItem,
 } from './transcript.js';
@@ -43,6 +45,29 @@ describe('transcriptItems', () => {
     assert.equal(group?.errorCount, 1);
     // Odometer categories follow workflow order, not arrival order.
     assert.deepEqual(presentCategories(group!), ['explore', 'write']);
+  });
+
+  test("Codex's plan item keeps its lines and folds into a plan card; other statuses stay notes", () => {
+    const plan =
+      '# Tiny Bash Greeting Script\n\n## Summary\nCreate a small `greet.sh`.\n\n## Implementation Changes\n- Add `greet.sh`.';
+    const state = fold(
+      snapshot({
+        history: [
+          prompt('plan it', 'p1'),
+          { _tag: 'status', parentToolUseId: null, text: plan },
+          { _tag: 'status', parentToolUseId: null, text: '[pending] Add greet.sh\n[pending] Test' },
+        ],
+      }),
+    );
+    const [, card, note] = transcriptItems(state);
+    assert.deepEqual(card, {
+      kind: 'plan',
+      key: 'h1',
+      title: 'Tiny Bash Greeting Script',
+      markdown:
+        '## Summary\nCreate a small `greet.sh`.\n\n## Implementation Changes\n- Add `greet.sh`.',
+    });
+    assert.equal(note?.kind, 'status');
   });
 
   test('the last group runs while the turn is busy, until a reply streams', () => {
@@ -83,6 +108,24 @@ describe('transcriptItems', () => {
       spawnId: 'spawn-1',
       toolUseId: 'task',
     });
+  });
+
+  test("a sub-agent's thread is its own entries and streaming text", () => {
+    const state = fold(
+      snapshot({ history: [prompt('go'), text('inner', 'task-1'), text('other', 'task-2')] }),
+      { _tag: 'TextDelta', parentToolUseId: 'task-1', delta: 'more' },
+    );
+    assert.deepEqual(
+      threadItems(state, 'task-1', true).map((item) => (item.kind === 'reply' ? item.text : '')),
+      ['inner', 'more'],
+    );
+  });
+
+  test('a read transcript draws every entry whatever its parent', () => {
+    assert.deepEqual(
+      entryItems([text('a', 'agent-1'), text('b')], false).map((item) => item.kind),
+      ['reply', 'reply'],
+    );
   });
 
   test('only unsuccessful turn ends leave a note', () => {

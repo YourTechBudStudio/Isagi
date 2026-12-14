@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import type { Options, PermissionMode, PermissionUpdate, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type {
+  Options,
+  PermissionMode,
+  PermissionUpdate,
+  SDKMessage,
+} from '@anthropic-ai/claude-agent-sdk';
 import { Deferred, Effect, Fiber, Queue, Stream } from 'effect';
 
 import type { LiveSdkEvent, LiveSdkSourceCommand } from '../../drivers/sdk/index.js';
@@ -48,7 +53,12 @@ describe('composeClaudeMessage', () => {
 describe('Claude interactive permissions, questions, plan hand-off, and refusal fallback', () => {
   it('rewrites all PermissionUpdate destinations to session-only per ADR 0007', () => {
     const updates: PermissionUpdate[] = [
-      { type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'projectSettings' },
+      {
+        type: 'addRules',
+        rules: [{ toolName: 'Bash' }],
+        behavior: 'allow',
+        destination: 'projectSettings',
+      },
       { type: 'setMode', mode: 'acceptEdits', destination: 'userSettings' },
     ];
     const rewritten = rewritePermissionsToSessionOnly(updates);
@@ -58,10 +68,45 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
     );
   });
 
+  it('moves a "(Recommended)" label marker into the recommended flag, keeping the label as the option id', () => {
+    const interaction = mapClaudeAskUserQuestion('req-1', 'toolu_ask_1', {
+      questions: [
+        {
+          header: 'Language',
+          question: 'Which language?',
+          options: [
+            { label: 'Python (recommended)', description: 'Python' },
+            { label: '(Recommended) English', description: 'English' },
+            { label: 'Go', description: 'Go' },
+          ],
+          multiSelect: false,
+        },
+      ],
+    });
+    assert.deepEqual(
+      interaction.questions[0]?.options.map(({ id, label, recommended }) => ({
+        id,
+        label,
+        recommended,
+      })),
+      [
+        { id: 'Python (recommended)', label: 'Python', recommended: true },
+        { id: '(Recommended) English', label: 'English', recommended: true },
+        { id: 'Go', label: 'Go', recommended: false },
+      ],
+    );
+  });
+
   it('maps isSecret and 0-option free-text AskUserQuestion generically and joins multiSelect with comma', () => {
     const interaction = mapClaudeAskUserQuestion('req-1', 'toolu_ask_1', {
       questions: [
-        { header: 'Token', question: 'Enter API token', options: [], multiSelect: false, isSecret: true },
+        {
+          header: 'Token',
+          question: 'Enter API token',
+          options: [],
+          multiSelect: false,
+          isSecret: true,
+        },
         {
           header: 'Scope',
           question: 'Pick scopes',
@@ -99,7 +144,7 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
           const queryFn: QueryFunction = ({ options }) => {
             capturedOptions = options;
             async function* iterate(): AsyncIterable<SDKMessage> {
-              await new Promise(() => {});
+              yield await new Promise<never>(() => {});
             }
             return Object.assign(iterate(), {
               close: () => {},
@@ -161,7 +206,9 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
           const planPromise = capturedOptions!.canUseTool!(
             'ExitPlanMode',
             { plan: '# My Plan\nDo the work.' },
-            { signal: ac.signal, toolUseID: 'toolu_plan_1' } as Parameters<NonNullable<Options['canUseTool']>>[2],
+            { signal: ac.signal, toolUseID: 'toolu_plan_1' } as Parameters<
+              NonNullable<Options['canUseTool']>
+            >[2],
           );
           const reqId = yield* Deferred.await(planReqReady);
           yield* source.respondToPrompt(reqId, {
@@ -172,9 +219,16 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
           const planResult = yield* Effect.promise(() => planPromise);
           assert.equal(planResult?.behavior, 'allow');
           yield* Effect.sleep('40 millis');
-          assert.ok(events.some((e) => e._tag === 'PlanApproved' && e.plan.buildMode === 'auto-edit'));
           assert.ok(
-            events.some((e) => e._tag === 'InteractionResolved' && e.requestId === reqId && e.outcome === 'approved'),
+            events.some((e) => e._tag === 'PlanApproved' && e.plan.buildMode === 'auto-edit'),
+          );
+          assert.ok(
+            events.some(
+              (e) =>
+                e._tag === 'InteractionResolved' &&
+                e.requestId === reqId &&
+                e.outcome === 'approved',
+            ),
           );
           assert.ok(events.some((e) => e._tag === 'Notice' && e.code === 'approval_mode_refused'));
 
@@ -215,7 +269,7 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
               }
             })();
             async function* iterate(): AsyncIterable<SDKMessage> {
-              await new Promise(() => {});
+              yield await new Promise<never>(() => {});
             }
             return Object.assign(iterate(), {
               close: () => {},

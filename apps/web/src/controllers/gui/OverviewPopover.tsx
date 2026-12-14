@@ -1,0 +1,114 @@
+import { Layers } from 'lucide-react';
+import { useState } from 'react';
+
+import type { SpawnKindWire, SpawnRecordWire } from '@isagi/shared/contracts';
+
+import { activityCopy as copy } from '../../copy/index.js';
+import { runningCount, spawnGroups } from '../../lib/chat/activity.js';
+import { spawnKindIcon, spawnStatusLine } from './spawn-presentation.js';
+
+/**
+ * The pane's top-right activity switcher: a flat Layers trigger (pulsing while anything runs) that
+ * opens a small accordion of the session's spawns, one section per kind, empty sections left out.
+ * Picking a row opens it in the right sidebar.
+ */
+export function OverviewPopover({
+  open,
+  spawns,
+  activeId,
+  onToggle,
+  onOpenSpawn,
+}: {
+  readonly open: boolean;
+  readonly spawns: readonly SpawnRecordWire[];
+  readonly activeId: string | null;
+  readonly onToggle: (open: boolean) => void;
+  readonly onOpenSpawn: (spawnId: string) => void;
+}) {
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<SpawnKindWire>>(
+    () => new Set(['subagent', 'workflow']),
+  );
+  const active = runningCount(spawns);
+  const groups = spawnGroups(spawns);
+  const toggleGroup = (kind: SpawnKindWire) =>
+    setOpenGroups((current) => {
+      const next = new Set(current);
+      if (next.has(kind)) next.delete(kind);
+      else next.add(kind);
+      return next;
+    });
+  return (
+    <>
+      <button
+        type="button"
+        className={`ov-trigger ${open ? 'hidden' : ''}`}
+        aria-expanded={open}
+        aria-label={copy.overview.open(active, spawns.length)}
+        title={copy.overview.open(active, spawns.length)}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggle(!open);
+        }}
+      >
+        <Layers size={15} strokeWidth={1.8} />
+        {spawns.length > 0 ? <span className={`ov-dot ${active > 0 ? '' : 'done'}`} /> : null}
+      </button>
+      {open ? (
+        <div className="ov-pop" role="region" aria-label={copy.overview.label}>
+          <div className="ov-head">
+            <span>{copy.overview.title}</span>
+            <button
+              type="button"
+              className="ov-head-close"
+              title={copy.overview.hide}
+              aria-label={copy.overview.hide}
+              onClick={() => onToggle(false)}
+            >
+              ×
+            </button>
+          </div>
+          {groups.length === 0 ? (
+            <div className="ov-empty">{copy.overview.empty}</div>
+          ) : (
+            groups.map((group) => (
+              <div key={group.kind} className="ov-group" data-open={openGroups.has(group.kind)}>
+                <button
+                  type="button"
+                  className="ov-sec"
+                  aria-expanded={openGroups.has(group.kind)}
+                  onClick={() => toggleGroup(group.kind)}
+                >
+                  <span className="ov-sec-title">{copy.overview.groups[group.kind]}</span>
+                  <span className="ov-sec-count">{group.spawns.length}</span>
+                  <span className="ov-sec-caret">▸</span>
+                </button>
+                <div className="ov-group-wrap">
+                  <div className="ov-group-inner">
+                    {group.spawns.map((spawn) => (
+                      <button
+                        key={spawn.id}
+                        type="button"
+                        className={`ov-row ${activeId === spawn.id ? 'active' : ''}`}
+                        tabIndex={openGroups.has(group.kind) ? undefined : -1}
+                        onClick={() => onOpenSpawn(spawn.id)}
+                      >
+                        <span className="ov-row-ic">{spawnKindIcon[spawn.kind]}</span>
+                        <span className="ov-row-meta">
+                          <span className="ov-row-title">{spawn.title}</span>
+                          <span className="ov-row-sub">{spawnStatusLine(spawn)}</span>
+                        </span>
+                        <span
+                          className={`ov-state-dot ${spawn.status === 'running' ? 'run' : ''}`}
+                        />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : null}
+    </>
+  );
+}

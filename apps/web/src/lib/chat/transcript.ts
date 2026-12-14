@@ -2,8 +2,8 @@
  * The transcript the Chat UI draws, derived from the folded session: user bands, tool runs, replies,
  * notes and local cards, in order. Pure, so the grouping rules are tested without a DOM.
  *
- * Only the main thread draws here (`parentToolUseId === null`); a sub-agent's entries belong to its
- * spawn, which the sidebar shows.
+ * The pane's transcript is the main thread (`parentToolUseId === null`); a sub-agent's entries
+ * belong to its spawn, which the sidebar draws with `threadItems` from the same history.
  */
 import type {
   AttachmentRefWire,
@@ -15,6 +15,7 @@ import type {
   ToolResultDetailWire,
 } from '@isagi/shared/contracts';
 
+import { planDocumentHeading } from './plan-document.js';
 import { mainStreamingText, type ChatState, type TranscriptExtra } from './reducer.js';
 
 /** The odometer's categories, always in workflow order. */
@@ -80,6 +81,14 @@ export type TranscriptItem =
       readonly streaming: boolean;
     }
   | { readonly kind: 'status'; readonly key: string; readonly text: string }
+  /** A plan the agent wrote into its transcript (Codex's plan item), drawn as a folded card. */
+  | {
+      readonly kind: 'plan';
+      readonly key: string;
+      readonly title: string;
+      /** The plan below its title heading. */
+      readonly markdown: string;
+    }
   | {
       readonly kind: 'turnEnd';
       readonly key: string;
@@ -100,21 +109,87 @@ interface OpenGroup {
 }
 
 /**
- * Builds the transcript. `busy` decides whether the last tool group is still running; any later
- * entry (a reply, a prompt, a note) settles the group before it.
+ * Builds the main thread's transcript. `busy` decides whether the last tool group is still running;
+ * any later entry (a reply, a prompt, a note) settles the group before it.
  */
 export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
   const session = state.session;
   if (session === null) return [];
+  return buildItems({
+    history: session.history,
+    parent: null,
+    extras: state.extras,
+    streaming: mainStreamingText(state),
+    toolOutput: state.toolOutput,
+    busy: session.busy,
+  });
+}
+
+/**
+ * A sub-agent's thread: the entries whose parent is the tool call that spawned it, with its own
+ * streaming text. `running` stands in for `busy`, so its last tool group settles when it ends.
+ */
+export function threadItems(
+  state: ChatState,
+  parentToolUseId: string,
+  running: boolean,
+): readonly TranscriptItem[] {
+  const session = state.session;
+  if (session === null) return [];
+  const streaming = state.streaming[parentToolUseId];
+  return buildItems({
+    history: session.history,
+    parent: parentToolUseId,
+    extras: [],
+    streaming: streaming === undefined || streaming.length === 0 ? null : streaming,
+    toolOutput: state.toolOutput,
+    busy: running,
+  });
+}
+
+/**
+ * A standalone transcript read on demand (a dynamic-workflow agent): every entry is drawn, whatever
+ * its parent, since the read is already scoped to that agent.
+ */
+export function entryItems(
+  entries: readonly LiveSdkEntryWire[],
+  running: boolean,
+): readonly TranscriptItem[] {
+  return buildItems({
+    history: entries,
+    parent: 'any',
+    extras: [],
+    streaming: null,
+    toolOutput: {},
+    busy: running,
+  });
+}
+
+function buildItems({
+  history,
+  parent,
+  extras,
+  streaming,
+  toolOutput,
+  busy,
+}: {
+  readonly history: readonly LiveSdkEntryWire[];
+  /** The thread drawn: the main thread (`null`), one parent tool use, or every entry. */
+  readonly parent: string | null | 'any';
+  readonly extras: ChatState['extras'];
+  readonly streaming: string | null;
+  readonly toolOutput: ChatState['toolOutput'];
+  readonly busy: boolean;
+}): readonly TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const extrasByAnchor = new Map<number, TranscriptExtra[]>();
-  for (const { anchor, extra } of state.extras) {
+  for (const { anchor, extra } of extras) {
     const list = extrasByAnchor.get(anchor) ?? [];
     list.push(extra);
     extrasByAnchor.set(anchor, list);
   }
   const resultsById = new Map<string, Extract<LiveSdkEntryWire, { _tag: 'toolResult' }>>();
-  for (const entry of session.history) {
+  for (const entry of history) {
     if (entry._tag === 'toolResult') resultsById.set(entry.toolUseId, entry);
   }
 
@@ -125,15 +200,15 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
     group = null;
   };
   const pushExtras = (anchor: number) => {
-    const extras = extrasByAnchor.get(anchor);
-    if (extras === undefined) return;
+    const anchored = extrasByAnchor.get(anchor);
+    if (anchored === undefined) return;
     closeGroup(true);
-    for (const extra of extras) items.push({ kind: 'extra', key: extra.id, extra });
+    for (const extra of anchored) items.push({ kind: 'extra', key: extra.id, extra });
   };
 
-  session.history.forEach((entry, index) => {
+  history.forEach((entry, index) => {
     pushExtras(index);
-    if (entry.parentToolUseId !== null) return;
+    if (parent !== 'any' && entry.parentToolUseId !== parent) return;
     const key = `h${index}`;
     switch (entry._tag) {
       case 'prompt':
@@ -174,7 +249,7 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
                   truncated: result.truncated,
                   detail: result.detail ?? null,
                 },
-          liveOutput: result === undefined ? (state.toolOutput[entry.toolUseId] ?? null) : null,
+          liveOutput: result === undefined ? (toolOutput[entry.toolUseId] ?? null) : null,
         };
         group ??= { key, rows: [] };
         group.rows.push(row);
@@ -189,10 +264,17 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
         closeGroup(true);
         items.push({ kind: 'reply', key, text: entry.text, streaming: false });
         return;
-      case 'status':
+      case 'status': {
         closeGroup(true);
-        items.push({ kind: 'status', key, text: entry.text });
+        // Codex records its plan as a status entry holding the whole markdown document.
+        const plan = planDocumentHeading(entry.text);
+        items.push(
+          plan === null
+            ? { kind: 'status', key, text: entry.text }
+            : { kind: 'plan', key, title: plan.title, markdown: plan.body },
+        );
         return;
+      }
       case 'turnEnd':
         closeGroup(true);
         if (entry.outcome !== 'success') {
@@ -208,17 +290,16 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
     }
   });
 
-  const streaming = mainStreamingText(state);
   // The open group is still running while the turn is, unless a reply has started streaming.
-  closeGroup(!session.busy || streaming !== null);
-  pushExtras(session.history.length);
+  closeGroup(!busy || streaming !== null);
+  pushExtras(history.length);
   if (streaming !== null) {
     items.push({ kind: 'reply', key: 'streaming', text: streaming, streaming: true });
   }
   // Extras anchored past the end (never, once clamped) still render rather than vanish.
-  for (const [anchor, extras] of extrasByAnchor) {
-    if (anchor <= session.history.length) continue;
-    for (const extra of extras) items.push({ kind: 'extra', key: extra.id, extra });
+  for (const [anchor, anchored] of extrasByAnchor) {
+    if (anchor <= history.length) continue;
+    for (const extra of anchored) items.push({ kind: 'extra', key: extra.id, extra });
   }
   return items;
 }

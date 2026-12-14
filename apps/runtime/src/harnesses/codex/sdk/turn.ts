@@ -246,7 +246,13 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
         : [state, []];
     case 'ItemStarted':
     case 'ItemCompleted':
-      return onItem(state, frame.threadId, frame.turnId, frame.item, frame._tag === 'ItemCompleted');
+      return onItem(
+        state,
+        frame.threadId,
+        frame.turnId,
+        frame.item,
+        frame._tag === 'ItemCompleted',
+      );
     case 'AgentMessageDelta':
       return [
         state,

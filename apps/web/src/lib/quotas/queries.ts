@@ -102,6 +102,9 @@ export interface QuotaReadingView {
   readonly state: 'ok' | 'stale';
   readonly harness: AgentHarness;
   readonly snapshot: HarnessQuotaSnapshot;
+  /** The group the numbers come from; `grouped` when the harness reports more than one. */
+  readonly group: QuotaGroup;
+  readonly grouped: boolean;
   /** The hottest group's 5-hour and weekly numbers, either omitted when it has none. */
   readonly shortPercent: number | null;
   readonly longPercent: number | null;
@@ -135,6 +138,8 @@ export function quotaView(
     state: snapshot.consecutiveFailures > 0 ? 'stale' : 'ok',
     harness,
     snapshot,
+    group: hottest.group,
+    grouped: snapshot.groups.filter((group) => group.buckets.length > 0).length > 1,
     shortPercent: short?.usedPercent ?? fallback,
     longPercent: long?.usedPercent ?? null,
     peak: hottest.peak,

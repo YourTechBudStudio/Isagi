@@ -327,9 +327,26 @@ export function unplacedStatusParent(
 // Stored history
 // ---------------------------------------------------------------------------------------------------------------
 
-/** The main agent's stored transcript, as `session/load` replays it, before subagents are nested into it. */
-function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
-  // Every call's fields as finally known, so a call shows the input a later update filled in.
+/** Builds the settled spawn record for a finished or interrupted main-agent call, updating workflow status too. */
+export const settledSpawn = (
+  call: AcpToolCallFields,
+  status: 'completed' | 'failed' | 'stopped',
+  nowMs = Date.now(),
+): SpawnRecord | null => {
+  const spawn = toolCallSpawn(call, null, nowMs);
+  if (spawn === null) return null;
+  return {
+    ...spawn,
+    status,
+    endedAt: nowMs,
+    ...(spawn.workflow !== undefined
+      ? { workflow: { ...spawn.workflow, status, endedAt: nowMs } }
+      : {}),
+  };
+};
+
+/** Every call's fields as finally known across `updates`, so a call shows fields filled in by later updates. */
+function mergedToolCalls(updates: readonly AcpSessionUpdate[]): Map<string, AcpToolCallFields> {
   const calls = new Map<string, AcpToolCallFields>();
   for (const update of updates) {
     if (update.kind === 'tool_call' || update.kind === 'tool_call_update') {
@@ -339,6 +356,12 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
       );
     }
   }
+  return calls;
+}
+
+/** The main agent's stored transcript, as `session/load` replays it, before subagents are nested into it. */
+function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
+  const calls = mergedToolCalls(updates);
   const entries: LiveSdkEntry[] = [];
   const shown = new Set<string>();
   const answered = new Set<string>();
@@ -398,6 +421,26 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
   }
   flush();
   return entries;
+}
+
+/**
+ * The spawns a stored session's main-agent calls started (a `run_workflow` run, a subagent), as the
+ * live turn records them: a call that finished is `completed` or `failed`; one without a result was
+ * cut off with its process and is `stopped`. Without these a restored call's `spawnId` names no spawn
+ * and its row is dropped.
+ */
+export function replayToSpawns(
+  updates: readonly AcpSessionUpdate[],
+  nowMs = Date.now(),
+): readonly SpawnRecord[] {
+  const calls = mergedToolCalls(updates);
+  return [...calls.values()].flatMap((call): SpawnRecord[] => {
+    if (isStepsCall(call)) return [];
+    const status =
+      call.status === 'failed' ? 'failed' : call.status === 'completed' ? 'completed' : 'stopped';
+    const spawn = settledSpawn(call, status, nowMs);
+    return spawn === null ? [] : [spawn];
+  });
 }
 
 /**

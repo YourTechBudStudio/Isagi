@@ -15,9 +15,16 @@ import {
   type SpawnRecord,
   type ToolCategory,
 } from '../../drivers/sdk/index.js';
+import {
+  blocksOf,
+  blockText,
+  isRecord,
+  settledTaskStatus,
+  stringField,
+  type UnknownRecord,
+} from './blocks.js';
 import { type RateLimit, turnOutcome } from './failure.js';
 
-type Block = Readonly<Record<string, unknown>>;
 type NonPromptEntry = Exclude<LiveSdkEntry, { readonly _tag: 'prompt' }>;
 
 export interface TrackedToolCallMeta {
@@ -25,29 +32,6 @@ export interface TrackedToolCallMeta {
   readonly category: ToolCategory;
   readonly rawInput: Record<string, unknown>;
 }
-
-const isRecord = (value: unknown): value is Block =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const blocksOf = (content: unknown): ReadonlyArray<Block> =>
-  Array.isArray(content) ? content.filter(isRecord) : [];
-
-const stringField = (block: Block, key: string): string | undefined => {
-  const value = block[key];
-  return typeof value === 'string' ? value : undefined;
-};
-
-/** A `tool_result` block's text: a string, or its text blocks joined. Uncapped. */
-const toolResultText = (block: Block): string => {
-  const content = block['content'];
-  if (typeof content === 'string') return content;
-  return blocksOf(content)
-    .flatMap((part) => {
-      const text = part['type'] === 'text' ? stringField(part, 'text') : undefined;
-      return text === undefined ? [] : [text];
-    })
-    .join('\n');
-};
 
 const assistantEntries = (
   content: unknown,
@@ -112,7 +96,7 @@ const toolResultEntries = (
   blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
     const toolUseId = stringField(block, 'tool_use_id');
     if (block['type'] !== 'tool_result' || toolUseId === undefined) return [];
-    const text = toolResultText(block);
+    const text = blockText(block);
     const isError = block['is_error'] === true;
     const meta = toolMeta?.get(toolUseId);
     const detail = meta
@@ -138,7 +122,7 @@ const toolResultEntries = (
   });
 
 const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
-  const raw = message as unknown as Block;
+  const raw = message as unknown as UnknownRecord;
   if (raw['isMeta'] === true || raw['is_meta'] === true || raw['isCompactSummary'] === true) {
     return true;
   }
@@ -269,7 +253,7 @@ const storedCalls = (messages: ReadonlyArray<SessionMessage>) => {
       }
       const answered = stringField(block, 'tool_use_id');
       if (block['type'] === 'tool_result' && answered !== undefined) {
-        results.set(answered, toolResultText(block));
+        results.set(answered, blockText(block));
       }
     }
   }
@@ -283,13 +267,57 @@ export const unplacedSubagent = "This subagent's history could not be placed in 
 
 type Owner = string | null;
 
+const tagText = (text: string, tag: string) =>
+  new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(text)?.[1]?.trim();
+
+/**
+ * The final status of each background task the stored main chain was notified about, keyed by the
+ * tool use that started it. An interim notification (an agent still waiting on its own background
+ * work) is not final, and a later notification for the same tool use replaces an earlier one.
+ */
+const settledBackgroundTasks = (
+  messages: ReadonlyArray<SessionMessage>,
+): ReadonlyMap<string, SpawnRecord['status']> => {
+  const settled = new Map<string, SpawnRecord['status']>();
+  // A later notification may name only its task id, so remember which tool use started each task:
+  // from the launch result (`agentId: …`, `… with ID: …`) and from notifications that name both.
+  const toolUseOfTask = new Map<string, string>();
+  for (const message of messages) {
+    if (message.type !== 'user' || !isRecord(message.message)) continue;
+    const content = message.message['content'];
+    for (const block of blocksOf(content)) {
+      const answered = stringField(block, 'tool_use_id');
+      if (block['type'] !== 'tool_result' || answered === undefined) continue;
+      const launched = /(?:^agentId: |background with ID: )([\w-]+)/m.exec(blockText(block));
+      if (launched?.[1] !== undefined) toolUseOfTask.set(launched[1], answered);
+    }
+    const text = blockText({ content });
+    if (!text.includes('<task-notification>')) continue;
+    const taskId = tagText(text, 'task-id');
+    const named = tagText(text, 'tool-use-id');
+    if (named !== undefined && taskId !== undefined) toolUseOfTask.set(taskId, named);
+    const toolUseId = named ?? (taskId === undefined ? undefined : toolUseOfTask.get(taskId));
+    const status = tagText(text, 'status');
+    if (toolUseId === undefined || status === undefined) continue;
+    if (tagText(text, 'note')?.includes('background work of its own still running')) {
+      settled.delete(toolUseId);
+      continue;
+    }
+    settled.set(toolUseId, settledTaskStatus(status, tagText(text, 'summary')));
+  }
+  return settled;
+};
+
 export const historyWithSpawns = (
   mainMessages: ReadonlyArray<SessionMessage>,
   subagents: ReadonlyArray<{
     readonly agentId: string;
     readonly messages: ReadonlyArray<SessionMessage>;
   }>,
-): { readonly history: ReadonlyArray<LiveSdkEntry>; readonly spawns: ReadonlyArray<SpawnRecord> } => {
+): {
+  readonly history: ReadonlyArray<LiveSdkEntry>;
+  readonly spawns: ReadonlyArray<SpawnRecord>;
+} => {
   const lists: ReadonlyArray<{
     readonly owner: Owner;
     readonly messages: ReadonlyArray<SessionMessage>;
@@ -376,15 +404,30 @@ export const historyWithSpawns = (
   const history = oneThinkingPerStretch(render(mainMessages, null));
   // Mark completed spawns whose toolResult exists in history
   const completedToolIds = new Set(
-    history.filter((e): e is Extract<LiveSdkEntry, { _tag: 'toolResult' }> => e._tag === 'toolResult').map((e) => e.toolUseId),
+    history
+      .filter((e): e is Extract<LiveSdkEntry, { _tag: 'toolResult' }> => e._tag === 'toolResult')
+      .map((e) => e.toolUseId),
   );
+  const settled = settledBackgroundTasks(mainMessages);
   const spawns = collectedSpawns
-    .filter((s) => s.kind !== 'workflow') // Workflows are restored with full disk state by restoreClaudeWorkflowSpawns
-    .map((s) =>
-      s.status === 'running' && completedToolIds.has(s.id)
-        ? { ...s, status: 'completed' as const }
-        : s,
-    );
+    .filter((s) => s.kind !== 'workflow') // Workflows are restored with full disk state by restoreClaudeWorkflows
+    .map((s): SpawnRecord => {
+      const final = settled.get(s.id);
+      if (final !== undefined && (s.kind === 'shell' || s.kind === 'subagent')) {
+        return { ...s, status: final };
+      }
+      // A background agent or shell's tool result only says it launched. Without a final
+      // notification it was still working when its process went away, so it restores as stopped.
+      if (
+        s.kind === 'shell' ||
+        (s.kind === 'subagent' && toolMeta.get(s.id)?.rawInput['run_in_background'] === true)
+      ) {
+        return { ...s, status: 'stopped' };
+      }
+      return s.status === 'running' && completedToolIds.has(s.id)
+        ? { ...s, status: 'completed' }
+        : s;
+    });
 
   return { history, spawns };
 };

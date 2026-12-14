@@ -9,7 +9,10 @@ import type { AgentHarness } from '@isagi/shared/contracts';
 import { makeLogCapture } from '../../../../test/test-support.js';
 import { ProcessTokens } from '../../../access/index.js';
 import { makeFakeFluidcastSessions } from '../../../controllers/fluidcast/testing.js';
-import { ControllerRegistry, type FluidcastSessionId } from '../../../controllers/registry/index.js';
+import {
+  ControllerRegistry,
+  type FluidcastSessionId,
+} from '../../../controllers/registry/index.js';
 import { TerminalController } from '../../../controllers/terminal/index.js';
 import {
   AgentObservations,

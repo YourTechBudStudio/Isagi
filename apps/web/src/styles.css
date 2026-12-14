@@ -655,6 +655,16 @@ body::after {
     transform: translateX(250%);
   }
 }
+@keyframes chat-strip-dock {
+  from {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
 
 /* Without motion, the chat keeps its states but drops every travel: no
    shimmer sweep, no breathing, no glow drift. */

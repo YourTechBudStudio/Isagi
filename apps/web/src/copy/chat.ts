@@ -106,6 +106,7 @@ export const chatTranscriptCopy = {
     revised: 'Sent back for revision',
   },
   planApproved: (modeLabel: string) => `Plan approved · building in ${modeLabel}`,
+  planCard: { label: 'Plan', show: 'Show the plan', hide: 'Hide the plan' },
   restartDivider: (name: string, time: string) =>
     `Isagi restarted · ${name} relaunched and resumed this conversation · ${time}`,
 } as const;
@@ -239,6 +240,149 @@ export const chatToggleCopy = {
   notAnAgentPane: "The active pane isn't an agent, so there's no Chat UI to switch to.",
   unsupported: "This agent's harness has no Chat UI, so it stays in the terminal.",
   inVoice: 'This pane is in Fluidcast. Leave voice first, then switch interfaces.',
+} as const;
+
+const plural = (count: number, one: string, many = `${one}s`) =>
+  `${count} ${count === 1 ? one : many}`;
+
+/** The approval, question and plan shelf inside the deck. */
+export const interactionShelfCopy = {
+  collapse: 'Collapse ▾',
+  collapseTitle: 'Collapse to read chat',
+  expand: 'Expand ▴',
+  approval: {
+    head: (title: string) => `Needs approval · ${title}`,
+    collapsed: 'Needs approval',
+    /** What an edit or write preview leaves out past its limit. */
+    moreChanged: (count: number) => `… ${plural(count, 'more changed line')}`,
+    moreLines: (count: number) => `… ${plural(count, 'more line')}`,
+  },
+  question: {
+    collapsed: (answered: number, total: number) => `Questions (${answered}/${total} answered)`,
+    readyToSubmit: 'Ready to submit',
+    submitTab: 'Submit',
+    submit: 'Submit answers',
+    cancel: 'Cancel',
+    allAnswered: 'All answered · ready',
+    answeredCount: (answered: number, total: number) => `${answered}/${total} answered`,
+    unanswered: 'Unanswered —',
+    answerNow: 'answer now',
+    recommended: 'Recommended',
+    otherSingle: 'Type something else… (Enter to save)',
+    otherMulti: 'Add custom item… (Enter)',
+    freeTextPlaceholder: 'Type your answer…',
+    show: 'Show',
+    hide: 'Hide',
+    secretMask: '••••••••••••',
+    secretHint: 'Masked secret input · ',
+    freeTextHint: 'Enter to save & continue · ←/→ tabs',
+    saveAndContinue: 'Save & Continue →',
+    continue: 'Continue →',
+    multiHint: (count: number) => `1–${count} toggle · Enter/Continue when done`,
+    singleHint: (count: number, custom: boolean) =>
+      `1–${count} select${custom ? ` · ${count + 1} custom` : ''} · ←/→ tabs`,
+  },
+  plan: {
+    head: 'Plan ready · approve to build',
+    collapsed: 'Plan ready',
+    open: 'Open plan',
+    build: (mode: string) => `Build in ${mode}`,
+    requestChanges: 'Request changes',
+    requestHint: 'type what to change below',
+    sectionSteps: (steps: number) => plural(steps, 'step'),
+    meta: (sections: number, steps: number, files: number, minutes: number) =>
+      `${plural(sections, 'section')} · ${plural(steps, 'step')} · ${plural(files, 'file')} · ~${minutes} min read`,
+  },
+  failed: (message: string) => `Couldn't send that answer: ${message}`,
+} as const;
+
+/** The full-pane plan reader and the approved-plan strip. */
+export const planReaderCopy = {
+  label: 'Plan',
+  close: 'Close plan',
+  keys: { sections: 'sections', back: 'back' },
+  outline: 'Outline',
+  files: 'Files',
+  approved: (mode: string, version: number) =>
+    `Approved · building in ${mode}${version > 1 ? ` · v${version}` : ''}`,
+  approvedWhisper: '// kept for this session; a new session starts without it',
+  closeButton: 'Close',
+  feedbackPlaceholder: (name: string) =>
+    `What should ${name} change? Section numbers help, e.g. "3: also cover interrupts".`,
+  sendBack: 'Send back for revision',
+  cancel: 'Cancel',
+  strip: {
+    title: (name: string) => `Approved plan for this ${name} session · open to read it`,
+    label: (version: number) => `Plan${version > 1 ? ` v${version}` : ''}`,
+    building: (mode: string) => `building in ${mode}`,
+    approved: (mode: string) => `approved · ${mode}`,
+    open: 'Open',
+  },
+} as const;
+
+/** Spawn rows, the Overview and the right sidebar. */
+export const activityCopy = {
+  kind: {
+    subagent: 'Sub-agent',
+    workflow: 'Workflow',
+    shell: 'Shell',
+    artifact: 'File',
+  },
+  status: {
+    running: 'running',
+    completed: 'done',
+    failed: 'failed',
+    stopped: 'stopped',
+  },
+  overview: {
+    label: 'Pane activity overview',
+    title: 'Overview',
+    hide: 'Hide overview',
+    open: (active: number, total: number) =>
+      total === 0
+        ? 'Open Overview'
+        : active > 0
+          ? `Open Overview (${active} active · ${total} total)`
+          : `Open Overview (${plural(total, 'item')})`,
+    empty: 'No background activity yet…',
+    groups: {
+      subagent: 'Sub-agents',
+      workflow: 'Dynamic Workflow',
+      shell: 'Background Shells',
+      artifact: 'Files & Artifacts',
+    },
+  },
+  sidebar: {
+    label: 'Activity sidebar',
+    close: 'Close (Esc)',
+    resize: 'Drag to resize',
+    live: 'live',
+    ready: 'ready',
+    replyPlaceholder: 'Message sub-agent…',
+    send: 'Send ↵',
+    stop: 'Stop',
+    clear: 'Clear',
+    clearTitle: 'Clear this view; the full log stays in the session',
+    hiddenLines: (count: number) => `${plural(count, 'earlier line')} hidden · show`,
+    noStop: 'no stop',
+    noStopTitle: (name: string) => `${name} can't stop background commands from outside`,
+    running: (elapsed: string) => `running · ${elapsed}`,
+    actionFailed: (message: string) => `That didn't go through: ${message}`,
+    emptyThread: 'Nothing yet.',
+  },
+  workflow: {
+    agents: (count: number) => plural(count, 'agent'),
+    tabs: { ledger: 'Ledger', timeline: 'Timeline', script: 'Script' },
+    back: (name: string) => `← Back to ${name}`,
+    inspect: (label: string) => `Click to inspect ${label}`,
+    scriptOnly: (name: string) =>
+      `${name} reports the script, not per-agent progress, so there's no ledger or timeline.`,
+    noScript: 'No script reported.',
+    loading: 'Reading transcript…',
+    readFailed: (message: string) => `Couldn't read this agent's transcript: ${message}`,
+    noAgents: 'No agents yet.',
+    queued: 'queued',
+  },
 } as const;
 
 export const chatCopy = {

@@ -1,0 +1,220 @@
+/**
+ * Transcript markers: the notes a GUI transcript shows between history entries (a resolved
+ * interaction, an approved plan) and the delivery tags on prompts (`steer`, `queue`, skipped). A
+ * native transcript keeps none of them, so `LiveSdkSession` keeps them in memory for its
+ * `Snapshot` and appends each one to the agent session's `transcript-markers.jsonl`, keyed by an
+ * entry a restored history also has: a tool call or result by its native id, or a prompt by its
+ * text. A relaunched session (after a controller switch or a runtime restart) re-places the lines
+ * of its native session against the restored history. Pure except for the two file helpers.
+ */
+import { appendFileSync, readFileSync } from 'node:fs';
+
+import { Schema } from 'effect';
+
+import {
+  approvedPlanSchema,
+  interactionKindSchema,
+  interactionOutcomeSchema,
+  promptDeliveryModeSchema,
+  type TranscriptMarkerWire,
+} from '@isagi/shared/contracts';
+
+import type { LiveSdkEntry } from './contract.js';
+
+export type TranscriptMarker = TranscriptMarkerWire;
+
+/** The most markers a session keeps in memory and re-reads from its file. */
+export const maxTranscriptMarkers = 500;
+
+/** How much of a prompt's text identifies it when the history is restored. */
+const promptKeyChars = 400;
+
+const anchorKeySchema = Schema.Union([
+  Schema.Struct({ at: Schema.Literal('start') }),
+  Schema.Struct({
+    at: Schema.Literal('tool'),
+    toolUseId: Schema.String,
+    phase: Schema.Literals(['call', 'result']),
+  }),
+  Schema.Struct({ at: Schema.Literal('prompt'), text: Schema.String }),
+]);
+
+/** The entry a marker follows, by what a restored history still has. */
+type MarkerAnchorKey = typeof anchorKeySchema.Type;
+
+const markSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('interactionResolved'),
+    interaction: interactionKindSchema,
+    outcome: interactionOutcomeSchema,
+    summary: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({ kind: Schema.Literal('planApproved'), plan: approvedPlanSchema }),
+  Schema.Struct({
+    kind: Schema.Literal('promptTag'),
+    delivery: promptDeliveryModeSchema,
+    skippedPrompt: Schema.Boolean,
+  }),
+]);
+
+export type TranscriptMark = typeof markSchema.Type;
+
+const markLineSchema = Schema.Struct({
+  schemaVersion: Schema.Literal(1),
+  nativeSessionId: Schema.String,
+  after: anchorKeySchema,
+  mark: markSchema,
+});
+
+type TranscriptMarkLine = typeof markLineSchema.Type;
+
+const decodeLine = Schema.decodeUnknownOption(markLineSchema);
+
+const promptKey = (text: string) => text.trim().slice(0, promptKeyChars);
+
+const isMainPrompt = (
+  entry: LiveSdkEntry,
+): entry is Extract<LiveSdkEntry, { readonly _tag: 'prompt' }> =>
+  entry._tag === 'prompt' && entry.parentToolUseId === null && !entry.isMeta;
+
+/** The key of the main-thread entry a marker placed after `anchor` entries of `history` follows. */
+export function anchorKeyAt(history: readonly LiveSdkEntry[], anchor: number): MarkerAnchorKey {
+  for (let index = Math.min(anchor, history.length) - 1; index >= 0; index -= 1) {
+    const entry = history[index]!;
+    if (entry.parentToolUseId !== null) continue;
+    if (entry._tag === 'toolCall' || entry._tag === 'toolResult') {
+      return {
+        at: 'tool',
+        toolUseId: entry.toolUseId,
+        phase: entry._tag === 'toolCall' ? 'call' : 'result',
+      };
+    }
+    if (entry._tag === 'prompt' && !entry.isMeta)
+      return { at: 'prompt', text: promptKey(entry.text) };
+  }
+  return { at: 'start' };
+}
+
+/**
+ * Re-applies a native session's marks to its restored history: prompt tags go back onto their
+ * prompts and the other marks become markers. A prompt key matches the next prompt (from the last
+ * prompt matched) whose text holds it, a tool key the entry with its id; a mark whose entry is
+ * gone follows the mark before it. Marks are applied in the order they were written.
+ */
+export function restoreTranscriptMarks(
+  history: readonly LiveSdkEntry[],
+  lines: readonly TranscriptMarkLine[],
+): { readonly history: readonly LiveSdkEntry[]; readonly markers: readonly TranscriptMarker[] } {
+  const restored = [...history];
+  const markers: TranscriptMarker[] = [];
+  let promptCursor = 0;
+  let lastAnchor = 0;
+
+  const locate = (key: MarkerAnchorKey): number | null => {
+    switch (key.at) {
+      case 'start':
+        return -1;
+      case 'tool': {
+        const tag = key.phase === 'call' ? 'toolCall' : 'toolResult';
+        const index = restored.findIndex(
+          (entry) =>
+            entry._tag === tag &&
+            entry.parentToolUseId === null &&
+            entry.toolUseId === key.toolUseId,
+        );
+        return index < 0 ? null : index;
+      }
+      case 'prompt': {
+        for (let index = promptCursor; index < restored.length; index += 1) {
+          const entry = restored[index]!;
+          if (isMainPrompt(entry) && entry.text.includes(key.text)) {
+            promptCursor = index;
+            return index;
+          }
+        }
+        return null;
+      }
+    }
+  };
+
+  for (const line of lines) {
+    const index = locate(line.after);
+    const anchor = index === null ? lastAnchor : index + 1;
+    lastAnchor = anchor;
+    const mark = line.mark;
+    if (mark.kind === 'promptTag') {
+      const entry = index === null ? undefined : restored[index];
+      if (entry?._tag === 'prompt') {
+        restored[index!] = {
+          ...entry,
+          delivery: mark.delivery,
+          ...(mark.skippedPrompt ? { skippedPrompt: true } : {}),
+        };
+      }
+      continue;
+    }
+    const marker = markerOf(mark, `m${markers.length}`, anchor);
+    if (marker !== null) markers.push(marker);
+  }
+  const kept = markers.slice(-maxTranscriptMarkers).map((marker, index) => ({
+    ...marker,
+    id: `m${index}`,
+  }));
+  return { history: restored, markers: kept };
+}
+
+/** The marker a mark becomes at `anchor`, or `null` for a prompt tag (which lives on its prompt). */
+export function markerOf(
+  mark: TranscriptMark,
+  id: string,
+  anchor: number,
+): TranscriptMarker | null {
+  switch (mark.kind) {
+    case 'interactionResolved':
+      return {
+        kind: 'interactionResolved',
+        id,
+        anchor,
+        interaction: mark.interaction,
+        outcome: mark.outcome,
+        summary: mark.summary,
+      };
+    case 'planApproved':
+      return { kind: 'planApproved', id, anchor, plan: mark.plan };
+    case 'promptTag':
+      return null;
+  }
+}
+
+/** The valid lines of `path` for one native session, oldest first; a missing or broken file has none. */
+export function readTranscriptMarks(
+  path: string,
+  nativeSessionId: string,
+): readonly TranscriptMarkLine[] {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch {
+    return [];
+  }
+  const lines: TranscriptMarkLine[] = [];
+  for (const text of raw.split('\n')) {
+    if (text.trim() === '') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    const decoded = decodeLine(parsed);
+    if (decoded._tag === 'Some' && decoded.value.nativeSessionId === nativeSessionId) {
+      lines.push(decoded.value);
+    }
+  }
+  return lines.slice(-maxTranscriptMarkers * 2);
+}
+
+/** Appends one line (mode `0o600`). Throws on a filesystem failure; the caller logs it. */
+export function appendTranscriptMark(path: string, line: TranscriptMarkLine): void {
+  appendFileSync(path, `${JSON.stringify(line)}\n`, { encoding: 'utf8', mode: 0o600 });
+}

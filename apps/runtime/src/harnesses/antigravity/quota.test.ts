@@ -16,14 +16,26 @@ describe('Antigravity quota reader', () => {
               {
                 label: 'Gemini Models',
                 buckets: [
-                  { window: '5h', remaining_fraction: 0.72, reset_time: '2026-12-13T23:00:00.000Z' },
-                  { window: 'weekly', remaining_fraction: 0.4, reset_time: '2026-12-20T00:00:00.000Z' },
+                  {
+                    window: '5h',
+                    remaining_fraction: 0.72,
+                    reset_time: '2026-12-13T23:00:00.000Z',
+                  },
+                  {
+                    window: 'weekly',
+                    remaining_fraction: 0.4,
+                    reset_time: '2026-12-20T00:00:00.000Z',
+                  },
                 ],
               },
               {
                 label: 'Claude and GPT models',
                 buckets: [
-                  { window: '5h', remaining_fraction: 0.15, reset_time: '2026-12-13T23:00:00.000Z' },
+                  {
+                    window: '5h',
+                    remaining_fraction: 0.15,
+                    reset_time: '2026-12-13T23:00:00.000Z',
+                  },
                 ],
               },
             ],
@@ -66,5 +78,55 @@ describe('Antigravity quota reader', () => {
     const snap = await Effect.runPromise(reader({ PATH: '/usr/local/bin' }));
     assert.equal(snap.status, 'ok');
     assert.equal(snap.groups[0]?.buckets[0]?.usedPercent, 50);
+  });
+});
+
+describe('Antigravity quota bucket order', () => {
+  it('orders each group 5-hour before weekly, as the CLI lists weekly first (agy usage --json)', () => {
+    const snap = normalizeAntigravityUsageJson(
+      {
+        command: {
+          name: 'usage',
+          data: {
+            groups: [
+              {
+                name: 'Gemini Models',
+                buckets: [
+                  { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.84 },
+                  { id: 'gemini-5h', window: '5h', remaining_fraction: 0.99 },
+                ],
+              },
+              {
+                name: 'Claude and GPT models',
+                buckets: [
+                  { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.71 },
+                  { id: '3p-5h', window: '5h', remaining_fraction: 1 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      '2026-12-14T17:00:00.000Z',
+    );
+    assert.deepEqual(
+      snap.groups.map((group) => [group.id, group.buckets.map((b) => [b.window, b.usedPercent])]),
+      [
+        [
+          'gemini',
+          [
+            ['5h', 1],
+            ['weekly', 16],
+          ],
+        ],
+        [
+          'claude_gpt',
+          [
+            ['5h', 0],
+            ['weekly', 29],
+          ],
+        ],
+      ],
+    );
   });
 });

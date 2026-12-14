@@ -4,7 +4,9 @@
  * Implements two-phase eager connect (Phase 1 zero-session capability handshake + Phase 2 native
  * session on first prompt or immediate resume), idempotent `send`, atomic `Skip & Send`, `isSecret`
  * answer and echoed `toolResult` redaction, 256 KiB / 128 KiB presentation bounds, per-native-session
- * `ApprovedPlan` persistence, unified `onEvent` recording sink, and in-session `fault` reporting.
+ * `ApprovedPlan` persistence, transcript markers that a relaunch re-places (`transcript-markers.ts`),
+ * the person's chosen model/effort/approval mode kept for the next launch (`chosen-settings.ts`),
+ * unified `onEvent` recording sink, and in-session `fault` reporting.
  */
 import { readFileSync } from 'node:fs';
 
@@ -28,11 +30,15 @@ import {
 } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
+import {
+  type ChosenSettingField,
+  type ChosenSettings,
+  writeChosenSettings,
+} from './chosen-settings.js';
 import type {
   ApprovedPlan,
   AttachmentRef,
   HarnessCapabilities,
-  InteractionResponse,
   LiveSdkEntry,
   LiveSdkEvent,
   LiveSdkObservation,
@@ -58,6 +64,16 @@ import {
   maxSpawnOutputBytes,
   writeJsonFileAtomically,
 } from './shared.js';
+import {
+  anchorKeyAt,
+  appendTranscriptMark,
+  markerOf,
+  maxTranscriptMarkers,
+  readTranscriptMarks,
+  restoreTranscriptMarks,
+  type TranscriptMark,
+  type TranscriptMarker,
+} from './transcript-markers.js';
 
 const MAX_ACCEPTED_PROMPT_IDS = 512;
 const REDACTED_SECRET = '••••••••';
@@ -75,6 +91,12 @@ export interface MakeLiveSdkSessionInput {
       }
     | undefined;
   readonly approvedPlanPath?: string | null | undefined;
+  /** The session's `gui-settings.json`: each model, effort or approval mode the person sets is kept there. */
+  readonly chosenSettingsPath?: string | null | undefined;
+  /** What that file held at launch, so a later write keeps the fields this session did not touch. */
+  readonly chosenSettings?: ChosenSettings | undefined;
+  /** The session's `transcript-markers.jsonl`: read to re-place a resumed session's markers, appended to live. */
+  readonly transcriptMarksPath?: string | null | undefined;
   readonly onCapabilitiesRefreshed?:
     | ((capabilities: HarnessCapabilities) => Effect.Effect<void>)
     | undefined;
@@ -100,12 +122,16 @@ interface LiveSessionState {
   cacheHitRate: number | null;
   thinkingStartedAt: number | null;
   approvedPlan: ApprovedPlan | null;
+  markers: TranscriptMarker[];
+  nextMarkerSeq: number;
   fault: ToolFault | undefined;
   closing: boolean;
   connected: boolean;
   sourceReportedSettings: boolean;
   connectFiber: Fiber.Fiber<void, never> | null;
   readonly userTouchedSettings: Set<'model' | 'effort' | 'approvalMode' | 'plan'>;
+  /** What `gui-settings.json` holds: the fields chosen at an earlier launch or in this one. */
+  chosen: ChosenSettings;
   readonly acceptedPrompts: Map<string, string>;
   readonly secretRequestIds: Set<string>;
   readonly redactedToolUseIds: Map<string, string>;
@@ -256,11 +282,19 @@ export const makeLiveSdkSession = (
       }
     }
 
+    const restoredMarks =
+      input.transcriptMarksPath && input.source.initialSessionId !== null
+        ? restoreTranscriptMarks(
+            input.source.initialHistory,
+            readTranscriptMarks(input.transcriptMarksPath, input.source.initialSessionId),
+          )
+        : { history: input.source.initialHistory, markers: [] };
+
     const state: LiveSessionState = {
       sessionId: input.source.initialSessionId,
       busy: false,
       backgroundTasks: 0,
-      history: input.source.initialHistory.map(boundEntry),
+      history: restoredMarks.history.map(boundEntry),
       capabilities: input.cachedCapabilities ?? emptyCapabilities(input.harness),
       settings: {
         model: input.initialSettings?.model ?? null,
@@ -281,12 +315,15 @@ export const makeLiveSdkSession = (
       cacheHitRate: null,
       thinkingStartedAt: null,
       approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
+      markers: [...restoredMarks.markers],
+      nextMarkerSeq: restoredMarks.markers.length,
       fault: undefined,
       closing: false,
       connected: false,
       sourceReportedSettings: false,
       connectFiber: null,
       userTouchedSettings: new Set(),
+      chosen: input.chosenSettings ?? {},
       acceptedPrompts: initialAccepted,
       secretRequestIds: new Set(),
       redactedToolUseIds: new Map(),
@@ -311,6 +348,7 @@ export const makeLiveSdkSession = (
       cacheHitRate: state.cacheHitRate,
       thinkingStartedAt: state.thinkingStartedAt,
       approvedPlan: state.approvedPlan,
+      markers: [...state.markers],
     });
 
     const emitEvent = (event: LiveSdkEvent) =>
@@ -359,12 +397,10 @@ export const makeLiveSdkSession = (
       return event;
     };
 
-    const persistApprovedPlan = (plan: ApprovedPlan) => {
-      if (!input.approvedPlanPath) return Effect.void;
-      const targetPath = input.approvedPlanPath;
-      return Effect.try(() => writeJsonFileAtomically(targetPath, plan)).pipe(
+    const bestEffort = (label: string, thunk: () => void) =>
+      Effect.try(thunk).pipe(
         Effect.catch((error) =>
-          Effect.logWarning('Failed to persist approved-plan.json').pipe(
+          Effect.logWarning(label).pipe(
             Effect.annotateLogs({
               executionId: input.executionId,
               cause: describeOperationalCause(error),
@@ -372,7 +408,54 @@ export const makeLiveSdkSession = (
           ),
         ),
       );
+
+    const persistApprovedPlan = (plan: ApprovedPlan) => {
+      if (!input.approvedPlanPath) return Effect.void;
+      const targetPath = input.approvedPlanPath;
+      return bestEffort('Failed to persist approved-plan.json', () =>
+        writeJsonFileAtomically(targetPath, plan),
+      );
     };
+
+    /**
+     * Keeps a mark: a marker in memory at the current end of history (a prompt tag already lives on
+     * its prompt), and a line in `transcript-markers.jsonl` once the native session is known.
+     */
+    const recordMark = (mark: TranscriptMark) =>
+      Effect.gen(function* () {
+        const anchor = state.history.length;
+        const marker = markerOf(mark, `m${state.nextMarkerSeq}`, anchor);
+        if (marker !== null) {
+          state.nextMarkerSeq += 1;
+          state.markers = [...state.markers, marker].slice(-maxTranscriptMarkers);
+        }
+        if (!input.transcriptMarksPath || state.sessionId === null) return;
+        const path = input.transcriptMarksPath;
+        const line = {
+          schemaVersion: 1 as const,
+          nativeSessionId: state.sessionId,
+          after: anchorKeyAt(state.history, anchor),
+          mark,
+        };
+        yield* bestEffort('Failed to append transcript-markers.jsonl', () =>
+          appendTranscriptMark(path, line),
+        );
+      });
+
+    /** Rewrites `gui-settings.json` with `field` set to its value in `settings`; other fields keep theirs. */
+    const keepChosenSetting = (
+      field: ChosenSettingField,
+      settings: Pick<SessionSettings, ChosenSettingField>,
+    ) =>
+      Effect.gen(function* () {
+        if (!input.chosenSettingsPath) return;
+        const path = input.chosenSettingsPath;
+        state.chosen = { ...state.chosen, [field]: settings[field] };
+        const kept = state.chosen;
+        yield* bestEffort('Failed to persist gui-settings.json', () =>
+          writeChosenSettings(path, kept),
+        );
+      });
 
     const handleEvent = (rawEvent: LiveSdkEvent) =>
       lock.withPermits(1)(
@@ -484,6 +567,13 @@ export const makeLiveSdkSession = (
                 state.activeInteraction = null;
               }
               state.secretRequestIds.delete(event.requestId);
+              // `sanitizeEvent` already replaced a secret answer's summary.
+              yield* recordMark({
+                kind: 'interactionResolved',
+                interaction: event.kind,
+                outcome: event.outcome,
+                summary: event.summary ?? null,
+              });
               break;
             case 'ContextUpdated':
               state.context = event.context;
@@ -509,6 +599,7 @@ export const makeLiveSdkSession = (
               state.approvedPlan = normalizedPlan;
               broadcastEvent = { _tag: 'PlanApproved', plan: normalizedPlan };
               yield* persistApprovedPlan(normalizedPlan);
+              yield* recordMark({ kind: 'planApproved', plan: normalizedPlan });
               break;
             }
             case 'Notice':
@@ -626,9 +717,9 @@ export const makeLiveSdkSession = (
               state.context = result.context;
             }
             if (input.onCapabilitiesRefreshed) {
-              yield* input.onCapabilitiesRefreshed(state.capabilities).pipe(
-                Effect.catch(() => Effect.void),
-              );
+              yield* input
+                .onCapabilitiesRefreshed(state.capabilities)
+                .pipe(Effect.catch(() => Effect.void));
             }
             if (!liveSourceReported) {
               yield* emitEvent({
@@ -728,6 +819,12 @@ export const makeLiveSdkSession = (
             state.activeInteraction = null;
             state.secretRequestIds.delete(active.requestId);
             skippedPrompt = true;
+            yield* recordMark({
+              kind: 'interactionResolved',
+              interaction: active.kind,
+              outcome: 'skipped',
+              summary: null,
+            });
             yield* emitEvent({
               _tag: 'InteractionResolved',
               requestId: active.requestId,
@@ -766,6 +863,9 @@ export const makeLiveSdkSession = (
           };
           state.busy = true;
           state.history = [...state.history, entry];
+          if (delivery !== 'send' || skippedPrompt) {
+            yield* recordMark({ kind: 'promptTag', delivery, skippedPrompt });
+          }
           yield* emitEvent({ _tag: 'Entry', entry });
           yield* Queue.offer(inbox, {
             id: cmd.id,
@@ -791,9 +891,9 @@ export const makeLiveSdkSession = (
           if (updated.capabilities !== undefined) {
             state.capabilities = updated.capabilities;
             if (input.onCapabilitiesRefreshed) {
-              yield* input.onCapabilitiesRefreshed(updated.capabilities).pipe(
-                Effect.catch(() => Effect.void),
-              );
+              yield* input
+                .onCapabilitiesRefreshed(updated.capabilities)
+                .pipe(Effect.catch(() => Effect.void));
             }
           }
           yield* emitEvent({
@@ -801,10 +901,11 @@ export const makeLiveSdkSession = (
             settings: state.settings,
             ...(updated.capabilities !== undefined ? { capabilities: updated.capabilities } : {}),
           });
-          return;
+        } else {
+          state.settings = fallbackSettings;
+          yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
         }
-        state.settings = fallbackSettings;
-        yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
+        if (field !== 'plan') yield* keepChosenSetting(field, state.settings);
       });
 
     return {
@@ -836,6 +937,13 @@ export const makeLiveSdkSession = (
               }
             }
             yield* input.source.respondToPrompt(requestId, response);
+            // Building a plan picks the mode the session continues in, as choosing it would.
+            if (response.kind === 'plan' && response.decision === 'build') {
+              yield* keepChosenSetting('approvalMode', {
+                ...state.settings,
+                approvalMode: response.buildMode,
+              });
+            }
           }),
         ),
       setModel: (modelId) =>

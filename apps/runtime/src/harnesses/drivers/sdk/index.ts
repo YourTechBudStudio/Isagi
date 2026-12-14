@@ -54,6 +54,7 @@ export {
   projectObservationForFluidcast,
 } from './fluidcast-adapter.js';
 export { makeLiveSdkSession, type MakeLiveSdkSessionInput } from './live-session.js';
+export { recommendedOptionLabel } from './question-options.js';
 export {
   boundedListing,
   boundStart,

@@ -78,13 +78,13 @@ export type LiveSdkObservation = LiveSdkObservationWire;
 
 // Compile-time invariants ensuring Fluidcast 0.3.0 `Skill`/`Modifier` stay assignable to wire schemas.
 type AssertAssignable<Sub, Super> = Sub extends Super ? true : never;
-const _skillMatchesWire: AssertAssignable<Skill, HarnessCapabilities['skills'][number]> = true;
-const _modifierMatchesWire: AssertAssignable<
+const skillMatchesWire: AssertAssignable<Skill, HarnessCapabilities['skills'][number]> = true;
+const modifierMatchesWire: AssertAssignable<
   Modifier,
   NonNullable<Extract<LiveSdkEntry, { readonly _tag: 'prompt' }>['modifiers']>[number]
 > = true;
-void _skillMatchesWire;
-void _modifierMatchesWire;
+void skillMatchesWire;
+void modifierMatchesWire;
 
 export interface ResolvedAttachment extends AttachmentRef {
   /** Runtime-internal only; stripped before SSE/wire serialization. */

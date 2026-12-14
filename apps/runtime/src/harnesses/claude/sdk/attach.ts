@@ -10,11 +10,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { Effect } from 'effect';
 
-import {
-  WorkerSetupError,
-  type LiveSdkEntry,
-  type SpawnRecord,
-} from '../../drivers/sdk/index.js';
+import { WorkerSetupError, type LiveSdkEntry, type SpawnRecord } from '../../drivers/sdk/index.js';
 import { historyWithSpawns } from './transcript.js';
 import {
   restoreClaudeWorkflowSpawnsWithMeta,

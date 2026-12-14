@@ -93,7 +93,9 @@ export function normalizeCodexRateLimitsResponse(
 
   const byLimitId = root['rateLimitsByLimitId'] ?? rateLimits['rateLimitsByLimitId'];
   if (isRecord(byLimitId)) {
-    const seenPrimarySig = primaryBuckets.map((b) => `${b.window}:${b.usedPercent}:${b.resetsAt}`).join('|');
+    const seenPrimarySig = primaryBuckets
+      .map((b) => `${b.window}:${b.usedPercent}:${b.resetsAt}`)
+      .join('|');
     for (const [limitId, entry] of Object.entries(byLimitId)) {
       if (!isRecord(entry)) continue;
       const buckets: QuotaBucket[] = [];
@@ -140,7 +142,9 @@ export function normalizeCodexRateLimitsResponse(
 }
 
 export const readCodexQuotaWith =
-  (openForEnv: (environment: NodeJS.ProcessEnv) => Effect.Effect<OpenTransport, QuotaUnavailable>) =>
+  (
+    openForEnv: (environment: NodeJS.ProcessEnv) => Effect.Effect<OpenTransport, QuotaUnavailable>,
+  ) =>
   (environment: NodeJS.ProcessEnv): Effect.Effect<HarnessQuotaSnapshot, QuotaUnavailable> =>
     Effect.gen(function* () {
       const open = yield* openForEnv(environment);

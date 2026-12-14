@@ -25,19 +25,20 @@ import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { type Modifier, modifierName } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect, FiberHandle, Queue, Stream } from 'effect';
 
-import type {
-  ApprovalOption,
-  LiveSdkEvent,
-  LiveSdkSourceCommand,
-  ModelCapability,
-  PendingInteraction,
-  QuestionItem,
-  QuestionOption,
-  ResolvedAttachment,
-  SessionContextUsage,
+import {
+  type ApprovalOption,
+  type LiveSdkEvent,
+  type LiveSdkSourceCommand,
+  type ModelCapability,
+  type PendingInteraction,
+  type QuestionItem,
+  type QuestionOption,
+  recommendedOptionLabel,
+  type ResolvedAttachment,
+  type SessionContextUsage,
 } from '../../drivers/sdk/index.js';
-import { initialTurnState, step, type TrackerInput, type TurnState } from './turn.js';
 import type { TrackedToolCallMeta } from './transcript.js';
+import { step, type TrackerInput, type TurnState } from './turn.js';
 
 /** Minimal handle shape expected from `@anthropic-ai/claude-agent-sdk`'s `query()`. */
 export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
@@ -299,19 +300,12 @@ export function mapClaudeAskUserQuestion(
         typeof opt === 'object' && opt !== null ? (opt as Readonly<Record<string, unknown>>) : {};
       const label = typeof o['label'] === 'string' ? o['label'] : `Option ${optIdx + 1}`;
       const description = typeof o['description'] === 'string' ? o['description'] : null;
-      return {
-        id: label,
-        label,
-        description,
-        recommended: label.toLowerCase().includes('(recommended)'),
-      };
+      return { id: label, ...recommendedOptionLabel(label), description };
     });
     const questionText =
       typeof rec['question'] === 'string' ? rec['question'] : `Question ${idx + 1}`;
     const header =
-      typeof rec['header'] === 'string' && rec['header'].length > 0
-        ? rec['header']
-        : `Q${idx + 1}`;
+      typeof rec['header'] === 'string' && rec['header'].length > 0 ? rec['header'] : `Q${idx + 1}`;
     return {
       id: questionText,
       tabLabel: header,
@@ -351,7 +345,14 @@ export function mapClaudeApprovalInteraction(
   const options: ApprovalOption[] = [
     { id: 'allow_once', label: 'Allow once', kind: 'allow_once', shortcutDigit: 1 },
     ...(canAlwaysAllow
-      ? [{ id: 'allow_always', label: 'Always allow', kind: 'allow_always' as const, shortcutDigit: 2 as const }]
+      ? [
+          {
+            id: 'allow_always',
+            label: 'Always allow',
+            kind: 'allow_always' as const,
+            shortcutDigit: 2 as const,
+          },
+        ]
       : []),
     { id: 'deny', label: 'Deny', kind: 'deny', shortcutDigit: canAlwaysAllow ? 3 : 2 },
   ];

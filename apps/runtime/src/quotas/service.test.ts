@@ -10,17 +10,17 @@ import { HarnessLaunchers, QuotaUnavailable } from '../harnesses/index.js';
 import { InternalEvents } from '../platform/events/index.js';
 import { UserShell } from '../platform/process/index.js';
 import { RuntimeConfig } from '../runtime-config/index.js';
-import {
-  QUOTA_POLL_INTERVAL_MS,
-  QUOTA_REFRESH_COOLDOWN_MS,
-  QuotaService,
-} from './service.js';
+import { QUOTA_POLL_INTERVAL_MS, QUOTA_REFRESH_COOLDOWN_MS, QuotaService } from './service.js';
 
 const flush = Effect.gen(function* () {
   for (let i = 0; i < 30; i++) yield* Effect.yieldNow;
 });
 
-function okSnapshot(harness: AgentHarness, usedPercent: number, fetchedAt: string): HarnessQuotaSnapshot {
+function okSnapshot(
+  harness: AgentHarness,
+  usedPercent: number,
+  fetchedAt: string,
+): HarnessQuotaSnapshot {
   return {
     harness,
     status: 'ok',
@@ -62,11 +62,36 @@ describe('QuotaService', () => {
       get: Effect.sync(() => ({
         harnesses: {
           policy: {
-            claude: { enabled: claudeEnabled, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
-            codex: { enabled: codexEnabled, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
-            antigravity: { enabled: false, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
-            opencode: { enabled: false, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
-            pi: { enabled: false, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
+            claude: {
+              enabled: claudeEnabled,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
+            codex: {
+              enabled: codexEnabled,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
+            antigravity: {
+              enabled: false,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
+            opencode: {
+              enabled: false,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
+            pi: {
+              enabled: false,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
           },
         },
       })),
@@ -223,11 +248,36 @@ describe('QuotaService', () => {
       get: Effect.sync(() => ({
         harnesses: {
           policy: {
-            claude: { enabled: claudeEnabled, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
-            codex: { enabled: false, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
-            antigravity: { enabled: false, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
-            opencode: { enabled: false, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
-            pi: { enabled: false, interface: 'terminal', approvalMode: null, installIsagiDocs: false },
+            claude: {
+              enabled: claudeEnabled,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
+            codex: {
+              enabled: false,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
+            antigravity: {
+              enabled: false,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
+            opencode: {
+              enabled: false,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
+            pi: {
+              enabled: false,
+              interface: 'terminal',
+              approvalMode: null,
+              installIsagiDocs: false,
+            },
           },
         },
       })),

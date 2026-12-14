@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import type { Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
-import type { LiveSdkEvent, LiveSdkSourceCommand } from '../../drivers/sdk/index.js';
 import { Effect, Exit, Fiber, Queue, Ref, Stream } from 'effect';
 import { TestClock } from 'effect/testing';
 
+import type { LiveSdkEvent } from '../../drivers/sdk/index.js';
 import {
   encodeClaudeUserMessage,
   queryOptions,

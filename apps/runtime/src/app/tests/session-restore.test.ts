@@ -12,7 +12,10 @@ import type { AgentHarness } from '@isagi/shared/contracts';
 import { FluidcastSessions, FluidcastStartFailed } from '../../controllers/fluidcast/index.js';
 import { makeFakeFluidcastSessions } from '../../controllers/fluidcast/testing.js';
 import { ControllerRegistry } from '../../controllers/registry/index.js';
-import { isSdkExecutionInterruptedByRuntime, readAgentControl } from '../../environment/agent-sessions/control.js';
+import {
+  isSdkExecutionInterruptedByRuntime,
+  readAgentControl,
+} from '../../environment/agent-sessions/control.js';
 import { AgentSessionService, SurfaceService } from '../../environment/index.js';
 import type { PaneSessionBinding } from '../../environment/index.js';
 import { sessionProcessIncarnation } from '../../environment/sessions/status.js';
@@ -828,11 +831,7 @@ test('agents in Fluidcast or a failed switch come back after a restart in termin
             fluidcast,
             yield* agents.get(before.underFluidcast),
           );
-          const c2 = yield* readAgentControl(
-            registry,
-            fluidcast,
-            yield* agents.get(before.failed),
-          );
+          const c2 = yield* readAgentControl(registry, fluidcast, yield* agents.get(before.failed));
           after = [
             { mode: c1.mode, generation: c1.generation },
             { mode: c2.mode, generation: c2.generation },
@@ -1251,8 +1250,14 @@ test('restore eagerly relaunches mixed PTY and GUI pane-bound sessions on startu
 
     // GUI pane 10 restored via ControllerRegistry SDK execution; terminal pane 15 restored via PTY.
     assert.deepEqual(sdkRestored, [10]);
-    assert.equal(world.harnessLaunches.some((launch) => launch.agentSessionId === 15), true);
-    assert.equal(world.harnessLaunches.some((launch) => launch.agentSessionId === 10), false);
+    assert.equal(
+      world.harnessLaunches.some((launch) => launch.agentSessionId === 15),
+      true,
+    );
+    assert.equal(
+      world.harnessLaunches.some((launch) => launch.agentSessionId === 10),
+      false,
+    );
     const summary = logs.info.at(-1)?.[1] as Record<string, number> | undefined;
     assert.equal(summary?.failed, 0);
     assert.equal(summary?.relaunched, 3);

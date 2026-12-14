@@ -291,8 +291,7 @@ const mappings: ReadonlyArray<{
     }),
     status: 500,
     code: 'agent_terminal_stop_failed',
-    message:
-      "The agent's terminal could not be stopped: PTY kill error (ptyProcess=42): Error.",
+    message: "The agent's terminal could not be stopped: PTY kill error (ptyProcess=42): Error.",
   },
 ];
 

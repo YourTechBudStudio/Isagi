@@ -13,7 +13,6 @@ import {
   AgentObservations,
   AgentSessionArtifacts,
   HarnessLaunchers,
-  type LiveSdkSession,
 } from '../../harnesses/index.js';
 import {
   AgentObservationsWithInternalsLayerNoDeps,

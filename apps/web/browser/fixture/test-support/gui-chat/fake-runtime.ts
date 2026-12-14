@@ -1,0 +1,498 @@
+import type {
+  AgentHarness,
+  AgentSessionMetadata,
+  ControlPlaneSnapshot,
+  HarnessQuotaSnapshot,
+  InteractionResponseWire,
+  LiveSdkEventWire,
+  LiveSdkObservationWire,
+  LiveSdkSnapshotWire,
+  SurfaceDetail,
+  WorkspaceSnapshot,
+} from '@isagi/shared/contracts';
+
+import { requestBodyText } from '../request-body.js';
+import {
+  baseSnapshot,
+  quotaSnapshots,
+  scenarioEvents,
+  T0,
+  WORKFLOW_AGENT_TRANSCRIPT,
+  type ScenarioName,
+} from './scenarios.js';
+
+/**
+ * The runtime end of the Chat UI harness: a `fetch` stub that plays one hosted SDK session. The
+ * page mounts the production `Surface` (so `GuiController` and everything under it), the real
+ * runtime client, transport, decoder and reducer; only the runtime process is replaced.
+ *
+ * The session is a snapshot plus every event pushed since. A new event stream gets the folded
+ * snapshot first, as the runtime's does. Answers behave as the runtime's do: an interaction answer
+ * resolves the interaction (and a plan built becomes the approved plan), a prompt is recorded into
+ * the history, a stop ends the spawn. Every request is recorded for the spec to read.
+ */
+
+export const RUNTIME_ORIGIN = window.location.origin;
+export const WORKTREE_ID = 12;
+export const SURFACE_ID = 51;
+export const PANE_ID = 81;
+export const AGENT_SESSION_ID = 181;
+
+export interface RecordedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly body: unknown;
+}
+
+export interface GuiChatControls {
+  readonly play: (scenario: ScenarioName) => void;
+  readonly push: (event: LiveSdkEventWire) => void;
+  /** Ends every open event stream, as a dropped connection would. */
+  readonly dropStreams: () => void;
+  /** While set, opening the session fails with this code; `null` restores it. */
+  readonly failOpens: (code: string | null) => void;
+  /** While set, every prompt is refused with this code; `null` accepts them again. */
+  readonly failMessages: (code: string | null) => void;
+  /** What `GET /quotas` (and a refresh) answers from now on. */
+  readonly setQuotas: (snapshots: readonly HarnessQuotaSnapshot[]) => void;
+  /** Holds quota reads and refreshes unanswered until `releaseQuotas`. `?quotas=hold` starts held. */
+  readonly holdQuotas: () => void;
+  readonly releaseQuotas: () => void;
+  /** Holds interaction answers unanswered (still recorded) until `releaseResponds`. */
+  readonly holdResponds: () => void;
+  readonly releaseResponds: () => void;
+  readonly requests: () => readonly RecordedRequest[];
+  readonly unmatched: () => readonly string[];
+}
+
+interface Stream {
+  readonly send: (observation: LiveSdkObservationWire) => void;
+  readonly close: () => void;
+}
+
+export function installFakeRuntime(): GuiChatControls {
+  const params = new URLSearchParams(window.location.search);
+  const harness = (params.get('harness') ?? 'claude') as AgentHarness;
+  const theme = params.get('theme') === 'light' ? 'light' : 'dark';
+  const verbosity = params.get('verbosity') === 'high' ? 'high' : 'medium';
+  const executionState = params.get('execution') === 'inactive' ? 'inactive' : 'live';
+
+  let snapshot: LiveSdkSnapshotWire = baseSnapshot(harness);
+  let live = executionState === 'live';
+  let openFailure: string | null = null;
+  let messageFailure: string | null = null;
+  let quotas: readonly HarnessQuotaSnapshot[] = quotaSnapshots();
+  let quotaGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+  const holdQuotas = () => {
+    if (quotaGate !== null) return;
+    let release = () => undefined as void;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    quotaGate = { promise, release };
+  };
+  if (params.get('quotas') === 'hold') holdQuotas();
+  let respondGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+  const streams = new Set<Stream>();
+  const requests: RecordedRequest[] = [];
+  const unmatched: string[] = [];
+
+  const push = (event: LiveSdkEventWire) => {
+    snapshot = fold(snapshot, event);
+    for (const stream of streams) stream.send(event);
+  };
+
+  const controls: GuiChatControls = {
+    play: (scenario) => {
+      for (const event of scenarioEvents(scenario, harness)) push(event);
+    },
+    push,
+    dropStreams: () => {
+      for (const stream of [...streams]) stream.close();
+    },
+    failOpens: (code) => {
+      openFailure = code;
+    },
+    failMessages: (code) => {
+      messageFailure = code;
+    },
+    setQuotas: (snapshots) => {
+      quotas = snapshots;
+    },
+    holdQuotas,
+    holdResponds: () => {
+      if (respondGate !== null) return;
+      let release = () => undefined as void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      respondGate = { promise, release };
+    },
+    releaseResponds: () => {
+      const gate = respondGate;
+      respondGate = null;
+      gate?.release();
+    },
+    releaseQuotas: () => {
+      const gate = quotaGate;
+      quotaGate = null;
+      gate?.release();
+    },
+    requests: () => [...requests],
+    unmatched: () => [...unmatched],
+  };
+
+  const answer = (requestId: string, response: InteractionResponseWire) => {
+    const active = snapshot.activeInteraction;
+    if (active === null || active.requestId !== requestId) {
+      return failure(404, 'interaction_not_found', 'No such interaction.');
+    }
+    const outcome =
+      response.kind === 'approval'
+        ? response.optionId === 'deny'
+          ? 'denied'
+          : 'approved'
+        : response.kind === 'question'
+          ? response.cancelled
+            ? 'cancelled'
+            : 'answered'
+          : response.decision === 'build'
+            ? 'approved'
+            : 'revised';
+    push({ _tag: 'InteractionResolved', requestId, kind: active.kind, outcome });
+    if (active.kind === 'plan' && response.kind === 'plan' && response.decision === 'build') {
+      push({
+        _tag: 'PlanApproved',
+        plan: {
+          ...active.plan,
+          nativeSessionId: snapshot.sessionId ?? 'native-1',
+          buildMode: response.buildMode,
+          approvedAt: T0,
+        },
+      });
+    }
+    return success({ resolvedAt: new Date(T0).toISOString() });
+  };
+
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      window.location.origin,
+    );
+    if (url.origin !== RUNTIME_ORIGIN || !url.pathname.startsWith('/api/')) {
+      return realFetch(input as RequestInfo, init);
+    }
+    const method = init?.method ?? 'GET';
+    const path = url.pathname.replace('/api/v1', '');
+    const gui = `/agent-sessions/${AGENT_SESSION_ID}/gui`;
+    // An upload's body is the image's bytes; every other body is JSON.
+    const upload = method === 'POST' && path === `${gui}/attachments`;
+    const text = upload ? undefined : requestBodyText(init?.body);
+    const body: unknown = text === undefined ? null : JSON.parse(text);
+    requests.push({ method, path, body });
+
+    if (method === 'GET' && path === '/workspace') return success(workspaceSnapshot());
+    if (method === 'GET' && path === '/control-plane') return success(controlPlane());
+    if (method === 'GET' && path === '/workspace/durable-sessions') {
+      return success({ agentSessions: [], terminalSessions: [] });
+    }
+    if (method === 'GET' && path === `/surfaces/${SURFACE_ID}`) {
+      return success(surface(projection(harness, live ? 'live' : 'inactive')));
+    }
+    if (method === 'PUT' && path === `/worktrees/${WORKTREE_ID}/environment-focus`) {
+      return success({
+        worktreeId: WORKTREE_ID,
+        activeSurfaceId: SURFACE_ID,
+        activePaneId: PANE_ID,
+      });
+    }
+    // What the command palette (mounted on `?palette=1`) reads when it opens: nothing to list.
+    if (method === 'GET' && path === `/worktrees/${WORKTREE_ID}/commands`) {
+      return success({
+        worktreeId: WORKTREE_ID,
+        status: 'configured',
+        commands: [],
+        removedCommands: [],
+      });
+    }
+    if (method === 'POST' && path === '/workflows/descriptors') return success({ workflows: [] });
+    if (method === 'GET' && path === '/client-settings') {
+      return success({
+        terminal: {
+          scrollbackLines: 5_000,
+          cache: { idleTtlMinutes: 180, maxHiddenSessions: 8, maxEstimatedBufferMiB: 64 },
+        },
+        appearance: { theme },
+        chat: { verbosity },
+      });
+    }
+    if (method === 'GET' && path === '/quotas') {
+      await quotaGate?.promise;
+      return success({ harnesses: quotas });
+    }
+    if (method === 'POST' && path === '/quotas/refresh') {
+      await quotaGate?.promise;
+      return success({ harnesses: quotas });
+    }
+
+    if (upload) {
+      const filename = url.searchParams.get('filename') ?? 'image.png';
+      return success({
+        id: `att-${requests.length}`,
+        filename,
+        mimeType: 'image/png',
+        byteSize: 68,
+        previewUrl: `${gui}/attachments/att-${requests.length}`,
+      });
+    }
+    if (method === 'POST' && path === `${gui}/open`) {
+      if (openFailure !== null) return failure(500, openFailure, 'The fixture refused to open.');
+      live = true;
+      return success({ executionId: 'exec-1', generation: 1 });
+    }
+    if (method === 'GET' && path === `${gui}/events`) {
+      if (!live) return failure(409, 'gui_session_not_live', 'The session is not live.');
+      return eventStream(snapshot, streams, init?.signal);
+    }
+    if (method === 'POST' && path === `${gui}/messages`) {
+      const message = body as { readonly id: string; readonly prompt: string };
+      if (messageFailure !== null) {
+        const status = messageFailure === 'gui_action_failed' ? 500 : 409;
+        return failure(status, messageFailure, 'The fixture refused the prompt.');
+      }
+      if (!snapshot.history.some((entry) => entry._tag === 'prompt' && entry.id === message.id)) {
+        push({
+          _tag: 'Entry',
+          entry: {
+            _tag: 'prompt',
+            parentToolUseId: null,
+            text: message.prompt,
+            isMeta: false,
+            id: message.id,
+            createdAt: T0,
+          },
+        });
+      }
+      return success({ id: message.id, acceptedAt: new Date(T0).toISOString() });
+    }
+    const respond = new RegExp(`^${gui}/interactions/([^/]+)/respond$`).exec(path);
+    if (method === 'POST' && respond) {
+      await respondGate?.promise;
+      return answer(decodeURIComponent(respond[1]!), body as InteractionResponseWire);
+    }
+    if (method === 'PATCH' && path === `${gui}/settings`) {
+      const settings = { ...snapshot.settings, ...(body as object) };
+      push({ _tag: 'SettingsChanged', settings });
+      return success({ settings });
+    }
+    const stop = new RegExp(`^${gui}/spawns/([^/]+)/stop$`).exec(path);
+    if (method === 'POST' && stop) {
+      const spawnId = decodeURIComponent(stop[1]!);
+      const spawn = snapshot.spawns.find((candidate) => candidate.id === spawnId);
+      if (spawn === undefined) return failure(404, 'spawn_not_found', 'No such spawn.');
+      push({ _tag: 'SpawnUpserted', spawn: { ...spawn, status: 'stopped', endedAt: T0 } });
+      return success({ stoppedAt: new Date(T0).toISOString() });
+    }
+    if (method === 'POST' && new RegExp(`^${gui}/spawns/[^/]+/messages$`).test(path)) {
+      return success({ sentAt: new Date(T0).toISOString() });
+    }
+    if (
+      method === 'GET' &&
+      new RegExp(`^${gui}/spawns/[^/]+/agents/[^/]+/transcript$`).test(path)
+    ) {
+      return success({ entries: WORKFLOW_AGENT_TRANSCRIPT });
+    }
+
+    unmatched.push(`${method} ${path}`);
+    console.error('[gui-chat test support] no route for', method, path);
+    return failure(404, 'api_route_not_found', `No fixture route for ${method} ${path}`);
+  };
+
+  return controls;
+}
+
+/** The runtime's fold, reduced to what a new stream's snapshot needs. */
+function fold(snapshot: LiveSdkSnapshotWire, event: LiveSdkEventWire): LiveSdkSnapshotWire {
+  switch (event._tag) {
+    case 'Entry':
+      return { ...snapshot, history: [...snapshot.history, event.entry] };
+    case 'SpawnUpserted':
+      return {
+        ...snapshot,
+        spawns: [...snapshot.spawns.filter((spawn) => spawn.id !== event.spawn.id), event.spawn],
+      };
+    case 'InteractionRequested':
+      return { ...snapshot, activeInteraction: event.interaction };
+    case 'InteractionResolved':
+      return snapshot.activeInteraction?.requestId === event.requestId
+        ? { ...snapshot, activeInteraction: null }
+        : snapshot;
+    case 'PlanApproved':
+      return { ...snapshot, approvedPlan: event.plan };
+    case 'SettingsChanged':
+      return { ...snapshot, settings: event.settings };
+    case 'Settled':
+      return { ...snapshot, busy: false };
+    default:
+      return snapshot;
+  }
+}
+
+function eventStream(
+  snapshot: LiveSdkSnapshotWire,
+  streams: Set<Stream>,
+  signal: AbortSignal | null | undefined,
+): Response {
+  const encoder = new TextEncoder();
+  let stream: Stream | null = null;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const current: Stream = {
+        send: (observation) => {
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(observation)}\n\n`));
+          } catch {
+            streams.delete(current);
+          }
+        },
+        close: () => {
+          streams.delete(current);
+          try {
+            controller.close();
+          } catch {
+            // Already cancelled by the reader.
+          }
+        },
+      };
+      stream = current;
+      streams.add(current);
+      controller.enqueue(encoder.encode(': open\n\n'));
+      current.send(snapshot);
+      signal?.addEventListener('abort', () => current.close());
+    },
+    cancel() {
+      if (stream) streams.delete(stream);
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+function projection(
+  harness: AgentHarness,
+  executionState: 'live' | 'inactive',
+): AgentSessionMetadata {
+  return {
+    id: AGENT_SESSION_ID,
+    paneId: PANE_ID,
+    worktreeId: WORKTREE_ID,
+    harness,
+    cwd: '/work/isagi',
+    harnessSessionId: 'native-1',
+    statusReason: null,
+    recoveryAction: 'connect_existing',
+    interaction: {
+      mode: 'gui',
+      generation: 1,
+      fluidcast: 'unavailable',
+      executionId: executionState === 'live' ? 'exec-1' : null,
+      executionState,
+      fault: null,
+    },
+    newline: '\n',
+    status: 'running',
+    processIncarnation: null,
+    diagnosticCode: null,
+    diagnosticDetail: null,
+    createdAt: '2026-12-13T09:00:00.000Z',
+    updatedAt: '2026-12-13T09:00:00.000Z',
+    lastSeenAt: null,
+  };
+}
+
+function surface(agentSession: AgentSessionMetadata): SurfaceDetail {
+  return {
+    id: SURFACE_ID,
+    worktreeId: WORKTREE_ID,
+    title: 'Chat',
+    layout: { kind: 'leaf', nodeId: 'only', paneId: PANE_ID, collapsed: false },
+    activePaneId: PANE_ID,
+    panes: [
+      {
+        id: PANE_ID,
+        surfaceId: SURFACE_ID,
+        title: `${agentSession.harness} · chat`,
+        sortOrder: 0,
+        session: { kind: 'agent_session', agentSession },
+      },
+    ],
+  };
+}
+
+function workspaceSnapshot(): WorkspaceSnapshot {
+  return {
+    projects: [
+      {
+        id: 1,
+        name: 'isagi',
+        rootPath: '/work/isagi',
+        kind: 'git',
+        status: 'present',
+        worktrees: [
+          {
+            id: WORKTREE_ID,
+            projectId: 1,
+            title: 'feat/chat-ui',
+            path: '/work/isagi',
+            branch: 'feat/chat-ui',
+            head: 'abcdef0',
+            isRoot: false,
+            parked: false,
+            activeSurfaceId: SURFACE_ID,
+            surfaces: [
+              {
+                id: SURFACE_ID,
+                title: 'Chat',
+                activePaneId: PANE_ID,
+                panes: [{ id: PANE_ID, kind: 'agent_session', harness: 'claude' }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function controlPlane(): ControlPlaneSnapshot {
+  return {
+    onboardingComplete: true,
+    configStatus: 'valid',
+    configDiagnostic: null,
+    policyRevision: 'rev-1',
+    inventory: { status: 'ready', generation: 1, environment: 'trusted' },
+    harnesses: [],
+    reconciliation: {
+      desiredFingerprint: null,
+      runningFingerprint: null,
+      lastCompletedFingerprint: null,
+      lastAppliedFingerprint: null,
+      lastResult: null,
+    },
+    editorProvisioning: { status: 'ready', version: '4.135.0' },
+  };
+}
+
+function success(data: unknown): Response {
+  return new Response(JSON.stringify({ data, meta: { requestId: 'req-gui-fixture' } }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function failure(status: number, code: string, message: string): Response {
+  return new Response(
+    JSON.stringify({ error: { code, status, message, requestId: 'req-gui-fixture' } }),
+    { status, headers: { 'content-type': 'application/json' } },
+  );
+}

@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 
 import type { HarnessQuotaSnapshot, QuotaGroup } from '@isagi/shared/contracts';
 
-import { formatQuotaAge, formatQuotaReset } from '../../copy/quotas.js';
+import { formatQuotaAge, formatQuotaReset, quotasCopy } from '../../copy/quotas.js';
 import { hottestGroup, quotaTone, quotaView, quotaViews } from './queries.js';
 
 const group = (id: string, short: number, long: number): QuotaGroup => ({
@@ -106,4 +106,37 @@ test('quota copy formats age and reset', () => {
   const now = Date.parse('2026-12-01T00:00:00.000Z');
   assert.equal(formatQuotaReset('2026-12-01T02:14:00.000Z', now), 'resets 2h 14m');
   assert.equal(formatQuotaReset(null, now), null);
+});
+
+test('Antigravity: the pill names the pool and windows its numbers come from, and known pools get their names', () => {
+  const antigravity = snapshot({
+    harness: 'antigravity',
+    groups: [
+      { ...group('gemini', 1, 16), label: 'Gemini Models' },
+      { ...group('claude_gpt', 0, 29), label: 'Claude and GPT models' },
+    ],
+  });
+  const view = quotaView('antigravity', antigravity, false);
+  assert.ok(view.state === 'ok');
+  assert.equal(view.group.id, 'claude_gpt');
+  assert.equal(view.grouped, true);
+  assert.deepEqual([view.shortPercent, view.longPercent], [0, 29]);
+
+  const title = quotasCopy.pillTitle('antigravity', {
+    group: quotasCopy.groupLabel(view.group),
+    shortPercent: view.shortPercent,
+    longPercent: view.longPercent,
+  });
+  assert.match(title, /Claude & GPT Models/);
+  assert.ok(title.indexOf('5-hour 0%') < title.indexOf('weekly 29%'), title);
+
+  assert.equal(
+    quotasCopy.groupLabel({ id: 'claude_gpt', label: 'Claude and GPT models' }),
+    'Claude & GPT Models',
+  );
+  assert.equal(quotasCopy.groupLabel({ id: 'gemini', label: 'Gemini Models' }), 'Gemini Models');
+  assert.equal(quotasCopy.groupLabel({ id: 'other', label: 'Other pool' }), 'Other pool');
+
+  const single = quotaView('claude', snapshot(), false);
+  assert.equal(single.state === 'ok' && single.grouped, false);
 });

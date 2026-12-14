@@ -21,6 +21,7 @@ import {
   childStepsToEntries,
   initialChildSteps,
   replayToHistory,
+  replayToSpawns,
   stepsStatus,
   toolResultEntry,
   unplacedSubagent,
@@ -310,6 +311,41 @@ test('replayToHistory: a child whose call is not in the replay is unplaced, not 
   );
 });
 
+test('replayToSpawns: a restored run_workflow call keeps its Workflow spawn, so its row is not dropped', () => {
+  const updates = [
+    chunk('user_message_chunk', 'Run the workflow'),
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_W',
+      name: 'run_workflow',
+      status: 'pending',
+      rawInput: { Description: 'Count files', Script: 'print(1)' },
+    }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'call_W', status: 'completed' }),
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_W2',
+      name: 'run_workflow',
+      status: 'in_progress',
+      rawInput: { Description: 'Cut off' },
+    }),
+    update({ sessionUpdate: 'tool_call', toolCallId: 'call_V', name: 'view_file' }),
+  ];
+  const history = replayToHistory({ rootSessionId: root, updates, subagents: [] });
+  const spawns = replayToSpawns(updates, 5);
+  const call = history.find((entry) => entry._tag === 'toolCall' && entry.toolUseId === 'call_W');
+  assert.equal(call?._tag === 'toolCall' && call.spawnId, 'call_W');
+  assert.deepEqual(
+    spawns.map((spawn) => [spawn.id, spawn.kind, spawn.title, spawn.status, spawn.endedAt]),
+    [
+      ['call_W', 'workflow', 'Count files', 'completed', 5],
+      ['call_W2', 'workflow', 'Cut off', 'stopped', 5],
+    ],
+  );
+  assert.equal(spawns[0]?.workflow?.status, 'completed');
+  assert.equal(spawns[0]?.workflow?.script, 'print(1)');
+});
+
 const openingMessages = (history: ReadonlyArray<WorkerEntry>) =>
   Effect.runPromise(
     Effect.scoped(
@@ -365,6 +401,9 @@ test('forwardAgentTool derives the ready opening from replayToHistory main-agent
       updates: fixture.updates,
       subagents: fixture.subagents ?? [],
     });
-    assert.deepEqual(await openingMessages(history.map(projectEntryForFluidcast)), fixture.expected);
+    assert.deepEqual(
+      await openingMessages(history.map(projectEntryForFluidcast)),
+      fixture.expected,
+    );
   }
 });

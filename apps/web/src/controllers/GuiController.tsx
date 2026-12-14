@@ -1,13 +1,5 @@
 import { useAtomValue } from '@effect/atom-react';
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
@@ -39,8 +31,18 @@ import { usePaneMenu } from '../routes/workspace/usePaneMenu.js';
 import { ComposerControls } from './gui/ComposerControls.js';
 import { GlowingDeck } from './gui/GlowingDeck.js';
 import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
+import { InteractionShelf } from './gui/InteractionShelf.js';
+import { OverviewPopover } from './gui/OverviewPopover.js';
+import { PlanReader } from './gui/PlanReader.js';
+import { PlanStrip } from './gui/PlanStrip.js';
+import { RightSidebar } from './gui/RightSidebar.js';
+import { buildModeOption, shelfKeyboardHome } from './gui/shelf-model.js';
+import { useSidebarResize } from './gui/sidebar-resize.js';
+import { SpawnRow } from './gui/SpawnRow.js';
 import { TranscriptStream } from './gui/TranscriptStream.js';
-import { useGuiSession, type GuiSession } from './gui/useGuiSession.js';
+import { useGuiActivity } from './gui/useGuiActivity.js';
+import { useGuiSession } from './gui/useGuiSession.js';
+import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
 
 export type GuiAgentSession = AgentSessionMetadata & {
   readonly interaction: Extract<AgentSessionMetadata['interaction'], { readonly mode: 'gui' }>;
@@ -48,25 +50,6 @@ export type GuiAgentSession = AgentSessionMetadata & {
 
 /** At or below this width the pane takes its narrow layout (cluster lifted clear of the deck). */
 const narrowPaneWidth = 540;
-
-/**
- * Where Phase 5's components plug in. Each slot receives the live session so it renders from the
- * same state as the chat; an absent slot renders nothing.
- */
-export interface GuiControllerSlots {
-  /** The approval, question or plan shelf inside the deck. */
-  readonly interactionShelf?: (session: GuiSession) => ReactNode;
-  /** The approved-plan strip docked on the deck's top edge. */
-  readonly planStrip?: (session: GuiSession) => ReactNode;
-  /** The full-pane plan reader, over the chat. */
-  readonly planReader?: (session: GuiSession) => ReactNode;
-  /** An intercepted spawn row in the transcript. */
-  readonly spawnRow?: (session: GuiSession, spawnId: string, toolUseId: string) => ReactNode;
-  /** The top-right overview of spawned work. */
-  readonly overview?: (session: GuiSession) => ReactNode;
-  /** The right sidebar (sub-agent transcripts, workflows, shells). */
-  readonly rightSidebar?: (session: GuiSession) => ReactNode;
-}
 
 /** How many tool calls the main thread has started: each new one fires a sweep around the deck. */
 function toolStarts(chat: ChatState): number {
@@ -119,14 +102,12 @@ export function GuiController({
   agentSession,
   focused,
   onFocus,
-  slots = {},
 }: {
   readonly pane: SurfacePane;
   readonly surface: SurfaceDetail;
   readonly agentSession: GuiAgentSession;
   readonly focused: boolean;
   readonly onFocus: () => void;
-  readonly slots?: GuiControllerSlots;
 }) {
   const shellRef = useRef<HTMLElement>(null);
   const run = useAppRun();
@@ -145,11 +126,15 @@ export function GuiController({
     [pane.id],
   );
   const runtimeAttention = useAtomValue(attentionSourcesAtom, selectPaneAttention);
+  // A waiting request's shelf while the composer is empty, else the composer when live, else the
+  // pane itself; focus already inside the pane stays where it is.
   const focusShell = useCallback(() => {
-    const input = shellRef.current?.querySelector<HTMLTextAreaElement>('.prompt-ta');
-    (input ?? shellRef.current)?.focus({ preventScroll: true });
+    const shell = shellRef.current;
+    if (!shell || shell.contains(document.activeElement)) return;
+    const input = shell.querySelector<HTMLTextAreaElement>('.prompt-ta');
+    (shelfKeyboardHome(shell) ?? input ?? shell).focus({ preventScroll: true });
   }, []);
-  usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 0, focus: focusShell });
+  usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
 
   const { interaction } = agentSession;
   const session = useGuiSession(agentSession.id, {
@@ -157,7 +142,8 @@ export function GuiController({
     executionId: interaction.executionId,
     fault: interaction.fault,
   });
-  const narrow = useNarrow(shellRef);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const narrow = useNarrow(splitRef);
   const { scroll, onScroll } = useStickToBottom(session.chat.revision, session.outbox.length);
   const sweep = useMemo(() => toolStarts(session.chat), [session.chat]);
   const [screenError, setScreenError] = useState<string | null>(null);
@@ -166,6 +152,19 @@ export function GuiController({
   const harnessName = harnessLabel(agentSession.harness);
   const screen = paneScreenFor(session.lifecycle);
   const chatSession = session.chat.session;
+  const answer = useInteractionAnswer(
+    chatSession?.activeInteraction?.requestId ?? null,
+    session.respond,
+  );
+  const activity = useGuiActivity({
+    agentSessionId: agentSession.id,
+    answer,
+    chatSession,
+    narrow,
+    focused,
+    paneRef: shellRef,
+  });
+  const sidebar = useSidebarResize(splitRef);
   // A snapshot must land before the chat draws; until then, a quiet screen of the right kind.
   const shown: GuiPaneScreenKind | 'blank' | null =
     screen === null && chatSession === null ? 'blank' : screen;
@@ -237,7 +236,15 @@ export function GuiController({
       }
     >
       {withPaneMenu(
-        <div className="pane-split">
+        <div
+          ref={splitRef}
+          className={`pane-split ${sidebar.resizing ? 'resizing' : ''}`}
+          data-side={
+            activity.activeSpawn !== null && chatSession !== null && shown === null
+              ? 'open'
+              : 'closed'
+          }
+        >
           <div className="chat-body">
             {shown === 'blank' ? null : shown !== null ? (
               <GuiPaneScreen
@@ -267,7 +274,13 @@ export function GuiController({
               />
             ) : chatSession !== null ? (
               <>
-                {slots.overview?.(session)}
+                <OverviewPopover
+                  open={activity.overviewOpen}
+                  spawns={chatSession.spawns}
+                  activeId={activity.activeSpawn?.id ?? null}
+                  onToggle={activity.setOverviewOpen}
+                  onOpenSpawn={activity.openSpawn}
+                />
                 <div ref={scroll} className="chat-scroll" onScroll={onScroll}>
                   <div className="measure">
                     <TranscriptStream
@@ -276,11 +289,13 @@ export function GuiController({
                       harnessName={harnessName}
                       outbox={session.outbox}
                       onKeepAsDraft={session.keepAsDraft}
-                      renderSpawn={
-                        slots.spawnRow
-                          ? (spawnId, toolUseId) => slots.spawnRow?.(session, spawnId, toolUseId)
-                          : undefined
-                      }
+                      renderSpawn={(spawnId) => (
+                        <SpawnRow
+                          spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}
+                          selected={activity.activeSpawn?.id === spawnId}
+                          onOpen={activity.openSpawn}
+                        />
+                      )}
                     />
                     {session.settingsError !== null ? (
                       <div className="gutter note-row" role="alert">
@@ -311,8 +326,36 @@ export function GuiController({
                   onAddFiles={session.addFiles}
                   onRemoveAttachment={session.removeAttachment}
                   sweep={sweep}
-                  shelf={slots.interactionShelf?.(session)}
-                  strip={slots.planStrip?.(session)}
+                  shelf={
+                    <InteractionShelf
+                      interaction={chatSession.activeInteraction}
+                      capabilities={chatSession.capabilities}
+                      paneRef={shellRef}
+                      focused={focused && !activity.reader.open}
+                      answer={answer}
+                      onOpenPlan={activity.openPlan}
+                      onRequestChanges={activity.focusComposer}
+                    />
+                  }
+                  strip={
+                    chatSession.approvedPlan !== null &&
+                    chatSession.activeInteraction?.kind !== 'plan' ? (
+                      <PlanStrip
+                        key={chatSession.approvedPlan.version}
+                        harnessName={harnessName}
+                        title={chatSession.approvedPlan.title}
+                        modeLabel={
+                          buildModeOption(
+                            chatSession.capabilities,
+                            chatSession.approvedPlan.buildMode,
+                          ).label
+                        }
+                        version={chatSession.approvedPlan.version}
+                        session={chatSession}
+                        onOpen={activity.openApprovedPlan}
+                      />
+                    ) : null
+                  }
                   controls={
                     <ComposerControls
                       harnessName={harnessName}
@@ -330,11 +373,33 @@ export function GuiController({
                     />
                   }
                 />
-                {slots.planReader?.(session)}
+                <PlanReader
+                  open={activity.reader.open}
+                  plan={activity.reader.plan}
+                  startAt={activity.reader.at}
+                  harnessName={harnessName}
+                  focused={focused}
+                  mode={activity.reader.mode}
+                  onClose={activity.closePlan}
+                />
               </>
             ) : null}
           </div>
-          {slots.rightSidebar?.(session)}
+          {chatSession !== null && shown === null ? (
+            <RightSidebar
+              spawn={activity.activeSpawn}
+              chat={session.chat}
+              session={chatSession}
+              harness={agentSession.harness}
+              harnessName={harnessName}
+              width={sidebar.width}
+              resize={sidebar.handlers}
+              onClose={activity.closeSpawn}
+              messageSpawn={session.messageSpawn}
+              stopSpawn={session.stopSpawn}
+              readAgentTranscript={session.readAgentTranscript}
+            />
+          ) : null}
         </div>,
       )}
     </PaneFrame>

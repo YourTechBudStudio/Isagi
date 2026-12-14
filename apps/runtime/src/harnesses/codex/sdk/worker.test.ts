@@ -4,10 +4,7 @@ import { describe, it } from 'node:test';
 import { Effect, Fiber, Queue, Stream } from 'effect';
 
 import type { LiveSdkEvent, LiveSdkSourceCommand } from '../../drivers/sdk/index.js';
-import {
-  mapCodexAsyncQuestion,
-  mapCodexBlockingQuestion,
-} from './connect.js';
+import { mapCodexAsyncQuestion, mapCodexBlockingQuestion } from './connect.js';
 import { fakeServer, main, status, turnCompleted, turnStarted } from './frames-testing.js';
 import { codexSubagentSpawnKey } from './transcript.js';
 import { codexWorkerSource, composeCodexMessage } from './worker.js';
@@ -50,13 +47,63 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
     const q = mapCodexBlockingQuestion('rpc-9', {
       itemId: 'item_q_1',
       questions: [
-        { id: 'token', header: 'Secret', question: 'Paste token', options: [], isOther: true, isSecret: true },
+        {
+          id: 'token',
+          header: 'Secret',
+          question: 'Paste token',
+          options: [],
+          isOther: true,
+          isSecret: true,
+        },
       ],
     });
     assert.equal(q.toolUseId, 'item_q_1');
     assert.equal(q.questions[0]?.isSecret, true);
     assert.deepEqual(q.questions[0]?.options, []);
     assert.equal(q.questions[0]?.allowCustomAnswer, true);
+  });
+
+  it('moves a "(Recommended)" label marker into the recommended flag for blocking and async questions', () => {
+    const blocking = mapCodexBlockingQuestion('0', {
+      itemId: 'item_q_1',
+      questions: [
+        {
+          id: 'lang',
+          header: 'Language',
+          question: 'Which language?',
+          options: [{ label: 'Python (Recommended)', description: null }, { label: 'Go' }],
+        },
+      ],
+    });
+    assert.deepEqual(
+      blocking.questions[0]?.options.map(({ id, label, recommended }) => ({
+        id,
+        label,
+        recommended,
+      })),
+      [
+        { id: 'Python (Recommended)', label: 'Python', recommended: true },
+        { id: 'Go', label: 'Go', recommended: false },
+      ],
+    );
+    const asyncQ = mapCodexAsyncQuestion({
+      type: 'agentMessage',
+      id: 'msg-async-2',
+      text: 'Which greeting?',
+      delivery: 'async',
+      questions: [{ title: 'Greeting', options: ['(Recommended) Hello', 'Howdy'] }],
+    });
+    assert.deepEqual(
+      asyncQ?.questions[0]?.options.map(({ id, label, recommended }) => ({
+        id,
+        label,
+        recommended,
+      })),
+      [
+        { id: '(Recommended) Hello', label: 'Hello', recommended: true },
+        { id: 'Howdy', label: 'Howdy', recommended: false },
+      ],
+    );
   });
 
   it('maps Codex 0.177.3 async agentMessage questions with nullable options to free-text', () => {
@@ -151,7 +198,10 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           yield* Effect.sleep('25 millis');
 
           // thread/start must NOT force approvalPolicy when approvalMode is null
-          const startParams = server.requests('thread/start')[0]?.['params'] as Record<string, unknown>;
+          const startParams = server.requests('thread/start')[0]?.['params'] as Record<
+            string,
+            unknown
+          >;
           assert.equal(startParams['approvalsReviewer'], 'user');
           assert.equal('approvalPolicy' in startParams, false);
 
@@ -173,7 +223,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           yield* Effect.sleep('20 millis');
           assert.ok(
             events.some(
-              (e) => e._tag === 'InteractionRequested' && e.interaction.requestId === 'async:async-1',
+              (e) =>
+                e._tag === 'InteractionRequested' && e.interaction.requestId === 'async:async-1',
             ),
           );
 
@@ -211,7 +262,10 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
               e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
           );
           assert.ok(planReq !== undefined);
-          assert.equal(planReq.interaction.kind === 'plan' && planReq.interaction.plan.title, 'Rollout Plan');
+          assert.equal(
+            planReq.interaction.kind === 'plan' && planReq.interaction.plan.title,
+            'Rollout Plan',
+          );
 
           yield* source.respondToPrompt(planReq.interaction.requestId, {
             kind: 'plan',
@@ -241,7 +295,9 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
               case 'model/list':
                 return {
                   result: {
-                    data: [{ id: 'gpt-6-codex', isDefault: true, supportedReasoningEfforts: ['medium'] }],
+                    data: [
+                      { id: 'gpt-6-codex', isDefault: true, supportedReasoningEfforts: ['medium'] },
+                    ],
                   },
                 };
               case 'collaborationMode/list':
@@ -291,7 +347,10 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
 
           const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
           const hs = yield* source.handshake;
-          assert.equal(hs.capabilities.approvalModes.find((m) => m.id === 'bypass')?.available, false);
+          assert.equal(
+            hs.capabilities.approvalModes.find((m) => m.id === 'bypass')?.available,
+            false,
+          );
 
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
           const events: LiveSdkEvent[] = [];
@@ -308,7 +367,10 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           yield* Effect.sleep('25 millis');
 
           // thread/start must send `sandbox: 'read-only'` and never `sandboxPolicy`
-          const startParams = server.requests('thread/start')[0]?.['params'] as Record<string, unknown>;
+          const startParams = server.requests('thread/start')[0]?.['params'] as Record<
+            string,
+            unknown
+          >;
           assert.equal(startParams['sandbox'], 'read-only');
           assert.equal('sandboxPolicy' in startParams, false);
           assert.equal(startParams['approvalPolicy'], 'on-request');
@@ -331,9 +393,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           assert.ok(
             events.some(
               (e) =>
-                e._tag === 'Entry' &&
-                e.entry._tag === 'turnEnd' &&
-                e.entry.outcome === 'error',
+                e._tag === 'Entry' && e.entry._tag === 'turnEnd' && e.entry.outcome === 'error',
             ),
           );
           assert.ok(events.some((e) => e._tag === 'Settled'));
@@ -360,7 +420,9 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           yield* Effect.sleep('25 millis');
           assert.equal(steerCalls, 1);
           assert.equal(
-            (server.requests('turn/steer')[0]?.['params'] as Record<string, unknown>)['expectedTurnId'],
+            (server.requests('turn/steer')[0]?.['params'] as Record<string, unknown> | undefined)?.[
+              'expectedTurnId'
+            ],
             'turn-2',
           );
 
@@ -432,9 +494,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           assert.ok(
             events.some(
               (e) =>
-                e._tag === 'InteractionResolved' &&
-                e.requestId === '78' &&
-                e.outcome === 'aborted',
+                e._tag === 'InteractionResolved' && e.requestId === '78' && e.outcome === 'aborted',
             ),
           );
 
@@ -442,7 +502,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           yield* source.interrupt;
           yield* Effect.sleep('15 millis');
           assert.equal(
-            (server.requests('turn/interrupt')[0]?.['params'] as Record<string, unknown>)['turnId'],
+            (
+              server.requests('turn/interrupt')[0]?.['params'] as
+                | Record<string, unknown>
+                | undefined
+            )?.['turnId'],
             'turn-2',
           );
 
@@ -497,16 +561,14 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           const hs = yield* source.handshake;
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
           const events: LiveSdkEvent[] = [];
-          const fiber = yield* source
-            .connect(Stream.fromQueue(inbox), hs.settings)
-            .pipe(
-              Stream.runForEach((ev) =>
-                Effect.sync(() => {
-                  events.push(ev);
-                }),
-              ),
-              Effect.forkScoped,
-            );
+          const fiber = yield* source.connect(Stream.fromQueue(inbox), hs.settings).pipe(
+            Stream.runForEach((ev) =>
+              Effect.sync(() => {
+                events.push(ev);
+              }),
+            ),
+            Effect.forkScoped,
+          );
           yield* Effect.sleep('20 millis');
 
           yield* Queue.offer(inbox, {
@@ -595,7 +657,10 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
 
           yield* server.notify({
             method: 'turn/completed',
-            params: { threadId: main, turn: { id: 'turn-fast', status: 'failed', error: { message: 'boom' } } },
+            params: {
+              threadId: main,
+              turn: { id: 'turn-fast', status: 'failed', error: { message: 'boom' } },
+            },
           });
           yield* Effect.sleep('15 millis');
           yield* server.push({ id: firstReq['id'], result: { turn: { id: 'turn-fast' } } });
@@ -625,7 +690,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           // Deferred interrupt fires automatically once turn/start returns 'turn-early-int'!
           assert.equal(server.requests('turn/interrupt').length, 1);
           assert.equal(
-            (server.requests('turn/interrupt')[0]?.['params'] as Record<string, unknown>)['turnId'],
+            (
+              server.requests('turn/interrupt')[0]?.['params'] as
+                | Record<string, unknown>
+                | undefined
+            )?.['turnId'],
             'turn-early-int',
           );
 

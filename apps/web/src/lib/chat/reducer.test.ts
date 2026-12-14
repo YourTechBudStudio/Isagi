@@ -168,6 +168,46 @@ describe('foldObservation', () => {
     assert.equal(rehydrated.extras[0]?.anchor, 0);
   });
 
+  test('a reload snapshot brings back the markers the runtime kept, replacing the live ones', () => {
+    const plan = {
+      title: 'Plan',
+      markdown: '# Plan',
+      version: 1,
+      nativeSessionId: 'native-1',
+      buildMode: 'auto-edit' as const,
+      approvedAt: 1,
+    };
+    const live = fold(snapshot({ history: [prompt('hi'), toolCall('t1')] }), {
+      _tag: 'InteractionResolved',
+      requestId: 'r1',
+      kind: 'question',
+      outcome: 'answered',
+      summary: 'Bash, Howdy',
+    });
+    const markers = [
+      {
+        kind: 'interactionResolved' as const,
+        id: 'm0',
+        anchor: 2,
+        interaction: 'question' as const,
+        outcome: 'answered' as const,
+        summary: 'Bash, Howdy',
+      },
+      { kind: 'planApproved' as const, id: 'm1', anchor: 2, plan },
+    ];
+    const history = [prompt('hi'), toolCall('t1')];
+    for (const state of [live, initialChatState]) {
+      const reloaded = foldObservation(state, snapshot({ history, markers }));
+      assert.deepEqual(
+        reloaded.extras.map((item) => [item.anchor, item.extra.kind, item.extra.id]),
+        [
+          [2, 'resolved', 'marker-m0'],
+          [2, 'planApproved', 'marker-m1'],
+        ],
+      );
+    }
+  });
+
   test('a fault ends the turn but keeps the transcript', () => {
     const state = fold(snapshot({ busy: true, history: [prompt('a')] }), {
       _tag: 'SessionFaulted',
@@ -210,4 +250,49 @@ test('SessionFaulted settles the session as the runtime does: idle, no backgroun
   );
   assert.equal(state.session?.busy, false);
   assert.equal(state.session?.backgroundTasks, 0);
+});
+
+test('a late running workflow frame does not flip a finished spawn back to running', () => {
+  const workflow = {
+    runId: 'wf-1',
+    taskId: null,
+    workflowName: 'Count lines',
+    status: 'running' as const,
+    tabs: ['script' as const],
+    script: 'print(1)',
+    scriptLanguage: 'python' as const,
+    phases: [],
+    agents: [],
+    startedAt: 1,
+    endedAt: null,
+    totalTokens: null,
+    totalToolCalls: null,
+    summary: null,
+  };
+  const spawn = {
+    id: 'wf-1',
+    kind: 'workflow' as const,
+    title: 'Count lines',
+    subtitle: null,
+    status: 'completed' as const,
+    parentToolUseId: null,
+    startedAt: 1,
+    endedAt: 9,
+    canReply: false,
+    canStop: false,
+    workflow,
+  };
+  const state = fold(
+    snapshot(),
+    { _tag: 'SpawnUpserted', spawn },
+    { _tag: 'WorkflowUpdated', spawnId: 'wf-1', workflow },
+  );
+  const after = state.session?.spawns.find((s) => s.id === 'wf-1');
+  assert.equal(after?.status, 'completed');
+  const failed = foldObservation(state, {
+    _tag: 'WorkflowUpdated',
+    spawnId: 'wf-1',
+    workflow: { ...workflow, status: 'failed' },
+  });
+  assert.equal(failed.session?.spawns.find((s) => s.id === 'wf-1')?.status, 'failed');
 });

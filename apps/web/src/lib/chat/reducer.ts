@@ -4,13 +4,17 @@
  * `GET .../gui/events` sends one `Snapshot` (the whole session, atomically) and then every live
  * event, gap-free. `foldObservation` mirrors the runtime's own fold in `makeLiveSdkSession`, so the
  * pane shows what the runtime holds: a `Snapshot` replaces everything the session owns, and each
- * event changes only what it names. What the client adds on top (streaming text, notices, local
- * `/usage` and `/context` cards) is kept here too, anchored to the history position it arrived at,
- * so a reconnect's fresh `Snapshot` keeps it in place.
+ * event changes only what it names. The snapshot's `markers` (resolved interactions, approved
+ * plans) become extras the runtime owns: a live `InteractionResolved` or `PlanApproved` adds its
+ * own until the next snapshot replaces them. What only the client adds (streaming text, notices,
+ * local `/usage` and `/context` cards) is kept here too, anchored to the history position it
+ * arrived at, so a reconnect's fresh `Snapshot` keeps it in place.
  */
 import type {
   ApprovedPlanWire,
   HarnessCapabilitiesWire,
+  InteractionKindWire,
+  InteractionOutcomeWire,
   LiveSdkEntryWire,
   LiveSdkEventWire,
   LiveSdkObservationWire,
@@ -20,6 +24,7 @@ import type {
   SessionContextUsageWire,
   SessionSettingsWire,
   SpawnRecordWire,
+  TranscriptMarkerWire,
 } from '@isagi/shared/contracts';
 
 /** Bound on buffered streaming text per parent; a reply that streams past it keeps its tail. */
@@ -42,8 +47,8 @@ export type TranscriptExtra =
   | {
       readonly kind: 'resolved';
       readonly id: string;
-      readonly interaction: 'approval' | 'question' | 'plan';
-      readonly outcome: string;
+      readonly interaction: InteractionKindWire;
+      readonly outcome: InteractionOutcomeWire;
       readonly summary: string | null;
     }
   | { readonly kind: 'planApproved'; readonly id: string; readonly plan: ApprovedPlanWire }
@@ -127,6 +132,27 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     cacheHitRate: snapshot.cacheHitRate,
     thinkingStartedAt: snapshot.thinkingStartedAt,
     approvedPlan: snapshot.approvedPlan,
+  };
+}
+
+/** The extras the runtime keeps as snapshot markers, which a snapshot replaces. */
+const isMarkerExtra = (extra: TranscriptExtra) =>
+  extra.kind === 'resolved' || extra.kind === 'planApproved';
+
+function markerExtra(marker: TranscriptMarkerWire): AnchoredExtra {
+  const id = `marker-${marker.id}`;
+  return {
+    anchor: marker.anchor,
+    extra:
+      marker.kind === 'planApproved'
+        ? { kind: 'planApproved', id, plan: marker.plan }
+        : {
+            kind: 'resolved',
+            id,
+            interaction: marker.interaction,
+            outcome: marker.outcome,
+            summary: marker.summary,
+          },
   };
 }
 
@@ -259,7 +285,16 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         spawns: upsertSpawn(session.spawns, event.spawnId, (current) =>
           current === undefined
             ? undefined
-            : { ...current, status: event.workflow.status, workflow: event.workflow },
+            : {
+                ...current,
+                // A spawn that already ended stays ended: a late progress frame that still says
+                // `running` must not flip a finished row back.
+                status:
+                  current.status !== 'running' && event.workflow.status === 'running'
+                    ? current.status
+                    : event.workflow.status,
+                workflow: event.workflow,
+              },
         ),
       });
     case 'InteractionRequested':
@@ -326,7 +361,11 @@ export function foldObservation(state: ChatState, observation: LiveSdkObservatio
       streaming: {},
       toolOutput: {},
       // History is the runtime's: an extra past the new end moves to the end instead of vanishing.
-      extras: state.extras.map((item) =>
+      // Markers are the runtime's too, so the snapshot's replace the ones live events added.
+      extras: [
+        ...state.extras.filter((item) => !isMarkerExtra(item.extra)),
+        ...observation.markers.map(markerExtra),
+      ].map((item) =>
         item.anchor > session.history.length ? { ...item, anchor: session.history.length } : item,
       ),
       revision: state.revision + 1,

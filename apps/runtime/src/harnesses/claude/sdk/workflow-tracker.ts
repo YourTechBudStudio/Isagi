@@ -3,13 +3,25 @@
  *
  * Indexes active workflow runs strictly by `taskId` (`task_started.task_id` === `tool_use_result.taskId`)
  * and `toolUseId` (`task_started.tool_use_id` === `Workflow` `tool_use.id`), never by `task_*.run_id`.
- * Defensively parses untyped `workflow_progress` / `workflow_agent_tool_calls` frames, supports
- * post-completion `<claudeProjectDir>/<sessionId>/workflows/<runId>.json` + `journal.jsonl` restoration,
- * and provides path-traversal-validated 1-click `agent-<agentId>.jsonl` drill-down with flush-lag retry.
+ *
+ * On-disk layout Claude Code writes for one run (observed with Claude Code 2.1.346; see
+ * `fixtures/workflow-count-lines/`), all under `<claudeProjectDir>/<sessionId>/`:
+ * - `workflows/<runId>.json`: final record, written when the run settles. Its `workflowProgress` is a
+ *   flat array of `{type:'workflow_phase'|'workflow_agent', index, ...}` events (1-based indexes) and
+ *   its `startTime` is the run start.
+ * - `workflows/scripts/<name>-<runId>.js`: the script (`tool_use_result.scriptPath`).
+ * - `subagents/workflows/<runId>/` (`tool_use_result.transcriptDir`): `journal.jsonl`
+ *   (`{type:'started'|'result', agentId, label, phase, ...}` lines, appended while the run is live),
+ *   `agent-<agentId>.jsonl` transcripts and `agent-<agentId>.meta.json`.
+ *
+ * Live frames: the SDK types `task_progress` without any workflow payload, so agents are read from
+ * `journal.jsonl` whenever a progress frame carries no parseable `workflow_progress` (array of the
+ * same events, or a `{phases, agents}` record), and from the final record on `task_notification`.
+ * 1-click `agent-<agentId>.jsonl` drill-down is path-traversal validated with flush-lag retry.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import type { SDKMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
@@ -25,6 +37,7 @@ import type {
   WorkflowViewTab,
 } from '../../drivers/sdk/index.js';
 import { nativeClaudeTranscriptPath } from '../conversation.js';
+import { isRecord, stringOrNull, type UnknownRecord } from './blocks.js';
 import { storedMessageEntries } from './transcript.js';
 
 function resolveClaudeSessionProjectDir(
@@ -75,34 +88,26 @@ function sanitizeTranscriptDir(value: string | null): string | null {
   return value;
 }
 
-type UnknownRecord = Readonly<Record<string, unknown>>;
-
 const VALID_AGENT_ID = /^[A-Za-z0-9_-]+$/;
 const FLUSH_LAG_WINDOW_MS = 500;
 const FLUSH_LAG_RETRY_MS = 200;
-
-function isRecord(value: unknown): value is UnknownRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
 
 function asNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function mapAgentState(
-  rawState: unknown,
-  startedAt: number | null,
-): 'queued' | 'running' | 'completed' | 'failed' {
+type AgentState = WorkflowAgentRecord['state'];
+
+function mapAgentState(rawState: unknown, startedAt: number | null): AgentState {
   switch (rawState) {
     case 'done':
     case 'completed':
       return 'completed';
     case 'error':
     case 'failed':
+    case 'cancelled':
+    case 'killed':
+    case 'stopped':
       return 'failed';
     case 'start':
     case 'progress':
@@ -116,6 +121,10 @@ function mapAgentState(
   }
 }
 
+function isTerminalAgentState(state: AgentState): boolean {
+  return state === 'completed' || state === 'failed';
+}
+
 function mapWorkflowStatus(raw: unknown): SpawnStatus {
   switch (raw) {
     case 'completed':
@@ -123,6 +132,7 @@ function mapWorkflowStatus(raw: unknown): SpawnStatus {
       return 'completed';
     case 'stopped':
     case 'cancelled':
+    case 'killed':
       return 'stopped';
     case 'failed':
     case 'error':
@@ -132,20 +142,96 @@ function mapWorkflowStatus(raw: unknown): SpawnStatus {
   }
 }
 
-function parsePhases(raw: unknown): readonly WorkflowPhaseRecord[] {
+/** Phases from a `{index?, title|name, kind?}` list; a missing index becomes `position + baseIndex`. */
+function parsePhases(raw: unknown, baseIndex = 0): readonly WorkflowPhaseRecord[] {
   if (!Array.isArray(raw)) return [];
   const phases: WorkflowPhaseRecord[] = [];
   for (let i = 0; i < raw.length; i += 1) {
     const item = raw[i];
     if (!isRecord(item)) continue;
-    const index = asNumber(item['index']) ?? i;
-    const title = asString(item['title']) ?? asString(item['name']) ?? `Phase ${index + 1}`;
-    const kind = asString(item['kind']);
+    const index = asNumber(item['index']) ?? i + baseIndex;
+    const title = stringOrNull(item['title']) ?? stringOrNull(item['name']) ?? `Phase ${index + 1}`;
+    const kind = stringOrNull(item['kind']);
     phases.push({ index, title, kind });
   }
   return phases;
 }
 
+function parseAgentItem(
+  item: UnknownRecord,
+  fallbackIndex: number,
+  prev: WorkflowAgentRecord | undefined,
+  transcriptDir: string | null,
+): WorkflowAgentRecord {
+  const index = asNumber(item['index']) ?? fallbackIndex;
+  const agentId =
+    stringOrNull(item['agentId']) ?? stringOrNull(item['agent_id']) ?? prev?.agentId ?? null;
+  const label =
+    stringOrNull(item['label']) ??
+    stringOrNull(item['name']) ??
+    prev?.label ??
+    `Agent ${index + 1}`;
+  const phaseIndex =
+    asNumber(item['phaseIndex']) ?? asNumber(item['phase_index']) ?? prev?.phaseIndex ?? 0;
+  const phaseTitle =
+    stringOrNull(item['phaseTitle']) ??
+    stringOrNull(item['phase_title']) ??
+    prev?.phaseTitle ??
+    `Phase ${phaseIndex + 1}`;
+  const model = stringOrNull(item['model']) ?? prev?.model ?? null;
+  const queuedAt =
+    asNumber(item['queuedAt']) ?? asNumber(item['queued_at']) ?? prev?.queuedAt ?? null;
+  const startedAt =
+    asNumber(item['startedAt']) ?? asNumber(item['started_at']) ?? prev?.startedAt ?? null;
+  const lastProgressAt =
+    asNumber(item['lastProgressAt']) ??
+    asNumber(item['last_progress_at']) ??
+    prev?.lastProgressAt ??
+    null;
+  const durationMs =
+    asNumber(item['durationMs']) ?? asNumber(item['duration_ms']) ?? prev?.durationMs ?? null;
+  const explicitEndedAt = asNumber(item['endedAt']) ?? asNumber(item['ended_at']) ?? null;
+  const endedAt =
+    explicitEndedAt ??
+    (startedAt !== null && durationMs !== null ? startedAt + durationMs : (prev?.endedAt ?? null));
+  const rawState = item['state'] ?? item['status'];
+  const state = rawState === undefined && prev ? prev.state : mapAgentState(rawState, startedAt);
+  return {
+    index,
+    agentId,
+    label,
+    phaseIndex,
+    phaseTitle,
+    model,
+    state,
+    queuedAt,
+    startedAt,
+    lastProgressAt,
+    endedAt,
+    durationMs,
+    tokens: asNumber(item['tokens']) ?? asNumber(item['totalTokens']) ?? prev?.tokens ?? null,
+    toolCalls:
+      asNumber(item['toolCalls']) ?? asNumber(item['tool_calls']) ?? prev?.toolCalls ?? null,
+    promptPreview:
+      stringOrNull(item['promptPreview']) ??
+      stringOrNull(item['prompt_preview']) ??
+      prev?.promptPreview ??
+      null,
+    resultPreview:
+      stringOrNull(item['resultPreview']) ??
+      stringOrNull(item['result_preview']) ??
+      prev?.resultPreview ??
+      null,
+    error: stringOrNull(item['error']) ?? prev?.error ?? null,
+    canDrillDown: canDrillDown(transcriptDir, agentId),
+  };
+}
+
+function canDrillDown(transcriptDir: string | null, agentId: string | null): boolean {
+  return Boolean(transcriptDir && agentId && VALID_AGENT_ID.test(agentId));
+}
+
+/** A full agent list (record-form `workflow_progress.agents`): replaces the list, merging by index. */
 function parseAgents(
   raw: unknown,
   transcriptDir: string | null,
@@ -158,56 +244,80 @@ function parseAgents(
     const item = raw[i];
     if (!isRecord(item)) continue;
     const index = asNumber(item['index']) ?? i;
-    const prev = existingByIndex.get(index);
-    const agentId = asString(item['agentId']) ?? asString(item['agent_id']) ?? prev?.agentId ?? null;
-    const label = asString(item['label']) ?? asString(item['name']) ?? prev?.label ?? `Agent ${index + 1}`;
-    const phaseIndex = asNumber(item['phaseIndex']) ?? asNumber(item['phase_index']) ?? prev?.phaseIndex ?? 0;
-    const phaseTitle =
-      asString(item['phaseTitle']) ?? asString(item['phase_title']) ?? prev?.phaseTitle ?? `Phase ${phaseIndex + 1}`;
-    const model = asString(item['model']) ?? prev?.model ?? null;
-    const queuedAt = asNumber(item['queuedAt']) ?? asNumber(item['queued_at']) ?? prev?.queuedAt ?? null;
-    const startedAt = asNumber(item['startedAt']) ?? asNumber(item['started_at']) ?? prev?.startedAt ?? null;
-    const lastProgressAt =
-      asNumber(item['lastProgressAt']) ?? asNumber(item['last_progress_at']) ?? prev?.lastProgressAt ?? null;
-    const durationMs =
-      asNumber(item['durationMs']) ?? asNumber(item['duration_ms']) ?? prev?.durationMs ?? null;
-    const explicitEndedAt = asNumber(item['endedAt']) ?? asNumber(item['ended_at']) ?? null;
-    const endedAt =
-      explicitEndedAt ??
-      (startedAt !== null && durationMs !== null ? startedAt + durationMs : (prev?.endedAt ?? null));
-    const state = mapAgentState(item['state'] ?? item['status'], startedAt);
-    const tokens = asNumber(item['tokens']) ?? asNumber(item['totalTokens']) ?? prev?.tokens ?? null;
-    const toolCalls =
-      asNumber(item['toolCalls']) ?? asNumber(item['tool_calls']) ?? prev?.toolCalls ?? null;
-    const promptPreview =
-      asString(item['promptPreview']) ?? asString(item['prompt_preview']) ?? prev?.promptPreview ?? null;
-    const resultPreview =
-      asString(item['resultPreview']) ?? asString(item['result_preview']) ?? prev?.resultPreview ?? null;
-    const error = asString(item['error']) ?? prev?.error ?? null;
-    const canDrillDown = Boolean(transcriptDir && agentId && VALID_AGENT_ID.test(agentId));
-
-    agents.push({
-      index,
-      agentId,
-      label,
-      phaseIndex,
-      phaseTitle,
-      model,
-      state,
-      queuedAt,
-      startedAt,
-      lastProgressAt,
-      endedAt,
-      durationMs,
-      tokens,
-      toolCalls,
-      promptPreview,
-      resultPreview,
-      error,
-      canDrillDown,
-    });
+    agents.push(parseAgentItem(item, i, existingByIndex.get(index), transcriptDir));
   }
   return agents;
+}
+
+interface ParsedProgress {
+  readonly phases: readonly WorkflowPhaseRecord[];
+  readonly agents: readonly WorkflowAgentRecord[];
+  readonly totalTokens: number | null;
+  readonly totalToolCalls: number | null;
+}
+
+function byIndex<T extends { readonly index: number }>(items: Iterable<T>): T[] {
+  return [...items].sort((left, right) => left.index - right.index);
+}
+
+/**
+ * Applies a workflow progress payload: Claude Code's flat event array
+ * (`{type:'workflow_phase'|'workflow_agent', index, ...}`, upserted by index into the current state)
+ * or a `{phases, agents, totalTokens, totalToolCalls}` record. `null` when nothing is parseable.
+ */
+function applyWorkflowProgress(
+  payload: unknown,
+  current: Pick<DynamicWorkflowState, 'phases' | 'agents' | 'totalTokens' | 'totalToolCalls'>,
+  transcriptDir: string | null,
+): ParsedProgress | null {
+  if (Array.isArray(payload)) {
+    const phases = new Map(current.phases.map((phase) => [phase.index, phase]));
+    const agents = new Map(current.agents.map((agent) => [agent.index, agent]));
+    let applied = false;
+    for (const event of payload) {
+      if (!isRecord(event)) continue;
+      const index = asNumber(event['index']);
+      if (index === null) continue;
+      if (event['type'] === 'workflow_phase') {
+        const prev = phases.get(index);
+        phases.set(index, {
+          index,
+          title: stringOrNull(event['title']) ?? prev?.title ?? `Phase ${index}`,
+          kind: stringOrNull(event['kind']) ?? prev?.kind ?? null,
+        });
+        applied = true;
+      } else if (event['type'] === 'workflow_agent') {
+        agents.set(index, parseAgentItem(event, index, agents.get(index), transcriptDir));
+        applied = true;
+      }
+    }
+    if (!applied) return null;
+    return {
+      phases: byIndex(phases.values()),
+      agents: byIndex(agents.values()),
+      totalTokens: current.totalTokens,
+      totalToolCalls: current.totalToolCalls,
+    };
+  }
+  if (isRecord(payload)) {
+    if (payload['phases'] === undefined && payload['agents'] === undefined) return null;
+    return {
+      phases: payload['phases'] !== undefined ? parsePhases(payload['phases']) : current.phases,
+      agents:
+        payload['agents'] !== undefined
+          ? parseAgents(payload['agents'], transcriptDir, current.agents)
+          : current.agents,
+      totalTokens:
+        asNumber(payload['totalTokens']) ??
+        asNumber(payload['total_tokens']) ??
+        current.totalTokens,
+      totalToolCalls:
+        asNumber(payload['totalToolCalls']) ??
+        asNumber(payload['total_tool_calls']) ??
+        current.totalToolCalls,
+    };
+  }
+  return null;
 }
 
 function readSafeTextFile(path: string | null): string | null {
@@ -219,12 +329,271 @@ function readSafeTextFile(path: string | null): string | null {
   }
 }
 
+function statTimes(path: string): { readonly bornAt: number; readonly modifiedAt: number } | null {
+  try {
+    const stats = statSync(path);
+    // `birthtimeMs` is 0 where the filesystem does not record it
+    return { bornAt: stats.birthtimeMs || stats.mtimeMs, modifiedAt: stats.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+const RESULT_PREVIEW_CHARS = 240;
+
+interface JournalAgent {
+  readonly agentId: string;
+  readonly label: string | null;
+  readonly phaseTitle: string | null;
+  readonly model: string | null;
+  readonly outcome: 'started' | 'completed' | 'failed';
+  readonly resultPreview: string | null;
+  readonly error: string | null;
+  /** `agent-<id>.meta.json` creation time: written as the agent starts. */
+  readonly startedAt: number | null;
+  /** `agent-<id>.jsonl` last write: the agent's final transcript line. */
+  readonly endedAt: number | null;
+}
+
+function previewOf(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return text.length > RESULT_PREVIEW_CHARS ? `${text.slice(0, RESULT_PREVIEW_CHARS - 1)}…` : text;
+}
+
+/**
+ * Agents recorded in `<transcriptDir>/journal.jsonl` (one `started` and, once settled, one `result`
+ * line per agent), enriched from each agent's `meta.json` and file times. `null` without a journal.
+ */
+function readJournalAgents(transcriptDir: string): readonly JournalAgent[] | null {
+  const journalText = readSafeTextFile(join(transcriptDir, 'journal.jsonl'));
+  if (journalText === null) return null;
+  const order: string[] = [];
+  const entries = new Map<
+    string,
+    {
+      label: string | null;
+      phase: string | null;
+      outcome: JournalAgent['outcome'];
+      result: unknown;
+      error: string | null;
+    }
+  >();
+  for (const line of journalText.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(trimmed);
+    } catch {
+      continue; // a trailing line may still be mid-write
+    }
+    if (!isRecord(entry)) continue;
+    const agentId = stringOrNull(entry['agentId']) ?? stringOrNull(entry['agent_id']);
+    if (!agentId || !VALID_AGENT_ID.test(agentId)) continue;
+    let known = entries.get(agentId);
+    if (!known) {
+      known = { label: null, phase: null, outcome: 'started', result: undefined, error: null };
+      entries.set(agentId, known);
+      order.push(agentId);
+    }
+    known.label = stringOrNull(entry['label']) ?? known.label;
+    known.phase = stringOrNull(entry['phase']) ?? stringOrNull(entry['phaseTitle']) ?? known.phase;
+    const error = stringOrNull(entry['error']);
+    if (error || entry['type'] === 'error' || entry['type'] === 'failed') {
+      known.outcome = 'failed';
+      known.error = error ?? known.error ?? 'Agent failed';
+    } else if (entry['type'] === 'result') {
+      known.outcome = 'completed';
+      known.result = entry['result'];
+    }
+  }
+  return order.map((agentId) => {
+    const known = entries.get(agentId)!;
+    const metaText = readSafeTextFile(join(transcriptDir, `agent-${agentId}.meta.json`));
+    let meta: UnknownRecord = {};
+    try {
+      const parsed = metaText ? (JSON.parse(metaText) as unknown) : null;
+      if (isRecord(parsed)) meta = parsed;
+    } catch {
+      // unreadable meta leaves journal fields only
+    }
+    const metaTimes = statTimes(join(transcriptDir, `agent-${agentId}.meta.json`));
+    const transcriptTimes =
+      known.outcome === 'started' ? null : statTimes(join(transcriptDir, `agent-${agentId}.jsonl`));
+    return {
+      agentId,
+      label: known.label ?? stringOrNull(meta['description']),
+      phaseTitle: known.phase ?? stringOrNull(meta['workflowPhase']),
+      model: stringOrNull(meta['model']),
+      outcome: known.outcome,
+      resultPreview: previewOf(known.result),
+      error: known.error,
+      startedAt: metaTimes?.bornAt ?? null,
+      endedAt: transcriptTimes?.modifiedAt ?? null,
+    };
+  });
+}
+
+/**
+ * Folds journal agents into the current phases/agents, matching by `agentId`. New agents and phases
+ * take the next 1-based index (Claude Code's own numbering). `nowMs` stands in for times the files do
+ * not give; `null` (restore) leaves them unknown.
+ */
+function mergeJournalAgents(
+  current: Pick<DynamicWorkflowState, 'phases' | 'agents'>,
+  journal: readonly JournalAgent[],
+  transcriptDir: string,
+  nowMs: number | null,
+): Pick<DynamicWorkflowState, 'phases' | 'agents'> {
+  const phases = [...current.phases];
+  const agents = [...current.agents];
+  const phaseFor = (title: string | null): WorkflowPhaseRecord => {
+    const existing = title ? phases.find((phase) => phase.title === title) : phases[0];
+    if (existing) return existing;
+    const index = phases.reduce((max, phase) => Math.max(max, phase.index), 0) + 1;
+    const created = { index, title: title ?? `Phase ${index}`, kind: null };
+    phases.push(created);
+    return created;
+  };
+  for (const entry of journal) {
+    const position = agents.findIndex((agent) => agent.agentId === entry.agentId);
+    const prev = position >= 0 ? agents[position] : undefined;
+    const settled = entry.outcome !== 'started';
+    const state: AgentState =
+      prev && isTerminalAgentState(prev.state)
+        ? prev.state
+        : settled
+          ? entry.outcome === 'completed'
+            ? 'completed'
+            : 'failed'
+          : 'running';
+    const startedAt = prev?.startedAt ?? entry.startedAt ?? nowMs;
+    const endedAt = isTerminalAgentState(state) ? (prev?.endedAt ?? entry.endedAt ?? nowMs) : null;
+    const phase = prev ? null : phaseFor(entry.phaseTitle);
+    const next: WorkflowAgentRecord = {
+      index: prev?.index ?? agents.reduce((max, agent) => Math.max(max, agent.index), 0) + 1,
+      agentId: entry.agentId,
+      label: prev?.label ?? entry.label ?? entry.agentId,
+      phaseIndex: prev?.phaseIndex ?? phase!.index,
+      phaseTitle: prev?.phaseTitle ?? phase!.title,
+      model: prev?.model ?? entry.model,
+      state,
+      queuedAt: prev?.queuedAt ?? null,
+      startedAt,
+      lastProgressAt: prev?.lastProgressAt ?? null,
+      endedAt,
+      durationMs:
+        prev?.durationMs ??
+        (startedAt !== null && endedAt !== null ? Math.max(0, endedAt - startedAt) : null),
+      tokens: prev?.tokens ?? null,
+      toolCalls: prev?.toolCalls ?? null,
+      promptPreview: prev?.promptPreview ?? null,
+      resultPreview: prev?.resultPreview ?? entry.resultPreview,
+      error: prev?.error ?? entry.error,
+      canDrillDown: canDrillDown(transcriptDir, entry.agentId),
+    };
+    if (position >= 0) agents[position] = next;
+    else agents.push(next);
+  }
+  return { phases: byIndex(phases), agents: byIndex(agents) };
+}
+
+/** Once a run has settled no agent is still running: unfinished ones are marked failed, honestly. */
+function settleUnfinishedAgents(
+  agents: readonly WorkflowAgentRecord[],
+  status: SpawnStatus,
+  endedAt: number | null,
+): readonly WorkflowAgentRecord[] {
+  if (status === 'running') return agents;
+  return agents.map((agent) =>
+    isTerminalAgentState(agent.state)
+      ? agent
+      : {
+          ...agent,
+          state: 'failed',
+          endedAt: agent.endedAt ?? (agent.startedAt !== null ? endedAt : null),
+          error:
+            agent.error ??
+            `The workflow ${status === 'completed' ? 'ended' : status} before this agent reported a result`,
+        },
+  );
+}
+
+/** `<sessionDir>/workflows/<runId>.json`, located from `<sessionDir>/workflows/scripts/<script>.js`. */
+function finalRecordPathFromScript(scriptPath: string | null, runId: string): string | null {
+  if (!scriptPath || !isSafePathSegment(runId)) return null;
+  const scriptsDir = dirname(scriptPath);
+  if (basename(scriptsDir) !== 'scripts') return null;
+  return join(dirname(scriptsDir), `${runId}.json`);
+}
+
+interface FinalWorkflowRecord {
+  readonly workflowName: string | null;
+  readonly status: SpawnStatus;
+  readonly script: string | null;
+  readonly phases: readonly WorkflowPhaseRecord[];
+  readonly agents: readonly WorkflowAgentRecord[];
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
+  readonly totalTokens: number | null;
+  readonly totalToolCalls: number | null;
+  readonly summary: string | null;
+}
+
+/** Parses `workflows/<runId>.json`; `null` when missing or not JSON. */
+function readFinalWorkflowRecord(
+  path: string,
+  transcriptDir: string | null,
+): FinalWorkflowRecord | null {
+  const rawText = readSafeTextFile(path);
+  if (!rawText) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  const payload = parsed['workflowProgress'] ?? parsed['workflow_progress'] ?? parsed;
+  const progress = applyWorkflowProgress(
+    payload,
+    { phases: [], agents: [], totalTokens: null, totalToolCalls: null },
+    transcriptDir,
+  );
+  // The script's `meta.phases` (top level) lists titles only; the CLI numbers phases from 1
+  const phases =
+    progress && progress.phases.length > 0 ? progress.phases : parsePhases(parsed['phases'], 1);
+  const startedAt =
+    asNumber(parsed['startTime']) ??
+    asNumber(parsed['startedAt']) ??
+    asNumber(parsed['started_at']);
+  const durationMs = asNumber(parsed['durationMs']) ?? asNumber(parsed['duration_ms']);
+  return {
+    workflowName: stringOrNull(parsed['workflowName']) ?? stringOrNull(parsed['name']),
+    status: mapWorkflowStatus(parsed['status'] ?? 'completed'),
+    script: stringOrNull(parsed['script']),
+    phases,
+    agents: progress?.agents ?? [],
+    startedAt,
+    endedAt:
+      asNumber(parsed['endedAt']) ??
+      asNumber(parsed['ended_at']) ??
+      (startedAt !== null && durationMs !== null ? startedAt + durationMs : null),
+    totalTokens: asNumber(parsed['totalTokens']) ?? progress?.totalTokens ?? null,
+    totalToolCalls: asNumber(parsed['totalToolCalls']) ?? progress?.totalToolCalls ?? null,
+    summary: stringOrNull(parsed['summary']),
+  };
+}
+
 interface TrackedWorkflowRun {
   spawnId: string;
   taskId: string | null;
   toolUseId: string | null;
   transcriptDir: string | null;
   scriptPath: string | null;
+  /** `journal.jsonl` size and mtime at the last read, so unchanged journals are not re-parsed. */
+  journalStamp: string | null;
   state: DynamicWorkflowState;
 }
 
@@ -238,9 +607,6 @@ export class ClaudeWorkflowTracker {
   private readonly bySpawnId = new Map<string, TrackedWorkflowRun>();
   private readonly byTaskId = new Map<string, TrackedWorkflowRun>();
   private readonly byToolUseId = new Map<string, TrackedWorkflowRun>();
-  private readonly nonWorkflowTaskBySpawnId = new Map<string, string>();
-  private readonly nonWorkflowSpawnByTaskId = new Map<string, SpawnRecord>();
-  private readonly knownNonWorkflowSpawns = new Map<string, SpawnRecord>();
 
   constructor(
     initialSpawns: readonly SpawnRecord[] = [],
@@ -256,6 +622,7 @@ export class ClaudeWorkflowTracker {
         toolUseId: spawn.parentToolUseId ?? spawn.id,
         transcriptDir: meta?.transcriptDir ?? null,
         scriptPath: meta?.scriptPath ?? null,
+        journalStamp: null,
         state: spawn.workflow,
       };
       this.register(run);
@@ -275,21 +642,7 @@ export class ClaudeWorkflowTracker {
   }
 
   taskIdForSpawn(spawnId: string): string | null {
-    return (
-      this.bySpawnId.get(spawnId)?.taskId ??
-      this.nonWorkflowTaskBySpawnId.get(spawnId) ??
-      null
-    );
-  }
-
-  registerNonWorkflowSpawn(spawn: SpawnRecord): void {
-    if (spawn.kind === 'subagent' || spawn.kind === 'shell') {
-      this.knownNonWorkflowSpawns.set(spawn.id, spawn);
-      const existingTaskId = this.nonWorkflowTaskBySpawnId.get(spawn.id);
-      if (existingTaskId) {
-        this.nonWorkflowSpawnByTaskId.set(existingTaskId, spawn);
-      }
-    }
+    return this.bySpawnId.get(spawnId)?.taskId ?? null;
   }
 
   /**
@@ -312,15 +665,20 @@ export class ClaudeWorkflowTracker {
     if (frame.type === 'user') {
       const toolUseResult = raw['tool_use_result'];
       if (isRecord(toolUseResult)) {
-        const taskId = asString(toolUseResult['taskId']) ?? asString(toolUseResult['task_id']);
+        const taskId =
+          stringOrNull(toolUseResult['taskId']) ?? stringOrNull(toolUseResult['task_id']);
         const toolUseId = this.extractToolUseIdFromUserFrame(raw);
         const run = this.find(taskId, toolUseId);
         if (run) {
-          const runId = asString(toolUseResult['runId']) ?? asString(toolUseResult['run_id']);
-          const transcriptDir =
-            asString(toolUseResult['transcriptDir']) ?? asString(toolUseResult['transcript_dir']);
-          const scriptPath =
-            asString(toolUseResult['scriptPath']) ?? asString(toolUseResult['script_path']);
+          const runId =
+            stringOrNull(toolUseResult['runId']) ?? stringOrNull(toolUseResult['run_id']);
+          const transcriptDir = sanitizeTranscriptDir(
+            stringOrNull(toolUseResult['transcriptDir']) ??
+              stringOrNull(toolUseResult['transcript_dir']),
+          );
+          const scriptPath = sanitizeTranscriptDir(
+            stringOrNull(toolUseResult['scriptPath']) ?? stringOrNull(toolUseResult['script_path']),
+          );
           if (taskId && !run.taskId) {
             run.taskId = taskId;
             this.byTaskId.set(taskId, run);
@@ -331,9 +689,7 @@ export class ClaudeWorkflowTracker {
           const updatedAgents = run.transcriptDir
             ? run.state.agents.map((agent) => ({
                 ...agent,
-                canDrillDown: Boolean(
-                  run.transcriptDir && agent.agentId && VALID_AGENT_ID.test(agent.agentId),
-                ),
+                canDrillDown: canDrillDown(run.transcriptDir, agent.agentId),
               }))
             : run.state.agents;
           run.state = {
@@ -352,42 +708,14 @@ export class ClaudeWorkflowTracker {
     if (frame.type !== 'system') return null;
 
     if (frame.subtype === 'task_started') {
-      const taskType = asString(raw['task_type']);
-      const taskId = asString(raw['task_id']);
-      const toolUseId = asString(raw['tool_use_id']);
-      if (taskType !== 'local_workflow') {
-        // Track only interactive subagent & background shell tasks (ignore mcp_task / ambient watchers)
-        const isTrackedNonWorkflow =
-          taskType === 'local_agent' || taskType === 'local_bash' || taskType === 'shell';
-        if (isTrackedNonWorkflow && taskId && toolUseId) {
-          this.nonWorkflowTaskBySpawnId.set(toolUseId, taskId);
-          const existing = this.knownNonWorkflowSpawns.get(toolUseId);
-          if (existing) {
-            this.nonWorkflowSpawnByTaskId.set(taskId, existing);
-            return null;
-          }
-          const kind = taskType === 'local_bash' || taskType === 'shell' ? 'shell' : 'subagent';
-          const spawn: SpawnRecord = {
-            id: toolUseId,
-            kind,
-            title: asString(raw['description']) ?? (kind === 'shell' ? 'Background shell' : 'Sub-agent'),
-            subtitle: null,
-            status: 'running',
-            parentToolUseId: null,
-            startedAt: nowMs,
-            endedAt: null,
-            canReply: false,
-            canStop: true,
-          };
-          this.knownNonWorkflowSpawns.set(toolUseId, spawn);
-          this.nonWorkflowSpawnByTaskId.set(taskId, spawn);
-          return { _tag: 'SpawnUpserted', spawn };
-        }
-        return null;
-      }
+      const taskType = stringOrNull(raw['task_type']);
+      const taskId = stringOrNull(raw['task_id']);
+      const toolUseId = stringOrNull(raw['tool_use_id']);
+      if (taskType !== 'local_workflow') return null;
       const spawnId = toolUseId ?? taskId ?? `workflow-${nowMs}`;
-      const workflowName = asString(raw['description']) ?? asString(raw['workflow_name']) ?? 'Workflow';
-      const script = asString(raw['prompt']);
+      const workflowName =
+        stringOrNull(raw['description']) ?? stringOrNull(raw['workflow_name']) ?? 'Workflow';
+      const script = stringOrNull(raw['prompt']);
       const existing = this.find(taskId, toolUseId);
       const workflow: DynamicWorkflowState = {
         runId: existing?.state.runId ?? taskId ?? spawnId,
@@ -411,6 +739,7 @@ export class ClaudeWorkflowTracker {
         toolUseId,
         transcriptDir: null,
         scriptPath: null,
+        journalStamp: null,
         state: workflow,
       };
       run.taskId = taskId ?? run.taskId;
@@ -436,43 +765,25 @@ export class ClaudeWorkflowTracker {
     }
 
     if (frame.subtype === 'task_progress') {
-      const taskId = asString(raw['task_id']);
-      const toolUseId = asString(raw['tool_use_id']);
+      const taskId = stringOrNull(raw['task_id']);
+      const toolUseId = stringOrNull(raw['tool_use_id']);
       const run = this.find(taskId, toolUseId);
       if (!run) return null;
 
-      const workflowProgress = raw['workflow_progress'];
-      const toolCallDeltas = raw['workflow_agent_tool_calls'];
-
-      if (isRecord(workflowProgress)) {
-        const phases =
-          workflowProgress['phases'] !== undefined
-            ? parsePhases(workflowProgress['phases'])
-            : run.state.phases;
-        const agents =
-          workflowProgress['agents'] !== undefined
-            ? parseAgents(workflowProgress['agents'], run.transcriptDir, run.state.agents)
-            : run.state.agents;
-        const totalTokens =
-          asNumber(workflowProgress['totalTokens']) ??
-          asNumber(workflowProgress['total_tokens']) ??
-          run.state.totalTokens;
-        const totalToolCalls =
-          asNumber(workflowProgress['totalToolCalls']) ??
-          asNumber(workflowProgress['total_tool_calls']) ??
-          run.state.totalToolCalls;
-        const summary = asString(raw['summary']) ?? run.state.summary;
-        run.state = {
-          ...run.state,
-          phases,
-          agents,
-          totalTokens,
-          totalToolCalls,
-          summary,
-        };
-        return { _tag: 'WorkflowUpdated', spawnId: run.spawnId, workflow: run.state };
+      const before = run.state;
+      const progress = applyWorkflowProgress(
+        raw['workflow_progress'],
+        run.state,
+        run.transcriptDir,
+      );
+      if (progress) {
+        run.state = { ...run.state, ...progress };
+      } else {
+        // The SDK's typed `task_progress` carries no workflow payload: the journal is the live source
+        this.refreshFromJournal(run, nowMs);
       }
 
+      const toolCallDeltas = raw['workflow_agent_tool_calls'];
       if (Array.isArray(toolCallDeltas)) {
         const patchByIndex = new Map<number, number>();
         for (const item of toolCallDeltas) {
@@ -481,66 +792,70 @@ export class ClaudeWorkflowTracker {
           const tc = asNumber(item['toolCalls']) ?? asNumber(item['tool_calls']);
           if (idx !== null && tc !== null) patchByIndex.set(idx, tc);
         }
-        if (patchByIndex.size === 0) return null;
-        const agents = run.state.agents.map((agent) => {
-          const nextToolCalls = patchByIndex.get(agent.index);
-          return nextToolCalls !== undefined ? { ...agent, toolCalls: nextToolCalls } : agent;
-        });
-        const totalToolCalls = agents.reduce((acc, a) => acc + (a.toolCalls ?? 0), 0);
-        run.state = { ...run.state, agents, totalToolCalls };
-        return { _tag: 'WorkflowUpdated', spawnId: run.spawnId, workflow: run.state };
+        if (patchByIndex.size > 0) {
+          const agents = run.state.agents.map((agent) => {
+            const nextToolCalls = patchByIndex.get(agent.index);
+            return nextToolCalls !== undefined ? { ...agent, toolCalls: nextToolCalls } : agent;
+          });
+          const totalToolCalls = agents.reduce((acc, a) => acc + (a.toolCalls ?? 0), 0);
+          run.state = { ...run.state, agents, totalToolCalls };
+        }
       }
-      return null;
+
+      // `usage` is the run's aggregate so far (typed on every `task_progress`)
+      const usage = isRecord(raw['usage']) ? raw['usage'] : null;
+      const totalTokens = (usage && asNumber(usage['total_tokens'])) ?? run.state.totalTokens;
+      const totalToolCalls = (usage && asNumber(usage['tool_uses'])) ?? run.state.totalToolCalls;
+      const summary = stringOrNull(raw['summary']) ?? run.state.summary;
+      if (
+        totalTokens !== run.state.totalTokens ||
+        totalToolCalls !== run.state.totalToolCalls ||
+        summary !== run.state.summary
+      ) {
+        run.state = { ...run.state, totalTokens, totalToolCalls, summary };
+      }
+
+      if (run.state === before) return null;
+      return { _tag: 'WorkflowUpdated', spawnId: run.spawnId, workflow: run.state };
     }
 
     if (frame.subtype === 'task_notification') {
-      const taskId = asString(raw['task_id']);
-      const toolUseId = asString(raw['tool_use_id']);
+      const taskId = stringOrNull(raw['task_id']);
+      const toolUseId = stringOrNull(raw['tool_use_id']);
       const run = this.find(taskId, toolUseId);
-      if (!run) {
-        // Transition non-workflow subagent / background-shell spawns out of `running`
-        const nonWf = taskId ? this.nonWorkflowSpawnByTaskId.get(taskId) : undefined;
-        if (nonWf) {
-          const updated: SpawnRecord = {
-            ...nonWf,
-            status: mapWorkflowStatus(raw['status']),
-            endedAt: nowMs,
-          };
-          this.nonWorkflowSpawnByTaskId.set(taskId!, updated);
-          return { _tag: 'SpawnUpserted', spawn: updated };
-        }
-        return null;
+      if (!run) return null;
+
+      const status = mapWorkflowStatus(raw['status']);
+      const summary = stringOrNull(raw['summary']) ?? run.state.summary;
+      const progress = applyWorkflowProgress(
+        raw['workflow_progress'],
+        run.state,
+        run.transcriptDir,
+      );
+      if (progress) run.state = { ...run.state, ...progress };
+
+      // The final record is written as the run settles; it holds exact per-agent times and totals
+      const finalPath = finalRecordPathFromScript(run.scriptPath, run.state.runId);
+      const final = finalPath ? readFinalWorkflowRecord(finalPath, run.transcriptDir) : null;
+      if (final && final.agents.length > 0) {
+        run.state = {
+          ...run.state,
+          phases: final.phases,
+          agents: final.agents,
+          startedAt: final.startedAt ?? run.state.startedAt,
+          totalTokens: final.totalTokens ?? run.state.totalTokens,
+          totalToolCalls: final.totalToolCalls ?? run.state.totalToolCalls,
+        };
+      } else {
+        this.refreshFromJournal(run, nowMs);
       }
 
-      const workflowProgress = raw['workflow_progress'];
-      const phases =
-        isRecord(workflowProgress) && workflowProgress['phases'] !== undefined
-          ? parsePhases(workflowProgress['phases'])
-          : run.state.phases;
-      const agents =
-        isRecord(workflowProgress) && workflowProgress['agents'] !== undefined
-          ? parseAgents(workflowProgress['agents'], run.transcriptDir, run.state.agents)
-          : run.state.agents;
-      const totalTokens = isRecord(workflowProgress)
-        ? (asNumber(workflowProgress['totalTokens']) ??
-          asNumber(workflowProgress['total_tokens']) ??
-          run.state.totalTokens)
-        : run.state.totalTokens;
-      const totalToolCalls = isRecord(workflowProgress)
-        ? (asNumber(workflowProgress['totalToolCalls']) ??
-          asNumber(workflowProgress['total_tool_calls']) ??
-          run.state.totalToolCalls)
-        : run.state.totalToolCalls;
-      const status = mapWorkflowStatus(raw['status']);
-      const summary = asString(raw['summary']) ?? run.state.summary;
+      const endedAt = final?.endedAt ?? nowMs;
       run.state = {
         ...run.state,
         status,
-        phases,
-        agents,
-        endedAt: nowMs,
-        totalTokens,
-        totalToolCalls,
+        agents: settleUnfinishedAgents(run.state.agents, status, endedAt),
+        endedAt,
         summary,
       };
       return { _tag: 'WorkflowUpdated', spawnId: run.spawnId, workflow: run.state };
@@ -549,12 +864,30 @@ export class ClaudeWorkflowTracker {
     return null;
   }
 
+  /** Folds `journal.jsonl` into the run when it changed since the last read. */
+  private refreshFromJournal(run: TrackedWorkflowRun, nowMs: number): void {
+    if (!run.transcriptDir) return;
+    let stamp: string;
+    try {
+      const stats = statSync(join(run.transcriptDir, 'journal.jsonl'));
+      stamp = `${stats.size}:${stats.mtimeMs}`;
+    } catch {
+      return; // no journal yet
+    }
+    if (stamp === run.journalStamp) return;
+    const journal = readJournalAgents(run.transcriptDir);
+    if (!journal) return;
+    run.journalStamp = stamp;
+    const merged = mergeJournalAgents(run.state, journal, run.transcriptDir, nowMs);
+    run.state = { ...run.state, ...merged };
+  }
+
   private extractToolUseIdFromUserFrame(raw: UnknownRecord): string | null {
     const message = raw['message'];
     if (!isRecord(message) || !Array.isArray(message['content'])) return null;
     for (const block of message['content']) {
       if (isRecord(block) && block['type'] === 'tool_result') {
-        const id = asString(block['tool_use_id']);
+        const id = stringOrNull(block['tool_use_id']);
         if (id) return id;
       }
     }
@@ -570,12 +903,12 @@ export class ClaudeWorkflowTracker {
     agentId: string,
     nowMs = Date.now(),
   ): Effect.Effect<readonly LiveSdkEntry[], ToolFault> {
-    const self = this;
+    const bySpawnId = this.bySpawnId;
     return Effect.gen(function* () {
       if (!VALID_AGENT_ID.test(agentId)) {
         return yield* new ToolFault({ reason: 'InvalidWorkflowAgentId' });
       }
-      const run = self.bySpawnId.get(spawnId);
+      const run = bySpawnId.get(spawnId);
       if (!run || !run.transcriptDir) {
         return yield* new ToolFault({ reason: 'WorkflowTranscriptUnavailable' });
       }
@@ -645,7 +978,13 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
   );
   const workflowToolCalls = new Map<
     string,
-    { readonly toolUseId: string; readonly title: string; readonly script: string | null }
+    {
+      readonly toolUseId: string;
+      readonly title: string;
+      /** The row's label: the call's description first, as the live classifier names it. */
+      readonly label: string;
+      readonly script: string | null;
+    }
   >();
   const toolResults = new Map<string, UnknownRecord>();
 
@@ -675,7 +1014,7 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
         if (!isRecord(message) || !Array.isArray(message['content'])) continue;
         for (const block of message['content']) {
           if (!isRecord(block) || block['type'] !== 'tool_result') continue;
-          const id = asString(block['tool_use_id']);
+          const id = stringOrNull(block['tool_use_id']);
           if (id) toolResults.set(id, tr);
         }
       }
@@ -691,17 +1030,22 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
     for (const block of message['content']) {
       if (!isRecord(block)) continue;
       if (block['type'] === 'tool_use' && block['name'] === 'Workflow') {
-        const id = asString(block['id']);
+        const id = stringOrNull(block['id']);
         if (!id) continue;
         const toolInput = isRecord(block['input']) ? block['input'] : {};
         workflowToolCalls.set(id, {
           toolUseId: id,
-          title: asString(toolInput['name']) ?? asString(toolInput['description']) ?? 'Workflow',
-          script: asString(toolInput['script']) ?? asString(toolInput['prompt']),
+          title:
+            stringOrNull(toolInput['name']) ?? stringOrNull(toolInput['description']) ?? 'Workflow',
+          label:
+            stringOrNull(toolInput['description']) ??
+            stringOrNull(toolInput['name']) ??
+            'Dynamic workflow',
+          script: stringOrNull(toolInput['script']) ?? stringOrNull(toolInput['prompt']),
         });
       }
       if (block['type'] === 'tool_result') {
-        const id = asString(block['tool_use_id']);
+        const id = stringOrNull(block['tool_use_id']);
         const tr = isRecord(raw['toolUseResult'])
           ? raw['toolUseResult']
           : isRecord(raw['tool_use_result'])
@@ -736,13 +1080,14 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
           continue;
         }
         if (!isRecord(parsed)) continue;
-        const runId = asString(parsed['runId']) ?? entry.slice(0, -'.json'.length);
+        const runId = stringOrNull(parsed['runId']) ?? entry.slice(0, -'.json'.length);
         scannedWorkflowFiles.push({
           runId,
           filePath,
-          workflowName: asString(parsed['workflowName']) ?? asString(parsed['name']),
-          transcriptDir: asString(parsed['transcriptDir']) ?? asString(parsed['transcript_dir']),
-          scriptPath: asString(parsed['scriptPath']) ?? asString(parsed['script_path']),
+          workflowName: stringOrNull(parsed['workflowName']) ?? stringOrNull(parsed['name']),
+          transcriptDir:
+            stringOrNull(parsed['transcriptDir']) ?? stringOrNull(parsed['transcript_dir']),
+          scriptPath: stringOrNull(parsed['scriptPath']) ?? stringOrNull(parsed['script_path']),
           used: false,
         });
       }
@@ -755,13 +1100,13 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
   const meta: RestoredWorkflowMeta[] = [];
   for (const [toolUseId, call] of workflowToolCalls) {
     const tr = toolResults.get(toolUseId);
-    let runId = (tr && (asString(tr['runId']) ?? asString(tr['run_id']))) ?? null;
-    const taskId = (tr && (asString(tr['taskId']) ?? asString(tr['task_id']))) ?? null;
+    let runId = (tr && (stringOrNull(tr['runId']) ?? stringOrNull(tr['run_id']))) ?? null;
+    const taskId = (tr && (stringOrNull(tr['taskId']) ?? stringOrNull(tr['task_id']))) ?? null;
     let transcriptDir = sanitizeTranscriptDir(
-      (tr && (asString(tr['transcriptDir']) ?? asString(tr['transcript_dir']))) ?? null,
+      (tr && (stringOrNull(tr['transcriptDir']) ?? stringOrNull(tr['transcript_dir']))) ?? null,
     );
     let scriptPath = sanitizeTranscriptDir(
-      (tr && (asString(tr['scriptPath']) ?? asString(tr['script_path']))) ?? null,
+      (tr && (stringOrNull(tr['scriptPath']) ?? stringOrNull(tr['script_path']))) ?? null,
     );
     let matchedFilePath: string | null = null;
 
@@ -773,7 +1118,9 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
       }
     } else {
       const matched = scannedWorkflowFiles.find(
-        (f) => !f.used && (f.runId === toolUseId || (f.workflowName !== null && f.workflowName === call.title)),
+        (f) =>
+          !f.used &&
+          (f.runId === toolUseId || (f.workflowName !== null && f.workflowName === call.title)),
       );
       if (matched) {
         matched.used = true;
@@ -805,7 +1152,7 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
     spawns.push({
       id: toolUseId,
       kind: 'workflow',
-      title: restored.workflowName,
+      title: call.label,
       subtitle: null,
       status: restored.status,
       parentToolUseId: toolUseId,
@@ -821,15 +1168,6 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
   return { spawns, meta };
 }
 
-export function restoreClaudeWorkflowSpawns(input: {
-  readonly sessionId: string;
-  readonly cwd: string;
-  readonly mainMessages: readonly SessionMessage[];
-  readonly environment?: NodeJS.ProcessEnv | undefined;
-}): readonly SpawnRecord[] {
-  return restoreClaudeWorkflowSpawnsWithMeta(input).spawns;
-}
-
 function restoreFromFinalJson(
   finalJsonPath: string,
   runId: string,
@@ -839,45 +1177,34 @@ function restoreFromFinalJson(
   scriptPath: string | null,
   transcriptDir: string | null,
 ): DynamicWorkflowState | null {
-  const rawText = readSafeTextFile(finalJsonPath);
-  if (!rawText) return null;
-  try {
-    const parsed = JSON.parse(rawText) as unknown;
-    if (!isRecord(parsed)) return null;
-    const wp = isRecord(parsed['workflowProgress'])
-      ? parsed['workflowProgress']
-      : isRecord(parsed['workflow_progress'])
-        ? parsed['workflow_progress']
-        : parsed;
-    const phases = parsePhases(wp['phases']);
-    const agents = parseAgents(wp['agents'], transcriptDir);
-    const startedAt = asNumber(parsed['startedAt']) ?? asNumber(parsed['started_at']) ?? 0;
-    const durationMs = asNumber(parsed['durationMs']) ?? asNumber(parsed['duration_ms']);
-    const endedAt =
-      asNumber(parsed['endedAt']) ??
-      asNumber(parsed['ended_at']) ??
-      (durationMs !== null ? startedAt + durationMs : null);
-    return {
-      runId,
-      taskId,
-      workflowName: asString(parsed['workflowName']) ?? asString(parsed['name']) ?? fallbackTitle,
-      status: mapWorkflowStatus(parsed['status'] ?? 'completed'),
-      tabs: ['ledger', 'timeline', 'script'],
-      script: asString(parsed['script']) ?? inlineScript ?? readSafeTextFile(scriptPath),
-      scriptLanguage: 'javascript',
-      phases,
-      agents,
-      startedAt,
-      endedAt,
-      totalTokens: asNumber(parsed['totalTokens']) ?? asNumber(wp['totalTokens']),
-      totalToolCalls: asNumber(parsed['totalToolCalls']) ?? asNumber(wp['totalToolCalls']),
-      summary: asString(parsed['summary']),
-    };
-  } catch {
-    return null;
-  }
+  const final = readFinalWorkflowRecord(finalJsonPath, transcriptDir);
+  if (!final) return null;
+  const startedAt = final.startedAt ?? 0;
+  // A record without agent events still has the journal to list them
+  const journal =
+    final.agents.length === 0 && transcriptDir ? readJournalAgents(transcriptDir) : null;
+  const { phases, agents } = journal
+    ? mergeJournalAgents({ phases: final.phases, agents: [] }, journal, transcriptDir!, null)
+    : final;
+  return {
+    runId,
+    taskId,
+    workflowName: final.workflowName ?? fallbackTitle,
+    status: final.status,
+    tabs: ['ledger', 'timeline', 'script'],
+    script: final.script ?? inlineScript ?? readSafeTextFile(scriptPath),
+    scriptLanguage: 'javascript',
+    phases,
+    agents: settleUnfinishedAgents(agents, final.status, final.endedAt),
+    startedAt,
+    endedAt: final.endedAt,
+    totalTokens: final.totalTokens,
+    totalToolCalls: final.totalToolCalls,
+    summary: final.summary,
+  };
 }
 
+/** A run with no final record (interrupted with its session): agents from the journal alone. */
 function restoreFromJournal(
   runId: string,
   taskId: string | null,
@@ -887,53 +1214,19 @@ function restoreFromJournal(
   transcriptDir: string | null,
 ): DynamicWorkflowState {
   const script = inlineScript ?? readSafeTextFile(scriptPath);
-  const agents: WorkflowAgentRecord[] = [];
-  if (transcriptDir) {
-    const journalText = readSafeTextFile(join(transcriptDir, 'journal.jsonl'));
-    if (journalText) {
-      let index = 0;
-      for (const line of journalText.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          const entry = JSON.parse(trimmed) as unknown;
-          if (!isRecord(entry)) continue;
-          const agentId = asString(entry['agentId']) ?? asString(entry['agent_id']);
-          if (!agentId) continue;
-          const metaPath = join(transcriptDir, `agent-${agentId}.meta.json`);
-          const metaText = readSafeTextFile(metaPath);
-          const meta = metaText ? (JSON.parse(metaText) as unknown) : null;
-          const metaRec = isRecord(meta) ? meta : {};
-          const startedAt = asNumber(entry['startedAt']) ?? asNumber(metaRec['startedAt']);
-          const endedAt = asNumber(entry['endedAt']) ?? asNumber(metaRec['endedAt']);
-          agents.push({
-            index,
-            agentId,
-            label: asString(entry['label']) ?? asString(metaRec['label']) ?? `Agent ${index + 1}`,
-            phaseIndex: asNumber(entry['phaseIndex']) ?? 0,
-            phaseTitle: asString(entry['phaseTitle']) ?? 'Phase 1',
-            model: asString(entry['model']) ?? asString(metaRec['model']),
-            state: mapAgentState(entry['state'] ?? entry['status'], startedAt),
-            queuedAt: asNumber(entry['queuedAt']),
-            startedAt,
-            lastProgressAt: null,
-            endedAt,
-            durationMs: startedAt !== null && endedAt !== null ? endedAt - startedAt : null,
-            tokens: asNumber(entry['tokens']),
-            toolCalls: asNumber(entry['toolCalls']),
-            promptPreview: asString(entry['promptPreview']),
-            resultPreview: asString(entry['resultPreview']),
-            error: asString(entry['error']),
-            canDrillDown: VALID_AGENT_ID.test(agentId),
-          });
-          index += 1;
-        } catch {
-          // Skip malformed journal line
-        }
-      }
-    }
-  }
-  const tabs: readonly WorkflowViewTab[] = agents.length > 0 ? ['ledger', 'script'] : ['script'];
+  const journal = transcriptDir ? readJournalAgents(transcriptDir) : null;
+  const { phases, agents } =
+    journal && transcriptDir
+      ? mergeJournalAgents({ phases: [], agents: [] }, journal, transcriptDir, null)
+      : { phases: [], agents: [] };
+  const starts = agents.flatMap((agent) => (agent.startedAt === null ? [] : [agent.startedAt]));
+  const startedAt = starts.length > 0 ? Math.min(...starts) : 0;
+  const tabs: readonly WorkflowViewTab[] =
+    agents.length === 0
+      ? ['script']
+      : starts.length > 0
+        ? ['ledger', 'timeline', 'script']
+        : ['ledger', 'script'];
   return {
     runId,
     taskId,
@@ -942,9 +1235,9 @@ function restoreFromJournal(
     tabs,
     script,
     scriptLanguage: 'javascript',
-    phases: [],
-    agents,
-    startedAt: 0,
+    phases,
+    agents: settleUnfinishedAgents(agents, 'stopped', null),
+    startedAt,
     endedAt: null,
     totalTokens: null,
     totalToolCalls: null,

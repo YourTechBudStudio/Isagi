@@ -18,7 +18,7 @@ import {
   testInstallation,
   testSessionSocketDirectory,
 } from '../editor/testing.js';
-import { AgentSessionArtifacts, HarnessLaunchers } from '../harnesses/index.js';
+import { AgentSessionArtifacts } from '../harnesses/index.js';
 import {
   AgentObservationsWithInternalsLayerNoDeps,
   harnessLaunchersTestLayer,
@@ -325,10 +325,7 @@ export function testLayer(
   const observations = AgentObservationsWithInternalsLayerNoDeps.pipe(
     Layer.provide(Layer.succeed(PtyService, programStatusOnlyPtyService())),
     Layer.provide(
-      HarnessObservationTargetsLayerNoDeps.pipe(
-        Layer.provide(database),
-        Layer.provide(registry),
-      ),
+      HarnessObservationTargetsLayerNoDeps.pipe(Layer.provide(database), Layer.provide(registry)),
     ),
     Layer.provide(agentSessionArtifacts),
     Layer.provide(internalEventsLayer),

@@ -111,3 +111,21 @@ test('Stage 2 classifies explore -> write -> cmd deterministically and Stage 3 e
     assert.equal(cmdDetail.stdout, 'hi\n');
   }
 });
+
+test('a question to the user counts with explore, not as a command, and summarizes its first question', () => {
+  const ask = classifyToolCall({
+    toolUseId: 'ask-1',
+    name: 'AskUserQuestion',
+    rawInput: {
+      questions: [
+        { header: 'Language', question: 'Which language should the greeting script use?' },
+        { header: 'Greeting', question: 'Which greeting?' },
+      ],
+    },
+    parentToolUseId: null,
+    startedAt: 1000,
+  });
+  assert.equal(ask.category, 'explore');
+  assert.equal(ask.summary, 'Which language should the greeting script use?');
+  assert.equal(ask.spawn, null);
+});

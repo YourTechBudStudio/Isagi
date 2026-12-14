@@ -60,7 +60,7 @@ export function QuotaGroups({
   const grouped = snapshot.groups.length > 1;
   return snapshot.groups.map((group) => (
     <Fragment key={group.id}>
-      {grouped ? <div className="q-subgrp">{group.label}</div> : null}
+      {grouped ? <div className="q-subgrp">{quotasCopy.groupLabel(group)}</div> : null}
       {group.buckets.map((bucket) => (
         <UsageRow key={bucket.id} bucket={bucket} now={now} />
       ))}
@@ -175,7 +175,11 @@ function QuotaPill({
       : view.state === 'stale'
         ? quotasCopy.pillStaleTitle(view.harness, ageOf(view.snapshot, now))
         : view.state === 'ok'
-          ? quotasCopy.pillTitle(view.harness)
+          ? quotasCopy.pillTitle(view.harness, {
+              group: view.grouped ? quotasCopy.groupLabel(view.group) : null,
+              shortPercent: view.shortPercent,
+              longPercent: view.longPercent,
+            })
           : quotasCopy.pillProblemTitle(view.harness);
   return (
     <button

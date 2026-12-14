@@ -10,20 +10,8 @@ import { join } from 'node:path';
 import process from 'node:process';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
-import {
-  type Skill,
-  type SkillsUnavailable,
-} from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import {
-  Deferred,
-  Effect,
-  FiberHandle,
-  Queue,
-  Scope,
-  Semaphore,
-  Stream,
-  type Cause,
-} from 'effect';
+import { type Skill, type SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { Deferred, Effect, FiberHandle, Queue, Scope, Semaphore, Stream, type Cause } from 'effect';
 
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
@@ -53,15 +41,8 @@ import {
   type AcpServerReply,
   type AcpServerRequest,
 } from './acp-rpc.js';
-import {
-  AcpSessionNotFound,
-  shortLivedAcp,
-  type AcpConnection,
-} from './acp-session.js';
-import {
-  type AcpCommand,
-  type AcpOpenedSession,
-} from './acp-updates.js';
+import { AcpSessionNotFound, shortLivedAcp, type AcpConnection } from './acp-session.js';
+import { type AcpCommand, type AcpOpenedSession } from './acp-updates.js';
 import {
   antigravityBuildModes,
   antigravityModeFromNative,
@@ -77,7 +58,7 @@ import {
   readParentErrorAfterStep,
   watchAntigravityBrain,
 } from './brain-watch.js';
-import { replayToHistory } from './fluidcast-transcript.js';
+import { replayToHistory, replayToSpawns } from './fluidcast-transcript.js';
 import {
   defaultTurnTiming,
   initialTurnState,
@@ -120,7 +101,9 @@ export interface AntigravityWorkerOptions {
       }
     | undefined;
   readonly cachedCapabilities?: HarnessCapabilities | null | undefined;
-  readonly onCapabilitiesRefreshed?: ((caps: HarnessCapabilities) => Effect.Effect<void>) | undefined;
+  readonly onCapabilitiesRefreshed?:
+    | ((caps: HarnessCapabilities) => Effect.Effect<void>)
+    | undefined;
   readonly onQuotaObserved?:
     | ((event: {
         readonly harness: 'antigravity';
@@ -204,28 +187,32 @@ export const antigravityWorkerSource = (
 
     // For Resume, attach stored history up front via a short-lived ACP session/load
     let initialHistory: readonly LiveSdkEntry[] = [];
-    const initialSpawns: readonly SpawnRecord[] = [];
+    let initialSpawns: readonly SpawnRecord[] = [];
     let resolvedCwd = options.cwd;
     if (options.sessionId !== undefined) {
       const attached = yield* shortLivedAcp(openTransport({ bypass: false }), (conn) =>
         Effect.gen(function* () {
-          const info = yield* conn.findSession(options.sessionId!).pipe(
-            Effect.catch((err) =>
-              Effect.logWarning('Antigravity session/list lookup failed during attach').pipe(
-                Effect.annotateLogs({ sessionId: options.sessionId, error: String(err) }),
-                Effect.as(undefined),
+          const info = yield* conn
+            .findSession(options.sessionId!)
+            .pipe(
+              Effect.catch((err) =>
+                Effect.logWarning('Antigravity session/list lookup failed during attach').pipe(
+                  Effect.annotateLogs({ sessionId: options.sessionId, error: String(err) }),
+                  Effect.as(undefined),
+                ),
               ),
-            ),
-          );
+            );
           const cwd = info?.cwd ?? options.cwd;
           const loaded = yield* conn.loadSession({ sessionId: options.sessionId!, cwd });
-          const subagents = yield* readAntigravitySubagents(options.sessionId!, { home: brainRoot });
+          const subagents = yield* readAntigravitySubagents(options.sessionId!, {
+            home: brainRoot,
+          });
           const entries = replayToHistory({
             rootSessionId: options.sessionId!,
             updates: loaded.replay,
             subagents,
           });
-          return { cwd, entries };
+          return { cwd, entries, spawns: replayToSpawns(loaded.replay) };
         }),
       ).pipe(
         Effect.mapError((error) =>
@@ -236,6 +223,7 @@ export const antigravityWorkerSource = (
       );
       resolvedCwd = attached.cwd;
       initialHistory = attached.entries;
+      initialSpawns = attached.spawns;
     }
 
     const idleDrainLock = yield* Semaphore.make(1);
@@ -257,19 +245,18 @@ export const antigravityWorkerSource = (
     let planFileWrittenPath: string | null = null;
     let nextPlanSeq = 0;
 
-    let capabilities: HarnessCapabilities =
-      options.cachedCapabilities ?? {
-        harness: 'antigravity',
-        protocolLabel: 'Antigravity ACP',
-        models: [],
-        approvalModes: buildAntigravityApprovalModes(),
-        plan: { supported: true, applies: 'now' },
-        supportsSteer: true,
-        supportsInterrupt: true,
-        supportsImages: true,
-        skills: [],
-        updatedAt: new Date().toISOString(),
-      };
+    let capabilities: HarnessCapabilities = options.cachedCapabilities ?? {
+      harness: 'antigravity',
+      protocolLabel: 'Antigravity ACP',
+      models: [],
+      approvalModes: buildAntigravityApprovalModes(),
+      plan: { supported: true, applies: 'now' },
+      supportsSteer: true,
+      supportsInterrupt: true,
+      supportsImages: true,
+      skills: [],
+      updatedAt: new Date().toISOString(),
+    };
 
     let settings: SessionSettings = {
       model: options.initialSettings?.model ?? null,
@@ -399,13 +386,15 @@ export const antigravityWorkerSource = (
               : {}),
         };
         if (persist && options.onCapabilitiesRefreshed) {
-          yield* options.onCapabilitiesRefreshed(capabilities).pipe(
-            Effect.catch((err) =>
-              Effect.logWarning('Antigravity capability cache persistence failed').pipe(
-                Effect.annotateLogs({ sessionId: currentSessionId, error: String(err) }),
+          yield* options
+            .onCapabilitiesRefreshed(capabilities)
+            .pipe(
+              Effect.catch((err) =>
+                Effect.logWarning('Antigravity capability cache persistence failed').pipe(
+                  Effect.annotateLogs({ sessionId: currentSessionId, error: String(err) }),
+                ),
               ),
-            ),
-          );
+            );
         }
       });
 
@@ -424,8 +413,7 @@ export const antigravityWorkerSource = (
       },
       onConnectionAttached: (conn) =>
         attachConnUpdates !== null ? attachConnUpdates(conn) : Effect.void,
-      onFatalDisconnect: (fault) =>
-        failOutEvents !== null ? failOutEvents(fault) : Effect.void,
+      onFatalDisconnect: (fault) => (failOutEvents !== null ? failOutEvents(fault) : Effect.void),
     });
 
     yield* Effect.addFinalizer(() =>
@@ -513,8 +501,13 @@ export const antigravityWorkerSource = (
               .loadSession({ sessionId: options.sessionId, cwd: resolvedCwd })
               .pipe(Effect.result);
             if (loadRes._tag === 'Failure') {
-              yield* Effect.logWarning('Antigravity connect session/load failed before resume').pipe(
-                Effect.annotateLogs({ sessionId: options.sessionId, error: String(loadRes.failure) }),
+              yield* Effect.logWarning(
+                'Antigravity connect session/load failed before resume',
+              ).pipe(
+                Effect.annotateLogs({
+                  sessionId: options.sessionId,
+                  error: String(loadRes.failure),
+                }),
               );
             }
             session = yield* conn
@@ -561,7 +554,9 @@ export const antigravityWorkerSource = (
               })
               .pipe(
                 Effect.catch((err) =>
-                  Effect.logWarning('Antigravity initial setConfigOption(thought_level) failed').pipe(
+                  Effect.logWarning(
+                    'Antigravity initial setConfigOption(thought_level) failed',
+                  ).pipe(
                     Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
                     Effect.as([] as readonly unknown[]),
                   ),
@@ -583,8 +578,13 @@ export const antigravityWorkerSource = (
               }
               settings = { ...settings, plan: true, pendingPlan: null };
             } else {
-              yield* Effect.logWarning('Antigravity initial setConfigOption(mode=plan) failed').pipe(
-                Effect.annotateLogs({ sessionId: session.sessionId, error: String(planRes.failure) }),
+              yield* Effect.logWarning(
+                'Antigravity initial setConfigOption(mode=plan) failed',
+              ).pipe(
+                Effect.annotateLogs({
+                  sessionId: session.sessionId,
+                  error: String(planRes.failure),
+                }),
               );
             }
           } else if (initialSettings.approvalMode && initialSettings.approvalMode !== 'bypass') {
@@ -608,7 +608,10 @@ export const antigravityWorkerSource = (
               };
             } else {
               yield* Effect.logWarning('Antigravity initial setConfigOption(mode) failed').pipe(
-                Effect.annotateLogs({ sessionId: session.sessionId, error: String(modeRes.failure) }),
+                Effect.annotateLogs({
+                  sessionId: session.sessionId,
+                  error: String(modeRes.failure),
+                }),
               );
             }
           } else if (wantBypass) {
@@ -691,8 +694,13 @@ export const antigravityWorkerSource = (
                           if (options.onCapabilitiesRefreshed) {
                             yield* options.onCapabilitiesRefreshed(capabilities).pipe(
                               Effect.catch((err) =>
-                                Effect.logWarning('Antigravity capability cache persist failed').pipe(
-                                  Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                                Effect.logWarning(
+                                  'Antigravity capability cache persist failed',
+                                ).pipe(
+                                  Effect.annotateLogs({
+                                    sessionId: session.sessionId,
+                                    error: String(err),
+                                  }),
                                 ),
                               ),
                             );
@@ -751,7 +759,10 @@ export const antigravityWorkerSource = (
                   Effect.andThen(
                     Effect.gen(function* () {
                       yield* flushUpdateWaiters();
-                      if (connManager.isRelaunching() || connManager.getConnection() !== targetConn) {
+                      if (
+                        connManager.isRelaunching() ||
+                        connManager.getConnection() !== targetConn
+                      ) {
                         return;
                       }
                       yield* abortPendingResponders();
@@ -866,7 +877,9 @@ export const antigravityWorkerSource = (
                   queuedCommands.push(command);
                   return;
                 }
-                yield* handlePromptCommandError(new ToolFault({ reason: 'AntigravityDisconnected' }));
+                yield* handlePromptCommandError(
+                  new ToolFault({ reason: 'AntigravityDisconnected' }),
+                );
                 return;
               }
               if (command.delivery === 'queue' && turnBusy) {
@@ -1009,7 +1022,10 @@ export const antigravityWorkerSource = (
                         hasPendingHighPriorityWake(session.sessionId, { home: brainRoot }).pipe(
                           Effect.catch((err) =>
                             Effect.logWarning('Antigravity grace wake check failed').pipe(
-                              Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                              Effect.annotateLogs({
+                                sessionId: session.sessionId,
+                                error: String(err),
+                              }),
                               Effect.as(false),
                             ),
                           ),
@@ -1020,7 +1036,10 @@ export const antigravityWorkerSource = (
                           ),
                           Effect.catch((err) =>
                             Effect.logWarning('Antigravity grace subagent state read failed').pipe(
-                              Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                              Effect.annotateLogs({
+                                sessionId: session.sessionId,
+                                error: String(err),
+                              }),
                               Effect.as([] as readonly string[]),
                             ),
                           ),
@@ -1088,7 +1107,10 @@ export const antigravityWorkerSource = (
                       .pipe(
                         Effect.catch((err) =>
                           Effect.logWarning('Antigravity quota observation callback failed').pipe(
-                            Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
+                            Effect.annotateLogs({
+                              sessionId: session.sessionId,
+                              error: String(err),
+                            }),
                           ),
                         ),
                       );

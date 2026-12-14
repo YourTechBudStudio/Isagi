@@ -299,10 +299,7 @@ export function testLayer(
     Layer.provide(pty),
     Layer.provide(
       options.targets ??
-        HarnessObservationTargetsLayerNoDeps.pipe(
-          Layer.provide(database),
-          Layer.provide(registry),
-        ),
+        HarnessObservationTargetsLayerNoDeps.pipe(Layer.provide(database), Layer.provide(registry)),
     ),
     Layer.provide(artifacts),
     Layer.provide(internalBus),

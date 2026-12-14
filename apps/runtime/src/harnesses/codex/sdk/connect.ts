@@ -5,16 +5,18 @@ import { type Modifier, modifierName } from '@yourtechbudstudio/fluidcast-tool-a
 
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
-import type {
-  ApprovalOption,
-  LiveSdkSourceCommand,
-  ModelCapability,
-  PendingInteraction,
-  QuestionItem,
-  QuestionOption,
+import {
+  type ApprovalOption,
+  type LiveSdkSourceCommand,
+  type ModelCapability,
+  type PendingInteraction,
+  type QuestionItem,
+  type QuestionOption,
+  recommendedOptionLabel,
 } from '../../drivers/sdk/index.js';
 import { codexPresetForMode } from './approval-modes.js';
 import type { Item } from './protocol.js';
+import { toolNameOf, unwrappedShellCommand } from './transcript.js';
 
 export interface WorkerConnection {
   readonly cwd: string;
@@ -47,10 +49,14 @@ export const composeCodexMessage = (prompt: string, modifiers: ReadonlyArray<Mod
  */
 export const threadRequest = (
   worker: WorkerConnection,
-  options?: { readonly model?: string | null | undefined; readonly approvalMode?: ApprovalModeId | null | undefined },
+  options?: {
+    readonly model?: string | null | undefined;
+    readonly approvalMode?: ApprovalModeId | null | undefined;
+  },
 ): readonly [method: string, params: Readonly<Record<string, unknown>>] => {
-  const preset =
-    options?.approvalMode ? codexPresetForMode(options.approvalMode, worker.cwd) : null;
+  const preset = options?.approvalMode
+    ? codexPresetForMode(options.approvalMode, worker.cwd)
+    : null;
   const policyFields = preset
     ? {
         approvalPolicy: preset.approvalPolicy,
@@ -61,7 +67,10 @@ export const threadRequest = (
   const modelFields = options?.model ? { model: options.model } : {};
   return worker.resume === undefined
     ? ['thread/start', { cwd: worker.cwd, ...modelFields, ...policyFields }]
-    : ['thread/resume', { threadId: worker.resume, cwd: worker.cwd, ...modelFields, ...policyFields }];
+    : [
+        'thread/resume',
+        { threadId: worker.resume, cwd: worker.cwd, ...modelFields, ...policyFields },
+      ];
 };
 
 export interface CodexTurnStartOptions {
@@ -188,7 +197,9 @@ export function parseCodexModelList(raw: unknown): {
       typeof entry['defaultReasoningEffort'] === 'string'
         ? entry['defaultReasoningEffort']
         : (supportedEfforts[0] ?? null);
-    const inputModalities = Array.isArray(entry['inputModalities']) ? entry['inputModalities'] : null;
+    const inputModalities = Array.isArray(entry['inputModalities'])
+      ? entry['inputModalities']
+      : null;
     const supportsImages = inputModalities ? inputModalities.includes('image') : true;
 
     models.push({
@@ -211,25 +222,28 @@ export function mapCodexApprovalRequest(
   nowMs = Date.now(),
 ): Extract<PendingInteraction, { readonly kind: 'approval' }> {
   const rec = isRecord(params) ? params : {};
-  const toolName =
-    method === 'item/commandExecution/requestApproval'
-      ? 'commandExecution'
-      : method === 'item/fileChange/requestApproval'
-        ? 'fileChange'
-        : 'permissions';
-  const command =
+  const isCommand = method === 'item/commandExecution/requestApproval';
+  const isFileChange = method === 'item/fileChange/requestApproval';
+  const toolName = isCommand
+    ? toolNameOf({ type: 'commandExecution' })
+    : isFileChange
+      ? toolNameOf({ type: 'fileChange' })
+      : 'permissions';
+  const rawCommand =
     typeof rec['command'] === 'string'
       ? rec['command']
       : Array.isArray(rec['command'])
         ? rec['command'].map(String).join(' ')
         : null;
+  const command = rawCommand === null ? null : unwrappedShellCommand(rawCommand);
   const cwd = typeof rec['cwd'] === 'string' ? rec['cwd'] : null;
   const reason = typeof rec['reason'] === 'string' ? rec['reason'] : null;
   const permissionsSummary =
     toolName === 'permissions' && isRecord(rec['permissions'])
       ? JSON.stringify(rec['permissions'], null, 2)
       : null;
-  const detail = [reason, permissionsSummary].filter((s): s is string => s !== null).join('\n') || null;
+  const detail =
+    [reason, permissionsSummary].filter((s): s is string => s !== null).join('\n') || null;
   const options: ApprovalOption[] = [
     { id: 'accept', label: 'Allow once', kind: 'allow_once', shortcutDigit: 1 },
     { id: 'acceptForSession', label: 'Always allow', kind: 'allow_always', shortcutDigit: 2 },
@@ -239,12 +253,11 @@ export function mapCodexApprovalRequest(
     kind: 'approval',
     requestId,
     toolName,
-    title:
-      toolName === 'commandExecution'
-        ? 'Codex wants to run a command'
-        : toolName === 'fileChange'
-          ? 'Codex wants to edit files'
-          : 'Codex requests additional permissions',
+    title: isCommand
+      ? 'Codex wants to run a command'
+      : isFileChange
+        ? 'Codex wants to edit files'
+        : 'Codex requests additional permissions',
     command,
     cwd,
     detail,
@@ -267,19 +280,13 @@ export function mapCodexBlockingQuestion(
     const id = typeof q['id'] === 'string' ? q['id'] : `q${idx + 1}`;
     const header =
       typeof q['header'] === 'string' && q['header'].length > 0 ? q['header'] : `Q${idx + 1}`;
-    const question =
-      typeof q['question'] === 'string' ? q['question'] : `Question ${idx + 1}`;
+    const question = typeof q['question'] === 'string' ? q['question'] : `Question ${idx + 1}`;
     const rawOptions = Array.isArray(q['options']) ? q['options'] : [];
     const options: QuestionOption[] = rawOptions.map((opt, oIdx) => {
       const o = isRecord(opt) ? opt : {};
       const label = typeof o['label'] === 'string' ? o['label'] : `Option ${oIdx + 1}`;
       const description = typeof o['description'] === 'string' ? o['description'] : null;
-      return {
-        id: label,
-        label,
-        description,
-        recommended: label.toLowerCase().includes('(recommended)'),
-      };
+      return { id: label, ...recommendedOptionLabel(label), description };
     });
     return {
       id,
@@ -314,9 +321,8 @@ export function mapCodexAsyncQuestion(
   const questions: QuestionItem[] = item.questions.map((q, idx) => {
     const options: QuestionOption[] = (q.options ?? []).map((label) => ({
       id: label,
-      label,
+      ...recommendedOptionLabel(label),
       description: null,
-      recommended: label.toLowerCase().includes('(recommended)'),
     }));
     return {
       id: `q${idx + 1}`,

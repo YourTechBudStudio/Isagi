@@ -142,7 +142,9 @@ function formatAsyncAnswerPrompt(
   for (const q of interaction.questions) {
     const vals = answers[q.id] ?? answers[q.question] ?? [];
     if (vals.length > 0) {
-      lines.push(interaction.questions.length > 1 ? `${q.question}: ${vals.join(', ')}` : vals.join(', '));
+      lines.push(
+        interaction.questions.length > 1 ? `${q.question}: ${vals.join(', ')}` : vals.join(', '),
+      );
     }
   }
   return lines.join('\n') || 'Continue.';
@@ -152,7 +154,9 @@ export const codexWorkerSource = (
   options: CodexWorkerOptions,
 ): Effect.Effect<LiveSdkSessionSource, WorkerSetupError, Scope.Scope> =>
   Effect.gen(function* () {
-    const open = options.openTransport ?? openAppServer(options.environment ?? process.env, options.executable);
+    const open =
+      options.openTransport ??
+      openAppServer(options.environment ?? process.env, options.executable);
     const attached =
       options.sessionId === undefined
         ? { cwd: options.cwd, model: undefined, effort: undefined, history: [], spawns: [] }
@@ -336,16 +340,14 @@ export const codexWorkerSource = (
         });
 
         turnStartInFlight = true;
-        const startResult = yield* client
-          .request('turn/start', params)
-          .pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                turnStartInFlight = false;
-              }),
-            ),
-            Effect.result,
-          );
+        const startResult = yield* client.request('turn/start', params).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              turnStartInFlight = false;
+            }),
+          ),
+          Effect.result,
+        );
         if (startResult._tag === 'Success') {
           const res = isRecord(startResult.success) ? startResult.success : {};
           const turnObj = isRecord(res['turn']) ? res['turn'] : {};
@@ -419,13 +421,13 @@ export const codexWorkerSource = (
       const [modelsRaw, collabRaw, skillsRaw, reqRaw] = yield* Effect.all([
         client.request('model/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
         client.request('collaborationMode/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
+        client.request('skills/list', { cwds: [attached.cwd] }).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(SkillsListResponse)),
+          Effect.catch(() => Effect.succeed({ data: [] })),
+        ),
         client
-          .request('skills/list', { cwds: [attached.cwd] })
-          .pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(SkillsListResponse)),
-            Effect.catch(() => Effect.succeed({ data: [] })),
-          ),
-        client.request('configRequirements/read', {}).pipe(Effect.catch(() => Effect.succeed(null))),
+          .request('configRequirements/read', {})
+          .pipe(Effect.catch(() => Effect.succeed(null))),
       ]);
 
       const parsedModels = parseCodexModelList(modelsRaw);
@@ -703,7 +705,9 @@ export const codexWorkerSource = (
                       kind: 'plan',
                       requestId,
                       plan: { title, markdown, version: 1 },
-                      buildModes: [...codexBuildModes(heldApprovalMode, capabilities.approvalModes)],
+                      buildModes: [
+                        ...codexBuildModes(heldApprovalMode, capabilities.approvalModes),
+                      ],
                       requestedAt: Date.now(),
                     },
                   });
@@ -754,9 +758,7 @@ export const codexWorkerSource = (
               const scope = response.optionId === 'acceptForSession' ? 'session' : 'turn';
               yield* blocking.respond({
                 result: {
-                  permissions: granted
-                    ? stripNullFields(blocking.requestedPermissions ?? {})
-                    : {},
+                  permissions: granted ? stripNullFields(blocking.requestedPermissions ?? {}) : {},
                   scope,
                 },
               });
@@ -806,7 +808,11 @@ export const codexWorkerSource = (
         }
 
         // 2. Codex 0.177.3 async question
-        if (pendingAsyncQuestion && pendingAsyncQuestion.requestId === requestId && response.kind === 'question') {
+        if (
+          pendingAsyncQuestion &&
+          pendingAsyncQuestion.requestId === requestId &&
+          response.kind === 'question'
+        ) {
           const asyncQ = pendingAsyncQuestion;
           pendingAsyncQuestion = null;
           if (response.cancelled) {
@@ -1005,7 +1011,10 @@ export const codexWorkerSource = (
       skills: Effect.suspend(() =>
         capabilities.skills.length > 0
           ? Effect.succeed(capabilities.skills)
-          : (listSkillsWith(open)(attached.cwd) as Effect.Effect<readonly Skill[], SkillsUnavailable>),
+          : (listSkillsWith(open)(attached.cwd) as Effect.Effect<
+              readonly Skill[],
+              SkillsUnavailable
+            >),
       ),
     };
   });

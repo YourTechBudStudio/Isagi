@@ -1,7 +1,7 @@
 import { useAtomValue } from '@effect/atom-react';
 import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import type { AgentHarness, AttachmentRefWire } from '@isagi/shared/contracts';
 
@@ -20,6 +20,7 @@ import { quotasAtom } from '../../lib/quotas/queries.js';
 import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
+import { TranscriptPlan } from './TranscriptPlan.js';
 
 export interface TranscriptStreamProps {
   readonly state: ChatState;
@@ -28,7 +29,7 @@ export interface TranscriptStreamProps {
   /** Prompts handed over but not recorded yet, drawn as dimmed bands after the transcript. */
   readonly outbox: readonly OutboxItem[];
   readonly onKeepAsDraft: (id: string) => void;
-  /** Phase 5 slot: an intercepted spawn row (sub-agent, workflow, background shell). */
+  /** An intercepted spawn row (sub-agent, workflow, background shell, named artifact). */
   readonly renderSpawn?: ((spawnId: string, toolUseId: string) => ReactNode) | undefined;
 }
 
@@ -47,6 +48,8 @@ export function TranscriptStream({
   renderSpawn,
 }: TranscriptStreamProps) {
   const items = useMemo(() => transcriptItems(state), [state]);
+  // Local cards made after this mount were just typed; older ones are only being redrawn.
+  const [mountedAt] = useState(() => Date.now());
   const session = state.session;
   if (session === null) return null;
   const empty = items.length === 0 && outbox.length === 0 && session.thinkingStartedAt === null;
@@ -66,6 +69,7 @@ export function TranscriptStream({
           harness={harness}
           harnessName={harnessName}
           renderSpawn={renderSpawn}
+          revealLocalSince={mountedAt}
         />
       ))}
       <ThinkingLine since={session.thinkingStartedAt} />
@@ -76,18 +80,21 @@ export function TranscriptStream({
   );
 }
 
-function TranscriptRow({
+export function TranscriptRow({
   item,
   session,
   harness,
   harnessName,
   renderSpawn,
+  revealLocalSince,
 }: {
   readonly item: TranscriptItem;
   readonly session: ChatSession;
   readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly renderSpawn: TranscriptStreamProps['renderSpawn'];
+  /** A `/usage` or `/context` card made at or after this time scrolls itself into view. */
+  readonly revealLocalSince?: number | undefined;
 }) {
   switch (item.kind) {
     case 'user':
@@ -113,6 +120,8 @@ function TranscriptRow({
       return <Reply text={item.text} streaming={item.streaming} />;
     case 'status':
       return <Note tone="info" text={item.text} />;
+    case 'plan':
+      return <TranscriptPlan title={item.title} markdown={item.markdown} />;
     case 'turnEnd':
       return (
         <Note
@@ -127,7 +136,13 @@ function TranscriptRow({
       );
     case 'extra':
       return (
-        <Extra extra={item.extra} session={session} harness={harness} harnessName={harnessName} />
+        <Extra
+          extra={item.extra}
+          session={session}
+          harness={harness}
+          harnessName={harnessName}
+          revealLocalSince={revealLocalSince}
+        />
       );
   }
 }
@@ -221,7 +236,7 @@ function PendingBand({
 }
 
 /** The ephemeral `Thinking…` line: takes no space once the agent replies or calls a tool. */
-function ThinkingLine({ since }: { readonly since: number | null }) {
+export function ThinkingLine({ since }: { readonly since: number | null }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (since === null) return;
@@ -353,7 +368,7 @@ function resolvedNote(extra: Extract<TranscriptExtra, { kind: 'resolved' }>): {
         return copy.aborted;
       case 'revised':
         return copy.revised;
-      default:
+      case 'cancelled':
         return copy.cancelled;
     }
   })();
@@ -371,11 +386,13 @@ function Extra({
   session,
   harness,
   harnessName,
+  revealLocalSince,
 }: {
   readonly extra: TranscriptExtra;
   readonly session: ChatSession;
   readonly harness: AgentHarness;
   readonly harnessName: string;
+  readonly revealLocalSince: number | undefined;
 }) {
   switch (extra.kind) {
     case 'notice':
@@ -413,10 +430,30 @@ function Extra({
         </div>
       );
     case 'usage':
-      return <UsageCard harness={harness} session={session} />;
-    case 'context':
-      return <ContextCard session={session} />;
+    case 'context': {
+      const reveal = revealLocalSince !== undefined && extra.at >= revealLocalSince;
+      return extra.kind === 'usage' ? (
+        <UsageCard harness={harness} session={session} reveal={reveal} />
+      ) : (
+        <ContextCard session={session} reveal={reveal} />
+      );
+    }
   }
+}
+
+/**
+ * A just-typed `/usage` or `/context` card lands at the transcript's end, often below the fold; the
+ * transcript's stick-to-bottom follows the runtime's observations, not local cards. So the card
+ * brings itself into view once, when it mounts: smoothly, or instantly under reduced motion.
+ */
+function useRevealOnMount(reveal: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!reveal) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    ref.current?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+  }, [reveal]);
+  return ref;
 }
 
 function sessionLine(session: ChatSession): string | null {
@@ -432,10 +469,13 @@ function sessionLine(session: ChatSession): string | null {
 function UsageCard({
   harness,
   session,
+  reveal,
 }: {
   readonly harness: AgentHarness;
   readonly session: ChatSession;
+  readonly reveal: boolean;
 }) {
+  const ref = useRevealOnMount(reveal);
   const result = useAtomValue(quotasAtom);
   const snapshot = Option.getOrUndefined(AsyncResult.value(result))?.harnesses.find(
     (candidate) => candidate.harness === harness,
@@ -443,7 +483,7 @@ function UsageCard({
   const now = Date.now();
   const sessionSummary = sessionLine(session);
   return (
-    <div className="gutter">
+    <div ref={ref} className="gutter">
       <span className="g-dot ok">⏺</span>
       <div className="cmd-card">
         <div className="cmd-card-head">
@@ -468,7 +508,14 @@ function UsageCard({
 }
 
 /** `/context`: the context window as the runtime reports it (totals; no per-category split). */
-function ContextCard({ session }: { readonly session: ChatSession }) {
+function ContextCard({
+  session,
+  reveal,
+}: {
+  readonly session: ChatSession;
+  readonly reveal: boolean;
+}) {
+  const ref = useRevealOnMount(reveal);
   const copy = composerControlsCopy.context;
   const context = session.context;
   const model = session.capabilities.models.find(
@@ -476,7 +523,7 @@ function ContextCard({ session }: { readonly session: ChatSession }) {
   );
   const sessionSummary = sessionLine(session);
   return (
-    <div className="gutter">
+    <div ref={ref} className="gutter">
       <span className="g-dot ok">⏺</span>
       <div className="cmd-card">
         <div className="cmd-card-head">

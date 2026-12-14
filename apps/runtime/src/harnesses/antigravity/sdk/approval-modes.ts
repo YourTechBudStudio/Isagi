@@ -134,10 +134,7 @@ const EFFORT_SUFFIX = /-(low|medium|high|xhigh)$/;
  * grouping base models with `-low|-medium|-high|-xhigh` effort suffixes.
  */
 export function parseAgyModelsTsv(stdout: string): readonly ModelCapability[] {
-  const grouped = new Map<
-    string,
-    { displayName: string; efforts: string[] }
-  >();
+  const grouped = new Map<string, { displayName: string; efforts: string[] }>();
 
   for (const rawLine of stdout.split('\n')) {
     const line = rawLine.trim();

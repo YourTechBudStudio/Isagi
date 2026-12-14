@@ -2,17 +2,15 @@
  * Pure Antigravity ACP message composition, config-option capability extraction,
  * permission-request mapping, and elicitation (question) form mapping.
  */
-import {
-  type Modifier,
-  modifierName,
-} from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { type Modifier, modifierName } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 
-import type {
-  ApprovalOption,
-  ModelCapability,
-  PendingInteraction,
-  QuestionItem,
-  QuestionOption,
+import {
+  type ApprovalOption,
+  type ModelCapability,
+  type PendingInteraction,
+  type QuestionItem,
+  type QuestionOption,
+  recommendedOptionLabel,
 } from '../../drivers/sdk/index.js';
 import { decodeModes } from './acp-updates.js';
 
@@ -66,7 +64,8 @@ export function extractAgyConfigCapabilities(configOptions: readonly unknown[]):
   const efforts: string[] = [];
   let currentEffort: string | null = null;
   if (thoughtOpt) {
-    currentEffort = typeof thoughtOpt['currentValue'] === 'string' ? thoughtOpt['currentValue'] : null;
+    currentEffort =
+      typeof thoughtOpt['currentValue'] === 'string' ? thoughtOpt['currentValue'] : null;
     if (Array.isArray(thoughtOpt['options'])) {
       for (const opt of thoughtOpt['options']) {
         if (isRecord(opt) && typeof opt['value'] === 'string') efforts.push(opt['value']);
@@ -137,7 +136,7 @@ export function mapAgyPermissionRequest(
           ? item['id']
           : null;
     const kind = typeof item['kind'] === 'string' ? item['kind'] : '';
-    const label = typeof item['name'] === 'string' && item['name'] ? item['name'] : id ?? '';
+    const label = typeof item['name'] === 'string' && item['name'] ? item['name'] : (id ?? '');
     if (!id) continue;
     offered.push({ id, label, kind });
     if (kind === 'allow_once' && allowId === null) allowId = id;
@@ -242,12 +241,7 @@ export function mapAgyElicitationRequest(
         if (val === null) continue;
         const label = typeof entry['title'] === 'string' && entry['title'] ? entry['title'] : val;
         const description = typeof entry['description'] === 'string' ? entry['description'] : null;
-        options.push({
-          id: val,
-          label,
-          description,
-          recommended: label.toLowerCase().includes('(recommended)'),
-        });
+        options.push({ id: val, ...recommendedOptionLabel(label), description });
       }
     } else if (
       prop['type'] === 'array' &&
@@ -261,12 +255,7 @@ export function mapAgyElicitationRequest(
         if (val === null) continue;
         const label = typeof entry['title'] === 'string' && entry['title'] ? entry['title'] : val;
         const description = typeof entry['description'] === 'string' ? entry['description'] : null;
-        options.push({
-          id: val,
-          label,
-          description,
-          recommended: label.toLowerCase().includes('(recommended)'),
-        });
+        options.push({ id: val, ...recommendedOptionLabel(label), description });
       }
     }
 
@@ -275,9 +264,7 @@ export function mapAgyElicitationRequest(
       (typeof prop['description'] === 'string' && prop['description']) ||
       key;
     const isSecret =
-      prop['isSecret'] === true ||
-      prop['writeOnly'] === true ||
-      prop['format'] === 'password';
+      prop['isSecret'] === true || prop['writeOnly'] === true || prop['format'] === 'password';
 
     questions.push({
       id: key,

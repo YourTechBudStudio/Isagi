@@ -10,12 +10,7 @@ import {
   type ApiBinaryUploadEndpointQuery,
 } from '@isagi/shared/contracts';
 
-import {
-  runEndpoint,
-  type ApiRejected,
-  type HandlerError,
-  type Rejection,
-} from './endpoint.js';
+import { runEndpoint, type ApiRejected, type HandlerError, type Rejection } from './endpoint.js';
 import { sendApiError, unhandledApiError, type ApiRouteContext } from './errors.js';
 import {
   httpExchange,

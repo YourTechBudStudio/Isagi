@@ -151,7 +151,10 @@ export interface FakeLiveSdkSessionHandle {
   readonly emit: (event: LiveSdkEvent) => Effect.Effect<void>;
   readonly fail: (fault: ToolFault) => Effect.Effect<void>;
   readonly commands: readonly LiveSdkSourceCommand[];
-  readonly responses: readonly { readonly requestId: string; readonly response: InteractionResponse }[];
+  readonly responses: readonly {
+    readonly requestId: string;
+    readonly response: InteractionResponse;
+  }[];
   readonly cancelledRequestIds: readonly string[];
 }
 

@@ -112,8 +112,7 @@ export const runtimeAppearanceSettingsSchema = Schema.Struct({
       'Color theme for the Isagi app: dark (Catppuccin Macchiato) or light (Catppuccin Latte). Missing defaults to light; any other value prevents Isagi from starting. Terminals and Fluidcast follow it; embedded editors keep their own theme. Applied live.',
   }),
 }).annotate({
-  description:
-    'How the Isagi app looks. Missing fields use defaults. Applied live.',
+  description: 'How the Isagi app looks. Missing fields use defaults. Applied live.',
 });
 
 export const runtimeChatSettingsSchema = Schema.Struct({

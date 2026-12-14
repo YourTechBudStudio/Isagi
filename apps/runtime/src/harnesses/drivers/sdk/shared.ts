@@ -27,7 +27,10 @@ export const capped = (text: string) =>
     : { text, truncated: false };
 
 /** Bounds a string to `maxBytes` UTF-8 bytes from the start, reporting whether truncation applied. */
-export function boundStart(text: string, maxBytes: number = maxPresentationBytes): {
+export function boundStart(
+  text: string,
+  maxBytes: number = maxPresentationBytes,
+): {
   readonly text: string;
   readonly truncated: boolean;
 } {

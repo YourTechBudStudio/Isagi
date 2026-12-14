@@ -603,3 +603,24 @@ test('tool call fields are kept only until the result is shown', () => {
   assert.equal(state.calls.size, 0);
   assert.deepEqual([...state.done].sort(), ['call_1', 'call_2']);
 });
+
+test('a live run_workflow completion updates both spawn.status and workflow.status', () => {
+  const { outputs } = drive([
+    sent('run workflow'),
+    call('wf_1', {
+      name: 'run_workflow',
+      rawInput: { Description: 'Audit', Script: 'phase("a")' },
+    }),
+    callDone('wf_1', {
+      name: 'run_workflow',
+      rawInput: { Description: 'Audit', Script: 'phase("a")' },
+      status: 'completed',
+    }),
+  ]);
+  const upserts = outputs.filter((ev) => ev._tag === 'SpawnUpserted');
+  const last = upserts.at(-1);
+  assert.equal(last?._tag, 'SpawnUpserted');
+  assert.equal(last.spawn.status, 'completed');
+  assert.equal(last.spawn.workflow?.status, 'completed');
+  assert.notEqual(last.spawn.workflow?.endedAt, null);
+});

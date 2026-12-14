@@ -123,15 +123,17 @@ test('a hosted SDK execution token is live while running and its scope finalizer
 });
 
 test('a hung SDK start times out with sdk_start_timeout and releases its token', async () => {
-  await withRegistry({ hangStart: true, startTimeout: '50 millis' }, ({ registry, tokens, token }) =>
-    Effect.gen(function* () {
-      const error = yield* Effect.flip(registry.startSdkExecution(startInput));
-      assert.ok(error instanceof HarnessAdapterError);
-      assert.equal(error.code, 'sdk_start_timeout');
-      const issued = token();
-      assert.ok(issued !== undefined, 'the start reached its environment before hanging');
-      assert.equal(tokens.isLive(issued), false);
-    }),
+  await withRegistry(
+    { hangStart: true, startTimeout: '50 millis' },
+    ({ registry, tokens, token }) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(registry.startSdkExecution(startInput));
+        assert.ok(error instanceof HarnessAdapterError);
+        assert.equal(error.code, 'sdk_start_timeout');
+        const issued = token();
+        assert.ok(issued !== undefined, 'the start reached its environment before hanging');
+        assert.equal(tokens.isLive(issued), false);
+      }),
   );
 });
 
@@ -159,8 +161,16 @@ test('an in-session ToolFault flips execution to faulted, releases its token, an
 
       yield* failSession('AntigravityPromptRejected');
       yield* eventually(() => events.length > 0 && finalizedIds.includes(first.executionId));
-      assert.equal(tokens.isLive(issued), false, 'released when the health watcher records the fault');
-      assert.deepEqual(finalizedIds, [first.executionId], 'faulted scope finalizer ran immediately');
+      assert.equal(
+        tokens.isLive(issued),
+        false,
+        'released when the health watcher records the fault',
+      );
+      assert.deepEqual(
+        finalizedIds,
+        [first.executionId],
+        'faulted scope finalizer ran immediately',
+      );
       const hosted = yield* registry.getHostedSdk(7);
       assert.equal(hosted?.status, 'faulted');
 

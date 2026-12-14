@@ -37,12 +37,15 @@ export { fluidcastCopy } from './fluidcast.js';
 export {
   chatCopy,
   chatScreenCopy,
+  activityCopy,
   chatToggleCopy,
   chatTranscriptCopy,
   composerControlsCopy,
   composerCopy,
   guiErrorCodeCopy,
+  interactionShelfCopy,
   noticeCopy,
+  planReaderCopy,
   toolCategoryLabels,
 } from './chat.js';
 export { formatQuotaAge, formatQuotaReset, quotasCopy } from './quotas.js';

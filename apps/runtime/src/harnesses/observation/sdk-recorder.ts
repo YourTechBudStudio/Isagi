@@ -12,10 +12,7 @@ import { appendFileSync } from 'node:fs';
 import { Effect } from 'effect';
 
 import type { InternalEvent } from '../../platform/events/index.js';
-import {
-  projectEntryForFluidcast,
-  type LiveSdkEvent,
-} from '../drivers/sdk/index.js';
+import { projectEntryForFluidcast, type LiveSdkEvent } from '../drivers/sdk/index.js';
 
 export interface SdkRecorderInput {
   readonly agentSessionId: number;

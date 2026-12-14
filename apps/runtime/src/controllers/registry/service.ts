@@ -303,8 +303,7 @@ export const makeControllerRegistry = (
 
     return ControllerRegistry.of({
       getGeneration: (agentSessionId) => Effect.sync(() => generationOf(agentSessionId)),
-      getVoiceOverlay: (agentSessionId) =>
-        Effect.sync(() => overlays.get(agentSessionId) ?? null),
+      getVoiceOverlay: (agentSessionId) => Effect.sync(() => overlays.get(agentSessionId) ?? null),
       setVoiceOverlay: (agentSessionId, overlay) =>
         Effect.sync(() => {
           overlays.set(agentSessionId, overlay);
@@ -321,14 +320,12 @@ export const makeControllerRegistry = (
           return entry === undefined ? null : toPublicHosted(entry);
         }),
       listHostedSdkExecutions: Effect.sync(() =>
-        [...hosted].map(
-          ([agentSessionId, entry]): HostedSdkExecutionSummary => ({
-            agentSessionId,
-            executionId: entry.executionId,
-            since: entry.since,
-            live: entry.status === 'live',
-          }),
-        ),
+        [...hosted].map(([agentSessionId, entry]): HostedSdkExecutionSummary => ({
+          agentSessionId,
+          executionId: entry.executionId,
+          since: entry.since,
+          live: entry.status === 'live',
+        })),
       ),
       startSdkExecution,
       closeSdkExecution,

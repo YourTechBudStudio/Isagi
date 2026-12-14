@@ -179,7 +179,12 @@ describe('turn tracker', () => {
     );
     assert.deepEqual(ends, [
       { _tag: 'turnEnd', parentToolUseId: null, outcome: 'usage_limit', resetsAt: 1_790_000_000 },
-      { _tag: 'turnEnd', parentToolUseId: null, outcome: 'error', message: 'error_during_execution' },
+      {
+        _tag: 'turnEnd',
+        parentToolUseId: null,
+        outcome: 'error',
+        message: 'error_during_execution',
+      },
     ]);
   });
 
@@ -204,7 +209,12 @@ describe('turn tracker', () => {
     assert.deepEqual(outputs.slice(0, 2), [
       {
         _tag: 'Entry',
-        entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'error', message: 'error_during_execution' },
+        entry: {
+          _tag: 'turnEnd',
+          parentToolUseId: null,
+          outcome: 'error',
+          message: 'error_during_execution',
+        },
       },
       { _tag: 'Fault', fault: new ToolFault({ reason: 'ClaudeStartup' }) },
     ]);

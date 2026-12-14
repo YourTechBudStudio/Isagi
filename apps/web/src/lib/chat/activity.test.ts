@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import type { ApprovedPlanWire, LiveSdkEntryWire, SpawnRecordWire } from '@isagi/shared/contracts';
+
+import {
+  agentDurationMs,
+  approvedPlanBuilding,
+  clearedOutputStart,
+  formatElapsed,
+  spawnRunView,
+  workflowTracksAgents,
+  spawnGroups,
+  spawnThreadParent,
+  timelineBars,
+  workflowPhases,
+  type WorkflowAgent,
+} from './activity.js';
+import { prompt } from './test-support.js';
+
+const spawn = (
+  id: string,
+  kind: SpawnRecordWire['kind'],
+  status: SpawnRecordWire['status'] = 'running',
+): SpawnRecordWire => ({
+  id,
+  kind,
+  title: id,
+  subtitle: null,
+  status,
+  parentToolUseId: null,
+  startedAt: 0,
+  endedAt: null,
+  canReply: false,
+  canStop: false,
+});
+
+const agent = (
+  overrides: Partial<WorkflowAgent> & Pick<WorkflowAgent, 'index'>,
+): WorkflowAgent => ({
+  agentId: `a${overrides.index}`,
+  label: `Agent ${overrides.index}`,
+  phaseIndex: 0,
+  phaseTitle: 'Phase',
+  model: null,
+  state: 'completed',
+  queuedAt: null,
+  startedAt: null,
+  lastProgressAt: null,
+  endedAt: null,
+  durationMs: null,
+  tokens: null,
+  toolCalls: null,
+  promptPreview: null,
+  resultPreview: null,
+  error: null,
+  canDrillDown: true,
+  ...overrides,
+});
+
+const workflow = (agents: readonly WorkflowAgent[]): NonNullable<SpawnRecordWire['workflow']> => ({
+  runId: 'run',
+  taskId: null,
+  workflowName: 'Audit',
+  status: 'running',
+  tabs: ['ledger', 'timeline', 'script'],
+  script: null,
+  scriptLanguage: 'javascript',
+  phases: [
+    { index: 0, title: 'Context', kind: null },
+    { index: 1, title: 'Audit', kind: 'parallel' },
+  ],
+  agents,
+  startedAt: 1_000,
+  endedAt: null,
+  totalTokens: null,
+  totalToolCalls: null,
+  summary: null,
+});
+
+describe('spawnGroups', () => {
+  test('keeps the four sections in order and drops empty ones', () => {
+    const groups = spawnGroups([
+      spawn('s', 'shell'),
+      spawn('a', 'subagent'),
+      spawn('f', 'artifact'),
+    ]);
+    assert.deepEqual(
+      groups.map((group) => group.kind),
+      ['subagent', 'shell', 'artifact'],
+    );
+  });
+});
+
+describe('spawnThreadParent', () => {
+  test("finds the call that names the spawn, else uses the spawn's id", () => {
+    const history = [
+      {
+        _tag: 'toolCall' as const,
+        parentToolUseId: null,
+        toolUseId: 'call-1',
+        name: 'Task',
+        input: '{}',
+        truncated: false,
+        spawnId: 'spawn-1',
+      },
+    ];
+    assert.equal(spawnThreadParent(history, spawn('spawn-1', 'subagent')), 'call-1');
+    assert.equal(spawnThreadParent(history, spawn('call-9', 'subagent')), 'call-9');
+  });
+});
+
+describe('workflowPhases', () => {
+  test('groups agents by phase and derives each phase state', () => {
+    const phases = workflowPhases(
+      workflow([
+        agent({ index: 0, phaseIndex: 0, startedAt: 1_000, endedAt: 3_000 }),
+        agent({ index: 1, phaseIndex: 1, state: 'running', startedAt: 3_000 }),
+        agent({ index: 2, phaseIndex: 1, state: 'queued' }),
+      ]),
+      5_000,
+    );
+    assert.deepEqual(
+      phases.map((phase) => [phase.title, phase.state, phase.agents.length, phase.durationMs]),
+      [
+        ['Context', 'completed', 1, 2_000],
+        ['Audit', 'running', 2, 2_000],
+      ],
+    );
+  });
+});
+
+describe('timelineBars', () => {
+  test('scales bars from the first queue time to the latest end', () => {
+    const bars = timelineBars(
+      workflow([
+        agent({ index: 0, queuedAt: 1_000, startedAt: 1_000, endedAt: 3_000 }),
+        agent({ index: 1, state: 'running', queuedAt: 2_000, startedAt: 3_000 }),
+      ]),
+      5_000,
+    );
+    assert.deepEqual(
+      bars.map((bar) => [bar.leftPct, bar.widthPct]),
+      [
+        [0, 50],
+        [50, 50],
+      ],
+    );
+  });
+
+  test('a running agent past its last progress stretches the scale, not past it', () => {
+    const bars = timelineBars(
+      workflow([
+        agent({ index: 0, queuedAt: 0, startedAt: 0, endedAt: 2_000 }),
+        agent({ index: 1, state: 'running', startedAt: 2_000, lastProgressAt: 3_000 }),
+      ]),
+      10_000,
+    );
+    // The scale runs to `now` (10s); the finished agent keeps its true share of it.
+    assert.deepEqual(
+      bars.map((bar) => [bar.leftPct, bar.widthPct]),
+      [
+        [0, 20],
+        [20, 80],
+      ],
+    );
+  });
+
+  test('a queued agent gets a minimum-width bar where it was queued', () => {
+    const [bar] = timelineBars(
+      workflow([agent({ index: 0, state: 'queued', queuedAt: 1_000 })]),
+      1_000,
+    );
+    assert.deepEqual([bar?.leftPct, bar?.widthPct], [0, 2]);
+  });
+});
+
+test('agentDurationMs prefers the reported duration, then runs to now', () => {
+  assert.equal(agentDurationMs(agent({ index: 0, durationMs: 42 }), 0), 42);
+  assert.equal(agentDurationMs(agent({ index: 0, state: 'running', startedAt: 10 }), 50), 40);
+  assert.equal(agentDurationMs(agent({ index: 0, state: 'queued' }), 50), null);
+});
+
+test('formatElapsed', () => {
+  assert.equal(formatElapsed(192_000), '3m 12s');
+});
+
+describe('spawnRunView', () => {
+  test("a finished spawn reads finished even while its workflow's own status lags", () => {
+    // Antigravity's run_workflow: the spawn completed; the workflow state never got a final update.
+    const done = {
+      ...spawn('wf', 'workflow', 'completed'),
+      startedAt: 1_000,
+      endedAt: 9_000,
+      workflow: { ...workflow([]), tabs: ['script' as const], status: 'running' as const },
+    };
+    assert.deepEqual(spawnRunView(done, 60_000), {
+      status: 'completed',
+      running: false,
+      elapsedMs: 8_000,
+    });
+  });
+
+  test('a running spawn runs to now; a finished one without an end has no elapsed time', () => {
+    assert.equal(
+      spawnRunView({ ...spawn('s', 'shell'), startedAt: 1_000 }, 4_000).elapsedMs,
+      3_000,
+    );
+    assert.equal(spawnRunView(spawn('s', 'shell', 'stopped'), 4_000).elapsedMs, null);
+  });
+});
+
+test('workflowTracksAgents: only a Ledger or Timeline reports agents', () => {
+  assert.equal(workflowTracksAgents(workflow([])), true);
+  assert.equal(workflowTracksAgents({ ...workflow([]), tabs: ['script'] }), false);
+});
+
+describe('approvedPlanBuilding', () => {
+  const plan: ApprovedPlanWire = {
+    title: 'Swap controllers',
+    markdown: '',
+    version: 1,
+    nativeSessionId: 'native-1',
+    buildMode: 'auto-edit',
+    approvedAt: 5_000,
+  };
+  const sent = (text: string, createdAt: number, delivery?: 'send' | 'steer' | 'queue') =>
+    ({
+      ...prompt(text),
+      createdAt,
+      ...(delivery === undefined ? {} : { delivery }),
+    }) as LiveSdkEntryWire;
+  const building = (history: readonly LiveSdkEntryWire[], busy = true) =>
+    approvedPlanBuilding({ busy, approvedPlan: plan, history });
+
+  test('the turn the plan was approved in is the build', () => {
+    assert.equal(building([sent('Plan the swap', 1_000)]), true);
+    // A steer joins the running build rather than open a new turn.
+    assert.equal(
+      building([sent('Plan the swap', 1_000), sent('also tests', 6_000, 'steer')]),
+      true,
+    );
+    // Codex and Antigravity start the build themselves; their follow-up is not an Isagi prompt.
+    assert.equal(building([sent('Plan the swap', 1_000), prompt('Proceed with the plan.')]), true);
+  });
+
+  test('a later turn is not the build, busy or not', () => {
+    const later = [sent('Plan the swap', 1_000), sent('Now update the README', 9_000)];
+    assert.equal(building(later), false);
+    assert.equal(building(later, false), false);
+    assert.equal(building([sent('Plan the swap', 1_000)], false), false);
+  });
+
+  test('history restored without stamps after a restart is no evidence of a build', () => {
+    assert.equal(building([prompt('Plan the swap'), prompt('Now update the README')]), false);
+  });
+
+  test('without an approved plan nothing builds', () => {
+    assert.equal(
+      approvedPlanBuilding({ busy: true, approvedPlan: null, history: [sent('x', 1)] }),
+      false,
+    );
+  });
+});
+
+describe('clearedOutputStart', () => {
+  test('returns 0 before clear and hides cleared prefix when log only grows', () => {
+    assert.equal(clearedOutputStart('line 1\nline 2\n', null), 0);
+    const cleared = 'line 1\nline 2\n';
+    assert.equal(clearedOutputStart(cleared, cleared), cleared.length);
+    assert.equal(clearedOutputStart(`${cleared}line 3\n`, cleared), cleared.length);
+  });
+
+  test('reveals new lines even after the runtime trims the front at its tail cap', () => {
+    const cleared = 'line 0001\nline 0002\nline 0003\nline 0004\n';
+    // Front trimmed by "line 0001\n" and "line 0005\n" appended at the end (same total length).
+    const trimmed = 'line 0002\nline 0003\nline 0004\nline 0005\n';
+    const start = clearedOutputStart(trimmed, cleared);
+    assert.equal(trimmed.slice(start), 'line 0005\n');
+  });
+
+  test('shows full log when the buffer completely rolls over past cleared text', () => {
+    const cleared = 'old line 0001\nold line 0002\n';
+    const rolled = 'brand new output 0001\nbrand new output 0002\n';
+    assert.equal(clearedOutputStart(rolled, cleared), 0);
+  });
+
+  test('handles periodic 128 KB logs at the tail cap in linear time', () => {
+    const line = 'polling...\n';
+    const cap = 128 * 1024;
+    const count = Math.floor(cap / line.length);
+    const cleared = line.repeat(count);
+    // Half the periodic buffer is trimmed from the front and a distinct tail is appended.
+    const half = Math.floor(count / 2);
+    const tail = 'done: 12345\n';
+    const log = `${line.repeat(count - half)}${tail}`;
+    const t0 = performance.now();
+    const start = clearedOutputStart(log, cleared);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(log.slice(start), tail);
+    assert.ok(elapsedMs < 200, `expected linear time, took ${elapsedMs.toFixed(1)}ms`);
+  });
+});

@@ -376,7 +376,10 @@ export function fakeSessionsLayer(options: {
   const registryLayer = Layer.effect(
     ControllerRegistry,
     Effect.gen(function* () {
-      const fakeLive = yield* makeFakeLiveSdkSession({ executionId: 'fake-exec-1', harness: 'codex' });
+      const fakeLive = yield* makeFakeLiveSdkSession({
+        executionId: 'fake-exec-1',
+        harness: 'codex',
+      });
       return ControllerRegistry.of({
         getGeneration: () => Effect.succeed(0),
         getVoiceOverlay: () => Effect.succeed(null),

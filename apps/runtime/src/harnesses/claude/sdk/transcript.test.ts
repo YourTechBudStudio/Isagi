@@ -19,6 +19,7 @@ import {
 } from './frames-testing.js';
 import {
   frameEntries,
+  historyWithSpawns,
   historyEntries as rawHistoryEntries,
   unplacedSubagent,
 } from './transcript.js';
@@ -599,5 +600,64 @@ describe('meta prompts', () => {
       prompt('  <task-notification>done</task-notification>', null, true),
       prompt('Origin task notification.', null, true),
     ]);
+  });
+});
+
+describe('restored background task status', () => {
+  const notify = (toolUseId: string, status: string, summary: string, note = '') =>
+    stored(
+      'user',
+      `<task-notification>\n<task-id>task-${toolUseId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n${note ? `<note>${note}</note>\n` : ''}</task-notification>`,
+    );
+  const launch = [
+    stored('assistant', [
+      toolUse('sh-ok', 'Bash', { command: 'echo ok', run_in_background: true }),
+      toolUse('sh-bad', 'Bash', { command: 'false', run_in_background: true }),
+      toolUse('sh-lost', 'Bash', { command: 'sleep 99', run_in_background: true }),
+      toolUse('ag-done', 'Agent', { description: 'a', prompt: 'p', run_in_background: true }),
+      toolUse('ag-lost', 'Agent', { description: 'b', prompt: 'p', run_in_background: true }),
+    ]),
+    stored('user', [
+      toolResult('sh-ok', 'Command running in background with ID: 1'),
+      toolResult('sh-bad', 'Command running in background with ID: 2'),
+      toolResult('sh-lost', 'Command running in background with ID: 3'),
+      toolResult('ag-done', 'Async agent launched successfully.\nagentId: agent-a (internal)'),
+      toolResult('ag-lost', 'Async agent launched'),
+    ]),
+  ];
+
+  it('takes each shell and background agent status from its last final notification', () => {
+    const { spawns } = historyWithSpawns(
+      [
+        ...launch,
+        notify('sh-ok', 'completed', 'Background command "x" completed (exit code 0)'),
+        notify('sh-bad', 'completed', 'Background command "y" completed (exit code 1)'),
+        notify(
+          'ag-done',
+          'completed',
+          'Agent "a" is waiting',
+          'This agent stopped with background work of its own still running.',
+        ),
+        stored(
+          'user',
+          '<task-notification>\n<task-id>agent-a</task-id>\n<status>completed</status>\n<summary>Agent "a" completed</summary>\n</task-notification>',
+        ),
+        notify(
+          'ag-lost',
+          'completed',
+          'Agent "b" is waiting',
+          'This agent stopped with background work of its own still running.',
+        ),
+      ],
+      [],
+    );
+    const status = Object.fromEntries(spawns.map((s) => [s.id, s.status]));
+    assert.deepEqual(status, {
+      'sh-ok': 'completed',
+      'sh-bad': 'failed',
+      'sh-lost': 'stopped',
+      'ag-done': 'completed',
+      'ag-lost': 'stopped',
+    });
   });
 });

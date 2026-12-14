@@ -116,6 +116,8 @@ describe('Antigravity pure helpers', () => {
     assert.equal(elic.interaction.questions.length, 3);
     assert.equal(elic.interaction.questions[0]?.allowCustomAnswer, true);
     assert.equal(elic.interaction.questions[0]?.options[0]?.recommended, true);
+    assert.equal(elic.interaction.questions[0]?.options[0]?.label, 'Dev');
+    assert.equal(elic.interaction.questions[0]?.options[0]?.id, 'dev');
     assert.equal(elic.interaction.questions[1]?.multiSelect, true);
     assert.equal(elic.interaction.questions[2]?.isSecret, true);
     assert.deepEqual(elic.interaction.questions[2]?.options, []);
@@ -221,7 +223,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
               brainRoot: homeDir,
               openTransport,
               listModelsTsv: () =>
-                Effect.succeed('gemini-3-pro-low\tGemini 3 Pro (Low)\ngemini-3-pro-high\tGemini 3 Pro (High)\n'),
+                Effect.succeed(
+                  'gemini-3-pro-low\tGemini 3 Pro (Low)\ngemini-3-pro-high\tGemini 3 Pro (High)\n',
+                ),
               timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
             });
 
@@ -235,16 +239,14 @@ describe('Antigravity LiveSdkSessionSource', () => {
             // Phase 2 connect
             const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
             const events: LiveSdkEvent[] = [];
-            const fiber = yield* source
-              .connect(Stream.fromQueue(inbox), hs.settings)
-              .pipe(
-                Stream.runForEach((ev) =>
-                  Effect.sync(() => {
-                    events.push(ev);
-                  }),
-                ),
-                Effect.forkScoped,
-              );
+            const fiber = yield* source.connect(Stream.fromQueue(inbox), hs.settings).pipe(
+              Stream.runForEach((ev) =>
+                Effect.sync(() => {
+                  events.push(ev);
+                }),
+              ),
+              Effect.forkScoped,
+            );
             yield* Effect.sleep('30 millis');
             assert.equal(newSessionCalls, 1);
 
@@ -265,7 +267,10 @@ describe('Antigravity LiveSdkSessionSource', () => {
             // Capture 2 Plan hand-off: write implementation_plan.md in brain dir, enable Plan, send prompt
             const planDir = join(homeDir, '.gemini', 'antigravity-cli', 'brain', sessionId);
             mkdirSync(planDir, { recursive: true });
-            writeFileSync(join(planDir, 'implementation_plan.md'), '# Agy Plan\nFull details here.');
+            writeFileSync(
+              join(planDir, 'implementation_plan.md'),
+              '# Agy Plan\nFull details here.',
+            );
             yield* source.setPlan(true);
             yield* Queue.offer(inbox, {
               id: 'p1',
@@ -280,7 +285,10 @@ describe('Antigravity LiveSdkSessionSource', () => {
                 e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
             );
             assert.ok(planReq !== undefined);
-            assert.equal(planReq.interaction.kind === 'plan' && planReq.interaction.plan.title, 'Agy Plan');
+            assert.equal(
+              planReq.interaction.kind === 'plan' && planReq.interaction.plan.title,
+              'Agy Plan',
+            );
             assert.ok(
               planReq.interaction.kind === 'plan' &&
                 planReq.interaction.plan.markdown.includes('Full details here.'),
@@ -296,7 +304,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
             yield* Effect.sleep('40 millis');
             assert.equal(launchedBypassFlags.length, relaunchesBefore + 1);
             assert.equal(launchedBypassFlags.at(-1), false);
-            assert.ok(events.some((e) => e._tag === 'PlanApproved' && e.plan.buildMode === 'auto-edit'));
+            assert.ok(
+              events.some((e) => e._tag === 'PlanApproved' && e.plan.buildMode === 'auto-edit'),
+            );
 
             // Live available_commands_update updates lazy `source.skills` & current_mode_update emits SettingsChanged
             const activePeer = peers.at(-1)!;
@@ -313,8 +323,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             assert.deepEqual(liveSkills, [{ name: 'audit', description: 'Run audit' }]);
             assert.ok(
               events.some(
-                (e) =>
-                  e._tag === 'SettingsChanged' && e.settings.effectiveApprovalMode === 'auto',
+                (e) => e._tag === 'SettingsChanged' && e.settings.effectiveApprovalMode === 'auto',
               ),
             );
 
@@ -777,7 +786,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
               delivery: 'send',
             });
             yield* Effect.sleep('40 millis');
-            assert.ok(events.some((e) => e._tag === 'Notice' && e.code === 'AntigravityPromptRejected'));
+            assert.ok(
+              events.some((e) => e._tag === 'Notice' && e.code === 'AntigravityPromptRejected'),
+            );
             assert.ok(events.some((e) => e._tag === 'Settled'));
 
             // 2. Plan turn -> Build in Bypass when Bypass spawn FAILS: fallback must clear plan=false and apply 'default'

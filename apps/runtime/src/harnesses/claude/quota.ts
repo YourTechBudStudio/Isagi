@@ -168,7 +168,10 @@ export function normalizeClaudeUsageResponse(
 }
 
 export const readClaudeQuotaWith =
-  (queryFn: ClaudeUsageQueryFunction, resolveExecutable: (pathEnv?: string) => Effect.Effect<string, unknown>) =>
+  (
+    queryFn: ClaudeUsageQueryFunction,
+    resolveExecutable: (pathEnv?: string) => Effect.Effect<string, unknown>,
+  ) =>
   (environment: NodeJS.ProcessEnv): Effect.Effect<HarnessQuotaSnapshot, QuotaUnavailable> =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -224,6 +227,7 @@ export const readClaudeQuotaWith =
       }),
     );
 
-export const readClaudeQuota = readClaudeQuotaWith(query as unknown as ClaudeUsageQueryFunction, (pathEnv) =>
-  resolveExecutableOnPath('claude', pathEnv),
+export const readClaudeQuota = readClaudeQuotaWith(
+  query as unknown as ClaudeUsageQueryFunction,
+  (pathEnv) => resolveExecutableOnPath('claude', pathEnv),
 );

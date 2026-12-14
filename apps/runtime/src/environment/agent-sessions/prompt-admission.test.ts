@@ -27,9 +27,9 @@ import {
 } from '../../pty-processes/index.js';
 import type { AgentSessionRow } from '../sessions/types.js';
 import { agentSessionRowForTest } from '../testing.js';
+import type { AgentControl } from './control.js';
 import { readAgentSessionConversation } from './conversation.js';
 import { AgentSessionError } from './errors.js';
-import type { AgentControl } from './control.js';
 import {
   AgentInputWriteError,
   admitPrompt,

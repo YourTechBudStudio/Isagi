@@ -68,6 +68,7 @@ export const snapshot = (overrides: Partial<LiveSdkSnapshotWire> = {}): LiveSdkS
   cacheHitRate: null,
   thinkingStartedAt: null,
   approvedPlan: null,
+  markers: [],
   ...overrides,
 });
 

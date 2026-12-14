@@ -67,7 +67,10 @@ describe('Codex approval-mode table', () => {
     });
     assert.equal(restricted.find((m) => m.id === 'ask')?.isHarnessDefault, true);
     assert.equal(restricted.find((m) => m.id === 'bypass')?.available, false);
-    assert.equal(restricted.find((m) => m.id === 'bypass')?.disabledReason, 'Disabled by org policy');
+    assert.equal(
+      restricted.find((m) => m.id === 'bypass')?.disabledReason,
+      'Disabled by org policy',
+    );
     assert.deepEqual(codexBuildModes(null, restricted), ['ask']);
   });
 });

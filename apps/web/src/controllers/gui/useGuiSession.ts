@@ -1,7 +1,12 @@
 import { useAtomValue } from '@effect/atom-react';
+import type { Effect } from 'effect';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
-import type { UpdateGuiSettingsInput } from '@isagi/shared/contracts';
+import type {
+  InteractionResponseWire,
+  LiveSdkEntryWire,
+  UpdateGuiSettingsInput,
+} from '@isagi/shared/contracts';
 
 import {
   chatDraftAtom,
@@ -25,12 +30,16 @@ import {
 import type { ChatState } from '../../lib/chat/reducer.js';
 import {
   apiErrorCode,
+  messageGuiSubagent,
+  readWorkflowAgentTranscript,
+  respondGui,
   skillModifiers,
+  stopGuiSpawn,
   updateGuiSettings,
   uploadGuiAttachment,
 } from '../../lib/chat/transport.js';
 import { useRegistry } from '../../lib/state/registry.js';
-import { runApp } from '../../lib/state/runtime.js';
+import { runApp, type AppRequirements } from '../../lib/state/runtime.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import type { ComposerSend } from './GlowingDeck.js';
 import { makeGuiSessionHost } from './session-driver.js';
@@ -51,6 +60,17 @@ export interface GuiSession {
   readonly updateSettings: (input: UpdateGuiSettingsInput) => void;
   readonly reconnect: () => void;
   readonly retryNow: () => void;
+  /**
+   * Answers the active approval, question or plan. Resolves once the runtime accepted the answer;
+   * the shelf closes on `InteractionResolved`. Rejects with the formatted refusal.
+   */
+  readonly respond: (requestId: string, response: InteractionResponseWire) => Promise<void>;
+  readonly messageSpawn: (spawnId: string, text: string) => Promise<void>;
+  readonly stopSpawn: (spawnId: string) => Promise<void>;
+  readonly readAgentTranscript: (
+    spawnId: string,
+    agentId: string,
+  ) => Promise<readonly LiveSdkEntryWire[]>;
 }
 
 /**
@@ -217,6 +237,26 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     [registry, agentSessionId],
   );
 
+  const actions = useMemo(() => {
+    // Every action rejects with the formatted refusal, so a component shows it as it is.
+    const call = <A, E>(effect: Effect.Effect<A, E, AppRequirements>): Promise<A> =>
+      runApp(registry, effect).catch((error: unknown) => {
+        throw new Error(formatRuntimeError(error));
+      });
+    return {
+      respond: (requestId: string, response: InteractionResponseWire) =>
+        call(respondGui(agentSessionId, requestId, response)).then(() => undefined),
+      messageSpawn: (spawnId: string, text: string) =>
+        call(messageGuiSubagent(agentSessionId, spawnId, text)).then(() => undefined),
+      stopSpawn: (spawnId: string) =>
+        call(stopGuiSpawn(agentSessionId, spawnId)).then(() => undefined),
+      readAgentTranscript: (spawnId: string, agentId: string) =>
+        call(readWorkflowAgentTranscript(agentSessionId, spawnId, agentId)).then(
+          (output) => output.entries,
+        ),
+    };
+  }, [registry, agentSessionId]);
+
   return {
     lifecycle: view.lifecycle,
     chat: view.chat,
@@ -232,5 +272,6 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     updateSettings: settings,
     reconnect: driver.reconnect,
     retryNow: driver.retryNow,
+    ...actions,
   };
 }

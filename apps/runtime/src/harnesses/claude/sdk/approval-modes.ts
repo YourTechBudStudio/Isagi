@@ -90,7 +90,9 @@ export function claudeApprovalModeFromNative(
   native: string | undefined,
 ): ApprovalModeId | 'plan' | null {
   if (native === undefined) return null;
-  return Object.hasOwn(CLAUDE_NATIVE_TO_MODE, native) ? (CLAUDE_NATIVE_TO_MODE[native] ?? null) : null;
+  return Object.hasOwn(CLAUDE_NATIVE_TO_MODE, native)
+    ? (CLAUDE_NATIVE_TO_MODE[native] ?? null)
+    : null;
 }
 
 export function markClaudeModeUnavailable(

@@ -13,7 +13,12 @@ test('sanitizeEventForRecording keeps only bounded observation envelopes and str
     null,
   );
   assert.equal(
-    sanitizeEventForRecording({ _tag: 'ToolOutputDelta', toolUseId: 't1', stream: 'stdout', delta: 'out' }),
+    sanitizeEventForRecording({
+      _tag: 'ToolOutputDelta',
+      toolUseId: 't1',
+      stream: 'stdout',
+      delta: 'out',
+    }),
     null,
   );
   assert.equal(

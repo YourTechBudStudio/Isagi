@@ -1,4 +1,4 @@
-import type { AgentHarness } from '@isagi/shared/contracts';
+import type { AgentHarness, QuotaGroup } from '@isagi/shared/contracts';
 
 import { harnessLabel } from '../lib/harness-labels.js';
 
@@ -33,13 +33,43 @@ export function formatQuotaReset(resetsAt: string | null, now: number): string |
   return `resets ${WEEKDAYS[date.getDay()]} ${time}`;
 }
 
+/** The names Isagi gives the model pools it knows, by group `id`; the runtime's label is the CLI's own. */
+const groupLabels: Readonly<Record<string, string>> = {
+  gemini: 'Gemini Models',
+  claude_gpt: 'Claude & GPT Models',
+};
+
+const pillWindows = (shortPercent: number | null, longPercent: number | null) =>
+  [
+    shortPercent === null ? null : `5-hour ${Math.round(shortPercent)}%`,
+    longPercent === null ? null : `weekly ${Math.round(longPercent)}%`,
+  ]
+    .filter((part) => part !== null)
+    .join(' · ');
+
 // Copy for the Global Status Bar's account-quota pills, the Account Quotas popover and the Chat
 // UI's `/usage` card. Plain working chrome: these are read constantly, so no jokes.
 export const quotasCopy = {
   popoverTitle: 'Account Quotas',
   popoverAside: 'global across panes',
   refresh: 'Refresh',
-  pillTitle: (harness: AgentHarness) => `${harnessLabel(harness)} account quotas`,
+  groupLabel: (group: Pick<QuotaGroup, 'id' | 'label'>) => groupLabels[group.id] ?? group.label,
+  /** Names what the pill's numbers are: which windows, and which pool when the harness has several. */
+  pillTitle: (
+    harness: AgentHarness,
+    numbers: {
+      readonly group: string | null;
+      readonly shortPercent: number | null;
+      readonly longPercent: number | null;
+    },
+  ) =>
+    [
+      `${harnessLabel(harness)} account quotas`,
+      numbers.group,
+      pillWindows(numbers.shortPercent, numbers.longPercent),
+    ]
+      .filter((part) => part !== null && part !== '')
+      .join(' · '),
   pillLoadingTitle: (harness: AgentHarness) => `Reading ${harnessLabel(harness)} quota…`,
   pillStaleTitle: (harness: AgentHarness, age: string) =>
     `${harnessLabel(harness)} quota from ${age} ago; recent probes failed`,

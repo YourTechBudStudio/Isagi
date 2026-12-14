@@ -8,10 +8,7 @@ import { Context, Deferred, Effect, Fiber, Layer, Result } from 'effect';
 
 import { LauncherToken } from '../../access/index.js';
 import { CliEntry } from '../../cli-access/index.js';
-import {
-  FluidcastSessions,
-  type FluidcastSessionId,
-} from '../../controllers/fluidcast/index.js';
+import { FluidcastSessions, type FluidcastSessionId } from '../../controllers/fluidcast/index.js';
 import { makeFakeFluidcastSessions } from '../../controllers/fluidcast/testing.js';
 import { ControllerRegistry } from '../../controllers/registry/index.js';
 import { AgentSessionAttentionProjection } from '../../environment/agent-sessions/attention.js';
@@ -29,7 +26,6 @@ import {
   sessionCreationLayerFor,
   sessionWorldLayers,
 } from '../../environment/testing.js';
-import { HarnessObservationTargets } from '../../harnesses/index.js';
 import { Git, GitCommandError } from '../../platform/git/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';

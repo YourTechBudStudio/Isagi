@@ -27,6 +27,8 @@ import type {
   DurableSessionInventory,
 } from '@isagi/shared/contracts';
 
+import { FluidcastSessions } from '../../controllers/fluidcast/index.js';
+import { ControllerRegistry } from '../../controllers/registry/index.js';
 import {
   deriveEditorContextFacts,
   editorLockKey,
@@ -35,8 +37,6 @@ import {
   type EditorReadinessObservation,
   type EditorUnavailable,
 } from '../../editor/index.js';
-import { FluidcastSessions } from '../../controllers/fluidcast/index.js';
-import { ControllerRegistry } from '../../controllers/registry/index.js';
 import type {
   HarnessAdapterError,
   HarnessLaunchBlocked,
@@ -60,11 +60,7 @@ import {
   sessionProcessIncarnation,
 } from '../sessions/status.js';
 import { activePtyProcessIdsForSessions } from '../sessions/teardown.js';
-import type {
-  ActiveExecutionRef,
-  AgentSessionRow,
-  TerminalSessionRow,
-} from '../sessions/types.js';
+import type { ActiveExecutionRef, AgentSessionRow, TerminalSessionRow } from '../sessions/types.js';
 import { TerminalSessionService } from '../terminal-sessions/service.js';
 import { planSurfacePaneDelete, type SurfacePaneDeletePlan } from './delete-plan.js';
 import { SurfaceError, SurfaceOrderError } from './errors.js';

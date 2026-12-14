@@ -88,18 +88,12 @@
       "indexes": {
         "worktree_command_runs_latest_idx": {
           "name": "worktree_command_runs_latest_idx",
-          "columns": [
-            "worktree_id",
-            "command_name",
-            "id"
-          ],
+          "columns": ["worktree_id", "command_name", "id"],
           "isUnique": false
         },
         "worktree_command_runs_pty_idx": {
           "name": "worktree_command_runs_pty_idx",
-          "columns": [
-            "pty_process_id"
-          ],
+          "columns": ["pty_process_id"],
           "isUnique": false
         }
       },
@@ -108,12 +102,8 @@
           "name": "worktree_command_runs_worktree_id_worktrees_id_fk",
           "tableFrom": "worktree_command_runs",
           "tableTo": "worktrees",
-          "columnsFrom": [
-            "worktree_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["worktree_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -121,12 +111,8 @@
           "name": "worktree_command_runs_pty_process_id_pty_processes_id_fk",
           "tableFrom": "worktree_command_runs",
           "tableTo": "pty_processes",
-          "columnsFrom": [
-            "pty_process_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["pty_process_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -198,17 +184,12 @@
       "indexes": {
         "worktree_command_states_worktree_command_unique": {
           "name": "worktree_command_states_worktree_command_unique",
-          "columns": [
-            "worktree_id",
-            "command_name"
-          ],
+          "columns": ["worktree_id", "command_name"],
           "isUnique": true
         },
         "worktree_command_states_active_pty_idx": {
           "name": "worktree_command_states_active_pty_idx",
-          "columns": [
-            "active_pty_process_id"
-          ],
+          "columns": ["active_pty_process_id"],
           "isUnique": false
         }
       },
@@ -217,12 +198,8 @@
           "name": "worktree_command_states_worktree_id_worktrees_id_fk",
           "tableFrom": "worktree_command_states",
           "tableTo": "worktrees",
-          "columnsFrom": [
-            "worktree_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["worktree_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -230,12 +207,8 @@
           "name": "worktree_command_states_active_pty_process_id_pty_processes_id_fk",
           "tableFrom": "worktree_command_states",
           "tableTo": "pty_processes",
-          "columnsFrom": [
-            "active_pty_process_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["active_pty_process_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -321,16 +294,12 @@
       "indexes": {
         "editor_contexts_worktree_id_unique": {
           "name": "editor_contexts_worktree_id_unique",
-          "columns": [
-            "worktree_id"
-          ],
+          "columns": ["worktree_id"],
           "isUnique": true
         },
         "editor_contexts_active_pty_idx": {
           "name": "editor_contexts_active_pty_idx",
-          "columns": [
-            "active_pty_process_id"
-          ],
+          "columns": ["active_pty_process_id"],
           "isUnique": false
         }
       },
@@ -339,12 +308,8 @@
           "name": "editor_contexts_worktree_id_worktrees_id_fk",
           "tableFrom": "editor_contexts",
           "tableTo": "worktrees",
-          "columnsFrom": [
-            "worktree_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["worktree_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -352,12 +317,8 @@
           "name": "editor_contexts_active_pty_process_id_pty_processes_id_fk",
           "tableFrom": "editor_contexts",
           "tableTo": "pty_processes",
-          "columnsFrom": [
-            "active_pty_process_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["active_pty_process_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -440,12 +401,8 @@
           "name": "agent_sessions_worktree_id_worktrees_id_fk",
           "tableFrom": "agent_sessions",
           "tableTo": "worktrees",
-          "columnsFrom": [
-            "worktree_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["worktree_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -453,12 +410,8 @@
           "name": "agent_sessions_active_pty_process_id_pty_processes_id_fk",
           "tableFrom": "agent_sessions",
           "tableTo": "pty_processes",
-          "columnsFrom": [
-            "active_pty_process_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["active_pty_process_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -533,12 +486,8 @@
           "name": "surface_panes_surface_id_worktree_surfaces_id_fk",
           "tableFrom": "surface_panes",
           "tableTo": "worktree_surfaces",
-          "columnsFrom": [
-            "surface_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["surface_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -613,12 +562,8 @@
           "name": "terminal_sessions_worktree_id_worktrees_id_fk",
           "tableFrom": "terminal_sessions",
           "tableTo": "worktrees",
-          "columnsFrom": [
-            "worktree_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["worktree_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -626,12 +571,8 @@
           "name": "terminal_sessions_active_pty_process_id_pty_processes_id_fk",
           "tableFrom": "terminal_sessions",
           "tableTo": "pty_processes",
-          "columnsFrom": [
-            "active_pty_process_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["active_pty_process_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -689,9 +630,7 @@
       "indexes": {
         "worktree_environment_states_worktree_id_unique": {
           "name": "worktree_environment_states_worktree_id_unique",
-          "columns": [
-            "worktree_id"
-          ],
+          "columns": ["worktree_id"],
           "isUnique": true
         }
       },
@@ -700,12 +639,8 @@
           "name": "worktree_environment_states_worktree_id_worktrees_id_fk",
           "tableFrom": "worktree_environment_states",
           "tableTo": "worktrees",
-          "columnsFrom": [
-            "worktree_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["worktree_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -713,12 +648,8 @@
           "name": "worktree_environment_states_active_surface_id_worktree_surfaces_id_fk",
           "tableFrom": "worktree_environment_states",
           "tableTo": "worktree_surfaces",
-          "columnsFrom": [
-            "active_surface_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["active_surface_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         },
@@ -726,12 +657,8 @@
           "name": "worktree_environment_states_active_pane_id_surface_panes_id_fk",
           "tableFrom": "worktree_environment_states",
           "tableTo": "surface_panes",
-          "columnsFrom": [
-            "active_pane_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["active_pane_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -799,12 +726,8 @@
           "name": "worktree_surfaces_worktree_id_worktrees_id_fk",
           "tableFrom": "worktree_surfaces",
           "tableTo": "worktrees",
-          "columnsFrom": [
-            "worktree_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["worktree_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -892,9 +815,7 @@
       "indexes": {
         "projects_root_path_unique": {
           "name": "projects_root_path_unique",
-          "columns": [
-            "root_path"
-          ],
+          "columns": ["root_path"],
           "isUnique": true
         }
       },
@@ -981,10 +902,7 @@
       "indexes": {
         "worktrees_project_path_unique": {
           "name": "worktrees_project_path_unique",
-          "columns": [
-            "project_id",
-            "path"
-          ],
+          "columns": ["project_id", "path"],
           "isUnique": true
         }
       },
@@ -993,12 +911,8 @@
           "name": "worktrees_project_id_projects_id_fk",
           "tableFrom": "worktrees",
           "tableTo": "projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1185,9 +1099,7 @@
       "indexes": {
         "workflow_artifacts_key_idx": {
           "name": "workflow_artifacts_key_idx",
-          "columns": [
-            "workflow_key"
-          ],
+          "columns": ["workflow_key"],
           "isUnique": false
         }
       },
@@ -1259,17 +1171,12 @@
       "indexes": {
         "workflow_checkpoints_run_idx": {
           "name": "workflow_checkpoints_run_idx",
-          "columns": [
-            "run_id",
-            "id"
-          ],
+          "columns": ["run_id", "id"],
           "isUnique": false
         },
         "workflow_checkpoints_execution_idx": {
           "name": "workflow_checkpoints_execution_idx",
-          "columns": [
-            "execution_id"
-          ],
+          "columns": ["execution_id"],
           "isUnique": false
         }
       },
@@ -1278,12 +1185,8 @@
           "name": "workflow_checkpoints_run_id_workflow_runs_id_fk",
           "tableFrom": "workflow_checkpoints",
           "tableTo": "workflow_runs",
-          "columnsFrom": [
-            "run_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -1291,12 +1194,8 @@
           "name": "workflow_checkpoints_execution_id_workflow_executions_id_fk",
           "tableFrom": "workflow_checkpoints",
           "tableTo": "workflow_executions",
-          "columnsFrom": [
-            "execution_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["execution_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1368,10 +1267,7 @@
       "indexes": {
         "workflow_events_run_idx": {
           "name": "workflow_events_run_idx",
-          "columns": [
-            "run_id",
-            "id"
-          ],
+          "columns": ["run_id", "id"],
           "isUnique": false
         }
       },
@@ -1380,12 +1276,8 @@
           "name": "workflow_events_run_id_workflow_runs_id_fk",
           "tableFrom": "workflow_events",
           "tableTo": "workflow_runs",
-          "columnsFrom": [
-            "run_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1534,18 +1426,12 @@
       "indexes": {
         "workflow_executions_run_idx": {
           "name": "workflow_executions_run_idx",
-          "columns": [
-            "run_id",
-            "id"
-          ],
+          "columns": ["run_id", "id"],
           "isUnique": false
         },
         "workflow_executions_invocation_idx": {
           "name": "workflow_executions_invocation_idx",
-          "columns": [
-            "invocation_id",
-            "id"
-          ],
+          "columns": ["invocation_id", "id"],
           "isUnique": false
         }
       },
@@ -1554,12 +1440,8 @@
           "name": "workflow_executions_run_id_workflow_runs_id_fk",
           "tableFrom": "workflow_executions",
           "tableTo": "workflow_runs",
-          "columnsFrom": [
-            "run_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -1567,12 +1449,8 @@
           "name": "workflow_executions_invocation_id_workflow_graph_invocations_id_fk",
           "tableFrom": "workflow_executions",
           "tableTo": "workflow_graph_invocations",
-          "columnsFrom": [
-            "invocation_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["invocation_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -1580,12 +1458,8 @@
           "name": "workflow_executions_artifact_hash_workflow_artifacts_hash_fk",
           "tableFrom": "workflow_executions",
           "tableTo": "workflow_artifacts",
-          "columnsFrom": [
-            "artifact_hash"
-          ],
-          "columnsTo": [
-            "hash"
-          ],
+          "columnsFrom": ["artifact_hash"],
+          "columnsTo": ["hash"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -1685,10 +1559,7 @@
       "indexes": {
         "workflow_graph_invocations_run_idx": {
           "name": "workflow_graph_invocations_run_idx",
-          "columns": [
-            "run_id",
-            "id"
-          ],
+          "columns": ["run_id", "id"],
           "isUnique": false
         }
       },
@@ -1697,12 +1568,8 @@
           "name": "workflow_graph_invocations_run_id_workflow_runs_id_fk",
           "tableFrom": "workflow_graph_invocations",
           "tableTo": "workflow_runs",
-          "columnsFrom": [
-            "run_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1844,26 +1711,17 @@
       "indexes": {
         "workflow_operations_run_idx": {
           "name": "workflow_operations_run_idx",
-          "columns": [
-            "run_id",
-            "id"
-          ],
+          "columns": ["run_id", "id"],
           "isUnique": false
         },
         "workflow_operations_execution_idx": {
           "name": "workflow_operations_execution_idx",
-          "columns": [
-            "execution_id",
-            "seq"
-          ],
+          "columns": ["execution_id", "seq"],
           "isUnique": false
         },
         "workflow_operations_agent_session_idx": {
           "name": "workflow_operations_agent_session_idx",
-          "columns": [
-            "agent_session_id",
-            "id"
-          ],
+          "columns": ["agent_session_id", "id"],
           "isUnique": false
         }
       },
@@ -1872,12 +1730,8 @@
           "name": "workflow_operations_run_id_workflow_runs_id_fk",
           "tableFrom": "workflow_operations",
           "tableTo": "workflow_runs",
-          "columnsFrom": [
-            "run_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -1885,12 +1739,8 @@
           "name": "workflow_operations_execution_id_workflow_executions_id_fk",
           "tableFrom": "workflow_operations",
           "tableTo": "workflow_executions",
-          "columnsFrom": [
-            "execution_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["execution_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -2068,32 +1918,22 @@
       "indexes": {
         "workflow_runs_project_idx": {
           "name": "workflow_runs_project_idx",
-          "columns": [
-            "project_id",
-            "id"
-          ],
+          "columns": ["project_id", "id"],
           "isUnique": false
         },
         "workflow_runs_status_idx": {
           "name": "workflow_runs_status_idx",
-          "columns": [
-            "status"
-          ],
+          "columns": ["status"],
           "isUnique": false
         },
         "workflow_runs_workflow_key_idx": {
           "name": "workflow_runs_workflow_key_idx",
-          "columns": [
-            "workflow_key",
-            "id"
-          ],
+          "columns": ["workflow_key", "id"],
           "isUnique": false
         },
         "workflow_runs_surface_idx": {
           "name": "workflow_runs_surface_idx",
-          "columns": [
-            "surface_id"
-          ],
+          "columns": ["surface_id"],
           "isUnique": false
         }
       },
@@ -2102,12 +1942,8 @@
           "name": "workflow_runs_artifact_hash_workflow_artifacts_hash_fk",
           "tableFrom": "workflow_runs",
           "tableTo": "workflow_artifacts",
-          "columnsFrom": [
-            "artifact_hash"
-          ],
-          "columnsTo": [
-            "hash"
-          ],
+          "columnsFrom": ["artifact_hash"],
+          "columnsTo": ["hash"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -2115,12 +1951,8 @@
           "name": "workflow_runs_surface_id_worktree_surfaces_id_fk",
           "tableFrom": "workflow_runs",
           "tableTo": "worktree_surfaces",
-          "columnsFrom": [
-            "surface_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["surface_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -2188,12 +2020,8 @@
           "name": "worktree_setup_runs_worktree_id_worktrees_id_fk",
           "tableFrom": "worktree_setup_runs",
           "tableTo": "worktrees",
-          "columnsFrom": [
-            "worktree_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["worktree_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -2310,12 +2138,8 @@
           "name": "worktree_setup_steps_run_id_worktree_setup_runs_id_fk",
           "tableFrom": "worktree_setup_steps",
           "tableTo": "worktree_setup_runs",
-          "columnsFrom": [
-            "run_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -2387,10 +2211,7 @@
       "indexes": {
         "worktree_setup_trust_project_scope_unique": {
           "name": "worktree_setup_trust_project_scope_unique",
-          "columns": [
-            "project_id",
-            "scope"
-          ],
+          "columns": ["project_id", "scope"],
           "isUnique": true
         }
       },
@@ -2399,12 +2220,8 @@
           "name": "worktree_setup_trust_project_id_projects_id_fk",
           "tableFrom": "worktree_setup_trust",
           "tableTo": "projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }

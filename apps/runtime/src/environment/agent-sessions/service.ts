@@ -693,7 +693,9 @@ const make = Effect.gen(function* () {
           }
           const row = yield* repository.find(agentSessionId);
           if (row !== null && row.activePtyProcessId !== null && isLivePty(row.activePtyProcess)) {
-            ended = (yield* terminalController.stopBestEffort(agentSessionId, row.activePtyProcessId)) || ended;
+            ended =
+              (yield* terminalController.stopBestEffort(agentSessionId, row.activePtyProcessId)) ||
+              ended;
           }
           if (ended) yield* publishControllerEnded(agentSessionId);
         }),
@@ -747,7 +749,11 @@ const make = Effect.gen(function* () {
     setInteractionMode: Effect.fn('AgentSessionService.setInteractionMode')(function* (input) {
       return yield* lifecycle.withRestoreLock(
         { kind: 'agent_session', sessionId: input.agentSessionId },
-        Effect.uninterruptible<SetAgentSessionInteractionModeOutput, SetInteractionModeError, never>(
+        Effect.uninterruptible<
+          SetAgentSessionInteractionModeOutput,
+          SetInteractionModeError,
+          never
+        >(
           input.mode === 'fluidcast'
             ? switchToFluidcast(input.agentSessionId, input.from)
             : input.mode === 'gui'

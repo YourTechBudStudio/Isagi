@@ -7,9 +7,11 @@ import test from 'node:test';
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { Deferred, Effect, Exit, Fiber, Queue, Result, Scope, Stream, type Cause } from 'effect';
 
+import { launchSettings, readChosenSettings } from './chosen-settings.js';
 import type {
   ApprovedPlan,
   HarnessCapabilities,
+  LiveSdkEntry,
   LiveSdkEvent,
   LiveSdkObservation,
   LiveSdkSessionSource,
@@ -122,7 +124,8 @@ test('Phase 1 eager handshake hydrates capabilities with zero SessionStarted, st
           source,
           cachedCapabilities: null,
           initialSettings: { approvalMode: 'auto-edit' },
-          onCapabilitiesRefreshed: () => Deferred.succeed(handshakeDone, undefined).pipe(Effect.asVoid),
+          onCapabilitiesRefreshed: () =>
+            Deferred.succeed(handshakeDone, undefined).pipe(Effect.asVoid),
           onEvent: (ev) => Effect.sync(() => void recordedEvents.push(ev)),
         });
 
@@ -797,4 +800,244 @@ test('send while a plan waits routes to revise regardless of skipActivePrompt an
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/** Runs one live session over `history`, feeding `events` once connected; `drive` acts on it after they land. */
+const runMarkerSession = (input: {
+  readonly history: readonly LiveSdkEntry[];
+  readonly marksPath: string;
+  readonly events?: readonly LiveSdkEvent[];
+  readonly drive?: (
+    session: Effect.Success<ReturnType<typeof makeLiveSdkSession>>,
+  ) => Effect.Effect<void, ToolFault>;
+}) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+        const commands = yield* Queue.unbounded<LiveSdkSourceCommand>();
+        const drained = yield* Deferred.make<void>();
+        const source = stubSource({
+          initialSessionId: 'native-1',
+          initialHistory: input.history,
+          connect: (commandStream) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                yield* commandStream.pipe(
+                  Stream.runForEach((cmd) => Queue.offer(commands, cmd).pipe(Effect.asVoid)),
+                  Effect.forkScoped,
+                );
+                return Stream.fromQueue(eventQueue);
+              }),
+            ),
+        });
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-markers',
+          harness: 'claude',
+          source,
+          cachedCapabilities: baseCaps(),
+          transcriptMarksPath: input.marksPath,
+          onEvent: (ev) =>
+            ev._tag === 'Notice' && ev.code === 'drained'
+              ? Deferred.succeed(drained, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        });
+        for (const event of input.events ?? []) yield* Queue.offer(eventQueue, event);
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Notice',
+          tone: 'info',
+          code: 'drained',
+          text: '',
+          at: 0,
+        });
+        yield* Deferred.await(drained);
+        if (input.drive) yield* input.drive(session);
+        return yield* session.snapshot;
+      }),
+    ),
+  );
+
+const approvalRequest = (requestId: string): LiveSdkEvent => ({
+  _tag: 'InteractionRequested',
+  interaction: {
+    kind: 'approval',
+    requestId,
+    toolName: 'Bash',
+    title: 'Run command',
+    command: 'ls',
+    cwd: '/repo',
+    detail: null,
+    options: [{ id: 'allow_once', label: 'Allow', kind: 'allow_once', shortcutDigit: 1 }],
+    requestedAt: 1,
+  },
+});
+
+test('resolved interactions, skips, approved plans and prompt tags survive a fresh snapshot and a resumed session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-markers-'));
+  const marksPath = join(dir, 'transcript-markers.jsonl');
+  const plan: ApprovedPlan = {
+    title: 'Plan',
+    markdown: '# Plan',
+    version: 1,
+    nativeSessionId: 'native-1',
+    buildMode: 'auto-edit',
+    approvedAt: 2,
+  };
+  const prompt = (text: string): LiveSdkEntry => ({
+    _tag: 'prompt',
+    parentToolUseId: null,
+    text,
+    isMeta: false,
+  });
+  const call = (toolUseId: string): LiveSdkEntry => ({
+    _tag: 'toolCall',
+    parentToolUseId: null,
+    toolUseId,
+    name: 'Bash',
+    input: '{}',
+    truncated: false,
+  });
+  const result = (toolUseId: string): LiveSdkEntry => ({
+    _tag: 'toolResult',
+    parentToolUseId: null,
+    toolUseId,
+    content: 'ok',
+    truncated: false,
+    isError: false,
+  });
+  try {
+    const live = await runMarkerSession({
+      history: [prompt('Run ls')],
+      marksPath,
+      events: [
+        { _tag: 'Entry', entry: call('tool-1') },
+        approvalRequest('req-1'),
+        {
+          _tag: 'InteractionResolved',
+          requestId: 'req-1',
+          kind: 'approval',
+          outcome: 'approved',
+        },
+        { _tag: 'Entry', entry: result('tool-1') },
+        {
+          _tag: 'InteractionResolved',
+          requestId: 'req-2',
+          kind: 'question',
+          outcome: 'answered',
+          summary: 'Bash, Howdy',
+        },
+        { _tag: 'PlanApproved', plan },
+        approvalRequest('req-3'),
+      ],
+      drive: (session) =>
+        Effect.gen(function* () {
+          yield* session.send({
+            id: 'p-2',
+            prompt: 'Do this instead',
+            modifiers: [],
+            delivery: 'steer',
+            skipActivePrompt: true,
+          });
+        }),
+    });
+    // A reconnect's snapshot carries every marker at the history position it arrived at.
+    assert.deepEqual(
+      live.markers.map((marker) => [
+        marker.kind,
+        marker.anchor,
+        marker.kind === 'interactionResolved' ? `${marker.outcome}:${marker.summary}` : null,
+      ]),
+      [
+        ['interactionResolved', 2, 'approved:null'],
+        ['interactionResolved', 3, 'answered:Bash, Howdy'],
+        ['planApproved', 3, null],
+        ['interactionResolved', 3, 'skipped:null'],
+      ],
+    );
+    const livePrompt = live.history.at(-1);
+    assert.equal(livePrompt?._tag === 'prompt' && livePrompt.delivery, 'steer');
+
+    // The relaunched session's native history has other entries around the same calls and prompts.
+    const thinking: LiveSdkEntry = { _tag: 'thinking', parentToolUseId: null, summary: '' };
+    const restored = await runMarkerSession({
+      history: [
+        prompt('Run ls'),
+        thinking,
+        call('tool-1'),
+        result('tool-1'),
+        { _tag: 'text', parentToolUseId: null, text: 'Done.' },
+        prompt('Do this instead'),
+      ],
+      marksPath,
+    });
+    assert.deepEqual(
+      restored.markers.map((marker) => [marker.kind, marker.anchor]),
+      [
+        ['interactionResolved', 3],
+        ['interactionResolved', 4],
+        ['planApproved', 4],
+        ['interactionResolved', 4],
+      ],
+    );
+    const restoredPrompt = restored.history.at(-1);
+    assert.equal(restoredPrompt?._tag === 'prompt' && restoredPrompt.delivery, 'steer');
+    assert.equal(restoredPrompt?._tag === 'prompt' && restoredPrompt.skippedPrompt, true);
+    const answered = restored.markers[1];
+    assert.equal(answered?.kind === 'interactionResolved' && answered.summary, 'Bash, Howdy');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('model, effort, approval mode and a plan build mode are kept in gui-settings.json; plan mode is not', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-chosen-'));
+  const settingsPath = join(dir, 'gui-settings.json');
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeLiveSdkSession({
+            executionId: 'sdk-chosen',
+            harness: 'antigravity',
+            source: stubSource({ connect: () => Stream.never }),
+            cachedCapabilities: baseCaps(),
+            chosenSettingsPath: settingsPath,
+            chosenSettings: { model: 'claude-sonnet' },
+          });
+          yield* session.setApprovalMode('auto');
+          yield* session.setEffort('medium');
+          yield* session.setPlan(true);
+          assert.deepEqual(readChosenSettings(settingsPath), {
+            model: 'claude-sonnet',
+            effort: 'medium',
+            approvalMode: 'auto',
+          });
+          yield* session.respondToPrompt('plan-1', {
+            kind: 'plan',
+            decision: 'build',
+            buildMode: 'auto-edit',
+          });
+          assert.equal(readChosenSettings(settingsPath).approvalMode, 'auto-edit');
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a launch starts with the chosen settings: explicit options win, the config default approval mode does not', () => {
+  assert.deepEqual(
+    launchSettings(
+      { approvalMode: 'ask' },
+      { model: 'm-1', effort: 'medium', approvalMode: 'auto' },
+    ),
+    { model: 'm-1', effort: 'medium', approvalMode: 'auto' },
+  );
+  assert.deepEqual(
+    launchSettings({ model: 'explicit', approvalMode: null }, { model: 'm-1', effort: null }),
+    { model: 'explicit', approvalMode: null },
+  );
+  assert.deepEqual(launchSettings({ approvalMode: 'ask' }, {}), { approvalMode: 'ask' });
+  assert.deepEqual(readChosenSettings(join(tmpdir(), 'isagi-missing', 'gui-settings.json')), {});
 });

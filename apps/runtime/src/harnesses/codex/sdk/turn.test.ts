@@ -153,7 +153,12 @@ describe('step', () => {
     assert.deepEqual(outputs.slice(0, 1), [
       {
         _tag: 'Entry',
-        entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'error', message: 'httpConnectionFailed' },
+        entry: {
+          _tag: 'turnEnd',
+          parentToolUseId: null,
+          outcome: 'error',
+          message: 'httpConnectionFailed',
+        },
       },
     ]);
     assert.deepEqual(tags(outputs), ['Entry:turnEnd', 'MainTurnCompleted', 'Settled']);
@@ -353,7 +358,12 @@ describe('step', () => {
       ]),
       {
         _tag: 'Entry',
-        entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'error', message: 'serverOverloaded' },
+        entry: {
+          _tag: 'turnEnd',
+          parentToolUseId: null,
+          outcome: 'error',
+          message: 'serverOverloaded',
+        },
       },
     );
     assert.deepEqual(outcome([turnStarted(), turnCompleted(main, 'failed', null)]), {
@@ -380,19 +390,50 @@ describe('step', () => {
 
     // Run live frames across turn-0 (two main spawns + one nested spawn) and a fresh reconnect for turn-1
     const liveTurn0 = run([
-      { method: 'turn/started', params: { threadId: main, turn: { id: 'turn-0', status: 'inProgress', error: null } } },
-      { method: 'item/started', params: { threadId: main, turnId: 'turn-0', item: { ...s1, status: 'inProgress' } } },
+      {
+        method: 'turn/started',
+        params: { threadId: main, turn: { id: 'turn-0', status: 'inProgress', error: null } },
+      },
+      {
+        method: 'item/started',
+        params: { threadId: main, turnId: 'turn-0', item: { ...s1, status: 'inProgress' } },
+      },
       { method: 'item/completed', params: { threadId: main, turnId: 'turn-0', item: s1 } },
-      { method: 'turn/started', params: { threadId: 'thread-child-1', turn: { id: 'child-turn-0', status: 'inProgress', error: null } } },
-      { method: 'item/started', params: { threadId: 'thread-child-1', turnId: 'child-turn-0', item: { ...sNested, status: 'inProgress' } } },
-      { method: 'item/completed', params: { threadId: 'thread-child-1', turnId: 'child-turn-0', item: sNested } },
-      { method: 'item/started', params: { threadId: main, turnId: 'turn-0', item: { ...s2, status: 'inProgress' } } },
+      {
+        method: 'turn/started',
+        params: {
+          threadId: 'thread-child-1',
+          turn: { id: 'child-turn-0', status: 'inProgress', error: null },
+        },
+      },
+      {
+        method: 'item/started',
+        params: {
+          threadId: 'thread-child-1',
+          turnId: 'child-turn-0',
+          item: { ...sNested, status: 'inProgress' },
+        },
+      },
+      {
+        method: 'item/completed',
+        params: { threadId: 'thread-child-1', turnId: 'child-turn-0', item: sNested },
+      },
+      {
+        method: 'item/started',
+        params: { threadId: main, turnId: 'turn-0', item: { ...s2, status: 'inProgress' } },
+      },
       { method: 'item/completed', params: { threadId: main, turnId: 'turn-0', item: s2 } },
     ]);
     // Simulate a reconnect (fresh initialTurnState) before turn-1
     const liveTurn1 = run([
-      { method: 'turn/started', params: { threadId: main, turn: { id: 'turn-1', status: 'inProgress', error: null } } },
-      { method: 'item/started', params: { threadId: main, turnId: 'turn-1', item: { ...s3, status: 'inProgress' } } },
+      {
+        method: 'turn/started',
+        params: { threadId: main, turn: { id: 'turn-1', status: 'inProgress', error: null } },
+      },
+      {
+        method: 'item/started',
+        params: { threadId: main, turnId: 'turn-1', item: { ...s3, status: 'inProgress' } },
+      },
       { method: 'item/completed', params: { threadId: main, turnId: 'turn-1', item: s3 } },
     ]);
 
@@ -425,14 +466,11 @@ describe('step', () => {
     const historyKeys = new Set(historySpawns.map((s) => s.id));
 
     assert.deepEqual([...liveKeys].sort(), [...historyKeys].sort());
-    assert.deepEqual(
-      [...historyKeys].sort(),
-      [
-        'codex:thread-child-1:child-turn-0:0',
-        `codex:${main}:turn-0:0`,
-        `codex:${main}:turn-0:1`,
-        `codex:${main}:turn-1:0`,
-      ],
-    );
+    assert.deepEqual([...historyKeys].sort(), [
+      'codex:thread-child-1:child-turn-0:0',
+      `codex:${main}:turn-0:0`,
+      `codex:${main}:turn-0:1`,
+      `codex:${main}:turn-1:0`,
+    ]);
   });
 });

@@ -106,6 +106,24 @@ export const respondGui = (
 export const updateGuiSettings = (agentSessionId: number, input: UpdateGuiSettingsInput) =>
   RuntimeApi.use((api) => Effect.uninterruptible(api.updateGuiSettings(agentSessionId, input)));
 
+export const messageGuiSubagent = (agentSessionId: number, spawnId: string, text: string) =>
+  RuntimeApi.use((api) =>
+    Effect.uninterruptible(api.messageGuiSubagent(agentSessionId, spawnId, text)),
+  );
+
+export const stopGuiSpawn = (agentSessionId: number, spawnId: string) =>
+  RuntimeApi.use((api) => Effect.uninterruptible(api.stopGuiSpawn(agentSessionId, spawnId)));
+
+/**
+ * A pure read, so unlike the writes it is not made uninterruptible. The drill-down does not cancel
+ * it on close; it ignores a late answer, which costs one small read.
+ */
+export const readWorkflowAgentTranscript = (
+  agentSessionId: number,
+  spawnId: string,
+  agentId: string,
+) => RuntimeApi.use((api) => api.workflowAgentTranscript(agentSessionId, spawnId, agentId));
+
 /** Uploads one image's bytes; the runtime checks type and size again. */
 export const uploadGuiAttachment = (agentSessionId: number, file: Blob, filename: string) =>
   Effect.gen(function* () {

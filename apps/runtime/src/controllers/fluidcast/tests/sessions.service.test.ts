@@ -10,11 +10,7 @@ import { publishOnlyRecordingEventBus } from '../../../platform/events/testing.j
 import { RuntimeConfig } from '../../../runtime-config/index.js';
 import { defaultRuntimeConfig } from '../../../runtime-config/testing.js';
 import { ControllerRegistry, makeControllerRegistry } from '../../registry/index.js';
-import {
-  FluidcastSessionNotFound,
-  FluidcastStartFailed,
-  FluidcastUnavailable,
-} from '../errors.js';
+import { FluidcastSessionNotFound, FluidcastStartFailed, FluidcastUnavailable } from '../errors.js';
 import type { FluidcastSessionId } from '../ids.js';
 import {
   FluidcastSessions,

@@ -1,5 +1,5 @@
 /*
- * The Chat UI's component styles, ported from the reviewed mock (src/mock/chat/mock-chat.css).
+ * The Chat UI's component styles, ported from the reviewed Chat UI mock.
  * Every pane rule is scoped under .gui-pane, the GUI controller's root; the quota strip and its
  * popover live in the Global Status Bar and carry their own roots. Tokens, @property and keyframes
  * are in styles.css, which imports this file. Plain classes, not Tailwind utilities, so the reviewed
@@ -156,13 +156,43 @@
   margin-bottom: 0;
 }
 
+/* Headings step down from Sora display to a tracked overline, so a document's outline reads at a glance. */
+.gui-pane .md h1,
+.gui-pane .md h2,
 .gui-pane .md h3 {
   font-family: var(--font-display);
-  font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-fg);
+}
+.gui-pane .md h1 {
+  font-size: 19px;
+  letter-spacing: -0.02em;
+  margin: 20px 0 8px;
+}
+.gui-pane .md h2 {
+  font-size: 16px;
+  letter-spacing: -0.015em;
+  margin: 18px 0 6px;
+}
+.gui-pane .md h3 {
+  font-size: 14px;
   letter-spacing: -0.01em;
   margin: 14px 0 6px;
-  color: var(--color-fg);
+}
+.gui-pane .md h4,
+.gui-pane .md h5,
+.gui-pane .md h6 {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  margin: 14px 0 4px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .md :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 0;
 }
 
 .gui-pane .md ul {
@@ -174,7 +204,7 @@
   margin-bottom: 4px;
 }
 
-.gui-pane .md code {
+.gui-pane .md :not(pre) > code {
   font-family: var(--font-mono);
   font-size: 12.5px;
   padding: 1px 5px;
@@ -222,6 +252,78 @@
   font-size: 12px;
   line-height: 1.58;
   overflow-x: auto;
+}
+
+/* A block's code is one run of text: the inline chip (background, padding) never reaches it. */
+.gui-pane .md pre code {
+  font: inherit;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+}
+
+/* GFM tables: a hairline grid in its own scroll frame, so a wide table never widens the reply. */
+.gui-pane .md .md-table {
+  margin: 10px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  border-radius: 8px;
+}
+.gui-pane .md table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.gui-pane .md th,
+.gui-pane .md td {
+  padding: 6px 12px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+}
+.gui-pane .md th + th,
+.gui-pane .md td + td {
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+}
+.gui-pane .md th {
+  font-weight: 600;
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 4%, transparent);
+  white-space: nowrap;
+}
+.gui-pane .md tbody tr:last-child td {
+  border-bottom: 0;
+}
+.gui-pane .md :is(th, td)[style*='right'] {
+  text-align: right;
+}
+.gui-pane .md :is(th, td)[style*='center'] {
+  text-align: center;
+}
+
+.gui-pane .md hr {
+  margin: 16px 0;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+}
+
+/* A link to a local file: link-coloured but inert, its path in the title. */
+.gui-pane .md .md-file-link {
+  color: var(--color-blue);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
+/* Inline marks in one-line labels (a plan's title). */
+.gui-pane .md-inline code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  color: var(--color-cyan);
 }
 .gui-pane .acc-btn {
   appearance: none;
@@ -1499,6 +1601,10 @@
   bottom: 122px;
   right: 12px;
 }
+/* With the inline sidebar open, the cluster lifts clear of the sub-agent reply field. */
+.gui-pane[data-narrow='false']:has(.pane-split[data-side='open']) [data-pane-action-cluster] {
+  bottom: 64px;
+}
 .gui-pane .pa-toast {
   bottom: 44px;
   right: 10px;
@@ -2225,4 +2331,2019 @@
   font-size: 10.5px;
   color: var(--color-fg-subtle);
   overflow-wrap: anywhere;
+}
+
+/*
+ * Interaction shelf, plan shelf / reader / strip, spawn rows, overview, right sidebar, shell view and
+ * workflow visualizer, ported from the reviewed mock in the same mechanical pass.
+ */
+
+.gui-pane .wait-shelf {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--duration-surface) var(--ease-expo),
+    opacity var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .wait-shelf.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.gui-pane .wait-inner {
+  overflow: hidden;
+}
+
+.gui-pane .wait-body {
+  padding-bottom: 11px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-cyan) 22%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.gui-pane .wait-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-cyan);
+}
+
+.gui-pane .wait-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-cyan);
+  animation: chat-breathe 1.8s var(--ease-expo) infinite;
+}
+
+.gui-pane .wait-cmd {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 34%, var(--color-canvas));
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-fg);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+:root[data-theme='light'] .gui-pane .wait-cmd {
+  background: color-mix(in srgb, var(--color-canvas) 62%, var(--color-elevated));
+}
+
+.gui-pane .wait-cmd small {
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  flex: none;
+}
+
+.gui-pane .wait-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gui-pane .wait-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5.5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 4%, transparent);
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .wait-btn:hover {
+  background: color-mix(in srgb, var(--color-tint) 9%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 36%, transparent);
+}
+
+.gui-pane .wait-btn.primary {
+  border-color: color-mix(in srgb, var(--color-cyan) 44%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 14%, transparent);
+  color: var(--color-cyan);
+}
+
+.gui-pane .wait-btn.primary:hover {
+  background: var(--color-cyan);
+  color: var(--color-on-accent);
+}
+
+.gui-pane .wait-btn.deny:hover {
+  border-color: color-mix(in srgb, var(--color-error) 40%, transparent);
+  background: color-mix(in srgb, var(--color-error) 12%, transparent);
+  color: var(--color-error);
+}
+
+.gui-pane .wait-q-text {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-fg);
+}
+
+.gui-pane .wait-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gui-pane .wait-opt {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 3%, transparent);
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--color-fg);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .wait-opt:hover {
+  border-color: color-mix(in srgb, var(--color-cyan) 42%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 9%, transparent);
+}
+
+.gui-pane .wait-opt[aria-checked='true'] {
+  border-color: color-mix(in srgb, var(--color-cyan) 52%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 14%, transparent);
+}
+
+.gui-pane .wait-opt-check {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-cyan);
+  opacity: 0;
+  align-self: center;
+}
+
+.gui-pane .wait-opt[aria-checked='true'] .wait-opt-check {
+  opacity: 1;
+}
+
+.gui-pane .wait-chk {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  flex: none;
+  align-self: center;
+  border: 1.5px solid color-mix(in srgb, var(--color-line) 38%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: transparent;
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .wait-opt[aria-checked='true'] .wait-chk {
+  border-color: var(--color-cyan);
+  background: var(--color-cyan);
+  color: var(--color-on-accent);
+}
+
+.gui-pane .wait-free-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gui-pane .wait-free-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-cyan) 36%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 26%, var(--color-canvas));
+}
+
+:root[data-theme='light'] .gui-pane .wait-free-row {
+  background: color-mix(in srgb, var(--color-canvas) 62%, var(--color-elevated));
+}
+
+.gui-pane .wait-free-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.gui-pane .wait-free-input::placeholder {
+  color: var(--color-fg-subtle);
+  font-family: var(--font-sans);
+}
+
+.gui-pane .wait-eye-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-subtle);
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.gui-pane .wait-eye-btn:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 7%, transparent);
+}
+
+.gui-pane .wait-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.gui-pane .wait-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-muted);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .wait-tab:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+
+.gui-pane .wait-tab.current {
+  color: var(--color-cyan);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--color-cyan) 14%, transparent);
+  border-color: color-mix(in srgb, var(--color-cyan) 38%, transparent);
+}
+
+.gui-pane .wait-tab-chk {
+  font-size: 10px;
+  color: var(--color-green);
+}
+
+.gui-pane .wait-tab.current .wait-tab-chk {
+  color: var(--color-cyan);
+}
+
+.gui-pane .wait-review {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 3%, transparent);
+}
+
+.gui-pane .wait-review-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12.5px;
+}
+
+.gui-pane .wait-review-row strong {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-muted);
+  font-weight: 500;
+}
+
+.gui-pane .wait-review-row span {
+  font-family: var(--font-sans);
+  color: var(--color-fg);
+}
+
+.gui-pane .wait-review-row span.missing {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-amber);
+}
+
+.gui-pane .wait-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.gui-pane .wait-q-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.gui-pane .wait-collapse-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  margin-left: auto;
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .wait-collapse-btn:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 7%, transparent);
+}
+
+.gui-pane .wait-collapsed-bar {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-cyan);
+}
+
+.gui-pane .wait-collapsed-bar span.muted {
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .wait-collapsed-bar span.expand {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .wait-collapsed-bar:hover span.expand {
+  color: var(--color-fg);
+}
+
+.gui-pane .wait-other-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 3%, transparent);
+  transition: border-color var(--duration-micro);
+}
+
+.gui-pane .wait-other-row:focus-within {
+  border-color: color-mix(in srgb, var(--color-cyan) 48%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 7%, transparent);
+}
+
+.gui-pane .wait-other-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+.gui-pane .wait-other-input::placeholder {
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .wait-opt-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gui-pane .wait-opt-meta strong {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.gui-pane .wait-opt-meta span {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .wait-rec {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--color-cyan);
+  margin-left: 5px;
+  font-weight: 500;
+}
+.gui-pane .ov-trigger {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 21;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 68%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--color-fg-muted);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .ov-trigger:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 8%, var(--color-elevated));
+  border-color: color-mix(in srgb, var(--color-line) 30%, transparent);
+}
+
+.gui-pane .ov-trigger.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.94);
+}
+
+.gui-pane .ov-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--color-working);
+  animation: chat-breathe 2.2s var(--ease-expo) infinite;
+}
+
+.gui-pane .ov-dot.done {
+  opacity: 0;
+  animation: none;
+}
+.gui-pane .ov-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 22;
+  width: 236px;
+  max-width: calc(100% - 28px);
+  max-height: calc(100% - 140px);
+  overflow-y: auto;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  background: color-mix(in srgb, var(--color-overlay) 90%, transparent);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-lift);
+  padding: 6px;
+  animation: chat-rise-in 180ms var(--ease-expo);
+}
+
+.gui-pane .ov-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .ov-head-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-subtle);
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gui-pane .ov-head-close:hover {
+  background: color-mix(in srgb, var(--color-tint) 8%, transparent);
+  color: var(--color-fg);
+}
+
+.gui-pane .ov-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.gui-pane .ov-sec {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  transition: color var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .ov-sec:hover {
+  color: var(--color-fg);
+}
+
+.gui-pane .ov-sec:hover .ov-sec-title {
+  font-weight: 600;
+}
+
+.gui-pane .ov-sec:hover .ov-sec-caret {
+  opacity: 0.95;
+}
+
+.gui-pane .ov-sec-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .ov-sec-caret {
+  margin-left: auto;
+  font-size: 9px;
+  opacity: 0.55;
+  transition:
+    transform var(--duration-ui) var(--ease-expo),
+    opacity var(--duration-micro);
+}
+
+.gui-pane .ov-group[data-open='true'] .ov-sec-caret {
+  transform: rotate(90deg);
+}
+
+.gui-pane .ov-group-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .ov-group[data-open='true'] .ov-group-wrap {
+  grid-template-rows: 1fr;
+}
+
+.gui-pane .ov-group-inner {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gui-pane .ov-row {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--color-fg-muted);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .ov-row:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+
+.gui-pane .ov-row.active {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 28%, transparent);
+}
+
+.gui-pane .ov-row-ic {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  opacity: 0.75;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gui-pane .ov-row-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.gui-pane .ov-row-title {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .ov-row-sub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .ov-state-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--color-green);
+}
+
+.gui-pane .ov-state-dot.run {
+  background: var(--color-working);
+  animation: chat-breathe 2s var(--ease-expo) infinite;
+}
+.gui-pane .spawn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gui-pane .spawn-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: center;
+  animation: chat-rise-in 240ms var(--ease-expo) both;
+}
+
+.gui-pane .spawn-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--color-fg);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .spawn-btn:hover {
+  background: color-mix(in srgb, var(--color-tint) 5.5%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 18%, transparent);
+}
+
+.gui-pane .spawn-btn.selected {
+  background: color-mix(in srgb, var(--color-blue) 10%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 30%, transparent);
+}
+
+.gui-pane .spawn-kind {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  flex: none;
+  background: color-mix(in srgb, var(--color-tint) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .spawn-kind.agent {
+  color: var(--color-violet);
+  border-color: color-mix(in srgb, var(--color-violet) 26%, transparent);
+  background: color-mix(in srgb, var(--color-violet) 10%, transparent);
+}
+
+.gui-pane .spawn-kind.wf {
+  color: var(--color-blue);
+  border-color: color-mix(in srgb, var(--color-blue) 28%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 10%, transparent);
+}
+
+.gui-pane .spawn-kind.shell {
+  color: var(--color-cyan);
+  border-color: color-mix(in srgb, var(--color-cyan) 28%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 10%, transparent);
+}
+
+/* The title wins the row's width: the status line (often a long path or command) gives way first,
+   down to roughly its state word, and only then does the title truncate. */
+.gui-pane .spawn-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .spawn-status {
+  margin-left: auto;
+  flex: 0 1000 auto;
+  min-width: 8ch;
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .spawn-open {
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  opacity: 0.65;
+  transition:
+    transform var(--duration-micro) var(--ease-expo),
+    opacity var(--duration-micro);
+}
+
+.gui-pane .spawn-btn:hover .spawn-open {
+  opacity: 1;
+  transform: translateX(2px);
+}
+.gui-pane .split-resizer {
+  width: 0;
+  cursor: col-resize;
+  flex: none;
+  position: relative;
+  z-index: 10;
+  background: transparent;
+  transition: background-color var(--duration-micro);
+}
+
+.gui-pane .pane-split[data-side='open'] .split-resizer {
+  width: 5px;
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+}
+
+.gui-pane .split-resizer:hover {
+  background: color-mix(in srgb, var(--color-blue) 28%, transparent);
+}
+
+.gui-pane .side-scrim {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  background: color-mix(in srgb, var(--color-scrim) 52%, transparent);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .side-panel {
+  --side-w: 440px;
+  width: 0;
+  flex: none;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-elevated) 92%, var(--color-canvas));
+  transition: width var(--duration-surface) var(--ease-expo);
+}
+
+.gui-pane .pane-split[data-side='open'] .side-panel {
+  width: var(--side-w);
+}
+
+.gui-pane .pane-split.resizing .side-panel {
+  transition: none;
+}
+.gui-pane[data-narrow='true'] .pane-split .split-resizer {
+  display: none;
+}
+
+.gui-pane[data-narrow='true'] .pane-split .side-scrim {
+  display: block;
+}
+
+.gui-pane[data-narrow='true'] .pane-split[data-side='open'] .side-scrim {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.gui-pane[data-narrow='true'] .pane-split .side-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 28;
+  width: min(450px, calc(100% - 36px)) !important;
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+  box-shadow: var(--shadow-lift);
+  transform: translateX(100%);
+  transition: transform var(--duration-surface) var(--ease-expo);
+}
+
+.gui-pane[data-narrow='true'] .pane-split[data-side='open'] .side-panel {
+  transform: translateX(0);
+}
+.gui-pane .side-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.gui-pane .side-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  flex: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+}
+
+.gui-pane .side-head-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .side-head-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.gui-pane .side-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gui-pane .side-close:hover {
+  background: color-mix(in srgb, var(--color-tint) 8%, transparent);
+  color: var(--color-fg);
+}
+
+.gui-pane .side-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gui-pane .side-foot {
+  padding: 10px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  background: color-mix(in srgb, var(--color-canvas) 35%, transparent);
+}
+
+.gui-pane .side-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 75%, var(--color-canvas));
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  outline: none;
+}
+
+.gui-pane .side-input:focus {
+  border-color: color-mix(in srgb, var(--color-blue) 45%, transparent);
+}
+.gui-pane .wf-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gui-pane .wf-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gui-pane .wf-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.gui-pane .wf-meta strong {
+  color: var(--color-fg);
+  font-weight: 500;
+}
+
+.gui-pane .wf-seg-tabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-tint) 5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+}
+
+.gui-pane .wf-seg-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .wf-seg-btn:hover {
+  color: var(--color-fg);
+}
+
+.gui-pane .wf-seg-btn[aria-pressed='true'] {
+  color: var(--color-fg);
+  background: var(--color-elevated);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-scrim) 22%, transparent);
+}
+.gui-pane .wf-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.gui-pane .wf-seg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .wf-seg-bar {
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-line) 20%, transparent);
+}
+
+.gui-pane .wf-seg-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-green);
+}
+
+.gui-pane .wf-seg-bar i.run {
+  background: var(--color-working);
+  animation: chat-breathe 2s var(--ease-expo) infinite;
+}
+
+.gui-pane .wf-seg-lbl {
+  display: flex;
+  justify-content: space-between;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gui-pane .wf-phase {
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 2.5%, transparent);
+  overflow: hidden;
+}
+
+.gui-pane .wf-phase.run {
+  border-color: color-mix(in srgb, var(--color-working) 32%, transparent);
+}
+
+.gui-pane .wf-phase-head {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-muted);
+  transition: background-color var(--duration-micro);
+}
+
+.gui-pane .wf-phase-head:hover {
+  background: color-mix(in srgb, var(--color-tint) 4.5%, transparent);
+  color: var(--color-fg);
+}
+
+.gui-pane .wf-phase-name {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.gui-pane .wf-phase-badge {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-tint) 7%, transparent);
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .wf-phase-caret {
+  font-size: 9px;
+  opacity: 0.6;
+  transition: transform var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .wf-phase[data-open='true'] .wf-phase-caret {
+  transform: rotate(90deg);
+}
+
+.gui-pane .wf-phase-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .wf-phase[data-open='true'] .wf-phase-wrap {
+  grid-template-rows: 1fr;
+}
+
+.gui-pane .wf-phase-inner {
+  overflow: hidden;
+}
+
+.gui-pane .wf-agent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 6px 7px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 10%, transparent);
+}
+
+.gui-pane .wf-agent-row {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 7px;
+  border-radius: 6.5px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--color-fg);
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .wf-agent-row:hover {
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 16%, transparent);
+}
+
+.gui-pane .wf-agent-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gui-pane .wf-agent-title {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .wf-agent-act {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .wf-agent-dur {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  flex: none;
+}
+.gui-pane .wf-tl {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gui-pane .wf-tl-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.gui-pane .wf-tl-row:hover {
+  background: color-mix(in srgb, var(--color-tint) 5%, transparent);
+}
+
+.gui-pane .wf-tl-lbl {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .wf-tl-lbl strong {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-fg);
+}
+
+.gui-pane .wf-tl-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-line) 16%, transparent);
+  overflow: hidden;
+}
+
+.gui-pane .wf-tl-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--color-green);
+}
+
+.gui-pane .wf-tl-bar.run {
+  background: var(--color-working);
+  animation: chat-breathe 2s var(--ease-expo) infinite;
+}
+
+.gui-pane .wf-tl-bar.queued {
+  background: color-mix(in srgb, var(--color-line) 32%, transparent);
+}
+.gui-pane .wf-script {
+  margin: 0;
+  padding: 10px 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 34%, var(--color-canvas));
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--color-fg-muted);
+  overflow-x: auto;
+}
+
+:root[data-theme='light'] .gui-pane .wf-script {
+  background: color-mix(in srgb, var(--color-canvas) 62%, var(--color-elevated));
+}
+
+/* The script is static reference: there is deliberately no executing-line highlight. */
+.gui-pane .wf-code {
+  display: block;
+  padding: 0 12px;
+  white-space: pre;
+}
+
+.gui-pane .wf-back {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-blue);
+}
+
+.gui-pane .wf-back:hover {
+  text-decoration: underline;
+}
+.gui-pane .shell-log {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 36%, var(--color-canvas));
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.62;
+  color: var(--color-fg-muted);
+  white-space: pre-wrap;
+}
+
+:root[data-theme='light'] .gui-pane .shell-log {
+  background: color-mix(in srgb, var(--color-canvas) 62%, var(--color-elevated));
+}
+.gui-pane .wait-foot-hint {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .plan-well {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+}
+.gui-pane .plan-well strong {
+  font-weight: 600;
+}
+.gui-pane .plan-well ol {
+  margin: 0;
+  padding-left: 18px;
+  list-style: decimal;
+  color: var(--color-fg-muted);
+  line-height: 1.55;
+}
+.gui-pane .plan-well code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-cyan);
+}
+.gui-pane .plan-well small {
+  font-family: var(--font-mono);
+}
+.gui-pane .wait-plan .wait-btn .mode-dot {
+  margin-left: 2px;
+}
+.gui-pane .plan-open-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-blue);
+  border: 1px solid color-mix(in srgb, var(--color-blue) 28%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 8%, transparent);
+  transition: background-color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .plan-open-btn:hover {
+  background: color-mix(in srgb, var(--color-blue) 16%, transparent);
+}
+.gui-pane .plan-open-btn + .wait-collapse-btn {
+  margin-left: 8px;
+}
+.gui-pane .plan-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  margin-top: -3px;
+}
+.gui-pane .plan-preview-summary {
+  margin: 0;
+  color: var(--color-fg-muted);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.gui-pane .plan-preview-summary :not(pre) > code,
+.gui-pane .plan-md :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-cyan);
+}
+.gui-pane .plan-outline {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  list-style: decimal;
+  color: var(--color-fg-subtle);
+  columns: 2;
+  column-gap: 24px;
+}
+.gui-pane .plan-outline li {
+  break-inside: avoid;
+}
+.gui-pane .plan-outline button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 0;
+  text-align: left;
+  color: var(--color-fg-muted);
+  transition: color var(--duration-micro);
+}
+.gui-pane .plan-outline button:hover {
+  color: var(--color-fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--color-line) 40%, transparent);
+}
+.gui-pane .plan-outline small {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane[data-narrow='true'] .pane-split .plan-outline {
+  columns: 1;
+}
+.gui-pane .plan-reader {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-terminal-surface);
+  opacity: 0;
+  transform: translateY(10px) scale(0.985);
+  transform-origin: 50% 100%;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 220ms var(--ease-expo),
+    transform 320ms var(--ease-expo),
+    visibility 0s linear 320ms;
+}
+.gui-pane .plan-reader.open {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 220ms var(--ease-expo),
+    transform 320ms var(--ease-expo),
+    visibility 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .plan-reader {
+    transform: none;
+    transition:
+      opacity 120ms linear,
+      visibility 0s linear 120ms;
+  }
+}
+.gui-pane .plan-reader-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+}
+.gui-pane .plan-reader-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.gui-pane .plan-reader-title strong {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gui-pane .plan-reader-title span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .plan-reader-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .plan-reader-close {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--color-fg-muted);
+}
+.gui-pane .plan-reader-close:hover {
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+  color: var(--color-fg);
+}
+.gui-pane .plan-reader-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.gui-pane .plan-toc {
+  width: 230px;
+  flex: none;
+  overflow-y: auto;
+  padding: 14px 10px 14px 14px;
+  border-right: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+}
+.gui-pane .plan-toc-head {
+  padding: 0 6px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .plan-toc-item {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--color-fg-muted);
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro);
+}
+.gui-pane .plan-toc-item:hover {
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+  color: var(--color-fg);
+}
+.gui-pane .plan-toc-item[aria-current='true'] {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-blue) 10%, transparent);
+}
+.gui-pane .plan-toc-item[aria-current='true']::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--color-blue);
+}
+.gui-pane .plan-toc-num,
+.gui-pane .plan-h-num {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .plan-toc-label {
+  flex: 1;
+  min-width: 0;
+}
+.gui-pane .plan-toc-steps {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--color-fg-subtle);
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+.gui-pane .plan-toc-file {
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gui-pane .plan-doc {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 28px 40px;
+  scroll-behavior: smooth;
+}
+.gui-pane .plan-md {
+  max-width: 74ch;
+  margin: 0 auto;
+}
+.gui-pane .plan-md section {
+  scroll-margin-top: 16px;
+}
+/* A section's own heading sits a step above the headings inside it. */
+.gui-pane .plan-md section > h3 {
+  font-size: 16px;
+  letter-spacing: -0.015em;
+  margin-top: 22px;
+}
+.gui-pane .plan-md section:first-of-type > h3 {
+  margin-top: 6px;
+}
+.gui-pane .plan-md h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.gui-pane .plan-md ol {
+  padding-left: 20px;
+  list-style: decimal;
+}
+.gui-pane .plan-md ol li::marker {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .plan-summary {
+  font-size: 14px;
+  color: var(--color-fg);
+}
+.gui-pane .plan-reader-foot {
+  padding: 10px 16px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 40%, var(--color-terminal-surface));
+}
+.gui-pane .plan-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gui-pane .plan-feedback textarea {
+  width: 100%;
+  resize: none;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-scrim) 30%, var(--color-canvas));
+  border: 1px solid color-mix(in srgb, var(--color-blue) 30%, transparent);
+  outline: none;
+}
+.gui-pane[data-narrow='true'] .pane-split .plan-toc,
+.gui-pane[data-narrow='true'] .pane-split .plan-reader-keys {
+  display: none;
+}
+.gui-pane[data-narrow='true'] .pane-split .plan-doc {
+  padding: 14px 16px 32px;
+}
+.gui-pane .plan-strip {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 28px);
+  margin: 0 14px -1px;
+  padding: 5px 10px 6px;
+  border-radius: 9px 9px 0 0;
+  text-align: left;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--color-elevated) 70%, var(--color-terminal-surface));
+  font-size: 12px;
+  color: var(--color-fg-muted);
+  animation: chat-strip-dock 320ms var(--ease-expo) both;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro);
+}
+.gui-pane .plan-strip:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-elevated) 92%, var(--color-terminal-surface));
+}
+.gui-pane .plan-strip-icon {
+  color: var(--color-blue);
+  flex: none;
+}
+.gui-pane .plan-strip-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-blue);
+  flex: none;
+}
+.gui-pane .plan-strip-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A plan the agent wrote into the transcript: one folded line that opens to the rendered plan. */
+.gui-pane .transcript-plan .g-dot {
+  display: grid;
+  place-items: center;
+  height: 34px;
+}
+.gui-pane .transcript-plan-card {
+  min-width: 0;
+}
+.gui-pane .transcript-plan-head {
+  flex-wrap: nowrap;
+}
+.gui-pane .transcript-plan-label {
+  flex: none;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .transcript-plan-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gui-pane .transcript-plan-meta {
+  margin-left: auto;
+  flex: none;
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .transcript-plan-body {
+  margin: 4px 0 4px 10px;
+  padding: 4px 0 4px 14px;
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  font-size: 14px;
+}
+.gui-pane[data-narrow='true'] .transcript-plan-meta {
+  display: none;
+}
+.gui-pane .plan-strip-status {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  flex: none;
+}
+.gui-pane .plan-strip-status[data-working='true'] {
+  color: var(--color-working);
+  animation: chat-breathe 2.4s ease-in-out infinite;
+}
+.gui-pane .plan-strip-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .plan-strip:hover .plan-strip-open {
+  color: var(--color-blue);
+}
+.gui-pane[data-narrow='true'] .pane-split .plan-strip-status {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .plan-strip,
+  .gui-pane .plan-strip-status {
+    animation: none;
+  }
+}
+.gui-pane .plan-approved-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--color-fg-muted);
+}
+.gui-pane .plan-approved-whisper {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane[data-narrow='true'] .pane-split .plan-approved-whisper {
+  display: none;
+}
+.gui-pane .shell-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gui-pane .shell-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gui-pane .shell-status {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .shell-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+  border: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro);
+}
+.gui-pane .shell-btn:hover:not(:disabled) {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+.gui-pane .shell-btn.danger:hover:not(:disabled) {
+  color: var(--color-error);
+  border-color: color-mix(in srgb, var(--color-error) 35%, transparent);
+}
+.gui-pane .shell-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.gui-pane .shell-nostop {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+  opacity: 0.7;
+  cursor: help;
+}
+.gui-pane .shell-cleared {
+  align-self: flex-start;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .shell-cleared:hover {
+  color: var(--color-fg-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.gui-pane .wf-agy-note {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+/* Production additions around the ported rules: wire states the mock didn't draw, error lines, and
+   resets for elements that became buttons. */
+.gui-pane .wait-focus {
+  outline: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.gui-pane .wait-cmd:has(.wait-detail) {
+  flex-wrap: wrap;
+}
+.gui-pane .wait-detail {
+  flex-basis: 100%;
+  margin: 0;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11px;
+  color: var(--color-fg-muted);
+}
+/* An Edit or Write approval: the file, then a compact diff or the start of the content. */
+.gui-pane .wait-path {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gui-pane .wait-diff {
+  max-height: 220px;
+}
+.gui-pane .wait-diff .diff-del {
+  color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 9%, transparent);
+}
+.gui-pane .wait-diff .diff-add {
+  color: var(--color-working);
+  background: color-mix(in srgb, var(--color-working) 9%, transparent);
+}
+.gui-pane .wait-diff .diff-gap {
+  display: block;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .wait-error {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-error);
+}
+.gui-pane .wait-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-cyan);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  padding: 0;
+}
+.gui-pane .ov-empty,
+.gui-pane .side-empty,
+.gui-pane .wf-empty {
+  padding: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .side-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.gui-pane .side-artifact-path {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  padding-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.gui-pane .plan-toc-files {
+  margin-top: 14px;
+}
+.gui-pane .wf-tl-row {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+}
+.gui-pane .wf-tl-track {
+  display: block;
+}
+.gui-pane .wf-tl-row:disabled,
+.gui-pane .wf-agent-row:disabled {
+  cursor: default;
+}
+.gui-pane .wf-agent-row:disabled:hover {
+  background: transparent;
+  border-color: transparent;
+}
+.gui-pane .wf-tl-bar.failed,
+.gui-pane .wf-seg-bar i.failed {
+  background: var(--color-error);
+}
+.gui-pane .wf-phase.failed {
+  border-color: color-mix(in srgb, var(--color-error) 32%, transparent);
+}
+.gui-pane .ov-state-dot[data-state='queued'] {
+  background: var(--color-line);
+  opacity: 0.5;
+}
+.gui-pane .ov-state-dot[data-state='failed'] {
+  background: var(--color-error);
+}
+.gui-pane .wf-glyph.ok {
+  color: var(--color-green);
+}
+.gui-pane .wf-glyph.run {
+  color: var(--color-working);
+}
+.gui-pane .wf-glyph.failed {
+  color: var(--color-error);
+}
+.gui-pane .wf-glyph.queued {
+  opacity: 0.5;
+}
+.gui-pane .wf-phase-dur {
+  margin-left: auto;
+}
+.gui-pane .wf-agent-open {
+  opacity: 0.45;
+  font-size: 11px;
+}
+.gui-pane .wf-drill {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.gui-pane .wf-drill-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+}
+.gui-pane .wf-drill-head strong {
+  font-family: var(--font-display);
+  font-size: 14px;
+}
+.gui-pane .wf-drill-head span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .wf-drill-head span[data-state='running'] {
+  color: var(--color-working);
+}
+.gui-pane .wf-drill-head span[data-state='completed'] {
+  color: var(--color-green);
 }

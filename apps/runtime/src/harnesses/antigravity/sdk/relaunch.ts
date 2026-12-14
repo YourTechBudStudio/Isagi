@@ -103,7 +103,10 @@ export const makeAntigravityConnectionManager = (
     const openFreshLocked = (
       bypass: boolean,
       publishImmediately: boolean,
-    ): Effect.Effect<{ readonly conn: AcpConnection; readonly scope: Scope.Closeable }, ToolFault> =>
+    ): Effect.Effect<
+      { readonly conn: AcpConnection; readonly scope: Scope.Closeable },
+      ToolFault
+    > =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           yield* closeLocked();
@@ -253,7 +256,10 @@ export const makeAntigravityConnectionManager = (
                         .pipe(
                           Effect.catch((err) =>
                             Effect.logWarning('Antigravity fallback setConfigOption failed').pipe(
-                              Effect.annotateLogs({ sessionId: sessionToResume, error: String(err) }),
+                              Effect.annotateLogs({
+                                sessionId: sessionToResume,
+                                error: String(err),
+                              }),
                               Effect.as([]),
                             ),
                           ),
@@ -270,7 +276,10 @@ export const makeAntigravityConnectionManager = (
                     pendingApprovalMode: null,
                     ...(opts?.exitPlan ? { plan: false, pendingPlan: null } : {}),
                   };
-                  deps.setModeState({ heldApprovalMode: fallbackEffective, settings: nextSettings });
+                  deps.setModeState({
+                    heldApprovalMode: fallbackEffective,
+                    settings: nextSettings,
+                  });
                   yield* deps.emitSideEvent({
                     _tag: 'Notice',
                     tone: 'warn',
@@ -284,7 +293,10 @@ export const makeAntigravityConnectionManager = (
 
                 // Leaving Bypass failed: try to restore prior Bypass connection; if that also fails, fault the session!
                 yield* Effect.logWarning('Antigravity non-bypass relaunch failed').pipe(
-                  Effect.annotateLogs({ sessionId: sessionToResume, reason: attempt.failure.reason }),
+                  Effect.annotateLogs({
+                    sessionId: sessionToResume,
+                    reason: attempt.failure.reason,
+                  }),
                 );
                 const restoreAttempt = yield* openFreshLocked(true, false).pipe(Effect.result);
                 if (restoreAttempt._tag === 'Success') {
@@ -365,16 +377,19 @@ export const makeAntigravityConnectionManager = (
                   yield* publishConnectionLocked(conn);
                   const actualEffective: ApprovalModeId = targetBypass
                     ? 'bypass'
-                    : (deps.getState().settings.effectiveApprovalMode === 'bypass'
-                        ? 'ask'
-                        : (deps.getState().settings.effectiveApprovalMode ?? 'ask'));
+                    : deps.getState().settings.effectiveApprovalMode === 'bypass'
+                      ? 'ask'
+                      : (deps.getState().settings.effectiveApprovalMode ?? 'ask');
                   const actualSettings: SessionSettings = {
                     ...deps.getState().settings,
                     approvalMode: actualEffective,
                     effectiveApprovalMode: actualEffective,
                     pendingApprovalMode: null,
                   };
-                  deps.setModeState({ heldApprovalMode: actualEffective, settings: actualSettings });
+                  deps.setModeState({
+                    heldApprovalMode: actualEffective,
+                    settings: actualSettings,
+                  });
                   yield* Effect.logWarning('Antigravity post-relaunch setConfigOption failed').pipe(
                     Effect.annotateLogs({
                       sessionId: sessionToResume,

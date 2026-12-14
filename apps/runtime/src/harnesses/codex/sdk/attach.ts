@@ -4,11 +4,7 @@
  */
 import { Effect, Schema } from 'effect';
 
-import {
-  WorkerSetupError,
-  type LiveSdkEntry,
-  type SpawnRecord,
-} from '../../drivers/sdk/index.js';
+import { WorkerSetupError, type LiveSdkEntry, type SpawnRecord } from '../../drivers/sdk/index.js';
 import type { OpenTransport } from './process.js';
 import { itemOf, ThreadReadResponse, TurnsPage, type Item } from './protocol.js';
 import { failureAnnotations, shortLived, type Rpc } from './rpc.js';

@@ -64,7 +64,10 @@ const BASE_CODEX_MODES: readonly ApprovalModeCapability[] = [
   },
 ];
 
-export function codexPresetForMode(modeId: ApprovalModeId, cwd: string): CodexApprovalPreset | null {
+export function codexPresetForMode(
+  modeId: ApprovalModeId,
+  cwd: string,
+): CodexApprovalPreset | null {
   switch (modeId) {
     case 'ask':
       return {
@@ -147,7 +150,8 @@ export function buildCodexApprovalModes(options?: {
   const defaultMode = options?.defaultMode ?? 'auto';
   const allowedPolicies = options?.requirements?.allowedApprovalPolicies;
   const allowedSandboxes = options?.requirements?.allowedSandboxModes;
-  const adminReason = options?.requirements?.reason ?? 'Disallowed by organization config requirements.';
+  const adminReason =
+    options?.requirements?.reason ?? 'Disallowed by organization config requirements.';
 
   return BASE_CODEX_MODES.map((mode) => {
     let available = true;

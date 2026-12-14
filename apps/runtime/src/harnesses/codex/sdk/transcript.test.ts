@@ -20,7 +20,7 @@ describe('tool items', () => {
       _tag: 'toolCall',
       parentToolUseId: null,
       toolUseId: 'cmd',
-      name: 'commandExecution',
+      name: 'Shell',
       input: '{"command":"ls","cwd":"/work"}',
       truncated: false,
       category: 'cmd',
@@ -51,7 +51,7 @@ describe('tool items', () => {
           status: 'completed',
           changes: [{ path: 'a.ts', kind: { type: 'update', move_path: null }, diff: '+x' }],
         },
-        'fileChange',
+        'Edit',
         '{"changes":[{"path":"a.ts","kind":"update"}]}',
         '+x',
         false,
@@ -99,21 +99,21 @@ describe('tool items', () => {
           contentItems: [{ type: 'inputText', text: 'found' }],
           success: true,
         },
-        'dynamicToolCall',
+        'lookup',
         '{"namespace":null,"tool":"lookup","arguments":{"id":1}}',
         'found',
         false,
       ],
       [
         { type: 'webSearch', id: 'w', query: 'effect', action: null, results: null },
-        'webSearch',
+        'WebSearch',
         '{"query":"effect","action":null}',
         '',
         false,
       ],
       [
         { type: 'imageView', id: 'i', path: '/work/a.png' },
-        'imageView',
+        'ViewImage',
         '{"path":"/work/a.png"}',
         '',
         false,
@@ -140,6 +140,56 @@ describe('tool items', () => {
         name,
       );
     }
+  });
+
+  it('names tool rows like the other harnesses and shows a command without its login-shell wrapper', () => {
+    const row = (value: unknown) => {
+      const entry = toolCall(item(value), null).entry;
+      assert.equal(entry._tag, 'toolCall');
+      return entry._tag === 'toolCall' ? [entry.name, entry.category, entry.summary] : [];
+    };
+    assert.deepEqual(row({ ...command('c1'), command: "/bin/zsh -lc 'ls -la && cat math.js'" }), [
+      'Shell',
+      'cmd',
+      'ls -la && cat math.js',
+    ]);
+    assert.deepEqual(row({ ...command('c2'), command: `/bin/bash -lc "echo \\"hi\\""` }), [
+      'Shell',
+      'cmd',
+      'echo "hi"',
+    ]);
+    assert.deepEqual(row({ ...command('c3'), command: "bash -lc 'echo '\\''x'\\'''" }), [
+      'Shell',
+      'cmd',
+      "echo 'x'",
+    ]);
+    assert.deepEqual(row({ ...command('c4'), command: 'git status' }), [
+      'Shell',
+      'cmd',
+      'git status',
+    ]);
+    assert.deepEqual(
+      row({
+        type: 'fileChange',
+        id: 'f',
+        status: 'completed',
+        changes: [
+          { path: '/work/src/a.ts', kind: { type: 'update' }, diff: '' },
+          { path: '/work/b.ts', kind: { type: 'add' }, diff: '' },
+        ],
+      }),
+      ['Edit', 'write', 'a.ts, b.ts'],
+    );
+    assert.deepEqual(row({ type: 'webSearch', id: 'w', query: 'effect v4', action: null }), [
+      'WebSearch',
+      'explore',
+      'effect v4',
+    ]);
+    assert.deepEqual(row({ type: 'imageView', id: 'i', path: '/work/a.png' }), [
+      'ViewImage',
+      'explore',
+      '/work/a.png',
+    ]);
   });
 
   it('passes long inputs and results through without 4000-char capping', () => {

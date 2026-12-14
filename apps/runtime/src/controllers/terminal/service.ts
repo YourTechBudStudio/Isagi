@@ -22,11 +22,7 @@ import {
   type SafeDiagnostic,
 } from '../../platform/diagnostics/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
-import {
-  PtyService,
-  type PtyInputError,
-  type PtyLaunchError,
-} from '../../pty-processes/index.js';
+import { PtyService, type PtyInputError, type PtyLaunchError } from '../../pty-processes/index.js';
 
 /** Default wait budget for an interactive send to let a booting agent become ready. */
 export const defaultSendReadyTimeoutMs = 30_000;
@@ -82,11 +78,7 @@ export interface PromptAdmissionDeps<E = never> {
   readonly pty: Pick<PtyService['Service'], 'writeInput'>;
 }
 
-export type AdmitPromptError<E = never> =
-  | DatabaseError
-  | E
-  | PromptAdmissionError
-  | PtyInputError;
+export type AdmitPromptError<E = never> = DatabaseError | E | PromptAdmissionError | PtyInputError;
 
 function admissionError(
   agentSessionId: number,
@@ -135,7 +127,10 @@ export function admitTerminalPrompt<E = never>(
     readonly prompt: HarnessPrompt;
     readonly deadline: number;
   },
-): Effect.Effect<{ readonly sentAt: string; readonly incarnation: Incarnation }, AdmitPromptError<E>> {
+): Effect.Effect<
+  { readonly sentAt: string; readonly incarnation: Incarnation },
+  AdmitPromptError<E>
+> {
   const session = { id: input.agentSessionId, harness: input.harness, cwd: input.cwd };
   const read = (ptyProcessId: number) => deps.observations.terminalAdmission(session, ptyProcessId);
 

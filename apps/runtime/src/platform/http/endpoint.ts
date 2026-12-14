@@ -136,11 +136,12 @@ export function runRoute<Endpoint extends AnyRoute, A, R>(
   const context: ApiRouteContext = { endpointId: endpoint.id, requestId: input.requestId };
   const program = Effect.gen(function* () {
     const body = yield* decodePart('body' in endpoint ? endpoint.body : undefined, input.body);
-    const params = yield* decodePart(endpoint.params, coerceRouteParams(input.params));
-    const query = yield* decodePart(
-      'query' in endpoint ? endpoint.query : undefined,
-      coerceRouteParams(input.query),
+    const params = yield* decodePart(
+      endpoint.params,
+      coerceRouteParams(endpoint.params, input.params),
     );
+    const querySchema = 'query' in endpoint ? endpoint.query : undefined;
+    const query = yield* decodePart(querySchema, coerceRouteParams(querySchema, input.query));
     return yield* handle({
       ...context,
       body: body as ApiEndpointBody<Endpoint>,

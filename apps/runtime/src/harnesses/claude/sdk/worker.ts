@@ -3,6 +3,7 @@
  *
  * `ClaudeWorkerOptions` and test seams stay strictly private inside `harnesses/claude/sdk/`.
  */
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import process from 'node:process';
 
 import {
@@ -15,7 +16,6 @@ import {
   type PermissionMode,
   type PermissionResult,
   type PermissionUpdate,
-  type SDKMessage,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
@@ -31,7 +31,7 @@ import {
   type LiveSdkEvent,
   type LiveSdkSessionSource,
   type LiveSdkSettingsUpdate,
-  type LiveSdkSourceCommand,
+  maxSpawnOutputBytes,
   type PendingInteraction,
   type SessionContextUsage,
   type SessionSettings,
@@ -47,6 +47,7 @@ import {
   nextSaferClaudeMode,
 } from './approval-modes.js';
 import { attachWith, type SessionStore } from './attach.js';
+import { ClaudeBackgroundWork, type ReadOutputTail } from './background-work.js';
 import {
   buildClaudeQuestionAllowResult,
   type ClaudeQueryHandle,
@@ -146,6 +147,8 @@ export const claudeWorkerSource = (
         : yield* attachWith(store, options.cwd, env)(options.sessionId);
 
     const workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
+    const backgroundWork = new ClaudeBackgroundWork();
+    for (const spawn of attached.spawns) backgroundWork.register(spawn);
     const toolMeta = new Map<string, TrackedToolCallMeta>();
     for (const entry of attached.history) {
       if (entry._tag === 'toolCall') {
@@ -229,12 +232,7 @@ export const claudeWorkerSource = (
         let planMarkdown: string | undefined;
 
         if (toolName === 'AskUserQuestion') {
-          interaction = mapClaudeAskUserQuestion(
-            requestId,
-            opts.toolUseID ?? null,
-            input,
-            nowMs,
-          );
+          interaction = mapClaudeAskUserQuestion(requestId, opts.toolUseID ?? null, input, nowMs);
         } else if (toolName === 'ExitPlanMode') {
           planMarkdown = typeof input['plan'] === 'string' ? input['plan'] : '';
           planTitle = extractPlanTitle(planMarkdown);
@@ -655,10 +653,9 @@ export const claudeWorkerSource = (
                       .pipe(Effect.catch(() => Effect.void));
                   }
 
-                  const wfEvent = workflowTracker.onFrame(frame);
-                  if (wfEvent !== null) {
-                    extra.push(wfEvent);
-                  }
+                  const workflowEvent = workflowTracker.onFrame(frame);
+                  if (workflowEvent !== null) extra.push(workflowEvent);
+                  extra.push(...backgroundWork.onFrame(frame, readBackgroundOutputTail));
 
                   if (frame.type === 'result') {
                     interruptedCurrentTurn = false;
@@ -674,13 +671,18 @@ export const claudeWorkerSource = (
                     let contextWindow = 200_000;
                     if (modelUsage && typeof modelUsage === 'object') {
                       for (const usage of Object.values(modelUsage)) {
-                        if (typeof usage['inputTokens'] === 'number') inputTokens += usage['inputTokens'];
+                        if (typeof usage['inputTokens'] === 'number')
+                          inputTokens += usage['inputTokens'];
                         if (typeof usage['cacheReadInputTokens'] === 'number')
                           cacheRead += usage['cacheReadInputTokens'];
                         if (typeof usage['cacheCreationInputTokens'] === 'number')
                           cacheCreation += usage['cacheCreationInputTokens'];
-                        if (typeof usage['outputTokens'] === 'number') outputTokens += usage['outputTokens'];
-                        if (typeof usage['contextWindow'] === 'number' && usage['contextWindow'] > 0) {
+                        if (typeof usage['outputTokens'] === 'number')
+                          outputTokens += usage['outputTokens'];
+                        if (
+                          typeof usage['contextWindow'] === 'number' &&
+                          usage['contextWindow'] > 0
+                        ) {
                           contextWindow = usage['contextWindow'];
                         }
                       }
@@ -738,7 +740,7 @@ export const claudeWorkerSource = (
                     turnBusy = false;
                   }
                   if (ev._tag === 'SpawnUpserted' && ev.spawn.kind !== 'workflow') {
-                    workflowTracker.registerNonWorkflowSpawn(ev.spawn);
+                    backgroundWork.register(ev.spawn);
                   }
                 }),
               ),
@@ -925,11 +927,7 @@ export const claudeWorkerSource = (
             settings = { ...settings, plan: on };
             return { settings };
           }
-          return yield* applyPermissionModeWithFallback(
-            openedQuery,
-            heldApprovalMode ?? 'ask',
-            on,
-          );
+          return yield* applyPermissionModeWithFallback(openedQuery, heldApprovalMode ?? 'ask', on);
         }),
       messageSubagent: () => Effect.fail(new ToolFault({ reason: 'SubagentReplyUnsupported' })),
       stopSpawn: (spawnId) =>
@@ -937,7 +935,10 @@ export const claudeWorkerSource = (
           if (!openedQuery?.stopTask) {
             return yield* new ToolFault({ reason: 'StopSpawnUnsupported' });
           }
-          const taskId = workflowTracker.taskIdForSpawn(spawnId) ?? spawnId;
+          const taskId =
+            workflowTracker.taskIdForSpawn(spawnId) ??
+            backgroundWork.taskIdForSpawn(spawnId) ??
+            spawnId;
           yield* Effect.tryPromise({
             try: () => openedQuery!.stopTask!(taskId),
             catch: () => new ToolFault({ reason: 'ClaudeStopTaskFailed' }),
@@ -948,9 +949,27 @@ export const claudeWorkerSource = (
       skills: Effect.suspend(() =>
         capabilities.skills.length > 0
           ? Effect.succeed(capabilities.skills)
-          : (listSkillsWith(queryFn as unknown as Parameters<typeof listSkillsWith>[0], connectOptions)(
-              attached.cwd,
-            ) as Effect.Effect<readonly Skill[], SkillsUnavailable>),
+          : (listSkillsWith(
+              queryFn as unknown as Parameters<typeof listSkillsWith>[0],
+              connectOptions,
+            )(attached.cwd) as Effect.Effect<readonly Skill[], SkillsUnavailable>),
       ),
     };
   });
+
+/** The last `maxSpawnOutputBytes` of a background task's output file, which Claude Code writes and names. */
+const readBackgroundOutputTail: ReadOutputTail = (path) => {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, maxSpawnOutputBytes);
+    const buffer = Buffer.alloc(length);
+    readSync(fd, buffer, 0, length, size - length);
+    return buffer.toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+};

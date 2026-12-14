@@ -10,11 +10,12 @@ import {
   liveSdkObservationSchema,
 } from '@isagi/shared/contracts';
 
-import {
-  AgentSessionService,
-  sessionLaunchRejection,
-} from '../../environment/index.js';
-import type { LiveSdkObservation, LiveSdkSession, ResolvedAttachment } from '../../harnesses/index.js';
+import { AgentSessionService, sessionLaunchRejection } from '../../environment/index.js';
+import type {
+  LiveSdkObservation,
+  LiveSdkSession,
+  ResolvedAttachment,
+} from '../../harnesses/index.js';
 import {
   registerApiEndpoint,
   registerBinaryUploadEndpoint,

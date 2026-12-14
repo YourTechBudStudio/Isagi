@@ -45,9 +45,14 @@ const EXPLORE_TOOLS = new Set([
   'find_by_name',
   'grep_search',
   'search_web',
-  'webSearch',
-  'imageView',
+  'ViewImage',
 ]);
+
+/**
+ * Tools that ask the user rather than act. The question itself is an interaction; its row is information gathering,
+ * so it counts with `explore`, never as a command, and its summary is the first question.
+ */
+const QUESTION_TOOLS = new Set(['AskUserQuestion']);
 
 const WRITE_TOOLS = new Set([
   'Edit',
@@ -57,7 +62,6 @@ const WRITE_TOOLS = new Set([
   'edit_file',
   'write_file',
   'replace_file_content',
-  'fileChange',
 ]);
 
 const ARTIFACT_PATH_PATTERNS = [
@@ -100,7 +104,12 @@ function isNamedMarkdownArtifact(filePath: string): boolean {
 }
 
 export function classifyToolCategory(name: string, kindHint?: string | null): ToolCategory {
-  if (kindHint === 'read' || kindHint === 'search' || EXPLORE_TOOLS.has(name)) {
+  if (
+    kindHint === 'read' ||
+    kindHint === 'search' ||
+    EXPLORE_TOOLS.has(name) ||
+    QUESTION_TOOLS.has(name)
+  ) {
     return 'explore';
   }
   if (kindHint === 'edit' || kindHint === 'write' || WRITE_TOOLS.has(name)) {
@@ -114,6 +123,16 @@ export function summarizeToolCall(
   category: ToolCategory,
   input: Record<string, unknown>,
 ): string {
+  if (QUESTION_TOOLS.has(name)) {
+    const questions = Array.isArray(input['questions']) ? input['questions'] : [];
+    const first: unknown = questions[0];
+    const question =
+      typeof first === 'object' && first !== null
+        ? stringField(first as Record<string, unknown>, 'question', 'header')
+        : null;
+    const text = question ?? name;
+    return text.length > 96 ? `${text.slice(0, 93)}...` : text;
+  }
   if (category === 'explore') {
     const target =
       stringField(input, 'file_path', 'Path', 'path', 'pattern', 'query', 'url', 'DirectoryPath') ??
@@ -359,7 +378,9 @@ export function extractToolResultDetail(input: ExtractToolResultDetailInput): To
     const path = stringField(raw, 'file_path', 'Path', 'path', 'TargetFile') ?? input.toolName;
     const before = input.before ?? stringField(raw, 'old_string', 'Target') ?? undefined;
     const after =
-      input.after ?? stringField(raw, 'new_string', 'Replacement', 'content', 'Content') ?? undefined;
+      input.after ??
+      stringField(raw, 'new_string', 'Replacement', 'content', 'Content') ??
+      undefined;
     const unified = input.unifiedDiff ?? undefined;
     if (before !== undefined || after !== undefined || unified !== undefined) {
       return {

@@ -145,12 +145,27 @@ test('InteractionRequested emits Blocked and InteractionResolved unblocks only w
   const result = sdkObservations([
     event(1, consumed),
     event(2, { _tag: 'InteractionRequested', requestId: 'r1', kind: 'approval' }),
-    event(3, { _tag: 'InteractionResolved', requestId: 'r1', kind: 'approval', outcome: 'approved' }),
+    event(3, {
+      _tag: 'InteractionResolved',
+      requestId: 'r1',
+      kind: 'approval',
+      outcome: 'approved',
+    }),
     event(4, { _tag: 'InteractionRequested', requestId: 'r2', kind: 'question' }),
-    event(5, { _tag: 'InteractionResolved', requestId: 'r2', kind: 'question', outcome: 'answered' }),
+    event(5, {
+      _tag: 'InteractionResolved',
+      requestId: 'r2',
+      kind: 'question',
+      outcome: 'answered',
+    }),
     event(6, settled),
     // InteractionResolved after Settled (turn closed) must NOT re-enter working
-    event(7, { _tag: 'InteractionResolved', requestId: 'r3', kind: 'question', outcome: 'aborted' }),
+    event(7, {
+      _tag: 'InteractionResolved',
+      requestId: 'r3',
+      kind: 'question',
+      outcome: 'aborted',
+    }),
   ]);
   assert.deepEqual(result.degraded, []);
   assert.deepEqual(result.observations, [

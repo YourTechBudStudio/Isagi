@@ -2,7 +2,9 @@
  * Zero-token Antigravity account quota reader (`program-design.md` §4.4).
  *
  * Executes `AGY_CLI_DISABLE_AUTO_UPDATE=true agy usage --json`, normalizing `Gemini Models`
- * (`gemini`) and `Claude and GPT models` (`claude_gpt`) via `(1 - remaining_fraction) * 100`.
+ * (`gemini`) and `Claude and GPT models` (`claude_gpt`) via `(1 - remaining_fraction) * 100`. The
+ * group label stays the CLI's own; the web names known groups by `id`. Buckets are ordered 5-hour
+ * before weekly, as the other harnesses report them (the CLI lists weekly first).
  */
 import { execFile } from 'node:child_process';
 
@@ -28,21 +30,24 @@ function groupIdForLabel(label: string): string {
   const lower = label.toLowerCase();
   if (lower.includes('gemini')) return 'gemini';
   if (lower.includes('claude') || lower.includes('gpt')) return 'claude_gpt';
-  return (
-    lower
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_|_$/g, '') || 'models'
-  );
+  return lower.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'models';
 }
+
+/** 5-hour windows first, then weekly; the CLI's order within a window is kept. */
+const windowOrder: Readonly<Record<QuotaWindowKind, number>> = {
+  '5h': 0,
+  '7d': 1,
+  weekly: 1,
+  monthly: 2,
+  other: 3,
+};
+const byWindow = (a: QuotaBucket, b: QuotaBucket) => windowOrder[a.window] - windowOrder[b.window];
 
 function usedPercentFromRemaining(remainingFraction: number): number {
   return Math.round(Math.max(0, Math.min(100, (1 - remainingFraction) * 100)));
 }
 
-export function normalizeAntigravityUsageJson(
-  raw: unknown,
-  nowIso: string,
-): HarnessQuotaSnapshot {
+export function normalizeAntigravityUsageJson(raw: unknown, nowIso: string): HarnessQuotaSnapshot {
   const root = isRecord(raw) ? raw : {};
   const command = isRecord(root['command']) ? root['command'] : root;
   const data = isRecord(command['data']) ? command['data'] : command;
@@ -93,7 +98,7 @@ export function normalizeAntigravityUsageJson(
       });
     }
     if (buckets.length > 0) {
-      groups.push({ id, label, buckets });
+      groups.push({ id, label, buckets: [...buckets].sort(byWindow) });
     }
   }
 

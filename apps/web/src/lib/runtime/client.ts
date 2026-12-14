@@ -81,6 +81,7 @@ import {
   type SendGuiMessageOutput,
   type UpdateGuiSettingsInput,
   type UpdateGuiSettingsOutput,
+  type WorkflowAgentTranscriptOutput,
   type AdvanceWorkflowInput,
   type GetWorkflowExecutionOutput,
   type GetWorkflowRunOutput,
@@ -579,6 +580,26 @@ export interface RuntimeApiShape {
     UpdateGuiSettingsOutput,
     RuntimeCallError<typeof apiEndpoints.gui.updateSettings>
   >;
+  /** Sends a follow-up message to a running sub-agent the harness lets the user reply to. */
+  readonly messageGuiSubagent: (
+    agentSessionId: number,
+    spawnId: string,
+    text: string,
+  ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.messageSubagent>>;
+  /** Stops a running sub-agent or background shell the harness can stop. */
+  readonly stopGuiSpawn: (
+    agentSessionId: number,
+    spawnId: string,
+  ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.stopSpawn>>;
+  /** One dynamic-workflow agent's transcript, read when the user drills into it. */
+  readonly workflowAgentTranscript: (
+    agentSessionId: number,
+    spawnId: string,
+    agentId: string,
+  ) => Effect.Effect<
+    WorkflowAgentTranscriptOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.workflowAgentTranscript>
+  >;
   /**
    * The session's observation stream: one `Snapshot`, then every live event. A pure read: it never
    * starts a session. Frames are undecoded; `lib/chat/transport.ts` decodes them.
@@ -813,6 +834,12 @@ export function makeRuntimeApi(
       request(apiEndpoints.gui.respond, { agentSessionId, requestId }, response),
     updateGuiSettings: (agentSessionId, input) =>
       request(apiEndpoints.gui.updateSettings, { agentSessionId }, input),
+    messageGuiSubagent: (agentSessionId, spawnId, text) =>
+      request(apiEndpoints.gui.messageSubagent, { agentSessionId, spawnId }, { text }),
+    stopGuiSpawn: (agentSessionId, spawnId) =>
+      request(apiEndpoints.gui.stopSpawn, { agentSessionId, spawnId }),
+    workflowAgentTranscript: (agentSessionId, spawnId, agentId) =>
+      request(apiEndpoints.gui.workflowAgentTranscript, { agentSessionId, spawnId, agentId }),
     guiEvents: (agentSessionId) =>
       Stream.unwrap(
         currentRuntimeUrl.pipe(

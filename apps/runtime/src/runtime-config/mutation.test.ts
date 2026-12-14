@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Effect, Result } from 'effect';
+import { Effect, Layer, Ref, Result, Stream } from 'effect';
+import { TestClock } from 'effect/testing';
 
+import { InternalEvents } from '../platform/events/index.js';
 import { DataDirectory, type IsagiDataDirectory } from '../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../platform/persistence/testing.js';
 import { disabledHarnessPolicy } from './policy.js';
@@ -194,11 +196,7 @@ test('setYamlPath handles empty/null intermediates, migrates comments, and refus
   const root = mkdtempSync(join(tmpdir(), 'isagi-config-yaml-ast-'));
   const path = join(root, 'config.yaml');
   try {
-    writeFileSync(
-      path,
-      `# file header\nchat: # keep chat comment\nharnesses: ~\n`,
-      'utf8',
-    );
+    writeFileSync(path, `# file header\nchat: # keep chat comment\nharnesses: ~\n`, 'utf8');
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -366,6 +364,65 @@ test('scoped file watcher reloads live-safe keys, ignores restart-only keys, and
           assert.equal(afterBroken.chat.verbosity, 'high');
         }).pipe(
           Effect.provide(RuntimeConfig.layer),
+          Effect.provideService(DataDirectory, { paths: paths(root) }),
+        ),
+      ),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('file watcher reloads once, after the 50ms debounce window passes with no further edits', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'isagi-config-debounce-'));
+  const path = join(root, 'config.yaml');
+  const configWith = (verbosity: 'medium' | 'high') =>
+    `appearance:\n  theme: light\nchat:\n  verbosity: ${verbosity}\n`;
+  // Watcher events arrive in real time; the debounce window runs on the TestClock.
+  const settleWatcher = TestClock.withLive(Effect.sleep('150 millis'));
+  try {
+    writeFileSync(path, configWith('medium'), 'utf8');
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* InternalEvents;
+          const service = yield* RuntimeConfig;
+          const seen = yield* Ref.make<readonly string[]>([]);
+          const changes = yield* events.subscribe(['client_settings_changed']);
+          yield* changes.pipe(
+            Stream.runForEach((event) => Ref.update(seen, (all) => [...all, event.chatVerbosity])),
+            Effect.forkScoped,
+          );
+          yield* settleWatcher;
+
+          // An edit does not reload until the window has passed.
+          writeFileSync(path, configWith('high'), 'utf8');
+          yield* settleWatcher;
+          yield* TestClock.adjust('49 millis');
+          yield* settleWatcher;
+          assert.equal((yield* service.get).chat.verbosity, 'medium');
+
+          // A further edit restarts the window, so the first edit's deadline passes without a reload.
+          writeFileSync(path, configWith('medium'), 'utf8');
+          yield* settleWatcher;
+          writeFileSync(path, configWith('high'), 'utf8');
+          yield* settleWatcher;
+          yield* TestClock.adjust('49 millis');
+          yield* settleWatcher;
+          assert.equal((yield* service.get).chat.verbosity, 'medium');
+          assert.deepEqual(yield* Ref.get(seen), []);
+
+          // Once the directory has been quiet for the whole window, one reload applies the latest file.
+          yield* TestClock.adjust('1 millis');
+          yield* settleWatcher;
+          assert.equal((yield* service.get).chat.verbosity, 'high');
+          assert.deepEqual(yield* Ref.get(seen), ['high']);
+        }).pipe(
+          Effect.provide(
+            RuntimeConfig.layerNoDeps.pipe(
+              Layer.provideMerge(Layer.mergeAll(InternalEvents.layer, TestClock.layer())),
+            ),
+          ),
           Effect.provideService(DataDirectory, { paths: paths(root) }),
         ),
       ),

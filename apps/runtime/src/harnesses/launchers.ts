@@ -7,11 +7,7 @@
  */
 import { Clock, Context, Effect, Layer, type Scope } from 'effect';
 
-import type {
-  AgentHarness,
-  ApprovalModeId,
-  HarnessQuotaSnapshot,
-} from '@isagi/shared/contracts';
+import type { AgentHarness, ApprovalModeId, HarnessQuotaSnapshot } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../platform/diagnostics/index.js';
 import { InternalEvents } from '../platform/events/index.js';
@@ -24,6 +20,7 @@ import {
   type LaunchablePlan,
   type ObservedSession,
 } from './contract.js';
+import { launchSettings, readChosenSettings } from './drivers/sdk/chosen-settings.js';
 import {
   HarnessCapabilitiesCache,
   makeLiveSdkSession,
@@ -78,10 +75,13 @@ const make = Effect.gen(function* () {
       if (sdk === undefined) return yield* unavailable(input.session.harness);
       const cached = yield* capabilitiesCache.get(input.session.harness);
       const onCapabilitiesRefreshed = (caps: HarnessCapabilities) => capabilitiesCache.set(caps);
+      const paths = artifacts.paths({ agentSessionId: input.session.id });
+      const chosenSettings = readChosenSettings(paths.chosenSettingsPath);
+      const initialSettings = launchSettings(input.initialSettings ?? {}, chosenSettings);
       const source = yield* sdk.openSession(input.session, {
         resume: input.resume,
         environment: input.environment,
-        initialSettings: input.initialSettings,
+        initialSettings,
         cachedCapabilities: cached,
         onCapabilitiesRefreshed,
         onQuotaObserved: (ev) =>
@@ -103,7 +103,7 @@ const make = Effect.gen(function* () {
                 code: error.code,
                 cause: describeOperationalCause(error.cause),
               }),
-              Effect.as(artifacts.paths({ agentSessionId: input.session.id })),
+              Effect.as(paths),
             ),
           ),
         );
@@ -120,8 +120,11 @@ const make = Effect.gen(function* () {
         harness: input.session.harness,
         source,
         cachedCapabilities: cached,
-        initialSettings: input.initialSettings,
+        initialSettings,
         approvedPlanPath: folder.approvedPlanPath,
+        chosenSettingsPath: folder.chosenSettingsPath,
+        chosenSettings,
+        transcriptMarksPath: folder.transcriptMarksPath,
         onCapabilitiesRefreshed,
         onEvent: recorder.record,
       });
@@ -161,6 +164,11 @@ export class HarnessLaunchers extends Context.Service<
       readonly resume: LaunchablePlan;
       /** The process-token environment only; no `ISAGI_*` hook variables. */
       readonly environment: NodeJS.ProcessEnv;
+      /**
+       * `model` and `effort` are explicit launch options and win over what the person chose for the
+       * session (`gui-settings.json`); `approvalMode` is the harness default from config, which a
+       * chosen mode overrides.
+       */
       readonly initialSettings?:
         | {
             readonly model?: string | undefined;

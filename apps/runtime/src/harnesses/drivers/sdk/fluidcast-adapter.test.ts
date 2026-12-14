@@ -51,7 +51,9 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
             Stream.unwrap(
               Effect.gen(function* () {
                 yield* input.pipe(
-                  Stream.runForEach((cmd) => Queue.offer(receivedCommands, cmd).pipe(Effect.asVoid)),
+                  Stream.runForEach((cmd) =>
+                    Queue.offer(receivedCommands, cmd).pipe(Effect.asVoid),
+                  ),
                   Effect.forkScoped,
                 );
                 return Stream.fromQueue(eventQueue);

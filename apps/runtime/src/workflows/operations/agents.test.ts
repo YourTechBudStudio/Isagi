@@ -54,7 +54,9 @@ function spawnWith(
 ) {
   const decisions: Array<{
     readonly agentSessionId: number;
-    readonly execution: { readonly kind: 'pty'; readonly ptyProcessId: number } | { readonly kind: 'sdk'; readonly executionId: string };
+    readonly execution:
+      | { readonly kind: 'pty'; readonly ptyProcessId: number }
+      | { readonly kind: 'sdk'; readonly executionId: string };
   }> = [];
   const launches: Array<{ readonly agentSessionId: number; readonly options: unknown }> = [];
   const deletedPanes: number[] = [];

@@ -2,9 +2,12 @@
  * Markdown for agent replies, plus syntax highlighting and diff lines for tool details.
  *
  * Model output is untrusted. `markdown-it` runs with `html: false`, so raw HTML in a reply is
- * escaped as text and never parsed; its link validator drops `javascript:`, `vbscript:`, `file:` and
- * non-image `data:` URLs; every link opens a new browsing context with
- * `rel="noopener noreferrer"`. Highlighted code is `highlight.js` output, which escapes its input.
+ * escaped as text and never parsed; its link validator drops `javascript:`, `vbscript:` and
+ * non-image `data:` URLs; every web link opens a new browsing context with
+ * `rel="noopener noreferrer"`. A link to a local file (`file:` or a bare path, as agents write
+ * `[math.js](file:///tmp/math.js)`) never becomes an anchor: the page must not navigate to it, so it
+ * renders as a styled, non-navigating label whose title is the path. Highlighted code is
+ * `highlight.js` output, which escapes its input.
  * Diffs are never HTML at all: `diffLines` returns structured rows the component renders as React
  * nodes.
  */
@@ -84,14 +87,50 @@ export const markdown = new MarkdownIt({
   // it renders as a broken frame. `![alt](url)` stays literal text instead; a bare link still links.
   .disable('image');
 
+/** `file:` URLs and scheme-less hrefs (`src/a.ts`, `/tmp/a.ts`) name local files, not pages. */
+const isFileReference = (href: string) =>
+  /^file:/i.test(href) || (!/^[a-z][a-z\d+.-]*:/i.test(href) && !/^(#|\/\/)/.test(href));
+
+/** The path a file reference names, for its title: `file:///tmp/a%20b.ts` → `/tmp/a b.ts`. */
+function fileReferencePath(href: string): string {
+  const path = href.replace(/^file:\/\//i, '');
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+// markdown-it rejects `file:` outright, which leaves `[label](file:///…)` as raw text. Accept it here;
+// `link_open` below renders it inert, and every other scheme keeps the default check.
+const defaultValidateLink = markdown.validateLink.bind(markdown);
+markdown.validateLink = (url) => /^file:/i.test(url.trim()) || defaultValidateLink(url);
+
 markdown.renderer.rules.link_open = (tokens, index, options, _env, self) => {
   const token = tokens[index];
-  if (token !== undefined) {
-    token.attrSet('target', '_blank');
-    token.attrSet('rel', 'noopener noreferrer');
+  if (token === undefined) return '';
+  const href = String(token.attrGet('href') ?? '');
+  if (isFileReference(href)) {
+    token.meta = { fileReference: true };
+    return `<span class="md-file-link" title="${escapeHtml(fileReferencePath(href))}">`;
+  }
+  token.attrSet('target', '_blank');
+  token.attrSet('rel', 'noopener noreferrer');
+  return self.renderToken(tokens, index, options);
+};
+markdown.renderer.rules.link_close = (tokens, index, options, _env, self) => {
+  // Links never nest, so the nearest opener is this link's.
+  for (let at = index - 1; at >= 0; at--) {
+    const open = tokens[at];
+    if (open?.type !== 'link_open') continue;
+    if ((open.meta as { fileReference?: boolean } | null)?.fileReference === true) return '</span>';
+    break;
   }
   return self.renderToken(tokens, index, options);
 };
+// A wide table scrolls inside its own frame instead of widening the reply.
+markdown.renderer.rules.table_open = () => '<div class="md-table"><table>\n';
+markdown.renderer.rules.table_close = () => '</table></div>\n';
 markdown.renderer.rules.fence = (tokens, index) => {
   const token = tokens[index];
   if (token === undefined) return '';
@@ -109,6 +148,29 @@ markdown.renderer.rules.code_block = (tokens, index) => {
 /** Safe HTML for one reply (or one block of a streaming reply). */
 export function renderMarkdown(source: string): string {
   return markdown.render(source);
+}
+
+// One-line labels (a plan's title) take code spans, emphasis and escapes, never links or blocks, so
+// they stay safe inside a button.
+const inlineMarkdown = new MarkdownIt('zero', { html: false }).enable([
+  'backticks',
+  'emphasis',
+  'escape',
+  'entity',
+]);
+
+/** Safe inline HTML for a one-line label: `add \`subtract\`` → `add <code>subtract</code>`. */
+export function renderInlineMarkdown(source: string): string {
+  return inlineMarkdown.renderInline(source);
+}
+
+/** A one-line label as plain text, its markdown marks dropped: `add \`subtract\`` → `add subtract`. */
+export function inlineMarkdownText(source: string): string {
+  return inlineMarkdown
+    .parseInline(source, {})
+    .flatMap((token) => token.children ?? [])
+    .map((child) => (child.type === 'text' || child.type === 'code_inline' ? child.content : ''))
+    .join('');
 }
 
 /**

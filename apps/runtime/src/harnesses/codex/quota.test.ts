@@ -56,7 +56,11 @@ describe('Codex quota reader', () => {
                       result: {
                         rateLimits: {
                           planType: 'pro',
-                          primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1_797_200_000 },
+                          primary: {
+                            usedPercent: 12,
+                            windowDurationMins: 300,
+                            resetsAt: 1_797_200_000,
+                          },
                         },
                       },
                     }),

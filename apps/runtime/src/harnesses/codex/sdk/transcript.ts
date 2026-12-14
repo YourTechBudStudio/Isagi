@@ -4,10 +4,13 @@
  * Full structured inputs/outputs flow through `classifier.ts` and `LiveSdkSession` (bounded at
  * 256 KiB in memory); Fluidcast and `sdk-events.jsonl` apply their own 4,000-char caps.
  */
+import { basename } from 'node:path';
+
 import {
   classifyToolCall,
   extractToolResultDetail,
   oneThinkingPerStretch,
+  summarizeToolCall,
   type LiveSdkEntry,
   type LiveSdkTurnOutcome,
   type SpawnRecord,
@@ -43,13 +46,40 @@ export const spawnedThreads = (item: Item): ReadonlyArray<string> => {
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null;
 
-const callOf = (item: Item): { readonly name: string; readonly input: Record<string, unknown> } => {
+/**
+ * The name a Codex tool item's row shows. Codex items carry a protocol type (`commandExecution`, `fileChange`), not a
+ * tool name, so each gets the name the same kind of call has in the other harnesses. Sub-agent items keep their type:
+ * the classifier intercepts them by it.
+ */
+export const toolNameOf = (item: Pick<Item, 'type' | 'server' | 'tool'>): string => {
   switch (item.type) {
     case 'commandExecution':
-      return { name: item.type, input: { command: item.command, cwd: item.cwd } };
+      return 'Shell';
+    case 'fileChange':
+      return 'Edit';
+    case 'mcpToolCall':
+      return `mcp:${item.server ?? ''}/${item.tool ?? ''}`;
+    case 'dynamicToolCall':
+      return item.tool ?? 'Tool';
+    case 'webSearch':
+      return 'WebSearch';
+    case 'imageView':
+      return 'ViewImage';
+    case 'imageGeneration':
+      return 'GenerateImage';
+    default:
+      return item.type;
+  }
+};
+
+const callOf = (item: Item): { readonly name: string; readonly input: Record<string, unknown> } => {
+  const name = toolNameOf(item);
+  switch (item.type) {
+    case 'commandExecution':
+      return { name, input: { command: item.command, cwd: item.cwd } };
     case 'fileChange':
       return {
-        name: item.type,
+        name,
         input: {
           changes: (item.changes ?? []).map((change) => ({
             path: change.path,
@@ -58,29 +88,26 @@ const callOf = (item: Item): { readonly name: string; readonly input: Record<str
         },
       };
     case 'mcpToolCall':
-      return {
-        name: `mcp:${item.server ?? ''}/${item.tool ?? ''}`,
-        input: isRecord(item.arguments) ? { ...item.arguments } : {},
-      };
+      return { name, input: isRecord(item.arguments) ? { ...item.arguments } : {} };
     case 'dynamicToolCall':
       return {
-        name: item.type,
+        name,
         input: { namespace: item.namespace, tool: item.tool, arguments: item.arguments },
       };
     case 'webSearch':
-      return { name: item.type, input: { query: item.query, action: item.action } };
+      return { name, input: { query: item.query, action: item.action } };
     case 'imageView':
-      return { name: item.type, input: { path: item.path } };
+      return { name, input: { path: item.path } };
     case 'imageGeneration':
-      return { name: item.type, input: { revisedPrompt: item.revisedPrompt } };
+      return { name, input: { revisedPrompt: item.revisedPrompt } };
     case 'subAgentActivity':
       return {
-        name: item.type,
+        name,
         input: { kind: item.kind, agentThreadId: item.agentThreadId, agentPath: item.agentPath },
       };
     default:
       return {
-        name: item.type,
+        name,
         input: {
           tool: item.tool,
           receiverThreadIds: item.receiverThreadIds,
@@ -89,6 +116,39 @@ const callOf = (item: Item): { readonly name: string; readonly input: Record<str
           reasoningEffort: item.reasoningEffort,
         },
       };
+  }
+};
+
+/** Codex runs every command through a login shell (`/bin/zsh -lc 'ls -la'`); the row shows the command itself. */
+const shellWrapper = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-(?:lc|cl|c)\s+([\s\S]+)$/;
+
+export const unwrappedShellCommand = (command: string): string => {
+  const inner = shellWrapper.exec(command.trim())?.[1]?.trim();
+  if (inner === undefined) return command;
+  if (inner.length >= 2 && inner.startsWith("'") && inner.endsWith("'")) {
+    return inner.slice(1, -1).replace(/'\\''/g, "'");
+  }
+  if (inner.length >= 2 && inner.startsWith('"') && inner.endsWith('"')) {
+    return inner.slice(1, -1).replace(/\\(["\\$`])/g, '$1');
+  }
+  return inner;
+};
+
+/** A row summary that reads better than the classifier's generic one, for the items that have one. */
+const summaryOf = (item: Item, name: string): string | null => {
+  switch (item.type) {
+    case 'commandExecution':
+      return item.command
+        ? summarizeToolCall(name, 'cmd', { command: unwrappedShellCommand(item.command) })
+        : null;
+    case 'fileChange': {
+      const files = (item.changes ?? []).map((change) => basename(change.path));
+      if (files.length === 0) return null;
+      const joined = files.join(', ');
+      return joined.length > 96 ? `${joined.slice(0, 93)}...` : joined;
+    }
+    default:
+      return null;
   }
 };
 
@@ -196,7 +256,7 @@ export const toolCall = (
       input: inputText,
       truncated: false,
       category: classified.category,
-      summary: classified.summary,
+      summary: summaryOf(item, name) ?? classified.summary,
       startedAt: nowMs,
       ...(spawn ? { spawnId: spawn.id } : {}),
     },
@@ -308,12 +368,18 @@ export const historyWithSpawns = (
   mainThreadId: string,
   threads: ReadonlyMap<string, ReadonlyArray<Item>>,
   turnIdsByItemId?: ReadonlyMap<string, string>,
-): { readonly history: ReadonlyArray<LiveSdkEntry>; readonly spawns: ReadonlyArray<SpawnRecord> } => {
+): {
+  readonly history: ReadonlyArray<LiveSdkEntry>;
+  readonly spawns: ReadonlyArray<SpawnRecord>;
+} => {
   const rendered = new Set<string>();
   const spawns: SpawnRecord[] = [];
   const ordinalByTurn = new Map<string, number>();
 
-  const render = (threadId: string, parentToolUseId: string | null): ReadonlyArray<LiveSdkEntry> => {
+  const render = (
+    threadId: string,
+    parentToolUseId: string | null,
+  ): ReadonlyArray<LiveSdkEntry> => {
     if (rendered.has(threadId)) return [];
     rendered.add(threadId);
     return (threads.get(threadId) ?? []).flatMap((item): ReadonlyArray<LiveSdkEntry> => {

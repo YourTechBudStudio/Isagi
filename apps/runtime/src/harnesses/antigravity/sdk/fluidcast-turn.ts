@@ -16,12 +16,7 @@
  * - Settling: a seen result, no prompt in flight, no background work, no reply under way and no pending wake. After
  *   background work ends or a wake reply ends, a short grace lets agy start its reply first.
  */
-import type {
-  LiveSdkEntry,
-  LiveSdkEvent,
-  LiveSdkTurnOutcome,
-} from '../../drivers/sdk/index.js';
-
+import type { LiveSdkEntry, LiveSdkEvent, LiveSdkTurnOutcome } from '../../drivers/sdk/index.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
 import type { AgyUpstreamError } from './brain-records.js';
 import type { AgyBrainEvent, AgySubagent } from './brain-watch.js';
@@ -31,6 +26,7 @@ import {
   isStepsCall,
   isTerminalStatus,
   mergeToolCall,
+  settledSpawn,
   stepsStatus,
   subagentAnchor,
   thinkingMarker,
@@ -341,17 +337,8 @@ const updateStep = (s: Step, update: AcpSessionUpdate) => {
       }
       if (!isTerminalStatus(call.status)) return;
       s.emit(toolResultEntry(call, null));
-      const doneSpawn = toolCallSpawn(call, null);
-      if (doneSpawn) {
-        s.outputs.push({
-          _tag: 'SpawnUpserted',
-          spawn: {
-            ...doneSpawn,
-            status: call.status === 'failed' ? 'failed' : 'completed',
-            endedAt: Date.now(),
-          },
-        });
-      }
+      const doneSpawn = settledSpawn(call, call.status === 'failed' ? 'failed' : 'completed');
+      if (doneSpawn) s.outputs.push({ _tag: 'SpawnUpserted', spawn: doneSpawn });
       const open = new Set(s.state.open);
       open.delete(id);
       const backgroundCalls = new Set(s.state.backgroundCalls);

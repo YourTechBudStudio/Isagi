@@ -22,7 +22,10 @@ import {
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
 } from '../../../controllers/fluidcast/testing.js';
-import { ControllerRegistry, type FluidcastSessionId } from '../../../controllers/registry/index.js';
+import {
+  ControllerRegistry,
+  type FluidcastSessionId,
+} from '../../../controllers/registry/index.js';
 import { TerminalController } from '../../../controllers/terminal/index.js';
 import {
   AgentObservations,
@@ -666,7 +669,12 @@ test('a start that hangs is bounded inside the uninterruptible switch', async ()
 test('switching back to terminal stops the session and resumes the persisted native session', async () => {
   const { world, run } = makeWorld();
   const result = await run(Effect.andThen(toFluidcast(), toTerminal()));
-  assert.deepEqual(result, { mode: 'terminal', generation: 2, fluidcastSessionId: null, executionId: null });
+  assert.deepEqual(result, {
+    mode: 'terminal',
+    generation: 2,
+    fluidcastSessionId: null,
+    executionId: null,
+  });
   assert.deepEqual(world.log, [
     'pty.terminate:30',
     'fluidcast.attach:10',
@@ -749,7 +757,12 @@ test('a failed terminal launch after the stop publishes a null interval', async 
 test('switching to terminal is idempotent while the terminal runs, and relaunches one that ended', async () => {
   const running = makeWorld();
   const result = await running.run(toTerminal());
-  assert.deepEqual(result, { mode: 'terminal', generation: 0, fluidcastSessionId: null, executionId: null });
+  assert.deepEqual(result, {
+    mode: 'terminal',
+    generation: 0,
+    fluidcastSessionId: null,
+    executionId: null,
+  });
   assert.deepEqual(running.world.log, []);
 
   const ended = makeWorld({
@@ -1050,11 +1063,7 @@ test('a project hold refuses every agent of every worktree in that project, and 
 // ── Failed handoffs, Retry and Back to terminal ──────────────────────────────
 
 /** A Fluidcast fake whose first `count` attaches fail with `failure`, then succeed. */
-function failingStarts(
-  failure: FluidcastStartFailed | (() => never),
-  count = 1,
-  log?: string[],
-) {
+function failingStarts(failure: FluidcastStartFailed | (() => never), count = 1, log?: string[]) {
   let remaining = count;
   return makeFakeFluidcastSessions({
     ...(log === undefined ? {} : { log }),
@@ -1066,8 +1075,7 @@ function failingStarts(
   });
 }
 
-const interactionOf = (agentSessionId = 10) =>
-  readInteraction(agentSessionId);
+const interactionOf = (agentSessionId = 10) => readInteraction(agentSessionId);
 
 test('an unreadable session records its reason and the SDK start received the native ID persisted while stopping', async () => {
   const { world, run } = makeWorld({
@@ -1093,9 +1101,7 @@ test('an unreadable session records its reason and the SDK start received the na
     generation: 1,
     failure: { code: 'fluidcast_session_unreadable', reason: 'SessionNotFound' },
   });
-  assert.deepEqual(world.sdkLaunches, [
-    { agentSessionId: 10, resume: 'persisted-while-stopping' },
-  ]);
+  assert.deepEqual(world.sdkLaunches, [{ agentSessionId: 10, resume: 'persisted-while-stopping' }]);
   assert.deepEqual(switches(world.events), [null]);
   assert.equal(changedCount(world.events), 1);
 });
@@ -1221,7 +1227,12 @@ test('Back to terminal resumes the stored native session, or launches fresh with
         return { back: yield* toTerminal(), interaction: yield* interactionOf() };
       }),
     );
-    assert.deepEqual(result.back, { mode: 'terminal', generation: 2, fluidcastSessionId: null, executionId: null });
+    assert.deepEqual(result.back, {
+      mode: 'terminal',
+      generation: 2,
+      fluidcastSessionId: null,
+      executionId: null,
+    });
     assert.deepEqual(result.interaction, { mode: 'terminal', generation: 2 });
     assert.deepEqual(world.launches, [{ agentSessionId: 10, resume: harnessSessionId }]);
     assert.deepEqual(switches(world.events), ['sdk', null, 'pty:100']);
@@ -1258,7 +1269,12 @@ test('Back to terminal after a stop failure keeps the running terminal and launc
       return { back: yield* toTerminal(), interaction: yield* interactionOf() };
     }),
   );
-  assert.deepEqual(result.back, { mode: 'terminal', generation: 2, fluidcastSessionId: null, executionId: null });
+  assert.deepEqual(result.back, {
+    mode: 'terminal',
+    generation: 2,
+    fluidcastSessionId: null,
+    executionId: null,
+  });
   assert.deepEqual(result.interaction, { mode: 'terminal', generation: 2 });
   assert.deepEqual(world.log, ['pty.terminate:30']);
   assert.deepEqual(switches(world.events), []);
@@ -1688,7 +1704,15 @@ test('voice to terminal resumes from a SessionStarted the worker recorded just b
 
 test('gui -> fluidcast -> gui mid-turn (busy: true) preserves executionId and LiveSdkSession with zero SDK restart', async () => {
   const { world, run } = makeWorld({
-    agents: [{ id: 10, harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null, activePtyProcess: null }],
+    agents: [
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'gui',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
+    ],
   });
   const result = await run(
     Effect.gen(function* () {
@@ -1706,7 +1730,9 @@ test('gui -> fluidcast -> gui mid-turn (busy: true) preserves executionId and Li
       });
       const busyBefore = yield* hostedBefore.session.observe.pipe(
         Stream.runHead,
-        Effect.map((opt) => (opt._tag === 'Some' && opt.value._tag === 'Snapshot' ? opt.value.busy : false)),
+        Effect.map((opt) =>
+          opt._tag === 'Some' && opt.value._tag === 'Snapshot' ? opt.value.busy : false,
+        ),
       );
       const origin1 = yield* originOf(10);
       const voice = yield* agents.setInteractionMode({
@@ -1725,7 +1751,9 @@ test('gui -> fluidcast -> gui mid-turn (busy: true) preserves executionId and Li
         hostedAfter?.status === 'live'
           ? yield* hostedAfter.session.observe.pipe(
               Stream.runHead,
-              Effect.map((opt) => (opt._tag === 'Some' && opt.value._tag === 'Snapshot' ? opt.value.busy : false)),
+              Effect.map((opt) =>
+                opt._tag === 'Some' && opt.value._tag === 'Snapshot' ? opt.value.busy : false,
+              ),
             )
           : false;
       return { opened, voice, backToGui, hostedAfter, busyBefore, busyAfter };
@@ -1746,7 +1774,15 @@ test('gui -> fluidcast attach failure keeps the hosted LiveSdkSession alive in G
   const fluidcast = failingStarts(new FluidcastStartFailed({ reason: 'session_build_failed' }));
   const { world, run } = makeWorld({
     fluidcast,
-    agents: [{ id: 10, harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null, activePtyProcess: null }],
+    agents: [
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'gui',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
+    ],
   });
   const result = await run(
     Effect.gen(function* () {
@@ -1790,7 +1826,12 @@ test('terminal -> gui switches only that pane, persists harness default when per
   assert.deepEqual(unsupported.world.persistedDefaults, []);
 
   // Supported harness (claude) with another pane (11) open: switches only 10 and persists default.
-  const supported = makeWorld({ agents: [{ id: 10, harness: 'claude' }, { id: 11, harness: 'claude' }] });
+  const supported = makeWorld({
+    agents: [
+      { id: 10, harness: 'claude' },
+      { id: 11, harness: 'claude' },
+    ],
+  });
   const switched = await supported.run(
     Effect.gen(function* () {
       const origin = yield* originOf(10);
@@ -1814,7 +1855,9 @@ test('terminal -> gui switches only that pane, persists harness default when per
 test('terminal -> gui failure after PTY stop keeps interface_mode terminal and does not persistDefault', async () => {
   const { world, run } = makeWorld({
     onSdkStart: () =>
-      Effect.fail(new WorkerSetupError({ sessionId: 'claude-session', reason: 'SessionUnreadable' })),
+      Effect.fail(
+        new WorkerSetupError({ sessionId: 'claude-session', reason: 'SessionUnreadable' }),
+      ),
   });
   const error = await run(
     Effect.gen(function* () {
@@ -1841,7 +1884,13 @@ test('requireGuiSession returns the live session in GUI mode and refuses with gu
   // 1. Live in GUI mode -> succeeds; after zero-restart gui -> fluidcast (SDK still live!) -> refused.
   const voiceWorld = makeWorld({
     agents: [
-      { id: 10, harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null, activePtyProcess: null },
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'gui',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
     ],
   });
   const voiceResult = await voiceWorld.run(
@@ -1863,7 +1912,13 @@ test('requireGuiSession returns the live session in GUI mode and refuses with gu
   const failedWorld = makeWorld({
     fluidcast: failingStarts(new FluidcastStartFailed({ reason: 'session_build_failed' })),
     agents: [
-      { id: 10, harness: 'claude', interfaceMode: 'gui', activePtyProcessId: null, activePtyProcess: null },
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'gui',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
     ],
   });
   const failedErr = await failedWorld.run(
