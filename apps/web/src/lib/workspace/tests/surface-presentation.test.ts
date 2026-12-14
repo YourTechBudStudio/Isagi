@@ -8,8 +8,8 @@ import {
   type SurfacePaneSummary,
 } from '@isagi/shared/contracts';
 
-import { paneToolIconId, surfaceStackItems, worktreeStackItems } from '../surface-presentation.js';
-import type { Surface, Worktree } from '../types.js';
+import { paneToolIconId, surfaceStackItems } from '../surface-presentation.js';
+import type { Surface } from '../types.js';
 
 function surface(
   id: number,
@@ -17,13 +17,6 @@ function surface(
   activePaneId: number | null = null,
 ): Surface {
   return { id, title: `Surface ${id}`, activePaneId, panes, attention: 'idle' };
-}
-
-function worktree(
-  surfaces: readonly Surface[],
-  activeSurfaceId: number | null = null,
-): Pick<Worktree, 'activeSurfaceId' | 'surfaces'> {
-  return { activeSurfaceId, surfaces };
 }
 
 function agentSession(harness: AgentHarness): SurfacePaneSession {
@@ -184,54 +177,4 @@ test('surfaceStackItems orders by active override, persisted activePaneId, MRU, 
     { id: 10, tool: 'claude' },
     { id: 11, tool: 'terminal' },
   ]);
-});
-
-test('worktreeStackItems aggregates multiple surfaces in surface-MRU order and caps at 3', () => {
-  const s1 = surface(101, [{ id: 1, kind: 'agent_session', harness: 'claude' }]);
-  const s2 = surface(102, [{ id: 2, kind: 'terminal_session' }]);
-  const s3 = surface(103, [{ id: 3, kind: 'editor_context' }]);
-  const s4 = surface(104, [{ id: 4, kind: 'agent_session', harness: 'opencode' }]);
-
-  // Active surface override first, then surface MRU (ignoring stale IDs), then snapshot order.
-  assert.deepEqual(
-    worktreeStackItems(worktree([s1, s2, s3, s4], 101), {
-      surfaceMru: [999, 104, 102],
-      activeSurfaceOverride: 103,
-    }),
-    [
-      { id: 3, tool: 'code_server' },
-      { id: 4, tool: 'opencode' },
-      { id: 2, tool: 'terminal' },
-    ],
-  );
-});
-
-test('worktreeStackItems uses per-surface pane MRU and skips empty surfaces', () => {
-  const empty = surface(201, []);
-  const multi = surface(
-    202,
-    [
-      { id: 10, kind: 'agent_session', harness: 'claude' },
-      { id: 11, kind: 'terminal_session' },
-    ],
-    10,
-  );
-  const single = surface(203, [{ id: 20, kind: 'agent_session', harness: 'antigravity' }]);
-
-  assert.deepEqual(
-    worktreeStackItems(worktree([empty, multi, single], 201), {
-      surfaceMru: [201, 202, 203],
-      paneMruBySurface: { 202: [11, 10] },
-      activePaneBySurface: { 202: 11 },
-    }),
-    [
-      { id: 11, tool: 'terminal' },
-      { id: 10, tool: 'claude' },
-      { id: 20, tool: 'antigravity' },
-    ],
-  );
-
-  // Empty worktree or worktree with only empty surfaces returns [].
-  assert.deepEqual(worktreeStackItems(worktree([])), []);
-  assert.deepEqual(worktreeStackItems(worktree([empty])), []);
 });

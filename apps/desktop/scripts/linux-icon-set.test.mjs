@@ -32,8 +32,8 @@ test('Linux icon input forces electron-builder generation from the canonical sou
     const stagedPath = resolve(inputDirectory, 'icon.png');
     assert.equal(readFileSync(stagedPath).equals(readFileSync(linuxIconSourcePath)), true);
     assert.deepEqual(decodePngDimensions(readFileSync(stagedPath)), {
-      height: 1200,
-      width: 1200,
+      height: 1024,
+      width: 1024,
     });
   } finally {
     rmSync(root, { force: true, recursive: true });

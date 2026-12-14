@@ -76,6 +76,10 @@ isagi serve --host 0.0.0.0 --data-dir ~/isagi-server
 
 A flag beats its environment variable, which beats `config.yaml` in the data directory, which beats the default.
 
+## License
+
+Except where otherwise noted, this package is licensed under the Apache License 2.0 (`LICENSE`). The bundled web UI favicon files (`web/favicon.ico`, `web/favicon-32x32.png`, `web/favicon-192x192.png`, and `web/apple-touch-icon.png`) are licensed separately under the Creative Commons Attribution 4.0 International License — see `LOGO-LICENSE.md` and `NOTICE` included in the package.
+
 ## More
 
 https://github.com/YourTechBudStudio/Isagi

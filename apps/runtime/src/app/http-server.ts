@@ -72,7 +72,8 @@ export const HttpServerLayer = Layer.effect(
       }),
     );
     // Before anything listens or any route can change state, so an unusable web root fails startup instead of
-    // silently serving the API only. The theme is injected per request from live RuntimeConfig.get.
+    // silently serving the API only. The document is validated at startup and re-rendered on each document request
+    // with the live theme from RuntimeConfig.get.
     const webUi = yield* prepareWebUi(launch.webRoot);
     // After every service is built, so the command service's activation subscriber hears the restored activation,
     // and before any route can change the active context.
@@ -107,7 +108,7 @@ export const HttpServerLayer = Layer.effect(
     // Before any plugin or route, so every encapsulated context inherits the set.
     installAllowedOrigins(fastify, launch.allowedOrigins);
     const allowedOrigins = fastify.isagiAllowedOrigins ?? new Set<string>();
-    configureApiErrorHandlers(fastify, webUi, getTheme);
+    configureApiErrorHandlers(fastify, webUi, runtime, getTheme);
     // The order of the next four is fixed; each relies on `onRequest` hooks running in registration order.
     // 1. `@fastify/websocket` marks upgrades in its hook, and its `onResponse` hook destroys a marked upgrade's
     //    socket, so a refused upgrade (by either guard) is closed rather than left hanging.
@@ -128,7 +129,7 @@ export const HttpServerLayer = Layer.effect(
     );
     if (access.mode === 'enabled') installAccessGuard(fastify, access);
     // After the admission hooks above, so the guard covers the static routes and the document fallback too.
-    yield* tryPromise(() => registerWebUi(fastify, webUi, getTheme));
+    yield* tryPromise(() => registerWebUi(fastify, webUi, runtime, getTheme));
     registerRuntimeRoutes(fastify, runtime, access);
 
     yield* tryPromise(() => fastify.listen({ host: host.value, port: port.value })).pipe(
@@ -178,13 +179,13 @@ function tryPromise<A>(run: () => PromiseLike<A>) {
 function configureApiErrorHandlers(
   fastify: FastifyInstance,
   webUi: WebUi,
+  runtime: RouteRuntime<never>,
   getTheme: () => Promise<'dark' | 'light'>,
 ) {
-  fastify.setNotFoundHandler(async (request, reply) => {
-    // A page path no static file answers (a deep path) gets the document; API and editor misses stay contract errors.
+  fastify.setNotFoundHandler((request, reply) => {
+    // A page path no static file answers (a deep path) gets the document; API, editor and file misses stay contract errors.
     if (isWebUiDocumentRequest(request)) {
-      const theme = await getTheme();
-      return sendWebUiDocument(reply, webUi, theme);
+      return sendWebUiDocument(request, reply, webUi, runtime, getTheme);
     }
     return sendApiError(reply, {
       code: 'api_route_not_found',

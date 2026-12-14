@@ -6,5 +6,6 @@ export {
   renderWebUiDocument,
   sendWebUiDocument,
   WebRootUnusable,
+  WebUiDocumentUnavailable,
   type WebUi,
 } from './serve.js';

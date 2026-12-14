@@ -5,6 +5,11 @@ The following app logo files are not covered by the Apache License 2.0:
 
 - apps/desktop/assets/app-icon.png
 - apps/desktop/assets/app-icon-linux.png
+- apps/desktop/assets/app-icon.icns
+- apps/web/public/favicon.ico
+- apps/web/public/favicon-32x32.png
+- apps/web/public/favicon-192x192.png
+- apps/web/public/apple-touch-icon.png
 
 Those files are licensed under the Creative Commons Attribution 4.0 International License. See apps/desktop/assets/LOGO-LICENSE.md.
 

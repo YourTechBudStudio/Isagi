@@ -277,11 +277,13 @@ test('the web build is served with the CSP, documents are rendered with the them
       assert.equal(head.headers['cache-control'], 'no-store', url);
     }
 
-    // API and editor misses, and anything but GET/HEAD, stay contract errors: never HTML.
+    // API, editor and missing-file misses, and anything but GET/HEAD, stay contract errors: never HTML.
     for (const [method, url] of [
       ['GET', '/api/v1/nope'],
       ['GET', '/api'],
       ['GET', '/editor/1'],
+      ['GET', '/assets/missing.js'],
+      ['GET', '/favicon.ico'],
       ['POST', '/x'],
     ] as const) {
       const miss = await server.inject({ method, url });
@@ -304,6 +306,81 @@ test('the web build is served with the CSP, documents are rendered with the them
     });
     assert.equal(listed.statusCode, 200);
     assert.equal(listed.body, documentBody);
+
+    // Rebuilding the web root updates the served document without restarting the runtime.
+    writeFileSync(
+      join(webRoot, 'index.html'),
+      '<!doctype html><html lang="en"><script src="./assets/b.js"></script></html>',
+    );
+    writeFileSync(join(webRoot, 'assets', 'b.js'), 'export const v = 2;');
+    rmSync(join(webRoot, 'assets', 'a.js'));
+    const rebuiltBody =
+      '<!doctype html><html data-theme="dark" lang="en"><script src="./assets/b.js"></script></html>';
+    for (const url of ['/', '/index.html', '/deep/path']) {
+      const page = await server.inject({ method: 'GET', url });
+      assert.equal(page.statusCode, 200, url);
+      assert.equal(page.body, rebuiltBody, url);
+    }
+    assert.equal((await server.inject({ method: 'GET', url: '/assets/b.js' })).statusCode, 200);
+    assert.equal((await server.inject({ method: 'GET', url: '/assets/a.js' })).statusCode, 404);
+  } finally {
+    await runtime?.close();
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('a missing or broken index.html after startup answers 503 web_ui_unavailable without leaking paths, logs the detail, and recovers', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-runtime-server-ui-unavailable-'));
+  const webRoot = join(dataRoot, 'web');
+  const logs = makeLogCapture();
+  let runtime: BootedRuntime | undefined;
+  try {
+    mkdirSync(webRoot, { recursive: true });
+    writeFileSync(join(webRoot, 'index.html'), '<!doctype html><html><title>v1</title></html>');
+    runtime = await bootRuntime({
+      dataDirectory: dataRoot,
+      webRoot: { value: webRoot, source: 'flag', name: '--web-root' },
+      extraLayer: logs.layer,
+    });
+    const server = runtime.server;
+
+    // Mid-rebuild: index.html temporarily removed.
+    rmSync(join(webRoot, 'index.html'));
+    for (const url of ['/', '/index.html', '/deep/path']) {
+      const response = await server.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 503, url);
+      assert.equal(response.headers['cache-control'], 'no-store', url);
+      const body = response.json<{ error: { code: string; status: number; message: string } }>();
+      assert.equal(body.error.code, 'web_ui_unavailable', url);
+      assert.equal(body.error.status, 503, url);
+      assert.ok(!response.body.includes(webRoot), `response must not leak path: ${response.body}`);
+      assert.ok(!response.body.includes(dataRoot), `response must not leak path: ${response.body}`);
+    }
+    const missingLog = logs.lines.find(
+      (entry) => entry.level === 'Warn' && entry.message === 'Web UI document unavailable',
+    );
+    assert.ok(missingLog, 'expected a WARN log for the missing document');
+    assert.equal(missingLog.annotations.webRoot, webRoot);
+    assert.match(String(missingLog.annotations.detail), /ENOENT/);
+
+    // Partial/corrupted write: index.html present but without <html>.
+    writeFileSync(join(webRoot, 'index.html'), '<!doctype html><body>partial</body>');
+    const broken = await server.inject({ method: 'GET', url: '/' });
+    assert.equal(broken.statusCode, 503);
+    assert.equal(broken.json<{ error: { code: string } }>().error.code, 'web_ui_unavailable');
+    assert.ok(!broken.body.includes(webRoot));
+
+    // Rebuild finishes: serving recovers immediately.
+    writeFileSync(join(webRoot, 'index.html'), '<!doctype html><html><title>v2</title></html>');
+    for (const url of ['/', '/index.html', '/deep/path']) {
+      const recovered = await server.inject({ method: 'GET', url });
+      assert.equal(recovered.statusCode, 200, url);
+      assert.equal(
+        recovered.body,
+        '<!doctype html><html data-theme="light"><title>v2</title></html>',
+        url,
+      );
+    }
   } finally {
     await runtime?.close();
     rmSync(dataRoot, { recursive: true, force: true });

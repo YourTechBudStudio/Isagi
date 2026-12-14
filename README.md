@@ -1,6 +1,10 @@
-# Isagi
+<p align="center">
+  <img src="./apps/desktop/assets/app-icon.png" width="96" height="96" alt="Isagi logo" />
+</p>
 
-`// a harness for the harness`
+<h1 align="center">Isagi</h1>
+
+<p align="center"><code>// a harness for the harness</code></p>
 
 Isagi is a meta-harness—the foundation for building AI software factories that are reliable, traceable, and empirically improvable. Durable TypeScript workflows handle prompts, handoffs, waits, retries, and human gates; every execution, reply, event, and checkpoint is recorded so you can inspect what happened, change the workflow, and see whether it actually got better; and resumable worktree rooms keep each line of work focused.
 
@@ -63,6 +67,6 @@ Isagi also ships a built-in `isagi-docs` skill you can enable per harness in set
 
 Except where otherwise noted, Isagi's original software and documentation are licensed under the [Apache License 2.0](./LICENSE).
 
-The app logo files [`app-icon.png`](./apps/desktop/assets/app-icon.png) and [`app-icon-linux.png`](./apps/desktop/assets/app-icon-linux.png) are licensed separately under the [Creative Commons Attribution 4.0 International License](./apps/desktop/assets/LOGO-LICENSE.md). Bundled third-party materials retain the licenses identified alongside those materials.
+The app logo files ([`app-icon.png`](./apps/desktop/assets/app-icon.png), [`app-icon-linux.png`](./apps/desktop/assets/app-icon-linux.png), [`app-icon.icns`](./apps/desktop/assets/app-icon.icns), and the web favicons under [`apps/web/public/`](./apps/web/public/)) are licensed separately under the [Creative Commons Attribution 4.0 International License](./apps/desktop/assets/LOGO-LICENSE.md). Bundled third-party materials retain the licenses identified alongside those materials.
 
 `// built for developers who ship`

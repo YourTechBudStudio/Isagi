@@ -7,6 +7,7 @@ import test from 'node:test';
 import { Effect, Exit } from 'effect';
 import Fastify, { type FastifyRequest } from 'fastify';
 
+import { serviceFreeRouteRuntime } from '../platform/http/testing.js';
 import { DataDirectory } from '../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../platform/persistence/testing.js';
 import { RuntimeConfig } from '../runtime-config/index.js';
@@ -16,6 +17,7 @@ import {
   registerWebUi,
   renderWebUiDocument,
   WebRootUnusable,
+  WebUiDocumentUnavailable,
 } from './index.js';
 
 async function unusable(webRoot: Parameters<typeof prepareWebUi>[0]) {
@@ -26,7 +28,7 @@ async function unusable(webRoot: Parameters<typeof prepareWebUi>[0]) {
   return error;
 }
 
-test('a web root holding a readable index.html is accepted and stores the raw template', async () => {
+test('a web root holding a readable index.html is accepted and reloaded on each readDocument call', async () => {
   const root = mkdtempSync(join(tmpdir(), 'isagi-web-root-'));
   try {
     writeFileSync(join(root, 'index.html'), '<!doctype html><html lang="en"><body></body></html>');
@@ -34,10 +36,39 @@ test('a web root holding a readable index.html is accepted and stores the raw te
       prepareWebUi({ value: root, source: 'flag', name: '--web-root' }),
     );
     assert.equal(webUi.root, root);
-    assert.equal(webUi.template, '<!doctype html><html lang="en"><body></body></html>');
     assert.equal(
-      renderWebUiDocument(webUi.template, 'light'),
+      await Effect.runPromise(webUi.readDocument('light')),
       '<!doctype html><html data-theme="light" lang="en"><body></body></html>',
+    );
+
+    writeFileSync(
+      join(root, 'index.html'),
+      '<!doctype html><html lang="en"><script src="./assets/index-new.js"></script></html>',
+    );
+    assert.equal(
+      await Effect.runPromise(webUi.readDocument('light')),
+      '<!doctype html><html data-theme="light" lang="en"><script src="./assets/index-new.js"></script></html>',
+    );
+
+    rmSync(join(root, 'index.html'));
+    const missingExit = await Effect.runPromiseExit(webUi.readDocument('light'));
+    assert.ok(Exit.isFailure(missingExit));
+    const missingError = missingExit.cause.reasons.find((reason) => reason._tag === 'Fail')?.error;
+    assert.ok(missingError instanceof WebUiDocumentUnavailable);
+    assert.equal(missingError.root, root);
+    assert.match(missingError.detail, /ENOENT/);
+
+    writeFileSync(join(root, 'index.html'), 'no html tag');
+    const brokenExit = await Effect.runPromiseExit(webUi.readDocument('light'));
+    assert.ok(Exit.isFailure(brokenExit));
+    const brokenError = brokenExit.cause.reasons.find((reason) => reason._tag === 'Fail')?.error;
+    assert.ok(brokenError instanceof WebUiDocumentUnavailable);
+    assert.match(brokenError.detail, /no <html> tag/);
+
+    writeFileSync(join(root, 'index.html'), '<!doctype html><html><body>back</body></html>');
+    assert.equal(
+      await Effect.runPromise(webUi.readDocument('dark')),
+      '<!doctype html><html data-theme="dark"><body>back</body></html>',
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -99,13 +130,32 @@ test('a missing directory, index.html or <html> tag names the path, its source, 
   }
 });
 
-test('document requests are page GETs and HEADs outside /api and /editor/, by path segment', () => {
+test('document requests are page GETs and HEADs outside /api, /editor/ and file-extension paths', () => {
   const request = (method: string, url: string) => ({ method, url }) as FastifyRequest;
-  for (const url of ['/', '/deep/path', '/apiary', '/editor', '/index.html?x=/api/']) {
+  for (const url of [
+    '/',
+    '/deep/path',
+    '/some.dir/page',
+    '/apiary',
+    '/editor',
+    '/assets',
+    '/index.html',
+    '/index.html?x=/api/',
+  ]) {
     assert.ok(isWebUiDocumentRequest(request('GET', url)), url);
   }
   assert.ok(isWebUiDocumentRequest(request('HEAD', '/deep')));
-  for (const url of ['/api', '/api?x=1', '/api/v1/nope', '/editor/1', '/editor/1/x']) {
+  for (const url of [
+    '/api',
+    '/api?x=1',
+    '/api/v1/nope',
+    '/editor/1',
+    '/editor/1/x',
+    '/assets/index-old.js',
+    '/assets/index-old.css?v=1',
+    '/favicon.ico',
+    '/robots.txt',
+  ]) {
     assert.ok(!isWebUiDocumentRequest(request('GET', url)), url);
   }
   assert.ok(!isWebUiDocumentRequest(request('POST', '/x')));
@@ -121,7 +171,15 @@ test('the static routes are public to the access guard, and a route registered a
     done();
   });
   try {
-    await registerWebUi(fastify, { root, template: '<!doctype html><html></html>' }, () => 'light');
+    await registerWebUi(
+      fastify,
+      {
+        root,
+        readDocument: () => Effect.succeed('<!doctype html><html></html>'),
+      },
+      serviceFreeRouteRuntime,
+      () => 'light',
+    );
     fastify.get('/api/v1/after', () => ({}));
     await fastify.inject({ method: 'GET', url: '/index.html' });
     await fastify.inject({ method: 'GET', url: '/' });
@@ -153,7 +211,7 @@ test('per-request data-theme updates dynamically after RuntimeConfig.updateClien
             name: '--web-root',
           });
           yield* Effect.promise(() =>
-            registerWebUi(fastify, webUi, () =>
+            registerWebUi(fastify, webUi, serviceFreeRouteRuntime, () =>
               Effect.runPromise(configService.get.pipe(Effect.map((c) => c.appearance.theme))),
             ),
           );

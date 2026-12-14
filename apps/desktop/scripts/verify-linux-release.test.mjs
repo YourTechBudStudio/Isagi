@@ -180,7 +180,7 @@ test('Linux release directory accepts only the exact required outputs and option
 
 test('PNG verification inflates image data before accepting decoded dimensions', () => {
   const icon = readFileSync(resolve(import.meta.dirname, '../assets/app-icon-linux.png'));
-  assert.deepEqual(decodePngDimensions(icon), { height: 1200, width: 1200 });
+  assert.deepEqual(decodePngDimensions(icon), { height: 1024, width: 1024 });
   const corrupted = Buffer.from(icon);
   const idat = corrupted.indexOf(Buffer.from('IDAT'));
   assert.notEqual(idat, -1);

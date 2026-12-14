@@ -4,7 +4,14 @@ Copyright © 2026 YourTechBud.
 
 The following files are licensed under the [Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/):
 
-- `app-icon.png`
-- `app-icon-linux.png`
+- `apps/desktop/assets/app-icon.png`
+- `apps/desktop/assets/app-icon-linux.png`
+- `apps/desktop/assets/app-icon.icns`
+- `apps/web/public/favicon.ico`
+- `apps/web/public/favicon-32x32.png`
+- `apps/web/public/favicon-192x192.png`
+- `apps/web/public/apple-touch-icon.png`
 
-When sharing either file or an adaptation, attribute it as “Isagi app logo © 2026 YourTechBud, licensed under CC BY 4.0,” link to the license, and indicate whether you made changes. The license applies to copyright and similar rights only; it does not grant trademark rights.
+Bundled or packaged copies of these logo files (such as in desktop release bundles or under `web/` in the `@yourtechbudstudio/isagi` npm package) retain the same CC BY 4.0 license regardless of their path.
+
+When sharing any of these files or an adaptation, attribute it as “Isagi app logo © 2026 YourTechBud, licensed under CC BY 4.0,” link to the license, and indicate whether you made changes. The license applies to copyright and similar rights only; it does not grant trademark rights.

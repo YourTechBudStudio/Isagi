@@ -31,15 +31,16 @@ import { formatRuntimeError } from './runtime-data.js';
  * The surface that hosts the running indicator, chosen by whichever affordance
  * started the delete.
  *
- * - `pane` — the target's own inline control: the action cluster, or the close
- *   button on a blocked pane, which is the one pane shape with no cluster.
+ * - `pane` — an inline canvas control: the pane action cluster, the close button
+ *   on a blocked pane, or the close button on an empty surface.
+ * - `row` — the hover-revealed delete button on a rail surface row.
  * - `menu` — the right-click menu on a pane header or a rail surface row.
  *
  * `Cmd+W` has no affordance of its own, so it reports as `pane`. The cluster
  * pins visible while pending, which puts a keyboard delete in the same place a
  * moused one lands.
  */
-export type DeleteOrigin = 'pane' | 'menu';
+export type DeleteOrigin = 'pane' | 'row' | 'menu';
 
 export interface DeleteEntry {
   readonly origin: DeleteOrigin;
@@ -145,9 +146,10 @@ export function isRunDeleteBlocked(
  * Dispatches a delete command and keeps the pending entry in step with it.
  *
  * Failure routing follows ADR 0004: a context menu is held open for the whole
- * operation, so it is still on screen to host the failure and does so inline. An
- * inline pane control is a 24px button with nowhere to put a runtime error, so
- * that path falls back to the toast the dispatcher already owns.
+ * operation, so it is still on screen to host the failure and does so inline.
+ * Every inline origin (`pane` and `row`) is a small icon button with nowhere to
+ * put a runtime error, so those paths fall back to the toast the dispatcher
+ * already owns.
  */
 export function useRunDelete() {
   const dispatchCommand = useCommandDispatcher();
