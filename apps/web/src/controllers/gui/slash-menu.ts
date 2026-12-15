@@ -250,7 +250,7 @@ function parseSlashQuery(rawQuery: string): {
 export function buildSlashOptions(input: {
   readonly query: string;
   readonly planSupported: boolean;
-  readonly resumeSupported?: boolean | undefined;
+  readonly resumeSupported: boolean;
   readonly skills: readonly GuiSkill[];
   readonly localCommands: {
     readonly new: LocalCommandCopy;
@@ -258,7 +258,7 @@ export function buildSlashOptions(input: {
     readonly usage: LocalCommandCopy;
     readonly context: LocalCommandCopy;
     readonly plan: LocalCommandCopy;
-    readonly resume?: LocalCommandCopy | undefined;
+    readonly resume: LocalCommandCopy;
   };
   readonly limit?: number;
 }): readonly SlashOption[] {
@@ -307,7 +307,7 @@ export function buildSlashOptions(input: {
       'plan',
     );
   }
-  if (input.resumeSupported === true && input.localCommands.resume !== undefined) {
+  if (input.resumeSupported) {
     addEntry(
       input.localCommands.resume.name,
       input.localCommands.resume.description,

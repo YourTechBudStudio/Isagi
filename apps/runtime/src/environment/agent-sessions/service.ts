@@ -881,75 +881,78 @@ const make = Effect.gen(function* () {
     resumeGuiSession: Effect.fn('AgentSessionService.resumeGuiSession')(function* (input) {
       return yield* lifecycle.withRestoreLock(
         { kind: 'agent_session', sessionId: input.agentSessionId },
-        Effect.gen(function* () {
-          const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
-          yield* assertMayCreateController(session);
-          const control = yield* readAgentControl(registry, fluidcast, session);
-          yield* assertCurrentController(session, control, input.from);
-          if (control.mode !== 'gui') {
-            return yield* new AgentSessionError(
-              'gui_mode_required',
-              `Agent session ${input.agentSessionId} is not in GUI mode.`,
-            );
-          }
-          if ((control.hosted?.executionId ?? null) !== input.executionId) {
-            return yield* interactionChanged(session.id);
-          }
-          const inUse = yield* inUseNativeRefsForWorktree(session.worktreeId, session.harness);
-          const plan = yield* launchers
-            .prepareResume({
-              harness: session.harness,
-              cwd: session.cwd,
-              environment: launchEnvironment.userEnvironment,
-              token: input.token,
-              inUse,
-            })
-            .pipe(Effect.mapError((error) => mapResumeUnavailable(session.harness, error)));
-
-          // Re-check busy/background state right before tearing down the current execution.
-          // (GUI send/respond/interrupt do not take the restore lock, so this narrows the window
-          // to the immediate pre-switch boundary without silently skipping on snapshot errors.)
-          if (control.hosted?.status === 'live') {
-            const snap = yield* control.hosted.session.snapshot.pipe(
-              Effect.tapError((cause) =>
-                Effect.logWarning('GUI resume busy-check snapshot failed').pipe(
-                  Effect.annotateLogs({
-                    agentSessionId: session.id,
-                    cause: describeOperationalCause(cause),
-                  }),
-                ),
-              ),
-              Effect.mapError(
-                () =>
-                  new GuiResumeError(
-                    'gui_session_busy',
-                    `Agent session ${input.agentSessionId} could not be inspected before switching.`,
-                  ),
-              ),
-            );
-            const hasRunningSpawn = snap.spawns.some((spawn) => spawn.status === 'running');
-            if (
-              snap.busy ||
-              snap.activeInteraction !== null ||
-              snap.backgroundTasks > 0 ||
-              hasRunningSpawn
-            ) {
-              return yield* new GuiResumeError(
-                'gui_session_busy',
-                `Agent session ${input.agentSessionId} is currently busy and cannot switch sessions mid-turn.`,
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
+            yield* assertMayCreateController(session);
+            const control = yield* readAgentControl(registry, fluidcast, session);
+            yield* assertCurrentController(session, control, input.from);
+            if (control.mode !== 'gui') {
+              return yield* new AgentSessionError(
+                'gui_mode_required',
+                `Agent session ${input.agentSessionId} is not in GUI mode.`,
               );
             }
-          }
+            if ((control.hosted?.executionId ?? null) !== input.executionId) {
+              return yield* interactionChanged(session.id);
+            }
+            const inUse = yield* inUseNativeRefsForWorktree(session.worktreeId, session.harness);
+            const plan = yield* launchers
+              .prepareResume({
+                harness: session.harness,
+                cwd: session.cwd,
+                environment: launchEnvironment.userEnvironment,
+                token: input.token,
+                inUse,
+              })
+              .pipe(Effect.mapError((error) => mapResumeUnavailable(session.harness, error)));
 
-          const started = yield* startSdkForSession(session, plan, undefined, {
-            explicitResume: true,
-          }).pipe(Effect.tapError(() => publishControllerEnded(session.id)));
-          yield* publishChanged(session.id);
-          return {
-            executionId: started.executionId,
-            generation: control.generation,
-          } satisfies ResumeGuiSessionOutput;
-        }),
+            // Re-check busy/background state right before tearing down the current execution.
+            // (GUI send/respond/interrupt do not take the restore lock, so this narrows the window
+            // to the immediate pre-switch boundary without silently skipping on snapshot errors.)
+            if (control.hosted?.status === 'live') {
+              const snap = yield* control.hosted.session.snapshot.pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning('GUI resume busy-check snapshot failed').pipe(
+                    Effect.annotateLogs({
+                      agentSessionId: session.id,
+                      cause: describeOperationalCause(cause),
+                    }),
+                  ),
+                ),
+                Effect.mapError(
+                  () =>
+                    new GuiResumeError(
+                      'gui_session_busy',
+                      `Agent session ${input.agentSessionId} could not be inspected before switching.`,
+                    ),
+                ),
+              );
+              const hasRunningSpawn = snap.spawns.some((spawn) => spawn.status === 'running');
+              if (
+                snap.busy ||
+                snap.activeInteraction !== null ||
+                snap.backgroundTasks > 0 ||
+                hasRunningSpawn
+              ) {
+                return yield* new GuiResumeError(
+                  'gui_session_busy',
+                  `Agent session ${input.agentSessionId} is currently busy and cannot switch sessions mid-turn.`,
+                );
+              }
+            }
+
+            yield* controlPlane.assertCanCreateProcess(session.harness);
+            const started = yield* startSdkForSession(session, plan, undefined, {
+              explicitResume: true,
+            }).pipe(Effect.tapError(() => publishControllerEnded(session.id)));
+            yield* publishChanged(session.id);
+            return {
+              executionId: started.executionId,
+              generation: control.generation,
+            } satisfies ResumeGuiSessionOutput;
+          }),
+        ),
       );
     }),
     resetGuiSession: Effect.fn('AgentSessionService.resetGuiSession')(function* (input: {

@@ -220,6 +220,25 @@ test('ConversationReset is ignored by sdkObservations and makes sdkIdentityEvide
   assert.equal(nativeValue(identityNew.latest!.native), 'thread-b');
   assert.equal(nativeValue(identityNew.conversationAt(at(2))!), 'thread-a');
   assert.equal(nativeValue(identityNew.conversationAt(at(6))!), 'thread-b');
+
+  // Resuming the same conversation after a /new reset must clear resetSinceLatest.
+  const resumedSameAfterReset = sdkIdentityEvidence([
+    grouped('sdk:a', event(1, started('thread-a'))),
+    grouped('sdk:a', event(2, consumed)),
+    grouped('sdk:a', event(3, { _tag: 'ConversationReset' })),
+    grouped('sdk:b', event(4, { _tag: 'SessionResumed', sessionId: 'thread-a' })),
+  ]);
+  const identitySame = buildIdentityRead({
+    legacySeed: null,
+    native: [],
+    resets: [],
+    sdk: resumedSameAfterReset,
+    unreadable: [],
+  });
+  assert.equal(identitySame.resetSinceLatest, false);
+  assert.equal(identitySame.current, true);
+  assert.equal(nativeValue(identitySame.latest!.native), 'thread-a');
+  assert.equal(identitySame.latest!.at, at(4));
 });
 
 test('InteractionRequested emits Blocked and InteractionResolved unblocks only while turn is open with zero degradations', () => {

@@ -55,7 +55,7 @@ export interface GlowingDeckProps {
   readonly supportsInterrupt: boolean;
   readonly supportsImages: boolean;
   readonly planSupported: boolean;
-  readonly resumeSupported?: boolean | undefined;
+  readonly resumeSupported: boolean;
   readonly busy: boolean;
   /** `POST .../gui/reset` is in flight; blocks new sends until confirmed or refused. */
   readonly resetting?: boolean | undefined;
@@ -253,7 +253,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
       [composerCopy.slash.usage.name, 'usage'],
       [composerCopy.slash.context.name, 'context'],
       ...(props.planSupported ? [[composerCopy.slash.plan.name, 'plan']] : []),
-      ...(props.resumeSupported === true ? [[composerCopy.slash.resume.name, 'resume']] : []),
+      ...(props.resumeSupported ? [[composerCopy.slash.resume.name, 'resume']] : []),
     ].find(([name]) => name === trimmed)?.[1] as LocalCommand | undefined;
     if (local !== undefined && draft.skills.length === 0 && draft.attachments.length === 0) {
       runLocal(local);

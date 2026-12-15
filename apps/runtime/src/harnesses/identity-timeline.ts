@@ -26,7 +26,8 @@ export interface IdentityFacts {
 }
 
 export function buildIdentityRead(facts: IdentityFacts): IdentityRead {
-  // Consecutive entries for the same native ID are one conversation: it began at the first of them.
+  const allResets = [...facts.resets, ...facts.sdk.resets].toSorted(compareTimes);
+  // Consecutive entries for the same native ID are one conversation unless separated by a reset.
   const timeline = identityChanges(
     [
       ...(facts.legacySeed ? [{ native: nativeRef(facts.legacySeed), at: legacySeedAt }] : []),
@@ -35,9 +36,10 @@ export function buildIdentityRead(facts: IdentityFacts): IdentityRead {
     ]
       .toSorted((left, right) => compareTimes(left.at, right.at))
       .map((entry) => ({ id: nativeValue(entry.native), at: entry.at })),
+    allResets,
   );
   const latest = timeline.at(-1) ?? null;
-  const latestReset = [...facts.resets, ...facts.sdk.resets].toSorted(compareTimes).at(-1) ?? null;
+  const latestReset = allResets.at(-1) ?? null;
   const resetSinceLatest =
     latestReset !== null && (latest === null || compareTimes(latestReset, latest.at) > 0);
   const unreadable = [...facts.unreadable, ...facts.sdk.unreadable];
@@ -65,14 +67,20 @@ export function buildIdentityRead(facts: IdentityFacts): IdentityRead {
   };
 }
 
-/** Identities in order with consecutive repeats of the same native ID dropped. */
+/** Identities in order with consecutive repeats of the same native ID dropped (unless separated by a reset). */
 export function identityChanges(
   entries: readonly { readonly id: string; readonly at: string }[],
+  resets: readonly string[] = [],
 ): readonly { readonly native: NativeRef; readonly at: string }[] {
   const changes: { native: NativeRef; at: string }[] = [];
   for (const entry of entries) {
     const previous = changes.at(-1);
-    if (previous && nativeValue(previous.native) === entry.id) continue;
+    const resetBetween =
+      previous !== undefined &&
+      resets.some(
+        (resetAt) => compareTimes(resetAt, previous.at) > 0 && compareTimes(resetAt, entry.at) <= 0,
+      );
+    if (previous && nativeValue(previous.native) === entry.id && !resetBetween) continue;
     changes.push({ native: nativeRef(entry.id), at: entry.at });
   }
   return changes;

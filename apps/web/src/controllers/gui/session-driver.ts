@@ -349,6 +349,8 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
     localCard: (card) => dispatchChat({ type: 'localCard', card, at: now() }),
     switchExecution: (executionId) => {
       if (disposed) return;
+      requestSeq += 1;
+      sendEpoch += 1;
       stream?.abort();
       stream = null;
       cancelRetry?.();

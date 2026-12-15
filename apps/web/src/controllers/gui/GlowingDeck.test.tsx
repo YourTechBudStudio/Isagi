@@ -18,6 +18,7 @@ const render = (overrides: Partial<GlowingDeckProps> = {}) =>
       supportsInterrupt={false}
       supportsImages
       planSupported
+      resumeSupported={false}
       busy={false}
       waiting={null}
       plan={false}
