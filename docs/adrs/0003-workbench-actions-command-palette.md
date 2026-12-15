@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-06-12
-amended: 2026-11-22 (one keymap owns app shortcuts); 2026-12-14 (Escape interrupts active chat)
+amended: 2026-11-22 (one keymap owns app shortcuts); 2026-12-14 (Escape interrupts active chat); 2026-12-15 (Escape in the GUI chat composer interrupts when unclaimed)
 
 ## Decision
 
@@ -19,7 +19,7 @@ UI affordances may still provide local entry points, but they should be thin tri
 
 Commands should target explicit runtime identifiers once invoked. They must not ask the runtime to infer operational targets from persisted active context. Frontend active selection may be used only to choose the intended command target before calling the runtime API.
 
-App keyboard shortcuts have one owner: the keymap in `apps/web/src/lib/shortcuts`. Each entry maps a chord (`Mod+K`, where `Mod` is Cmd on macOS and Ctrl elsewhere) to a command id, and components bind to it rather than registering ad-hoc global listeners. Each entry declares whether it takes priority over focused surfaces or yields to them: priority entries intercept keys before terminals, editors, or text inputs see them, while yielding entries defer when a focused surface or editable target claims the key. Only the command palette shortcut takes priority today, because it is how a user gets anywhere from anywhere, whereas other app chords either conflict with shells and editors or act destructively on a live pane.
+App keyboard shortcuts have one owner: the keymap in `apps/web/src/lib/shortcuts`. Each entry maps a chord (`Mod+K`, where `Mod` is Cmd on macOS and Ctrl elsewhere) to a command id, and components bind to it rather than registering ad-hoc global listeners. Each entry declares whether it takes priority over focused surfaces or yields to them: priority entries intercept keys before terminals, editors, or text inputs see them, while yielding entries defer when a focused surface or editable target claims the key. Only the command palette shortcut takes priority today, because it is how a user gets anywhere from anywhere, whereas other app chords either conflict with shells and editors or act destructively on a live pane. One deliberate exception applies to `interrupt-active-chat` (`Escape`, bubble phase): because clicking a GUI chat pane routes focus to its composer, `Escape` in the active pane's own composer interrupts a busy turn unless a component-local Escape handler or IME composition claims the key — even when a draft is typed — while every other editable text field in the app continues to yield.
 
 Same-origin embedded documents, such as the Code Server editor frame, feed the same keymap: the pane attaches each loaded document as a shortcut source. A source dispatches priority entries only, and only for trusted (user-generated) key events, so a script inside the embedded document can neither trigger an app command nor reach the yielding shortcuts.
 

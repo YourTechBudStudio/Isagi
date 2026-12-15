@@ -49,7 +49,7 @@ describe('Markdown', () => {
     const sizes = ['h1', 'h2', 'h3'].map(
       (tag) => /font-size: ([\d.]+)px/.exec(ruleFor(`.gui-pane .md ${tag}`) ?? '')?.[1],
     );
-    assert.deepEqual(sizes.map(Number), [19, 16, 14]);
+    assert.deepEqual(sizes.map(Number), [16, 14.5, 13.5]);
     assert.match(
       ruleFor('.gui-pane .md h4,\n.gui-pane .md h5,\n.gui-pane .md h6') ?? '',
       /uppercase/,

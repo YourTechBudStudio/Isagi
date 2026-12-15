@@ -8,7 +8,7 @@ import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { paneFocusAllowed } from '../../lib/workspace/activation.js';
 import { InlineMarkdown, Markdown } from './Markdown.js';
-import { composerIn, planMeta, shelfKeyboardHome, type BuildModeOption } from './shelf-model.js';
+import { focusPaneKeyboardHome, planMeta, type BuildModeOption } from './shelf-model.js';
 
 /** How far below the column's top a heading counts as the current section. */
 const scrollSpyOffset = 48;
@@ -65,7 +65,7 @@ export function PlanReader({
     if (!element) return;
     const pane = element.closest<HTMLElement>('.gui-pane');
     if (!open && pane !== null && element.contains(document.activeElement)) {
-      (shelfKeyboardHome(pane) ?? composerIn(pane) ?? pane).focus({ preventScroll: true });
+      focusPaneKeyboardHome(pane);
     }
     element.inert = !open;
   }, [open]);

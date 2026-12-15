@@ -1256,23 +1256,55 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
     const button = pane(page).locator('.send-icon-btn');
     await expect(button).toHaveAttribute('data-mode', 'stop');
 
-    // Focusing the composer textarea (editable target) yields Escape so typing isn't interrupted.
-    const textarea = pane(page).locator('.prompt-ta');
-    await textarea.focus();
-    await page.keyboard.press('Escape');
-    expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(0);
-
-    // Open a footer popover first: the first Escape closes it without interrupting.
+    // Open a footer popover first: clicking a control keeps focus off the composer, and the first
+    // Escape closes the popover without interrupting.
     await pane(page).locator('.model-pill').click();
+    await expect(pane(page).locator('.model-pill')).toBeFocused();
     await expect(pane(page).locator('.ctrl-pop.open')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(pane(page).locator('.ctrl-pop.open')).toHaveCount(0);
     expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(0);
 
-    // The next Escape (focus is on the non-editable pill button) interrupts the busy turn.
+    // Selecting text in the transcript leaves the selection intact instead of stealing focus.
+    const band = pane(page).locator('.user-band .text').first();
+    await band.dblclick();
+    await expect(pane(page).locator('.prompt-ta')).not.toBeFocused();
+    expect(await page.evaluate(() => window.getSelection()?.isCollapsed ?? true)).toBe(false);
+
+    // Clicking the pane without selecting routes focus straight to the composer.
+    await pane(page)
+      .locator('.chat-scroll')
+      .click({ position: { x: 24, y: 24 } });
+    const textarea = pane(page).locator('.prompt-ta');
+    await expect(textarea).toBeFocused();
+
+    // With the slash menu open in the composer, the first Escape dismisses it without interrupting.
+    await textarea.fill('/');
+    await expect(pane(page).locator('.slash-pop.open')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(pane(page).locator('.slash-pop.open')).toHaveCount(0);
+    expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(0);
+
+    // Another editable input (e.g. a sidebar/modal input) still yields Escape and never interrupts.
+    await page.evaluate(() => {
+      const probe = document.createElement('input');
+      probe.id = 'other-editable-probe';
+      document.body.append(probe);
+      probe.focus();
+    });
+    await page.keyboard.press('Escape');
+    expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(0);
+    await page.evaluate(() => document.getElementById('other-editable-probe')?.remove());
+
+    // Clicking back into the pane focuses the composer, and unclaimed Escape interrupts the turn.
+    await pane(page)
+      .locator('.chat-scroll')
+      .click({ position: { x: 24, y: 24 } });
+    await expect(textarea).toBeFocused();
     await page.keyboard.press('Escape');
     await expect.poll(() => bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(1);
     await expect(button).toHaveAttribute('data-mode', 'send');
+    await textarea.fill('');
 
     // Clicking the red Stop button interrupts too.
     await play(page, 'busy');

@@ -203,22 +203,22 @@ export function UserBand({
   readonly skipped?: boolean;
   readonly skills: readonly string[];
   readonly attachments?: readonly AttachmentRefWire[];
-  readonly children: ReactNode;
+  readonly children: string;
 }) {
   const assetUrl = useRuntimeAssetUrl();
   return (
     <div className="user-band">
       <span className="chev">❯</span>
-      <span className="text">
+      <div className="text">
         {attachments.length > 0 ? (
-          <span className="band-images">
+          <div className="band-images">
             {attachments.map((attachment) => {
               const src = assetUrl(attachment.previewUrl);
               return src === null ? null : (
                 <img key={attachment.id} src={src} alt={attachment.filename} />
               );
             })}
-          </span>
+          </div>
         ) : null}
         {tag ? (
           <span className={`skill-inline delivery-${tag === 'steered' ? 'steered' : 'queued'}`}>
@@ -232,7 +232,7 @@ export function UserBand({
           </span>
         ))}
         {children}
-      </span>
+      </div>
     </div>
   );
 }

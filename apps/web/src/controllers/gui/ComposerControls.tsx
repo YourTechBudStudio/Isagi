@@ -126,8 +126,7 @@ function ModelPicker({
   const effort = settings.effort ?? model?.defaultEffort ?? null;
   const modelChanges = useChangeCount(settings.model);
   const effortChanges = useChangeCount(effort);
-  const [opens, setOpens] = useState(0);
-  const rise = opens + modelChanges + effortChanges;
+  const rise = modelChanges + effortChanges;
   const query = search.trim().toLowerCase();
   const listed = capabilities.models.filter((candidate) =>
     candidate.displayName.toLowerCase().includes(query),
@@ -140,10 +139,7 @@ function ModelPicker({
         className="ctrl-pill model-pill"
         aria-expanded={open}
         disabled={disabled}
-        onClick={() => {
-          if (!open) setOpens((count) => count + 1);
-          onToggle();
-        }}
+        onClick={onToggle}
       >
         <span className="model-name-clip">
           <span

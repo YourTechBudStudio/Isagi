@@ -38,7 +38,13 @@ interface FakeEvent extends KeyboardEvent {
 
 function keydown(
   key: string,
-  options: { ctrl?: boolean; meta?: boolean; trusted?: boolean; target?: unknown } = {},
+  options: {
+    ctrl?: boolean;
+    meta?: boolean;
+    trusted?: boolean;
+    composing?: boolean;
+    target?: unknown;
+  } = {},
 ): FakeEvent {
   let prevented = false;
   let stopped = false;
@@ -49,6 +55,7 @@ function keydown(
     metaKey: options.meta ?? false,
     shiftKey: false,
     altKey: false,
+    isComposing: options.composing ?? false,
     isTrusted: options.trusted ?? true,
     target: options.target ?? null,
     get defaultPrevented() {
@@ -158,14 +165,24 @@ test('an unbound entry leaves the key alone', () => {
   assert.equal(event.stopped(), false);
 });
 
-test('the latest binding runs, and unbinding returns to the previous one', () => {
+test('the latest enabled binding runs, falling through disabled ones in LIFO order', () => {
   const { dispatcher, host, runs } = setup();
-  dispatcher.bind('palette', { run: () => runs.push('first') });
-  const unbind = dispatcher.bind('palette', { run: () => runs.push('second') });
+  let firstEnabled = true;
+  let secondEnabled = false;
+  dispatcher.bind('palette', { enabled: () => firstEnabled, run: () => runs.push('first') });
+  const unbind = dispatcher.bind('palette', {
+    enabled: () => secondEnabled,
+    run: () => runs.push('second'),
+  });
+  host.fire('capture', keydown('k'));
+  secondEnabled = true;
   host.fire('capture', keydown('k'));
   unbind();
-  host.fire('capture', keydown('k'));
-  assert.deepEqual(runs, ['second', 'first']);
+  firstEnabled = false;
+  const skipped = keydown('k');
+  host.fire('capture', skipped);
+  assert.equal(skipped.prevented(), false);
+  assert.deepEqual(runs, ['first', 'second']);
 });
 
 test('an embedded source dispatches trusted priority entries only', () => {
@@ -223,6 +240,16 @@ test('only the palette takes priority in the app keymap; Mod+W yields to editabl
   const chrome = { tagName: 'DIV', isContentEditable: false, closest: () => null };
   assert.equal(deletePane.when(keydown('w', { target: textarea })), false);
   assert.equal(deletePane.when(keydown('w', { target: chrome })), true);
+
+  const interruptChat = appKeymap['interrupt-active-chat'];
+  assert.equal(interruptChat.when(keydown('Escape', { ctrl: false, target: textarea })), true);
+  assert.equal(
+    interruptChat.when(keydown('Escape', { ctrl: false, composing: true, target: textarea })),
+    false,
+  );
+  const claimed = keydown('Escape', { ctrl: false, target: textarea });
+  claimed.preventDefault();
+  assert.equal(interruptChat.when(claimed), false);
 });
 
 test('a priority entry must be capture-phase, by type', () => {

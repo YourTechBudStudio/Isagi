@@ -49,8 +49,17 @@ export function createShortcutDispatcher<Id extends string>(options: {
       if (source === 'embedded' && !priority) continue;
       if (!matchesChord(chord, event, isMac)) continue;
       if (entry.when && !entry.when(event)) continue;
-      const binding = bindings.get(id)?.at(-1);
-      if (!binding || (binding.enabled && !binding.enabled(event))) continue;
+      const stack = bindings.get(id);
+      if (!stack || stack.length === 0) continue;
+      let binding: ShortcutBinding | undefined;
+      for (let index = stack.length - 1; index >= 0; index--) {
+        const candidate = stack[index]!;
+        if (!candidate.enabled || candidate.enabled(event)) {
+          binding = candidate;
+          break;
+        }
+      }
+      if (!binding) continue;
       event.preventDefault();
       if (priority) event.stopPropagation();
       binding.run(event);

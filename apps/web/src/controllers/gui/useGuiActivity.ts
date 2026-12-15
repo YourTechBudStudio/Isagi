@@ -3,11 +3,12 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { SpawnRecordWire } from '@isagi/shared/contracts';
 
 import type { ChatSession } from '../../lib/chat/reducer.js';
+import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useShortcut } from '../../lib/shortcuts/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { paneFocusAllowed } from '../../lib/workspace/activation.js';
 import type { PlanReaderMode } from './PlanReader.js';
-import { buildModeOption } from './shelf-model.js';
+import { buildModeOption, composerIn } from './shelf-model.js';
 import type { InteractionAnswer } from './useInteractionAnswer.js';
 
 type PlanReaderOpen = { readonly source: 'review' | 'approved'; readonly at: string | null };
@@ -194,13 +195,18 @@ export function useGuiActivity({
     chatSession.capabilities.supportsInterrupt &&
     chatSession.activeInteraction === null;
   useShortcut('interrupt-active-chat', {
-    enabled: () =>
-      focused && canInterrupt && activeId === null && !overviewOpen && paneFocusAllowed(registry),
+    enabled: (event) =>
+      focused &&
+      canInterrupt &&
+      activeId === null &&
+      !overviewOpen &&
+      paneFocusAllowed(registry) &&
+      (!isEditableEventTarget(event.target) || event.target === composerIn(paneRef.current)),
     run: () => onInterrupt(),
   });
 
   const focusComposer = useCallback(() => {
-    paneRef.current?.querySelector<HTMLTextAreaElement>('.prompt-ta')?.focus();
+    composerIn(paneRef.current)?.focus();
   }, [paneRef]);
 
   return {

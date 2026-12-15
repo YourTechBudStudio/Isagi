@@ -39,3 +39,8 @@ export function shelfKeyboardHome(pane: HTMLElement): HTMLElement | null {
   if (composer !== null && composer.value.trim() !== '') return null;
   return pane.querySelector<HTMLElement>('[data-shelf-keys]');
 }
+
+/** Move focus to the pane's active keyboard home: a waiting shelf, else the composer, else the pane. */
+export function focusPaneKeyboardHome(pane: HTMLElement): void {
+  (shelfKeyboardHome(pane) ?? composerIn(pane) ?? pane).focus({ preventScroll: true });
+}

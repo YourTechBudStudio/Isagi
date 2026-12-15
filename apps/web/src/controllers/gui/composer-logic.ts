@@ -66,13 +66,21 @@ export function deliveryFor(
   }
 }
 
-/** The three reasoning bars: how far up a model's own effort scale the pick sits. */
-export function effortBars(effort: string | null, efforts: readonly string[]): string {
+export type EffortBarLevel = 'low' | 'medium' | 'high' | 'max';
+
+/**
+ * The three reasoning bars: how far up a model's own effort scale the pick sits.
+ * Scales of four or more levels reserve `'max'` (all bars, violet) for the top rung and map the
+ * remaining levels across `'low'` → `'high'` so the second-highest level still fills all three.
+ */
+export function effortBars(effort: string | null, efforts: readonly string[]): EffortBarLevel {
   if (effort === null || efforts.length === 0) return 'medium';
   const index = efforts.indexOf(effort);
   if (index < 0) return 'medium';
-  if (efforts.length >= 4 && index === efforts.length - 1) return 'max';
-  const position = efforts.length === 1 ? 1 : index / (efforts.length - 1);
+  const hasMaxTier = efforts.length >= 4;
+  if (hasMaxTier && index === efforts.length - 1) return 'max';
+  const topRegularIndex = hasMaxTier ? efforts.length - 2 : efforts.length - 1;
+  const position = topRegularIndex === 0 ? 1 : index / topRegularIndex;
   return position < 0.34 ? 'low' : position < 0.67 ? 'medium' : 'high';
 }
 

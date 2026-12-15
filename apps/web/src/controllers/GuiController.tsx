@@ -46,7 +46,7 @@ import { PlanReader } from './gui/PlanReader.js';
 import { PlanStrip } from './gui/PlanStrip.js';
 import { ResumeSessionPopover } from './gui/ResumeSessionPopover.js';
 import { RightSidebar } from './gui/RightSidebar.js';
-import { buildModeOption, shelfKeyboardHome } from './gui/shelf-model.js';
+import { buildModeOption, focusPaneKeyboardHome } from './gui/shelf-model.js';
 import { useSidebarResize } from './gui/sidebar-resize.js';
 import { SpawnRow } from './gui/SpawnRow.js';
 import { TodoStrip } from './gui/TodoStrip.js';
@@ -109,6 +109,75 @@ function useStickToBottom(revision: number, outboxLength: number) {
   return { scroll, onScroll };
 }
 
+/** True when the user has an active non-collapsed text selection inside `shell`. */
+function hasSelectionIn(shell: HTMLElement): boolean {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  return (
+    (selection.anchorNode !== null && shell.contains(selection.anchorNode)) ||
+    (selection.focusNode !== null && shell.contains(selection.focusNode))
+  );
+}
+
+/**
+ * Routes pane activation and non-dragging primary clicks on the pane shell to its keyboard home
+ * (waiting shelf, else composer, else shell), leaving interactive descendants, active text
+ * selections, and skipped overlays (`PlanReader`) undisturbed.
+ */
+function usePaneClickFocus(
+  shellRef: React.RefObject<HTMLElement | null>,
+  options: { readonly skip: boolean },
+): () => void {
+  const pointerDownRef = useRef(false);
+  const skipRef = useRef(options.skip);
+  useLayoutEffect(() => {
+    skipRef.current = options.skip;
+  }, [options.skip]);
+
+  const focusKeyboardHome = useCallback((shell: HTMLElement) => {
+    if (skipRef.current || hasSelectionIn(shell)) return;
+    const active = document.activeElement;
+    if (active !== null && active !== shell && shell.contains(active)) return;
+    focusPaneKeyboardHome(shell);
+  }, []);
+
+  const focusShell = useCallback(() => {
+    const shell = shellRef.current;
+    if (!shell || pointerDownRef.current) return;
+    focusKeyboardHome(shell);
+  }, [focusKeyboardHome, shellRef]);
+
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const onPointerDown = () => {
+      pointerDownRef.current = true;
+    };
+    const clearPointer = () => {
+      pointerDownRef.current = false;
+    };
+    const onClick = (event: MouseEvent) => {
+      pointerDownRef.current = false;
+      if (event.button !== 0) return;
+      focusKeyboardHome(shell);
+    };
+    shell.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointerup', clearPointer, true);
+    window.addEventListener('pointercancel', clearPointer, true);
+    window.addEventListener('blur', clearPointer);
+    shell.addEventListener('click', onClick);
+    return () => {
+      shell.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointerup', clearPointer, true);
+      window.removeEventListener('pointercancel', clearPointer, true);
+      window.removeEventListener('blur', clearPointer);
+      shell.removeEventListener('click', onClick);
+    };
+  }, [focusKeyboardHome, shellRef]);
+
+  return focusShell;
+}
+
 /**
  * An agent pane in the Chat UI: the hosted SDK session drawn as the Editorial Terminal transcript
  * over the Glowing Deck composer. While the pane cannot talk to its agent, one `GuiPaneScreen`
@@ -145,15 +214,6 @@ export function GuiController({
     [pane.id],
   );
   const runtimeAttention = useAtomValue(attentionSourcesAtom, selectPaneAttention);
-  // A waiting request's shelf while the composer is empty, else the composer when live, else the
-  // pane itself; focus already inside the pane stays where it is.
-  const focusShell = useCallback(() => {
-    const shell = shellRef.current;
-    if (!shell || shell.contains(document.activeElement)) return;
-    const input = shell.querySelector<HTMLTextAreaElement>('.prompt-ta');
-    (shelfKeyboardHome(shell) ?? input ?? shell).focus({ preventScroll: true });
-  }, []);
-  usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
 
   const { interaction } = agentSession;
   const session = useGuiSession(agentSession.id, {
@@ -200,6 +260,8 @@ export function GuiController({
     paneRef: shellRef,
     onInterrupt: session.interrupt,
   });
+  const focusShell = usePaneClickFocus(shellRef, { skip: activity.reader.open });
+  usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
   const sidebar = useSidebarResize(splitRef);
   // A snapshot must land before the chat draws; until then, a quiet screen of the right kind.
   const shown: GuiPaneScreenKind | 'blank' | null =

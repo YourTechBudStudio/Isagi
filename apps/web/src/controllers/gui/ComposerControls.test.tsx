@@ -111,7 +111,21 @@ describe('ComposerControls', () => {
 
 test('effortBars places an effort on the model’s own scale', () => {
   assert.equal(effortBars('low', ['low', 'medium', 'high']), 'low');
+  assert.equal(effortBars('medium', ['low', 'medium', 'high']), 'medium');
   assert.equal(effortBars('high', ['low', 'medium', 'high']), 'high');
-  assert.equal(effortBars('max', ['low', 'medium', 'high', 'max']), 'max');
+
+  const fourLevel = ['low', 'medium', 'high', 'max'];
+  assert.equal(effortBars('low', fourLevel), 'low');
+  assert.equal(effortBars('medium', fourLevel), 'medium');
+  assert.equal(effortBars('high', fourLevel), 'high');
+  assert.equal(effortBars('max', fourLevel), 'max');
+
+  const fiveLevel = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+  assert.equal(effortBars('minimal', fiveLevel), 'low');
+  assert.equal(effortBars('low', fiveLevel), 'low');
+  assert.equal(effortBars('medium', fiveLevel), 'medium');
+  assert.equal(effortBars('high', fiveLevel), 'high');
+  assert.equal(effortBars('xhigh', fiveLevel), 'max');
+
   assert.equal(effortBars(null, []), 'medium');
 });

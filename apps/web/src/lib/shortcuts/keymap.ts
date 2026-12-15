@@ -44,12 +44,13 @@ export const appKeymap = {
     phase: 'capture',
     when: (event) => !event.defaultPrevented && !isEditableEventTarget(event.target),
   },
-  // Bubble so Escape-to-dismiss handlers (reader, popovers, sidebar, overview) run first, and
-  // yield to editable targets so pressing Escape in a text input never stops a running turn.
+  // Bubble so Escape-to-dismiss handlers (reader, popovers, sidebar, overview, slash menu) run
+  // first. The GUI chat binding owns the editable-target check so its own composer can interrupt
+  // while every other text input still yields.
   'interrupt-active-chat': {
     chord: 'Escape',
     phase: 'bubble',
-    when: (event) => !event.defaultPrevented && !isEditableEventTarget(event.target),
+    when: (event) => !event.defaultPrevented && !event.isComposing,
   },
 } as const satisfies Keymap;
 

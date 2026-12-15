@@ -140,6 +140,36 @@ describe('TranscriptRow status and checklist rendering', () => {
     assert.match(markup, /◦/);
     assert.doesNotMatch(markup, /↻/);
   });
+
+  test('renders user prompts verbatim without Markdown rewriting while keeping skill pills inline', () => {
+    const markup = renderToStaticMarkup(
+      <TranscriptRow
+        item={{
+          kind: 'user',
+          key: 'u-1',
+          text: 'Fix src/**/*.ts and __init__.py\n\n- Check **edge cases**\n- Escape <script>alert(1)</script>',
+          skills: ['/review'],
+          attachments: [],
+          delivery: 'steer',
+          skippedPrompt: false,
+        }}
+        session={sessionStub}
+        harness="antigravity"
+        harnessName="Antigravity"
+        renderSpawn={undefined}
+      />,
+    );
+    assert.match(markup, /class="user-band"/);
+    assert.match(markup, /delivery-steered/);
+    assert.match(markup, /class="skill-inline">\/review<\/span>/);
+    assert.doesNotMatch(markup, /<div class="md">/);
+    assert.match(
+      markup,
+      /Fix src\/\*\*\/\*\.ts and __init__\.py\n\n- Check \*\*edge cases\*\*\n- Escape &lt;script&gt;alert\(1\)&lt;\/script&gt;/,
+    );
+    assert.doesNotMatch(markup, /<strong>/);
+    assert.doesNotMatch(markup, /<script>/);
+  });
 });
 
 describe('TranscriptStream thinking indicator', () => {
