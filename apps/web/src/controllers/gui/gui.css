@@ -38,25 +38,31 @@
 
 /* ── Chat Body ─────────────────────────────────────────────────────────── */
 .gui-pane .chat-body {
+  --chat-empty-lift: 54cqh;
+  --duration-dock: 440ms;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--color-terminal-surface);
+  container-type: size;
+  container-name: chat-body;
 }
 
 .gui-pane .chat-scroll {
+  position: relative;
+  z-index: 2;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 22px 24px 28px;
+  padding: 14px 20px 20px;
   -webkit-mask-image: linear-gradient(
     to bottom,
     black 0%,
-    black calc(100% - 24px),
+    black calc(100% - 20px),
     transparent 100%
   );
-  mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 20px), transparent 100%);
 }
 
 .gui-pane .measure {
@@ -65,7 +71,7 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 12px;
 }
 .gui-pane .user-band {
   display: grid;
@@ -149,10 +155,12 @@
 }
 
 .gui-pane .md p {
-  margin: 0 0 11px;
+  margin: 0 0 12px;
 }
 
-.gui-pane .md p:last-child {
+.gui-pane .md > p:last-child,
+.gui-pane .md > .md-block:last-child > p:last-child,
+.gui-pane .md li > p:last-child {
   margin-bottom: 0;
 }
 
@@ -168,17 +176,17 @@
 .gui-pane .md h1 {
   font-size: 19px;
   letter-spacing: -0.02em;
-  margin: 20px 0 8px;
+  margin: 22px 0 10px;
 }
 .gui-pane .md h2 {
   font-size: 16px;
   letter-spacing: -0.015em;
-  margin: 18px 0 6px;
+  margin: 18px 0 8px;
 }
 .gui-pane .md h3 {
   font-size: 14px;
   letter-spacing: -0.01em;
-  margin: 14px 0 6px;
+  margin: 15px 0 6px;
 }
 .gui-pane .md h4,
 .gui-pane .md h5,
@@ -188,20 +196,36 @@
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
-  margin: 14px 0 4px;
+  margin: 14px 0 5px;
   color: var(--color-fg-subtle);
 }
-.gui-pane .md :is(h1, h2, h3, h4, h5, h6):first-child {
+.gui-pane .md > :is(h1, h2, h3, h4, h5, h6):first-child,
+.gui-pane .md > .md-block:first-child > :is(h1, h2, h3, h4, h5, h6):first-child {
   margin-top: 0;
 }
 
-.gui-pane .md ul {
-  margin: 4px 0 11px;
-  padding-left: 20px;
+.gui-pane .md ul,
+.gui-pane .md ol {
+  margin: 6px 0 12px;
+  padding-left: 22px;
+}
+
+.gui-pane .md li > ul,
+.gui-pane .md li > ol {
+  margin: 4px 0 4px;
 }
 
 .gui-pane .md li {
-  margin-bottom: 4px;
+  margin-bottom: 5px;
+}
+
+.gui-pane .md li:last-child {
+  margin-bottom: 0;
+}
+
+.gui-pane .md > :is(ul, ol, blockquote, .code-block, .md-table):last-child,
+.gui-pane .md > .md-block:last-child > :is(ul, ol, blockquote, .code-block, .md-table):last-child {
+  margin-bottom: 0;
 }
 
 .gui-pane .md :not(pre) > code {
@@ -378,7 +402,7 @@
 .gui-pane .think-slot.collapsed {
   grid-template-rows: 0fr;
   opacity: 0;
-  margin-top: -20px;
+  margin-top: -12px;
   pointer-events: none;
 }
 
@@ -678,9 +702,47 @@
   width: 100%;
   max-width: var(--chat-measure);
   margin: 0 auto;
-  padding: 0 18px 16px;
+  padding: 0 16px 12px;
   flex: none;
   position: relative;
+  z-index: 3;
+}
+
+/*
+ * Empty GUI chat stage: anchor the centered deck's top edge at 46cqh with a compositor-only
+ * translate3d so multi-line typing, skill chips and image attachments expand downward without ever
+ * colliding with the hero above. Transitioning only when docking keeps resizing and typing crisp.
+ */
+.gui-pane .chat-body[data-empty='true'] .deck-wrap {
+  transform: translate3d(0, min(0px, calc(var(--chat-empty-lift) * -1 + 100%)), 0);
+  will-change: transform;
+  transition: none;
+}
+
+.gui-pane .chat-body[data-docking='true'] .deck-wrap {
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition: transform var(--duration-dock) var(--ease-expo);
+}
+
+/* When the empty pane is tall enough, open composer popovers downward into the open canvas,
+   bounded by the actual height left beneath the centered deck (`--chat-empty-lift - deckHeight`). */
+@container chat-body (min-height: 620px) {
+  .gui-pane .chat-body[data-empty='true'] .ctrl-pop {
+    top: calc(100% + 8px);
+    bottom: auto;
+    max-height: calc(var(--chat-empty-lift) - var(--chat-deck-h, 112px) - 16px);
+    overflow-y: auto;
+    animation-name: chat-drop-in;
+  }
+
+  .gui-pane .chat-body[data-empty='true'] .slash-pop {
+    top: calc(100% - 6px);
+    bottom: auto;
+    max-height: calc(var(--chat-empty-lift) - var(--chat-deck-h, 112px) - 16px);
+    overflow-y: auto;
+    animation-name: chat-drop-in;
+  }
 }
 
 .gui-pane .deck-outer {
@@ -727,7 +789,13 @@
   background: color-mix(in srgb, var(--color-elevated) 82%, var(--color-canvas));
   box-shadow: var(--shadow-soft);
   padding: 11px 14px 9px;
-  transition: border-color var(--duration-surface) var(--ease-expo);
+  transition:
+    border-color var(--duration-surface) var(--ease-expo),
+    box-shadow var(--duration-dock) var(--ease-expo);
+}
+
+.gui-pane .chat-body[data-empty='true'] .deck-box {
+  box-shadow: none;
 }
 
 .gui-pane[data-state='working'] .deck-box {
@@ -898,6 +966,17 @@
   color: var(--color-on-accent);
 }
 
+.gui-pane .send-icon-btn[data-mode='stop'] {
+  border-color: color-mix(in srgb, var(--color-error) 44%, transparent);
+  background: color-mix(in srgb, var(--color-error) 15%, transparent);
+  color: var(--color-error);
+}
+
+.gui-pane .send-icon-btn[data-mode='stop']:hover {
+  background: var(--color-error);
+  color: var(--color-on-accent);
+}
+
 .gui-pane .send-icon-btn[data-mode='steer'] {
   border-color: color-mix(in srgb, var(--color-cyan) 40%, transparent);
   background: color-mix(in srgb, var(--color-cyan) 13%, transparent);
@@ -930,34 +1009,6 @@
   border-color: color-mix(in srgb, var(--color-cyan) 42%, transparent);
   background: color-mix(in srgb, var(--color-cyan) 16%, transparent);
   color: var(--color-cyan);
-}
-
-.gui-pane .send-icon-btn::after {
-  content: attr(data-tip);
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
-  z-index: 40;
-  white-space: nowrap;
-  pointer-events: none;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
-  background: var(--color-overlay);
-  box-shadow: var(--shadow-soft);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--color-fg);
-  opacity: 0;
-  transform: translateY(3px);
-  transition:
-    opacity var(--duration-micro) var(--ease-expo),
-    transform var(--duration-micro) var(--ease-expo);
-}
-
-.gui-pane .send-icon-btn:hover::after {
-  opacity: 1;
-  transform: translateY(0);
 }
 
 .gui-pane .footer-row {
@@ -1639,6 +1690,8 @@
   background: color-mix(in srgb, var(--color-amber) 10%, transparent);
 }
 .gui-pane .chat-body {
+  --chat-empty-lift: 54cqh;
+  --duration-dock: 440ms;
   flex: 1;
 }
 /* Tailwind preflight strips list markers; the reply's markdown wants them back. */
@@ -1945,6 +1998,69 @@
 }
 .gui-pane .g-dot.note-info {
   color: var(--color-blue);
+}
+.gui-pane .g-dot.step-active {
+  color: var(--color-working);
+}
+
+/* Typed checklist rows, shared between inline subagent `StepList` and the docked `TodoStrip`. */
+.gui-pane .step-list {
+  list-style: none;
+  margin: 2px 0;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.gui-pane .step-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 0 6px;
+  align-items: baseline;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .step-row-compact {
+  gap: 0 7px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.gui-pane .step-glyph {
+  text-align: center;
+  font-size: 10.5px;
+  user-select: none;
+}
+.gui-pane .step-row-compact .step-glyph {
+  font-size: 10px;
+}
+.gui-pane .step-row[data-step-state='done'] .step-glyph {
+  color: var(--color-green);
+}
+.gui-pane .step-row[data-step-state='done'] .step-title {
+  color: var(--color-fg-muted);
+}
+.gui-pane .step-row-compact[data-step-state='done'] .step-title {
+  color: var(--color-fg-subtle);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--color-fg-subtle) 45%, transparent);
+}
+.gui-pane .step-row[data-step-state='in_progress'] .step-glyph {
+  color: var(--color-working);
+}
+.gui-pane .step-row[data-step-state='in_progress'] .step-title {
+  color: var(--color-fg);
+  font-weight: 500;
+}
+.gui-pane .step-row[data-step-state='failed'] .step-glyph,
+.gui-pane .step-row[data-step-state='failed'] .step-title {
+  color: var(--color-error);
+}
+.gui-pane .step-row[data-step-state='skipped'] {
+  opacity: 0.68;
 }
 
 /* ── Quota pill states ── */
@@ -2299,20 +2415,122 @@
   display: block;
 }
 
-/* The empty transcript: one quiet line where the conversation will start. */
-.gui-pane .chat-empty {
-  padding: 18vh 4px 0;
+/* The empty chat stage: soft layered pastel halo and Isagi-voice hero above the centered deck. */
+.gui-pane .chat-empty-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.gui-pane .chat-empty-halo {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: min(640px, 110cqw);
+  height: min(420px, 85cqh);
+  transform: translate3d(-50%, -50%, 0);
+  border-radius: 999px;
+  background:
+    radial-gradient(
+      ellipse at 46% 48%,
+      color-mix(in srgb, var(--color-blue) 12%, transparent) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      ellipse at 58% 54%,
+      color-mix(in srgb, var(--color-violet) 8%, transparent) 0%,
+      transparent 60%
+    );
+  opacity: 1;
+  transition: opacity 420ms var(--ease-expo);
+}
+.gui-pane .chat-empty-stage[data-state='exiting'] .chat-empty-halo {
+  opacity: 0;
+}
+.gui-pane .chat-empty-hero {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--chat-empty-lift) + 22px);
+  width: 100%;
+  max-width: var(--chat-measure);
+  padding: 0 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  transform: translate3d(-50%, 0, 0);
+  opacity: 1;
+  animation: chat-empty-enter 280ms var(--ease-expo) backwards;
+  transition:
+    opacity 180ms var(--ease-expo),
+    transform 220ms var(--ease-expo);
+}
+.gui-pane .chat-empty-stage[data-state='exiting'] .chat-empty-hero {
+  animation: none;
+  opacity: 0;
+  transform: translate3d(-50%, -16px, 0);
+}
+.gui-pane .chat-empty-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-fg-subtle);
 }
 .gui-pane .chat-empty-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 15px;
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: -0.028em;
+  line-height: 1.24;
   color: var(--color-fg);
 }
-.gui-pane .chat-empty-body {
-  margin: 4px 0 0;
-  font-size: 12.5px;
+.gui-pane .chat-empty-aside {
+  margin: 2px 0 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--color-fg-subtle);
+  opacity: 0.85;
+}
+.gui-pane[data-narrow='true'] .chat-empty-title {
+  font-size: 20px;
+}
+.gui-pane[data-narrow='true'] .chat-empty-aside {
+  font-size: 11px;
+}
+@container chat-body (max-height: 320px) {
+  .gui-pane .chat-empty-hero {
+    bottom: calc(var(--chat-empty-lift) + 12px);
+    gap: 4px;
+  }
+  .gui-pane .chat-empty-eyebrow {
+    display: none;
+  }
+  .gui-pane .chat-empty-title {
+    font-size: 19px;
+  }
+}
+@container chat-body (max-height: 230px) {
+  .gui-pane .chat-empty-hero {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .chat-empty-hero,
+  .gui-pane .chat-empty-halo,
+  .gui-pane .chat-body[data-docking='true'] .deck-wrap {
+    animation: none;
+    transition: none;
+  }
 }
 
 .gui-pane .image-chip .image-thumb-empty {
@@ -3988,26 +4206,131 @@
 .gui-pane[data-narrow='true'] .pane-split .plan-doc {
   padding: 14px 16px 32px;
 }
-.gui-pane .plan-strip {
+.gui-pane .deck-strip-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.gui-pane .deck-strip {
   position: relative;
+  width: calc(100% - 28px);
+  margin: 0 14px -1px;
+  border-radius: 9px 9px 0 0;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  border-bottom: 0;
+  animation: chat-strip-dock 320ms var(--ease-expo) both;
+}
+.gui-pane .plan-strip {
   z-index: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  width: calc(100% - 28px);
-  margin: 0 14px -1px;
   padding: 5px 10px 6px;
-  border-radius: 9px 9px 0 0;
   text-align: left;
-  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
-  border-bottom: 0;
   background: color-mix(in srgb, var(--color-elevated) 70%, var(--color-terminal-surface));
   font-size: 12px;
   color: var(--color-fg-muted);
-  animation: chat-strip-dock 320ms var(--ease-expo) both;
   transition:
     background-color var(--duration-micro) var(--ease-expo),
     color var(--duration-micro);
+}
+.gui-pane .plan-strip[data-tier='2'] {
+  width: calc(100% - 44px);
+  margin: 0 auto -1px;
+  background: color-mix(in srgb, var(--color-elevated) 56%, var(--color-terminal-surface));
+}
+
+/* Collapsible task checklist docked onto the composer's top edge (Variant A stepped stack). */
+.gui-pane .todo-strip {
+  z-index: 1;
+  background: color-mix(in srgb, var(--color-elevated) 72%, var(--color-terminal-surface));
+  overflow: hidden;
+}
+.gui-pane .todo-strip-head {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 6px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--color-fg-muted);
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .todo-strip-head:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 4%, transparent);
+}
+.gui-pane .todo-strip-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-working);
+  flex: none;
+}
+.gui-pane .todo-strip[data-state='done'] .todo-strip-tag {
+  color: var(--color-green);
+}
+.gui-pane .todo-strip[data-state='failed'] .todo-strip-tag {
+  color: var(--color-error);
+}
+.gui-pane .todo-strip-summary {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gui-pane .todo-strip-caret {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  flex: none;
+}
+.gui-pane .todo-strip-body-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 280ms var(--ease-expo);
+}
+.gui-pane .todo-strip-body-wrap[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+.gui-pane .todo-strip-body-inner {
+  overflow: hidden;
+}
+.gui-pane .todo-strip-progress {
+  height: 2px;
+  background: color-mix(in srgb, var(--color-line) 16%, transparent);
+  overflow: hidden;
+}
+.gui-pane .todo-strip-progress-fill {
+  height: 100%;
+  background: var(--color-working);
+  transition: width var(--duration-surface) var(--ease-expo);
+}
+.gui-pane .todo-strip[data-state='done'] .todo-strip-progress-fill {
+  background: var(--color-green);
+}
+.gui-pane .todo-strip[data-state='failed'] .todo-strip-progress-fill {
+  background: var(--color-error);
+}
+.gui-pane .todo-strip-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
 }
 .gui-pane .plan-strip:hover {
   color: var(--color-fg);

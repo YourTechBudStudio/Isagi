@@ -67,12 +67,56 @@ export const toolCategoryLabels: Readonly<Record<ToolCategoryWire, readonly [str
   cmd: ['Running', 'Commands'],
 };
 
-export const chatTranscriptCopy = {
-  empty: {
-    title: 'Nothing said yet.',
-    body: (name: string) => `Ask ${name} something. The conversation stays with this pane.`,
+export interface ChatEmptyPrompt {
+  readonly title: string;
+  readonly aside: (harnessName: string) => string;
+}
+
+/**
+ * Empty Chat UI greetings: warm, plain Sora headline paired with a deadpan monospace whisper.
+ * Empty states are one of the few places Isagi keeps dry humour; working chrome stays straight.
+ */
+export const chatEmptyPrompts: readonly [ChatEmptyPrompt, ...ChatEmptyPrompt[]] = [
+  {
+    title: 'What would you like to build today?',
+    aside: (name) => `// ${name} is awake; the blank screen is on you`,
   },
+  {
+    title: "What broke, or what's next?",
+    aside: (name) => `// either way, ${name} won't judge the git log`,
+  },
+  {
+    title: 'Fresh pane. Clean slate.',
+    aside: (name) => `// ${name} is listening; the history stays with this pane`,
+  },
+  {
+    title: "What's on the bench?",
+    aside: () => '// type / to stack skills, or just start',
+  },
+  {
+    title: 'Say the word.',
+    aside: (name) => `// ${name} is idle and mildly overqualified for an empty pane`,
+  },
+  {
+    title: 'Ready when you are.',
+    aside: (name) => `// no small talk required — ${name} skips straight to the diff`,
+  },
+];
+
+/** Deterministic per-session pick so a fresh pane keeps one greeting across redraws and reconnects. */
+export function chatEmptyPrompt(seed: number): ChatEmptyPrompt {
+  const index = Math.abs(Math.trunc(seed)) % chatEmptyPrompts.length;
+  return chatEmptyPrompts[index] ?? chatEmptyPrompts[0];
+}
+
+export const chatTranscriptCopy = {
   thinking: 'Thinking…',
+  backgroundRunning: {
+    one: (title: string) => `Running in background · ${title}…`,
+    many: (count: number) => `${count} background jobs running…`,
+    fallback: 'Background job running…',
+  },
+  toolRunning: (summary: string) => `Running · ${summary}`,
   sending: 'sending…',
   keepAsDraft: 'Keep as draft',
   delivery: { steer: 'steered', queue: 'queued' } as const,
@@ -145,6 +189,7 @@ export const composerCopy = {
   },
   send: {
     send: { label: 'Send message', tip: 'Send (↵) · ship it' },
+    stop: { label: 'Stop agent', tip: 'Stop · interrupt turn' },
     steer: {
       label: 'Steer agent',
       tip: 'Steer (↵) · nudge mid-flight (hold ⌘/Ctrl to queue)',
@@ -294,6 +339,22 @@ export const interactionShelfCopy = {
       `${plural(sections, 'section')} · ${plural(steps, 'step')} · ${plural(files, 'file')} · ~${minutes} min read`,
   },
   failed: (message: string) => `Couldn't send that answer: ${message}`,
+} as const;
+
+/** The collapsible task checklist docked on the composer's top edge. */
+export const checklistCopy = {
+  states: {
+    done: 'Done',
+    in_progress: 'In progress',
+    pending: 'Pending',
+    skipped: 'Skipped',
+    failed: 'Failed',
+  },
+} as const;
+
+export const todoStripCopy = {
+  label: 'Tasks',
+  allDone: 'All tasks complete',
 } as const;
 
 /** The full-pane plan reader and the approved-plan strip. */

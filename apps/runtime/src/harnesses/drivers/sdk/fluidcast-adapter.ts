@@ -71,6 +71,15 @@ export function projectEntryForFluidcast(entry: LiveSdkEntry): WorkerEntry {
         parentToolUseId: entry.parentToolUseId,
         text: entry.text,
       };
+    case 'checklist':
+      return {
+        _tag: 'status',
+        parentToolUseId: entry.parentToolUseId,
+        text: [
+          ...(entry.explanation ? [entry.explanation] : []),
+          ...entry.steps.map((step) => `[${step.state}] ${step.title}`),
+        ].join('\n'),
+      };
     case 'turnEnd':
       return {
         _tag: 'turnEnd',

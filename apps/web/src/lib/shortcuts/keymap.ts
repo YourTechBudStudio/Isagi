@@ -44,6 +44,13 @@ export const appKeymap = {
     phase: 'capture',
     when: (event) => !event.defaultPrevented && !isEditableEventTarget(event.target),
   },
+  // Bubble so Escape-to-dismiss handlers (reader, popovers, sidebar, overview) run first, and
+  // yield to editable targets so pressing Escape in a text input never stops a running turn.
+  'interrupt-active-chat': {
+    chord: 'Escape',
+    phase: 'bubble',
+    when: (event) => !event.defaultPrevented && !isEditableEventTarget(event.target),
+  },
 } as const satisfies Keymap;
 
 export type AppShortcutId = keyof typeof appKeymap;

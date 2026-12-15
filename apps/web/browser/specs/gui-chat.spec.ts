@@ -727,10 +727,15 @@ test.describe('composer and lifecycle smoke', () => {
       .toEqual([expect.objectContaining({ delivery: 'queue' })]);
   });
 
-  test('holding ⌘/Ctrl while busy flips the send button from steer to queue', async ({ page }) => {
+  test('while busy, an empty composer shows Stop, typing shows Steer, and holding ⌘/Ctrl shows Queue', async ({
+    page,
+  }) => {
     await open(page);
     await play(page, 'busy');
     const button = page.locator('.send-icon-btn');
+    await expect(button).toHaveAttribute('data-mode', 'stop');
+    await expect(button).toHaveAttribute('aria-label', 'Stop agent');
+    await composer(page).fill('nudge');
     await expect(button).toHaveAttribute('data-mode', 'steer');
     await expect(button).toHaveAttribute('aria-label', 'Steer agent');
     await page.keyboard.down('Control');
@@ -738,6 +743,8 @@ test.describe('composer and lifecycle smoke', () => {
     await expect(button).toHaveAttribute('aria-label', 'Queue message');
     await page.keyboard.up('Control');
     await expect(button).toHaveAttribute('data-mode', 'steer');
+    await composer(page).fill('');
+    await expect(button).toHaveAttribute('data-mode', 'stop');
   });
 
   test('medium shows the odometer over a 3-line conveyor; high lists every call', async ({
@@ -1153,5 +1160,221 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
     await composer(page).fill('/usage');
     await composer(page).press('Enter');
     await expect(pane(page).locator('.cmd-card').last()).toBeInViewport();
+  });
+});
+
+test.describe('empty chat stage', () => {
+  test('centers the composer beneath the hero, keeps clear while typing, and docks to the bottom on send', async ({
+    page,
+  }) => {
+    await page.goto('./?empty=1');
+    const body = pane(page).locator('.chat-body');
+    const hero = pane(page).locator('.chat-empty-hero');
+    const deck = pane(page).locator('.deck-wrap');
+
+    await expect(body).toHaveAttribute('data-empty', 'true');
+    await expect(hero).toBeVisible();
+    // Starter screen keeps the composer flat (no drop shadow) until a message is sent.
+    expect(
+      await pane(page)
+        .locator('.deck-box')
+        .evaluate((node) => getComputedStyle(node).boxShadow),
+    ).toBe('none');
+
+    const bodyBox = (await body.boundingBox())!;
+    const heroBox = (await hero.boundingBox())!;
+    const deckBox = (await deck.boundingBox())!;
+
+    // The deck sits near the middle of the pane, clearly above the bottom edge, and below the hero.
+    expect(deckBox.y).toBeGreaterThan(bodyBox.y + bodyBox.height * 0.35);
+    expect(bodyBox.y + bodyBox.height - (deckBox.y + deckBox.height)).toBeGreaterThan(100);
+    expect(heroBox.y + heroBox.height).toBeLessThan(deckBox.y);
+
+    // An opened footer popover on the empty screen stays strictly inside `.chat-body`.
+    await pane(page).locator('.model-pill').click();
+    const modelPop = pane(page).locator('.ctrl-pop.open');
+    await expect(modelPop).toBeVisible();
+    const popBox = (await modelPop.boundingBox())!;
+    expect(popBox.y + popBox.height).toBeLessThanOrEqual(bodyBox.y + bodyBox.height + 1);
+    await page.keyboard.press('Escape');
+    await expect(modelPop).toHaveCount(0);
+
+    // Multi-line typing expands downward without pushing the deck into the hero above it.
+    await composer(page).fill('line one\nline two\nline three');
+    const grownDeckBox = (await deck.boundingBox())!;
+    const heroAfterType = (await hero.boundingBox())!;
+    expect(Math.abs(grownDeckBox.y - deckBox.y)).toBeLessThan(2);
+    expect(heroAfterType.y + heroAfterType.height).toBeLessThan(grownDeckBox.y);
+
+    // Sending flips out of empty, triggers the GPU docking transition, and lands at the bottom.
+    await composer(page).press('Enter');
+    await expect(body).toHaveAttribute('data-empty', 'false');
+    await expect(pane(page).locator('.user-band')).toContainText('line one');
+    await expect(pane(page).locator('.chat-empty-stage')).toHaveCount(0);
+    expect(
+      await pane(page)
+        .locator('.deck-box')
+        .evaluate((node) => getComputedStyle(node).boxShadow),
+    ).not.toBe('none');
+
+    const dockedDeckBox = (await deck.boundingBox())!;
+    expect(dockedDeckBox.y).toBeGreaterThan(deckBox.y + 80);
+    expect(
+      Math.abs(bodyBox.y + bodyBox.height - (dockedDeckBox.y + dockedDeckBox.height)),
+    ).toBeLessThan(4);
+  });
+
+  test('a populated chat mounts docked at the bottom with no empty stage', async ({ page }) => {
+    await open(page);
+    await expect(pane(page).locator('.chat-body')).toHaveAttribute('data-empty', 'false');
+    await expect(pane(page).locator('.chat-empty-stage')).toHaveCount(0);
+    const bodyBox = (await pane(page).locator('.chat-body').boundingBox())!;
+    const deckBox = (await pane(page).locator('.deck-wrap').boundingBox())!;
+    expect(Math.abs(bodyBox.y + bodyBox.height - (deckBox.y + deckBox.height))).toBeLessThan(4);
+  });
+
+  test('under reduced motion, sending docks cleanly and clears the empty stage immediately', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('./?empty=1');
+    const body = pane(page).locator('.chat-body');
+    await expect(body).toHaveAttribute('data-empty', 'true');
+    await composer(page).fill('Ship it');
+    await composer(page).press('Enter');
+    await expect(body).toHaveAttribute('data-empty', 'false');
+    await expect(pane(page).locator('.chat-empty-stage')).toHaveCount(0);
+  });
+});
+
+test.describe('interrupt, checklists and markdown rhythm', () => {
+  test('Escape and the red Stop button interrupt a busy turn (after closing any open popover)', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'busy');
+    const button = pane(page).locator('.send-icon-btn');
+    await expect(button).toHaveAttribute('data-mode', 'stop');
+
+    // Focusing the composer textarea (editable target) yields Escape so typing isn't interrupted.
+    const textarea = pane(page).locator('.prompt-ta');
+    await textarea.focus();
+    await page.keyboard.press('Escape');
+    expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(0);
+
+    // Open a footer popover first: the first Escape closes it without interrupting.
+    await pane(page).locator('.model-pill').click();
+    await expect(pane(page).locator('.ctrl-pop.open')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(pane(page).locator('.ctrl-pop.open')).toHaveCount(0);
+    expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(0);
+
+    // The next Escape (focus is on the non-editable pill button) interrupts the busy turn.
+    await page.keyboard.press('Escape');
+    await expect.poll(() => bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(1);
+    await expect(button).toHaveAttribute('data-mode', 'send');
+
+    // Clicking the red Stop button interrupts too.
+    await play(page, 'busy');
+    await expect(button).toHaveAttribute('data-mode', 'stop');
+    await button.click();
+    await expect.poll(() => bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(2);
+    await expect(button).toHaveAttribute('data-mode', 'send');
+  });
+
+  test('markdown blocks keep real heading and paragraph margins, and task checklists dock above the composer', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'busy');
+    await page.evaluate(() => {
+      window.guiChat!.push({
+        _tag: 'Entry',
+        entry: {
+          _tag: 'checklist',
+          parentToolUseId: null,
+          steps: [
+            { state: 'done', title: 'Update copy' },
+            { state: 'in_progress', title: 'Wire Escape' },
+            { state: 'pending', title: 'Verify' },
+          ],
+        },
+      } as never);
+      window.guiChat!.push({
+        _tag: 'Entry',
+        entry: {
+          _tag: 'text',
+          parentToolUseId: null,
+          text: '### First\n\nParagraph one.\n\n### Second\n\nParagraph two.',
+        },
+      } as never);
+    });
+
+    // Main-thread checklist docks onto the composer (not inline in the transcript) and toggles.
+    await expect(pane(page).locator('.chat-scroll .step-list')).toHaveCount(0);
+    const todoStrip = pane(page).locator('.todo-strip');
+    await expect(todoStrip).toBeVisible();
+    await expect(todoStrip).toHaveAttribute('data-state', 'active');
+    await expect(todoStrip.locator('.todo-strip-head')).toHaveAttribute('aria-expanded', 'true');
+    await expect(todoStrip.locator('.step-row')).toHaveCount(3);
+    await expect(todoStrip).not.toContainText('[in_progress]');
+
+    // Clicking toggles collapse and expand.
+    await todoStrip.locator('.todo-strip-head').click();
+    await expect(todoStrip.locator('.todo-strip-head')).toHaveAttribute('aria-expanded', 'false');
+    await todoStrip.locator('.todo-strip-head').click();
+    await expect(todoStrip.locator('.todo-strip-head')).toHaveAttribute('aria-expanded', 'true');
+
+    // Completing all steps while the turn is still running auto-collapses to a quiet done bar.
+    await page.evaluate(() => {
+      window.guiChat!.push({
+        _tag: 'Entry',
+        entry: {
+          _tag: 'checklist',
+          parentToolUseId: null,
+          steps: [
+            { state: 'done', title: 'Update copy' },
+            { state: 'done', title: 'Wire Escape' },
+            { state: 'done', title: 'Verify' },
+          ],
+        },
+      } as never);
+    });
+    await expect(todoStrip).toHaveAttribute('data-state', 'done');
+    await expect(todoStrip.locator('.todo-strip-head')).toHaveAttribute('aria-expanded', 'false');
+    await expect(todoStrip).toContainText('All tasks complete');
+
+    // Stacking with an approved PlanStrip steps PlanStrip to tier 2 above TodoStrip.
+    await page.evaluate(() => {
+      window.guiChat!.push({
+        _tag: 'PlanApproved',
+        plan: {
+          title: 'Docked stack plan',
+          markdown: '# Docked stack plan',
+          buildMode: 'auto',
+          approvedAt: Date.now(),
+          nativeSessionId: 'native-1',
+          version: 1,
+        },
+      } as never);
+    });
+    await expect(pane(page).locator('.plan-strip')).toHaveAttribute('data-tier', '2');
+
+    // Once the turn finishes, the completed checklist leaves the composer and PlanStrip widens back.
+    await page.evaluate(() => {
+      window.guiChat!.push({ _tag: 'Settled' } as never);
+    });
+    await expect(pane(page).locator('.todo-strip')).toHaveCount(0);
+    await expect(pane(page).locator('.plan-strip')).not.toHaveAttribute('data-tier', '2');
+
+    const reply = pane(page).locator('.chat-scroll .md').last();
+    const secondHeadingTop = await reply
+      .locator('h3', { hasText: 'Second' })
+      .evaluate((node) => parseFloat(getComputedStyle(node).marginTop));
+    const firstParagraphBottom = await reply
+      .locator('p', { hasText: 'Paragraph one.' })
+      .evaluate((node) => parseFloat(getComputedStyle(node).marginBottom));
+    expect(secondHeadingTop).toBeGreaterThanOrEqual(12);
+    expect(firstParagraphBottom).toBeGreaterThanOrEqual(10);
   });
 });

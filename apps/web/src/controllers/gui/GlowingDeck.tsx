@@ -1,4 +1,4 @@
-import { ArrowUp, CornerDownRight, ListPlus, SkipForward } from 'lucide-react';
+import { ArrowUp, CornerDownRight, ListPlus, SkipForward, Square } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { GuiSkill, PromptDeliveryModeWire } from '@isagi/shared/contracts';
@@ -12,7 +12,13 @@ import {
   type ChatDraft,
   type DraftAttachment,
 } from '../../lib/chat/draft-store.js';
-import { deliveryFor, sendMode, type SendMode, type WaitingKind } from './composer-logic.js';
+import {
+  composerActionMode,
+  deliveryFor,
+  sendMode,
+  type ComposerActionMode,
+  type WaitingKind,
+} from './composer-logic.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 
 /** A client-side command: drawn in the transcript, never sent to the agent. */
@@ -29,6 +35,7 @@ export interface GlowingDeckProps {
   readonly harnessName: string;
   readonly skills: readonly GuiSkill[];
   readonly supportsSteer: boolean;
+  readonly supportsInterrupt: boolean;
   readonly supportsImages: boolean;
   readonly planSupported: boolean;
   readonly busy: boolean;
@@ -38,6 +45,7 @@ export interface GlowingDeckProps {
   readonly draft: ChatDraft;
   readonly onDraft: (update: (draft: ChatDraft) => ChatDraft) => void;
   readonly onSend: (send: ComposerSend) => void;
+  readonly onInterrupt: () => void;
   readonly onLocalCommand: (command: LocalCommand) => void;
   readonly onAddFiles: (files: readonly File[]) => void;
   readonly onRemoveAttachment: (localId: string) => void;
@@ -51,8 +59,9 @@ export interface GlowingDeckProps {
   readonly controls: ReactNode;
 }
 
-const sendIcons: Record<SendMode, ReactNode> = {
+const sendIcons: Record<ComposerActionMode, ReactNode> = {
   send: <ArrowUp size={14} strokeWidth={2.2} />,
+  stop: <Square size={11} fill="currentColor" strokeWidth={0} />,
   steer: <CornerDownRight size={14} strokeWidth={2.1} />,
   queue: <ListPlus size={14} strokeWidth={2.1} />,
   skip: <SkipForward size={14} strokeWidth={2.1} />,
@@ -97,7 +106,24 @@ const slashToken = (text: string): string | null => /(?:^|\s)(\/\S*)$/.exec(text
  */
 export function GlowingDeck(props: GlowingDeckProps) {
   const { draft, onDraft, harnessName } = props;
+  const wrapRef = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+
+  // Keep `--chat-deck-h` in sync with the deck's live height so downward popovers in the centered
+  // empty state bound their max-height to the exact space left below the deck.
+  useEffect(() => {
+    const node = wrapRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const sync = (height: number) => {
+      node.style.setProperty('--chat-deck-h', `${Math.ceil(height)}px`);
+    };
+    sync(node.getBoundingClientRect().height);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) sync(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const modHeld = useModifierHeld();
   const assetUrl = useRuntimeAssetUrl();
   const mode = sendMode({
@@ -106,17 +132,25 @@ export function GlowingDeck(props: GlowingDeckProps) {
     supportsSteer: props.supportsSteer,
     queueHeld: modHeld,
   });
+  const buttonMode = composerActionMode({
+    waiting: props.waiting,
+    busy: props.busy,
+    supportsSteer: props.supportsSteer,
+    supportsInterrupt: props.supportsInterrupt,
+    draftEmpty: isDraftEmpty(draft),
+    queueHeld: modHeld,
+  });
   const block = draftSendBlock(draft);
   const blockedReason =
-    block === null
+    buttonMode === 'stop' || block === null
       ? null
       : block.kind === 'uploading'
         ? composerCopy.send.waitingForUpload
         : composerCopy.send.removeToSend(block.filename);
-  const queueOnly = props.busy && !props.supportsSteer && mode === 'queue';
+  const queueOnly = props.busy && !props.supportsSteer && buttonMode === 'queue';
   const tip =
     blockedReason ??
-    (queueOnly ? composerCopy.send.queueOnly(harnessName) : composerCopy.send[mode].tip);
+    (queueOnly ? composerCopy.send.queueOnly(harnessName) : composerCopy.send[buttonMode].tip);
 
   const placeholder =
     props.waiting === 'approval'
@@ -202,7 +236,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
   };
 
   return (
-    <div className="deck-wrap">
+    <div ref={wrapRef} className="deck-wrap">
       {options.length > 0 ? (
         <div className="slash-pop open" role="listbox">
           {options.map((option) => (
@@ -303,12 +337,18 @@ export function GlowingDeck(props: GlowingDeckProps) {
               <button
                 type="button"
                 className="send-icon-btn"
-                data-mode={mode}
+                data-mode={buttonMode}
                 data-blocked={blockedReason !== null ? 'true' : undefined}
-                aria-label={composerCopy.send[mode].label}
-                onClick={(event) => send(event.metaKey || event.ctrlKey || modHeld)}
+                aria-label={composerCopy.send[buttonMode].label}
+                onClick={(event) => {
+                  if (buttonMode === 'stop') {
+                    props.onInterrupt?.();
+                    return;
+                  }
+                  send(event.metaKey || event.ctrlKey || modHeld);
+                }}
               >
-                {sendIcons[mode]}
+                {sendIcons[buttonMode]}
               </button>
             </Tooltip>
           </div>

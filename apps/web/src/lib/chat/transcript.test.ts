@@ -6,11 +6,15 @@ import type { LiveSdkObservationWire } from '@isagi/shared/contracts';
 import { foldObservation, initialChatState, type ChatState } from './reducer.js';
 import { prompt, snapshot, text, toolCall, toolResult } from './test-support.js';
 import {
+  activeChecklist,
   conveyorWindow,
+  dockedChecklist,
   entryItems,
   formatDuration,
+  isChatEmpty,
   presentCategories,
   threadItems,
+  transcriptActivity,
   transcriptItems,
   type ToolRunGroupItem,
 } from './transcript.js';
@@ -47,7 +51,7 @@ describe('transcriptItems', () => {
     assert.deepEqual(presentCategories(group!), ['explore', 'write']);
   });
 
-  test("Codex's plan item keeps its lines and folds into a plan card; other statuses stay notes", () => {
+  test("Codex's plan item folds into a plan card; checklists dock and other statuses stay notes", () => {
     const plan =
       '# Tiny Bash Greeting Script\n\n## Summary\nCreate a small `greet.sh`.\n\n## Implementation Changes\n- Add `greet.sh`.';
     const state = fold(
@@ -55,7 +59,15 @@ describe('transcriptItems', () => {
         history: [
           prompt('plan it', 'p1'),
           { _tag: 'status', parentToolUseId: null, text: plan },
-          { _tag: 'status', parentToolUseId: null, text: '[pending] Add greet.sh\n[pending] Test' },
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [
+              { state: 'pending', title: 'Add greet.sh' },
+              { state: 'pending', title: 'Test' },
+            ],
+          },
+          { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
         ],
       }),
     );
@@ -68,6 +80,10 @@ describe('transcriptItems', () => {
         '## Summary\nCreate a small `greet.sh`.\n\n## Implementation Changes\n- Add `greet.sh`.',
     });
     assert.equal(note?.kind, 'status');
+    assert.deepEqual(activeChecklist(state), [
+      { state: 'pending', title: 'Add greet.sh' },
+      { state: 'pending', title: 'Test' },
+    ]);
   });
 
   test('the last group runs while the turn is busy, until a reply streams', () => {
@@ -152,6 +168,112 @@ describe('transcriptItems', () => {
     assert.deepEqual(
       transcriptItems(state).map((item) => item.kind),
       ['tools', 'extra', 'tools'],
+    );
+  });
+
+  test('a toolCall promoted later by SpawnUpserted renders as a clickable spawn row', () => {
+    const before = fold(
+      snapshot({ busy: true, history: [prompt('run'), toolCall('cmd-1', 'cmd')] }),
+    );
+    assert.deepEqual(
+      transcriptItems(before).map((item) => item.kind),
+      ['user', 'tools'],
+    );
+    const after = foldObservation(before, {
+      _tag: 'SpawnUpserted',
+      spawn: {
+        id: 'cmd-1',
+        kind: 'shell',
+        title: 'Full workspace check',
+        subtitle: 'pnpm check',
+        status: 'running',
+        parentToolUseId: null,
+        toolUseId: 'cmd-1',
+        startedAt: 1,
+        endedAt: null,
+        canReply: false,
+        canStop: false,
+        outputTail: '',
+      },
+    });
+    assert.deepEqual(
+      transcriptItems(after).map((item) => item.kind),
+      ['user', 'spawn'],
+    );
+  });
+
+  test('dropped tool calls from an earlier turn never stay running or hijack transcriptActivity', () => {
+    const state = fold(
+      snapshot({
+        busy: true,
+        history: [
+          prompt('First turn'),
+          toolCall('stale-cmd', 'cmd'),
+          { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+          prompt('Second turn'),
+        ],
+      }),
+    );
+    const items = transcriptItems(state);
+    const staleGroup = items.find((item): item is ToolRunGroupItem => item.kind === 'tools');
+    assert.ok(staleGroup);
+    assert.equal(staleGroup.settled, true);
+    assert.equal(staleGroup.runningRow, null);
+    assert.equal(staleGroup.rows[0]?.status, 'unfinished');
+    assert.deepEqual(transcriptActivity(state.session!, items), { kind: 'thinking', since: null });
+  });
+
+  test('dockedChecklist and isChatEmpty encode composer strip and empty-stage policy', () => {
+    const completed = fold(
+      snapshot({
+        busy: false,
+        history: [
+          prompt('Do it'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'done', title: 'Done step' }],
+          },
+        ],
+      }),
+    );
+    assert.notEqual(activeChecklist(completed), null);
+    assert.equal(dockedChecklist(completed, 0), null);
+
+    const activeIdle = fold(
+      snapshot({
+        busy: false,
+        history: [
+          prompt('Do it'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Halfway' }],
+          },
+        ],
+      }),
+    );
+    assert.equal(dockedChecklist(activeIdle, 0)?.length, 1);
+    assert.equal(dockedChecklist(activeIdle, 1), null);
+
+    const empty = fold(snapshot({ busy: false, history: [] }));
+    assert.equal(
+      isChatEmpty({
+        session: empty.session,
+        transcriptLength: 0,
+        checklist: null,
+        outboxLength: 0,
+      }),
+      true,
+    );
+    assert.equal(
+      isChatEmpty({
+        session: empty.session,
+        transcriptLength: 0,
+        checklist: null,
+        outboxLength: 1,
+      }),
+      false,
     );
   });
 

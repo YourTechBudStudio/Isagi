@@ -30,6 +30,7 @@ import {
 import type { ChatState } from '../../lib/chat/reducer.js';
 import {
   apiErrorCode,
+  interruptGui,
   messageGuiSubagent,
   readWorkflowAgentTranscript,
   respondGui,
@@ -50,13 +51,14 @@ export interface GuiSession {
   readonly draft: ChatDraft;
   readonly outbox: readonly OutboxItem[];
   /** The last settings refusal, shown until the next pick. */
-  readonly settingsError: string | null;
+  readonly controlError: string | null;
   readonly updateDraft: (update: (draft: ChatDraft) => ChatDraft) => void;
   readonly send: (send: ComposerSend) => void;
   readonly keepAsDraft: (id: string) => void;
   readonly addFiles: (files: readonly File[]) => void;
   readonly removeAttachment: (localId: string) => void;
   readonly localCard: (card: 'usage' | 'context') => void;
+  readonly interrupt: () => void;
   readonly updateSettings: (input: UpdateGuiSettingsInput) => void;
   readonly reconnect: () => void;
   readonly retryNow: () => void;
@@ -80,7 +82,7 @@ export interface GuiSession {
  */
 export function useGuiSession(agentSessionId: number, projection: GuiProjection): GuiSession {
   const registry = useRegistry();
-  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
   const draft = useAtomValue(chatDraftAtom(agentSessionId));
   const outbox = useAtomValue(chatOutboxAtom(agentSessionId));
 
@@ -226,12 +228,24 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     [registry, agentSessionId],
   );
 
+  const interruptingRef = useRef(false);
+  const interrupt = useCallback(() => {
+    if (interruptingRef.current) return;
+    interruptingRef.current = true;
+    setControlError(null);
+    runApp(registry, interruptGui(agentSessionId))
+      .catch((error: unknown) => setControlError(formatRuntimeError(error)))
+      .finally(() => {
+        interruptingRef.current = false;
+      });
+  }, [registry, agentSessionId]);
+
   const settings = useCallback(
     (input: UpdateGuiSettingsInput) => {
-      setSettingsError(null);
+      setControlError(null);
       // The pills move on `SettingsChanged`; a refusal arrives as an error here or a `Notice`.
       runApp(registry, updateGuiSettings(agentSessionId, input)).catch((error: unknown) =>
-        setSettingsError(formatRuntimeError(error)),
+        setControlError(formatRuntimeError(error)),
       );
     },
     [registry, agentSessionId],
@@ -262,13 +276,14 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     chat: view.chat,
     draft,
     outbox,
-    settingsError,
+    controlError,
     updateDraft: editDraft,
     send,
     keepAsDraft: keep,
     addFiles,
     removeAttachment,
     localCard: driver.localCard,
+    interrupt,
     updateSettings: settings,
     reconnect: driver.reconnect,
     retryNow: driver.retryNow,

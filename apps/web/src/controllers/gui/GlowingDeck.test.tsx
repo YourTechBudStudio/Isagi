@@ -15,6 +15,7 @@ const render = (overrides: Partial<GlowingDeckProps> = {}) =>
       harnessName="Claude"
       skills={[]}
       supportsSteer
+      supportsInterrupt={false}
       supportsImages
       planSupported
       busy={false}
@@ -23,6 +24,7 @@ const render = (overrides: Partial<GlowingDeckProps> = {}) =>
       draft={emptyDraft}
       onDraft={noop}
       onSend={noop}
+      onInterrupt={noop}
       onLocalCommand={noop}
       onAddFiles={noop}
       onRemoveAttachment={noop}
@@ -90,5 +92,22 @@ describe('GlowingDeck', () => {
   test('the sweep ring fires only after the first tool call', () => {
     assert.doesNotMatch(render(), /ring-sweep fire/);
     assert.match(render({ sweep: 2 }), /ring-sweep fire/);
+  });
+
+  test('busy with an empty draft shows Stop; typing switches to Steer', () => {
+    const busyEmpty = render({ busy: true, supportsInterrupt: true, onInterrupt: noop });
+    assert.match(busyEmpty, /data-mode="stop"/);
+    assert.match(busyEmpty, /aria-label="Stop agent"/);
+
+    const busyTyped = render({
+      busy: true,
+      supportsInterrupt: true,
+      onInterrupt: noop,
+      draft: { ...emptyDraft, text: 'wait' },
+    });
+    assert.match(busyTyped, /data-mode="steer"/);
+
+    const noInterrupt = render({ busy: true, supportsInterrupt: false, onInterrupt: noop });
+    assert.match(noInterrupt, /data-mode="steer"/);
   });
 });

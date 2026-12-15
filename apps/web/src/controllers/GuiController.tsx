@@ -11,6 +11,7 @@ import {
   type GuiPaneScreenKind,
 } from '../lib/chat/lifecycle.js';
 import type { ChatState } from '../lib/chat/reducer.js';
+import { dockedChecklist, isChatEmpty, transcriptItems } from '../lib/chat/transcript.js';
 import { useChatVerbosity } from '../lib/client-settings/queries.js';
 import {
   interactionOrigin,
@@ -28,6 +29,7 @@ import { useAgentPaneLeadingActions } from '../routes/workspace/agentPaneActions
 import { PaneFrame } from '../routes/workspace/PaneFrame.js';
 import { usePaneChromeActions } from '../routes/workspace/usePaneChromeActions.js';
 import { usePaneMenu } from '../routes/workspace/usePaneMenu.js';
+import { ChatEmptyStage } from './gui/ChatEmptyStage.js';
 import { ComposerControls } from './gui/ComposerControls.js';
 import { GlowingDeck } from './gui/GlowingDeck.js';
 import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
@@ -39,7 +41,9 @@ import { RightSidebar } from './gui/RightSidebar.js';
 import { buildModeOption, shelfKeyboardHome } from './gui/shelf-model.js';
 import { useSidebarResize } from './gui/sidebar-resize.js';
 import { SpawnRow } from './gui/SpawnRow.js';
+import { TodoStrip } from './gui/TodoStrip.js';
 import { TranscriptStream } from './gui/TranscriptStream.js';
+import { useEmptyStageMotion } from './gui/useEmptyStageMotion.js';
 import { useGuiActivity } from './gui/useGuiActivity.js';
 import { useGuiSession } from './gui/useGuiSession.js';
 import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
@@ -152,6 +156,11 @@ export function GuiController({
   const harnessName = harnessLabel(agentSession.harness);
   const screen = paneScreenFor(session.lifecycle);
   const chatSession = session.chat.session;
+  const transcript = useMemo(() => transcriptItems(session.chat), [session.chat]);
+  const shownChecklist = useMemo(
+    () => dockedChecklist(session.chat, session.outbox.length),
+    [session.chat, session.outbox.length],
+  );
   const answer = useInteractionAnswer(
     chatSession?.activeInteraction?.requestId ?? null,
     session.respond,
@@ -163,11 +172,22 @@ export function GuiController({
     narrow,
     focused,
     paneRef: shellRef,
+    onInterrupt: session.interrupt,
   });
   const sidebar = useSidebarResize(splitRef);
   // A snapshot must land before the chat draws; until then, a quiet screen of the right kind.
   const shown: GuiPaneScreenKind | 'blank' | null =
     screen === null && chatSession === null ? 'blank' : screen;
+  const liveChatMounted = shown === null && chatSession !== null;
+  const isEmpty =
+    liveChatMounted &&
+    isChatEmpty({
+      session: chatSession,
+      transcriptLength: transcript.length,
+      checklist: shownChecklist,
+      outboxLength: session.outbox.length,
+    });
+  const emptyMotion = useEmptyStageMotion(isEmpty, liveChatMounted);
   const attention: AttentionState =
     shown === null || shown === 'blank' ? runtimeAttention : paneScreenAttention(shown);
   const statusLabel =
@@ -203,6 +223,31 @@ export function GuiController({
   useEffect(() => {
     if (session.lifecycle.phase !== 'faulted') setScreenPending(null);
   }, [session.lifecycle.phase]);
+
+  const approvedPlan =
+    chatSession !== null &&
+    chatSession.approvedPlan !== null &&
+    chatSession.activeInteraction?.kind !== 'plan'
+      ? chatSession.approvedPlan
+      : null;
+  const deckStrip =
+    chatSession !== null && (approvedPlan !== null || shownChecklist !== null) ? (
+      <div className="deck-strip-stack">
+        {approvedPlan !== null ? (
+          <PlanStrip
+            key={approvedPlan.version}
+            harnessName={harnessName}
+            title={approvedPlan.title}
+            modeLabel={buildModeOption(chatSession.capabilities, approvedPlan.buildMode).label}
+            version={approvedPlan.version}
+            session={chatSession}
+            tiered={shownChecklist !== null}
+            onOpen={activity.openApprovedPlan}
+          />
+        ) : null}
+        {shownChecklist !== null ? <TodoStrip steps={shownChecklist} /> : null}
+      </div>
+    ) : null;
 
   const rootData = {
     'data-verbosity': verbosity,
@@ -245,7 +290,11 @@ export function GuiController({
               : 'closed'
           }
         >
-          <div className="chat-body">
+          <div
+            className="chat-body"
+            data-empty={isEmpty ? 'true' : 'false'}
+            data-docking={emptyMotion.docking ? 'true' : undefined}
+          >
             {shown === 'blank' ? null : shown !== null ? (
               <GuiPaneScreen
                 key={shown}
@@ -281,10 +330,19 @@ export function GuiController({
                   onToggle={activity.setOverviewOpen}
                   onOpenSpawn={activity.openSpawn}
                 />
+                {emptyMotion.showEmptyStage ? (
+                  <ChatEmptyStage
+                    harnessName={harnessName}
+                    tool={paneToolIconId(pane.session)}
+                    seed={agentSession.id}
+                    visible={isEmpty}
+                  />
+                ) : null}
                 <div ref={scroll} className="chat-scroll" onScroll={onScroll}>
                   <div className="measure">
                     <TranscriptStream
                       state={session.chat}
+                      items={transcript}
                       harness={agentSession.harness}
                       harnessName={harnessName}
                       outbox={session.outbox}
@@ -297,10 +355,10 @@ export function GuiController({
                         />
                       )}
                     />
-                    {session.settingsError !== null ? (
+                    {session.controlError !== null ? (
                       <div className="gutter note-row" role="alert">
                         <span className="g-dot note-warn">!</span>
-                        <span className="note-text note-warn">{session.settingsError}</span>
+                        <span className="note-text note-warn">{session.controlError}</span>
                       </div>
                     ) : null}
                   </div>
@@ -309,6 +367,7 @@ export function GuiController({
                   harnessName={harnessName}
                   skills={chatSession.capabilities.skills}
                   supportsSteer={chatSession.capabilities.supportsSteer}
+                  supportsInterrupt={chatSession.capabilities.supportsInterrupt}
                   supportsImages={chatSession.capabilities.supportsImages}
                   planSupported={chatSession.capabilities.plan.supported}
                   busy={chatSession.busy}
@@ -317,6 +376,7 @@ export function GuiController({
                   draft={session.draft}
                   onDraft={session.updateDraft}
                   onSend={session.send}
+                  onInterrupt={session.interrupt}
                   onLocalCommand={(command) => {
                     if (command === 'plan') {
                       const settings = chatSession.settings;
@@ -337,25 +397,7 @@ export function GuiController({
                       onRequestChanges={activity.focusComposer}
                     />
                   }
-                  strip={
-                    chatSession.approvedPlan !== null &&
-                    chatSession.activeInteraction?.kind !== 'plan' ? (
-                      <PlanStrip
-                        key={chatSession.approvedPlan.version}
-                        harnessName={harnessName}
-                        title={chatSession.approvedPlan.title}
-                        modeLabel={
-                          buildModeOption(
-                            chatSession.capabilities,
-                            chatSession.approvedPlan.buildMode,
-                          ).label
-                        }
-                        version={chatSession.approvedPlan.version}
-                        session={chatSession}
-                        onOpen={activity.openApprovedPlan}
-                      />
-                    ) : null
-                  }
+                  strip={deckStrip}
                   controls={
                     <ComposerControls
                       harnessName={harnessName}

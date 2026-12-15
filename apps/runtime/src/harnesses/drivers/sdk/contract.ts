@@ -13,6 +13,8 @@ import type {
   ApprovalOptionWire,
   ApprovedPlanWire,
   AttachmentRefWire,
+  ChecklistStepStateWire,
+  ChecklistStepWire,
   DynamicWorkflowStateWire,
   HarnessCapabilitiesWire,
   InteractionResponseWire,
@@ -56,6 +58,8 @@ export type PromptDeliveryMode = PromptDeliveryModeWire;
 export type ToolCategory = ToolCategoryWire;
 export type ToolResultDetail = ToolResultDetailWire;
 export type LiveSdkTurnOutcome = LiveSdkTurnOutcomeWire;
+export type ChecklistStepState = ChecklistStepStateWire;
+export type ChecklistStep = ChecklistStepWire;
 export type SpawnKind = SpawnKindWire;
 export type SpawnStatus = SpawnStatusWire;
 export type WorkflowViewTab = WorkflowViewTabWire;

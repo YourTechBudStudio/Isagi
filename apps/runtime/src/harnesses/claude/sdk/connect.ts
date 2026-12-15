@@ -37,6 +37,7 @@ import {
   type ResolvedAttachment,
   type SessionContextUsage,
 } from '../../drivers/sdk/index.js';
+import type { ClaudeTaskTracker } from './tasks.js';
 import type { TrackedToolCallMeta } from './transcript.js';
 import { step, type TrackerInput, type TurnState } from './turn.js';
 
@@ -403,6 +404,7 @@ const graceDelay = '1 second';
 export interface RunTrackerHooks {
   readonly onFrame?: (frame: SDKMessage) => Effect.Effect<readonly LiveSdkEvent[]>;
   readonly toolMeta?: Map<string, TrackedToolCallMeta>;
+  readonly tasks?: ClaudeTaskTracker;
   readonly wasInterrupted?: () => boolean;
 }
 
@@ -432,6 +434,7 @@ export const runTracker = (
           if (input._tag === 'Ended') return yield* Queue.fail(events, input.fault);
           const [next, outputs] = step(state, input, {
             ...(hooks?.toolMeta ? { toolMeta: hooks.toolMeta } : {}),
+            ...(hooks?.tasks ? { tasks: hooks.tasks } : {}),
             ...(hooks?.wasInterrupted ? { wasInterrupted: hooks.wasInterrupted() } : {}),
           });
           for (const output of outputs) {

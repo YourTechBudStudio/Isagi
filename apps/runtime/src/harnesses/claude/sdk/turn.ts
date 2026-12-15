@@ -9,6 +9,7 @@ import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 
 import type { LiveSdkEvent, SpawnRecord } from '../../drivers/sdk/index.js';
 import { faultOf, type RateLimit } from './failure.js';
+import type { ClaudeTaskTracker } from './tasks.js';
 import { frameEntries, type TrackedToolCallMeta } from './transcript.js';
 
 export interface TurnState {
@@ -151,6 +152,7 @@ const onFrame = (state: TurnState, frame: SDKMessage): Step => {
 
 export interface StepOptions {
   readonly toolMeta?: Map<string, TrackedToolCallMeta>;
+  readonly tasks?: ClaudeTaskTracker;
   readonly wasInterrupted?: boolean;
   readonly nowMs?: number;
 }
@@ -174,6 +176,7 @@ export const step = (state: TurnState, input: TrackerInput, options?: StepOption
   const spawns: SpawnRecord[] = [];
   const found = frameEntries(frame, state.rateLimit, {
     ...(options?.toolMeta ? { toolMeta: options.toolMeta } : {}),
+    ...(options?.tasks ? { tasks: options.tasks } : {}),
     spawns,
     ...(options?.wasInterrupted !== undefined ? { wasInterrupted: options.wasInterrupted } : {}),
     ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),

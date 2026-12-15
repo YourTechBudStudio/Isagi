@@ -9,8 +9,10 @@ import { basename } from 'node:path';
 import {
   classifyToolCall,
   extractToolResultDetail,
+  normalizeChecklistStepState,
   oneThinkingPerStretch,
   summarizeToolCall,
+  type ChecklistStep,
   type LiveSdkEntry,
   type LiveSdkTurnOutcome,
   type SpawnRecord,
@@ -331,14 +333,25 @@ export function completedEntries(
   }
 }
 
-export const planStatus = (
+export const planChecklistEntries = (
   explanation: string | undefined,
   plan: ReadonlyArray<{ readonly step: string; readonly status: string }>,
-): string =>
-  [
-    ...(explanation ? [explanation] : []),
-    ...plan.map(({ step, status }) => `[${status}] ${step}`),
-  ].join('\n');
+  parentToolUseId: string | null,
+): ReadonlyArray<NonPromptEntry> => {
+  if (plan.length === 0) return [];
+  const trimmed = explanation?.trim();
+  return [
+    {
+      _tag: 'checklist',
+      parentToolUseId,
+      steps: plan.map(({ step, status }): ChecklistStep => ({
+        state: normalizeChecklistStepState(status),
+        title: step,
+      })),
+      ...(trimmed && trimmed.length > 0 ? { explanation: trimmed } : {}),
+    },
+  ];
+};
 
 export const turnEnd = (
   status: string,

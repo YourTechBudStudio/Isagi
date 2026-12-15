@@ -7,6 +7,8 @@
  */
 import type {
   AttachmentRefWire,
+  ChecklistStepStateWire,
+  ChecklistStepWire,
   GuiModifier,
   LiveSdkEntryWire,
   LiveSdkTurnOutcomeWire,
@@ -16,7 +18,12 @@ import type {
 } from '@isagi/shared/contracts';
 
 import { planDocumentHeading } from './plan-document.js';
-import { mainStreamingText, type ChatState, type TranscriptExtra } from './reducer.js';
+import {
+  mainStreamingText,
+  type ChatSession,
+  type ChatState,
+  type TranscriptExtra,
+} from './reducer.js';
 
 /** The odometer's categories, always in workflow order. */
 export const toolCategoryOrder: readonly ToolCategoryWire[] = ['explore', 'write', 'cmd'];
@@ -34,7 +41,7 @@ export interface ToolRowItem {
   readonly inputTruncated: boolean;
   readonly startedAt: number | null;
   readonly finishedAt: number | null;
-  readonly status: 'running' | 'ok' | 'error';
+  readonly status: 'running' | 'ok' | 'error' | 'unfinished';
   readonly result: {
     readonly content: string;
     readonly truncated: boolean;
@@ -55,6 +62,8 @@ export interface ToolRunGroupItem {
   readonly errorCount: number;
   readonly startedAt: number | null;
   readonly finishedAt: number | null;
+  /** The newest row still running in this group, propagated upward so callers never re-scan `rows`. */
+  readonly runningRow: ToolRowItem | null;
 }
 
 export type TranscriptItem =
@@ -81,6 +90,11 @@ export type TranscriptItem =
       readonly streaming: boolean;
     }
   | { readonly kind: 'status'; readonly key: string; readonly text: string }
+  | {
+      readonly kind: 'checklist';
+      readonly key: string;
+      readonly steps: readonly ChecklistStepWire[];
+    }
   /** A plan the agent wrote into its transcript (Codex's plan item), drawn as a folded card. */
   | {
       readonly kind: 'plan';
@@ -115,6 +129,10 @@ interface OpenGroup {
 export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
   const session = state.session;
   if (session === null) return [];
+  const spawnByToolUseId = new Map<string, string>();
+  for (const spawn of session.spawns) {
+    if (spawn.toolUseId !== undefined) spawnByToolUseId.set(spawn.toolUseId, spawn.id);
+  }
   return buildItems({
     history: session.history,
     parent: null,
@@ -122,6 +140,7 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
     streaming: mainStreamingText(state),
     toolOutput: state.toolOutput,
     busy: session.busy,
+    spawnByToolUseId,
   });
 }
 
@@ -172,6 +191,7 @@ function buildItems({
   streaming,
   toolOutput,
   busy,
+  spawnByToolUseId,
 }: {
   readonly history: readonly LiveSdkEntryWire[];
   /** The thread drawn: the main thread (`null`), one parent tool use, or every entry. */
@@ -180,6 +200,8 @@ function buildItems({
   readonly streaming: string | null;
   readonly toolOutput: ChatState['toolOutput'];
   readonly busy: boolean;
+  /** Explicit `toolUseId -> spawn.id` map for tool calls promoted dynamically (e.g. background shells). */
+  readonly spawnByToolUseId?: ReadonlyMap<string, string> | undefined;
 }): readonly TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const extrasByAnchor = new Map<number, TranscriptExtra[]>();
@@ -189,9 +211,14 @@ function buildItems({
     extrasByAnchor.set(anchor, list);
   }
   const resultsById = new Map<string, Extract<LiveSdkEntryWire, { _tag: 'toolResult' }>>();
-  for (const entry of history) {
+  let lastTurnBoundary = -1;
+  history.forEach((entry, index) => {
     if (entry._tag === 'toolResult') resultsById.set(entry.toolUseId, entry);
-  }
+    if (parent !== 'any' && entry.parentToolUseId !== parent) return;
+    if ((entry._tag === 'prompt' && !entry.isMeta) || entry._tag === 'turnEnd') {
+      lastTurnBoundary = index;
+    }
+  });
 
   let group: OpenGroup | null = null;
   const closeGroup = (settled: boolean) => {
@@ -225,12 +252,16 @@ function buildItems({
         });
         return;
       case 'toolCall': {
-        if (entry.spawnId !== undefined) {
+        const spawnId = entry.spawnId ?? spawnByToolUseId?.get(entry.toolUseId);
+        if (spawnId !== undefined) {
           closeGroup(true);
-          items.push({ kind: 'spawn', key, spawnId: entry.spawnId, toolUseId: entry.toolUseId });
+          items.push({ kind: 'spawn', key, spawnId, toolUseId: entry.toolUseId });
           return;
         }
         const result = resultsById.get(entry.toolUseId);
+        // Only an unanswered call in the active turn is still running; calls dropped in earlier or
+        // settled turns will never receive a result.
+        const stillRunning = result === undefined && busy && index > lastTurnBoundary;
         const row: ToolRowItem = {
           toolUseId: entry.toolUseId,
           name: entry.name,
@@ -240,7 +271,14 @@ function buildItems({
           inputTruncated: entry.truncated,
           startedAt: entry.startedAt ?? null,
           finishedAt: result?.finishedAt ?? null,
-          status: result === undefined ? 'running' : result.isError ? 'error' : 'ok',
+          status:
+            result === undefined
+              ? stillRunning
+                ? 'running'
+                : 'unfinished'
+              : result.isError
+                ? 'error'
+                : 'ok',
           result:
             result === undefined
               ? null
@@ -249,7 +287,7 @@ function buildItems({
                   truncated: result.truncated,
                   detail: result.detail ?? null,
                 },
-          liveOutput: result === undefined ? (toolOutput[entry.toolUseId] ?? null) : null,
+          liveOutput: stillRunning ? (toolOutput[entry.toolUseId] ?? null) : null,
         };
         group ??= { key, rows: [] };
         group.rows.push(row);
@@ -263,6 +301,13 @@ function buildItems({
         if (entry.text.trim().length === 0) return;
         closeGroup(true);
         items.push({ kind: 'reply', key, text: entry.text, streaming: false });
+        return;
+      case 'checklist':
+        // Main-thread checklists dock onto the composer (`activeChecklist`) instead of repeating
+        // inline in the transcript; keep them out of the stream and don't split a tool run.
+        if (parent === null) return;
+        closeGroup(true);
+        if (entry.steps.length > 0) items.push({ kind: 'checklist', key, steps: entry.steps });
         return;
       case 'status': {
         closeGroup(true);
@@ -330,7 +375,56 @@ function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupIte
     errorCount,
     startedAt,
     finishedAt,
+    runningRow: running,
   };
+}
+
+export type TranscriptActivity =
+  | { readonly kind: 'thinking'; readonly since: number | null }
+  | { readonly kind: 'background'; readonly title: string | null; readonly count: number }
+  | { readonly kind: 'tool'; readonly summary: string };
+
+/**
+ * What the bottom status line of a busy transcript should report, derived once from session state
+ * and the rendered items: explicit thinking, running background work, a still-running command
+ * sitting above a later reply, or model thinking between finished tools and the next block.
+ */
+export function transcriptActivity(
+  session: ChatSession,
+  items: readonly TranscriptItem[],
+): TranscriptActivity | null {
+  if (session.thinkingStartedAt !== null) {
+    return { kind: 'thinking', since: session.thinkingStartedAt };
+  }
+  if (!session.busy || session.activeInteraction !== null) return null;
+  const last = items.at(-1);
+  if (last?.kind === 'reply' && last.streaming) return null;
+
+  const runningSpawns = session.spawns.filter((spawn) => spawn.status === 'running');
+  const backgroundCount = Math.max(runningSpawns.length, session.backgroundTasks);
+  if (backgroundCount > 0) {
+    return {
+      kind: 'background',
+      title: runningSpawns.length === 1 ? runningSpawns[0]!.title : null,
+      count: backgroundCount,
+    };
+  }
+
+  let lastUserIndex = -1;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i]?.kind === 'user') {
+      lastUserIndex = i;
+      break;
+    }
+  }
+  for (let i = items.length - 2; i > lastUserIndex; i -= 1) {
+    const item = items[i];
+    if (item?.kind === 'tools' && item.runningRow !== null) {
+      return { kind: 'tool', summary: item.runningRow.summary };
+    }
+  }
+  if (last?.kind === 'tools' && last.runningRow !== null) return null;
+  return { kind: 'thinking', since: null };
 }
 
 /** The categories a group's odometer shows: those with calls, in workflow order. */
@@ -350,4 +444,90 @@ export function formatDuration(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   const seconds = Math.round((ms % 60_000) / 1000);
   return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+}
+
+export type StatusStepState = ChecklistStepStateWire;
+export type StatusStep = ChecklistStepWire;
+
+/** True when every step finished cleanly (at least one `done`, none `in_progress`, `pending`, or `failed`). */
+export function isChecklistComplete(steps: readonly StatusStep[]): boolean {
+  let hasDone = false;
+  for (const step of steps) {
+    if (step.state === 'done') {
+      hasDone = true;
+    } else if (step.state !== 'skipped') {
+      return false;
+    }
+  }
+  return hasDone;
+}
+
+/** Leading status glyph for a checklist summary (`TodoStrip` tag and inline `StepList` gutter dot). */
+export function checklistGlyph(steps: readonly StatusStep[]): '!' | '✓' | '●' | '◦' {
+  if (steps.some((step) => step.state === 'failed')) return '!';
+  if (isChecklistComplete(steps)) return '✓';
+  if (steps.some((step) => step.state === 'in_progress')) return '●';
+  return '◦';
+}
+
+/**
+ * The latest main-thread task checklist from the current turn (after the last non-meta user prompt),
+ * docked above the composer. Returns `null` once a newer prompt starts without new task updates.
+ */
+export function activeChecklist(state: ChatState): readonly StatusStep[] | null {
+  const session = state.session;
+  if (session === null) return null;
+  let latest: readonly StatusStep[] | null = null;
+  for (const entry of session.history) {
+    if (entry.parentToolUseId !== null) continue;
+    if (entry._tag === 'prompt' && !entry.isMeta) {
+      latest = null;
+      continue;
+    }
+    if (entry._tag === 'checklist' && entry.steps.length > 0) {
+      latest = entry.steps;
+    }
+  }
+  return latest;
+}
+
+/**
+ * The checklist to dock above the composer right now: hidden while a new prompt is queued on an
+ * idle session, and cleared once the turn that completed all its steps finishes.
+ */
+export function dockedChecklist(
+  state: ChatState,
+  outboxLength: number,
+): readonly StatusStep[] | null {
+  const steps = activeChecklist(state);
+  if (steps === null) return null;
+  const busy = state.session?.busy === true;
+  if (!busy && (outboxLength > 0 || isChecklistComplete(steps))) return null;
+  return steps;
+}
+
+/**
+ * Whether a live GUI chat pane should render its centered starter stage instead of a transcript.
+ * Transient control errors (such as a failed settings change or interrupt) do not alter emptiness.
+ */
+export function isChatEmpty({
+  session,
+  transcriptLength,
+  checklist,
+  outboxLength,
+}: {
+  readonly session: ChatSession | null;
+  readonly transcriptLength: number;
+  readonly checklist: readonly StatusStep[] | null;
+  readonly outboxLength: number;
+}): boolean {
+  return (
+    session !== null &&
+    transcriptLength === 0 &&
+    checklist === null &&
+    outboxLength === 0 &&
+    session.thinkingStartedAt === null &&
+    session.activeInteraction === null &&
+    session.approvedPlan === null
+  );
 }

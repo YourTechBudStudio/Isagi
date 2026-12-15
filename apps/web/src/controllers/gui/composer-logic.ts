@@ -8,6 +8,9 @@ import { chatScreenCopy } from '../../copy/index.js';
 
 export type SendMode = 'send' | 'steer' | 'queue' | 'skip';
 
+/** The composer's primary action button: `stop` when busy with an empty draft, else a send mode. */
+export type ComposerActionMode = SendMode | 'stop';
+
 /** A pending approval, question or plan the user is being asked about. */
 export type WaitingKind = 'approval' | 'question' | 'plan';
 
@@ -24,6 +27,26 @@ export function sendMode(input: {
   if (input.waiting !== null && input.waiting !== 'plan') return 'skip';
   if (input.busy) return input.queueHeld || !input.supportsSteer ? 'queue' : 'steer';
   return 'send';
+}
+
+export function composerActionMode(input: {
+  readonly waiting: WaitingKind | null;
+  readonly busy: boolean;
+  readonly supportsSteer: boolean;
+  readonly supportsInterrupt: boolean;
+  readonly draftEmpty: boolean;
+  readonly queueHeld: boolean;
+}): ComposerActionMode {
+  if (
+    input.busy &&
+    input.waiting === null &&
+    input.supportsInterrupt &&
+    input.draftEmpty &&
+    !input.queueHeld
+  ) {
+    return 'stop';
+  }
+  return sendMode(input);
 }
 
 /** The wire delivery for a mode; Skip lands in the turn it interrupts, so it steers when it can. */

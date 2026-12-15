@@ -3,13 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 
-import {
-  SkillsUnavailable,
-  type TranscriptEntry,
-} from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Cause, type Duration, Effect, Schema } from 'effect';
 
-import type { LiveSdkEvent } from './contract.js';
+import type { ChecklistStepState, LiveSdkEntry, LiveSdkEvent } from './contract.js';
 
 /** The cap on a tool call's input JSON and a tool result's text in Fluidcast & sdk-events.jsonl, in characters. */
 export const maxContentLength = 4000;
@@ -68,16 +65,33 @@ export function writeJsonFileAtomically(path: string, value: unknown): void {
   }
 }
 
+/** Normalizes harness-specific step status strings into the shared checklist state union. */
+export function normalizeChecklistStepState(raw: string | undefined): ChecklistStepState {
+  const value = raw?.trim().toLowerCase();
+  switch (value) {
+    case 'completed':
+    case 'done':
+      return 'done';
+    case 'in_progress':
+    case 'inprogress':
+      return 'in_progress';
+    case 'skipped':
+      return 'skipped';
+    case 'failed':
+      return 'failed';
+    default:
+      return 'pending';
+  }
+}
+
 /**
  * Stored history without repeated thinking markers: drops a `thinking` entry when the previous
  * entry with the same `parentToolUseId` (entries of other parents are skipped) is also `thinking`.
  */
-export const oneThinkingPerStretch = <
-  Entry extends Pick<TranscriptEntry, '_tag' | 'parentToolUseId'>,
->(
+export const oneThinkingPerStretch = <Entry extends Pick<LiveSdkEntry, '_tag' | 'parentToolUseId'>>(
   entries: ReadonlyArray<Entry>,
 ): ReadonlyArray<Entry> => {
-  const last = new Map<string | null, TranscriptEntry['_tag']>();
+  const last = new Map<string | null, LiveSdkEntry['_tag']>();
   return entries.filter((entry) => {
     const repeated = entry._tag === 'thinking' && last.get(entry.parentToolUseId) === 'thinking';
     last.set(entry.parentToolUseId, entry._tag);

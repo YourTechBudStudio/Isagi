@@ -64,6 +64,7 @@ import {
   runTracker,
 } from './connect.js';
 import { claudeSkillOf, listSkillsWith } from './skills.js';
+import { makeClaudeTaskTracker } from './tasks.js';
 import type { TrackedToolCallMeta } from './transcript.js';
 import { initialTurnState } from './turn.js';
 import { ClaudeWorkflowTracker } from './workflow-tracker.js';
@@ -143,13 +144,20 @@ export const claudeWorkerSource = (
 
     const attached =
       options.sessionId === undefined
-        ? { cwd: options.cwd, history: [], spawns: [], workflowMeta: [] }
+        ? {
+            cwd: options.cwd,
+            history: [],
+            spawns: [],
+            workflowMeta: [],
+            tasks: makeClaudeTaskTracker(),
+          }
         : yield* attachWith(store, options.cwd, env)(options.sessionId);
 
     const workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
     const backgroundWork = new ClaudeBackgroundWork();
     for (const spawn of attached.spawns) backgroundWork.register(spawn);
     const toolMeta = new Map<string, TrackedToolCallMeta>();
+    const tasks = attached.tasks;
     for (const entry of attached.history) {
       if (entry._tag === 'toolCall') {
         let rawInput: Record<string, unknown> = {};
@@ -596,6 +604,7 @@ export const claudeWorkerSource = (
             initialTurnState(options.sessionId === undefined),
             {
               toolMeta,
+              tasks,
               wasInterrupted: () => interruptedCurrentTurn,
               onFrame: (frame) =>
                 Effect.gen(function* () {

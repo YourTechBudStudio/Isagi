@@ -117,6 +117,8 @@ const describe = (output: TurnOutput): string => {
         case 'text':
         case 'status':
           return `${entry._tag}@${at}:${entry.text}`;
+        case 'checklist':
+          return `checklist@${at}:${entry.steps.map((s) => `[${s.state}] ${s.title}`).join(',')}`;
         case 'toolCall':
         case 'toolResult':
           return `${entry._tag}@${at}:${entry.toolUseId}`;
@@ -172,7 +174,7 @@ test('a turn: Consumed, whole texts, one thinking marker per stretch, calls, ste
     'text@main:Hello there.',
     'toolCall@main:call_1',
     'toolResult@main:call_1',
-    'status@main:[done] Look',
+    'checklist@main:[done] Look',
     'thinking@main',
     'text@main:Done.',
     'CheckUpstream:1/0>7+0',
@@ -313,7 +315,7 @@ test('background: running non-daemon commands and schedules hold Settled; other 
     `StartSilence:1+${defaultCommandSilenceMs}`,
     'turnEnd:success',
   ]);
-  assert.deepEqual([...state.backgroundCalls].sort(), ['call_cmd', 'call_timer']);
+  assert.deepEqual([...state.backgroundCalls.keys()].sort(), ['call_cmd', 'call_timer']);
   assert.equal(state.open.size, 0);
 
   // The dropped read's late completion is still shown; it changes no count.
@@ -623,4 +625,46 @@ test('a live run_workflow completion updates both spawn.status and workflow.stat
   assert.equal(last.spawn.status, 'completed');
   assert.equal(last.spawn.workflow?.status, 'completed');
   assert.notEqual(last.spawn.workflow?.endedAt, null);
+});
+
+test('a backgrounded execute command promotes to a shell spawn and settles with output or on silence', () => {
+  const promoted = drive([
+    sent('run check'),
+    call('cmd_bg', {
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm check', toolSummary: 'Full workspace check' },
+    }),
+    answered(),
+  ]);
+  const runningUpserts = promoted.outputs.filter((ev) => ev._tag === 'SpawnUpserted');
+  assert.equal(runningUpserts.length, 1);
+  assert.equal(runningUpserts[0]?.spawn.id, 'cmd_bg');
+  assert.equal(runningUpserts[0]?.spawn.kind, 'shell');
+  assert.equal(runningUpserts[0]?.spawn.title, 'Full workspace check');
+  assert.equal(runningUpserts[0]?.spawn.subtitle, 'pnpm check');
+  assert.equal(runningUpserts[0]?.spawn.status, 'running');
+  assert.equal(runningUpserts[0]?.spawn.canStop, false);
+
+  const completed = drive(
+    [
+      callDone('cmd_bg', {
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'All checks passed.' } }],
+      }),
+    ],
+    promoted.state,
+  );
+  const doneUpsert = completed.outputs.find((ev) => ev._tag === 'SpawnUpserted');
+  assert.equal(doneUpsert?._tag, 'SpawnUpserted');
+  assert.equal(doneUpsert.spawn.status, 'completed');
+  assert.equal(doneUpsert.spawn.outputTail, 'All checks passed.');
+  assert.equal(doneUpsert.spawn.startedAt, runningUpserts[0]?.spawn.startedAt);
+  assert.notEqual(doneUpsert.spawn.endedAt, null);
+
+  const silenced = drive([{ _tag: 'SilenceElapsed', silence: 1 }], promoted.state);
+  const stoppedUpsert = silenced.outputs.find((ev) => ev._tag === 'SpawnUpserted');
+  assert.equal(stoppedUpsert?._tag, 'SpawnUpserted');
+  assert.equal(stoppedUpsert.spawn.status, 'stopped');
+  assert.notEqual(stoppedUpsert.spawn.endedAt, null);
 });

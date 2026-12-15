@@ -128,6 +128,19 @@ export const liveSdkTurnOutcomeSchema = Schema.Literals([
   'error',
 ]);
 
+export const checklistStepStateSchema = Schema.Literals([
+  'pending',
+  'in_progress',
+  'done',
+  'skipped',
+  'failed',
+]);
+
+export const checklistStepSchema = Schema.Struct({
+  state: checklistStepStateSchema,
+  title: Schema.String,
+});
+
 export const liveSdkEntrySchema = Schema.Union([
   Schema.Struct({
     _tag: Schema.Literal('prompt'),
@@ -179,6 +192,13 @@ export const liveSdkEntrySchema = Schema.Union([
     _tag: Schema.Literal('status'),
     parentToolUseId: Schema.NullOr(Schema.String),
     text: Schema.String,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('checklist'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    steps: Schema.Array(checklistStepSchema),
+    /** Optional harness explanation (e.g. Codex `turn/plan/updated`), preserved for Fluidcast projection. */
+    explanation: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     _tag: Schema.Literal('turnEnd'),
@@ -244,6 +264,8 @@ export const spawnRecordSchema = Schema.Struct({
   subtitle: Schema.NullOr(Schema.String),
   status: spawnStatusSchema,
   parentToolUseId: Schema.NullOr(Schema.String),
+  /** Tool call id that launched this spawn when promoted dynamically (e.g. background shell). */
+  toolUseId: Schema.optional(Schema.String),
   startedAt: Schema.Number,
   endedAt: Schema.NullOr(Schema.Number),
   canReply: Schema.Boolean,
@@ -568,6 +590,8 @@ export type PromptDeliveryModeWire = typeof promptDeliveryModeSchema.Type;
 export type ToolCategoryWire = typeof toolCategorySchema.Type;
 export type ToolResultDetailWire = typeof toolResultDetailSchema.Type;
 export type LiveSdkTurnOutcomeWire = typeof liveSdkTurnOutcomeSchema.Type;
+export type ChecklistStepStateWire = typeof checklistStepStateSchema.Type;
+export type ChecklistStepWire = typeof checklistStepSchema.Type;
 export type LiveSdkEntryWire = typeof liveSdkEntrySchema.Type;
 export type SpawnKindWire = typeof spawnKindSchema.Type;
 export type SpawnStatusWire = typeof spawnStatusSchema.Type;

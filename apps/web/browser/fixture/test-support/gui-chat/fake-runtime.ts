@@ -78,6 +78,9 @@ export function installFakeRuntime(): GuiChatControls {
   const executionState = params.get('execution') === 'inactive' ? 'inactive' : 'live';
 
   let snapshot: LiveSdkSnapshotWire = baseSnapshot(harness);
+  if (params.get('empty') === '1') {
+    snapshot = { ...snapshot, history: [], context: null };
+  }
   let live = executionState === 'live';
   let openFailure: string | null = null;
   let messageFailure: string | null = null;
@@ -275,6 +278,14 @@ export function installFakeRuntime(): GuiChatControls {
         });
       }
       return success({ id: message.id, acceptedAt: new Date(T0).toISOString() });
+    }
+    if (method === 'POST' && path === `${gui}/interrupt`) {
+      push({
+        _tag: 'Entry',
+        entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+      });
+      push({ _tag: 'Settled' });
+      return success({ interruptedAt: new Date(T0).toISOString() });
     }
     const respond = new RegExp(`^${gui}/interactions/([^/]+)/respond$`).exec(path);
     if (method === 'POST' && respond) {

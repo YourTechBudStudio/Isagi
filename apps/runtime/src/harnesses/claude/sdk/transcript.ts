@@ -24,6 +24,7 @@ import {
   type UnknownRecord,
 } from './blocks.js';
 import { type RateLimit, turnOutcome } from './failure.js';
+import { makeClaudeTaskTracker, type ClaudeTaskTracker } from './tasks.js';
 
 type NonPromptEntry = Exclude<LiveSdkEntry, { readonly _tag: 'prompt' }>;
 
@@ -33,15 +34,22 @@ export interface TrackedToolCallMeta {
   readonly rawInput: Record<string, unknown>;
 }
 
+/** Shared mutable projection state threaded through Claude frame and stored-history normalisation. */
+export interface ProjectionContext {
+  readonly toolMeta?: Map<string, TrackedToolCallMeta> | undefined;
+  readonly tasks?: ClaudeTaskTracker | undefined;
+  readonly spawns?: SpawnRecord[] | undefined;
+  readonly nowMs?: number | undefined;
+}
+
 const assistantEntries = (
   content: unknown,
   parentToolUseId: string | null,
   history: boolean,
-  toolMeta?: Map<string, TrackedToolCallMeta>,
-  spawns?: SpawnRecord[],
-  nowMs = Date.now(),
-): ReadonlyArray<NonPromptEntry> =>
-  blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
+  ctx?: ProjectionContext,
+): ReadonlyArray<NonPromptEntry> => {
+  const nowMs = ctx?.nowMs ?? Date.now();
+  return blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
     if (block['type'] === 'thinking' || block['type'] === 'redacted_thinking') {
       return history ? [{ _tag: 'thinking', parentToolUseId, summary: '' }] : [];
     }
@@ -53,6 +61,8 @@ const assistantEntries = (
     const name = stringField(block, 'name');
     if (block['type'] !== 'tool_use' || toolUseId === undefined || name === undefined) return [];
     const rawInput = isRecord(block['input']) ? (block['input'] as Record<string, unknown>) : {};
+    const taskEntries = ctx?.tasks?.onToolUse(toolUseId, name, rawInput, parentToolUseId);
+    if (taskEntries !== undefined && taskEntries !== null) return taskEntries;
     const inputText = JSON.stringify(rawInput);
     const classified = classifyToolCall({
       toolUseId,
@@ -62,14 +72,14 @@ const assistantEntries = (
       parentToolUseId,
       startedAt: nowMs,
     });
-    toolMeta?.set(toolUseId, { name, category: classified.category, rawInput });
-    if (classified.spawn && spawns) {
+    ctx?.toolMeta?.set(toolUseId, { name, category: classified.category, rawInput });
+    if (classified.spawn && ctx?.spawns) {
       // Restored background shells from prior runtimes restore as stopped
       const spawn: SpawnRecord =
         history && classified.spawn.kind === 'shell'
           ? { ...classified.spawn, status: 'stopped' }
           : classified.spawn;
-      spawns.push(spawn);
+      ctx.spawns.push(spawn);
     }
     return [
       {
@@ -86,19 +96,21 @@ const assistantEntries = (
       },
     ];
   });
+};
 
 const toolResultEntries = (
   content: unknown,
   parentToolUseId: string | null,
-  toolMeta?: ReadonlyMap<string, TrackedToolCallMeta>,
-  nowMs = Date.now(),
-): ReadonlyArray<NonPromptEntry> =>
-  blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
+  ctx?: ProjectionContext,
+): ReadonlyArray<NonPromptEntry> => {
+  const nowMs = ctx?.nowMs ?? Date.now();
+  return blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
     const toolUseId = stringField(block, 'tool_use_id');
     if (block['type'] !== 'tool_result' || toolUseId === undefined) return [];
     const text = blockText(block);
+    if (ctx?.tasks?.onToolResult(toolUseId, text)) return [];
     const isError = block['is_error'] === true;
-    const meta = toolMeta?.get(toolUseId);
+    const meta = ctx?.toolMeta?.get(toolUseId);
     const detail = meta
       ? extractToolResultDetail({
           toolName: meta.name,
@@ -120,6 +132,7 @@ const toolResultEntries = (
       },
     ];
   });
+};
 
 const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
   const raw = message as unknown as UnknownRecord;
@@ -135,7 +148,7 @@ const storedUserEntries = (
   message: SessionMessage,
   content: unknown,
   parentToolUseId: string | null,
-  toolMeta?: ReadonlyMap<string, TrackedToolCallMeta>,
+  ctx?: ProjectionContext,
 ): ReadonlyArray<LiveSdkEntry> => {
   if (typeof content === 'string') {
     return [
@@ -165,7 +178,7 @@ const storedUserEntries = (
           },
         ]
       : [];
-  return [...prompt, ...toolResultEntries(content, parentToolUseId, toolMeta)];
+  return [...prompt, ...toolResultEntries(content, parentToolUseId, ctx)];
 };
 
 /**
@@ -176,33 +189,16 @@ const storedUserEntries = (
 export const frameEntries = (
   frame: SDKMessage,
   rateLimit: RateLimit | undefined,
-  options?: {
-    readonly toolMeta?: Map<string, TrackedToolCallMeta>;
-    readonly spawns?: SpawnRecord[];
-    readonly wasInterrupted?: boolean;
-    readonly nowMs?: number;
-  },
+  options?: ProjectionContext & { readonly wasInterrupted?: boolean },
 ): ReadonlyArray<LiveSdkEntry> => {
-  const nowMs = options?.nowMs ?? Date.now();
+  const ctx: ProjectionContext = { ...options, nowMs: options?.nowMs ?? Date.now() };
   switch (frame.type) {
     case 'assistant':
-      return assistantEntries(
-        frame.message.content,
-        frame.parent_tool_use_id,
-        false,
-        options?.toolMeta,
-        options?.spawns,
-        nowMs,
-      );
+      return assistantEntries(frame.message.content, frame.parent_tool_use_id, false, ctx);
     case 'user':
       return 'isReplay' in frame && frame.isReplay
         ? []
-        : toolResultEntries(
-            frame.message.content,
-            frame.parent_tool_use_id,
-            options?.toolMeta,
-            nowMs,
-          );
+        : toolResultEntries(frame.message.content, frame.parent_tool_use_id, ctx);
     case 'result':
       return [
         {
@@ -224,17 +220,16 @@ export const frameEntries = (
 export const storedMessageEntries = (
   messages: ReadonlyArray<SessionMessage>,
   parentToolUseId: string | null,
-  toolMeta?: Map<string, TrackedToolCallMeta>,
-  spawns?: SpawnRecord[],
+  ctx?: ProjectionContext,
 ): ReadonlyArray<LiveSdkEntry> =>
   messages.flatMap((message) => {
     if (!isRecord(message.message)) return [];
     const content = message.message['content'];
     switch (message.type) {
       case 'assistant':
-        return assistantEntries(content, parentToolUseId, true, toolMeta, spawns);
+        return assistantEntries(content, parentToolUseId, true, ctx);
       case 'user':
-        return storedUserEntries(message, content, parentToolUseId, toolMeta);
+        return storedUserEntries(message, content, parentToolUseId, ctx);
       default:
         return [];
     }
@@ -317,6 +312,7 @@ export const historyWithSpawns = (
 ): {
   readonly history: ReadonlyArray<LiveSdkEntry>;
   readonly spawns: ReadonlyArray<SpawnRecord>;
+  readonly tasks: ClaudeTaskTracker;
 } => {
   const lists: ReadonlyArray<{
     readonly owner: Owner;
@@ -375,13 +371,15 @@ export const historyWithSpawns = (
   const messagesOf = new Map(subagents.map(({ agentId, messages }) => [agentId, messages]));
 
   const toolMeta = new Map<string, TrackedToolCallMeta>();
+  const tasks = makeClaudeTaskTracker();
   const collectedSpawns: SpawnRecord[] = [];
+  const ctx: ProjectionContext = { toolMeta, spawns: collectedSpawns, tasks };
 
   const render = (
     messages: ReadonlyArray<SessionMessage>,
     parentToolUseId: string | null,
   ): ReadonlyArray<LiveSdkEntry> =>
-    storedMessageEntries(messages, parentToolUseId, toolMeta, collectedSpawns).flatMap((entry) =>
+    storedMessageEntries(messages, parentToolUseId, ctx).flatMap((entry) =>
       entry._tag === 'toolCall'
         ? [
             entry,
@@ -429,7 +427,7 @@ export const historyWithSpawns = (
         : s;
     });
 
-  return { history, spawns };
+  return { history, spawns, tasks };
 };
 
 export const historyEntries = (

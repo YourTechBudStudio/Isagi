@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-06-12
-amended: 2026-11-22 (one keymap owns app shortcuts)
+amended: 2026-11-22 (one keymap owns app shortcuts); 2026-12-14 (Escape interrupts active chat)
 
 ## Decision
 
@@ -54,4 +54,4 @@ For the PTY pane/surface close-delete slice, this means:
 - Rail surface context-menu items invoke the active-surface commands after selecting the clicked surface.
 - Pane trash controls and `Cmd+W` invoke the active-pane command after focusing the intended pane.
 
-For app shortcuts (amended 2026-11-22), the keymap is `Mod+K` toggle palette (capture, priority), `Mod+N` Add project (bubble), `Mod+.` toggle zen (bubble) and `Mod+W` delete active pane (capture, yielding to editable targets and already-claimed keys). Escape-to-dismiss handlers and terminal copy/paste keys belong to their components and are not app shortcuts.
+For app shortcuts (amended 2026-11-22 and 2026-12-14), the keymap is `Mod+K` toggle palette (capture, priority), `Mod+N` Add project (bubble), `Mod+.` toggle zen (bubble), `Mod+W` delete active pane (capture, yielding to editable targets and already-claimed keys) and `Escape` interrupt active chat (bubble, yielding to editable targets and already-claimed keys). Escape-to-dismiss handlers and terminal copy/paste keys belong to their components and are not app shortcuts.

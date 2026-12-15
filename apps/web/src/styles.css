@@ -467,8 +467,8 @@ body::after {
   --fc-glow-tint: 55%;
   --fc-glow-core: 70%;
   /* The transcript's reading column and the deck share one measure. */
-  --chat-measure: 820px;
-  --chat-deck-measure: 784px;
+  --chat-measure: 960px;
+  --chat-deck-measure: 924px;
 }
 :root[data-theme='light'] .gui-pane {
   --fc-glow-tint: 45%;
@@ -532,6 +532,26 @@ body::after {
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+@keyframes chat-drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes chat-empty-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0);
   }
 }
 @keyframes chat-craft-pop {

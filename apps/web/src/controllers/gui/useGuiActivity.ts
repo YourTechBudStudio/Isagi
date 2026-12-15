@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { SpawnRecordWire } from '@isagi/shared/contracts';
 
 import type { ChatSession } from '../../lib/chat/reducer.js';
+import { useShortcut } from '../../lib/shortcuts/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { paneFocusAllowed } from '../../lib/workspace/activation.js';
 import type { PlanReaderMode } from './PlanReader.js';
@@ -69,6 +70,7 @@ export function useGuiActivity({
   narrow,
   focused,
   paneRef,
+  onInterrupt,
 }: {
   readonly agentSessionId: number;
   /** The active interaction's one answer state, shared with the shelf. */
@@ -77,6 +79,7 @@ export function useGuiActivity({
   readonly narrow: boolean;
   readonly focused: boolean;
   readonly paneRef: RefObject<HTMLElement | null>;
+  readonly onInterrupt: () => void;
 }): GuiActivity {
   const spawns = chatSession?.spawns ?? [];
   const [overviewOpen, setOverviewOpen] = useState(false);
@@ -167,11 +170,10 @@ export function useGuiActivity({
         : null;
   const plan = reviewing ? planInteraction.plan : readingApproved ? approvedPlan : null;
 
-  // Escape closes the sidebar, then the Overview; never the shelf. The reader handles its own
-  // Escape in the capture phase, so it never gets here while open. An open palette, drawer or
-  // inspector owns Escape, so nothing here runs while one is.
+  // Escape-to-dismiss for local overlays (sidebar, then Overview) belongs to this component
+  // (ADR 0003); interrupting a busy turn is an app shortcut in `lib/shortcuts/keymap.ts`.
   useEffect(() => {
-    if (!focused) return;
+    if (!focused || (activeId === null && !overviewOpen)) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !paneFocusAllowed(registry)) return;
       if (activeId !== null) {
@@ -185,6 +187,17 @@ export function useGuiActivity({
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [focused, activeId, overviewOpen, registry]);
+
+  const canInterrupt =
+    chatSession !== null &&
+    chatSession.busy &&
+    chatSession.capabilities.supportsInterrupt &&
+    chatSession.activeInteraction === null;
+  useShortcut('interrupt-active-chat', {
+    enabled: () =>
+      focused && canInterrupt && activeId === null && !overviewOpen && paneFocusAllowed(registry),
+    run: () => onInterrupt(),
+  });
 
   const focusComposer = useCallback(() => {
     paneRef.current?.querySelector<HTMLTextAreaElement>('.prompt-ta')?.focus();

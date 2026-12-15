@@ -17,6 +17,7 @@ export function PlanStrip({
   modeLabel,
   version,
   session,
+  tiered = false,
   onOpen,
 }: {
   readonly harnessName: string;
@@ -24,13 +25,16 @@ export function PlanStrip({
   readonly modeLabel: string;
   readonly version: number;
   readonly session: Pick<ChatSession, 'busy' | 'approvedPlan' | 'history'>;
+  /** Stepped slightly narrower when stacked above `TodoStrip`. */
+  readonly tiered?: boolean | undefined;
   readonly onOpen: () => void;
 }) {
   const working = approvedPlanBuilding(session);
   return (
     <button
       type="button"
-      className="plan-strip"
+      className="deck-strip plan-strip"
+      data-tier={tiered ? '2' : undefined}
       title={copy.strip.title(harnessName)}
       onClick={onOpen}
     >

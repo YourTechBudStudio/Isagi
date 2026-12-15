@@ -15,15 +15,25 @@ import { formatClock, formatCost, formatTokens } from '../../lib/chat/format.js'
 import { renderMarkdown, splitMarkdownBlocks } from '../../lib/chat/markdown.js';
 import type { OutboxItem } from '../../lib/chat/outbox.js';
 import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/reducer.js';
-import { transcriptItems, type TranscriptItem } from '../../lib/chat/transcript.js';
+import {
+  checklistGlyph,
+  isChecklistComplete,
+  transcriptActivity,
+  type StatusStep,
+  type TranscriptActivity,
+  type TranscriptItem,
+} from '../../lib/chat/transcript.js';
 import { quotasAtom } from '../../lib/quotas/queries.js';
 import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
+import { StepRow } from './StepRow.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
 
 export interface TranscriptStreamProps {
   readonly state: ChatState;
+  /** Pre-derived main-thread items from `transcriptItems(state)`. */
+  readonly items: readonly TranscriptItem[];
   readonly harness: AgentHarness;
   readonly harnessName: string;
   /** Prompts handed over but not recorded yet, drawn as dimmed bands after the transcript. */
@@ -39,28 +49,50 @@ export interface TranscriptStreamProps {
  * runtime's history except the anchored extras and the outbox bands, so a reconnect redraws it
  * exactly.
  */
+function activityLabel(activity: TranscriptActivity | null): string {
+  if (activity === null || activity.kind === 'thinking') return chatTranscriptCopy.thinking;
+  if (activity.kind === 'tool') return chatTranscriptCopy.toolRunning(activity.summary);
+  if (activity.title !== null) return chatTranscriptCopy.backgroundRunning.one(activity.title);
+  return activity.count > 1
+    ? chatTranscriptCopy.backgroundRunning.many(activity.count)
+    : chatTranscriptCopy.backgroundRunning.fallback;
+}
+
+/**
+ * Returns the timestamp to show on `ThinkingLine`: the runtime's explicit `since` when present,
+ * else a local timestamp captured while `activity` is active, and `null` once idle.
+ */
+function useActivitySince(activity: TranscriptActivity | null): number | null {
+  const explicit = activity?.kind === 'thinking' ? activity.since : null;
+  const active = activity !== null;
+  const [inferredSince, setInferredSince] = useState<number | null>(() =>
+    explicit === null && active ? Date.now() : null,
+  );
+  if (explicit !== null || !active) {
+    if (inferredSince !== null) setInferredSince(null);
+  } else if (inferredSince === null) {
+    setInferredSince(Date.now());
+  }
+  return explicit ?? inferredSince;
+}
+
 export function TranscriptStream({
   state,
+  items,
   harness,
   harnessName,
   outbox,
   onKeepAsDraft,
   renderSpawn,
 }: TranscriptStreamProps) {
-  const items = useMemo(() => transcriptItems(state), [state]);
   // Local cards made after this mount were just typed; older ones are only being redrawn.
   const [mountedAt] = useState(() => Date.now());
   const session = state.session;
+  const activity = session === null ? null : transcriptActivity(session, items);
+  const since = useActivitySince(activity);
   if (session === null) return null;
-  const empty = items.length === 0 && outbox.length === 0 && session.thinkingStartedAt === null;
   return (
     <>
-      {empty ? (
-        <div className="chat-empty">
-          <p className="chat-empty-title">{chatTranscriptCopy.empty.title}</p>
-          <p className="chat-empty-body">{chatTranscriptCopy.empty.body(harnessName)}</p>
-        </div>
-      ) : null}
       {items.map((item) => (
         <TranscriptRow
           key={item.key}
@@ -72,7 +104,7 @@ export function TranscriptStream({
           revealLocalSince={mountedAt}
         />
       ))}
-      <ThinkingLine since={session.thinkingStartedAt} />
+      <ThinkingLine since={since} label={activityLabel(activity)} />
       {outbox.map((item) => (
         <PendingBand key={item.id} item={item} onKeepAsDraft={onKeepAsDraft} />
       ))}
@@ -120,6 +152,8 @@ export function TranscriptRow({
       return <Reply text={item.text} streaming={item.streaming} />;
     case 'status':
       return <Note tone="info" text={item.text} />;
+    case 'checklist':
+      return <StepList steps={item.steps} />;
     case 'plan':
       return <TranscriptPlan title={item.title} markdown={item.markdown} />;
     case 'turnEnd':
@@ -235,8 +269,14 @@ function PendingBand({
   );
 }
 
-/** The ephemeral `Thinking…` line: takes no space once the agent replies or calls a tool. */
-export function ThinkingLine({ since }: { readonly since: number | null }) {
+/** The ephemeral status line (`Thinking…` or running background job): takes no space once settled. */
+export function ThinkingLine({
+  since,
+  label = chatTranscriptCopy.thinking,
+}: {
+  readonly since: number | null;
+  readonly label?: string | undefined;
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (since === null) return;
@@ -251,7 +291,7 @@ export function ThinkingLine({ since }: { readonly since: number | null }) {
         <div className="think-row">
           <span className="g-dot run">⏺</span>
           <span className="think-text">
-            <span className="shimmer">{chatTranscriptCopy.thinking}</span>
+            <span className="shimmer">{label}</span>
             <span className="think-sec">
               {since !== null && elapsed >= 0.4 ? `${elapsed.toFixed(1)}s` : ''}
             </span>
@@ -273,7 +313,10 @@ const MarkdownBlock = memo(function MarkdownBlock({
   // Safe by construction: markdown-it runs with `html: false` and a link validator (see markdown.ts).
   const html = useMemo(() => renderMarkdown(source), [source]);
   return (
-    <div className={sweep ? 'sweep-line' : undefined} dangerouslySetInnerHTML={{ __html: html }} />
+    <div
+      className={sweep ? 'md-block sweep-line' : 'md-block'}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
   );
 });
 
@@ -295,6 +338,32 @@ function Reply({ text, streaming }: { readonly text: string; readonly streaming:
   );
 }
 
+function StepList({ steps }: { readonly steps: readonly StatusStep[] }) {
+  const hasFailed = steps.some((step) => step.state === 'failed');
+  const hasActive = steps.some((step) => step.state === 'in_progress');
+  const allFinished = isChecklistComplete(steps);
+  const dotClass = hasFailed
+    ? 'g-dot err'
+    : allFinished
+      ? 'g-dot ok'
+      : hasActive
+        ? 'g-dot step-active'
+        : 'g-dot';
+  const dotGlyph = checklistGlyph(steps);
+  return (
+    <div className="gutter step-block">
+      <span className={dotClass} aria-hidden="true">
+        {dotGlyph}
+      </span>
+      <ul className="step-list">
+        {steps.map((step, index) => (
+          <StepRow key={`${index}-${step.title}`} step={step} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Note({
   tone,
   text,
@@ -305,7 +374,7 @@ function Note({
   /** The runtime's own detail, framed as a diagnostic beneath the line, never as the line. */
   readonly diagnostic?: { readonly code: string | null; readonly detail: string } | null;
 }) {
-  const glyph = tone === 'ok' ? '✓' : tone === 'skip' ? '–' : tone === 'warn' ? '!' : '↻';
+  const glyph = tone === 'ok' ? '✓' : tone === 'skip' ? '–' : tone === 'warn' ? '!' : '◦';
   return (
     <div className="gutter note-row">
       <span className={`g-dot note-${tone}`}>{glyph}</span>

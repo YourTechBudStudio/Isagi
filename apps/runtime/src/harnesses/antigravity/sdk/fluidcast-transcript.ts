@@ -8,7 +8,9 @@
 import {
   classifyToolCall,
   extractToolResultDetail,
+  normalizeChecklistStepState,
   oneThinkingPerStretch,
+  type ChecklistStep,
   type LiveSdkEntry,
   type SpawnRecord,
 } from '../../drivers/sdk/index.js';
@@ -157,14 +159,20 @@ const exitCode = (output: unknown): number | null => {
   return typeof code === 'number' ? code : null;
 };
 
+/** Readable output from an ACP tool call: content blocks first, else stringified `rawOutput`. */
+export const toolOutputText = (call: AcpToolCallFields): string => {
+  const fromContent = contentText(call.content);
+  return fromContent !== '' || call.rawOutput === undefined
+    ? fromContent
+    : stringify(call.rawOutput);
+};
+
 export const toolResultEntry = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
   nowMs = Date.now(),
 ): LiveSdkEntry => {
-  const fromContent = contentText(call.content);
-  const text =
-    fromContent !== '' || call.rawOutput === undefined ? fromContent : stringify(call.rawOutput);
+  const text = toolOutputText(call);
   const code = exitCode(call.rawOutput);
   const isError = call.status === 'failed' || (code !== null && code !== 0);
   const name = toolName(call);
@@ -202,20 +210,27 @@ export const toolResultEntry = (
   };
 };
 
-/** `update_steps`'s steps as `[status] title` lines, or null until its input lists them. */
+/** `update_steps`'s steps as a typed `checklist` entry, or null until its input lists them. */
 export const stepsStatus = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
 ): LiveSdkEntry | null => {
-  const steps = recordOf(call.rawInput).steps;
-  if (!Array.isArray(steps)) return null;
-  const lines = steps.flatMap((step) => {
+  const rawSteps = recordOf(call.rawInput).steps;
+  if (!Array.isArray(rawSteps)) return null;
+  const steps = rawSteps.flatMap((step): readonly ChecklistStep[] => {
     const record = recordOf(step);
     return typeof record.title === 'string'
-      ? [`[${typeof record.status === 'string' ? record.status : 'pending'}] ${record.title}`]
+      ? [
+          {
+            state: normalizeChecklistStepState(
+              typeof record.status === 'string' ? record.status : undefined,
+            ),
+            title: record.title,
+          },
+        ]
       : [];
   });
-  return { _tag: 'status', parentToolUseId, text: lines.join('\n') };
+  return steps.length === 0 ? null : { _tag: 'checklist', parentToolUseId, steps };
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -327,10 +342,48 @@ export function unplacedStatusParent(
 // Stored history
 // ---------------------------------------------------------------------------------------------------------------
 
+/**
+ * Builds a `kind: 'shell'` spawn record for a non-daemon `execute` command that agy carried into
+ * the background after `PromptAnswered`, so the Chat UI can show it in the Overview, promote its
+ * transcript row to a clickable `SpawnRow`, and open its details/output in the right sidebar.
+ */
+export const backgroundCommandSpawn = (
+  call: AcpToolCallFields,
+  status: SpawnRecord['status'],
+  options?: { readonly startedAt?: number; readonly nowMs?: number },
+): SpawnRecord | null => {
+  if (call.kind !== 'execute') return null;
+  const nowMs = options?.nowMs ?? Date.now();
+  const startedAt = options?.startedAt ?? nowMs;
+  const rawInput = recordOf(call.rawInput);
+  const command =
+    typeof rawInput.CommandLine === 'string' && rawInput.CommandLine.trim() !== ''
+      ? rawInput.CommandLine.trim()
+      : (call.title ?? toolName(call));
+  const title =
+    typeof rawInput.toolSummary === 'string' && rawInput.toolSummary.trim() !== ''
+      ? rawInput.toolSummary.trim()
+      : command;
+  return {
+    id: call.toolCallId,
+    kind: 'shell',
+    title,
+    subtitle: command,
+    status,
+    parentToolUseId: null,
+    toolUseId: call.toolCallId,
+    startedAt,
+    endedAt: status === 'running' ? null : nowMs,
+    canReply: false,
+    canStop: false,
+    outputTail: toolOutputText(call),
+  };
+};
+
 /** Builds the settled spawn record for a finished or interrupted main-agent call, updating workflow status too. */
 export const settledSpawn = (
   call: AcpToolCallFields,
-  status: 'completed' | 'failed' | 'stopped',
+  status: Exclude<SpawnRecord['status'], 'running'>,
   nowMs = Date.now(),
 ): SpawnRecord | null => {
   const spawn = toolCallSpawn(call, null, nowMs);
@@ -339,6 +392,7 @@ export const settledSpawn = (
     ...spawn,
     status,
     endedAt: nowMs,
+    ...(spawn.kind === 'shell' ? { outputTail: toolOutputText(call) } : {}),
     ...(spawn.workflow !== undefined
       ? { workflow: { ...spawn.workflow, status, endedAt: nowMs } }
       : {}),
@@ -438,7 +492,9 @@ export function replayToSpawns(
     if (isStepsCall(call)) return [];
     const status =
       call.status === 'failed' ? 'failed' : call.status === 'completed' ? 'completed' : 'stopped';
-    const spawn = settledSpawn(call, status, nowMs);
+    const spawn =
+      settledSpawn(call, status, nowMs) ??
+      (status === 'stopped' ? backgroundCommandSpawn(call, 'stopped', { nowMs }) : null);
     return spawn === null ? [] : [spawn];
   });
 }

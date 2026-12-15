@@ -8,7 +8,7 @@ import {
   completedEntries,
   isSubagentSpawnItem,
   isToolItem,
-  planStatus,
+  planChecklistEntries,
   spawnedThreads,
   toolCall,
   toolResult,
@@ -306,13 +306,9 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
     case 'PlanUpdated':
       return [
         state,
-        [
-          entry({
-            _tag: 'status',
-            parentToolUseId: parentOf(state, frame.threadId),
-            text: planStatus(frame.explanation, frame.plan),
-          }),
-        ],
+        planChecklistEntries(frame.explanation, frame.plan, parentOf(state, frame.threadId)).map(
+          entry,
+        ),
       ];
     case 'RateLimits':
       return [{ ...state, resetsAt: frame.fullResetsAt }, []];

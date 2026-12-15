@@ -19,6 +19,13 @@ const CONVEYOR_EXIT_MS = 290;
 
 function StepGlyph({ status }: { readonly status: ToolRowItem['status'] }) {
   if (status === 'running') return <span className="g-dot run step-glyph">⏺</span>;
+  if (status === 'unfinished') {
+    return (
+      <span className="step-glyph" style={{ color: 'var(--color-fg-subtle)', fontSize: 10 }}>
+        –
+      </span>
+    );
+  }
   return (
     <span
       className="step-glyph"
@@ -213,7 +220,9 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
     group.startedAt !== null && group.finishedAt !== null
       ? formatDuration(Math.max(0, group.finishedAt - group.startedAt))
       : null;
-  const dot = group.settled ? (group.errorCount > 0 ? 'err' : 'ok') : 'run';
+  const live = !group.settled || group.runningRow !== null;
+  const hasUnfinished = group.rows.some((row) => row.status === 'unfinished');
+  const dot = live ? 'run' : group.errorCount > 0 ? 'err' : hasUnfinished ? '' : 'ok';
 
   return (
     <div className="gutter" data-open={open}>
@@ -262,7 +271,9 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
               })}
             </span>
             <span style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--color-fg-subtle)' }}>
-              {group.settled ? (
+              {live ? (
+                chatTranscriptCopy.live
+              ) : (
                 <>
                   {group.errorCount > 0 ? (
                     <span style={{ color: 'var(--color-error)' }}>
@@ -272,8 +283,6 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
                   {group.errorCount > 0 && duration !== null ? ' · ' : ''}
                   {duration}
                 </>
-              ) : (
-                chatTranscriptCopy.live
               )}
             </span>
           </button>

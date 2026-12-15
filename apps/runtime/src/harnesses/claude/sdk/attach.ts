@@ -11,6 +11,7 @@ import type {
 import { Effect } from 'effect';
 
 import { WorkerSetupError, type LiveSdkEntry, type SpawnRecord } from '../../drivers/sdk/index.js';
+import type { ClaudeTaskTracker } from './tasks.js';
 import { historyWithSpawns } from './transcript.js';
 import {
   restoreClaudeWorkflowSpawnsWithMeta,
@@ -23,6 +24,7 @@ export interface AttachedClaudeSession {
   readonly history: ReadonlyArray<LiveSdkEntry>;
   readonly spawns: ReadonlyArray<SpawnRecord>;
   readonly workflowMeta: ReadonlyArray<RestoredWorkflowMeta>;
+  readonly tasks: ClaudeTaskTracker;
 }
 
 /** The SDK's session readers. */
@@ -61,7 +63,7 @@ export const attachWith =
           Effect.map((messages) => ({ agentId, messages })),
         ),
       );
-      const { history, spawns } = historyWithSpawns(main, subagents);
+      const { history, spawns, tasks } = historyWithSpawns(main, subagents);
       const workflows = restoreClaudeWorkflowSpawnsWithMeta({
         sessionId,
         cwd: dir,
@@ -73,5 +75,6 @@ export const attachWith =
         history,
         spawns: [...spawns, ...workflows.spawns],
         workflowMeta: workflows.meta,
+        tasks,
       };
     });

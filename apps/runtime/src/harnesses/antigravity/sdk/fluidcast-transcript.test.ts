@@ -93,7 +93,7 @@ test('tool results: content text first, else rawOutput; errors from failed statu
   assert.equal(long._tag === 'toolResult' && long.content.length, 5000);
 });
 
-test('update_steps becomes one status line per step; no steps yet is nothing', () => {
+test('update_steps becomes a typed checklist entry; no steps yet is nothing', () => {
   assert.deepEqual(
     stepsStatus(
       {
@@ -108,7 +108,14 @@ test('update_steps becomes one status line per step; no steps yet is nothing', (
       },
       null,
     ),
-    { _tag: 'status', parentToolUseId: null, text: '[done] Inspect\n[in_progress] Write' },
+    {
+      _tag: 'checklist',
+      parentToolUseId: null,
+      steps: [
+        { state: 'done', title: 'Inspect' },
+        { state: 'in_progress', title: 'Write' },
+      ],
+    },
   );
   assert.equal(stepsStatus({ toolCallId: 'call_s', name: 'update_steps' }, null), null);
 });
@@ -258,6 +265,8 @@ test('replayToHistory: prompts, one thinking marker, whole texts, calls with res
       case 'text':
       case 'status':
         return `${entry._tag}@${entry.parentToolUseId}:${entry.text}`;
+      case 'checklist':
+        return `checklist@${entry.parentToolUseId}:${entry.steps.map((s) => `[${s.state}] ${s.title}`).join(',')}`;
       case 'toolCall':
       case 'toolResult':
         return `${entry._tag}@${entry.parentToolUseId}:${entry.toolUseId}`;
@@ -274,7 +283,7 @@ test('replayToHistory: prompts, one thinking marker, whole texts, calls with res
     `status@call_A:${unplacedSubagent}`,
     `text@${grandchild}:Grandchild text.`,
     'toolResult@null:call_A',
-    'status@null:[done] Research',
+    'checklist@null:[done] Research',
     'toolCall@null:call_C',
     'toolResult@null:call_C',
     'text@null:First answer.',
