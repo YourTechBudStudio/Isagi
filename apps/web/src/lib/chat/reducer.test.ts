@@ -41,6 +41,45 @@ describe('foldObservation', () => {
     assert.equal(state.session?.thinkingStartedAt, 5);
     const replied = foldObservation(state, { _tag: 'Entry', entry: text('done') });
     assert.equal(replied.session?.thinkingStartedAt, null);
+
+    // Status and steer/queue prompt entries preserve thinking; stretch-ending entries and interactions clear it.
+    const statusAfter = foldObservation(state, {
+      _tag: 'Entry',
+      entry: { _tag: 'status', parentToolUseId: null, text: 'Background task running' },
+    });
+    assert.equal(statusAfter.session?.thinkingStartedAt, 5);
+
+    const steerAfter = foldObservation(state, {
+      _tag: 'Entry',
+      entry: { _tag: 'prompt', parentToolUseId: null, text: 'Focus on tests', isMeta: false },
+    });
+    assert.equal(steerAfter.session?.thinkingStartedAt, 5);
+
+    const checklistAfter = foldObservation(state, {
+      _tag: 'Entry',
+      entry: {
+        _tag: 'checklist',
+        parentToolUseId: null,
+        steps: [{ state: 'in_progress', title: 'Working' }],
+      },
+    });
+    assert.equal(checklistAfter.session?.thinkingStartedAt, null);
+
+    const interactionAfter = foldObservation(state, {
+      _tag: 'InteractionRequested',
+      interaction: {
+        kind: 'approval',
+        requestId: 'req-1',
+        toolName: 'Bash',
+        title: 'Run command',
+        command: null,
+        cwd: null,
+        detail: null,
+        options: [],
+        requestedAt: 10,
+      },
+    });
+    assert.equal(interactionAfter.session?.thinkingStartedAt, null);
   });
 
   test('a sub-agent thinking entry leaves the main thinking line alone', () => {

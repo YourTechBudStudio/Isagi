@@ -184,7 +184,11 @@ function foldEntry(state: ChatState, session: ChatSession, entry: LiveSdkEntryWi
     thinkingStartedAt ??= entry.startedAt ?? Date.now();
   } else if (
     main &&
-    (entry._tag === 'text' || entry._tag === 'toolCall' || entry._tag === 'turnEnd')
+    (entry._tag === 'text' ||
+      entry._tag === 'toolCall' ||
+      entry._tag === 'toolResult' ||
+      entry._tag === 'checklist' ||
+      entry._tag === 'turnEnd')
   ) {
     thinkingStartedAt = null;
   }
@@ -298,7 +302,7 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         ),
       });
     case 'InteractionRequested':
-      return withSession({ activeInteraction: event.interaction });
+      return withSession({ activeInteraction: event.interaction, thinkingStartedAt: null });
     case 'InteractionResolved': {
       const next = withSession({
         activeInteraction:

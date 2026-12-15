@@ -1041,3 +1041,70 @@ test('a launch starts with the chosen settings: explicit options win, the config
   assert.deepEqual(launchSettings({ approvalMode: 'ask' }, {}), { approvalMode: 'ask' });
   assert.deepEqual(readChosenSettings(join(tmpdir(), 'isagi-missing', 'gui-settings.json')), {});
 });
+
+test('thinkingStartedAt persists across steer prompts and status entries, and clears on stretch-ending events', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-thinking-'));
+  const marksPath = join(dir, 'transcript-markers.jsonl');
+  try {
+    const afterSteerAndStatus = await runMarkerSession({
+      history: [],
+      marksPath,
+      events: [
+        {
+          _tag: 'Entry',
+          entry: { _tag: 'thinking', parentToolUseId: null, summary: '', startedAt: 42 },
+        },
+        {
+          _tag: 'Entry',
+          entry: { _tag: 'status', parentToolUseId: null, text: 'Background task running' },
+        },
+      ],
+      drive: (session) =>
+        session
+          .send({
+            id: 'steer-1',
+            prompt: 'Focus on tests',
+            modifiers: [],
+            delivery: 'steer',
+            skipActivePrompt: false,
+          })
+          .pipe(Effect.asVoid),
+    });
+    assert.equal(afterSteerAndStatus.thinkingStartedAt, 42);
+
+    const afterChecklist = await runMarkerSession({
+      history: [],
+      marksPath,
+      events: [
+        {
+          _tag: 'Entry',
+          entry: { _tag: 'thinking', parentToolUseId: null, summary: '', startedAt: 42 },
+        },
+        {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Run tests' }],
+          },
+        },
+      ],
+    });
+    assert.equal(afterChecklist.thinkingStartedAt, null);
+
+    const afterInteraction = await runMarkerSession({
+      history: [],
+      marksPath,
+      events: [
+        {
+          _tag: 'Entry',
+          entry: { _tag: 'thinking', parentToolUseId: null, summary: '', startedAt: 42 },
+        },
+        approvalRequest('req-think'),
+      ],
+    });
+    assert.equal(afterInteraction.thinkingStartedAt, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
