@@ -14,6 +14,7 @@ import type { ApprovalModeId } from '@isagi/shared/contracts';
 import {
   boundedListing,
   commandRejectionEvents,
+  normalizeSkills,
   type DriverCapabilities,
   type InteractionResponse,
   type LiveSdkSessionSource,
@@ -497,14 +498,20 @@ export const codexWorkerSource = (
         const skillsRaw = yield* client
           .request('skills/list', { cwds: [attached.cwd] })
           .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SkillsListResponse)));
+        const normalizedSkills = normalizeSkills(
+          skillsRaw.data.flatMap((entry) =>
+            entry.skills.flatMap((skill) =>
+              skill.enabled
+                ? [{ name: skill.name, description: skill.description, path: skill.path }]
+                : [],
+            ),
+          ),
+        );
         const skills: Skill[] = [];
         skillPaths.clear();
-        for (const entry of skillsRaw.data) {
-          for (const skill of entry.skills) {
-            if (!skill.enabled) continue;
-            skills.push({ name: skill.name, description: skill.description });
-            if (skill.path) skillPaths.set(skill.name, skill.path);
-          }
+        for (const { name, description, path } of normalizedSkills) {
+          if (path) skillPaths.set(name, path);
+          skills.push({ name, description });
         }
         return skills;
       }),

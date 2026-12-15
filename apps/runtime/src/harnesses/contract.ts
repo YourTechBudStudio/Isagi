@@ -14,8 +14,13 @@ import type {
 import type { LaunchPtyProcessInput } from '../pty-processes/index.js';
 import type { ApprovedHostEnvironment, HarnessDocsTargetResolution } from './docs-targets.js';
 import {
+  ResumableSessionsUnavailableError,
   WorkerSetupError,
+  type ListResumableSessionsContext,
   type LiveSdkSessionSource,
+  type ResumableSessionSummary,
+  type ResumableSessionsUnavailable,
+  type ResumableSessionsUnavailableReason,
   type SdkDriver,
   type SdkSessionContext,
 } from './drivers/sdk/index.js';
@@ -29,8 +34,13 @@ import type { ConversationMessage, HarnessAdapterError, HarnessLaunchOptions } f
 export type { Incarnation } from './incarnation.js';
 export type { NativeRef } from './native-ref.js';
 export {
+  ResumableSessionsUnavailableError,
   WorkerSetupError,
+  type ListResumableSessionsContext,
   type LiveSdkSessionSource,
+  type ResumableSessionSummary,
+  type ResumableSessionsUnavailable,
+  type ResumableSessionsUnavailableReason,
   type SdkDriver,
   type SdkSessionContext,
   type TerminalDriver,

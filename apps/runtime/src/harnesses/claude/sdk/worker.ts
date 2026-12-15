@@ -27,6 +27,7 @@ import type { ApprovalModeId } from '@isagi/shared/contracts';
 import {
   boundedListing,
   commandRejectionEvents,
+  normalizeSkills,
   type DriverCapabilities,
   type InteractionResponse,
   type LiveSdkSessionSource,
@@ -491,7 +492,9 @@ export const claudeWorkerSource = (
           try: () => handle.supportedCommands!(),
           catch: (error) => error,
         });
-        return commandsRaw.flatMap((cmd) => (cmd.builtin === true ? [] : [claudeSkillOf(cmd)]));
+        return normalizeSkills(
+          commandsRaw.flatMap((cmd) => (cmd.builtin === true ? [] : [claudeSkillOf(cmd)])),
+        );
       }),
       (error) =>
         Effect.logWarning('Claude SDK worker skills unavailable').pipe(

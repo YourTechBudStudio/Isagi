@@ -9,6 +9,7 @@
 import { Effect, Stream } from 'effect';
 import type { AtomRegistry } from 'effect/reactivity';
 
+import { clearDraft } from '../../lib/chat/draft-store.js';
 import {
   initialLifecycle,
   stepLifecycle,
@@ -16,10 +17,13 @@ import {
   type GuiLifecycleEffect,
   type GuiLifecycleEvent,
   type GuiProjection,
+  type ResetFailure,
+  type StreamEnd,
 } from '../../lib/chat/lifecycle.js';
 import {
   chatOutboxAtom,
   dueForSend,
+  enqueue,
   isTransientSendFailure,
   markAttempt,
   markFailed,
@@ -41,6 +45,7 @@ import {
   classifyStreamEnd,
   guiObservations,
   openGui,
+  resetGui,
   sendGuiPrompt,
 } from '../../lib/chat/transport.js';
 import { runApp } from '../../lib/state/runtime.js';
@@ -54,6 +59,8 @@ export const maxTransportAttempts = 3;
 export interface GuiSessionView {
   readonly lifecycle: GuiLifecycle;
   readonly chat: ChatState;
+  /** The last refused `/new` or `/clear` reset error, shown inline until the next reset or success. */
+  readonly resetError: string | null;
 }
 
 export interface GuiSessionDriver {
@@ -64,7 +71,12 @@ export interface GuiSessionDriver {
   readonly projection: (projection: GuiProjection) => void;
   readonly reconnect: () => void;
   readonly retryNow: () => void;
+  readonly reset: () => void;
+  /** Enqueues a prompt unless a reset is in flight; returns `false` when blocked by `resetting`. */
+  readonly enqueue: (item: Parameters<typeof enqueue>[1]) => boolean;
   readonly localCard: (card: 'usage' | 'context') => void;
+  /** Resets pane-local state/outbox and attaches directly to an explicitly resumed execution. */
+  readonly switchExecution: (executionId: string) => void;
   readonly dispose: () => void;
 }
 
@@ -88,9 +100,13 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
   let view: GuiSessionView = {
     lifecycle: { phase: 'connecting', executionId: null },
     chat: initialChatState,
+    resetError: null,
   };
   let disposed = false;
   let stream: AbortController | null = null;
+  let streamEndedDuringReset: StreamEnd | null = null;
+  let requestSeq = 0;
+  let sendEpoch = 0;
   let cancelRetry: (() => void) | null = null;
   const resendTimers = new Set<() => void>();
   const listeners = new Set<() => void>();
@@ -128,14 +144,67 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
     if (isLive) flushOutbox();
   };
 
+  const classifyResetFailure = (error: unknown): ResetFailure => {
+    const code = apiErrorCode(error);
+    if (code === 'gui_mode_required' || code === 'agent_in_voice_mode') {
+      return { kind: 'mode_changed' };
+    }
+    if (code === 'gui_session_start_failed' || code === 'gui_session_unreadable') {
+      return { kind: 'start_failed', code, diagnostic: formatRuntimeError(error) };
+    }
+    return { kind: 'refused' };
+  };
+
   const perform = (effect: GuiLifecycleEffect) => {
     switch (effect.type) {
-      case 'open':
+      case 'open': {
+        const seq = ++requestSeq;
         runApp(registry, openGui(agentSessionId, effect.relaunchFaulted)).then(
-          (output) => step({ type: 'openSucceeded', executionId: output.executionId }),
-          (error: unknown) => step({ type: 'openFailed', end: classifyStreamEnd(error) }),
+          (output) => {
+            if (seq !== requestSeq) return;
+            step({ type: 'openSucceeded', executionId: output.executionId });
+          },
+          (error: unknown) => {
+            if (seq !== requestSeq) return;
+            step({ type: 'openFailed', end: classifyStreamEnd(error) });
+          },
         );
         return;
+      }
+      case 'reset': {
+        const seq = ++requestSeq;
+        streamEndedDuringReset = null;
+        runApp(registry, resetGui(agentSessionId, effect.executionId)).then(
+          (output) => {
+            if (seq !== requestSeq) return;
+            step({ type: 'resetSucceeded', executionId: output.executionId });
+          },
+          (error: unknown) => {
+            if (seq !== requestSeq) return;
+            const failure = classifyResetFailure(error);
+            if (failure.kind === 'refused') {
+              setView({ ...view, resetError: formatRuntimeError(error) });
+            }
+            const lateEnd = streamEndedDuringReset;
+            streamEndedDuringReset = null;
+            step({ type: 'resetFailed', failure });
+            if (failure.kind === 'refused' && lateEnd !== null) {
+              step({ type: 'streamEnded', end: lateEnd });
+            }
+          },
+        );
+        return;
+      }
+      case 'clearForReset': {
+        sendEpoch += 1;
+        for (const cancel of resendTimers) cancel();
+        resendTimers.clear();
+        updateOutbox(registry, agentSessionId, () => []);
+        clearDraft(registry, agentSessionId);
+        if (view.resetError !== null) setView({ ...view, resetError: null });
+        dispatchChat({ type: 'reset' });
+        return;
+      }
       case 'connect': {
         stream?.abort();
         const controller = new AbortController();
@@ -147,21 +216,27 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
             dispatchChat({ type: 'observation', observation });
             if (observation._tag === 'Snapshot') step({ type: 'snapshot' });
             else if (observation._tag === 'SessionFaulted') {
-              step({
-                type: 'streamEnded',
-                end: {
-                  kind: 'faulted',
-                  code: observation.code,
-                  diagnostic: observation.diagnostic,
-                },
-              });
+              const end = {
+                kind: 'faulted' as const,
+                code: observation.code,
+                diagnostic: observation.diagnostic,
+              };
+              if (view.lifecycle.phase === 'resetting') streamEndedDuringReset = end;
+              else step({ type: 'streamEnded', end });
             }
           }),
         );
+        const onStreamEnd = (end: StreamEnd) => {
+          if (!current()) return;
+          if (view.lifecycle.phase === 'resetting') {
+            streamEndedDuringReset = end;
+            return;
+          }
+          step({ type: 'streamEnded', end });
+        };
         runApp(registry, read, { signal: controller.signal }).then(
-          () => current() && step({ type: 'streamEnded', end: { kind: 'transport' } }),
-          (error: unknown) =>
-            current() && step({ type: 'streamEnded', end: classifyStreamEnd(error) }),
+          () => onStreamEnd({ kind: 'transport' }),
+          (error: unknown) => onStreamEnd(classifyStreamEnd(error)),
         );
         return;
       }
@@ -209,10 +284,11 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
 
   const post = (item: OutboxItem) => {
     {
+      const epoch = sendEpoch;
       const request = sendRequest(item, view.chat.session?.busy ?? false);
       updateOutbox(registry, agentSessionId, (items) => markAttempt(items, item.id));
       runApp(registry, sendGuiPrompt(agentSessionId, request)).catch((error: unknown) => {
-        if (disposed) return;
+        if (disposed || epoch !== sendEpoch || view.lifecycle.phase === 'resetting') return;
         const code = apiErrorCode(error);
         if (code !== null && isTransientSendFailure(code)) {
           // The session is not live after all. The machine hears it like a stream end; leaving
@@ -260,7 +336,35 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
     projection: (projection) => step({ type: 'projection', projection }),
     reconnect: () => step({ type: 'reconnect' }),
     retryNow: () => step({ type: 'retryNow' }),
+    reset: () => {
+      if (view.resetError !== null) setView({ ...view, resetError: null });
+      step({ type: 'reset' });
+    },
+    enqueue: (item) => {
+      if (disposed || view.lifecycle.phase === 'resetting') return false;
+      if (view.resetError !== null) setView({ ...view, resetError: null });
+      updateOutbox(registry, agentSessionId, (items) => enqueue(items, item));
+      return true;
+    },
     localCard: (card) => dispatchChat({ type: 'localCard', card, at: now() }),
+    switchExecution: (executionId) => {
+      if (disposed) return;
+      requestSeq += 1;
+      sendEpoch += 1;
+      stream?.abort();
+      stream = null;
+      cancelRetry?.();
+      cancelRetry = null;
+      for (const cancel of resendTimers) cancel();
+      resendTimers.clear();
+      updateOutbox(registry, agentSessionId, () => []);
+      setView({
+        lifecycle: { phase: 'connecting', executionId },
+        chat: initialChatState,
+        resetError: null,
+      });
+      perform({ type: 'connect' });
+    },
     dispose: () => {
       disposed = true;
       stream?.abort();
@@ -279,6 +383,7 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
 const idleView: GuiSessionView = {
   lifecycle: { phase: 'connecting', executionId: null },
   chat: initialChatState,
+  resetError: null,
 };
 
 export interface GuiSessionHost {
@@ -289,7 +394,10 @@ export interface GuiSessionHost {
   readonly projection: (projection: GuiProjection) => void;
   readonly reconnect: () => void;
   readonly retryNow: () => void;
+  readonly reset: () => void;
+  readonly enqueue: (item: Parameters<typeof enqueue>[1]) => boolean;
   readonly localCard: (card: 'usage' | 'context') => void;
+  readonly switchExecution: (executionId: string) => void;
 }
 
 /**
@@ -326,6 +434,9 @@ export function makeGuiSessionHost(options: GuiSessionDriverOptions): GuiSession
     projection: (projection) => current?.projection(projection),
     reconnect: () => current?.reconnect(),
     retryNow: () => current?.retryNow(),
+    reset: () => current?.reset(),
+    enqueue: (item) => current?.enqueue(item) ?? false,
     localCard: (card) => current?.localCard(card),
+    switchExecution: (executionId) => current?.switchExecution(executionId),
   };
 }

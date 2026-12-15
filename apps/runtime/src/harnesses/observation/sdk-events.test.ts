@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type { GroupedSdkLine, Incarnation, RecordedSdkLine } from '../contract.js';
+import { buildIdentityRead } from '../identity-timeline.js';
 import { nativeValue } from '../native-ref.js';
+import { decideResumePlan } from './resume.js';
 import { sdkIdentityEvidence, sdkObservations } from './sdk-events.js';
 
 const at = (second: number) => new Date(Date.UTC(2026, 10, 29, 21, 0, second)).toISOString();
@@ -135,10 +137,108 @@ test('a gap in an earlier incarnation does not touch a later counted identity', 
 test('an unreadable file is not current and names the file', () => {
   assert.deepEqual(sdkIdentityEvidence('unreadable'), {
     timeline: [],
+    resets: [],
     current: false,
     lost: false,
     unreadable: ['sdk-events.jsonl'],
   });
+});
+
+test('ConversationReset is ignored by sdkObservations and makes sdkIdentityEvidence + decideResumePlan resolve to Fresh', () => {
+  const obs = sdkObservations([event(1, { _tag: 'ConversationReset' })]);
+  assert.deepEqual(obs.observations, []);
+  assert.deepEqual(obs.degraded, []);
+
+  // A reset after a prior conversation (even one with a gap) supersedes it until a new conversation starts.
+  const resetAfterGap = sdkIdentityEvidence([
+    grouped('sdk:a', event(1, started('thread-a'))),
+    grouped('sdk:a', event(2, consumed)),
+    grouped('sdk:a', gap(3)),
+    grouped('sdk:a', event(4, { _tag: 'ConversationReset' })),
+  ]);
+  assert.deepEqual(resetAfterGap.resets, [at(4)]);
+  assert.equal(resetAfterGap.lost, false);
+  assert.equal(resetAfterGap.current, true);
+
+  const identityAfterReset = buildIdentityRead({
+    legacySeed: null,
+    native: [],
+    resets: [],
+    sdk: resetAfterGap,
+    unreadable: [],
+    unresolvedAfter: () => true,
+  });
+  assert.equal(identityAfterReset.resetSinceLatest, true);
+  assert.equal(identityAfterReset.current, false);
+  assert.equal(identityAfterReset.conversationSince, at(4));
+  assert.deepEqual(
+    decideResumePlan({
+      marker: { status: 'valid', version: 2 },
+      identity: identityAfterReset,
+    }),
+    { _tag: 'Fresh' },
+  );
+
+  // A new SessionStarted after reset with no turn yet stays Fresh.
+  const startedWithoutTurn = sdkIdentityEvidence([
+    grouped('sdk:a', event(1, started('thread-a'))),
+    grouped('sdk:a', event(2, consumed)),
+    grouped('sdk:a', event(4, { _tag: 'ConversationReset' })),
+    grouped('sdk:b', event(5, started('thread-b'))),
+  ]);
+  assert.deepEqual(
+    decideResumePlan({
+      marker: { status: 'valid', version: 2 },
+      identity: buildIdentityRead({
+        legacySeed: null,
+        native: [],
+        resets: [],
+        sdk: startedWithoutTurn,
+        unreadable: [],
+      }),
+    }),
+    { _tag: 'Fresh' },
+  );
+
+  // A new conversation after the reset becomes current while conversationAt still resolves older timestamps.
+  const resumedAfterReset = sdkIdentityEvidence([
+    grouped('sdk:a', event(1, started('thread-a'))),
+    grouped('sdk:a', event(2, consumed)),
+    grouped('sdk:a', event(4, { _tag: 'ConversationReset' })),
+    grouped('sdk:b', event(5, started('thread-b'))),
+    grouped('sdk:b', event(6, consumed)),
+  ]);
+  const identityNew = buildIdentityRead({
+    legacySeed: null,
+    native: [],
+    resets: [],
+    sdk: resumedAfterReset,
+    unreadable: [],
+  });
+  assert.equal(identityNew.resetSinceLatest, false);
+  assert.equal(identityNew.current, true);
+  assert.equal(nativeValue(identityNew.latest!.native), 'thread-b');
+  assert.equal(nativeValue(identityNew.conversationAt(at(2))!), 'thread-a');
+  assert.equal(nativeValue(identityNew.conversationAt(at(6))!), 'thread-b');
+
+  // Resuming the same conversation after a /new reset must clear resetSinceLatest.
+  const resumedSameAfterReset = sdkIdentityEvidence([
+    grouped('sdk:a', event(1, started('thread-a'))),
+    grouped('sdk:a', event(2, consumed)),
+    grouped('sdk:a', event(3, { _tag: 'ConversationReset' })),
+    grouped('sdk:b', event(4, { _tag: 'SessionResumed', sessionId: 'thread-a' })),
+  ]);
+  const identitySame = buildIdentityRead({
+    legacySeed: null,
+    native: [],
+    resets: [],
+    sdk: resumedSameAfterReset,
+    unreadable: [],
+  });
+  assert.equal(identitySame.resetSinceLatest, false);
+  assert.equal(identitySame.current, true);
+  assert.equal(nativeValue(identitySame.latest!.native), 'thread-a');
+  assert.equal(identitySame.latest!.at, at(4));
 });
 
 test('InteractionRequested emits Blocked and InteractionResolved unblocks only while turn is open with zero degradations', () => {

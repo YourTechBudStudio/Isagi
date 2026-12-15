@@ -3,13 +3,16 @@ import type { Effect } from 'effect';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import type {
+  AgentSessionInteractionOrigin,
   InteractionResponseWire,
   LiveSdkEntryWire,
+  ResumableGuiSessionWire,
   UpdateGuiSettingsInput,
 } from '@isagi/shared/contracts';
 
 import {
   chatDraftAtom,
+  clearDraft,
   patchAttachment,
   precheckAttachment,
   prependToDraft,
@@ -21,7 +24,6 @@ import {
 import type { GuiLifecycle, GuiProjection } from '../../lib/chat/lifecycle.js';
 import {
   chatOutboxAtom,
-  enqueue,
   keepAsDraft,
   newPromptId,
   updateOutbox,
@@ -31,9 +33,11 @@ import type { ChatState } from '../../lib/chat/reducer.js';
 import {
   apiErrorCode,
   interruptGui,
+  listResumableGuiSessions,
   messageGuiSubagent,
   readWorkflowAgentTranscript,
   respondGui,
+  resumeGui,
   skillModifiers,
   stopGuiSpawn,
   updateGuiSettings,
@@ -43,6 +47,7 @@ import { useRegistry } from '../../lib/state/registry.js';
 import { runApp, type AppRequirements } from '../../lib/state/runtime.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import type { ComposerSend } from './GlowingDeck.js';
+import type { ResumeActionResult } from './ResumeSessionPopover.js';
 import { makeGuiSessionHost } from './session-driver.js';
 
 export interface GuiSession {
@@ -58,6 +63,7 @@ export interface GuiSession {
   readonly addFiles: (files: readonly File[]) => void;
   readonly removeAttachment: (localId: string) => void;
   readonly localCard: (card: 'usage' | 'context') => void;
+  readonly reset: () => void;
   readonly interrupt: () => void;
   readonly updateSettings: (input: UpdateGuiSettingsInput) => void;
   readonly reconnect: () => void;
@@ -73,6 +79,14 @@ export interface GuiSession {
     spawnId: string,
     agentId: string,
   ) => Promise<readonly LiveSdkEntryWire[]>;
+  readonly listResumableSessions: () => Promise<
+    ResumeActionResult<readonly ResumableGuiSessionWire[]>
+  >;
+  readonly resumeSession: (
+    token: string,
+    from: AgentSessionInteractionOrigin,
+    executionId: string | null,
+  ) => Promise<ResumeActionResult>;
 }
 
 /**
@@ -127,23 +141,19 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
       const attachments = current.attachments.flatMap((attachment) =>
         attachment.ref === null ? [] : [attachment.ref],
       );
-      updateOutbox(registry, agentSessionId, (items) =>
-        enqueue(items, {
-          id: newPromptId(),
-          text: input.text,
-          modifiers: skillModifiers(input.skills),
-          attachments,
-          delivery: input.delivery,
-          skipActivePrompt: input.skipActivePrompt,
-          createdAt: Date.now(),
-        }),
-      );
-      for (const attachment of current.attachments) {
-        if (attachment.localPreviewUrl !== null) URL.revokeObjectURL(attachment.localPreviewUrl);
-      }
-      updateDraft(registry, agentSessionId, () => ({ text: '', skills: [], attachments: [] }));
+      const accepted = driver.enqueue({
+        id: newPromptId(),
+        text: input.text,
+        modifiers: skillModifiers(input.skills),
+        attachments,
+        delivery: input.delivery,
+        skipActivePrompt: input.skipActivePrompt,
+        createdAt: Date.now(),
+      });
+      if (!accepted) return;
+      clearDraft(registry, agentSessionId);
     },
-    [registry, agentSessionId],
+    [registry, agentSessionId, driver],
   );
 
   const keep = useCallback(
@@ -268,21 +278,55 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
         call(readWorkflowAgentTranscript(agentSessionId, spawnId, agentId)).then(
           (output) => output.entries,
         ),
+      listResumableSessions: (): Promise<ResumeActionResult<readonly ResumableGuiSessionWire[]>> =>
+        runApp(registry, listResumableGuiSessions(agentSessionId)).then(
+          (output) => ({ ok: true as const, data: output.sessions }),
+          (error: unknown) => ({
+            ok: false as const,
+            code: apiErrorCode(error),
+            diagnostic: formatRuntimeError(error),
+          }),
+        ),
+      resumeSession: (
+        token: string,
+        from: AgentSessionInteractionOrigin,
+        expectedExecutionId: string | null,
+      ): Promise<ResumeActionResult> =>
+        runApp(
+          registry,
+          resumeGui(agentSessionId, { token, from, executionId: expectedExecutionId }),
+        ).then(
+          (output) => {
+            driver.switchExecution(output.executionId);
+            return { ok: true as const, data: undefined };
+          },
+          (error: unknown) => ({
+            ok: false as const,
+            code: apiErrorCode(error),
+            diagnostic: formatRuntimeError(error),
+          }),
+        ),
     };
-  }, [registry, agentSessionId]);
+  }, [registry, agentSessionId, driver]);
+
+  const reset = useCallback(() => {
+    setControlError(null);
+    driver.reset();
+  }, [driver]);
 
   return {
     lifecycle: view.lifecycle,
     chat: view.chat,
     draft,
     outbox,
-    controlError,
+    controlError: controlError ?? view.resetError,
     updateDraft: editDraft,
     send,
     keepAsDraft: keep,
     addFiles,
     removeAttachment,
     localCard: driver.localCard,
+    reset,
     interrupt,
     updateSettings: settings,
     reconnect: driver.reconnect,

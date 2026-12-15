@@ -36,6 +36,34 @@ export type AgentSessionErrorCode =
   /** The request was made under an earlier controller than the agent's current one. */
   | 'interaction_changed';
 
+export type GuiResumeErrorCode =
+  | 'gui_session_busy'
+  | 'gui_resume_session_in_use'
+  | 'gui_resume_session_not_found'
+  | 'gui_resume_unsupported'
+  | 'gui_resume_listing_unavailable';
+
+export class GuiResumeError
+  extends Data.TaggedError('GuiResumeError')<{
+    readonly code: GuiResumeErrorCode;
+    readonly message: string;
+    readonly reason?: 'probe_failed' | 'store_unreadable' | undefined;
+  }>
+  implements SafeDiagnostic
+{
+  constructor(
+    code: GuiResumeErrorCode,
+    message: string,
+    extra?: { readonly reason?: 'probe_failed' | 'store_unreadable' | undefined },
+  ) {
+    super({ code, message, ...extra });
+  }
+
+  [describeSafely](): SafeDescription {
+    return { label: `GUI resume refused ${this.code}`, cause: null };
+  }
+}
+
 /**
  * An agent session operation was refused.
  */

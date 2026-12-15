@@ -4,7 +4,7 @@ export {
   type TerminalAdmission,
 } from './observation/service.js';
 export type { AgentObservationView, ObservedTurn, ResumeHint } from './observation/view.js';
-export { HarnessLaunchers } from './launchers.js';
+export { HarnessLaunchers, ResumableTargetError } from './launchers.js';
 export {
   HarnessObservationTargets,
   type ActiveExecution,
@@ -13,6 +13,7 @@ export {
 export {
   conversationUnavailable,
   QuotaUnavailable,
+  ResumableSessionsUnavailableError,
   WorkerSetupError,
   type BlockedKind,
   type ConversationUnavailable,
@@ -21,6 +22,8 @@ export {
   type LiveSdkSessionSource,
   type NativeRef,
   type ObservedSession,
+  type ResumableSessionsUnavailable,
+  type ResumableSessionsUnavailableReason,
   type ResumePlan,
   type SdkDriver,
   type SdkSessionContext,
@@ -98,5 +101,6 @@ export {
 export { registerHarnessesRoutes } from './api.js';
 export { HarnessControlPlane, HarnessLaunchBlocked } from './control-plane/service.js';
 export { AgentSessionArtifacts, type MarkerRead } from './ledger.js';
+export { AgentConversationResetError } from './observation/sdk-recorder.js';
 export { HarnessesLayer } from './layer.js';
 export { ptyIncarnation, sdkIncarnation, type Incarnation } from './incarnation.js';

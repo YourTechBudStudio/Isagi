@@ -1,6 +1,7 @@
 import type { SdkDriver } from '../../contract.js';
 import { nativeValue } from '../../native-ref.js';
 import { sdkObserver } from '../../observation/sdk-events.js';
+import { listCodexResumableSessions } from './resumable-sessions.js';
 import { codexWorkerSource } from './worker.js';
 
 /** Codex SDK driver (`openSession` + `sdkObserver`). */
@@ -18,4 +19,5 @@ export const codexSdkDriver: SdkDriver = {
     });
   },
   observe: () => sdkObserver(),
+  listResumableSessions: listCodexResumableSessions,
 };

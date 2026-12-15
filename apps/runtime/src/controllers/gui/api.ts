@@ -10,7 +10,12 @@ import {
   liveSdkObservationSchema,
 } from '@isagi/shared/contracts';
 
-import { AgentSessionService, sessionLaunchRejection } from '../../environment/index.js';
+import {
+  AgentSessionService,
+  sessionLaunchRejection,
+  type OpenGuiSessionError,
+  type ResetGuiSessionError,
+} from '../../environment/index.js';
 import type {
   LiveSdkObservation,
   LiveSdkSession,
@@ -21,6 +26,7 @@ import {
   registerBinaryUploadEndpoint,
   registerContentEndpoint,
   registerEventStreamEndpoint,
+  type Rejection,
   type RouteRuntime,
 } from '../../platform/http/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
@@ -44,46 +50,124 @@ export function registerGuiRoutes(
         agentSessionId: request.params.agentSessionId,
         relaunchFaulted: request.body.relaunchFaulted ?? false,
       }),
+    ).pipe(catchOpenGuiErrors(request.reject)),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.reset, (request) =>
+    AgentSessionService.use((agents) =>
+      agents.resetGuiSession({
+        agentSessionId: request.params.agentSessionId,
+        executionId: request.body.executionId,
+      }),
+    ).pipe(catchResetGuiErrors(request.reject)),
+  );
+
+  const mapResumeRouteError = (
+    error:
+      | { readonly _tag: 'AgentSessionError'; readonly code: string; readonly message: string }
+      | {
+          readonly _tag: 'GuiResumeError';
+          readonly code:
+            | 'gui_session_busy'
+            | 'gui_resume_unsupported'
+            | 'gui_resume_listing_unavailable'
+            | 'gui_resume_session_not_found'
+            | 'gui_resume_session_in_use';
+          readonly message: string;
+          readonly reason?: 'probe_failed' | 'store_unreadable' | undefined;
+        },
+  ) => {
+    if (error._tag === 'AgentSessionError') {
+      switch (error.code) {
+        case 'session_not_found':
+        case 'session_not_placed':
+          return { code: 'agent_session_not_found', status: 404, message: error.message } as const;
+        case 'session_deleting':
+          return { code: 'agent_session_deleting', status: 409, message: error.message } as const;
+        case 'interaction_changed':
+          return {
+            code: 'agent_interaction_changed',
+            status: 409,
+            message: error.message,
+          } as const;
+        case 'gui_mode_required':
+          return { code: 'gui_mode_required', status: 409, message: error.message } as const;
+        default:
+          return null;
+      }
+    }
+    switch (error.code) {
+      case 'gui_session_busy':
+        return { code: 'gui_session_busy', status: 409, message: error.message } as const;
+      case 'gui_resume_unsupported':
+        return { code: 'gui_resume_unsupported', status: 409, message: error.message } as const;
+      case 'gui_resume_listing_unavailable':
+        return {
+          code: 'gui_resume_listing_unavailable',
+          status: 503,
+          message: error.message,
+          data: { reason: error.reason ?? 'store_unreadable' },
+        } as const;
+      case 'gui_resume_session_not_found':
+        return {
+          code: 'gui_resume_session_not_found',
+          status: 404,
+          message: error.message,
+        } as const;
+      case 'gui_resume_session_in_use':
+        return { code: 'gui_resume_session_in_use', status: 409, message: error.message } as const;
+    }
+  };
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.listResumableSessions, (request) =>
+    AgentSessionService.use((agents) =>
+      agents.listResumableGuiSessions({
+        agentSessionId: request.params.agentSessionId,
+      }),
     ).pipe(
       Effect.catchTags({
         AgentSessionError: (error) => {
-          switch (error.code) {
-            case 'session_not_found':
-            case 'session_not_placed':
-              return request.reject({
-                code: 'agent_session_not_found',
-                status: 404,
-                message: error.message,
-              });
-            case 'session_deleting':
-              return request.reject({
-                code: 'agent_session_deleting',
-                status: 409,
-                message: error.message,
-              });
-            case 'gui_mode_required':
-              return request.reject({
-                code: 'gui_mode_required',
-                status: 409,
-                message: error.message,
-              });
-            case 'gui_session_faulted':
-              return request.reject({
-                code: 'gui_session_faulted',
-                status: 409,
-                message: error.message,
-                ...(error.fault !== undefined ? { data: error.fault } : {}),
-              });
-            case 'harness_metadata_missing':
-            case 'harness_metadata_invalid':
-              return request.reject({
-                code: 'gui_session_unreadable',
-                status: 422,
-                message: error.message,
-              });
-            default:
-              return Effect.die(error);
+          const mapped = mapResumeRouteError(error);
+          if (
+            mapped &&
+            (mapped.code === 'agent_session_not_found' || mapped.code === 'gui_mode_required')
+          ) {
+            return request.reject(mapped);
           }
+          return Effect.die(error);
+        },
+        GuiResumeError: (error) => {
+          const mapped = mapResumeRouteError(error);
+          if (
+            mapped &&
+            (mapped.code === 'gui_resume_unsupported' ||
+              mapped.code === 'gui_resume_listing_unavailable')
+          ) {
+            return request.reject(mapped);
+          }
+          return Effect.die(error);
+        },
+      }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.resume, (request) =>
+    AgentSessionService.use((agents) =>
+      agents.resumeGuiSession({
+        agentSessionId: request.params.agentSessionId,
+        token: request.body.token,
+        from: request.body.from,
+        executionId: request.body.executionId,
+      }),
+    ).pipe(
+      Effect.catchTags({
+        AgentSessionError: (error) => {
+          const mapped = mapResumeRouteError(error);
+          return mapped ? request.reject(mapped) : Effect.die(error);
+        },
+        GuiResumeError: (error) => {
+          const mapped = mapResumeRouteError(error);
+          return mapped ? request.reject(mapped) : Effect.die(error);
         },
         HarnessLaunchBlocked: (blocked) => request.reject(sessionLaunchRejection(blocked)),
         WorkerSetupError: (error) =>
@@ -537,4 +621,133 @@ function requireLiveGuiSession<E>(
     }),
     Effect.catchTag('DatabaseError', (error) => Effect.die(error)),
   );
+}
+
+function catchOpenGuiErrors<E>(
+  reject: (rejection: Rejection<typeof guiEndpoints.open>) => Effect.Effect<never, E>,
+) {
+  return <A, R>(effect: Effect.Effect<A, OpenGuiSessionError, R>) =>
+    effect.pipe(
+      Effect.catchTags({
+        AgentSessionError: (error) => {
+          switch (error.code) {
+            case 'session_not_found':
+            case 'session_not_placed':
+              return reject({
+                code: 'agent_session_not_found',
+                status: 404,
+                message: error.message,
+              });
+            case 'session_deleting':
+              return reject({
+                code: 'agent_session_deleting',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_mode_required':
+              return reject({
+                code: 'gui_mode_required',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_session_faulted':
+              return reject({
+                code: 'gui_session_faulted',
+                status: 409,
+                message: error.message,
+                ...(error.fault !== undefined ? { data: error.fault } : {}),
+              });
+            case 'harness_metadata_missing':
+            case 'harness_metadata_invalid':
+              return reject({
+                code: 'gui_session_unreadable',
+                status: 422,
+                message: error.message,
+              });
+            default:
+              return Effect.die(error);
+          }
+        },
+        HarnessLaunchBlocked: (blocked) => reject(sessionLaunchRejection(blocked)),
+        WorkerSetupError: (error) =>
+          reject({
+            code: 'gui_session_unreadable',
+            status: 422,
+            message: `GUI session could not be attached: ${error.reason}.`,
+          }),
+        HarnessAdapterError: (error) =>
+          reject({
+            code: 'gui_session_start_failed',
+            status: 500,
+            message: error.message,
+          }),
+      }),
+    );
+}
+
+function catchResetGuiErrors<E>(
+  reject: (rejection: Rejection<typeof guiEndpoints.reset>) => Effect.Effect<never, E>,
+) {
+  return <A, R>(effect: Effect.Effect<A, ResetGuiSessionError, R>) =>
+    effect.pipe(
+      Effect.catchTags({
+        AgentSessionError: (error) => {
+          switch (error.code) {
+            case 'session_not_found':
+            case 'session_not_placed':
+              return reject({
+                code: 'agent_session_not_found',
+                status: 404,
+                message: error.message,
+              });
+            case 'session_deleting':
+              return reject({
+                code: 'agent_session_deleting',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_mode_required':
+              return reject({
+                code: 'gui_mode_required',
+                status: 409,
+                message: error.message,
+              });
+            case 'interaction_changed':
+              return reject({
+                code: 'agent_interaction_changed',
+                status: 409,
+                message: error.message,
+              });
+            case 'harness_metadata_missing':
+            case 'harness_metadata_invalid':
+              return reject({
+                code: 'gui_session_unreadable',
+                status: 422,
+                message: error.message,
+              });
+            default:
+              return Effect.die(error);
+          }
+        },
+        AgentConversationResetError: (error) =>
+          reject({
+            code: 'gui_reset_failed',
+            status: 500,
+            message: error.message,
+          }),
+        HarnessLaunchBlocked: (blocked) => reject(sessionLaunchRejection(blocked)),
+        WorkerSetupError: (error) =>
+          reject({
+            code: 'gui_session_unreadable',
+            status: 422,
+            message: `GUI session could not be attached: ${error.reason}.`,
+          }),
+        HarnessAdapterError: (error) =>
+          reject({
+            code: 'gui_session_start_failed',
+            status: 500,
+            message: error.message,
+          }),
+      }),
+    );
 }

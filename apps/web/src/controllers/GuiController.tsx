@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
 import { PaneActionCluster } from '../components/PaneActionCluster.js';
-import { chatScreenCopy } from '../copy/index.js';
+import { chatScreenCopy, composerCopy } from '../copy/index.js';
 import {
   paneScreenAttention,
   paneScreenFor,
@@ -44,6 +44,7 @@ import {
 import { OverviewPopover } from './gui/OverviewPopover.js';
 import { PlanReader } from './gui/PlanReader.js';
 import { PlanStrip } from './gui/PlanStrip.js';
+import { ResumeSessionPopover } from './gui/ResumeSessionPopover.js';
 import { RightSidebar } from './gui/RightSidebar.js';
 import { buildModeOption, shelfKeyboardHome } from './gui/shelf-model.js';
 import { useSidebarResize } from './gui/sidebar-resize.js';
@@ -166,6 +167,11 @@ export function GuiController({
   const sweep = useLiveSweep(agentSession.id, session.chat);
   const [screenError, setScreenError] = useState<string | null>(null);
   const [screenPending, setScreenPending] = useState<'reconnect' | 'terminal' | null>(null);
+  const [resumeOpen, setResumeOpen] = useState(false);
+
+  useEffect(() => {
+    setResumeOpen(false);
+  }, [agentSession.id, interaction.executionId]);
 
   const harnessName = harnessLabel(agentSession.harness);
   const screen = paneScreenFor(session.lifecycle);
@@ -369,6 +375,12 @@ export function GuiController({
                         />
                       )}
                     />
+                    {session.lifecycle.phase === 'resetting' ? (
+                      <div className="gutter note-row" role="status">
+                        <span className="g-dot" />
+                        <span className="note-text">{composerCopy.send.resetting}</span>
+                      </div>
+                    ) : null}
                     {session.controlError !== null ? (
                       <div className="gutter note-row" role="alert">
                         <span className="g-dot note-warn">!</span>
@@ -384,19 +396,50 @@ export function GuiController({
                   supportsInterrupt={chatSession.capabilities.supportsInterrupt}
                   supportsImages={chatSession.capabilities.supportsImages}
                   planSupported={chatSession.capabilities.plan.supported}
+                  resumeSupported={chatSession.capabilities.supportsResume === true}
                   busy={chatSession.busy}
+                  resetting={session.lifecycle.phase === 'resetting'}
                   waiting={chatSession.activeInteraction?.kind ?? null}
-                  plan={chatSession.settings.plan}
+                  plan={chatSession.settings.pendingPlan ?? chatSession.settings.plan}
                   draft={session.draft}
                   onDraft={session.updateDraft}
                   onSend={session.send}
                   onInterrupt={session.interrupt}
                   onLocalCommand={(command) => {
-                    if (command === 'plan') {
+                    if (command === 'new' || command === 'clear') {
+                      session.reset();
+                    } else if (command === 'plan') {
                       const settings = chatSession.settings;
                       session.updateSettings({ plan: !(settings.pendingPlan ?? settings.plan) });
+                    } else if (command === 'resume') {
+                      setResumeOpen(true);
                     } else session.localCard(command);
                   }}
+                  popover={
+                    resumeOpen ? (
+                      <ResumeSessionPopover
+                        harnessName={harnessName}
+                        busy={
+                          chatSession.busy ||
+                          chatSession.activeInteraction !== null ||
+                          chatSession.backgroundTasks > 0 ||
+                          chatSession.spawns.some((spawn) => spawn.status === 'running')
+                        }
+                        loadSessions={session.listResumableSessions}
+                        onResume={(token) =>
+                          session.resumeSession(
+                            token,
+                            interactionOrigin(agentSession),
+                            session.lifecycle.executionId,
+                          )
+                        }
+                        onClose={() => {
+                          setResumeOpen(false);
+                          activity.focusComposer();
+                        }}
+                      />
+                    ) : null
+                  }
                   onAddFiles={session.addFiles}
                   onRemoveAttachment={session.removeAttachment}
                   sweep={sweep}
@@ -425,7 +468,6 @@ export function GuiController({
                       onModel={(model) => session.updateSettings({ model })}
                       onEffort={(effort) => session.updateSettings({ effort })}
                       onApprovalMode={(approvalMode) => session.updateSettings({ approvalMode })}
-                      onPlan={(plan) => session.updateSettings({ plan })}
                     />
                   }
                 />

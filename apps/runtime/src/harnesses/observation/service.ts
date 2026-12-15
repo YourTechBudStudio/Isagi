@@ -9,6 +9,7 @@
  */
 import { Cause, Clock, Context, Data, Effect, Fiber, Layer, Semaphore, Stream } from 'effect';
 
+import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { InternalEvents, type InternalEvent } from '../../platform/events/index.js';
 import { runPeriodically } from '../../platform/fibers/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
@@ -47,6 +48,7 @@ import { liveStateFromObservations } from './program-status.js';
 import { programStatusTail, readAllSdkLines, sdkEventsTail, type RuntimeTail } from './records.js';
 import { compareTimes, reduceIncarnation, type IncarnationState } from './reduce.js';
 import { decideResumePlan } from './resume.js';
+import { AgentConversationResetError, recordSdkConversationReset } from './sdk-recorder.js';
 import {
   combineView,
   resumeHintOf,
@@ -978,12 +980,40 @@ export const makeAgentObservationsContextWith = (options: { readonly periodicPol
       return yield* harness.readConversation(session, folder, conversationTurn);
     });
 
+    const recordConversationReset = Effect.fn('AgentObservations.recordConversationReset')(
+      function* (input: {
+        readonly agentSessionId: number;
+        readonly sdkExecutionId: string | null;
+      }) {
+        const folder = yield* artifacts
+          .prepareProcessArtifacts({ agentSessionId: input.agentSessionId })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new AgentConversationResetError({
+                  agentSessionId: input.agentSessionId,
+                  message: `Could not prepare artifacts for GUI conversation reset: ${describeOperationalCause(cause)}`,
+                  cause,
+                }),
+            ),
+          );
+        yield* recordSdkConversationReset({
+          agentSessionId: input.agentSessionId,
+          sdkExecutionId: input.sdkExecutionId ?? 'gui-reset',
+          recordPath: folder.sdkEventsPath,
+          now: Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis).toISOString()),
+          publish: (event) => events.publish(event),
+        });
+      },
+    );
+
     const service = AgentObservations.of({
       view,
       refresh,
       resumePlan,
       terminalAdmission,
       readConversation,
+      recordConversationReset,
     });
     return Context.make(AgentObservations, service).pipe(
       Context.add(
@@ -1039,6 +1069,11 @@ export class AgentObservations extends Context.Service<
       session: ObservedSession,
       turn?: TurnRef,
     ) => Effect.Effect<readonly ConversationMessage[], ConversationUnavailable>;
+    /** Records an explicit GUI conversation reset (`/new`, `/clear`) in `sdk-events.jsonl`. */
+    readonly recordConversationReset: (input: {
+      readonly agentSessionId: number;
+      readonly sdkExecutionId: string | null;
+    }) => Effect.Effect<void, AgentConversationResetError>;
   }
 >()('isagi/runtime/harnesses/AgentObservations') {
   static readonly layerNoDeps = Layer.effect(

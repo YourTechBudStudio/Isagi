@@ -66,6 +66,7 @@ import {
   boundTail,
   maxPresentationBytes,
   maxSpawnOutputBytes,
+  normalizeSkills,
   writeJsonFileAtomically,
 } from './shared.js';
 import {
@@ -88,6 +89,7 @@ export interface MakeLiveSdkSessionInput {
   readonly source: LiveSdkSessionSource;
   readonly cachedCapabilities: DriverCapabilities | null;
   readonly cachedSkills?: readonly Skill[] | null | undefined;
+  readonly supportsResume?: boolean | undefined;
   readonly initialSettings?:
     | {
         readonly model?: string | undefined;
@@ -320,13 +322,20 @@ export const makeLiveSdkSession = (
           )
         : { history: input.source.initialHistory, markers: [] };
 
+    const withResumeSupport = (capabilities: DriverCapabilities): DriverCapabilities =>
+      input.supportsResume === undefined
+        ? capabilities
+        : { ...capabilities, supportsResume: input.supportsResume };
+
     const state: LiveSessionState = {
       sessionId: input.source.initialSessionId,
       busy: false,
       backgroundTasks: 0,
       history: restoredMarks.history.map(boundEntry),
-      driverCapabilities: input.cachedCapabilities ?? emptyDriverCapabilities(input.harness),
-      skills: input.cachedSkills ?? [],
+      driverCapabilities: withResumeSupport(
+        input.cachedCapabilities ?? emptyDriverCapabilities(input.harness),
+      ),
+      skills: normalizeSkills(input.cachedSkills ?? []),
       skillsState: { _tag: 'Pending' },
       skillsGeneration: 0,
       skillsRefreshInFlight: null,
@@ -510,12 +519,13 @@ export const makeLiveSdkSession = (
         if (expectedGeneration !== undefined && state.skillsGeneration !== expectedGeneration) {
           return state.skills;
         }
+        const normalized = normalizeSkills(skills);
         state.skillsGeneration += 1;
-        const changed = !skillsEqual(state.skills, skills);
-        state.skills = skills;
+        const changed = !skillsEqual(state.skills, normalized);
+        state.skills = normalized;
         state.skillsState = { _tag: 'Loaded' };
         if (input.onSkillsRefreshed) {
-          yield* input.onSkillsRefreshed(skills).pipe(Effect.catch(() => Effect.void));
+          yield* input.onSkillsRefreshed(normalized).pipe(Effect.catch(() => Effect.void));
         }
         if (changed && !state.closing && state.fault === undefined) {
           yield* emitEvent({
@@ -534,11 +544,13 @@ export const makeLiveSdkSession = (
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         if (nextCapabilities !== undefined) {
-          state.driverCapabilities = options?.replace
-            ? nextCapabilities
-            : options?.preferExisting
-              ? mergeDriverCapabilities(state.driverCapabilities, nextCapabilities)
-              : mergeDriverCapabilities(nextCapabilities, state.driverCapabilities);
+          state.driverCapabilities = withResumeSupport(
+            options?.replace
+              ? nextCapabilities
+              : options?.preferExisting
+                ? mergeDriverCapabilities(state.driverCapabilities, nextCapabilities)
+                : mergeDriverCapabilities(nextCapabilities, state.driverCapabilities),
+          );
           if (input.onCapabilitiesRefreshed) {
             yield* input
               .onCapabilitiesRefreshed(state.driverCapabilities)

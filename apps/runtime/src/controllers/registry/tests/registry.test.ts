@@ -55,6 +55,8 @@ function withRegistry(
   const launchersLayer = Layer.succeed(HarnessLaunchers, {
     terminal: () => Effect.die('unused'),
     headless: () => Effect.die('unused'),
+    listResumableSessions: () => Effect.die('unused'),
+    prepareResume: () => Effect.die('unused'),
     sdkSession: (input) =>
       Effect.gen(function* () {
         issuedToken = input.environment.ISAGI_RUNTIME_TOKEN;

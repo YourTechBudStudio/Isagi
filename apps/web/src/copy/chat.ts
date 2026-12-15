@@ -203,13 +203,65 @@ export const composerCopy = {
       `Queue (↵) · ${name} can't take a message mid-turn, so this waits for the turn to end`,
     removeToSend: (filename: string) => `Remove ${filename} to send`,
     waitingForUpload: 'Waiting for the image to upload',
+    resetting: 'Starting a fresh conversation…',
   },
   slash: {
+    new: { name: '/new', description: 'Clear this chat and start a fresh conversation' },
+    clear: { name: '/clear', description: 'Alias for /new — clear this chat and start fresh' },
     usage: { name: '/usage', description: 'Show model quota limits inline in chat' },
     context: { name: '/context', description: 'Show what is filling the context window' },
     plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
+    resume: { name: '/resume', description: 'Clear this pane and resume an existing session' },
+  },
+  slashSections: {
+    commands: 'Commands',
+    skills: 'Skills',
   },
   removeSkill: (name: string) => `Remove ${name}`,
+  resume: {
+    label: 'Resume session',
+    searchPlaceholder: (harnessName: string) => `Filter ${harnessName} sessions in this worktree…`,
+    sectionHeading: 'Sessions in this worktree',
+    loading: (harnessName: string) => `Scanning ${harnessName} sessions in this worktree…`,
+    loadingWhisper: '// skipping sessions already open elsewhere',
+    empty: (harnessName: string) => `No other idle ${harnessName} sessions in this worktree.`,
+    emptyWhisper: '// active sessions and other worktrees stay hidden here',
+    noMatch: (query: string) => `No sessions match "${query}".`,
+    busyTitle: 'Wait for the current turn to finish',
+    busyBody: (harnessName: string) =>
+      `Interrupt or let ${harnessName} settle before switching this pane to another session.`,
+    resuming: 'Switching session…',
+    footerWhisper: '// clears this pane · previous session stays on disk',
+    scopeTag: 'this worktree',
+    listErrorForCode: (code: string | null, harnessName: string): string => {
+      switch (code) {
+        case 'gui_resume_unsupported':
+          return `${harnessName} does not support resuming sessions from GUI chat.`;
+        case 'gui_resume_listing_unavailable':
+          return `Could not verify active ${harnessName} sessions right now.`;
+        default:
+          return `Could not load ${harnessName} sessions for this worktree.`;
+      }
+    },
+    resumeErrorForCode: (code: string | null, harnessName: string): string => {
+      switch (code) {
+        case 'gui_session_busy':
+          return `Wait for ${harnessName} to finish its current turn and background work before switching sessions.`;
+        case 'gui_resume_session_in_use':
+          return 'That session is already open in another pane or terminal.';
+        case 'gui_resume_session_not_found':
+          return 'That session could not be found in this worktree anymore.';
+        case 'gui_resume_unsupported':
+          return `${harnessName} does not support resuming sessions from GUI chat.`;
+        case 'gui_resume_listing_unavailable':
+          return `Could not verify whether that ${harnessName} session is active elsewhere.`;
+        case 'agent_interaction_changed':
+          return 'This pane changed controllers while the picker was open. Reopen /resume to try again.';
+        default:
+          return 'Could not resume that session.';
+      }
+    },
+  },
   image: {
     remove: (filename: string) => `Remove ${filename}`,
     uploading: 'uploading…',
@@ -220,7 +272,7 @@ export const composerCopy = {
   },
 } as const;
 
-/** The footer: Model · Reasoning, Approval Mode, Plan and the Context Ring. */
+/** The footer: Model · Reasoning, Approval Mode and the Context Ring. */
 export const composerControlsCopy = {
   model: {
     dialogLabel: 'Model and reasoning selector',
@@ -247,14 +299,10 @@ export const composerControlsCopy = {
     /** When a picked mode takes over, beside the pill while it is pending. */
     whisper: (applies: ApprovalModeApplies, busy: boolean) =>
       applies === 'relaunch' ? (busy ? 'after this turn · relaunch' : 'relaunching…') : 'next turn',
+    /** When a `/plan` toggle takes over next turn, beside the mode pill while it is pending. */
+    planWhisper: (nextPlan: boolean) => (nextPlan ? 'Plan next turn' : 'Plan off next turn'),
     planDims: (label: string) => `Plan is on; ${label} resumes when you approve a plan`,
     harnessDefault: 'Harness default',
-  },
-  plan: {
-    label: 'Plan',
-    tip: 'Plan: research and propose, nothing runs (/plan)',
-    tipNextTurn: 'Plan: research and propose, nothing runs · applies next turn',
-    nextTurn: '· next turn',
   },
   context: {
     title: 'Context window usage',
@@ -477,6 +525,9 @@ export const guiErrorCodeCopy = {
   },
   gui_session_start_failed: {
     summary: "The Chat UI didn't start. The terminal was kept.",
+  },
+  gui_reset_failed: {
+    summary: "Couldn't reset this conversation. Your chat is still here.",
   },
   gui_action_failed: { summary: "The agent didn't take that. Try again." },
   steer_unsupported: {

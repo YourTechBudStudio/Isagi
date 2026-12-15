@@ -36,7 +36,11 @@ export type {
 export { HarnessObservationTargetsLayer } from './agent-sessions/observation-targets.js';
 export { AgentSessionAttentionProjection } from './agent-sessions/attention.js';
 export { isSdkExecutionInterruptedByRuntime } from './agent-sessions/control.js';
-export { AgentSessionService } from './agent-sessions/service.js';
+export {
+  AgentSessionService,
+  type OpenGuiSessionError,
+  type ResetGuiSessionError,
+} from './agent-sessions/service.js';
 export {
   admitPrompt,
   defaultSendReadyTimeoutMs,

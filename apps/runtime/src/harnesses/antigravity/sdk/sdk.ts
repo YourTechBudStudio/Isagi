@@ -7,6 +7,7 @@ import { sdkObserver } from '../../observation/sdk-events.js';
 import { HarnessAdapterError } from '../../types.js';
 import { canonicalWorkingDirectory } from '../working-directory.js';
 import { antigravityWorkerSource } from './fluidcast-worker.js';
+import { listAntigravityResumableSessions } from './resumable-sessions.js';
 
 /** Antigravity (`agy acp`) SDK driver (`openSession` + `sdkObserver`). */
 export const antigravitySdkDriver: SdkDriver = {
@@ -31,4 +32,5 @@ export const antigravitySdkDriver: SdkDriver = {
       });
     }),
   observe: () => sdkObserver(),
+  listResumableSessions: listAntigravityResumableSessions,
 };

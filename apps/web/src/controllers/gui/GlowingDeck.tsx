@@ -1,5 +1,13 @@
 import { ArrowUp, CornerDownRight, ListPlus, SkipForward, Square } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import type { GuiSkill, PromptDeliveryModeWire } from '@isagi/shared/contracts';
 
@@ -12,6 +20,7 @@ import {
   type ChatDraft,
   type DraftAttachment,
 } from '../../lib/chat/draft-store.js';
+import { moveIndex } from '../../lib/keyboard-selection.js';
 import {
   composerActionMode,
   deliveryFor,
@@ -20,9 +29,17 @@ import {
   type WaitingKind,
 } from './composer-logic.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
+import {
+  buildSlashOptions,
+  highlightIndices,
+  resolveComposerKeyAction,
+  slashToken,
+  withoutSlashToken,
+  type LocalCommand,
+  type SlashOption,
+} from './slash-menu.js';
 
-/** A client-side command: drawn in the transcript, never sent to the agent. */
-export type LocalCommand = 'usage' | 'context' | 'plan';
+export type { LocalCommand };
 
 export interface ComposerSend {
   readonly text: string;
@@ -38,7 +55,10 @@ export interface GlowingDeckProps {
   readonly supportsInterrupt: boolean;
   readonly supportsImages: boolean;
   readonly planSupported: boolean;
+  readonly resumeSupported: boolean;
   readonly busy: boolean;
+  /** `POST .../gui/reset` is in flight; blocks new sends until confirmed or refused. */
+  readonly resetting?: boolean | undefined;
   /** A pending approval, question or plan: typing skips it, or (for a plan) sends feedback. */
   readonly waiting: WaitingKind | null;
   readonly plan: boolean;
@@ -55,7 +75,9 @@ export interface GlowingDeckProps {
   readonly shelf?: ReactNode | undefined;
   /** Phase 5 slot: the approved-plan strip docked on the deck's top edge. */
   readonly strip?: ReactNode | undefined;
-  /** The footer: Model · Reasoning, Approval Mode, Plan, Context Ring. */
+  /** Optional overlay popover anchored above the deck (e.g. `/resume` session picker). */
+  readonly popover?: ReactNode | undefined;
+  /** The footer: Model · Reasoning, Approval Mode, Context Ring. */
   readonly controls: ReactNode;
 }
 
@@ -89,25 +111,24 @@ function useModifierHeld(): boolean {
   return held;
 }
 
-interface SlashOption {
-  readonly name: string;
-  readonly description: string;
-  readonly local: LocalCommand | null;
-}
-
-/** The token being typed at the end of the text, if it is a `/` word. */
-const slashToken = (text: string): string | null => /(?:^|\s)(\/\S*)$/.exec(text)?.[1] ?? null;
-
 /**
  * The Glowing Deck: the composer inside the exterior Fluidcast glow. It edits the pane's draft (the
- * pane owns it, so a pane screen never loses it), stacks `/skill` chips from the harness's own
- * skills, runs the local `/usage`, `/context` and `/plan` commands, and sends everything else
+ * pane owns it, so a pane screen never loses it), keeps `/skill` tokens inline in the composer
+ * input, runs the local `/usage`, `/context` and `/plan` commands, and sends everything else
  * verbatim, so a `/command` the client does not know still reaches the agent.
  */
 export function GlowingDeck(props: GlowingDeckProps) {
   const { draft, onDraft, harnessName } = props;
+  const listboxId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [menuNav, setMenuNav] = useState<{
+    readonly token: string;
+    readonly index: number;
+    readonly explicit: boolean;
+  } | null>(null);
+  const [dismissedToken, setDismissedToken] = useState<string | null>(null);
 
   // Keep `--chat-deck-h` in sync with the deck's live height so downward popovers in the centered
   // empty state bound their max-height to the exact space left below the deck.
@@ -141,8 +162,9 @@ export function GlowingDeck(props: GlowingDeckProps) {
     queueHeld: modHeld,
   });
   const block = draftSendBlock(draft);
-  const blockedReason =
-    buttonMode === 'stop' || block === null
+  const blockedReason = props.resetting
+    ? composerCopy.send.resetting
+    : buttonMode === 'stop' || block === null
       ? null
       : block.kind === 'uploading'
         ? composerCopy.send.waitingForUpload
@@ -168,49 +190,71 @@ export function GlowingDeck(props: GlowingDeckProps) {
               : composerCopy.placeholder.idle(harnessName);
 
   const token = slashToken(draft.text);
-  const query = token?.slice(1).toLowerCase() ?? '';
+  const query = token?.slice(1) ?? '';
   const options: readonly SlashOption[] =
     token === null
       ? []
-      : [
-          { ...composerCopy.slash.usage, local: 'usage' as const },
-          { ...composerCopy.slash.context, local: 'context' as const },
-          ...(props.planSupported ? [{ ...composerCopy.slash.plan, local: 'plan' as const }] : []),
-          ...props.skills.map((skill) => ({
-            name: skill.name.startsWith('/') ? skill.name : `/${skill.name}`,
-            description: skill.description,
-            local: null,
-          })),
-        ].filter((option) => option.name.slice(1).toLowerCase().startsWith(query));
+      : buildSlashOptions({
+          query,
+          planSupported: props.planSupported,
+          resumeSupported: props.resumeSupported,
+          skills: props.skills,
+          localCommands: composerCopy.slash,
+        });
+  const slashOpen =
+    props.popover == null && token !== null && token !== dismissedToken && options.length > 0;
+  const navMatchesToken = token !== null && menuNav !== null && menuNav.token === token;
+  const resolvedActiveIndex = slashOpen
+    ? Math.min(navMatchesToken ? menuNav.index : 0, options.length - 1)
+    : null;
+  const explicitNavigation = navMatchesToken && menuNav.explicit;
+
+  useEffect(() => {
+    if (!slashOpen || resolvedActiveIndex === null) return;
+    optionRefs.current[resolvedActiveIndex]?.scrollIntoView?.({ block: 'nearest' });
+  }, [slashOpen, resolvedActiveIndex]);
 
   useLayoutEffect(() => {
     const element = textarea.current;
     if (!element) return;
     element.style.height = 'auto';
     element.style.height = `${Math.min(110, element.scrollHeight)}px`;
-  }, [draft.text]);
+  }, [draft.text, draft.skills.length]);
 
-  const withoutToken = (text: string) => text.replace(/(?:^|\s)\/\S*$/, '').trimStart();
   const runLocal = (command: LocalCommand) => {
-    onDraft((current) => ({ ...current, text: withoutToken(current.text) }));
+    if (props.resetting) return;
+    if (command !== 'new' && command !== 'clear') {
+      onDraft((current) => ({ ...current, text: withoutSlashToken(current.text) }));
+    }
     props.onLocalCommand(command);
-    textarea.current?.focus();
+    setMenuNav(null);
+    setDismissedToken(null);
+    if (command !== 'resume') textarea.current?.focus();
   };
   const addSkill = (skill: string) => {
     onDraft((current) => ({
       ...current,
-      text: withoutToken(current.text),
+      text: withoutSlashToken(current.text),
       skills: current.skills.includes(skill) ? current.skills : [...current.skills, skill],
     }));
+    setMenuNav(null);
+    setDismissedToken(null);
     textarea.current?.focus();
+  };
+  const applySlashOption = (option: SlashOption) => {
+    if (option.local !== null) runLocal(option.local);
+    else addSkill(option.name);
   };
   const send = (queue: boolean) => {
     if (blockedReason !== null || isDraftEmpty(draft)) return;
     const trimmed = draft.text.trim();
     const local = [
+      [composerCopy.slash.new.name, 'new'],
+      [composerCopy.slash.clear.name, 'clear'],
       [composerCopy.slash.usage.name, 'usage'],
       [composerCopy.slash.context.name, 'context'],
       ...(props.planSupported ? [[composerCopy.slash.plan.name, 'plan']] : []),
+      ...(props.resumeSupported ? [[composerCopy.slash.resume.name, 'resume']] : []),
     ].find(([name]) => name === trimmed)?.[1] as LocalCommand | undefined;
     if (local !== undefined && draft.skills.length === 0 && draft.attachments.length === 0) {
       runLocal(local);
@@ -227,6 +271,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
       skills: draft.skills,
       ...deliveryFor(chosen, props.supportsSteer),
     });
+    setMenuNav(null);
+    setDismissedToken(null);
   };
   const addFiles = (files: readonly File[]) => {
     const images = files.filter((file) => file.type.startsWith('image/'));
@@ -237,23 +283,66 @@ export function GlowingDeck(props: GlowingDeckProps) {
 
   return (
     <div ref={wrapRef} className="deck-wrap">
-      {options.length > 0 ? (
-        <div className="slash-pop open" role="listbox">
-          {options.map((option) => (
-            <button
-              key={option.name}
-              type="button"
-              className="slash-opt"
-              onClick={() =>
-                option.local !== null ? runLocal(option.local) : addSkill(option.name)
-              }
-            >
-              <span>{option.name}</span>
-              <small>{option.description}</small>
-            </button>
-          ))}
-        </div>
-      ) : null}
+      {props.popover ??
+        (slashOpen ? (
+          <div className="slash-pop open" role="listbox">
+            {options.map((option, index) => {
+              const isActive = index === resolvedActiveIndex;
+              const showHeader = index === 0 || option.kind !== options[index - 1]?.kind;
+              const segments = highlightIndices(option.name.slice(1), option.matchIndices);
+              return (
+                <Fragment key={option.name}>
+                  {showHeader ? (
+                    <div
+                      className={`slash-section ${option.kind === 'command' ? 'commands' : 'skills'}`}
+                      role="presentation"
+                    >
+                      {option.kind === 'command'
+                        ? composerCopy.slashSections.commands
+                        : composerCopy.slashSections.skills}
+                    </div>
+                  ) : null}
+                  <button
+                    ref={(node) => {
+                      optionRefs.current[index] = node;
+                    }}
+                    id={`${listboxId}-opt-${index}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    data-active={isActive ? 'true' : undefined}
+                    className={`slash-opt ${option.kind === 'command' ? 'is-cmd' : 'is-skill'}`}
+                    onMouseEnter={() => {
+                      if (token !== null) setMenuNav({ token, index, explicit: false });
+                    }}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applySlashOption(option)}
+                  >
+                    <span className="slash-name">
+                      <span
+                        className={
+                          option.kind === 'command' ? 'slash-sigil-cmd' : 'slash-sigil-skill'
+                        }
+                      >
+                        /
+                      </span>
+                      {segments.map((segment, segmentIndex) =>
+                        segment.matched ? (
+                          <mark key={segmentIndex} className="slash-match">
+                            {segment.text}
+                          </mark>
+                        ) : (
+                          <Fragment key={segmentIndex}>{segment.text}</Fragment>
+                        ),
+                      )}
+                    </span>
+                    <small>{option.description}</small>
+                  </button>
+                </Fragment>
+              );
+            })}
+          </div>
+        ) : null)}
 
       {props.strip}
       <div
@@ -290,49 +379,101 @@ export function GlowingDeck(props: GlowingDeckProps) {
               ))}
             </div>
           ) : null}
-          {draft.skills.length > 0 ? (
-            <div className="chip-row">
+          <div className="input-line">
+            <span className="prompt-chev">❯</span>
+            <div className="prompt-field">
               {draft.skills.map((skill) => (
                 <span key={skill} className="skill-chip">
                   {skill}{' '}
                   <button
                     type="button"
+                    tabIndex={-1}
                     aria-label={composerCopy.removeSkill(skill)}
-                    onClick={() =>
+                    onClick={() => {
                       onDraft((current) => ({
                         ...current,
                         skills: current.skills.filter((value) => value !== skill),
-                      }))
-                    }
+                      }));
+                      textarea.current?.focus();
+                    }}
                   >
                     ×
                   </button>
                 </span>
               ))}
-            </div>
-          ) : null}
-          <div className="input-line">
-            <span className="prompt-chev">❯</span>
-            <textarea
-              ref={textarea}
-              className="prompt-ta"
-              rows={1}
-              value={draft.text}
-              placeholder={placeholder}
-              onChange={(event) => {
-                const text = event.target.value;
-                onDraft((current) => ({ ...current, text }));
-              }}
-              onPaste={(event) => {
-                if (addFiles([...event.clipboardData.files])) event.preventDefault();
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  send(event.metaKey || event.ctrlKey);
+              <textarea
+                ref={textarea}
+                className="prompt-ta"
+                role="combobox"
+                aria-expanded={slashOpen}
+                aria-autocomplete="list"
+                aria-activedescendant={
+                  slashOpen && resolvedActiveIndex !== null
+                    ? `${listboxId}-opt-${resolvedActiveIndex}`
+                    : undefined
                 }
-              }}
-            />
+                rows={1}
+                value={draft.text}
+                placeholder={placeholder}
+                onChange={(event) => {
+                  const text = event.target.value;
+                  if (dismissedToken !== null && slashToken(text) !== dismissedToken) {
+                    setDismissedToken(null);
+                  }
+                  onDraft((current) => ({ ...current, text }));
+                }}
+                onPaste={(event) => {
+                  if (addFiles([...event.clipboardData.files])) event.preventDefault();
+                }}
+                onKeyDown={(event) => {
+                  const action = resolveComposerKeyAction({
+                    key: event.key,
+                    shiftKey: event.shiftKey,
+                    metaKey: event.metaKey,
+                    ctrlKey: event.ctrlKey,
+                    isComposing: event.nativeEvent.isComposing,
+                    slashOpen,
+                    options,
+                    activeIndex: resolvedActiveIndex,
+                    explicitNavigation,
+                    skillCount: draft.skills.length,
+                    selectionStart: event.currentTarget.selectionStart,
+                    selectionEnd: event.currentTarget.selectionEnd,
+                  });
+                  switch (action.type) {
+                    case 'move':
+                      event.preventDefault();
+                      if (token !== null) {
+                        const next = moveIndex(resolvedActiveIndex, action.delta, options.length);
+                        setMenuNav({ token, index: next ?? 0, explicit: true });
+                      }
+                      return;
+                    case 'dismiss':
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setDismissedToken(token);
+                      return;
+                    case 'select':
+                      event.preventDefault();
+                      applySlashOption(action.option);
+                      return;
+                    case 'removeLastSkill':
+                      event.preventDefault();
+                      onDraft((current) => ({
+                        ...current,
+                        skills: current.skills.slice(0, -1),
+                      }));
+                      return;
+                    case 'send':
+                      event.preventDefault();
+                      send(action.queue);
+                      return;
+                    case 'noop':
+                      return;
+                  }
+                }}
+              />
+            </div>
             <Tooltip label={tip} side="top">
               <button
                 type="button"

@@ -24,7 +24,6 @@ const render = (overrides: Partial<ComposerControlsProps> = {}) => {
       onModel={noop}
       onEffort={noop}
       onApprovalMode={noop}
-      onPlan={noop}
       {...overrides}
     />,
   );
@@ -73,19 +72,25 @@ describe('ComposerControls', () => {
     assert.match(markup, /after this turn · relaunch/);
   });
 
-  test('without approval modes or Plan the pills are absent, not invented', () => {
+  test('without approval modes the mode pill is absent, not invented', () => {
     const markup = render({
       capabilities: capabilities({ approvalModes: [], plan: { supported: false, applies: 'now' } }),
     });
     assert.doesNotMatch(markup, /mode-pill/);
-    assert.doesNotMatch(markup, /plan-chip/);
   });
 
-  test('a pending Plan says next turn', () => {
+  test('a pending Plan toggle shows a next-turn whisper on the mode pill', () => {
     const base = snapshot();
-    const markup = render({ settings: { ...base.settings, pendingPlan: true } });
-    assert.match(markup, /aria-pressed="true"/);
-    assert.match(markup, /· next turn/);
+    const turningOn = render({ settings: { ...base.settings, plan: false, pendingPlan: true } });
+    assert.match(turningOn, /Plan next turn/);
+    assert.doesNotMatch(turningOn, /data-pending="true"/);
+
+    const turningOff = render({ settings: { ...base.settings, plan: true, pendingPlan: false } });
+    assert.match(turningOff, /Plan off next turn/);
+    assert.match(turningOff, /data-plan="true"/);
+
+    const cancelled = render({ settings: { ...base.settings, plan: false, pendingPlan: false } });
+    assert.doesNotMatch(cancelled, /mode-when/);
   });
 
   test('the context ring shows the window share', () => {

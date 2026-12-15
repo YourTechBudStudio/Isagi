@@ -1,6 +1,7 @@
 import { Schema } from 'effect';
 
 import {
+  agentInteractionChangedErrorSchema,
   agentSessionDeletingErrorSchema,
   agentSessionNotFoundErrorSchema,
   guiSessionStartFailedErrorSchema,
@@ -31,11 +32,15 @@ import {
   guiWorkflowAgentRouteParamsSchema,
   interactionResponseSchema,
   interruptGuiSessionOutputSchema,
+  listResumableGuiSessionsOutputSchema,
   messageGuiSubagentInputSchema,
   messageGuiSubagentOutputSchema,
   openGuiSessionInputSchema,
   openGuiSessionOutputSchema,
+  resetGuiSessionInputSchema,
   respondGuiInteractionOutputSchema,
+  resumeGuiSessionInputSchema,
+  resumeGuiSessionOutputSchema,
   sendGuiMessageInputSchema,
   sendGuiMessageOutputSchema,
   stopGuiSpawnOutputSchema,
@@ -73,6 +78,12 @@ export {
 
 export const guiActionFailedErrorSchema = Schema.Struct({
   code: Schema.Literal('gui_action_failed'),
+  status: Schema.Literal(500),
+  ...errorEnvelopeFields,
+});
+
+export const guiResetFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_reset_failed'),
   status: Schema.Literal(500),
   ...errorEnvelopeFields,
 });
@@ -150,6 +161,39 @@ export const spawnActionUnsupportedErrorSchema = Schema.Struct({
   ...errorEnvelopeFields,
 });
 
+export const guiSessionBusyErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_session_busy'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const guiResumeSessionInUseErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_resume_session_in_use'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const guiResumeSessionNotFoundErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_resume_session_not_found'),
+  status: Schema.Literal(404),
+  ...errorEnvelopeFields,
+});
+
+export const guiResumeUnsupportedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_resume_unsupported'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const guiResumeListingUnavailableErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_resume_listing_unavailable'),
+  status: Schema.Literal(503),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: Schema.Literals(['probe_failed', 'store_unreadable']),
+  }),
+});
+
 export const openGuiSessionApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   runtimeDatabaseFailedErrorSchema,
@@ -158,6 +202,19 @@ export const openGuiSessionApiErrorSchema = Schema.Union([
   guiModeRequiredErrorSchema,
   guiSessionFaultedErrorSchema,
   sessionLaunchRejectedErrorSchema,
+  guiSessionUnreadableErrorSchema,
+  guiSessionStartFailedErrorSchema,
+]);
+
+export const resetGuiSessionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  agentSessionDeletingErrorSchema,
+  guiModeRequiredErrorSchema,
+  agentInteractionChangedErrorSchema,
+  sessionLaunchRejectedErrorSchema,
+  guiResetFailedErrorSchema,
   guiSessionUnreadableErrorSchema,
   guiSessionStartFailedErrorSchema,
 ]);
@@ -248,6 +305,34 @@ export const workflowAgentTranscriptApiErrorSchema = Schema.Union([
   guiActionFailedErrorSchema,
 ]);
 
+export const listResumableGuiSessionsApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiResumeUnsupportedErrorSchema,
+  guiResumeListingUnavailableErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const resumeGuiSessionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  agentSessionDeletingErrorSchema,
+  agentInteractionChangedErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionBusyErrorSchema,
+  guiResumeUnsupportedErrorSchema,
+  guiResumeListingUnavailableErrorSchema,
+  guiResumeSessionNotFoundErrorSchema,
+  guiResumeSessionInUseErrorSchema,
+  sessionLaunchRejectedErrorSchema,
+  guiSessionUnreadableErrorSchema,
+  guiSessionStartFailedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
 export const uploadGuiAttachmentApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   invalidAttachmentErrorSchema,
@@ -270,6 +355,15 @@ export const guiEndpoints = {
     body: openGuiSessionInputSchema,
     output: openGuiSessionOutputSchema,
     errors: openGuiSessionApiErrorSchema,
+  },
+  reset: {
+    id: 'gui.reset',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/reset',
+    params: agentSessionRouteParamsSchema,
+    body: resetGuiSessionInputSchema,
+    output: openGuiSessionOutputSchema,
+    errors: resetGuiSessionApiErrorSchema,
   },
   send: {
     id: 'gui.send',
@@ -331,11 +425,34 @@ export const guiEndpoints = {
     output: workflowAgentTranscriptOutputSchema,
     errors: workflowAgentTranscriptApiErrorSchema,
   },
+  listResumableSessions: {
+    id: 'gui.list-resumable-sessions',
+    method: 'GET',
+    path: '/agent-sessions/:agentSessionId/gui/resumable-sessions',
+    params: agentSessionRouteParamsSchema,
+    output: listResumableGuiSessionsOutputSchema,
+    errors: listResumableGuiSessionsApiErrorSchema,
+  },
+  resume: {
+    id: 'gui.resume',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/resume',
+    params: agentSessionRouteParamsSchema,
+    body: resumeGuiSessionInputSchema,
+    output: resumeGuiSessionOutputSchema,
+    errors: resumeGuiSessionApiErrorSchema,
+  },
 } as const satisfies {
   readonly open: ApiEndpoint<
     typeof openGuiSessionInputSchema,
     typeof openGuiSessionOutputSchema,
     typeof openGuiSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly reset: ApiEndpoint<
+    typeof resetGuiSessionInputSchema,
+    typeof openGuiSessionOutputSchema,
+    typeof resetGuiSessionApiErrorSchema,
     typeof agentSessionRouteParamsSchema
   >;
   readonly send: ApiEndpoint<
@@ -379,6 +496,18 @@ export const guiEndpoints = {
     typeof workflowAgentTranscriptOutputSchema,
     typeof workflowAgentTranscriptApiErrorSchema,
     typeof guiWorkflowAgentRouteParamsSchema
+  >;
+  readonly listResumableSessions: ApiEndpoint<
+    undefined,
+    typeof listResumableGuiSessionsOutputSchema,
+    typeof listResumableGuiSessionsApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly resume: ApiEndpoint<
+    typeof resumeGuiSessionInputSchema,
+    typeof resumeGuiSessionOutputSchema,
+    typeof resumeGuiSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
   >;
 };
 
