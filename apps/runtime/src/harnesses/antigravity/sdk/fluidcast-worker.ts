@@ -17,6 +17,7 @@ import type { ApprovalModeId } from '@isagi/shared/contracts';
 
 import {
   commandRejectionEvents,
+  normalizeSkills,
   WorkerSetupError,
   type HarnessCapabilities,
   type InteractionResponse,
@@ -682,10 +683,12 @@ export const antigravityWorkerSource = (
                       if (n.sessionId === session.sessionId) {
                         const u = n.update;
                         if (u.kind === 'available_commands_update') {
-                          const skills: Skill[] = u.commands.map((c: AcpCommand) => ({
-                            name: c.name,
-                            description: c.description ?? '',
-                          }));
+                          const skills = normalizeSkills(
+                            u.commands.map((c: AcpCommand) => ({
+                              name: c.name,
+                              description: c.description ?? '',
+                            })),
+                          );
                           capabilities = {
                             ...capabilities,
                             skills,
