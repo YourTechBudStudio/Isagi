@@ -393,7 +393,7 @@ export function GuiController({
                   busy={chatSession.busy}
                   resetting={session.lifecycle.phase === 'resetting'}
                   waiting={chatSession.activeInteraction?.kind ?? null}
-                  plan={chatSession.settings.plan}
+                  plan={chatSession.settings.pendingPlan ?? chatSession.settings.plan}
                   draft={session.draft}
                   onDraft={session.updateDraft}
                   onSend={session.send}
@@ -434,7 +434,6 @@ export function GuiController({
                       onModel={(model) => session.updateSettings({ model })}
                       onEffort={(effort) => session.updateSettings({ effort })}
                       onApprovalMode={(approvalMode) => session.updateSettings({ approvalMode })}
-                      onPlan={(plan) => session.updateSettings({ plan })}
                     />
                   }
                 />

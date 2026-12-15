@@ -2017,20 +2017,7 @@
   color: var(--color-fg-muted);
 }
 
-/* ── Plan chip ── */
-.gui-pane .plan-chip[aria-pressed='true'] {
-  color: var(--color-blue);
-  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
-  border-color: color-mix(in srgb, var(--color-blue) 30%, transparent);
-}
-.gui-pane .plan-chip[data-pending='true'] {
-  border-style: dashed;
-}
-.gui-pane .plan-icon.pop {
-  animation: chat-dot-pop 380ms var(--ease-expo) both;
-}
 @media (prefers-reduced-motion: reduce) {
-  .gui-pane .plan-icon.pop,
   .gui-pane .mode-when {
     animation: none;
   }
