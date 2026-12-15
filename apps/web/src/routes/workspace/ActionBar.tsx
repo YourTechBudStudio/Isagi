@@ -72,7 +72,7 @@ export function ActionBarView({
   readonly onEnterZen: () => void;
 }) {
   return (
-    <header className="flex h-9 flex-none items-center justify-between gap-3 border-b border-line/15 bg-canvas/35 px-3 [-webkit-app-region:drag]">
+    <header className="flex h-9 flex-none items-center justify-between gap-3 px-3.5 [-webkit-app-region:drag]">
       <div className="flex min-w-0 items-center gap-1.5 font-mono text-[11.5px] text-fg-subtle">
         {projectName ? <span className="truncate text-fg-muted">{projectName}</span> : null}
         {branch ? (

@@ -29,7 +29,11 @@ export function WorkArea() {
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {!zen && <ActionBar />}
       {!zen && (
-        <motion.div layoutId="zen-canvas" transition={zenTransition} className="min-h-0 flex-1 p-3">
+        <motion.div
+          layoutId="zen-canvas"
+          transition={zenTransition}
+          className="min-h-0 flex-1 px-3 pb-3"
+        >
           <Canvas />
         </motion.div>
       )}
