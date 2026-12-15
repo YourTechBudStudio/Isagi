@@ -126,6 +126,7 @@ export const testAgentSessionService = {
   ensureActiveExecution: () =>
     Effect.die('agent ensureActiveExecution is not used by workspace tests'),
   openGuiSession: () => Effect.die('agent openGuiSession is not used by workspace tests'),
+  resetGuiSession: () => Effect.die('agent resetGuiSession is not used by workspace tests'),
   requireTerminalMode: () => Effect.die('agent requireTerminalMode is not used by workspace tests'),
   requireGuiSession: () => Effect.die('agent requireGuiSession is not used by workspace tests'),
   withRunningTerminal: () => Effect.die('agent withRunningTerminal is not used by workspace tests'),

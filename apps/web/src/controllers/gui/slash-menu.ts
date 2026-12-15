@@ -9,8 +9,8 @@ import type { GuiSkill } from '@isagi/shared/contracts';
 /** Maximum number of slash options shown at once (both on bare `/` and while filtering). */
 export const MAX_SLASH_OPTIONS = 8;
 
-/** A client-side command: drawn in the transcript, never sent to the agent. */
-export type LocalCommand = 'usage' | 'context' | 'plan';
+/** A client-side command: handled by Isagi, never sent to the agent. */
+export type LocalCommand = 'new' | 'clear' | 'usage' | 'context' | 'plan';
 
 export type SlashOptionKind = 'command' | 'skill';
 
@@ -252,6 +252,8 @@ export function buildSlashOptions(input: {
   readonly planSupported: boolean;
   readonly skills: readonly GuiSkill[];
   readonly localCommands: {
+    readonly new: LocalCommandCopy;
+    readonly clear: LocalCommandCopy;
     readonly usage: LocalCommandCopy;
     readonly context: LocalCommandCopy;
     readonly plan: LocalCommandCopy;
@@ -276,6 +278,13 @@ export function buildSlashOptions(input: {
     catalog.push({ name, description, kind, local });
   };
 
+  addEntry(input.localCommands.new.name, input.localCommands.new.description, 'command', 'new');
+  addEntry(
+    input.localCommands.clear.name,
+    input.localCommands.clear.description,
+    'command',
+    'clear',
+  );
   addEntry(
     input.localCommands.usage.name,
     input.localCommands.usage.description,

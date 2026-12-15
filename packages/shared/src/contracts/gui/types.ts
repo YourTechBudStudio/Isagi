@@ -520,6 +520,10 @@ export const openGuiSessionInputSchema = Schema.Struct({
   relaunchFaulted: Schema.optional(Schema.Boolean),
 });
 
+export const resetGuiSessionInputSchema = Schema.Struct({
+  executionId: Schema.NullOr(Schema.String),
+});
+
 export const openGuiSessionOutputSchema = Schema.Struct({
   executionId: Schema.String,
   generation: nonNegativeInteger,
@@ -619,6 +623,7 @@ export type GuiWorkflowAgentRouteParams = typeof guiWorkflowAgentRouteParamsSche
 export type GuiAttachmentRouteParams = typeof guiAttachmentRouteParamsSchema.Type;
 export type GuiUploadAttachmentQuery = typeof guiUploadAttachmentQuerySchema.Type;
 export type OpenGuiSessionInput = typeof openGuiSessionInputSchema.Type;
+export type ResetGuiSessionInput = typeof resetGuiSessionInputSchema.Type;
 export type OpenGuiSessionOutput = typeof openGuiSessionOutputSchema.Type;
 export type SendGuiMessageInput = typeof sendGuiMessageInputSchema.Type;
 export type SendGuiMessageOutput = typeof sendGuiMessageOutputSchema.Type;

@@ -36,6 +36,8 @@ export type GuiLifecycle =
   /** Connecting to a session the runtime reports live; nothing to show until its `Snapshot`. */
   | { readonly phase: 'connecting'; readonly executionId: string | null }
   | { readonly phase: 'live'; readonly executionId: string | null }
+  /** `POST .../gui/reset` in flight; current transcript and composer stay intact until confirmed. */
+  | { readonly phase: 'resetting'; readonly executionId: string | null }
   | {
       readonly phase: 'reconnecting';
       readonly attempt: number;
@@ -52,11 +54,22 @@ export type GuiLifecycle =
 
 export type GuiLifecycleEffect =
   | { readonly type: 'open'; readonly relaunchFaulted: boolean }
+  | { readonly type: 'reset'; readonly executionId: string | null }
+  | { readonly type: 'clearForReset' }
   | { readonly type: 'connect' }
   | { readonly type: 'disconnect' }
   | { readonly type: 'scheduleRetry'; readonly delayMs: number }
   | { readonly type: 'cancelRetry' }
   | { readonly type: 'restartMarker' };
+
+/** Why a `POST .../gui/reset` failed, in lifecycle terms. */
+export type ResetFailure =
+  /** Refused before the conversation was reset, or transport failed; existing chat stays intact. */
+  | { readonly kind: 'refused' }
+  /** Reset was recorded on the runtime, but starting the fresh execution failed. */
+  | { readonly kind: 'start_failed'; readonly code: string; readonly diagnostic: string }
+  /** The pane is no longer in the Chat UI; the controller is about to unmount. */
+  | { readonly kind: 'mode_changed' };
 
 /** Why a stream (or an attempt to open one) ended. */
 export type StreamEnd =
@@ -76,7 +89,10 @@ export type GuiLifecycleEvent =
   | { readonly type: 'streamEnded'; readonly end: StreamEnd }
   | { readonly type: 'retryDue' }
   | { readonly type: 'retryNow' }
-  | { readonly type: 'reconnect' };
+  | { readonly type: 'reconnect' }
+  | { readonly type: 'reset' }
+  | { readonly type: 'resetSucceeded'; readonly executionId: string }
+  | { readonly type: 'resetFailed'; readonly failure: ResetFailure };
 
 export interface GuiLifecycleStep {
   readonly state: GuiLifecycle;
@@ -171,6 +187,7 @@ export function stepLifecycle(
 ): GuiLifecycleStep {
   switch (event.type) {
     case 'projection': {
+      if (state.phase === 'resetting') return stay(state);
       const { projection } = event;
       if (projection.executionState === 'faulted' && state.phase !== 'faulted') {
         // The runtime says the agent stopped; the stream's own `SessionFaulted` may follow.
@@ -225,7 +242,7 @@ export function stepLifecycle(
       }
       return ended(state, event.end, now);
     case 'snapshot': {
-      if (state.phase === 'live') return stay(state);
+      if (state.phase === 'live' || state.phase === 'resetting') return stay(state);
       const relaunched = state.phase === 'starting' && state.relaunching;
       return {
         state: { phase: 'live', executionId: state.executionId },
@@ -236,7 +253,7 @@ export function stepLifecycle(
       };
     }
     case 'streamEnded':
-      if (state.phase === 'faulted') return stay(state);
+      if (state.phase === 'faulted' || state.phase === 'resetting') return stay(state);
       return ended(state, event.end, now);
     case 'retryDue':
     case 'retryNow':
@@ -251,6 +268,36 @@ export function stepLifecycle(
         state: { phase: 'starting', relaunching: false, executionId: state.executionId },
         effects: [{ type: 'open', relaunchFaulted: true }],
       };
+    case 'reset':
+      if (state.phase !== 'live') return stay(state);
+      return {
+        state: { phase: 'resetting', executionId: state.executionId },
+        effects: [{ type: 'cancelRetry' }, { type: 'reset', executionId: state.executionId }],
+      };
+    case 'resetSucceeded':
+      if (state.phase !== 'resetting') return stay(state);
+      return {
+        state: { phase: 'starting', relaunching: false, executionId: event.executionId },
+        effects: [{ type: 'clearForReset' }, { type: 'disconnect' }, { type: 'connect' }],
+      };
+    case 'resetFailed':
+      if (state.phase !== 'resetting') return stay(state);
+      switch (event.failure.kind) {
+        case 'refused':
+          return stay({ phase: 'live', executionId: state.executionId });
+        case 'mode_changed':
+          return { state, effects: [{ type: 'disconnect' }, { type: 'cancelRetry' }] };
+        case 'start_failed':
+          return {
+            state: {
+              phase: 'faulted',
+              code: event.failure.code,
+              diagnostic: event.failure.diagnostic,
+              executionId: null,
+            },
+            effects: [{ type: 'clearForReset' }, { type: 'disconnect' }, { type: 'cancelRetry' }],
+          };
+      }
   }
 }
 
@@ -264,6 +311,7 @@ export function paneScreenFor(state: GuiLifecycle): GuiPaneScreenKind | 'blank' 
     case 'connecting':
       return 'blank';
     case 'live':
+    case 'resetting':
       return null;
     case 'reconnecting':
       return 'reconnecting';

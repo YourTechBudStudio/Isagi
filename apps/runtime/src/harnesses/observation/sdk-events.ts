@@ -25,6 +25,7 @@ type DecodedEvent =
   | { readonly _tag: 'TurnEnd'; readonly outcome: string }
   | { readonly _tag: 'Settled' }
   | { readonly _tag: 'SessionStarted'; readonly sessionId: string }
+  | { readonly _tag: 'ConversationReset' }
   | { readonly _tag: 'InteractionRequested'; readonly blockedKind: BlockedKind }
   | { readonly _tag: 'InteractionResolved' }
   | { readonly _tag: 'Ignored' }
@@ -54,6 +55,8 @@ function decode(event: unknown): DecodedEvent {
       return typeof value.sessionId === 'string' && value.sessionId
         ? { _tag: 'SessionStarted', sessionId: value.sessionId }
         : { _tag: 'Unrecognised' };
+    case 'ConversationReset':
+      return { _tag: 'ConversationReset' };
     case 'InteractionRequested': {
       const kind =
         typeof value.kind === 'string'
@@ -122,6 +125,7 @@ export function sdkObservations(lines: readonly RecordedSdkLine[]): {
         }
         break;
       case 'SessionStarted':
+      case 'ConversationReset':
       case 'Ignored':
         break;
       case 'Unrecognised':
@@ -138,6 +142,8 @@ export function sdkObservations(lines: readonly RecordedSdkLine[]): {
 
 export interface SdkIdentityEvidence {
   readonly timeline: readonly { readonly native: NativeRef; readonly at: string }[];
+  /** Times of explicit GUI conversation resets (`/new`, `/clear`). */
+  readonly resets: readonly string[];
   readonly current: boolean;
   readonly lost: boolean;
   readonly unreadable: readonly string[];
@@ -146,13 +152,19 @@ export interface SdkIdentityEvidence {
 /**
  * A §9.1's SDK identity rule, applied only here: a `SessionStarted` counts as identity only when its incarnation also
  * has a turn start. A gap in the incarnation carrying the latest counted ID, or in a later incarnation that reported
- * an ID, means records that could change the answer were lost.
+ * an ID, means records that could change the answer were lost—unless a later `ConversationReset` superseded it.
  */
 export function sdkIdentityEvidence(
   lines: readonly GroupedSdkLine[] | 'unreadable',
 ): SdkIdentityEvidence {
   if (lines === 'unreadable') {
-    return { timeline: [], current: false, lost: false, unreadable: [sdkEventsSource] };
+    return {
+      timeline: [],
+      resets: [],
+      current: false,
+      lost: false,
+      unreadable: [sdkEventsSource],
+    };
   }
   const byIncarnation = new Map<
     Incarnation,
@@ -162,6 +174,7 @@ export function sdkIdentityEvidence(
       started: { readonly sessionId: string; readonly at: string }[];
     }
   >();
+  const resets: string[] = [];
   for (const { incarnation, receivedAt, line } of lines) {
     let facts = byIncarnation.get(incarnation);
     if (!facts) {
@@ -177,6 +190,9 @@ export function sdkIdentityEvidence(
     if (event._tag === 'SessionStarted') {
       facts.started.push({ sessionId: event.sessionId, at: receivedAt });
     }
+    if (event._tag === 'ConversationReset') {
+      resets.push(receivedAt);
+    }
   }
   const timeline: { native: NativeRef; at: string; incarnation: Incarnation }[] = [];
   for (const [incarnation, facts] of byIncarnation) {
@@ -186,17 +202,26 @@ export function sdkIdentityEvidence(
     }
   }
   timeline.sort((left, right) => compareTimes(left.at, right.at));
+  resets.sort(compareTimes);
   const latest = timeline.at(-1);
+  const latestReset = resets.at(-1) ?? null;
+  const afterReset = (at: string) => latestReset === null || compareTimes(at, latestReset) >= 0;
   let lost = false;
   for (const [incarnation, facts] of byIncarnation) {
     if (!facts.gap) continue;
-    if (latest?.incarnation === incarnation) lost = true;
-    if (facts.started.some((started) => !latest || compareTimes(started.at, latest.at) >= 0)) {
+    if (latest?.incarnation === incarnation && afterReset(latest.at)) lost = true;
+    if (
+      facts.started.some(
+        (started) =>
+          (!latest || compareTimes(started.at, latest.at) >= 0) && afterReset(started.at),
+      )
+    ) {
       lost = true;
     }
   }
   return {
     timeline: timeline.map(({ native, at }) => ({ native, at })),
+    resets,
     current: !lost,
     lost,
     unreadable: [],

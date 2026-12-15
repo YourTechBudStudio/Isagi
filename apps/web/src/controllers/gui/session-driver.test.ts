@@ -3,9 +3,14 @@ import { describe, test } from 'node:test';
 
 import { Effect, Queue, Stream } from 'effect';
 
-import type { OpenGuiSessionInput, SendGuiMessageInput } from '@isagi/shared/contracts';
+import type {
+  OpenGuiSessionInput,
+  ResetGuiSessionInput,
+  SendGuiMessageInput,
+} from '@isagi/shared/contracts';
 import { RuntimeApiError, RuntimeTransportError } from '@isagi/shared/runtime-client';
 
+import { chatDraftAtom, updateDraft } from '../../lib/chat/draft-store.js';
 import { chatOutboxAtom, enqueue } from '../../lib/chat/outbox.js';
 import { keptStorageAtom } from '../../lib/chat/persisted.js';
 import { memoryStorage, prompt, snapshot } from '../../lib/chat/test-support.js';
@@ -32,12 +37,16 @@ const notLive = () =>
 function harness(
   options: {
     send?: (input: SendGuiMessageInput) => Effect.Effect<never, unknown>;
+    reset?: (
+      input: ResetGuiSessionInput,
+    ) => Effect.Effect<{ executionId: string; generation: number }, unknown>;
     /** `true` leaves every open pending, so the window before a reopen lands stays observable. */
     hangOpen?: boolean;
   } = {},
 ) {
   const streams: Array<Queue.Queue<unknown, unknown>> = [];
   const opens: OpenGuiSessionInput[] = [];
+  const resetInputs: ResetGuiSessionInput[] = [];
   const sends: SendGuiMessageInput[] = [];
   const timers: Array<{ run: () => void; ms: number; cancelled: boolean }> = [];
   let clock = 1_000;
@@ -50,6 +59,13 @@ function harness(
           return options.hangOpen === true
             ? Effect.never
             : Effect.succeed({ executionId: `exec-${opens.length}` } as never);
+        }),
+      resetGuiSession: (_id, input) =>
+        Effect.suspend(() => {
+          resetInputs.push(input);
+          return options.reset === undefined
+            ? Effect.succeed({ executionId: `reset-${resetInputs.length}`, generation: 1 } as never)
+            : (options.reset(input) as never);
         }),
       guiEvents: () =>
         Stream.unwrap(
@@ -88,6 +104,8 @@ function harness(
     driverOptions,
     streams,
     opens,
+    resets: () => resetInputs.length,
+    resetInputs,
     sends,
     timers,
     tick: (ms: number) => {
@@ -254,6 +272,212 @@ describe('GUI session driver over a fake event stream', () => {
     assert.equal(host.getView().lifecycle.phase, 'live');
     host.localCard('usage');
     assert.equal(host.getView().chat.extras.length, 1, 'actions reach the mounted driver');
+  });
+
+  test('reset keeps transcript, draft and outbox until confirmed, then clears them and reconnects without a restart marker', async (t) => {
+    let resolveReset!: (value: { executionId: string; generation: number }) => void;
+    const h = harness({
+      reset: () =>
+        Effect.promise(
+          () =>
+            new Promise<{ executionId: string; generation: number }>((resolve) => {
+              resolveReset = resolve;
+            }),
+        ),
+    });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot({ history: [prompt('before', 'gui-before')] }));
+    h.driver.localCard('usage');
+    updateDraft(h.registry, sessionId, () => ({ text: '/new', skills: [], attachments: [] }));
+    h.registry.set(
+      chatOutboxAtom(sessionId),
+      enqueue([], {
+        id: 'gui-pending',
+        text: 'unsent',
+        modifiers: [],
+        attachments: [],
+        delivery: 'send',
+        skipActivePrompt: false,
+        createdAt: 1_000,
+      } as never),
+    );
+    await flush();
+    assert.equal(h.driver.getView().chat.session?.history.length, 1);
+    assert.equal(h.driver.getView().chat.extras.length, 1);
+    assert.equal(h.outbox().length, 1);
+
+    h.driver.reset();
+    assert.equal(h.phase(), 'resetting');
+    // Nothing is wiped before the runtime confirms.
+    assert.equal(h.driver.getView().chat.session?.history.length, 1);
+    assert.equal(h.driver.getView().chat.extras.length, 1);
+    assert.equal(h.outbox().length, 1);
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, '/new');
+    assert.deepEqual(h.resetInputs, [{ executionId: 'exec-0' }]);
+
+    resolveReset({ executionId: 'reset-1', generation: 2 });
+    await flush();
+    assert.equal(h.resets(), 1);
+    assert.equal(h.driver.getView().chat.session, null);
+    assert.deepEqual(h.driver.getView().chat.extras, []);
+    assert.deepEqual(h.outbox(), []);
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, '');
+    assert.equal(h.streams.length, 2);
+
+    await h.feed(snapshot({ history: [] }));
+    assert.equal(h.phase(), 'live');
+    assert.equal(h.driver.getView().lifecycle.executionId, 'reset-1');
+    assert.deepEqual(h.driver.getView().chat.session?.history, []);
+    assert.deepEqual(
+      h.driver.getView().chat.extras,
+      [],
+      'an intentional /new or /clear never drops a restart marker',
+    );
+  });
+
+  test('a refused reset preserves chat, draft and outbox and surfaces resetError inline', async (t) => {
+    const h = harness({
+      reset: () =>
+        Effect.fail(
+          new RuntimeApiError({
+            endpointId: 'gui.reset',
+            apiError: {
+              code: 'agent_interaction_changed',
+              status: 409,
+              message: 'stale controller',
+              requestId: 'req-reset',
+            } as never,
+          }),
+        ),
+    });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot({ history: [prompt('keep me', 'gui-keep')] }));
+    updateDraft(h.registry, sessionId, () => ({ text: '/clear', skills: [], attachments: [] }));
+
+    h.driver.reset();
+    await flush();
+    assert.equal(h.phase(), 'live');
+    assert.equal(h.driver.getView().chat.session?.history.length, 1);
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, '/clear');
+    assert.ok(h.driver.getView().resetError !== null);
+  });
+
+  test('a post-reset gui_session_start_failed clears old state and moves to faulted', async (t) => {
+    const h = harness({
+      reset: () =>
+        Effect.fail(
+          new RuntimeApiError({
+            endpointId: 'gui.reset',
+            apiError: {
+              code: 'gui_session_start_failed',
+              status: 500,
+              message: 'start failed',
+              requestId: 'req-reset-2',
+            } as never,
+          }),
+        ),
+    });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot({ history: [prompt('gone', 'gui-gone')] }));
+
+    h.driver.reset();
+    await flush();
+    assert.equal(h.phase(), 'faulted');
+    assert.equal(h.driver.getView().chat.session, null);
+    assert.deepEqual(h.outbox(), []);
+  });
+
+  test('sending a message while resetting is blocked so it is never silently lost', async (t) => {
+    let resolveReset!: (value: { executionId: string; generation: number }) => void;
+    const h = harness({
+      reset: () =>
+        Effect.promise(
+          () =>
+            new Promise<{ executionId: string; generation: number }>((resolve) => {
+              resolveReset = resolve;
+            }),
+        ),
+    });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot());
+
+    h.driver.reset();
+    assert.equal(h.phase(), 'resetting');
+    const accepted = h.driver.enqueue({
+      id: 'gui-during-reset',
+      text: 'should not be dropped',
+      modifiers: [],
+      attachments: [],
+      delivery: 'send',
+      skipActivePrompt: false,
+      createdAt: 1_000,
+    } as never);
+    assert.equal(accepted, false);
+    assert.deepEqual(h.outbox(), []);
+    assert.equal(h.sends.length, 0);
+
+    resolveReset({ executionId: 'reset-1', generation: 2 });
+    await flush();
+    await h.feed(snapshot({ history: [] }));
+    assert.equal(h.phase(), 'live');
+    assert.equal(h.sends.length, 0);
+  });
+
+  test('a stale in-flight send error after reset does not trigger a competing open', async (t) => {
+    let failSend!: (error: unknown) => void;
+    let resolveReset!: (value: { executionId: string; generation: number }) => void;
+    const h = harness({
+      send: () =>
+        Effect.promise(
+          () =>
+            new Promise<never>((_resolve, reject) => {
+              failSend = reject;
+            }),
+        ),
+      reset: () =>
+        Effect.promise(
+          () =>
+            new Promise<{ executionId: string; generation: number }>((resolve) => {
+              resolveReset = resolve;
+            }),
+        ),
+    });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot());
+    h.driver.enqueue({
+      id: 'gui-inflight',
+      text: 'in flight',
+      modifiers: [],
+      attachments: [],
+      delivery: 'send',
+      skipActivePrompt: false,
+      createdAt: 1_000,
+    } as never);
+    await flush();
+    assert.equal(h.sends.length, 1);
+
+    h.driver.reset();
+    assert.equal(h.phase(), 'resetting');
+    failSend(notLive());
+    await flush();
+    assert.equal(h.opens.length, 0, 'stale send error during resetting must not open');
+
+    resolveReset({ executionId: 'reset-1', generation: 2 });
+    await flush();
+    await h.feed(snapshot({ history: [] }));
+    assert.equal(h.phase(), 'live');
+    assert.equal(h.opens.length, 0);
+    assert.equal(h.driver.getView().lifecycle.executionId, 'reset-1');
   });
 
   test('a disposed driver refuses to start again', () => {

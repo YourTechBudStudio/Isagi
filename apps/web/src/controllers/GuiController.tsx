@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
 import { PaneActionCluster } from '../components/PaneActionCluster.js';
-import { chatScreenCopy } from '../copy/index.js';
+import { chatScreenCopy, composerCopy } from '../copy/index.js';
 import {
   paneScreenAttention,
   paneScreenFor,
@@ -369,6 +369,12 @@ export function GuiController({
                         />
                       )}
                     />
+                    {session.lifecycle.phase === 'resetting' ? (
+                      <div className="gutter note-row" role="status">
+                        <span className="g-dot" />
+                        <span className="note-text">{composerCopy.send.resetting}</span>
+                      </div>
+                    ) : null}
                     {session.controlError !== null ? (
                       <div className="gutter note-row" role="alert">
                         <span className="g-dot note-warn">!</span>
@@ -385,6 +391,7 @@ export function GuiController({
                   supportsImages={chatSession.capabilities.supportsImages}
                   planSupported={chatSession.capabilities.plan.supported}
                   busy={chatSession.busy}
+                  resetting={session.lifecycle.phase === 'resetting'}
                   waiting={chatSession.activeInteraction?.kind ?? null}
                   plan={chatSession.settings.plan}
                   draft={session.draft}
@@ -392,7 +399,9 @@ export function GuiController({
                   onSend={session.send}
                   onInterrupt={session.interrupt}
                   onLocalCommand={(command) => {
-                    if (command === 'plan') {
+                    if (command === 'new' || command === 'clear') {
+                      session.reset();
+                    } else if (command === 'plan') {
                       const settings = chatSession.settings;
                       session.updateSettings({ plan: !(settings.pendingPlan ?? settings.plan) });
                     } else session.localCard(command);

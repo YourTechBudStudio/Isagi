@@ -56,6 +56,8 @@ export interface GlowingDeckProps {
   readonly supportsImages: boolean;
   readonly planSupported: boolean;
   readonly busy: boolean;
+  /** `POST .../gui/reset` is in flight; blocks new sends until confirmed or refused. */
+  readonly resetting?: boolean | undefined;
   /** A pending approval, question or plan: typing skips it, or (for a plan) sends feedback. */
   readonly waiting: WaitingKind | null;
   readonly plan: boolean;
@@ -157,8 +159,9 @@ export function GlowingDeck(props: GlowingDeckProps) {
     queueHeld: modHeld,
   });
   const block = draftSendBlock(draft);
-  const blockedReason =
-    buttonMode === 'stop' || block === null
+  const blockedReason = props.resetting
+    ? composerCopy.send.resetting
+    : buttonMode === 'stop' || block === null
       ? null
       : block.kind === 'uploading'
         ? composerCopy.send.waitingForUpload
@@ -214,7 +217,10 @@ export function GlowingDeck(props: GlowingDeckProps) {
   }, [draft.text, draft.skills.length]);
 
   const runLocal = (command: LocalCommand) => {
-    onDraft((current) => ({ ...current, text: withoutSlashToken(current.text) }));
+    if (props.resetting) return;
+    if (command !== 'new' && command !== 'clear') {
+      onDraft((current) => ({ ...current, text: withoutSlashToken(current.text) }));
+    }
     props.onLocalCommand(command);
     setMenuNav(null);
     setDismissedToken(null);
@@ -238,6 +244,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
     if (blockedReason !== null || isDraftEmpty(draft)) return;
     const trimmed = draft.text.trim();
     const local = [
+      [composerCopy.slash.new.name, 'new'],
+      [composerCopy.slash.clear.name, 'clear'],
       [composerCopy.slash.usage.name, 'usage'],
       [composerCopy.slash.context.name, 'context'],
       ...(props.planSupported ? [[composerCopy.slash.plan.name, 'plan']] : []),

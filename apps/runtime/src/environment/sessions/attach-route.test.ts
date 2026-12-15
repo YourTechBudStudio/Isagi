@@ -1009,6 +1009,7 @@ function fakeAgentSessionService(
     ensureActiveExecution: () =>
       Effect.succeed({ kind: 'pty' as const, ptyProcessId: 20, incarnation: 'pty:20' as const }),
     openGuiSession: () => Effect.die('openGuiSession is not used'),
+    resetGuiSession: () => Effect.die('resetGuiSession is not used'),
     requireTerminalMode: () => Effect.succeed(0),
     requireGuiSession: () => Effect.die('requireGuiSession is not used'),
     withRunningTerminal: (_agentSessionId, _generation, use) => use(20),

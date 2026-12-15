@@ -11,7 +11,11 @@ import { apiBasePath } from '@isagi/shared/contracts';
 
 import { AgentSessionService } from '../../environment/index.js';
 import { AgentSessionError } from '../../environment/testing.js';
-import type { LiveSdkSession } from '../../harnesses/index.js';
+import {
+  AgentConversationResetError,
+  HarnessAdapterError,
+  type LiveSdkSession,
+} from '../../harnesses/index.js';
 import { makeFakeLiveSdkSession } from '../../harnesses/testing.js';
 import { withApiServer, withListeningServer } from '../../platform/http/testing.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
@@ -24,6 +28,7 @@ function makeGuiTestLayer(input: {
   readonly hosted?: () => HostedSdkExecution | null;
   readonly requireGuiSession?: () => Effect.Effect<LiveSdkSession, AgentSessionError>;
   readonly openGuiSession?: AgentSessionService['Service']['openGuiSession'];
+  readonly resetGuiSession?: AgentSessionService['Service']['resetGuiSession'];
   readonly get?: AgentSessionService['Service']['get'];
 }) {
   const defaultRequireGuiSession = (id: number) =>
@@ -49,6 +54,7 @@ function makeGuiTestLayer(input: {
 
   const agents = Layer.mock(AgentSessionService)({
     ...(input.openGuiSession ? { openGuiSession: input.openGuiSession } : {}),
+    ...(input.resetGuiSession ? { resetGuiSession: input.resetGuiSession } : {}),
     requireGuiSession: input.requireGuiSession
       ? () => input.requireGuiSession!()
       : defaultRequireGuiSession,
@@ -390,6 +396,88 @@ test('every GUI action route refuses with 409 gui_mode_required when voice or an
         assert.equal(res.statusCode, 409, `${req.method} ${req.url}`);
         assert.equal(res.json().error.code, 'gui_mode_required', `${req.method} ${req.url}`);
       }
+    });
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('POST /gui/reset forwards executionId and maps interaction_changed, gui_reset_failed, and gui_session_start_failed distinctly', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-reset-route-'));
+  let mode: 'ok' | 'stale' | 'record_fail' | 'start_fail' | 'not_gui' = 'ok';
+  const received: Array<{ agentSessionId: number; executionId: string | null }> = [];
+  try {
+    const layer = makeGuiTestLayer({
+      dataRoot,
+      resetGuiSession: (input) => {
+        received.push(input);
+        switch (mode) {
+          case 'ok':
+            return Effect.succeed({ executionId: 'exec-fresh', generation: 2 });
+          case 'stale':
+            return Effect.fail(new AgentSessionError('interaction_changed', 'stale controller'));
+          case 'record_fail':
+            return Effect.fail(
+              new AgentConversationResetError({
+                agentSessionId: input.agentSessionId,
+                message: 'disk full',
+                cause: new Error('ENOSPC'),
+              }),
+            );
+          case 'start_fail':
+            return Effect.fail(
+              new HarnessAdapterError('sdk_start_timeout', 'fresh start timed out'),
+            );
+          case 'not_gui':
+            return Effect.fail(new AgentSessionError('gui_mode_required', 'not in gui mode'));
+        }
+      },
+    });
+    await withApiServer(layer, registerGuiRoutes, async (fastify) => {
+      const ok = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/reset`,
+        payload: { executionId: 'exec-1' },
+      });
+      assert.equal(ok.statusCode, 200);
+      assert.deepEqual(ok.json().data, { executionId: 'exec-fresh', generation: 2 });
+      assert.deepEqual(received[0], { agentSessionId: 7, executionId: 'exec-1' });
+
+      mode = 'stale';
+      const stale = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/reset`,
+        payload: { executionId: 'exec-old' },
+      });
+      assert.equal(stale.statusCode, 409);
+      assert.equal(stale.json().error.code, 'agent_interaction_changed');
+
+      mode = 'record_fail';
+      const recordFail = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/reset`,
+        payload: { executionId: 'exec-1' },
+      });
+      assert.equal(recordFail.statusCode, 500);
+      assert.equal(recordFail.json().error.code, 'gui_reset_failed');
+
+      mode = 'start_fail';
+      const startFail = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/reset`,
+        payload: { executionId: 'exec-1' },
+      });
+      assert.equal(startFail.statusCode, 500);
+      assert.equal(startFail.json().error.code, 'gui_session_start_failed');
+
+      mode = 'not_gui';
+      const notGui = await fastify.inject({
+        method: 'POST',
+        url: `${apiBasePath}/agent-sessions/7/gui/reset`,
+        payload: { executionId: null },
+      });
+      assert.equal(notGui.statusCode, 409);
+      assert.equal(notGui.json().error.code, 'gui_mode_required');
     });
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });

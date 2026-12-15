@@ -12,6 +12,8 @@ import {
 } from './slash-menu.js';
 
 const localCommands = {
+  new: { name: '/new', description: 'Start a fresh conversation' },
+  clear: { name: '/clear', description: 'Alias for /new' },
   usage: { name: '/usage', description: 'Show usage' },
   context: { name: '/context', description: 'Show context' },
   plan: { name: '/plan', description: 'Toggle plan mode' },
@@ -48,6 +50,8 @@ describe('slash-menu', () => {
         description: o.description,
       })),
       [
+        { name: '/new', kind: 'command', local: 'new', description: 'Start a fresh conversation' },
+        { name: '/clear', kind: 'command', local: 'clear', description: 'Alias for /new' },
         { name: '/usage', kind: 'command', local: 'usage', description: 'Show usage' },
         { name: '/context', kind: 'command', local: 'context', description: 'Show context' },
         { name: '/plan', kind: 'command', local: 'plan', description: 'Toggle plan mode' },
