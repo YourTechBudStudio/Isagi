@@ -21,8 +21,8 @@ import {
 } from './composer-logic.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 
-/** A client-side command: drawn in the transcript, never sent to the agent. */
-export type LocalCommand = 'usage' | 'context' | 'plan';
+/** A client-side command: handled by Isagi, never sent to the agent. */
+export type LocalCommand = 'new' | 'clear' | 'usage' | 'context' | 'plan';
 
 export interface ComposerSend {
   readonly text: string;
@@ -39,6 +39,8 @@ export interface GlowingDeckProps {
   readonly supportsImages: boolean;
   readonly planSupported: boolean;
   readonly busy: boolean;
+  /** `POST .../gui/reset` is in flight; blocks new sends until confirmed or refused. */
+  readonly resetting?: boolean | undefined;
   /** A pending approval, question or plan: typing skips it, or (for a plan) sends feedback. */
   readonly waiting: WaitingKind | null;
   readonly plan: boolean;
@@ -141,8 +143,9 @@ export function GlowingDeck(props: GlowingDeckProps) {
     queueHeld: modHeld,
   });
   const block = draftSendBlock(draft);
-  const blockedReason =
-    buttonMode === 'stop' || block === null
+  const blockedReason = props.resetting
+    ? composerCopy.send.resetting
+    : buttonMode === 'stop' || block === null
       ? null
       : block.kind === 'uploading'
         ? composerCopy.send.waitingForUpload
@@ -173,6 +176,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
     token === null
       ? []
       : [
+          { ...composerCopy.slash.new, local: 'new' as const },
+          { ...composerCopy.slash.clear, local: 'clear' as const },
           { ...composerCopy.slash.usage, local: 'usage' as const },
           { ...composerCopy.slash.context, local: 'context' as const },
           ...(props.planSupported ? [{ ...composerCopy.slash.plan, local: 'plan' as const }] : []),
@@ -192,7 +197,10 @@ export function GlowingDeck(props: GlowingDeckProps) {
 
   const withoutToken = (text: string) => text.replace(/(?:^|\s)\/\S*$/, '').trimStart();
   const runLocal = (command: LocalCommand) => {
-    onDraft((current) => ({ ...current, text: withoutToken(current.text) }));
+    if (props.resetting) return;
+    if (command !== 'new' && command !== 'clear') {
+      onDraft((current) => ({ ...current, text: withoutToken(current.text) }));
+    }
     props.onLocalCommand(command);
     textarea.current?.focus();
   };
@@ -208,6 +216,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
     if (blockedReason !== null || isDraftEmpty(draft)) return;
     const trimmed = draft.text.trim();
     const local = [
+      [composerCopy.slash.new.name, 'new'],
+      [composerCopy.slash.clear.name, 'clear'],
       [composerCopy.slash.usage.name, 'usage'],
       [composerCopy.slash.context.name, 'context'],
       ...(props.planSupported ? [[composerCopy.slash.plan.name, 'plan']] : []),

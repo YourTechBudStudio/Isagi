@@ -231,7 +231,7 @@ const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
     summary: "Couldn't stop the terminal, so Fluidcast didn't start.",
   },
   agent_interaction_changed: {
-    summary: 'This agent changed before the switch reached it. Try again.',
+    summary: 'This agent changed before your request reached it. Try again.',
   },
   ...guiErrorCodeCopy,
   session_launch_rejected: {

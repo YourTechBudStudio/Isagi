@@ -128,6 +128,15 @@ export function updateDraft(
   if (next !== current) registry.set(atom, next);
 }
 
+/** Revokes any local image preview URLs and clears the pane's draft. */
+export function clearDraft(registry: AtomRegistry.AtomRegistry, agentSessionId: number): void {
+  const current = registry.get(chatDraftAtom(agentSessionId));
+  for (const attachment of current.attachments) {
+    if (attachment.localPreviewUrl !== null) URL.revokeObjectURL(attachment.localPreviewUrl);
+  }
+  updateDraft(registry, agentSessionId, () => ({ text: '', skills: [], attachments: [] }));
+}
+
 /** Replaces one attachment chip by its local id; a removed chip is left alone. */
 export function patchAttachment(
   draft: ChatDraft,

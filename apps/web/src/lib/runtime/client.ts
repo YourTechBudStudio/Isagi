@@ -75,6 +75,7 @@ import {
   type InteractionResponseWire,
   type OpenGuiSessionInput,
   type OpenGuiSessionOutput,
+  type ResetGuiSessionInput,
   type QuotasSnapshotOutput,
   type RefreshQuotasInput,
   type SendGuiMessageInput,
@@ -560,6 +561,11 @@ export interface RuntimeApiShape {
     agentSessionId: number,
     input: OpenGuiSessionInput,
   ) => Effect.Effect<OpenGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.open>>;
+  /** Clears the current conversation and starts a fresh hosted execution for the same session. */
+  readonly resetGuiSession: (
+    agentSessionId: number,
+    input: ResetGuiSessionInput,
+  ) => Effect.Effect<OpenGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.reset>>;
   /** Sends one prompt; the runtime deduplicates on `input.id`, so a resend is safe. */
   readonly sendGuiMessage: (
     agentSessionId: number,
@@ -826,6 +832,8 @@ export function makeRuntimeApi(
       request(fluidcastEndpoints.command, { fluidcastSessionId }, command),
     openGuiSession: (agentSessionId, input) =>
       request(apiEndpoints.gui.open, { agentSessionId }, input),
+    resetGuiSession: (agentSessionId, input) =>
+      request(apiEndpoints.gui.reset, { agentSessionId }, input),
     sendGuiMessage: (agentSessionId, input) =>
       request(apiEndpoints.gui.send, { agentSessionId }, input),
     interruptGuiSession: (agentSessionId) =>

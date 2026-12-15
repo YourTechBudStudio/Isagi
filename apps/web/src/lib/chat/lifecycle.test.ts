@@ -184,11 +184,59 @@ describe('stepLifecycle', () => {
     );
     assert.equal(state.phase, 'reconnecting');
   });
+
+  test('reset stays in resetting until confirmed, then clears and connects without a restart marker', () => {
+    const { state, effects } = run(
+      { phase: 'live', executionId: 'exec-1' },
+      { type: 'reset' },
+      { type: 'streamEnded', end: { kind: 'transport' } },
+      { type: 'projection', projection: projection('inactive', null) },
+      { type: 'resetSucceeded', executionId: 'exec-2' },
+      { type: 'snapshot' },
+    );
+    assert.deepEqual(state, { phase: 'live', executionId: 'exec-2' });
+    assert.deepEqual(effects, [
+      'cancelRetry',
+      'reset',
+      'clearForReset',
+      'disconnect',
+      'connect',
+      'cancelRetry',
+    ]);
+    assert.ok(!effects.includes('restartMarker'));
+  });
+
+  test('a refused reset returns to live without clearing; a post-reset start failure clears and faults', () => {
+    const refused = run(
+      { phase: 'live', executionId: 'exec-1' },
+      { type: 'reset' },
+      { type: 'resetFailed', failure: { kind: 'refused' } },
+    );
+    assert.deepEqual(refused.state, { phase: 'live', executionId: 'exec-1' });
+    assert.ok(!refused.effects.includes('clearForReset'));
+
+    const startFailed = run(
+      { phase: 'live', executionId: 'exec-1' },
+      { type: 'reset' },
+      {
+        type: 'resetFailed',
+        failure: { kind: 'start_failed', code: 'gui_session_start_failed', diagnostic: 'boom' },
+      },
+    );
+    assert.deepEqual(startFailed.state, {
+      phase: 'faulted',
+      code: 'gui_session_start_failed',
+      diagnostic: 'boom',
+      executionId: null,
+    });
+    assert.ok(startFailed.effects.includes('clearForReset'));
+  });
 });
 
 describe('pane screens', () => {
   test('each phase maps to its screen and header attention', () => {
     assert.equal(paneScreenFor({ phase: 'live', executionId: null }), null);
+    assert.equal(paneScreenFor({ phase: 'resetting', executionId: 'exec-1' }), null);
     assert.equal(paneScreenFor({ phase: 'connecting', executionId: null }), 'blank');
     assert.equal(paneScreenAttention('starting'), 'working');
     assert.equal(paneScreenAttention('relaunching'), 'working');

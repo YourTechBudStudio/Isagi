@@ -203,8 +203,11 @@ export const composerCopy = {
       `Queue (↵) · ${name} can't take a message mid-turn, so this waits for the turn to end`,
     removeToSend: (filename: string) => `Remove ${filename} to send`,
     waitingForUpload: 'Waiting for the image to upload',
+    resetting: 'Starting a fresh conversation…',
   },
   slash: {
+    new: { name: '/new', description: 'Clear this chat and start a fresh conversation' },
+    clear: { name: '/clear', description: 'Alias for /new — clear this chat and start fresh' },
     usage: { name: '/usage', description: 'Show model quota limits inline in chat' },
     context: { name: '/context', description: 'Show what is filling the context window' },
     plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
@@ -477,6 +480,9 @@ export const guiErrorCodeCopy = {
   },
   gui_session_start_failed: {
     summary: "The Chat UI didn't start. The terminal was kept.",
+  },
+  gui_reset_failed: {
+    summary: "Couldn't reset this conversation. Your chat is still here.",
   },
   gui_action_failed: { summary: "The agent didn't take that. Try again." },
   steer_unsupported: {

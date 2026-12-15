@@ -29,6 +29,7 @@ import {
 import { ControllerRegistry, type HostedSdkExecution } from '../../controllers/registry/index.js';
 import { TerminalController } from '../../controllers/terminal/index.js';
 import {
+  AgentConversationResetError,
   AgentObservations,
   HarnessAdapterError,
   HarnessControlPlane,
@@ -136,6 +137,8 @@ export type OpenGuiSessionError =
   | HarnessLaunchBlocked
   | HarnessAdapterError
   | WorkerSetupError;
+
+export type ResetGuiSessionError = OpenGuiSessionError | AgentConversationResetError;
 
 export type SendAgentPromptError =
   | DatabaseError
@@ -797,6 +800,55 @@ const make = Effect.gen(function* () {
         }),
       );
     }),
+    resetGuiSession: Effect.fn('AgentSessionService.resetGuiSession')(function* (input: {
+      readonly agentSessionId: number;
+      readonly executionId: string | null;
+    }) {
+      return yield* lifecycle.withRestoreLock(
+        { kind: 'agent_session', sessionId: input.agentSessionId },
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
+            yield* assertMayCreateController(session);
+            const control = yield* readAgentControl(registry, fluidcast, session);
+            if (control.mode !== 'gui') {
+              return yield* new AgentSessionError(
+                'gui_mode_required',
+                `Agent session ${input.agentSessionId} is not in GUI mode.`,
+              );
+            }
+            const currentExecutionId = control.hosted?.executionId ?? null;
+            if (currentExecutionId !== input.executionId) {
+              return yield* Effect.logDebug('gui reset refused: controller changed').pipe(
+                Effect.annotateLogs({
+                  agentSessionId: input.agentSessionId,
+                  expectedExecutionId: input.executionId,
+                  currentExecutionId,
+                }),
+                Effect.andThen(Effect.fail(interactionChanged(input.agentSessionId))),
+              );
+            }
+            yield* controlPlane.assertCanCreateProcess(session.harness);
+            if (control.hosted !== null) {
+              yield* registry.closeSdkExecution(input.agentSessionId);
+            }
+            return yield* Effect.gen(function* () {
+              yield* observations.recordConversationReset({
+                agentSessionId: input.agentSessionId,
+                sdkExecutionId: currentExecutionId,
+              });
+              const generation = yield* registry.bumpGeneration(input.agentSessionId);
+              const started = yield* startSdkForSession(session, { _tag: 'Fresh' });
+              yield* publishChanged(session.id);
+              return {
+                executionId: started.executionId,
+                generation,
+              } satisfies OpenGuiSessionOutput;
+            }).pipe(Effect.tapError(() => publishControllerEnded(input.agentSessionId)));
+          }),
+        ),
+      );
+    }),
     releaseControllers: (agentSessionIds) =>
       Effect.forEach(agentSessionIds, releaseController, {
         concurrency: 'unbounded',
@@ -1127,6 +1179,10 @@ export class AgentSessionService extends Context.Service<
       readonly agentSessionId: number;
       readonly relaunchFaulted?: boolean | undefined;
     }) => Effect.Effect<OpenGuiSessionOutput, OpenGuiSessionError>;
+    readonly resetGuiSession: (input: {
+      readonly agentSessionId: number;
+      readonly executionId: string | null;
+    }) => Effect.Effect<OpenGuiSessionOutput, ResetGuiSessionError>;
     readonly requireTerminalMode: (
       agentSessionId: number,
       expectedGeneration?: number,

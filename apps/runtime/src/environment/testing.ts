@@ -528,6 +528,7 @@ function fakeAgentSessionService(
           incarnation: `pty:${ptyProcessId}` as const,
         }))),
     openGuiSession: () => Effect.die('agent openGuiSession is not used by surface service tests'),
+    resetGuiSession: () => Effect.die('agent resetGuiSession is not used by surface service tests'),
     requireTerminalMode: () =>
       Effect.die('agent requireTerminalMode is not used by surface service tests'),
     requireGuiSession: () =>

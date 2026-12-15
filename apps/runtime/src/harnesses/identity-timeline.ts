@@ -37,7 +37,7 @@ export function buildIdentityRead(facts: IdentityFacts): IdentityRead {
       .map((entry) => ({ id: nativeValue(entry.native), at: entry.at })),
   );
   const latest = timeline.at(-1) ?? null;
-  const latestReset = facts.resets.toSorted(compareTimes).at(-1) ?? null;
+  const latestReset = [...facts.resets, ...facts.sdk.resets].toSorted(compareTimes).at(-1) ?? null;
   const resetSinceLatest =
     latestReset !== null && (latest === null || compareTimes(latestReset, latest.at) > 0);
   const unreadable = [...facts.unreadable, ...facts.sdk.unreadable];
