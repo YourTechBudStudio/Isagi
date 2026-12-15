@@ -466,7 +466,7 @@ body::after {
   --fc-activity: transparent;
   --fc-glow-tint: 55%;
   --fc-glow-core: 70%;
-  /* The transcript's reading column and the deck share one measure. */
+  /* The transcript's reading column and the deck share one measure (mirrored by `overviewFitWidth` in controllers/gui/pane-layout.ts). */
   --chat-measure: 960px;
   --chat-deck-measure: 924px;
 }
