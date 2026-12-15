@@ -19,7 +19,7 @@ UI affordances may still provide local entry points, but they should be thin tri
 
 Commands should target explicit runtime identifiers once invoked. They must not ask the runtime to infer operational targets from persisted active context. Frontend active selection may be used only to choose the intended command target before calling the runtime API.
 
-App keyboard shortcuts have one owner: the keymap in `apps/web/src/lib/shortcuts`. Each entry maps a chord (`Mod+K`, where `Mod` is Cmd on macOS and Ctrl elsewhere) to a command id, and the component that owns the command binds it; no component adds its own `keydown` listener for an app shortcut. Each entry also declares whether it takes priority over focused surfaces. A priority entry is handled in the window's capture phase and stopped, so no terminal, editor or text input sees the key. Every other entry yields: it is handled only when the focused surface leaves the key alone (bubble phase), or, in the capture phase, only when its own guards say the key is not the surface's (Mod+W skips editable targets). Only the command palette shortcut takes priority today. It is how a user gets anywhere from anywhere, and every other app chord either belongs to shells and editors too (^N, ^W) or acts destructively on a pane that may hold a live session (Mod+W).
+App keyboard shortcuts have one owner: the keymap in `apps/web/src/lib/shortcuts`. Each entry maps a chord (`Mod+K`, where `Mod` is Cmd on macOS and Ctrl elsewhere) to a command id, and components bind to it rather than registering ad-hoc global listeners. Each entry declares whether it takes priority over focused surfaces or yields to them: priority entries intercept keys before terminals, editors, or text inputs see them, while yielding entries defer when a focused surface or editable target claims the key. Only the command palette shortcut takes priority today, because it is how a user gets anywhere from anywhere, whereas other app chords either conflict with shells and editors or act destructively on a live pane.
 
 Same-origin embedded documents, such as the Code Server editor frame, feed the same keymap: the pane attaches each loaded document as a shortcut source. A source dispatches priority entries only, and only for trusted (user-generated) key events, so a script inside the embedded document can neither trigger an app command nor reach the yielding shortcuts.
 
@@ -46,12 +46,4 @@ Centralizing these actions through commands gives each product intent one fronte
 
 ## Notes
 
-For the PTY pane/surface close-delete slice, this means:
-
-- `Rename active surface` owns the rename text argument and title mutation.
-- `Delete active surface` runs immediately, including for live sessions, and owns surface deletion, cleanup warnings, and cache refresh.
-- `Delete active pane` runs immediately, including for live sessions, and owns pane deletion, last-pane surface deletion behavior, cleanup warnings, and cache refresh.
-- Rail surface context-menu items invoke the active-surface commands after selecting the clicked surface.
-- Pane trash controls and `Cmd+W` invoke the active-pane command after focusing the intended pane.
-
-For app shortcuts (amended 2026-11-22 and 2026-12-14), the keymap is `Mod+K` toggle palette (capture, priority), `Mod+N` Add project (bubble), `Mod+.` toggle zen (bubble), `Mod+W` delete active pane (capture, yielding to editable targets and already-claimed keys) and `Escape` interrupt active chat (bubble, yielding to editable targets and already-claimed keys). Escape-to-dismiss handlers and terminal copy/paste keys belong to their components and are not app shortcuts.
+Component-local keys such as Escape-to-dismiss handlers and terminal copy/paste belong to their components and are not app shortcuts.
