@@ -9,6 +9,7 @@ import { Effect, Layer } from 'effect';
 
 import { apiBasePath } from '@isagi/shared/contracts';
 
+import { GuiResumeError } from '../../environment/agent-sessions/errors.js';
 import { AgentSessionService } from '../../environment/index.js';
 import { AgentSessionError } from '../../environment/testing.js';
 import {
@@ -28,6 +29,8 @@ function makeGuiTestLayer(input: {
   readonly hosted?: () => HostedSdkExecution | null;
   readonly requireGuiSession?: () => Effect.Effect<LiveSdkSession, AgentSessionError>;
   readonly openGuiSession?: AgentSessionService['Service']['openGuiSession'];
+  readonly listResumableGuiSessions?: AgentSessionService['Service']['listResumableGuiSessions'];
+  readonly resumeGuiSession?: AgentSessionService['Service']['resumeGuiSession'];
   readonly resetGuiSession?: AgentSessionService['Service']['resetGuiSession'];
   readonly get?: AgentSessionService['Service']['get'];
 }) {
@@ -54,6 +57,10 @@ function makeGuiTestLayer(input: {
 
   const agents = Layer.mock(AgentSessionService)({
     ...(input.openGuiSession ? { openGuiSession: input.openGuiSession } : {}),
+    ...(input.listResumableGuiSessions
+      ? { listResumableGuiSessions: input.listResumableGuiSessions }
+      : {}),
+    ...(input.resumeGuiSession ? { resumeGuiSession: input.resumeGuiSession } : {}),
     ...(input.resetGuiSession ? { resetGuiSession: input.resetGuiSession } : {}),
     requireGuiSession: input.requireGuiSession
       ? () => input.requireGuiSession!()
@@ -395,6 +402,87 @@ test('every GUI action route refuses with 409 gui_mode_required when voice or an
         const res = await fastify.inject(req);
         assert.equal(res.statusCode, 409, `${req.method} ${req.url}`);
         assert.equal(res.json().error.code, 'gui_mode_required', `${req.method} ${req.url}`);
+      }
+    });
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('gui.list-resumable-sessions and gui.resume map domain errors to contract status codes', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-resume-api-'));
+  try {
+    let resumeError: AgentSessionError | GuiResumeError = new GuiResumeError(
+      'gui_session_busy',
+      'busy',
+    );
+    const layer = makeGuiTestLayer({
+      dataRoot,
+      listResumableGuiSessions: () =>
+        Effect.fail(
+          new GuiResumeError('gui_resume_listing_unavailable', 'lsof missing', {
+            reason: 'probe_failed',
+          }),
+        ),
+      resumeGuiSession: () => Effect.fail(resumeError),
+    });
+
+    await withApiServer(layer, registerGuiRoutes, async (fastify) => {
+      const listRes = await fastify.inject({
+        method: 'GET',
+        url: `${apiBasePath}/agent-sessions/7/gui/resumable-sessions`,
+      });
+      assert.equal(listRes.statusCode, 503);
+      assert.equal(listRes.json().error.code, 'gui_resume_listing_unavailable');
+      assert.equal(listRes.json().error.data.reason, 'probe_failed');
+
+      const cases: ReadonlyArray<{
+        readonly error: AgentSessionError | GuiResumeError;
+        readonly status: number;
+        readonly code: string;
+      }> = [
+        {
+          error: new AgentSessionError('interaction_changed', 'stale'),
+          status: 409,
+          code: 'agent_interaction_changed',
+        },
+        {
+          error: new GuiResumeError('gui_session_busy', 'busy'),
+          status: 409,
+          code: 'gui_session_busy',
+        },
+        {
+          error: new GuiResumeError('gui_resume_session_in_use', 'in use'),
+          status: 409,
+          code: 'gui_resume_session_in_use',
+        },
+        {
+          error: new GuiResumeError('gui_resume_session_not_found', 'missing'),
+          status: 404,
+          code: 'gui_resume_session_not_found',
+        },
+        {
+          error: new GuiResumeError('gui_resume_listing_unavailable', 'probe failed', {
+            reason: 'probe_failed',
+          }),
+          status: 503,
+          code: 'gui_resume_listing_unavailable',
+        },
+      ];
+
+      for (const c of cases) {
+        resumeError = c.error;
+        const res = await fastify.inject({
+          method: 'POST',
+          url: `${apiBasePath}/agent-sessions/7/gui/resume`,
+          payload: {
+            token: 'tok-1',
+            from: { generation: 1, fluidcastSessionId: null, processIncarnation: null },
+            executionId: 'exec-1',
+          },
+        });
+        assert.equal(res.statusCode, c.status, c.code);
+        assert.equal(res.json().error.code, c.code);
       }
     });
   } finally {

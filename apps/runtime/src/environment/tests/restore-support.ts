@@ -196,6 +196,8 @@ export function sessionWorldLayers(dataRoot: string, options: SessionWorldOption
 
   const agentService = AgentSessionService.layerNoDeps.pipe(
     Layer.provide(AllowAllHarnessControlPlaneLayer),
+    Layer.provide(launchEnvironment),
+    Layer.provide(launchers),
     Layer.provide(observations),
     Layer.provide(registry),
     Layer.provide(fluidcast),
@@ -407,6 +409,8 @@ export function recordingLaunchers(
             harness: input.session.harness,
           }).pipe(Effect.map((fake) => fake.session)),
     readHarnessQuota: () => Effect.die('readHarnessQuota is not used'),
+    listResumableSessions: () => Effect.die('listResumableSessions is not used'),
+    prepareResume: () => Effect.die('prepareResume is not used'),
     cachedCapabilities: () => Effect.succeed(null),
   } satisfies HarnessLaunchers['Service'];
 }

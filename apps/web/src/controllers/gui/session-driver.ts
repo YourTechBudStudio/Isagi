@@ -75,6 +75,8 @@ export interface GuiSessionDriver {
   /** Enqueues a prompt unless a reset is in flight; returns `false` when blocked by `resetting`. */
   readonly enqueue: (item: Parameters<typeof enqueue>[1]) => boolean;
   readonly localCard: (card: 'usage' | 'context') => void;
+  /** Resets pane-local state/outbox and attaches directly to an explicitly resumed execution. */
+  readonly switchExecution: (executionId: string) => void;
   readonly dispose: () => void;
 }
 
@@ -345,6 +347,24 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
       return true;
     },
     localCard: (card) => dispatchChat({ type: 'localCard', card, at: now() }),
+    switchExecution: (executionId) => {
+      if (disposed) return;
+      requestSeq += 1;
+      sendEpoch += 1;
+      stream?.abort();
+      stream = null;
+      cancelRetry?.();
+      cancelRetry = null;
+      for (const cancel of resendTimers) cancel();
+      resendTimers.clear();
+      updateOutbox(registry, agentSessionId, () => []);
+      setView({
+        lifecycle: { phase: 'connecting', executionId },
+        chat: initialChatState,
+        resetError: null,
+      });
+      perform({ type: 'connect' });
+    },
     dispose: () => {
       disposed = true;
       stream?.abort();
@@ -377,6 +397,7 @@ export interface GuiSessionHost {
   readonly reset: () => void;
   readonly enqueue: (item: Parameters<typeof enqueue>[1]) => boolean;
   readonly localCard: (card: 'usage' | 'context') => void;
+  readonly switchExecution: (executionId: string) => void;
 }
 
 /**
@@ -416,5 +437,6 @@ export function makeGuiSessionHost(options: GuiSessionDriverOptions): GuiSession
     reset: () => current?.reset(),
     enqueue: (item) => current?.enqueue(item) ?? false,
     localCard: (card) => current?.localCard(card),
+    switchExecution: (executionId) => current?.switchExecution(executionId),
   };
 }

@@ -18,6 +18,7 @@ export type {
   DynamicWorkflowState,
   HarnessCapabilities,
   InteractionResponse,
+  ListResumableSessionsContext,
   LiveSdkEntry,
   LiveSdkEvent,
   LiveSdkObservation,
@@ -35,6 +36,9 @@ export type {
   QuestionItem,
   QuestionOption,
   ResolvedAttachment,
+  ResumableSessionSummary,
+  ResumableSessionsUnavailable,
+  ResumableSessionsUnavailableReason,
   SdkDriver,
   SdkSessionContext,
   SendSdkPromptInput,
@@ -56,6 +60,12 @@ export {
   projectObservationForFluidcast,
 } from './fluidcast-adapter.js';
 export { makeLiveSdkSession, type MakeLiveSdkSessionInput } from './live-session.js';
+export {
+  findOpenFilePaths,
+  isProcessAlive,
+  ResumableSessionsUnavailableError,
+  type OpenPathsProbeResult,
+} from './process-probes.js';
 export { recommendedOptionLabel } from './question-options.js';
 export {
   boundedListing,

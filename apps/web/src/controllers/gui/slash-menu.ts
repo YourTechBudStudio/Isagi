@@ -10,7 +10,7 @@ import type { GuiSkill } from '@isagi/shared/contracts';
 export const MAX_SLASH_OPTIONS = 8;
 
 /** A client-side command: handled by Isagi, never sent to the agent. */
-export type LocalCommand = 'new' | 'clear' | 'usage' | 'context' | 'plan';
+export type LocalCommand = 'new' | 'clear' | 'usage' | 'context' | 'plan' | 'resume';
 
 export type SlashOptionKind = 'command' | 'skill';
 
@@ -250,6 +250,7 @@ function parseSlashQuery(rawQuery: string): {
 export function buildSlashOptions(input: {
   readonly query: string;
   readonly planSupported: boolean;
+  readonly resumeSupported: boolean;
   readonly skills: readonly GuiSkill[];
   readonly localCommands: {
     readonly new: LocalCommandCopy;
@@ -257,6 +258,7 @@ export function buildSlashOptions(input: {
     readonly usage: LocalCommandCopy;
     readonly context: LocalCommandCopy;
     readonly plan: LocalCommandCopy;
+    readonly resume: LocalCommandCopy;
   };
   readonly limit?: number;
 }): readonly SlashOption[] {
@@ -303,6 +305,14 @@ export function buildSlashOptions(input: {
       input.localCommands.plan.description,
       'command',
       'plan',
+    );
+  }
+  if (input.resumeSupported) {
+    addEntry(
+      input.localCommands.resume.name,
+      input.localCommands.resume.description,
+      'command',
+      'resume',
     );
   }
   for (const skill of input.skills) {

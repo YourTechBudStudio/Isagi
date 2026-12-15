@@ -55,6 +55,7 @@ export interface GlowingDeckProps {
   readonly supportsInterrupt: boolean;
   readonly supportsImages: boolean;
   readonly planSupported: boolean;
+  readonly resumeSupported: boolean;
   readonly busy: boolean;
   /** `POST .../gui/reset` is in flight; blocks new sends until confirmed or refused. */
   readonly resetting?: boolean | undefined;
@@ -74,6 +75,8 @@ export interface GlowingDeckProps {
   readonly shelf?: ReactNode | undefined;
   /** Phase 5 slot: the approved-plan strip docked on the deck's top edge. */
   readonly strip?: ReactNode | undefined;
+  /** Optional overlay popover anchored above the deck (e.g. `/resume` session picker). */
+  readonly popover?: ReactNode | undefined;
   /** The footer: Model · Reasoning, Approval Mode, Context Ring. */
   readonly controls: ReactNode;
 }
@@ -194,10 +197,12 @@ export function GlowingDeck(props: GlowingDeckProps) {
       : buildSlashOptions({
           query,
           planSupported: props.planSupported,
+          resumeSupported: props.resumeSupported,
           skills: props.skills,
           localCommands: composerCopy.slash,
         });
-  const slashOpen = token !== null && token !== dismissedToken && options.length > 0;
+  const slashOpen =
+    props.popover == null && token !== null && token !== dismissedToken && options.length > 0;
   const navMatchesToken = token !== null && menuNav !== null && menuNav.token === token;
   const resolvedActiveIndex = slashOpen
     ? Math.min(navMatchesToken ? menuNav.index : 0, options.length - 1)
@@ -224,7 +229,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
     props.onLocalCommand(command);
     setMenuNav(null);
     setDismissedToken(null);
-    textarea.current?.focus();
+    if (command !== 'resume') textarea.current?.focus();
   };
   const addSkill = (skill: string) => {
     onDraft((current) => ({
@@ -249,6 +254,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
       [composerCopy.slash.usage.name, 'usage'],
       [composerCopy.slash.context.name, 'context'],
       ...(props.planSupported ? [[composerCopy.slash.plan.name, 'plan']] : []),
+      ...(props.resumeSupported ? [[composerCopy.slash.resume.name, 'resume']] : []),
     ].find(([name]) => name === trimmed)?.[1] as LocalCommand | undefined;
     if (local !== undefined && draft.skills.length === 0 && draft.attachments.length === 0) {
       runLocal(local);
@@ -277,65 +283,66 @@ export function GlowingDeck(props: GlowingDeckProps) {
 
   return (
     <div ref={wrapRef} className="deck-wrap">
-      {slashOpen ? (
-        <div className="slash-pop open" role="listbox">
-          {options.map((option, index) => {
-            const isActive = index === resolvedActiveIndex;
-            const showHeader = index === 0 || option.kind !== options[index - 1]?.kind;
-            const segments = highlightIndices(option.name.slice(1), option.matchIndices);
-            return (
-              <Fragment key={option.name}>
-                {showHeader ? (
-                  <div
-                    className={`slash-section ${option.kind === 'command' ? 'commands' : 'skills'}`}
-                    role="presentation"
-                  >
-                    {option.kind === 'command'
-                      ? composerCopy.slashSections.commands
-                      : composerCopy.slashSections.skills}
-                  </div>
-                ) : null}
-                <button
-                  ref={(node) => {
-                    optionRefs.current[index] = node;
-                  }}
-                  id={`${listboxId}-opt-${index}`}
-                  type="button"
-                  role="option"
-                  aria-selected={isActive}
-                  data-active={isActive ? 'true' : undefined}
-                  className={`slash-opt ${option.kind === 'command' ? 'is-cmd' : 'is-skill'}`}
-                  onMouseEnter={() => {
-                    if (token !== null) setMenuNav({ token, index, explicit: false });
-                  }}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => applySlashOption(option)}
-                >
-                  <span className="slash-name">
-                    <span
-                      className={
-                        option.kind === 'command' ? 'slash-sigil-cmd' : 'slash-sigil-skill'
-                      }
+      {props.popover ??
+        (slashOpen ? (
+          <div className="slash-pop open" role="listbox">
+            {options.map((option, index) => {
+              const isActive = index === resolvedActiveIndex;
+              const showHeader = index === 0 || option.kind !== options[index - 1]?.kind;
+              const segments = highlightIndices(option.name.slice(1), option.matchIndices);
+              return (
+                <Fragment key={option.name}>
+                  {showHeader ? (
+                    <div
+                      className={`slash-section ${option.kind === 'command' ? 'commands' : 'skills'}`}
+                      role="presentation"
                     >
-                      /
+                      {option.kind === 'command'
+                        ? composerCopy.slashSections.commands
+                        : composerCopy.slashSections.skills}
+                    </div>
+                  ) : null}
+                  <button
+                    ref={(node) => {
+                      optionRefs.current[index] = node;
+                    }}
+                    id={`${listboxId}-opt-${index}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    data-active={isActive ? 'true' : undefined}
+                    className={`slash-opt ${option.kind === 'command' ? 'is-cmd' : 'is-skill'}`}
+                    onMouseEnter={() => {
+                      if (token !== null) setMenuNav({ token, index, explicit: false });
+                    }}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applySlashOption(option)}
+                  >
+                    <span className="slash-name">
+                      <span
+                        className={
+                          option.kind === 'command' ? 'slash-sigil-cmd' : 'slash-sigil-skill'
+                        }
+                      >
+                        /
+                      </span>
+                      {segments.map((segment, segmentIndex) =>
+                        segment.matched ? (
+                          <mark key={segmentIndex} className="slash-match">
+                            {segment.text}
+                          </mark>
+                        ) : (
+                          <Fragment key={segmentIndex}>{segment.text}</Fragment>
+                        ),
+                      )}
                     </span>
-                    {segments.map((segment, segmentIndex) =>
-                      segment.matched ? (
-                        <mark key={segmentIndex} className="slash-match">
-                          {segment.text}
-                        </mark>
-                      ) : (
-                        <Fragment key={segmentIndex}>{segment.text}</Fragment>
-                      ),
-                    )}
-                  </span>
-                  <small>{option.description}</small>
-                </button>
-              </Fragment>
-            );
-          })}
-        </div>
-      ) : null}
+                    <small>{option.description}</small>
+                  </button>
+                </Fragment>
+              );
+            })}
+          </div>
+        ) : null)}
 
       {props.strip}
       <div

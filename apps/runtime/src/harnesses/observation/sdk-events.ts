@@ -25,6 +25,7 @@ type DecodedEvent =
   | { readonly _tag: 'TurnEnd'; readonly outcome: string }
   | { readonly _tag: 'Settled' }
   | { readonly _tag: 'SessionStarted'; readonly sessionId: string }
+  | { readonly _tag: 'SessionResumed'; readonly sessionId: string }
   | { readonly _tag: 'ConversationReset' }
   | { readonly _tag: 'InteractionRequested'; readonly blockedKind: BlockedKind }
   | { readonly _tag: 'InteractionResolved' }
@@ -54,6 +55,10 @@ function decode(event: unknown): DecodedEvent {
     case 'SessionStarted':
       return typeof value.sessionId === 'string' && value.sessionId
         ? { _tag: 'SessionStarted', sessionId: value.sessionId }
+        : { _tag: 'Unrecognised' };
+    case 'SessionResumed':
+      return typeof value.sessionId === 'string' && value.sessionId
+        ? { _tag: 'SessionResumed', sessionId: value.sessionId }
         : { _tag: 'Unrecognised' };
     case 'ConversationReset':
       return { _tag: 'ConversationReset' };
@@ -125,6 +130,7 @@ export function sdkObservations(lines: readonly RecordedSdkLine[]): {
         }
         break;
       case 'SessionStarted':
+      case 'SessionResumed':
       case 'ConversationReset':
       case 'Ignored':
         break;
@@ -172,13 +178,14 @@ export function sdkIdentityEvidence(
       turnStart: boolean;
       gap: boolean;
       started: { readonly sessionId: string; readonly at: string }[];
+      resumed: { readonly sessionId: string; readonly at: string }[];
     }
   >();
   const resets: string[] = [];
   for (const { incarnation, receivedAt, line } of lines) {
     let facts = byIncarnation.get(incarnation);
     if (!facts) {
-      facts = { turnStart: false, gap: false, started: [] };
+      facts = { turnStart: false, gap: false, started: [], resumed: [] };
       byIncarnation.set(incarnation, facts);
     }
     if (line._tag === 'Gap') {
@@ -190,12 +197,18 @@ export function sdkIdentityEvidence(
     if (event._tag === 'SessionStarted') {
       facts.started.push({ sessionId: event.sessionId, at: receivedAt });
     }
+    if (event._tag === 'SessionResumed') {
+      facts.resumed.push({ sessionId: event.sessionId, at: receivedAt });
+    }
     if (event._tag === 'ConversationReset') {
       resets.push(receivedAt);
     }
   }
   const timeline: { native: NativeRef; at: string; incarnation: Incarnation }[] = [];
   for (const [incarnation, facts] of byIncarnation) {
+    for (const resumed of facts.resumed) {
+      timeline.push({ native: nativeRef(resumed.sessionId), at: resumed.at, incarnation });
+    }
     if (!facts.turnStart) continue;
     for (const started of facts.started) {
       timeline.push({ native: nativeRef(started.sessionId), at: started.at, incarnation });
@@ -210,10 +223,10 @@ export function sdkIdentityEvidence(
   for (const [incarnation, facts] of byIncarnation) {
     if (!facts.gap) continue;
     if (latest?.incarnation === incarnation && afterReset(latest.at)) lost = true;
+    const allIds = [...facts.started, ...facts.resumed];
     if (
-      facts.started.some(
-        (started) =>
-          (!latest || compareTimes(started.at, latest.at) >= 0) && afterReset(started.at),
+      allIds.some(
+        (entry) => (!latest || compareTimes(entry.at, latest.at) >= 0) && afterReset(entry.at),
       )
     ) {
       lost = true;

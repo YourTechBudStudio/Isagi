@@ -13,6 +13,7 @@ import {
   type GuiModifier,
   type InteractionResponseWire,
   type LiveSdkObservationWire,
+  type ResumeGuiSessionInput,
   type SendGuiMessageInput,
   type UpdateGuiSettingsInput,
 } from '@isagi/shared/contracts';
@@ -72,6 +73,14 @@ export const openGui = (agentSessionId: number, relaunchFaulted: boolean) =>
   RuntimeApi.use((api) =>
     Effect.uninterruptible(api.openGuiSession(agentSessionId, { relaunchFaulted })),
   );
+
+/** Lists idle, non-active native sessions started in this worktree's CWD. */
+export const listResumableGuiSessions = (agentSessionId: number) =>
+  RuntimeApi.use((api) => api.listResumableGuiSessions(agentSessionId));
+
+/** Clears the current pane incarnation and resumes an existing native session by opaque token. */
+export const resumeGui = (agentSessionId: number, input: ResumeGuiSessionInput) =>
+  RuntimeApi.use((api) => Effect.uninterruptible(api.resumeGuiSession(agentSessionId, input)));
 
 /** Clears the conversation and starts a fresh hosted execution for the same session. */
 export const resetGui = (agentSessionId: number, executionId: string | null) =>

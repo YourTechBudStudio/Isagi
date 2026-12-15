@@ -211,12 +211,57 @@ export const composerCopy = {
     usage: { name: '/usage', description: 'Show model quota limits inline in chat' },
     context: { name: '/context', description: 'Show what is filling the context window' },
     plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
+    resume: { name: '/resume', description: 'Clear this pane and resume an existing session' },
   },
   slashSections: {
     commands: 'Commands',
     skills: 'Skills',
   },
   removeSkill: (name: string) => `Remove ${name}`,
+  resume: {
+    label: 'Resume session',
+    searchPlaceholder: (harnessName: string) => `Filter ${harnessName} sessions in this worktree…`,
+    sectionHeading: 'Sessions in this worktree',
+    loading: (harnessName: string) => `Scanning ${harnessName} sessions in this worktree…`,
+    loadingWhisper: '// skipping sessions already open elsewhere',
+    empty: (harnessName: string) => `No other idle ${harnessName} sessions in this worktree.`,
+    emptyWhisper: '// active sessions and other worktrees stay hidden here',
+    noMatch: (query: string) => `No sessions match "${query}".`,
+    busyTitle: 'Wait for the current turn to finish',
+    busyBody: (harnessName: string) =>
+      `Interrupt or let ${harnessName} settle before switching this pane to another session.`,
+    resuming: 'Switching session…',
+    footerWhisper: '// clears this pane · previous session stays on disk',
+    scopeTag: 'this worktree',
+    listErrorForCode: (code: string | null, harnessName: string): string => {
+      switch (code) {
+        case 'gui_resume_unsupported':
+          return `${harnessName} does not support resuming sessions from GUI chat.`;
+        case 'gui_resume_listing_unavailable':
+          return `Could not verify active ${harnessName} sessions right now.`;
+        default:
+          return `Could not load ${harnessName} sessions for this worktree.`;
+      }
+    },
+    resumeErrorForCode: (code: string | null, harnessName: string): string => {
+      switch (code) {
+        case 'gui_session_busy':
+          return `Wait for ${harnessName} to finish its current turn and background work before switching sessions.`;
+        case 'gui_resume_session_in_use':
+          return 'That session is already open in another pane or terminal.';
+        case 'gui_resume_session_not_found':
+          return 'That session could not be found in this worktree anymore.';
+        case 'gui_resume_unsupported':
+          return `${harnessName} does not support resuming sessions from GUI chat.`;
+        case 'gui_resume_listing_unavailable':
+          return `Could not verify whether that ${harnessName} session is active elsewhere.`;
+        case 'agent_interaction_changed':
+          return 'This pane changed controllers while the picker was open. Reopen /resume to try again.';
+        default:
+          return 'Could not resume that session.';
+      }
+    },
+  },
   image: {
     remove: (filename: string) => `Remove ${filename}`,
     uploading: 'uploading…',

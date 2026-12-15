@@ -73,11 +73,14 @@ import {
   type UpdateClientSettingsInput,
   type AttachmentRefWire,
   type InteractionResponseWire,
+  type ListResumableGuiSessionsOutput,
   type OpenGuiSessionInput,
   type OpenGuiSessionOutput,
   type ResetGuiSessionInput,
   type QuotasSnapshotOutput,
   type RefreshQuotasInput,
+  type ResumeGuiSessionInput,
+  type ResumeGuiSessionOutput,
   type SendGuiMessageInput,
   type SendGuiMessageOutput,
   type UpdateGuiSettingsInput,
@@ -561,6 +564,16 @@ export interface RuntimeApiShape {
     agentSessionId: number,
     input: OpenGuiSessionInput,
   ) => Effect.Effect<OpenGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.open>>;
+  readonly listResumableGuiSessions: (
+    agentSessionId: number,
+  ) => Effect.Effect<
+    ListResumableGuiSessionsOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.listResumableSessions>
+  >;
+  readonly resumeGuiSession: (
+    agentSessionId: number,
+    input: ResumeGuiSessionInput,
+  ) => Effect.Effect<ResumeGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.resume>>;
   /** Clears the current conversation and starts a fresh hosted execution for the same session. */
   readonly resetGuiSession: (
     agentSessionId: number,
@@ -832,6 +845,10 @@ export function makeRuntimeApi(
       request(fluidcastEndpoints.command, { fluidcastSessionId }, command),
     openGuiSession: (agentSessionId, input) =>
       request(apiEndpoints.gui.open, { agentSessionId }, input),
+    listResumableGuiSessions: (agentSessionId) =>
+      request(apiEndpoints.gui.listResumableSessions, { agentSessionId }),
+    resumeGuiSession: (agentSessionId, input) =>
+      request(apiEndpoints.gui.resume, { agentSessionId }, input),
     resetGuiSession: (agentSessionId, input) =>
       request(apiEndpoints.gui.reset, { agentSessionId }, input),
     sendGuiMessage: (agentSessionId, input) =>

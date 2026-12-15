@@ -66,6 +66,7 @@ export function sanitizeEventForRecording(event: LiveSdkEvent): unknown | null {
 
 export interface SdkEventRecorder {
   readonly record: (event: LiveSdkEvent) => Effect.Effect<void>;
+  readonly recordResumedSession: (sessionId: string) => Effect.Effect<void>;
   readonly flushPendingGap: Effect.Effect<void>;
 }
 
@@ -84,10 +85,8 @@ export function createSdkEventRecorder(input: SdkRecorderInput): SdkEventRecorde
     pending = null;
   };
 
-  const record = (rawEvent: LiveSdkEvent) =>
+  const recordRaw = (event: unknown) =>
     Effect.gen(function* () {
-      const event = sanitizeEventForRecording(rawEvent);
-      if (event === null) return;
       const receivedAt = yield* input.now;
       const recorded = yield* Effect.sync(() => {
         try {
@@ -113,6 +112,15 @@ export function createSdkEventRecorder(input: SdkRecorderInput): SdkEventRecorde
       );
     });
 
+  const record = (rawEvent: LiveSdkEvent) => {
+    const event = sanitizeEventForRecording(rawEvent);
+    if (event === null) return Effect.void;
+    return recordRaw(event);
+  };
+
+  const recordResumedSession = (sessionId: string) =>
+    recordRaw({ _tag: 'SessionResumed', sessionId });
+
   const flushPendingGap = Effect.gen(function* () {
     const written = yield* Effect.sync(() => {
       if (pending === null) return false;
@@ -131,7 +139,7 @@ export function createSdkEventRecorder(input: SdkRecorderInput): SdkEventRecorde
     }
   });
 
-  return { record, flushPendingGap };
+  return { record, recordResumedSession, flushPendingGap };
 }
 
 export class AgentConversationResetError

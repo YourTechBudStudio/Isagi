@@ -17,6 +17,7 @@ const localCommands = {
   usage: { name: '/usage', description: 'Show usage' },
   context: { name: '/context', description: 'Show context' },
   plan: { name: '/plan', description: 'Toggle plan mode' },
+  resume: { name: '/resume', description: 'Resume an existing conversation' },
 };
 
 describe('slash-menu', () => {
@@ -34,10 +35,12 @@ describe('slash-menu', () => {
     const options = buildSlashOptions({
       query: '',
       planSupported: true,
+      resumeSupported: true,
       localCommands,
       skills: [
         { name: 'plan', description: 'Harness plan command' },
         { name: '/Plan', description: 'Duplicate plan' },
+        { name: 'resume', description: 'Harness resume command' },
         { name: 'review', description: 'Review diff (first)' },
         { name: '/review', description: 'Review diff (second)' },
       ],
@@ -55,21 +58,40 @@ describe('slash-menu', () => {
         { name: '/usage', kind: 'command', local: 'usage', description: 'Show usage' },
         { name: '/context', kind: 'command', local: 'context', description: 'Show context' },
         { name: '/plan', kind: 'command', local: 'plan', description: 'Toggle plan mode' },
+        {
+          name: '/resume',
+          kind: 'command',
+          local: 'resume',
+          description: 'Resume an existing conversation',
+        },
         { name: '/review', kind: 'skill', local: null, description: 'Review diff (first)' },
       ],
     );
   });
 
-  test('keeps harness plan skill when planSupported is false', () => {
-    const options = buildSlashOptions({
+  test('keeps harness plan and resume skills when unsupported', () => {
+    const planOptions = buildSlashOptions({
       query: 'plan',
       planSupported: false,
+      resumeSupported: false,
       localCommands,
       skills: [{ name: 'plan', description: 'Harness plan command' }],
     });
     assert.deepEqual(
-      options.map((o) => ({ name: o.name, kind: o.kind, local: o.local })),
+      planOptions.map((o) => ({ name: o.name, kind: o.kind, local: o.local })),
       [{ name: '/plan', kind: 'skill', local: null }],
+    );
+
+    const resumeOptions = buildSlashOptions({
+      query: 'resume',
+      planSupported: false,
+      resumeSupported: false,
+      localCommands,
+      skills: [{ name: 'resume', description: 'Harness resume command' }],
+    });
+    assert.deepEqual(
+      resumeOptions.map((o) => ({ name: o.name, kind: o.kind, local: o.local })),
+      [{ name: '/resume', kind: 'skill', local: null }],
     );
   });
 
@@ -81,6 +103,7 @@ describe('slash-menu', () => {
     const bare = buildSlashOptions({
       query: '',
       planSupported: true,
+      resumeSupported: true,
       localCommands,
       skills: manySkills,
     });
@@ -89,6 +112,7 @@ describe('slash-menu', () => {
     const filtered = buildSlashOptions({
       query: 'plan',
       planSupported: true,
+      resumeSupported: true,
       localCommands,
       skills: manySkills,
     });
@@ -103,6 +127,7 @@ describe('slash-menu', () => {
     const options = buildSlashOptions({
       query: 'plan',
       planSupported: false,
+      resumeSupported: false,
       localCommands,
       skills: [
         { name: 'perform-live-audit-now', description: 'Fuzzy' },
@@ -121,6 +146,7 @@ describe('slash-menu', () => {
     const both = buildSlashOptions({
       query: 'p',
       planSupported: true,
+      resumeSupported: false,
       localCommands,
       skills: [{ name: 'perform-code-review', description: 'Review' }],
     });
@@ -135,6 +161,7 @@ describe('slash-menu', () => {
     const skillsOnly = buildSlashOptions({
       query: 'skills:p',
       planSupported: true,
+      resumeSupported: false,
       localCommands,
       skills: [{ name: 'perform-code-review', description: 'Review' }],
     });
@@ -146,6 +173,7 @@ describe('slash-menu', () => {
     const cmdsOnly = buildSlashOptions({
       query: 'cmd:p',
       planSupported: true,
+      resumeSupported: false,
       localCommands,
       skills: [{ name: 'perform-code-review', description: 'Review' }],
     });
@@ -177,6 +205,7 @@ describe('slash-menu', () => {
     const options = buildSlashOptions({
       query: token.slice(1),
       planSupported: true,
+      resumeSupported: false,
       localCommands,
       skills: [
         { name: 'create-implementation-plan', description: 'Draft a plan' },
@@ -226,6 +255,7 @@ describe('slash-menu', () => {
     const options = buildSlashOptions({
       query: 'pla',
       planSupported: true,
+      resumeSupported: false,
       localCommands,
       skills: [{ name: 'plan-review', description: 'Review plan' }],
     });

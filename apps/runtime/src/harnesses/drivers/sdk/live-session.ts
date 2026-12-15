@@ -84,6 +84,7 @@ export interface MakeLiveSdkSessionInput {
   readonly harness: AgentHarness;
   readonly source: LiveSdkSessionSource;
   readonly cachedCapabilities: HarnessCapabilities | null;
+  readonly supportsResume?: boolean | undefined;
   readonly initialSettings?:
     | {
         readonly model?: string | undefined;
@@ -291,12 +292,17 @@ export const makeLiveSdkSession = (
           )
         : { history: input.source.initialHistory, markers: [] };
 
+    const withResumeSupport = (capabilities: HarnessCapabilities): HarnessCapabilities =>
+      input.supportsResume === undefined
+        ? capabilities
+        : { ...capabilities, supportsResume: input.supportsResume };
+
     const state: LiveSessionState = {
       sessionId: input.source.initialSessionId,
       busy: false,
       backgroundTasks: 0,
       history: restoredMarks.history.map(boundEntry),
-      capabilities: input.cachedCapabilities ?? emptyCapabilities(input.harness),
+      capabilities: withResumeSupport(input.cachedCapabilities ?? emptyCapabilities(input.harness)),
       settings: {
         model: input.initialSettings?.model ?? null,
         effort: input.initialSettings?.effort ?? null,
@@ -590,7 +596,9 @@ export const makeLiveSdkSession = (
               state.sourceReportedSettings = true;
               state.settings = event.settings;
               if (event.capabilities) {
-                state.capabilities = event.capabilities;
+                const stamped = withResumeSupport(event.capabilities);
+                state.capabilities = stamped;
+                broadcastEvent = { ...event, capabilities: stamped };
               }
               break;
             case 'PlanApproved': {
@@ -694,9 +702,11 @@ export const makeLiveSdkSession = (
           Effect.gen(function* () {
             if (state.closing || state.fault !== undefined) return;
             const liveSourceReported = state.sourceReportedSettings;
-            state.capabilities = liveSourceReported
-              ? mergeCapabilities(state.capabilities, result.capabilities)
-              : result.capabilities;
+            state.capabilities = withResumeSupport(
+              liveSourceReported
+                ? mergeCapabilities(state.capabilities, result.capabilities)
+                : result.capabilities,
+            );
             state.settings = {
               model: state.settings.model ?? result.settings.model,
               effort: state.settings.effort ?? result.settings.effort,
@@ -895,17 +905,17 @@ export const makeLiveSdkSession = (
           state.sourceReportedSettings = true;
           state.settings = updated.settings;
           if (updated.capabilities !== undefined) {
-            state.capabilities = updated.capabilities;
+            state.capabilities = withResumeSupport(updated.capabilities);
             if (input.onCapabilitiesRefreshed) {
               yield* input
-                .onCapabilitiesRefreshed(updated.capabilities)
+                .onCapabilitiesRefreshed(state.capabilities)
                 .pipe(Effect.catch(() => Effect.void));
             }
           }
           yield* emitEvent({
             _tag: 'SettingsChanged',
             settings: state.settings,
-            ...(updated.capabilities !== undefined ? { capabilities: updated.capabilities } : {}),
+            ...(updated.capabilities !== undefined ? { capabilities: state.capabilities } : {}),
           });
         } else {
           state.settings = fallbackSettings;

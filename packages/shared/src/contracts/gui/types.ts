@@ -1,5 +1,6 @@
 import { Schema } from 'effect';
 
+import { agentSessionInteractionOriginSchema } from '../agent-sessions/types.js';
 import { nonEmptyString, nonNegativeInteger, positiveInteger } from '../scalars.js';
 import { agentHarnessSchema, approvalModeIdSchema } from '../surfaces/types.js';
 
@@ -60,6 +61,7 @@ export const harnessCapabilitiesSchema = Schema.Struct({
   supportsSteer: Schema.Boolean,
   supportsInterrupt: Schema.Boolean,
   supportsImages: Schema.Boolean,
+  supportsResume: Schema.optional(Schema.Boolean),
   skills: Schema.Array(guiSkillSchema),
   updatedAt: Schema.String,
 });
@@ -578,6 +580,30 @@ export const workflowAgentTranscriptOutputSchema = Schema.Struct({
   entries: Schema.Array(liveSdkEntrySchema),
 });
 
+export const resumableGuiSessionSchema = Schema.Struct({
+  /** Opaque harness-issued token passed back verbatim to `gui.resume`; never a native ID contract. */
+  token: nonEmptyString,
+  title: Schema.String,
+  preview: Schema.optional(Schema.String),
+  gitBranch: Schema.optional(Schema.String),
+  updatedAt: Schema.String,
+  messageCount: Schema.optional(Schema.Number),
+});
+
+export const listResumableGuiSessionsOutputSchema = Schema.Struct({
+  sessions: Schema.Array(resumableGuiSessionSchema),
+});
+
+export const resumeGuiSessionInputSchema = Schema.Struct({
+  token: nonEmptyString,
+  /** The controller this resume request was issued under (ADR 0006). */
+  from: agentSessionInteractionOriginSchema,
+  /** The GUI execution incarnation the picker was opened under (ADR 0006). */
+  executionId: Schema.NullOr(Schema.String),
+});
+
+export const resumeGuiSessionOutputSchema = openGuiSessionOutputSchema;
+
 export type GuiAttachmentMimeType = typeof guiAttachmentMimeTypeSchema.Type;
 export type GuiModifier = typeof guiModifierSchema.Type;
 export type GuiSkill = typeof guiSkillSchema.Type;
@@ -635,3 +661,7 @@ export type MessageGuiSubagentInput = typeof messageGuiSubagentInputSchema.Type;
 export type MessageGuiSubagentOutput = typeof messageGuiSubagentOutputSchema.Type;
 export type StopGuiSpawnOutput = typeof stopGuiSpawnOutputSchema.Type;
 export type WorkflowAgentTranscriptOutput = typeof workflowAgentTranscriptOutputSchema.Type;
+export type ResumableGuiSessionWire = typeof resumableGuiSessionSchema.Type;
+export type ListResumableGuiSessionsOutput = typeof listResumableGuiSessionsOutputSchema.Type;
+export type ResumeGuiSessionInput = typeof resumeGuiSessionInputSchema.Type;
+export type ResumeGuiSessionOutput = typeof resumeGuiSessionOutputSchema.Type;

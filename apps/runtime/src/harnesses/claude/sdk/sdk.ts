@@ -6,6 +6,7 @@ import { nativeValue } from '../../native-ref.js';
 import { sdkObserver } from '../../observation/sdk-events.js';
 import { HarnessAdapterError } from '../../types.js';
 import { claudeEnvRemove } from '../environment.js';
+import { listClaudeResumableSessions } from './resumable-sessions.js';
 import { claudeWorkerSource } from './worker.js';
 
 /** The worker's environment with every name Claude launches remove (`claudeEnvRemove`) deleted. */
@@ -38,4 +39,5 @@ export const claudeSdkDriver: SdkDriver = {
       }),
     ),
   observe: () => sdkObserver(),
+  listResumableSessions: listClaudeResumableSessions,
 };

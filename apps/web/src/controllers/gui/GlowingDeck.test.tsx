@@ -18,6 +18,7 @@ const render = (overrides: Partial<GlowingDeckProps> = {}) =>
       supportsInterrupt={false}
       supportsImages
       planSupported
+      resumeSupported={false}
       busy={false}
       waiting={null}
       plan={false}
@@ -66,18 +67,38 @@ describe('GlowingDeck', () => {
       { name: 'review', description: 'Review the diff' },
       { name: 'create-implementation-plan', description: 'Draft a plan' },
     ];
-    const menu = render({ skills, draft: { ...emptyDraft, text: '/' } });
+    const menu = render({ skills, resumeSupported: true, draft: { ...emptyDraft, text: '/' } });
     assert.match(menu, /class="slash-section commands"[^>]*>Commands</);
     assert.match(menu, /class="slash-section skills"[^>]*>Skills</);
     assert.match(menu, /usage/);
     assert.match(menu, /context/);
     assert.match(menu, /plan/);
+    assert.match(menu, /resume/);
     assert.match(menu, /review/);
     assert.match(menu, /aria-selected="true"/);
 
-    const filtered = render({ skills, draft: { ...emptyDraft, text: '/re' } });
+    const unsupported = render({
+      skills,
+      resumeSupported: false,
+      draft: { ...emptyDraft, text: '/' },
+    });
+    assert.doesNotMatch(unsupported, />resume</);
+
+    const filtered = render({
+      skills,
+      resumeSupported: true,
+      draft: { ...emptyDraft, text: '/re' },
+    });
+    assert.match(filtered, /<mark class="slash-match">re<\/mark>sume/);
     assert.match(filtered, /<mark class="slash-match">re<\/mark>view/);
-    assert.doesNotMatch(filtered, /slash-section commands/);
+
+    const filteredWithoutResume = render({
+      skills,
+      resumeSupported: false,
+      draft: { ...emptyDraft, text: '/re' },
+    });
+    assert.match(filteredWithoutResume, /<mark class="slash-match">re<\/mark>view/);
+    assert.doesNotMatch(filteredWithoutResume, /slash-section commands/);
 
     const fuzzy = render({ skills, draft: { ...emptyDraft, text: '/cip' } });
     assert.match(
@@ -85,6 +106,16 @@ describe('GlowingDeck', () => {
       /<mark class="slash-match">c<\/mark>reate-<mark class="slash-match">i<\/mark>mplementation-<mark class="slash-match">p<\/mark>lan/,
     );
     assert.doesNotMatch(render({ skills, draft: { ...emptyDraft, text: 'hello' } }), /slash-pop/);
+    const withPopover = render({
+      skills,
+      resumeSupported: true,
+      draft: { ...emptyDraft, text: '/' },
+      popover: <div className="custom-resume-popover" />,
+    });
+    assert.match(withPopover, /custom-resume-popover/);
+    assert.match(withPopover, /aria-expanded="false"/);
+    assert.doesNotMatch(withPopover, /aria-activedescendant=/);
+    assert.doesNotMatch(withPopover, /\/usage/);
   });
 
   test('selected skills render inline inside the input field rather than in a separate chip-row', () => {

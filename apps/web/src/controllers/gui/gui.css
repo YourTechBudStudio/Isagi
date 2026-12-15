@@ -1525,6 +1525,125 @@
   text-overflow: ellipsis;
   min-width: 0;
 }
+
+.gui-pane .resume-pop {
+  padding: 6px;
+  gap: 2px;
+}
+
+.gui-pane .resume-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.gui-pane .resume-pop-list {
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gui-pane .ctrl-opt.resume-opt-sel {
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 28%, transparent);
+}
+
+.gui-pane .resume-opt-title {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .resume-opt-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .resume-opt-time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .resume-pop-state {
+  padding: 14px 10px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .resume-pop-busy-title {
+  font-weight: 500;
+  color: var(--color-amber);
+}
+
+.gui-pane .resume-pop-whisper {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .resume-pop-alert {
+  margin: 2px 4px 4px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--color-error) 28%, transparent);
+  background: color-mix(in srgb, var(--color-error) 9%, transparent);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--color-error);
+}
+
+.gui-pane .resume-pop-diag {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-muted);
+  word-break: break-word;
+}
+
+.gui-pane .resume-ray-track {
+  height: 2px;
+  margin: 10px 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-line) 20%, transparent);
+  overflow: hidden;
+  position: relative;
+}
+
+.gui-pane .resume-ray-track::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 46%;
+  background: var(--color-blue);
+  animation: ray 2.2s linear infinite;
+}
+
+.gui-pane .resume-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 2px;
+  margin-top: 2px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
 .gui-pane .pane-split {
   flex: 1;
   min-height: 0;
