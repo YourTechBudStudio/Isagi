@@ -34,8 +34,8 @@ export interface RightSidebarProps {
 /**
  * The pane's right sidebar for one spawn: a sub-agent's live thread, a background shell's log, a
  * markdown artifact, or a dynamic workflow. Inline and resizable while the pane is wide; a sheet
- * over a scrim when it is narrow (the pane's `data-narrow` styles decide which). Reply and Stop
- * exist only where the harness says it can do them.
+ * over a scrim when the pane is too small for a side-by-side split (the pane's `data-side-overlay`
+ * styles decide which). Reply and Stop exist only where the harness says it can do them.
  */
 export function RightSidebar(props: RightSidebarProps) {
   const { spawn, width, resize, onClose } = props;
