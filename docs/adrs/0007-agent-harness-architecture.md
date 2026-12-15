@@ -40,7 +40,7 @@ Each driver chooses its sources for reliability:
 - terminal program-status reports (OSC 7501), which the runtime records from the PTY stream;
 - per-invocation hooks, plugins and extensions;
 - events from the SDK wrapper, which report the worker agent, never the controller's own model (for example the voice model);
-- read-only native artifacts such as transcripts, logs and session stores, scoped to sessions Isagi launched.
+- read-only native artifacts such as transcripts, logs and session stores, scoped to sessions Isagi launched, except user-chosen `/resume` listing (below).
 
 Hooks are not avoided for their own sake. Where program-status reports exist they are the primary source of live state, and other sources supply what they lack: identity, turn outcomes and reply text.
 
@@ -60,7 +60,9 @@ Attention behaves the same inside and outside workflows. Prompt admission and li
 
 ### Native session identity
 
-The native session ID belongs to the harness. It is captured after the first prompt for every harness, even one that could accept a pre-assigned ID, and it follows switches inside the agent (`/clear`, `/new`, forks). Other modules get answers instead of the ID: whether and how the session can resume, opaque turn references for reading a turn's reply, and diagnostics. A copy may be recorded for diagnostics, such as on a workflow operation; nothing decides behavior from it.
+The native session ID belongs to the harness. For fresh sessions, it is captured after the first prompt for every harness, even one that could accept a pre-assigned ID, and it follows switches inside the agent (`/clear`, `/new`, forks). The sole exception is an explicit user-chosen resume (`/resume` in the chat UI), where the person picks a previously existing native session for the worktree; in that case the runtime records a `SessionResumed` identity event at launch so a subsequent relaunch or restart preserves the chosen session even before the user sends a new prompt. Other modules get answers instead of the ID: whether and how the session can resume, opaque turn references for reading a turn's reply, and diagnostics. A copy may be recorded for diagnostics, such as on a workflow operation; nothing decides behavior from it.
+
+To support user-chosen `/resume`, an SDK harness driver may read its own harness's native session store scoped to the worktree's canonical working directory (listing candidate conversations created either inside or outside Isagi) and run read-only host process probes (such as PID liveness or open-file checks) to exclude sessions actively held by an external CLI or IDE process. When a store or probe cannot be read, listing fails honestly with a degraded status rather than guessing that external sessions are idle.
 
 Agent status and the agent list also report the ID with the harness and working directory, so the person, or an agent acting for them, can open the harness's own transcript with that harness's tools; this is how they see what a blocked agent is asking, which the shared vocabulary reduces to `blockedKind`. It is an identifier handed out for people and their tools, not a contract: Isagi does not read transcripts on its behalf through it, does not promise their layout, and still decides nothing from it.
 

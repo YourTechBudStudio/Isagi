@@ -391,7 +391,6 @@ test('graceful shutdown closes Fluidcast voice scopes before ControllerRegistry 
     readHarnessQuota: () => Effect.die('unused'),
     listResumableSessions: () => Effect.die('unused'),
     prepareResume: () => Effect.die('unused'),
-    cachedCapabilities: () => Effect.succeed(null),
   });
 
   const registryLayer = Layer.effect(ControllerRegistry, makeControllerRegistry()).pipe(

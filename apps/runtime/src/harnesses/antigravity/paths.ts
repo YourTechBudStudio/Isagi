@@ -49,3 +49,23 @@ export function agyTranscriptPaths(conversation: string, home: string = homedir(
   const { logs } = agyBrainPaths(conversation, home);
   return { transcript: join(logs, 'transcript.jsonl'), full: join(logs, 'transcript_full.jsonl') };
 }
+
+/** Root `.gemini` directory for Antigravity data on this host. */
+export function agyGeminiRoot(environment: NodeJS.ProcessEnv): string {
+  const home = environment.HOME?.trim() || homedir();
+  return join(home, '.gemini');
+}
+
+/** SQLite summary index written by Antigravity. */
+export function agySummariesDbPath(geminiRoot: string): string {
+  return join(geminiRoot, 'antigravity', 'conversation_summaries.db');
+}
+
+/** CLI and IDE presence lock paths for a valid Antigravity conversation UUID (empty if invalid). */
+export function agyPresenceLockPaths(geminiRoot: string, conversation: string): readonly string[] {
+  if (!isAgyConversationId(conversation)) return [];
+  return [
+    join(geminiRoot, 'antigravity-cli', 'presence', `${conversation}.lock`),
+    join(geminiRoot, 'antigravity', 'presence', `${conversation}.lock`),
+  ];
+}

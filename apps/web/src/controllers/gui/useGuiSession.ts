@@ -37,7 +37,6 @@ import {
   messageGuiSubagent,
   readWorkflowAgentTranscript,
   respondGui,
-  resumeGui,
   skillModifiers,
   stopGuiSpawn,
   updateGuiSettings,
@@ -47,8 +46,7 @@ import { useRegistry } from '../../lib/state/registry.js';
 import { runApp, type AppRequirements } from '../../lib/state/runtime.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import type { ComposerSend } from './GlowingDeck.js';
-import type { ResumeActionResult } from './ResumeSessionPopover.js';
-import { makeGuiSessionHost } from './session-driver.js';
+import { makeGuiSessionHost, type ResumeActionResult } from './session-driver.js';
 
 export interface GuiSession {
   readonly lifecycle: GuiLifecycle;
@@ -85,7 +83,6 @@ export interface GuiSession {
   readonly resumeSession: (
     token: string,
     from: AgentSessionInteractionOrigin,
-    executionId: string | null,
   ) => Promise<ResumeActionResult>;
 }
 
@@ -290,22 +287,7 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
       resumeSession: (
         token: string,
         from: AgentSessionInteractionOrigin,
-        expectedExecutionId: string | null,
-      ): Promise<ResumeActionResult> =>
-        runApp(
-          registry,
-          resumeGui(agentSessionId, { token, from, executionId: expectedExecutionId }),
-        ).then(
-          (output) => {
-            driver.switchExecution(output.executionId);
-            return { ok: true as const, data: undefined };
-          },
-          (error: unknown) => ({
-            ok: false as const,
-            code: apiErrorCode(error),
-            diagnostic: formatRuntimeError(error),
-          }),
-        ),
+      ): Promise<ResumeActionResult> => driver.resume(token, from),
     };
   }, [registry, agentSessionId, driver]);
 

@@ -124,11 +124,14 @@ test('Phase 1 eager handshake hydrates capabilities with zero SessionStarted, st
           executionId: 'sdk-1',
           harness: 'claude',
           source,
-          cachedCapabilities: null,
           initialSettings: { approvalMode: 'auto-edit' },
-          onCapabilitiesRefreshed: () =>
-            Deferred.succeed(handshakeDone, undefined).pipe(Effect.asVoid),
-          onEvent: (ev) => Effect.sync(() => void recordedEvents.push(ev)),
+          onEvent: (ev) =>
+            Effect.gen(function* () {
+              recordedEvents.push(ev);
+              if (ev._tag === 'SettingsChanged' && ev.capabilities !== undefined) {
+                yield* Deferred.succeed(handshakeDone, undefined);
+              }
+            }),
         });
 
         yield* Deferred.await(handshakeDone);
@@ -197,13 +200,15 @@ test('late Phase 1 handshake does not overwrite live source SettingsChanged on R
           executionId: 'sdk-race',
           harness: 'antigravity',
           source,
-          cachedCapabilities: baseCaps(),
-          onCapabilitiesRefreshed: () =>
-            Deferred.succeed(handshakeApplied, undefined).pipe(Effect.asVoid),
           onEvent: (ev) =>
-            ev._tag === 'SettingsChanged' && ev.settings.effectiveApprovalMode === 'bypass'
-              ? Deferred.succeed(liveSettingsApplied, undefined).pipe(Effect.asVoid)
-              : Effect.void,
+            Effect.gen(function* () {
+              if (ev._tag === 'SettingsChanged' && ev.settings.effectiveApprovalMode === 'bypass') {
+                yield* Deferred.succeed(liveSettingsApplied, undefined);
+              }
+              if (ev._tag === 'SettingsChanged' && ev.capabilities !== undefined) {
+                yield* Deferred.succeed(handshakeApplied, undefined);
+              }
+            }),
         });
 
         // Live source reports bypass BEFORE delayed handshake finishes
@@ -242,7 +247,6 @@ test('connected setter failure leaves local state unchanged without emitting Set
           executionId: 'sdk-setter',
           harness: 'claude',
           source,
-          cachedCapabilities: baseCaps(),
           onEvent: (ev) => Effect.sync(() => void emitted.push(ev)),
         });
 
@@ -288,7 +292,6 @@ test('atomic Skip & Send cancels active interaction and emits InteractionResolve
           executionId: 'sdk-2',
           harness: 'claude',
           source,
-          cachedCapabilities: baseCaps(),
           onEvent: (ev) =>
             Effect.sync(() => void recorded.push(ev)).pipe(
               Effect.andThen(
@@ -365,7 +368,6 @@ test('isSecret answers redact echoed toolResult content/detail and InteractionRe
           executionId: 'sdk-sec',
           harness: 'claude',
           source,
-          cachedCapabilities: baseCaps(),
           onEvent: (ev) =>
             Effect.sync(() => void recorded.push(ev)).pipe(
               Effect.andThen(
@@ -463,7 +465,6 @@ test('ApprovedPlan persists to approved-plan.json and resets when native session
             executionId: 'sdk-plan',
             harness: 'claude',
             source,
-            cachedCapabilities: baseCaps(),
             approvedPlanPath: planPath,
             onEvent: (ev) =>
               ev._tag === 'PlanApproved'
@@ -513,7 +514,6 @@ test('unexpected stream end faults with WorkerEnded, emits SessionFaulted, and f
           executionId: 'sdk-fault-1',
           harness: 'claude',
           source,
-          cachedCapabilities: baseCaps(),
         });
 
         const received: LiveSdkObservation[] = [];
@@ -566,7 +566,6 @@ test('stream defect maps to WorkerDefect on session.fault', async () => {
           executionId: 'sdk-defect',
           harness: 'claude',
           source,
-          cachedCapabilities: baseCaps(),
         });
 
         const fault = yield* session.fault;
@@ -590,7 +589,6 @@ test('graceful scope close on Resume never resolves session.fault even when sour
         executionId: 'sdk-close',
         harness: 'claude',
         source,
-        cachedCapabilities: baseCaps(),
       }).pipe(Scope.provide(scope));
 
       const faultFiber = yield* session.fault.pipe(Effect.forkDetach);
@@ -665,11 +663,12 @@ test('connected setters commit authoritative LiveSdkSettingsUpdate without flick
           executionId: 'sdk-setters',
           harness: 'claude',
           source,
-          cachedCapabilities: baseCaps(),
-          onCapabilitiesRefreshed: (caps) =>
-            Effect.sync(() => {
-              refreshedCaps.push(caps);
-            }),
+          onEvent: (ev) =>
+            ev._tag === 'SettingsChanged' && ev.capabilities !== undefined
+              ? Effect.sync(() => {
+                  refreshedCaps.push(ev.capabilities!);
+                })
+              : Effect.void,
         });
 
         yield* session.setApprovalMode('bypass');
@@ -723,7 +722,6 @@ test('send while a plan waits routes to revise regardless of skipActivePrompt an
             executionId: 'sdk-plan',
             harness: 'claude',
             source,
-            cachedCapabilities: baseCaps(),
             approvedPlanPath: planPath,
           });
 
@@ -837,7 +835,6 @@ const runMarkerSession = (input: {
           executionId: 'sdk-markers',
           harness: 'claude',
           source,
-          cachedCapabilities: baseCaps(),
           transcriptMarksPath: input.marksPath,
           onEvent: (ev) =>
             ev._tag === 'Notice' && ev.code === 'drained'
@@ -1002,7 +999,6 @@ test('model, effort, approval mode and a plan build mode are kept in gui-setting
             executionId: 'sdk-chosen',
             harness: 'antigravity',
             source: stubSource({ connect: () => Stream.never }),
-            cachedCapabilities: baseCaps(),
             chosenSettingsPath: settingsPath,
             chosenSettings: { model: 'claude-sonnet' },
           });
@@ -1134,7 +1130,6 @@ test('Phase 1 discoverSkills broadcasts SettingsChanged even when connect() alre
           executionId: 'sdk-skills-race',
           harness: 'codex',
           source,
-          cachedCapabilities: baseCaps(),
           onEvent: (event) =>
             Effect.sync(() => {
               recorded.push(event);
@@ -1198,7 +1193,6 @@ test('Pull-based skillRefresh re-discovers after Settled (emitting only on diff)
             }),
             connect: () => Stream.fromQueue(pullQueue),
           }),
-          cachedCapabilities: baseCaps(),
           onEvent: (event) =>
             Effect.sync(() => {
               pullRecorded.push(event);
@@ -1251,7 +1245,6 @@ test('Pull-based skillRefresh re-discovers after Settled (emitting only on diff)
             }),
             connect: () => Stream.fromQueue(pushQueue),
           }),
-          cachedCapabilities: baseCaps(),
         });
 
         yield* Effect.sleep('30 millis');
@@ -1294,7 +1287,6 @@ test('Transient Phase 1 discoverSkills failure retries and populates session.ski
             }),
             connect: () => Stream.empty,
           }),
-          cachedCapabilities: baseCaps(),
         });
 
         const skills = yield* session.skills;
@@ -1312,7 +1304,6 @@ test('Push SkillsUpdated landing while discoverSkills is in flight is not overwr
         const discoveryStarted = yield* Deferred.make<void>();
         const releaseDiscovery = yield* Deferred.make<readonly Skill[]>();
         const eventsQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
-        const persistedSkills: (readonly Skill[])[] = [];
 
         const session = yield* makeLiveSdkSession({
           executionId: 'sdk-push-vs-discovery',
@@ -1325,11 +1316,6 @@ test('Push SkillsUpdated landing while discoverSkills is in flight is not overwr
             ),
             connect: () => Stream.fromQueue(eventsQueue),
           }),
-          cachedCapabilities: baseCaps(),
-          onSkillsRefreshed: (skills) =>
-            Effect.sync(() => {
-              persistedSkills.push(skills);
-            }),
         });
 
         // Wait for Phase 1 discoverSkills to be in flight
@@ -1348,64 +1334,288 @@ test('Push SkillsUpdated landing while discoverSkills is in flight is not overwr
 
         const caps = yield* session.capabilities;
         assert.deepEqual(caps.skills, pushed);
-        assert.deepEqual(persistedSkills.at(-1), pushed);
       }),
     ),
   );
 });
 
-test('source-emitted SettingsChanged with capabilities preserves supportsResume', async () => {
+test('pre-connect settings update effectiveApprovalMode/plan/model cleanly and survive late Phase 1 handshake', async () => {
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent>();
+        const releaseHandshake = yield* Deferred.make<void>();
+        const caps: DriverCapabilities = {
+          ...baseCaps(),
+          models: [
+            {
+              id: 'model-a',
+              displayName: 'Model A',
+              supportedEfforts: ['low', 'medium'],
+              defaultEffort: 'medium',
+              supportsImages: true,
+            },
+            {
+              id: 'model-b',
+              displayName: 'Model B',
+              supportedEfforts: ['high', 'max'],
+              defaultEffort: 'high',
+              supportsImages: true,
+            },
+          ],
+        };
         const source = stubSource({
-          initialSessionId: 'ses-1',
-          connect: () => Stream.fromQueue(eventQueue),
+          connect: () => Stream.never,
+          handshake: Deferred.await(releaseHandshake).pipe(
+            Effect.as({
+              capabilities: caps,
+              settings: {
+                model: 'model-a',
+                effort: 'medium',
+                approvalMode: null,
+                effectiveApprovalMode: 'ask' as const,
+                pendingApprovalMode: 'bypass' as const,
+                plan: false,
+                pendingPlan: true,
+              },
+              context: null,
+            }),
+          ),
         });
+
         const session = yield* makeLiveSdkSession({
-          executionId: 'exec-resume-caps',
+          executionId: 'sdk-preconnect-settings',
           harness: 'claude',
           source,
-          cachedCapabilities: null,
-          supportsResume: true,
         });
 
-        const received: LiveSdkObservation[] = [];
-        const collector = yield* Stream.runForEach(session.observe, (obs) =>
-          Effect.sync(() => {
-            received.push(obs);
-          }),
-        ).pipe(Effect.forkChild);
+        // Pick mode and plan while Phase 1 handshake is still in flight
+        yield* session.setApprovalMode('auto');
+        yield* session.setPlan(true);
+        const beforeHandshake = yield* session.snapshot;
+        assert.equal(beforeHandshake.settings.approvalMode, 'auto');
+        assert.equal(beforeHandshake.settings.effectiveApprovalMode, 'auto');
+        assert.equal(beforeHandshake.settings.pendingApprovalMode, null);
+        assert.equal(beforeHandshake.settings.plan, true);
+        assert.equal(beforeHandshake.settings.pendingPlan, null);
 
-        yield* Effect.yieldNow;
-        // Source emits SettingsChanged with fresh capabilities lacking `supportsResume`.
-        const emittedCaps = baseCaps();
-        assert.equal(emittedCaps.supportsResume, undefined);
-        yield* Queue.offer(eventQueue, {
-          _tag: 'SettingsChanged',
-          settings: { ...baseSettings(), plan: true },
-          capabilities: emittedCaps,
-        });
-
-        // Wait briefly for the event to propagate through the connect fiber.
-        for (let i = 0; i < 20; i++) {
-          if (received.some((obs) => obs._tag === 'SettingsChanged')) break;
+        // Late handshake must not clobber user-touched mode/plan or leak pre-connect pending fields
+        yield* Deferred.succeed(releaseHandshake, undefined);
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).capabilities.models.length > 0) break;
           yield* Effect.sleep('10 millis');
         }
-        yield* Fiber.interrupt(collector);
+        const afterHandshake = yield* session.snapshot;
+        assert.equal(afterHandshake.settings.approvalMode, 'auto');
+        assert.equal(afterHandshake.settings.effectiveApprovalMode, 'auto');
+        assert.equal(afterHandshake.settings.pendingApprovalMode, null);
+        assert.equal(afterHandshake.settings.plan, true);
+        assert.equal(afterHandshake.settings.pendingPlan, null);
+        assert.equal(afterHandshake.settings.model, 'model-a');
+        assert.equal(afterHandshake.settings.effort, 'medium');
 
-        const settingsEvent = received.find(
-          (obs): obs is Extract<LiveSdkObservation, { readonly _tag: 'SettingsChanged' }> =>
-            obs._tag === 'SettingsChanged' && obs.capabilities !== undefined,
-        );
-        assert.ok(settingsEvent, 'expected SettingsChanged event with capabilities');
-        assert.equal(settingsEvent.capabilities?.supportsResume, true);
+        // Switching model pre-connect reconciles effort to the new model's default
+        yield* session.setModel('model-b');
+        const afterModel = yield* session.snapshot;
+        assert.equal(afterModel.settings.model, 'model-b');
+        assert.equal(afterModel.settings.effort, 'high');
 
+        // Changing approval mode after handshake still moves effectiveApprovalMode
+        yield* session.setApprovalMode('ask');
+        const afterMode = yield* session.snapshot;
+        assert.equal(afterMode.settings.approvalMode, 'ask');
+        assert.equal(afterMode.settings.effectiveApprovalMode, 'ask');
+        assert.equal(afterMode.settings.pendingApprovalMode, null);
+      }),
+    ),
+  );
+});
+
+test('Phase 1 handshake retries transient failures and recovers on connect', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        let attempts = 0;
+        const source = stubSource({
+          connect: () => Stream.never,
+          handshake: Effect.suspend(() => {
+            attempts += 1;
+            if (attempts < 2) {
+              return Effect.fail(new ToolFault({ reason: 'TransientStartupFailure' }));
+            }
+            return Effect.succeed({
+              capabilities: baseCaps(),
+              settings: {
+                ...baseSettings(),
+                model: 'claude-sonnet',
+                effort: 'medium',
+                effectiveApprovalMode: 'ask' as const,
+              },
+              context: null,
+            });
+          }),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-handshake-retry',
+          harness: 'claude',
+          source,
+        });
+
+        for (let i = 0; i < 50; i++) {
+          if ((yield* session.snapshot).settings.model === 'claude-sonnet') break;
+          yield* Effect.sleep('20 millis');
+        }
+        assert.equal(attempts, 2);
         const snap = yield* session.snapshot;
-        assert.equal(snap.capabilities.supportsResume, true);
+        assert.equal(snap.settings.model, 'claude-sonnet');
+        assert.equal(snap.settings.effort, 'medium');
+        assert.equal(snap.settings.effectiveApprovalMode, 'ask');
+      }),
+    ),
+  );
+});
+
+test('recovery handshake after connect is not overwritten by placeholder capabilities when source emits SettingsChanged without capabilities', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        let attempts = 0;
+        const initialFailed = yield* Deferred.make<void>();
+        const releaseRecoveryHandshake = yield* Deferred.make<void>();
+        const liveSettingsApplied = yield* Deferred.make<void>();
+        const recoveryApplied = yield* Deferred.make<void>();
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+
+        const source = stubSource({
+          handshake: Effect.suspend(() => {
+            attempts += 1;
+            if (attempts <= 3) {
+              // Initial attempt + 2 retries all fail -> handshakeState becomes Failed
+              if (attempts === 3) {
+                return Deferred.succeed(initialFailed, undefined).pipe(
+                  Effect.andThen(Effect.fail(new ToolFault({ reason: 'TransientStartupFailure' }))),
+                );
+              }
+              return Effect.fail(new ToolFault({ reason: 'TransientStartupFailure' }));
+            }
+            // Recovery attempt triggered by ensureConnected
+            return Deferred.await(releaseRecoveryHandshake).pipe(
+              Effect.as({
+                capabilities: {
+                  ...baseCaps(),
+                  plan: { supported: true, applies: 'now' as const },
+                  supportsSteer: true,
+                  supportsImages: true,
+                },
+                settings: {
+                  ...baseSettings(),
+                  model: 'codex-default',
+                  effort: 'medium',
+                  effectiveApprovalMode: 'ask' as const,
+                },
+                context: null,
+              }),
+            );
+          }),
+          connect: () => Stream.fromQueue(eventQueue),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-recovery-placeholder',
+          harness: 'codex',
+          source,
+          supportsResume: true,
+          onEvent: (ev) =>
+            Effect.gen(function* () {
+              if (ev._tag === 'SettingsChanged' && ev.settings.effectiveApprovalMode === 'auto') {
+                yield* Deferred.succeed(liveSettingsApplied, undefined);
+              }
+              if (ev._tag === 'SettingsChanged' && ev.capabilities !== undefined) {
+                yield* Deferred.succeed(recoveryApplied, undefined);
+              }
+            }),
+        });
+
+        // Wait for initial handshake + retries to exhaust and fail
+        yield* Deferred.await(initialFailed);
+        yield* Effect.sleep('20 millis');
+
+        // supportsResume is already true from the driver even while handshake failed
+        assert.equal((yield* session.capabilities).supportsResume, true);
+
+        // Sending a prompt triggers ensureConnected -> forks recovery handshake alongside connect()
+        yield* session.send({ id: 'p-1', prompt: 'hi', modifiers: [], delivery: 'send' });
+
+        // Source emits capability-less SettingsChanged BEFORE recovery handshake resolves
+        yield* Queue.offer(eventQueue, {
+          _tag: 'SettingsChanged',
+          settings: { ...baseSettings(), effectiveApprovalMode: 'auto' },
+        });
+        yield* Deferred.await(liveSettingsApplied);
+
+        // Release recovery handshake -> must replace placeholder capabilities (not keep false flags)
+        yield* Deferred.succeed(releaseRecoveryHandshake, undefined);
+        yield* Deferred.await(recoveryApplied);
+
         const caps = yield* session.capabilities;
+        assert.equal(caps.supportsSteer, true);
+        assert.equal(caps.supportsImages, true);
+        assert.equal(caps.plan.supported, true);
         assert.equal(caps.supportsResume, true);
+        // Live source's effectiveApprovalMode must still be preserved
+        assert.equal((yield* session.snapshot).settings.effectiveApprovalMode, 'auto');
+      }),
+    ),
+  );
+});
+
+test('driver-owned supportsResume is present before handshake and preserved across source SettingsChanged with capabilities', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const releaseHandshake = yield* Deferred.make<void>();
+        const capsUpdated = yield* Deferred.make<void>();
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+
+        const source = stubSource({
+          initialSessionId: 'native-1',
+          handshake: Deferred.await(releaseHandshake).pipe(
+            Effect.as({
+              capabilities: baseCaps(),
+              settings: baseSettings(),
+              context: null,
+            }),
+          ),
+          connect: () => Stream.fromQueue(eventQueue),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-resume-flag',
+          harness: 'claude',
+          source,
+          supportsResume: true,
+          onEvent: (ev) =>
+            ev._tag === 'SettingsChanged' && ev.capabilities !== undefined
+              ? Deferred.succeed(capsUpdated, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        });
+
+        // Immediately true on open before handshake resolves
+        assert.equal((yield* session.capabilities).supportsResume, true);
+
+        // Source emits SettingsChanged carrying capabilities -> supportsResume stays true
+        yield* Queue.offer(eventQueue, {
+          _tag: 'SettingsChanged',
+          settings: baseSettings(),
+          capabilities: { ...baseCaps(), protocolLabel: 'Updated Protocol' },
+        });
+        yield* Deferred.await(capsUpdated);
+
+        const caps = yield* session.capabilities;
+        assert.equal(caps.protocolLabel, 'Updated Protocol');
+        assert.equal(caps.supportsResume, true);
+
+        yield* Deferred.succeed(releaseHandshake, undefined);
       }),
     ),
   );

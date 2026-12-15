@@ -796,7 +796,15 @@ describe('Antigravity LiveSdkSessionSource', () => {
                 ),
                 Effect.forkScoped,
               );
-            yield* Effect.sleep('25 millis');
+            const waitFor = (predicate: () => boolean) =>
+              Effect.gen(function* () {
+                for (let attempt = 0; attempt < 200; attempt += 1) {
+                  if (predicate()) return;
+                  yield* Effect.sleep('5 millis');
+                }
+              });
+
+            yield* waitFor(() => events.some((e) => e._tag === 'SessionStarted'));
 
             // 1. Prompt-response RPC failure settles turn with error Notice without killing the stream
             failNextPrompt = true;
@@ -807,7 +815,11 @@ describe('Antigravity LiveSdkSessionSource', () => {
               attachments: [],
               delivery: 'send',
             });
-            yield* Effect.sleep('40 millis');
+            yield* waitFor(
+              () =>
+                events.some((e) => e._tag === 'Notice' && e.code === 'AntigravityPromptRejected') &&
+                events.some((e) => e._tag === 'Settled'),
+            );
             assert.ok(
               events.some((e) => e._tag === 'Notice' && e.code === 'AntigravityPromptRejected'),
             );
@@ -822,7 +834,11 @@ describe('Antigravity LiveSdkSessionSource', () => {
               attachments: [],
               delivery: 'send',
             });
-            yield* Effect.sleep('50 millis');
+            yield* waitFor(() =>
+              events.some(
+                (e) => e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
+              ),
+            );
             const plan1 = events.findLast(
               (e): e is Extract<LiveSdkSourceEvent, { _tag: 'InteractionRequested' }> =>
                 e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
@@ -836,7 +852,12 @@ describe('Antigravity LiveSdkSessionSource', () => {
               decision: 'build',
               buildMode: 'bypass',
             });
-            yield* Effect.sleep('40 millis');
+            yield* waitFor(
+              () =>
+                modeSets.includes('default') &&
+                events.findLast((e) => e._tag === 'SettingsChanged')?.settings
+                  .effectiveApprovalMode === 'ask',
+            );
             assert.ok(modeSets.includes('default'));
             const latestAfterFallback = events.findLast(
               (e): e is Extract<LiveSdkSourceEvent, { _tag: 'SettingsChanged' }> =>
@@ -849,6 +870,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
             // must publish effectiveApprovalMode='bypass' matching the real launch state!
             failBypassSpawn = false;
             yield* source.setPlan(true);
+            const planCountBefore2 = events.filter(
+              (e) => e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
+            ).length;
             yield* Queue.offer(inbox, {
               id: 'p-plan-2',
               prompt: 'Make plan 2',
@@ -856,7 +880,12 @@ describe('Antigravity LiveSdkSessionSource', () => {
               attachments: [],
               delivery: 'send',
             });
-            yield* Effect.sleep('50 millis');
+            yield* waitFor(
+              () =>
+                events.filter(
+                  (e) => e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
+                ).length > planCountBefore2,
+            );
             const plan2 = events.findLast(
               (e): e is Extract<LiveSdkSourceEvent, { _tag: 'InteractionRequested' }> =>
                 e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',

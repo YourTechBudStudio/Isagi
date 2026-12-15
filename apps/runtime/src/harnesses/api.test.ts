@@ -18,7 +18,6 @@ import {
 } from '../runtime-config/index.js';
 import { registerHarnessesRoutes } from './api.js';
 import { ControlPlaneNotReady, HarnessControlPlane } from './control-plane/service.js';
-import { HarnessCapabilitiesCache } from './drivers/sdk/index.js';
 import { HarnessLaunchers } from './launchers.js';
 import { AgentSessionArtifacts, sessionFolder } from './ledger.js';
 import { AgentObservations } from './observation/service.js';
@@ -40,7 +39,6 @@ function routesOver(acceptPolicy: HarnessControlPlane['Service']['acceptPolicy']
     Layer.mock(AgentObservations)({}),
     Layer.mock(HarnessLaunchers)({}),
     Layer.mock(AgentSessionArtifacts)({ paths: () => sessionFolder('/unused') }),
-    Layer.mock(HarnessCapabilitiesCache)({}),
   );
 }
 

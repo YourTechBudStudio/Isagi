@@ -38,6 +38,7 @@ export type AgentSessionErrorCode =
 
 export type GuiResumeErrorCode =
   | 'gui_session_busy'
+  | 'gui_action_failed'
   | 'gui_resume_session_in_use'
   | 'gui_resume_session_not_found'
   | 'gui_resume_unsupported'

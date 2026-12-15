@@ -13,3 +13,4 @@ export type { ExecCommandOptions, ExecFailure, ExecResult } from './exec.js';
 export { ProcessSpawnFailed, spawnProcessGroup, terminateGroup } from './process-group.js';
 export type { ProcessExit, ProcessGroup, ProcessGroupSpec } from './process-group.js';
 export { ExecutableNotFound, resolveExecutableOnPath } from './executable-path.js';
+export { findOpenFilePaths, isProcessAlive, type OpenPathsProbeResult } from './probes.js';

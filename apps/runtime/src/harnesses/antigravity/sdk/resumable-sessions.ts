@@ -1,12 +1,11 @@
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import Database from 'better-sqlite3';
 import { Effect } from 'effect';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
+import { findOpenFilePaths, type OpenPathsProbeResult } from '../../../platform/process/index.js';
 import { makePathCanonicalizer } from '../../canonical-path.js';
 import type {
   ListResumableSessionsContext,
@@ -14,15 +13,19 @@ import type {
   ResumableSessionSummary,
 } from '../../contract.js';
 import {
-  findOpenFilePaths,
+  buildResumableSummary,
+  requireExternalProbeOk,
   ResumableSessionsUnavailableError,
-  type OpenPathsProbeResult,
+  type ExternalIdsProbeResult,
 } from '../../drivers/sdk/index.js';
+import {
+  agyGeminiRoot,
+  agyPresenceLockPaths,
+  agySummariesDbPath,
+  isAgyConversationId,
+} from '../paths.js';
 
-function geminiRootDir(environment: NodeJS.ProcessEnv): string {
-  const home = environment.HOME?.trim() || homedir();
-  return join(home, '.gemini');
-}
+export type AntigravityExternalProbeResult = ExternalIdsProbeResult;
 
 interface AntigravitySummaryRow {
   readonly conversation_id: string;
@@ -34,10 +37,6 @@ interface AntigravitySummaryRow {
   readonly last_user_input_time: string | null;
 }
 
-export type AntigravityExternalProbeResult =
-  | { readonly ok: true; readonly active: ReadonlySet<string> }
-  | { readonly ok: false; readonly diagnostic: string };
-
 export const findActiveAntigravityExternalIds = (
   geminiRoot: string,
   candidateIds: readonly string[],
@@ -48,16 +47,13 @@ export const findActiveAntigravityExternalIds = (
   Effect.gen(function* () {
     if (candidateIds.length === 0) return { ok: true, active: new Set<string>() };
 
-    const cliPresenceDir = join(geminiRoot, 'antigravity-cli', 'presence');
-    const idePresenceDir = join(geminiRoot, 'antigravity', 'presence');
     const lockPaths: string[] = [];
     const pathToId = new Map<string, string>();
     for (const id of candidateIds) {
-      const cliLock = join(cliPresenceDir, `${id}.lock`);
-      const ideLock = join(idePresenceDir, `${id}.lock`);
-      lockPaths.push(cliLock, ideLock);
-      pathToId.set(cliLock, id);
-      pathToId.set(ideLock, id);
+      for (const lockPath of agyPresenceLockPaths(geminiRoot, id)) {
+        lockPaths.push(lockPath);
+        pathToId.set(lockPath, id);
+      }
     }
 
     const openResult = yield* openPathsProbe(lockPaths);
@@ -106,7 +102,7 @@ export function queryAntigravitySummaryRows(
          FROM conversation_summaries
          WHERE app_data_dir = 'antigravity-cli'
            AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
-         ORDER BY COALESCE(last_modified_time, last_user_input_time) DESC
+         ORDER BY COALESCE(last_modified_time, last_user_input_time) DESC, conversation_id DESC
          LIMIT ? OFFSET ?`,
       )
       .all(limit, offset) as AntigravitySummaryRow[];
@@ -150,8 +146,8 @@ export const listAntigravityResumableSessions = (
   context: ListResumableSessionsContext,
 ): Effect.Effect<readonly ResumableSessionSummary[], ResumableSessionsUnavailable> =>
   Effect.gen(function* () {
-    const geminiRoot = geminiRootDir(context.environment);
-    const dbPath = join(geminiRoot, 'antigravity', 'conversation_summaries.db');
+    const geminiRoot = agyGeminiRoot(context.environment);
+    const dbPath = agySummariesDbPath(geminiRoot);
     if (!existsSync(dbPath)) return [];
 
     const canonicalize = makePathCanonicalizer();
@@ -159,6 +155,7 @@ export const listAntigravityResumableSessions = (
     const matched: AntigravitySummaryRow[] = [];
 
     if (context.targetId !== undefined) {
+      if (!isAgyConversationId(context.targetId)) return [];
       const rows = yield* Effect.try({
         try: () => queryAntigravitySummaryRows(dbPath, { targetId: context.targetId }),
         catch: (cause) =>
@@ -170,7 +167,7 @@ export const listAntigravityResumableSessions = (
       for (const row of rows) {
         if (
           typeof row.conversation_id === 'string' &&
-          row.conversation_id.length > 0 &&
+          isAgyConversationId(row.conversation_id) &&
           (yield* workspaceMatchesCwd(row.workspace_uris, context.cwd, targetCwd, canonicalize))
         ) {
           matched.push(row);
@@ -192,7 +189,8 @@ export const listAntigravityResumableSessions = (
         });
         if (page.length === 0) break;
         for (const row of page) {
-          if (typeof row.conversation_id !== 'string' || row.conversation_id.length === 0) continue;
+          if (typeof row.conversation_id !== 'string' || !isAgyConversationId(row.conversation_id))
+            continue;
           if (
             yield* workspaceMatchesCwd(row.workspace_uris, context.cwd, targetCwd, canonicalize)
           ) {
@@ -208,31 +206,20 @@ export const listAntigravityResumableSessions = (
       geminiRoot,
       matched.map((row) => row.conversation_id),
     );
-    if (!probe.ok) {
-      yield* Effect.logWarning('Antigravity external presence lock probe failed').pipe(
-        Effect.annotateLogs({ diagnostic: probe.diagnostic }),
-      );
-      return yield* new ResumableSessionsUnavailableError({
-        reason: 'probe_failed',
-        diagnostic: probe.diagnostic,
-      });
-    }
+    const activeIds = yield* requireExternalProbeOk('antigravity', probe);
 
     return matched.map((row): ResumableSessionSummary => {
-      const title = row.title?.trim() || row.preview?.trim() || 'Untitled conversation';
-      const preview =
-        row.preview?.trim() && row.preview.trim() !== title ? row.preview.trim() : undefined;
       const updatedAt =
         row.last_modified_time ?? row.last_user_input_time ?? new Date(0).toISOString();
-      return {
+      return buildResumableSummary({
         id: row.conversation_id,
-        title,
-        ...(preview ? { preview } : {}),
+        title: row.title?.trim() || row.preview?.trim() || 'Untitled conversation',
+        preview: row.preview,
         updatedAt,
         ...(typeof row.step_count === 'number' && row.step_count > 0
           ? { messageCount: row.step_count }
           : {}),
-        activeExternally: probe.active.has(row.conversation_id),
-      };
+        activeExternally: activeIds.has(row.conversation_id),
+      });
     });
   });

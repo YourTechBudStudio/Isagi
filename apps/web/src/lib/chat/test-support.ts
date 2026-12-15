@@ -37,6 +37,7 @@ export const capabilities = (
   supportsSteer: true,
   supportsInterrupt: true,
   supportsImages: true,
+  supportsResume: true,
   skills: [],
   updatedAt: '2026-12-01T00:00:00.000Z',
   ...overrides,

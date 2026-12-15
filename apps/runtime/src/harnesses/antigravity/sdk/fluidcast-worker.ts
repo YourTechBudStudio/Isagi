@@ -18,7 +18,6 @@ import type { ApprovalModeId } from '@isagi/shared/contracts';
 import {
   boundedListing,
   commandRejectionEvents,
-  normalizeSkills,
   WorkerSetupError,
   type DriverCapabilities,
   type InteractionResponse,
@@ -359,12 +358,10 @@ export const antigravityWorkerSource = (
       commands: readonly AcpCommand[],
     ): Effect.Effect<readonly Skill[]> =>
       Effect.gen(function* () {
-        const skills = normalizeSkills(
-          commands.map((c: AcpCommand) => ({
-            name: c.name,
-            description: c.description ?? '',
-          })),
-        );
+        const skills: Skill[] = commands.map((c: AcpCommand) => ({
+          name: c.name,
+          description: c.description ?? '',
+        }));
         latestSkills = skills;
         yield* Deferred.succeed(initialSkillsDeferred, skills).pipe(Effect.asVoid);
         return skills;

@@ -173,6 +173,12 @@ export function GuiController({
     setResumeOpen(false);
   }, [agentSession.id, interaction.executionId]);
 
+  useEffect(() => {
+    if (session.lifecycle.phase !== 'live' && session.lifecycle.phase !== 'resetting') {
+      setResumeOpen(false);
+    }
+  }, [session.lifecycle.phase]);
+
   const harnessName = harnessLabel(agentSession.harness);
   const screen = paneScreenFor(session.lifecycle);
   const chatSession = session.chat.session;
@@ -378,7 +384,11 @@ export function GuiController({
                     {session.lifecycle.phase === 'resetting' ? (
                       <div className="gutter note-row" role="status">
                         <span className="g-dot" />
-                        <span className="note-text">{composerCopy.send.resetting}</span>
+                        <span className="note-text">
+                          {session.lifecycle.intent === 'resume'
+                            ? composerCopy.send.resuming
+                            : composerCopy.send.resetting}
+                        </span>
                       </div>
                     ) : null}
                     {session.controlError !== null ? (
@@ -398,7 +408,9 @@ export function GuiController({
                   planSupported={chatSession.capabilities.plan.supported}
                   resumeSupported={chatSession.capabilities.supportsResume === true}
                   busy={chatSession.busy}
-                  resetting={session.lifecycle.phase === 'resetting'}
+                  replacing={
+                    session.lifecycle.phase === 'resetting' ? session.lifecycle.intent : undefined
+                  }
                   waiting={chatSession.activeInteraction?.kind ?? null}
                   plan={chatSession.settings.pendingPlan ?? chatSession.settings.plan}
                   draft={session.draft}
@@ -427,11 +439,7 @@ export function GuiController({
                         }
                         loadSessions={session.listResumableSessions}
                         onResume={(token) =>
-                          session.resumeSession(
-                            token,
-                            interactionOrigin(agentSession),
-                            session.lifecycle.executionId,
-                          )
+                          session.resumeSession(token, interactionOrigin(agentSession))
                         }
                         onClose={() => {
                           setResumeOpen(false);

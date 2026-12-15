@@ -2,17 +2,25 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { listSessions } from '@anthropic-ai/claude-agent-sdk';
+import { getSessionInfo, listSessions } from '@anthropic-ai/claude-agent-sdk';
 import { Effect } from 'effect';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
+import { isProcessAlive } from '../../../platform/process/index.js';
 import { makePathCanonicalizer } from '../../canonical-path.js';
 import type {
   ListResumableSessionsContext,
   ResumableSessionsUnavailable,
   ResumableSessionSummary,
 } from '../../contract.js';
-import { isProcessAlive, ResumableSessionsUnavailableError } from '../../drivers/sdk/index.js';
+import {
+  buildResumableSummary,
+  requireExternalProbeOk,
+  ResumableSessionsUnavailableError,
+  type ExternalIdsProbeResult,
+} from '../../drivers/sdk/index.js';
+
+export type { ExternalIdsProbeResult };
 
 function claudeConfigDir(environment: NodeJS.ProcessEnv): string {
   const configured = environment.CLAUDE_CONFIG_DIR?.trim();
@@ -20,10 +28,6 @@ function claudeConfigDir(environment: NodeJS.ProcessEnv): string {
   const home = environment.HOME?.trim() || homedir();
   return join(home, '.claude');
 }
-
-export type ExternalIdsProbeResult =
-  | { readonly ok: true; readonly active: ReadonlySet<string> }
-  | { readonly ok: false; readonly diagnostic: string };
 
 /**
  * Reads `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` and returns the set of session IDs owned by
@@ -75,25 +79,22 @@ export const listClaudeResumableSessions = (
   Effect.gen(function* () {
     const canonicalize = makePathCanonicalizer();
     const targetCwd = yield* canonicalize(context.cwd);
-    const probe = readLiveClaudeExternalSessionIds(context.environment);
-    if (!probe.ok) {
-      yield* Effect.logWarning('Claude external session probe failed').pipe(
-        Effect.annotateLogs({ diagnostic: probe.diagnostic }),
-      );
-      return yield* new ResumableSessionsUnavailableError({
-        reason: 'probe_failed',
-        diagnostic: probe.diagnostic,
-      });
-    }
+    const probe = yield* Effect.sync(() => readLiveClaudeExternalSessionIds(context.environment));
+    const activeIds = yield* requireExternalProbeOk('claude', probe);
 
     const sessions = yield* Effect.tryPromise({
-      try: () =>
-        listSessions({
+      try: async () => {
+        if (context.targetId !== undefined) {
+          const single = await getSessionInfo(context.targetId, { dir: targetCwd });
+          return single ? [single] : [];
+        }
+        return listSessions({
           dir: targetCwd,
           limit: 100,
           includeWorktrees: false,
           includeProgrammatic: true,
-        }),
+        });
+      },
       catch: (cause) =>
         new ResumableSessionsUnavailableError({
           reason: 'store_unreadable',
@@ -109,23 +110,20 @@ export const listClaudeResumableSessions = (
         const infoCwd = yield* canonicalize(info.cwd);
         if (infoCwd !== targetCwd) continue;
       }
-      const title =
-        info.customTitle?.trim() ||
-        info.summary?.trim() ||
-        info.firstPrompt?.trim() ||
-        'Untitled session';
-      const preview =
-        info.firstPrompt?.trim() && info.firstPrompt.trim() !== title
-          ? info.firstPrompt.trim()
-          : undefined;
-      results.push({
-        id: info.sessionId,
-        title,
-        ...(preview ? { preview } : {}),
-        ...(info.gitBranch ? { gitBranch: info.gitBranch } : {}),
-        updatedAt: new Date(info.lastModified).toISOString(),
-        activeExternally: probe.active.has(info.sessionId),
-      });
+      results.push(
+        buildResumableSummary({
+          id: info.sessionId,
+          title:
+            info.customTitle?.trim() ||
+            info.summary?.trim() ||
+            info.firstPrompt?.trim() ||
+            'Untitled session',
+          preview: info.firstPrompt,
+          gitBranch: info.gitBranch,
+          updatedAt: new Date(info.lastModified).toISOString(),
+          activeExternally: activeIds.has(info.sessionId),
+        }),
+      );
     }
     results.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     return results;

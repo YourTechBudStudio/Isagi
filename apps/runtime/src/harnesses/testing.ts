@@ -14,7 +14,6 @@ import {
   type HarnessLaunchBlockReason,
 } from './control-plane/service.js';
 import {
-  HarnessCapabilitiesCache,
   makeLiveSdkSession,
   type HarnessCapabilities,
   type InteractionResponse,
@@ -135,12 +134,7 @@ export function harnessLaunchersTestLayer(
 ): Layer.Layer<HarnessLaunchers> {
   const directory = Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot));
   return HarnessLaunchers.layerNoDeps.pipe(
-    Layer.provide([
-      AgentSessionArtifacts.layer.pipe(Layer.provide(directory)),
-      HarnessCapabilitiesCache.layer.pipe(Layer.provide(directory)),
-      events,
-      directory,
-    ]),
+    Layer.provide([AgentSessionArtifacts.layer.pipe(Layer.provide(directory)), events, directory]),
     // A test data root that cannot take the generated hook files is a broken test, not a case.
     Layer.orDie,
   );
@@ -215,6 +209,7 @@ export function makeFakeLiveSdkSession(input: {
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
+      supportsResume: true,
       skills: [],
       updatedAt: new Date(0).toISOString(),
       ...input.capabilities,
@@ -231,7 +226,7 @@ export function makeFakeLiveSdkSession(input: {
       ...input.settings,
     };
 
-    const { skills: fakeSkills, ...driverCaps } = caps;
+    const { skills: fakeSkills, supportsResume, ...driverCaps } = caps;
 
     const source: LiveSdkSessionSource = {
       initialSessionId: input.sessionId ?? null,
@@ -277,8 +272,7 @@ export function makeFakeLiveSdkSession(input: {
       executionId: input.executionId ?? 'sdk-fake-1',
       harness,
       source,
-      cachedCapabilities: driverCaps,
-      cachedSkills: fakeSkills,
+      supportsResume,
     });
 
     return {

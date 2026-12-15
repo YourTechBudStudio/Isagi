@@ -481,6 +481,20 @@ export const codexWorkerSource = (
         updatedAt: new Date().toISOString(),
       };
 
+      const defaultApprovalMode =
+        capabilities.approvalModes.find((m) => m.isHarnessDefault && m.available)?.id ??
+        capabilities.approvalModes.find((m) => m.available)?.id ??
+        null;
+      if (settings.effectiveApprovalMode === null) {
+        const resolvedMode = settings.approvalMode ?? defaultApprovalMode;
+        if (resolvedMode !== null) {
+          settings = {
+            ...settings,
+            effectiveApprovalMode: resolvedMode,
+          };
+        }
+      }
+
       if (settings.model === null && defaultModelId !== null) {
         settings = {
           ...settings,
@@ -573,7 +587,7 @@ export const codexWorkerSource = (
               }
               settings = {
                 ...settings,
-                effectiveApprovalMode: settings.effectiveApprovalMode ?? matched,
+                effectiveApprovalMode: matched,
               };
               yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
             }

@@ -9,6 +9,8 @@
 import { Effect, Stream } from 'effect';
 import type { AtomRegistry } from 'effect/reactivity';
 
+import type { AgentSessionInteractionOrigin } from '@isagi/shared/contracts';
+
 import { clearDraft } from '../../lib/chat/draft-store.js';
 import {
   initialLifecycle,
@@ -46,6 +48,7 @@ import {
   guiObservations,
   openGui,
   resetGui,
+  resumeGui,
   sendGuiPrompt,
 } from '../../lib/chat/transport.js';
 import { runApp } from '../../lib/state/runtime.js';
@@ -55,6 +58,10 @@ import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 export const transportResendMs = 2_000;
 /** Posts of one message that may fail in transport before it is shown as not sent. */
 export const maxTransportAttempts = 3;
+
+export type ResumeActionResult<T = void> =
+  | { readonly ok: true; readonly data: T }
+  | { readonly ok: false; readonly code: string | null; readonly diagnostic: string };
 
 export interface GuiSessionView {
   readonly lifecycle: GuiLifecycle;
@@ -75,8 +82,11 @@ export interface GuiSessionDriver {
   /** Enqueues a prompt unless a reset is in flight; returns `false` when blocked by `resetting`. */
   readonly enqueue: (item: Parameters<typeof enqueue>[1]) => boolean;
   readonly localCard: (card: 'usage' | 'context') => void;
-  /** Resets pane-local state/outbox and attaches directly to an explicitly resumed execution. */
-  readonly switchExecution: (executionId: string) => void;
+  /** Switches the pane to an explicitly resumed session through the `resetting` lifecycle phase. */
+  readonly resume: (
+    token: string,
+    from: AgentSessionInteractionOrigin,
+  ) => Promise<ResumeActionResult>;
   readonly dispose: () => void;
 }
 
@@ -105,6 +115,12 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
   let disposed = false;
   let stream: AbortController | null = null;
   let streamEndedDuringReset: StreamEnd | null = null;
+  let pendingResumeResolve: ((result: ResumeActionResult) => void) | null = null;
+  const resolvePendingResume = (result: ResumeActionResult) => {
+    const resolve = pendingResumeResolve;
+    pendingResumeResolve = null;
+    resolve?.(result);
+  };
   let requestSeq = 0;
   let sendEpoch = 0;
   let cancelRetry: (() => void) | null = null;
@@ -191,6 +207,48 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
             if (failure.kind === 'refused' && lateEnd !== null) {
               step({ type: 'streamEnded', end: lateEnd });
             }
+          },
+        );
+        return;
+      }
+      case 'resume': {
+        const seq = ++requestSeq;
+        streamEndedDuringReset = null;
+        runApp(
+          registry,
+          resumeGui(agentSessionId, {
+            token: effect.token,
+            from: effect.from,
+            executionId: effect.executionId,
+          }),
+        ).then(
+          (output) => {
+            if (seq !== requestSeq) {
+              resolvePendingResume({
+                ok: false,
+                code: 'agent_interaction_changed',
+                diagnostic: 'Session changed while resuming.',
+              });
+              return;
+            }
+            step({ type: 'resetSucceeded', executionId: output.executionId });
+            resolvePendingResume({ ok: true, data: undefined });
+          },
+          (error: unknown) => {
+            const code = apiErrorCode(error);
+            const diagnostic = formatRuntimeError(error);
+            if (seq !== requestSeq) {
+              resolvePendingResume({ ok: false, code, diagnostic });
+              return;
+            }
+            const failure = classifyResetFailure(error);
+            const lateEnd = streamEndedDuringReset;
+            streamEndedDuringReset = null;
+            step({ type: 'resetFailed', failure });
+            if (failure.kind === 'refused' && lateEnd !== null) {
+              step({ type: 'streamEnded', end: lateEnd });
+            }
+            resolvePendingResume({ ok: false, code, diagnostic });
           },
         );
         return;
@@ -347,26 +405,27 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
       return true;
     },
     localCard: (card) => dispatchChat({ type: 'localCard', card, at: now() }),
-    switchExecution: (executionId) => {
-      if (disposed) return;
-      requestSeq += 1;
-      sendEpoch += 1;
-      stream?.abort();
-      stream = null;
-      cancelRetry?.();
-      cancelRetry = null;
-      for (const cancel of resendTimers) cancel();
-      resendTimers.clear();
-      updateOutbox(registry, agentSessionId, () => []);
-      setView({
-        lifecycle: { phase: 'connecting', executionId },
-        chat: initialChatState,
-        resetError: null,
+    resume: (token, from) => {
+      if (disposed || view.lifecycle.phase !== 'live') {
+        return Promise.resolve({
+          ok: false,
+          code: 'agent_interaction_changed',
+          diagnostic: 'Session is not ready to resume.',
+        });
+      }
+      if (view.resetError !== null) setView({ ...view, resetError: null });
+      return new Promise<ResumeActionResult>((resolve) => {
+        pendingResumeResolve = resolve;
+        step({ type: 'resume', token, from });
       });
-      perform({ type: 'connect' });
     },
     dispose: () => {
       disposed = true;
+      resolvePendingResume({
+        ok: false,
+        code: 'agent_interaction_changed',
+        diagnostic: 'Session disposed while resuming.',
+      });
       stream?.abort();
       stream = null;
       cancelRetry?.();
@@ -397,7 +456,10 @@ export interface GuiSessionHost {
   readonly reset: () => void;
   readonly enqueue: (item: Parameters<typeof enqueue>[1]) => boolean;
   readonly localCard: (card: 'usage' | 'context') => void;
-  readonly switchExecution: (executionId: string) => void;
+  readonly resume: (
+    token: string,
+    from: AgentSessionInteractionOrigin,
+  ) => Promise<ResumeActionResult>;
 }
 
 /**
@@ -437,6 +499,12 @@ export function makeGuiSessionHost(options: GuiSessionDriverOptions): GuiSession
     reset: () => current?.reset(),
     enqueue: (item) => current?.enqueue(item) ?? false,
     localCard: (card) => current?.localCard(card),
-    switchExecution: (executionId) => current?.switchExecution(executionId),
+    resume: (token, from) =>
+      current?.resume(token, from) ??
+      Promise.resolve({
+        ok: false,
+        code: 'agent_interaction_changed',
+        diagnostic: 'Session is not mounted.',
+      }),
   };
 }

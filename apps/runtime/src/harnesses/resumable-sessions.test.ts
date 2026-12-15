@@ -18,9 +18,9 @@ import {
 } from './codex/sdk/resumable-sessions.js';
 import type { SdkDriver } from './contract.js';
 import { sdkIncarnation } from './incarnation.js';
-import { listResumableSessionsWithDriver, prepareResumeWithDriver } from './launchers.js';
 import { nativeRef, nativeValue } from './native-ref.js';
 import { sdkIdentityEvidence } from './observation/sdk-events.js';
+import { listResumableSessionsWithDriver, prepareResumeWithDriver } from './resume.js';
 
 describe('resumable sessions external active detection', () => {
   it('detects live Claude external PIDs and ignores dead or malformed files', () => {
@@ -185,23 +185,32 @@ describe('resumable sessions external active detection', () => {
     }
   });
 
-  it('detects active Antigravity presence lockfiles and surfaces probe failures honestly', async () => {
+  it('detects active Antigravity presence lockfiles, skips non-UUID IDs, and surfaces probe failures honestly', async () => {
     const root = mkdtempSync(join(tmpdir(), 'isagi-agy-presence-'));
     try {
-      const cliLock = join(root, 'antigravity-cli', 'presence', 'conv-cli.lock');
-      const ideLock = join(root, 'antigravity', 'presence', 'conv-ide.lock');
+      const cliId = '11111111-1111-4111-8111-111111111111';
+      const ideId = '22222222-2222-4222-8222-222222222222';
+      const idleId = '33333333-3333-4333-8333-333333333333';
+      const cliLock = join(root, 'antigravity-cli', 'presence', `${cliId}.lock`);
+      const ideLock = join(root, 'antigravity', 'presence', `${ideId}.lock`);
+      let probedPaths: readonly string[] = [];
       const okResult = await Effect.runPromise(
-        findActiveAntigravityExternalIds(root, ['conv-cli', 'conv-ide', 'conv-idle'], () =>
-          Effect.succeed({ ok: true as const, open: new Set([cliLock, ideLock]) }),
-        ),
+        findActiveAntigravityExternalIds(root, [cliId, ideId, idleId, '../not-a-uuid'], (paths) => {
+          probedPaths = paths;
+          return Effect.succeed({ ok: true as const, open: new Set([cliLock, ideLock]) });
+        }),
+      );
+      assert.equal(
+        probedPaths.some((p) => p.includes('not-a-uuid')),
+        false,
       );
       assert.equal(okResult.ok, true);
       if (okResult.ok) {
-        assert.deepEqual([...okResult.active].sort(), ['conv-cli', 'conv-ide']);
+        assert.deepEqual([...okResult.active].sort(), [cliId, ideId]);
       }
 
       const failResult = await Effect.runPromise(
-        findActiveAntigravityExternalIds(root, ['conv-cli'], () =>
+        findActiveAntigravityExternalIds(root, [cliId], () =>
           Effect.succeed({ ok: false as const, diagnostic: 'lsof timed out' }),
         ),
       );

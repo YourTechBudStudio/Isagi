@@ -3,7 +3,7 @@ import process from 'node:process';
 import { Duration, Effect } from 'effect';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
-import { execCommand } from '../../platform/process/index.js';
+import { execCommand, isProcessAlive } from '../../platform/process/index.js';
 
 // A PTY's own process is only the root of what it runs. Agents, shells, test
 // runners, and dev servers start children that can leave the root's process
@@ -235,12 +235,7 @@ function readPosixProcessTable(): Effect.Effect<ProcessTableRow[] | null> {
 
 // Signal 0 delivers nothing; it only asks whether the pid exists and is ours to signal.
 function isPidAlive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  return isProcessAlive(pid, { includeUnowned: false });
 }
 
 // Reports whether the signal was delivered.

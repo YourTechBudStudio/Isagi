@@ -411,7 +411,6 @@ export function recordingLaunchers(
     readHarnessQuota: () => Effect.die('readHarnessQuota is not used'),
     listResumableSessions: () => Effect.die('listResumableSessions is not used'),
     prepareResume: () => Effect.die('prepareResume is not used'),
-    cachedCapabilities: () => Effect.succeed(null),
   } satisfies HarnessLaunchers['Service'];
 }
 

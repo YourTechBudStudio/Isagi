@@ -1,17 +1,9 @@
 import { existsSync } from 'node:fs';
 
-import { Data, Effect } from 'effect';
+import { Effect } from 'effect';
 
-import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
-import { execCommand } from '../../../platform/process/index.js';
-import type { ResumableSessionsUnavailableReason } from './contract.js';
-
-export class ResumableSessionsUnavailableError extends Data.TaggedError(
-  'ResumableSessionsUnavailable',
-)<{
-  readonly reason: ResumableSessionsUnavailableReason;
-  readonly diagnostic: string;
-}> {}
+import { describeOperationalCause } from '../diagnostics/index.js';
+import { execCommand } from './exec.js';
 
 export type OpenPathsProbeResult =
   | { readonly ok: true; readonly open: ReadonlySet<string> }
@@ -19,16 +11,20 @@ export type OpenPathsProbeResult =
 
 /**
  * Checks whether a PID is currently alive using `process.kill(pid, 0)`.
- * Returns `true` for `EPERM` (alive, owned by another user) and `false` for `ESRCH` / invalid PIDs.
+ * When `includeUnowned` is `true` (default), `EPERM` (alive, owned by another user) returns `true`;
+ * when `false`, only processes we can signal return `true`.
  */
-export function isProcessAlive(pid: number): boolean {
+export function isProcessAlive(
+  pid: number,
+  options?: { readonly includeUnowned?: boolean },
+): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return code === 'EPERM';
+    return (options?.includeUnowned ?? true) && code === 'EPERM';
   }
 }
 
@@ -75,7 +71,7 @@ export const findOpenFilePaths = (paths: readonly string[]): Effect.Effect<OpenP
           });
         }
         const diagnostic = describeOperationalCause(error);
-        return Effect.logWarning('External session lock probe failed').pipe(
+        return Effect.logWarning('lsof open-file probe failed').pipe(
           Effect.annotateLogs({ probe: 'lsof', diagnostic }),
           Effect.as<OpenPathsProbeResult>({ ok: false, diagnostic }),
         );

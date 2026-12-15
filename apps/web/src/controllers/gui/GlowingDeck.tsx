@@ -57,8 +57,8 @@ export interface GlowingDeckProps {
   readonly planSupported: boolean;
   readonly resumeSupported: boolean;
   readonly busy: boolean;
-  /** `POST .../gui/reset` is in flight; blocks new sends until confirmed or refused. */
-  readonly resetting?: boolean | undefined;
+  /** `POST .../gui/reset` or `.../gui/resume` is in flight; blocks new sends until confirmed or refused. */
+  readonly replacing?: 'reset' | 'resume' | undefined;
   /** A pending approval, question or plan: typing skips it, or (for a plan) sends feedback. */
   readonly waiting: WaitingKind | null;
   readonly plan: boolean;
@@ -162,8 +162,10 @@ export function GlowingDeck(props: GlowingDeckProps) {
     queueHeld: modHeld,
   });
   const block = draftSendBlock(draft);
-  const blockedReason = props.resetting
-    ? composerCopy.send.resetting
+  const blockedReason = props.replacing
+    ? props.replacing === 'resume'
+      ? composerCopy.send.resuming
+      : composerCopy.send.resetting
     : buttonMode === 'stop' || block === null
       ? null
       : block.kind === 'uploading'
@@ -222,7 +224,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
   }, [draft.text, draft.skills.length]);
 
   const runLocal = (command: LocalCommand) => {
-    if (props.resetting) return;
+    if (props.replacing) return;
     if (command !== 'new' && command !== 'clear') {
       onDraft((current) => ({ ...current, text: withoutSlashToken(current.text) }));
     }

@@ -75,7 +75,6 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
           executionId: 'sdk-fc-1',
           harness: 'claude',
           source,
-          cachedCapabilities: caps,
         });
         const worker = asFluidcastWorker(session);
 

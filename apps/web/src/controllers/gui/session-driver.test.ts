@@ -6,6 +6,7 @@ import { Effect, Queue, Stream } from 'effect';
 import type {
   OpenGuiSessionInput,
   ResetGuiSessionInput,
+  ResumeGuiSessionInput,
   SendGuiMessageInput,
 } from '@isagi/shared/contracts';
 import { RuntimeApiError, RuntimeTransportError } from '@isagi/shared/runtime-client';
@@ -40,6 +41,9 @@ function harness(
     reset?: (
       input: ResetGuiSessionInput,
     ) => Effect.Effect<{ executionId: string; generation: number }, unknown>;
+    resume?: (
+      input: ResumeGuiSessionInput,
+    ) => Effect.Effect<{ executionId: string; generation: number }, unknown>;
     /** `true` leaves every open pending, so the window before a reopen lands stays observable. */
     hangOpen?: boolean;
   } = {},
@@ -47,6 +51,7 @@ function harness(
   const streams: Array<Queue.Queue<unknown, unknown>> = [];
   const opens: OpenGuiSessionInput[] = [];
   const resetInputs: ResetGuiSessionInput[] = [];
+  const resumeInputs: ResumeGuiSessionInput[] = [];
   const sends: SendGuiMessageInput[] = [];
   const timers: Array<{ run: () => void; ms: number; cancelled: boolean }> = [];
   let clock = 1_000;
@@ -66,6 +71,16 @@ function harness(
           return options.reset === undefined
             ? Effect.succeed({ executionId: `reset-${resetInputs.length}`, generation: 1 } as never)
             : (options.reset(input) as never);
+        }),
+      resumeGuiSession: (_id, input) =>
+        Effect.suspend(() => {
+          resumeInputs.push(input);
+          return options.resume === undefined
+            ? Effect.succeed({
+                executionId: `resumed-${resumeInputs.length}`,
+                generation: 2,
+              } as never)
+            : (options.resume(input) as never);
         }),
       guiEvents: () =>
         Stream.unwrap(
@@ -515,5 +530,109 @@ describe('GUI session driver over a fake event stream', () => {
       'starting',
       'not live off the old execution while the reopen is pending',
     );
+  });
+
+  test('driver.resume succeeds through resetting(resume), clears draft/outbox, and reconnects to the new executionId', async (t) => {
+    const h = harness();
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot({ history: [prompt('old turn', 'gui-old')] }));
+    updateDraft(h.registry, sessionId, () => ({ text: 'half-typed', skills: [], attachments: [] }));
+
+    const from = { generation: 1, fluidcastSessionId: null, processIncarnation: null };
+    const resultPromise = h.driver.resume('tok-1', from);
+    assert.deepEqual(h.driver.getView().lifecycle, {
+      phase: 'resetting',
+      intent: 'resume',
+      executionId: 'exec-0',
+    });
+    // Sends are blocked while resuming
+    assert.equal(
+      h.driver.enqueue({
+        id: 'gui-blocked',
+        text: 'blocked',
+        modifiers: [],
+        attachments: [],
+        delivery: 'send',
+        skipActivePrompt: false,
+        createdAt: 1_000,
+      } as never),
+      false,
+    );
+
+    const result = await resultPromise;
+    assert.deepEqual(result, { ok: true, data: undefined });
+    assert.equal(h.driver.getView().lifecycle.executionId, 'resumed-1');
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, '');
+    assert.deepEqual(h.outbox(), []);
+    assert.equal(h.streams.length, 2);
+
+    await h.feed(snapshot({ history: [prompt('resumed turn', 'gui-resumed')] }));
+    assert.equal(h.phase(), 'live');
+    assert.equal(h.driver.getView().chat.session?.history.length, 1);
+  });
+
+  test('driver.resume refusal keeps chat, draft and outbox intact and returns the error code', async (t) => {
+    const h = harness({
+      resume: () =>
+        Effect.fail(
+          new RuntimeApiError({
+            endpointId: 'gui.resume',
+            apiError: {
+              code: 'gui_resume_session_in_use',
+              status: 409,
+              message: 'in use elsewhere',
+              requestId: 'req-resume-refused',
+            } as never,
+          }),
+        ),
+    });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot({ history: [prompt('keep me', 'gui-keep')] }));
+    updateDraft(h.registry, sessionId, () => ({ text: 'keep draft', skills: [], attachments: [] }));
+
+    const from = { generation: 1, fluidcastSessionId: null, processIncarnation: null };
+    const result = await h.driver.resume('tok-busy', from);
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.code, 'gui_resume_session_in_use');
+    }
+    assert.equal(h.phase(), 'live');
+    assert.equal(h.driver.getView().chat.session?.history.length, 1);
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, 'keep draft');
+  });
+
+  test('driver.resume start_failed clears old state and moves the pane to faulted', async (t) => {
+    const h = harness({
+      resume: () =>
+        Effect.fail(
+          new RuntimeApiError({
+            endpointId: 'gui.resume',
+            apiError: {
+              code: 'gui_session_start_failed',
+              status: 500,
+              message: 'start failed',
+              requestId: 'req-resume-fault',
+            } as never,
+          }),
+        ),
+    });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot({ history: [prompt('gone', 'gui-gone')] }));
+
+    const from = { generation: 1, fluidcastSessionId: null, processIncarnation: null };
+    const result = await h.driver.resume('tok-fail', from);
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.code, 'gui_session_start_failed');
+    }
+    assert.equal(h.phase(), 'faulted');
+    assert.equal(h.driver.getView().chat.session, null);
+    assert.deepEqual(h.outbox(), []);
   });
 });

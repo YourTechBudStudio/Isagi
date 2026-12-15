@@ -78,6 +78,7 @@ export function capabilitiesFor(harness: AgentHarness): HarnessCapabilitiesWire 
     supportsSteer: harness !== 'antigravity',
     supportsInterrupt: true,
     supportsImages: true,
+    supportsResume: true,
     skills: [{ name: 'review', description: 'Review the current diff' }],
     updatedAt: '2026-12-13T09:00:00.000Z',
   };

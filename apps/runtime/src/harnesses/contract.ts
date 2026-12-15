@@ -69,7 +69,12 @@ export interface ObservedSession {
 // ---- Resume plans and turn references -------------------------------------------------------------------------
 
 export type ResumePlan =
-  | { readonly _tag: 'Resume'; readonly native: NativeRef }
+  | {
+      readonly _tag: 'Resume';
+      readonly native: NativeRef;
+      /** Set when the user explicitly picked this session via GUI `/resume`. */
+      readonly origin?: 'user_switch' | undefined;
+    }
   | { readonly _tag: 'Fresh' }
   | {
       readonly _tag: 'Unknown';

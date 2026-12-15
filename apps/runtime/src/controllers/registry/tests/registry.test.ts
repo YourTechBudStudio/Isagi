@@ -77,7 +77,6 @@ function withRegistry(
         return fake.session;
       }),
     readHarnessQuota: () => Effect.die('unused'),
-    cachedCapabilities: () => Effect.succeed(null),
   });
 
   const layer = Layer.effect(

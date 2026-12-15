@@ -61,7 +61,7 @@ export const harnessCapabilitiesSchema = Schema.Struct({
   supportsSteer: Schema.Boolean,
   supportsInterrupt: Schema.Boolean,
   supportsImages: Schema.Boolean,
-  supportsResume: Schema.optional(Schema.Boolean),
+  supportsResume: Schema.Boolean,
   skills: Schema.Array(guiSkillSchema),
   updatedAt: Schema.String,
 });
@@ -581,7 +581,7 @@ export const workflowAgentTranscriptOutputSchema = Schema.Struct({
 });
 
 export const resumableGuiSessionSchema = Schema.Struct({
-  /** Opaque harness-issued token passed back verbatim to `gui.resume`; never a native ID contract. */
+  /** Encoded opaque handle passed back verbatim to `gui.resume` (not secret; re-validated against the cwd-scoped listing on resume). */
   token: nonEmptyString,
   title: Schema.String,
   preview: Schema.optional(Schema.String),

@@ -4,7 +4,7 @@ import type {
   Skill,
   SkillsUnavailable,
 } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import type { Effect, Scope, Stream } from 'effect';
+import { Data, type Effect, type Scope, type Stream } from 'effect';
 
 import type {
   AgentHarness,
@@ -74,8 +74,8 @@ export type ApprovedPlan = ApprovedPlanWire;
 export type PendingInteraction = PendingInteractionWire;
 export type InteractionResponse = InteractionResponseWire;
 export type HarnessCapabilities = HarnessCapabilitiesWire;
-/** Harness-global capabilities owned by `handshake` and `HarnessCapabilitiesCache` (no workspace skills). */
-export type DriverCapabilities = Omit<HarnessCapabilities, 'skills'>;
+/** Harness-global capabilities owned by `handshake` (no workspace skills or driver-owned resume support). */
+export type DriverCapabilities = Omit<HarnessCapabilities, 'skills' | 'supportsResume'>;
 /** How a harness surfaces mid-session skill updates: `'push'` emits `SkillsUpdated`, `'pull'` re-runs `discoverSkills`. */
 export type SkillRefreshMode = 'push' | 'pull';
 export type LiveSdkEntry = LiveSdkEntryWire;
@@ -198,7 +198,7 @@ export interface LiveSdkSessionSource {
   readonly initialSessionId: string | null;
   readonly initialHistory: readonly LiveSdkEntry[];
   readonly initialSpawns: readonly SpawnRecord[];
-  /** Phase 1 harness capability handshake (models, modes, plan, settings, context; never emits SessionStarted). */
+  /** Phase 1 harness capability handshake (models, modes, plan, default settings, context; never emits SessionStarted). */
   readonly handshake: Effect.Effect<SdkHandshakeResult, ToolFault>;
   /** How this harness surfaces mid-session skill changes. */
   readonly skillRefresh: SkillRefreshMode;
@@ -270,11 +270,14 @@ export type ResumableSessionsUnavailableReason =
   | 'probe_failed'
   | 'store_unreadable';
 
-export interface ResumableSessionsUnavailable {
-  readonly _tag: 'ResumableSessionsUnavailable';
+export class ResumableSessionsUnavailableError extends Data.TaggedError(
+  'ResumableSessionsUnavailable',
+)<{
   readonly reason: ResumableSessionsUnavailableReason;
   readonly diagnostic: string;
-}
+}> {}
+
+export type ResumableSessionsUnavailable = ResumableSessionsUnavailableError;
 
 export interface SdkDriver {
   readonly protocolLabel: string;
@@ -286,5 +289,5 @@ export interface SdkDriver {
   /** Lists native sessions started in `cwd`, marking any that are active in an external process. */
   readonly listResumableSessions?: (
     context: ListResumableSessionsContext,
-  ) => Effect.Effect<readonly ResumableSessionSummary[], ResumableSessionsUnavailable>;
+  ) => Effect.Effect<readonly ResumableSessionSummary[], ResumableSessionsUnavailableError>;
 }

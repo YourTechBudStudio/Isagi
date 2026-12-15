@@ -363,7 +363,6 @@ const make = Effect.gen(function* () {
     session: AgentSessionRow,
     plan: LaunchablePlan,
     options?: HarnessLaunchOptions,
-    extra?: { readonly explicitResume?: boolean | undefined },
   ) {
     yield* controlPlane.assertCanCreateProcess(session.harness);
     const config = yield* runtimeConfig.get;
@@ -372,13 +371,76 @@ const make = Effect.gen(function* () {
       agentSessionId: session.id,
       session: observedSession(session),
       resume: plan,
-      ...(extra?.explicitResume === true ? { explicitResume: true } : {}),
       options,
       approvalMode,
     });
     yield* publishSwitched(session.id, sdkIncarnation(started.executionId), started.since);
     return started;
   });
+
+  const replaceGuiConversation = <EPlan, EAfter = never>(input: {
+    readonly agentSessionId: number;
+    readonly executionId: string | null;
+    readonly from?: AgentSessionInteractionOrigin | undefined;
+    readonly preparePlan: (
+      session: AgentSessionRow,
+      control: Extract<
+        Effect.Success<ReturnType<typeof readAgentControl>>,
+        { readonly mode: 'gui' }
+      >,
+    ) => Effect.Effect<LaunchablePlan, EPlan>;
+    readonly afterClose?: (
+      session: AgentSessionRow,
+      previousExecutionId: string | null,
+    ) => Effect.Effect<void, EAfter>;
+  }) =>
+    lifecycle.withRestoreLock(
+      { kind: 'agent_session', sessionId: input.agentSessionId },
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
+          yield* assertMayCreateController(session);
+          const control = yield* readAgentControl(registry, fluidcast, session);
+          if (input.from !== undefined) {
+            yield* assertCurrentController(session, control, input.from);
+          }
+          if (control.mode !== 'gui') {
+            return yield* new AgentSessionError(
+              'gui_mode_required',
+              `Agent session ${input.agentSessionId} is not in GUI mode.`,
+            );
+          }
+          const currentExecutionId = control.hosted?.executionId ?? null;
+          if (currentExecutionId !== input.executionId) {
+            return yield* Effect.logDebug('gui replace refused: controller changed').pipe(
+              Effect.annotateLogs({
+                agentSessionId: input.agentSessionId,
+                expectedExecutionId: input.executionId,
+                currentExecutionId,
+              }),
+              Effect.andThen(Effect.fail(interactionChanged(input.agentSessionId))),
+            );
+          }
+          const plan = yield* input.preparePlan(session, control);
+          yield* controlPlane.assertCanCreateProcess(session.harness);
+          if (control.hosted !== null) {
+            yield* registry.closeSdkExecution(input.agentSessionId);
+          }
+          return yield* Effect.gen(function* () {
+            if (input.afterClose !== undefined) {
+              yield* input.afterClose(session, currentExecutionId);
+            }
+            const generation = yield* registry.bumpGeneration(input.agentSessionId);
+            const started = yield* startSdkForSession(session, plan);
+            yield* publishChanged(session.id);
+            return {
+              executionId: started.executionId,
+              generation,
+            } satisfies OpenGuiSessionOutput;
+          }).pipe(Effect.tapError(() => publishControllerEnded(input.agentSessionId)));
+        }),
+      ),
+    );
 
   const recordVoiceHandoffFailure =
     (agentSessionId: number, keepSdkAlive: boolean) =>
@@ -879,23 +941,12 @@ const make = Effect.gen(function* () {
       },
     ),
     resumeGuiSession: Effect.fn('AgentSessionService.resumeGuiSession')(function* (input) {
-      return yield* lifecycle.withRestoreLock(
-        { kind: 'agent_session', sessionId: input.agentSessionId },
-        Effect.uninterruptible(
+      return yield* replaceGuiConversation({
+        agentSessionId: input.agentSessionId,
+        executionId: input.executionId,
+        from: input.from,
+        preparePlan: (session, control) =>
           Effect.gen(function* () {
-            const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
-            yield* assertMayCreateController(session);
-            const control = yield* readAgentControl(registry, fluidcast, session);
-            yield* assertCurrentController(session, control, input.from);
-            if (control.mode !== 'gui') {
-              return yield* new AgentSessionError(
-                'gui_mode_required',
-                `Agent session ${input.agentSessionId} is not in GUI mode.`,
-              );
-            }
-            if ((control.hosted?.executionId ?? null) !== input.executionId) {
-              return yield* interactionChanged(session.id);
-            }
             const inUse = yield* inUseNativeRefsForWorktree(session.worktreeId, session.harness);
             const plan = yield* launchers
               .prepareResume({
@@ -923,7 +974,7 @@ const make = Effect.gen(function* () {
                 Effect.mapError(
                   () =>
                     new GuiResumeError(
-                      'gui_session_busy',
+                      'gui_action_failed',
                       `Agent session ${input.agentSessionId} could not be inspected before switching.`,
                     ),
                 ),
@@ -941,68 +992,24 @@ const make = Effect.gen(function* () {
                 );
               }
             }
-
-            yield* controlPlane.assertCanCreateProcess(session.harness);
-            const started = yield* startSdkForSession(session, plan, undefined, {
-              explicitResume: true,
-            }).pipe(Effect.tapError(() => publishControllerEnded(session.id)));
-            yield* publishChanged(session.id);
-            return {
-              executionId: started.executionId,
-              generation: control.generation,
-            } satisfies ResumeGuiSessionOutput;
+            return plan;
           }),
-        ),
-      );
+      });
     }),
     resetGuiSession: Effect.fn('AgentSessionService.resetGuiSession')(function* (input: {
       readonly agentSessionId: number;
       readonly executionId: string | null;
     }) {
-      return yield* lifecycle.withRestoreLock(
-        { kind: 'agent_session', sessionId: input.agentSessionId },
-        Effect.uninterruptible(
-          Effect.gen(function* () {
-            const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
-            yield* assertMayCreateController(session);
-            const control = yield* readAgentControl(registry, fluidcast, session);
-            if (control.mode !== 'gui') {
-              return yield* new AgentSessionError(
-                'gui_mode_required',
-                `Agent session ${input.agentSessionId} is not in GUI mode.`,
-              );
-            }
-            const currentExecutionId = control.hosted?.executionId ?? null;
-            if (currentExecutionId !== input.executionId) {
-              return yield* Effect.logDebug('gui reset refused: controller changed').pipe(
-                Effect.annotateLogs({
-                  agentSessionId: input.agentSessionId,
-                  expectedExecutionId: input.executionId,
-                  currentExecutionId,
-                }),
-                Effect.andThen(Effect.fail(interactionChanged(input.agentSessionId))),
-              );
-            }
-            yield* controlPlane.assertCanCreateProcess(session.harness);
-            if (control.hosted !== null) {
-              yield* registry.closeSdkExecution(input.agentSessionId);
-            }
-            return yield* Effect.gen(function* () {
-              yield* observations.recordConversationReset({
-                agentSessionId: input.agentSessionId,
-                sdkExecutionId: currentExecutionId,
-              });
-              const generation = yield* registry.bumpGeneration(input.agentSessionId);
-              const started = yield* startSdkForSession(session, { _tag: 'Fresh' });
-              yield* publishChanged(session.id);
-              return {
-                executionId: started.executionId,
-                generation,
-              } satisfies OpenGuiSessionOutput;
-            }).pipe(Effect.tapError(() => publishControllerEnded(input.agentSessionId)));
+      return yield* replaceGuiConversation({
+        agentSessionId: input.agentSessionId,
+        executionId: input.executionId,
+        preparePlan: () => Effect.succeed({ _tag: 'Fresh' } satisfies LaunchablePlan),
+        afterClose: (session, previousExecutionId) =>
+          observations.recordConversationReset({
+            agentSessionId: session.id,
+            sdkExecutionId: previousExecutionId,
           }),
-        ),
-      );
+      });
     }),
     releaseControllers: (agentSessionIds) =>
       Effect.forEach(agentSessionIds, releaseController, {

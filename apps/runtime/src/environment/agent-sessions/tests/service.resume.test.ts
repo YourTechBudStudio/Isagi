@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { Effect, Exit, Layer } from 'effect';
 
 import type { AgentHarness, AgentSessionInteractionOrigin } from '@isagi/shared/contracts';
@@ -63,6 +64,7 @@ function makeHarness(options: {
     ResumableSessionsUnavailableError | ResumableTargetError
   >;
   readonly startShouldFail?: boolean;
+  readonly snapshotShouldFail?: boolean;
   readonly backgroundTasks?: number;
   readonly onList?: (inUse: readonly NativeRef[], env: NodeJS.ProcessEnv) => void;
   readonly onSdkStart?: (explicitResume: boolean | undefined) => void;
@@ -82,7 +84,6 @@ function makeHarness(options: {
     terminal: () => Effect.die('unused'),
     headless: () => Effect.die('unused'),
     readHarnessQuota: () => Effect.die('unused'),
-    cachedCapabilities: () => Effect.succeed(null),
     listResumableSessions: (input) => {
       options.onList?.(input.inUse, input.environment);
       return options.listResult ?? Effect.succeed([]);
@@ -96,13 +97,16 @@ function makeHarness(options: {
           native: (
             resumePlanForTest('target-1') as { readonly _tag: 'Resume'; readonly native: NativeRef }
           ).native,
+          origin: 'user_switch' as const,
         })
       );
     },
     sdkSession: (input) =>
       Effect.gen(function* () {
         startCount += 1;
-        options.onSdkStart?.(input.explicitResume);
+        options.onSdkStart?.(
+          input.resume._tag === 'Resume' && input.resume.origin === 'user_switch',
+        );
         if (options.startShouldFail && startCount > 1) {
           return yield* new HarnessAdapterError('sdk_start_timeout', 'simulated start failure');
         }
@@ -111,6 +115,12 @@ function makeHarness(options: {
           harness: input.session.harness,
           sessionId: resumedIdForTest(input.resume) ?? 'initial-ses',
         });
+        if (startCount === 1 && options.snapshotShouldFail) {
+          return {
+            ...fake.session,
+            snapshot: Effect.fail(new ToolFault({ reason: 'SnapshotUnavailable' })),
+          };
+        }
         const bg = startCount === 1 ? (options.backgroundTasks ?? 0) : 0;
         if (bg === 0) return fake.session;
         return {
@@ -342,9 +352,10 @@ test('resumeGuiSession refuses when backgroundTasks are running', async () => {
   }
 });
 
-test('resumeGuiSession passes explicitResume: true and publishes controller ended on start failure', async () => {
-  const targetPlan = resumePlanForTest('ses-target');
-  assert.equal(targetPlan._tag, 'Resume');
+test('resumeGuiSession passes user_switch plan origin and publishes controller ended on start failure', async () => {
+  const basePlan = resumePlanForTest('ses-target');
+  assert.equal(basePlan._tag, 'Resume');
+  const targetPlan = { ...basePlan, origin: 'user_switch' as const };
   const explicitFlags: (boolean | undefined)[] = [];
   const harness = makeHarness({
     rows: [guiRow(1)],
@@ -374,7 +385,7 @@ test('resumeGuiSession passes explicitResume: true and publishes controller ende
   );
 
   assert.equal(Exit.isFailure(exit), true);
-  assert.deepEqual(explicitFlags, [undefined, true]);
+  assert.deepEqual(explicitFlags, [false, true]);
   const endedEvents = harness.events.filter(
     (e) =>
       e.type === 'agent_session_execution_changed' &&
@@ -382,4 +393,141 @@ test('resumeGuiSession passes explicitResume: true and publishes controller ende
       e.change.interval.incarnation === null,
   );
   assert.equal(endedEvents.length, 1);
+});
+
+function assertFailCode(exit: Exit.Exit<unknown, unknown>, expectedCode: string): void {
+  assert.equal(Exit.isFailure(exit), true, `expected Failure(${expectedCode}), got Success`);
+  if (Exit.isFailure(exit)) {
+    const reason = exit.cause.reasons[0];
+    assert.equal(reason?._tag, 'Fail', `expected Fail reason, got ${reason?._tag}`);
+    if (reason?._tag === 'Fail') {
+      assert.equal((reason.error as { code?: string }).code, expectedCode);
+    }
+  }
+}
+
+test('resumeGuiSession refuses executionId mismatch, gui_mode_required, snapshot failure, in_use, and not_found', async () => {
+  // 1. executionId mismatch -> interaction_changed
+  const mismatchHarness = makeHarness({ rows: [guiRow(1)], identities: new Map() });
+  const mismatchExit = await mismatchHarness.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 1 });
+      return yield* Effect.exit(
+        agents.resumeGuiSession({
+          agentSessionId: 1,
+          token: 'tok',
+          from: {
+            generation: opened.generation,
+            fluidcastSessionId: null,
+            processIncarnation: null,
+          },
+          executionId: 'stale-exec-id',
+        }),
+      );
+    }),
+  );
+  assertFailCode(mismatchExit, 'interaction_changed');
+
+  // 2. terminal session -> gui_mode_required
+  const terminalRow: AgentSessionRow = { ...guiRow(1), interfaceMode: 'terminal' };
+  const terminalHarness = makeHarness({ rows: [terminalRow], identities: new Map() });
+  const terminalExit = await terminalHarness.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      return yield* Effect.exit(
+        agents.resumeGuiSession({
+          agentSessionId: 1,
+          token: 'tok',
+          from: {
+            generation: 0,
+            fluidcastSessionId: null,
+            processIncarnation: null,
+          },
+          executionId: null,
+        }),
+      );
+    }),
+  );
+  assertFailCode(terminalExit, 'gui_mode_required');
+
+  // 3. pre-switch snapshot failure -> gui_action_failed
+  const snapshotFailHarness = makeHarness({
+    rows: [guiRow(1)],
+    identities: new Map(),
+    snapshotShouldFail: true,
+  });
+  const snapshotFailExit = await snapshotFailHarness.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 1 });
+      return yield* Effect.exit(
+        agents.resumeGuiSession({
+          agentSessionId: 1,
+          token: 'tok',
+          from: {
+            generation: opened.generation,
+            fluidcastSessionId: null,
+            processIncarnation: null,
+          },
+          executionId: opened.executionId,
+        }),
+      );
+    }),
+  );
+  assertFailCode(snapshotFailExit, 'gui_action_failed');
+
+  // 4. in_use and not_found map to GuiResumeError codes
+  for (const [reason, expectedCode] of [
+    ['in_use', 'gui_resume_session_in_use'],
+    ['not_found', 'gui_resume_session_not_found'],
+  ] as const) {
+    const h = makeHarness({
+      rows: [guiRow(1)],
+      identities: new Map(),
+      prepareResult: Effect.fail(new ResumableTargetError({ reason, message: reason })),
+    });
+    const ex = await h.run(
+      Effect.gen(function* () {
+        const agents = yield* AgentSessionService;
+        const opened = yield* agents.openGuiSession({ agentSessionId: 1 });
+        return yield* Effect.exit(
+          agents.resumeGuiSession({
+            agentSessionId: 1,
+            token: 'tok',
+            from: {
+              generation: opened.generation,
+              fluidcastSessionId: null,
+              processIncarnation: null,
+            },
+            executionId: opened.executionId,
+          }),
+        );
+      }),
+    );
+    assertFailCode(ex, expectedCode);
+  }
+});
+
+test('resumeGuiSession bumps generation and swaps executionId on success', async () => {
+  const okHarness = makeHarness({ rows: [guiRow(1)], identities: new Map() });
+  const result = await okHarness.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 1 });
+      const resumed = yield* agents.resumeGuiSession({
+        agentSessionId: 1,
+        token: 'tok',
+        from: {
+          generation: opened.generation,
+          fluidcastSessionId: null,
+          processIncarnation: null,
+        },
+        executionId: opened.executionId,
+      });
+      return { opened, resumed };
+    }),
+  );
+  assert.equal(result.resumed.generation, result.opened.generation + 1);
+  assert.notEqual(result.resumed.executionId, result.opened.executionId);
 });

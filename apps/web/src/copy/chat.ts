@@ -204,6 +204,7 @@ export const composerCopy = {
     removeToSend: (filename: string) => `Remove ${filename} to send`,
     waitingForUpload: 'Waiting for the image to upload',
     resetting: 'Starting a fresh conversation…',
+    resuming: 'Resuming session…',
   },
   slash: {
     new: { name: '/new', description: 'Clear this chat and start a fresh conversation' },
@@ -230,7 +231,7 @@ export const composerCopy = {
     busyTitle: 'Wait for the current turn to finish',
     busyBody: (harnessName: string) =>
       `Interrupt or let ${harnessName} settle before switching this pane to another session.`,
-    resuming: 'Switching session…',
+    resuming: 'Resuming session…',
     footerWhisper: '// clears this pane · previous session stays on disk',
     scopeTag: 'this worktree',
     listErrorForCode: (code: string | null, harnessName: string): string => {
@@ -247,6 +248,8 @@ export const composerCopy = {
       switch (code) {
         case 'gui_session_busy':
           return `Wait for ${harnessName} to finish its current turn and background work before switching sessions.`;
+        case 'gui_action_failed':
+          return "Couldn't check the session before switching. Nothing changed.";
         case 'gui_resume_session_in_use':
           return 'That session is already open in another pane or terminal.';
         case 'gui_resume_session_not_found':

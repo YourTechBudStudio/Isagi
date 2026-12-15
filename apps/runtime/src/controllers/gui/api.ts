@@ -10,6 +10,7 @@ import {
   liveSdkObservationSchema,
 } from '@isagi/shared/contracts';
 
+import type { AgentSessionError, GuiResumeError } from '../../environment/agent-sessions/errors.js';
 import {
   AgentSessionService,
   sessionLaunchRejection,
@@ -29,7 +30,7 @@ import {
   type Rejection,
   type RouteRuntime,
 } from '../../platform/http/index.js';
-import { DataDirectory } from '../../platform/persistence/index.js';
+import { DataDirectory, type DatabaseError } from '../../platform/persistence/index.js';
 import {
   openGuiAttachmentContent,
   resolveGuiAttachment,
@@ -62,93 +63,12 @@ export function registerGuiRoutes(
     ).pipe(catchResetGuiErrors(request.reject)),
   );
 
-  const mapResumeRouteError = (
-    error:
-      | { readonly _tag: 'AgentSessionError'; readonly code: string; readonly message: string }
-      | {
-          readonly _tag: 'GuiResumeError';
-          readonly code:
-            | 'gui_session_busy'
-            | 'gui_resume_unsupported'
-            | 'gui_resume_listing_unavailable'
-            | 'gui_resume_session_not_found'
-            | 'gui_resume_session_in_use';
-          readonly message: string;
-          readonly reason?: 'probe_failed' | 'store_unreadable' | undefined;
-        },
-  ) => {
-    if (error._tag === 'AgentSessionError') {
-      switch (error.code) {
-        case 'session_not_found':
-        case 'session_not_placed':
-          return { code: 'agent_session_not_found', status: 404, message: error.message } as const;
-        case 'session_deleting':
-          return { code: 'agent_session_deleting', status: 409, message: error.message } as const;
-        case 'interaction_changed':
-          return {
-            code: 'agent_interaction_changed',
-            status: 409,
-            message: error.message,
-          } as const;
-        case 'gui_mode_required':
-          return { code: 'gui_mode_required', status: 409, message: error.message } as const;
-        default:
-          return null;
-      }
-    }
-    switch (error.code) {
-      case 'gui_session_busy':
-        return { code: 'gui_session_busy', status: 409, message: error.message } as const;
-      case 'gui_resume_unsupported':
-        return { code: 'gui_resume_unsupported', status: 409, message: error.message } as const;
-      case 'gui_resume_listing_unavailable':
-        return {
-          code: 'gui_resume_listing_unavailable',
-          status: 503,
-          message: error.message,
-          data: { reason: error.reason ?? 'store_unreadable' },
-        } as const;
-      case 'gui_resume_session_not_found':
-        return {
-          code: 'gui_resume_session_not_found',
-          status: 404,
-          message: error.message,
-        } as const;
-      case 'gui_resume_session_in_use':
-        return { code: 'gui_resume_session_in_use', status: 409, message: error.message } as const;
-    }
-  };
-
   registerApiEndpoint(fastify, runtime, guiEndpoints.listResumableSessions, (request) =>
     AgentSessionService.use((agents) =>
       agents.listResumableGuiSessions({
         agentSessionId: request.params.agentSessionId,
       }),
-    ).pipe(
-      Effect.catchTags({
-        AgentSessionError: (error) => {
-          const mapped = mapResumeRouteError(error);
-          if (
-            mapped &&
-            (mapped.code === 'agent_session_not_found' || mapped.code === 'gui_mode_required')
-          ) {
-            return request.reject(mapped);
-          }
-          return Effect.die(error);
-        },
-        GuiResumeError: (error) => {
-          const mapped = mapResumeRouteError(error);
-          if (
-            mapped &&
-            (mapped.code === 'gui_resume_unsupported' ||
-              mapped.code === 'gui_resume_listing_unavailable')
-          ) {
-            return request.reject(mapped);
-          }
-          return Effect.die(error);
-        },
-      }),
-    ),
+    ).pipe(catchListResumableGuiErrors(request.reject)),
   );
 
   registerApiEndpoint(fastify, runtime, guiEndpoints.resume, (request) =>
@@ -159,31 +79,7 @@ export function registerGuiRoutes(
         from: request.body.from,
         executionId: request.body.executionId,
       }),
-    ).pipe(
-      Effect.catchTags({
-        AgentSessionError: (error) => {
-          const mapped = mapResumeRouteError(error);
-          return mapped ? request.reject(mapped) : Effect.die(error);
-        },
-        GuiResumeError: (error) => {
-          const mapped = mapResumeRouteError(error);
-          return mapped ? request.reject(mapped) : Effect.die(error);
-        },
-        HarnessLaunchBlocked: (blocked) => request.reject(sessionLaunchRejection(blocked)),
-        WorkerSetupError: (error) =>
-          request.reject({
-            code: 'gui_session_unreadable',
-            status: 422,
-            message: `GUI session could not be attached: ${error.reason}.`,
-          }),
-        HarnessAdapterError: (error) =>
-          request.reject({
-            code: 'gui_session_start_failed',
-            status: 500,
-            message: error.message,
-          }),
-      }),
-    ),
+    ).pipe(catchResumeGuiErrors(request.reject)),
   );
 
   // Pure read SSE: never spawns a process or acquires ProcessTokens.
@@ -623,6 +519,36 @@ function requireLiveGuiSession<E>(
   );
 }
 
+function sdkLaunchErrorHandlers<E>(
+  reject: (
+    rejection:
+      | ReturnType<typeof sessionLaunchRejection>
+      | { readonly code: 'gui_session_unreadable'; readonly status: 422; readonly message: string }
+      | {
+          readonly code: 'gui_session_start_failed';
+          readonly status: 500;
+          readonly message: string;
+        },
+  ) => Effect.Effect<never, E>,
+) {
+  return {
+    HarnessLaunchBlocked: (blocked: Parameters<typeof sessionLaunchRejection>[0]) =>
+      reject(sessionLaunchRejection(blocked)),
+    WorkerSetupError: (error: { readonly reason: string }) =>
+      reject({
+        code: 'gui_session_unreadable',
+        status: 422,
+        message: `GUI session could not be attached: ${error.reason}.`,
+      }),
+    HarnessAdapterError: (error: { readonly message: string }) =>
+      reject({
+        code: 'gui_session_start_failed',
+        status: 500,
+        message: error.message,
+      }),
+  };
+}
+
 function catchOpenGuiErrors<E>(
   reject: (rejection: Rejection<typeof guiEndpoints.open>) => Effect.Effect<never, E>,
 ) {
@@ -668,19 +594,7 @@ function catchOpenGuiErrors<E>(
               return Effect.die(error);
           }
         },
-        HarnessLaunchBlocked: (blocked) => reject(sessionLaunchRejection(blocked)),
-        WorkerSetupError: (error) =>
-          reject({
-            code: 'gui_session_unreadable',
-            status: 422,
-            message: `GUI session could not be attached: ${error.reason}.`,
-          }),
-        HarnessAdapterError: (error) =>
-          reject({
-            code: 'gui_session_start_failed',
-            status: 500,
-            message: error.message,
-          }),
+        ...sdkLaunchErrorHandlers(reject),
       }),
     );
 }
@@ -735,19 +649,140 @@ function catchResetGuiErrors<E>(
             status: 500,
             message: error.message,
           }),
-        HarnessLaunchBlocked: (blocked) => reject(sessionLaunchRejection(blocked)),
-        WorkerSetupError: (error) =>
-          reject({
-            code: 'gui_session_unreadable',
-            status: 422,
-            message: `GUI session could not be attached: ${error.reason}.`,
-          }),
-        HarnessAdapterError: (error) =>
-          reject({
-            code: 'gui_session_start_failed',
-            status: 500,
-            message: error.message,
-          }),
+        ...sdkLaunchErrorHandlers(reject),
+      }),
+    );
+}
+
+function catchListResumableGuiErrors<E>(
+  reject: (
+    rejection: Rejection<typeof guiEndpoints.listResumableSessions>,
+  ) => Effect.Effect<never, E>,
+) {
+  return <A, R>(effect: Effect.Effect<A, AgentSessionError | GuiResumeError | DatabaseError, R>) =>
+    effect.pipe(
+      Effect.catchTags({
+        AgentSessionError: (error) => {
+          switch (error.code) {
+            case 'session_not_found':
+            case 'session_not_placed':
+              return reject({
+                code: 'agent_session_not_found',
+                status: 404,
+                message: error.message,
+              });
+            case 'gui_mode_required':
+              return reject({
+                code: 'gui_mode_required',
+                status: 409,
+                message: error.message,
+              });
+            default:
+              return Effect.die(error);
+          }
+        },
+        GuiResumeError: (error) => {
+          switch (error.code) {
+            case 'gui_resume_unsupported':
+              return reject({
+                code: 'gui_resume_unsupported',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_resume_listing_unavailable':
+              return reject({
+                code: 'gui_resume_listing_unavailable',
+                status: 503,
+                message: error.message,
+                data: { reason: error.reason ?? 'store_unreadable' },
+              });
+            default:
+              return Effect.die(error);
+          }
+        },
+      }),
+    );
+}
+
+function catchResumeGuiErrors<E>(
+  reject: (rejection: Rejection<typeof guiEndpoints.resume>) => Effect.Effect<never, E>,
+) {
+  return <A, R>(effect: Effect.Effect<A, OpenGuiSessionError | GuiResumeError, R>) =>
+    effect.pipe(
+      Effect.catchTags({
+        AgentSessionError: (error) => {
+          switch (error.code) {
+            case 'session_not_found':
+            case 'session_not_placed':
+              return reject({
+                code: 'agent_session_not_found',
+                status: 404,
+                message: error.message,
+              });
+            case 'session_deleting':
+              return reject({
+                code: 'agent_session_deleting',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_mode_required':
+              return reject({
+                code: 'gui_mode_required',
+                status: 409,
+                message: error.message,
+              });
+            case 'interaction_changed':
+              return reject({
+                code: 'agent_interaction_changed',
+                status: 409,
+                message: error.message,
+              });
+            default:
+              return Effect.die(error);
+          }
+        },
+        GuiResumeError: (error) => {
+          switch (error.code) {
+            case 'gui_session_busy':
+              return reject({
+                code: 'gui_session_busy',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_action_failed':
+              return reject({
+                code: 'gui_action_failed',
+                status: 500,
+                message: error.message,
+              });
+            case 'gui_resume_unsupported':
+              return reject({
+                code: 'gui_resume_unsupported',
+                status: 409,
+                message: error.message,
+              });
+            case 'gui_resume_listing_unavailable':
+              return reject({
+                code: 'gui_resume_listing_unavailable',
+                status: 503,
+                message: error.message,
+                data: { reason: error.reason ?? 'store_unreadable' },
+              });
+            case 'gui_resume_session_not_found':
+              return reject({
+                code: 'gui_resume_session_not_found',
+                status: 404,
+                message: error.message,
+              });
+            case 'gui_resume_session_in_use':
+              return reject({
+                code: 'gui_resume_session_in_use',
+                status: 409,
+                message: error.message,
+              });
+          }
+        },
+        ...sdkLaunchErrorHandlers(reject),
       }),
     );
 }

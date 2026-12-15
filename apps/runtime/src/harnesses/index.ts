@@ -4,7 +4,8 @@ export {
   type TerminalAdmission,
 } from './observation/service.js';
 export type { AgentObservationView, ObservedTurn, ResumeHint } from './observation/view.js';
-export { HarnessLaunchers, ResumableTargetError } from './launchers.js';
+export { HarnessLaunchers } from './launchers.js';
+export { ResumableTargetError } from './resume.js';
 export {
   HarnessObservationTargets,
   type ActiveExecution,
@@ -33,7 +34,6 @@ export {
 } from './contract.js';
 export {
   asFluidcastWorker,
-  HarnessCapabilitiesCache,
   type ApprovalModeCapability,
   type ApprovalOption,
   type ApprovedPlan,

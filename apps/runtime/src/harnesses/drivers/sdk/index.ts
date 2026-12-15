@@ -1,4 +1,3 @@
-export { HarnessCapabilitiesCache } from './capabilities-cache.js';
 export {
   classifyToolCall,
   classifyToolCategory,
@@ -8,6 +7,7 @@ export {
   type ClassifyToolCallInput,
   type ExtractToolResultDetailInput,
 } from './classifier.js';
+export { ResumableSessionsUnavailableError } from './contract.js';
 export type {
   ApprovalModeCapability,
   ApprovalOption,
@@ -64,13 +64,12 @@ export {
   projectObservationForFluidcast,
 } from './fluidcast-adapter.js';
 export { makeLiveSdkSession, type MakeLiveSdkSessionInput } from './live-session.js';
-export {
-  findOpenFilePaths,
-  isProcessAlive,
-  ResumableSessionsUnavailableError,
-  type OpenPathsProbeResult,
-} from './process-probes.js';
 export { recommendedOptionLabel } from './question-options.js';
+export {
+  buildResumableSummary,
+  requireExternalProbeOk,
+  type ExternalIdsProbeResult,
+} from './resumable-candidates.js';
 export {
   boundedListing,
   boundStart,

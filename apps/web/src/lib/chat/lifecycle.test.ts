@@ -236,7 +236,10 @@ describe('stepLifecycle', () => {
 describe('pane screens', () => {
   test('each phase maps to its screen and header attention', () => {
     assert.equal(paneScreenFor({ phase: 'live', executionId: null }), null);
-    assert.equal(paneScreenFor({ phase: 'resetting', executionId: 'exec-1' }), null);
+    assert.equal(
+      paneScreenFor({ phase: 'resetting', intent: 'reset', executionId: 'exec-1' }),
+      null,
+    );
     assert.equal(paneScreenFor({ phase: 'connecting', executionId: null }), 'blank');
     assert.equal(paneScreenAttention('starting'), 'working');
     assert.equal(paneScreenAttention('relaunching'), 'working');
@@ -248,5 +251,69 @@ describe('pane screens', () => {
   test('fluidcast_failed shows the voice screen only when returning to the Chat UI', () => {
     assert.equal(fluidcastFailedScreen('gui'), 'voice');
     assert.equal(fluidcastFailedScreen('terminal'), 'terminal');
+  });
+
+  test('routes resume through resetting, suppresses streamEnded mid-switch, and transitions cleanly on success or failure', () => {
+    const from = { generation: 1, fluidcastSessionId: null, processIncarnation: null };
+    const started = stepLifecycle(
+      { phase: 'live', executionId: 'exec-1' },
+      { type: 'resume', token: 'tok-1', from },
+      100,
+    );
+    assert.deepEqual(started.state, {
+      phase: 'resetting',
+      intent: 'resume',
+      executionId: 'exec-1',
+    });
+    assert.deepEqual(started.effects, [
+      { type: 'cancelRetry' },
+      { type: 'resume', token: 'tok-1', from, executionId: 'exec-1' },
+    ]);
+
+    // Stream ending mid-resume stays in resetting without flashing reconnecting
+    const midEnd = stepLifecycle(
+      started.state,
+      { type: 'streamEnded', end: { kind: 'transport' } },
+      200,
+    );
+    assert.deepEqual(midEnd.state, {
+      phase: 'resetting',
+      intent: 'resume',
+      executionId: 'exec-1',
+    });
+    assert.deepEqual(midEnd.effects, []);
+
+    // Success clears outbox/draft, disconnects old stream, and connects to new execution
+    const ok = stepLifecycle(started.state, { type: 'resetSucceeded', executionId: 'exec-2' }, 300);
+    assert.deepEqual(ok.state, { phase: 'starting', relaunching: false, executionId: 'exec-2' });
+    assert.deepEqual(ok.effects, [
+      { type: 'clearForReset' },
+      { type: 'disconnect' },
+      { type: 'connect' },
+    ]);
+
+    // Refusal returns to live cleanly
+    const refused = stepLifecycle(
+      started.state,
+      { type: 'resetFailed', failure: { kind: 'refused' } },
+      300,
+    );
+    assert.deepEqual(refused.state, { phase: 'live', executionId: 'exec-1' });
+
+    // Start failure after teardown transitions honestly to faulted
+    const faulted = stepLifecycle(
+      started.state,
+      {
+        type: 'resetFailed',
+        failure: { kind: 'start_failed', code: 'gui_session_start_failed', diagnostic: 'boom' },
+      },
+      300,
+    );
+    assert.deepEqual(faulted.state, {
+      phase: 'faulted',
+      code: 'gui_session_start_failed',
+      diagnostic: 'boom',
+      executionId: null,
+    });
   });
 });

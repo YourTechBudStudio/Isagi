@@ -18,6 +18,8 @@
  *   a first open that never landed starts again as a plain start.
  */
 
+import type { AgentSessionInteractionOrigin } from '@isagi/shared/contracts';
+
 export type GuiExecutionState = 'live' | 'inactive' | 'faulted';
 
 export interface GuiProjection {
@@ -36,8 +38,12 @@ export type GuiLifecycle =
   /** Connecting to a session the runtime reports live; nothing to show until its `Snapshot`. */
   | { readonly phase: 'connecting'; readonly executionId: string | null }
   | { readonly phase: 'live'; readonly executionId: string | null }
-  /** `POST .../gui/reset` in flight; current transcript and composer stay intact until confirmed. */
-  | { readonly phase: 'resetting'; readonly executionId: string | null }
+  /** `POST .../gui/reset` or `.../gui/resume` in flight; current transcript and composer stay intact until confirmed. */
+  | {
+      readonly phase: 'resetting';
+      readonly intent: 'reset' | 'resume';
+      readonly executionId: string | null;
+    }
   | {
       readonly phase: 'reconnecting';
       readonly attempt: number;
@@ -55,6 +61,12 @@ export type GuiLifecycle =
 export type GuiLifecycleEffect =
   | { readonly type: 'open'; readonly relaunchFaulted: boolean }
   | { readonly type: 'reset'; readonly executionId: string | null }
+  | {
+      readonly type: 'resume';
+      readonly token: string;
+      readonly from: AgentSessionInteractionOrigin;
+      readonly executionId: string | null;
+    }
   | { readonly type: 'clearForReset' }
   | { readonly type: 'connect' }
   | { readonly type: 'disconnect' }
@@ -91,6 +103,11 @@ export type GuiLifecycleEvent =
   | { readonly type: 'retryNow' }
   | { readonly type: 'reconnect' }
   | { readonly type: 'reset' }
+  | {
+      readonly type: 'resume';
+      readonly token: string;
+      readonly from: AgentSessionInteractionOrigin;
+    }
   | { readonly type: 'resetSucceeded'; readonly executionId: string }
   | { readonly type: 'resetFailed'; readonly failure: ResetFailure };
 
@@ -271,8 +288,22 @@ export function stepLifecycle(
     case 'reset':
       if (state.phase !== 'live') return stay(state);
       return {
-        state: { phase: 'resetting', executionId: state.executionId },
+        state: { phase: 'resetting', intent: 'reset', executionId: state.executionId },
         effects: [{ type: 'cancelRetry' }, { type: 'reset', executionId: state.executionId }],
+      };
+    case 'resume':
+      if (state.phase !== 'live') return stay(state);
+      return {
+        state: { phase: 'resetting', intent: 'resume', executionId: state.executionId },
+        effects: [
+          { type: 'cancelRetry' },
+          {
+            type: 'resume',
+            token: event.token,
+            from: event.from,
+            executionId: state.executionId,
+          },
+        ],
       };
     case 'resetSucceeded':
       if (state.phase !== 'resetting') return stay(state);

@@ -27,7 +27,6 @@ import type { ApprovalModeId } from '@isagi/shared/contracts';
 import {
   boundedListing,
   commandRejectionEvents,
-  normalizeSkills,
   type DriverCapabilities,
   type InteractionResponse,
   type LiveSdkSessionSource,
@@ -479,6 +478,14 @@ export const claudeWorkerSource = (
         models: models.length > 0 ? models : capabilities.models,
         updatedAt: new Date().toISOString(),
       };
+      const defaultModel = capabilities.models[0];
+      if (settings.model === null && defaultModel !== undefined) {
+        settings = {
+          ...settings,
+          model: defaultModel.id,
+          effort: settings.effort ?? defaultModel.defaultEffort ?? null,
+        };
+      }
       const context: SessionContextUsage | null =
         contextRaw !== null ? mapClaudeContextUsage(contextRaw) : null;
       return { capabilities, settings, context };
@@ -492,9 +499,7 @@ export const claudeWorkerSource = (
           try: () => handle.supportedCommands!(),
           catch: (error) => error,
         });
-        return normalizeSkills(
-          commandsRaw.flatMap((cmd) => (cmd.builtin === true ? [] : [claudeSkillOf(cmd)])),
-        );
+        return commandsRaw.flatMap((cmd) => (cmd.builtin === true ? [] : [claudeSkillOf(cmd)]));
       }),
       (error) =>
         Effect.logWarning('Claude SDK worker skills unavailable').pipe(
@@ -624,12 +629,21 @@ export const claudeWorkerSource = (
 
                   if (frame.type === 'system' && frame.subtype === 'init') {
                     currentSessionId = frame.session_id;
+                    const initModel =
+                      typeof raw['model'] === 'string' && raw['model'].length > 0
+                        ? raw['model']
+                        : null;
                     const mode = claudeApprovalModeFromNative(
                       typeof raw['permissionMode'] === 'string' ? raw['permissionMode'] : undefined,
                     );
+                    let settingsChanged = false;
+                    if (initModel !== null && settings.model === null) {
+                      settings = { ...settings, model: initModel };
+                      settingsChanged = true;
+                    }
                     if (mode === 'plan') {
                       settings = { ...settings, plan: true, pendingPlan: null };
-                      extra.push({ _tag: 'SettingsChanged', settings });
+                      settingsChanged = true;
                     } else if (mode !== null) {
                       heldApprovalMode = mode;
                       settings = {
@@ -639,6 +653,9 @@ export const claudeWorkerSource = (
                         plan: false,
                         pendingPlan: null,
                       };
+                      settingsChanged = true;
+                    }
+                    if (settingsChanged) {
                       extra.push({ _tag: 'SettingsChanged', settings });
                     }
                   }

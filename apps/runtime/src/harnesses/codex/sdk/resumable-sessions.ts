@@ -6,6 +6,11 @@ import Database from 'better-sqlite3';
 import { Effect } from 'effect';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
+import {
+  findOpenFilePaths,
+  isProcessAlive,
+  type OpenPathsProbeResult,
+} from '../../../platform/process/index.js';
 import { canonicalizePathQuiet } from '../../canonical-path.js';
 import type {
   ListResumableSessionsContext,
@@ -13,11 +18,13 @@ import type {
   ResumableSessionSummary,
 } from '../../contract.js';
 import {
-  findOpenFilePaths,
-  isProcessAlive,
+  buildResumableSummary,
+  requireExternalProbeOk,
   ResumableSessionsUnavailableError,
-  type OpenPathsProbeResult,
+  type ExternalIdsProbeResult,
 } from '../../drivers/sdk/index.js';
+
+export type CodexExternalProbeResult = ExternalIdsProbeResult;
 
 function codexHomeDir(environment: NodeJS.ProcessEnv): string {
   const configured = environment.CODEX_HOME?.trim();
@@ -35,10 +42,6 @@ interface CodexThreadRow {
   readonly git_branch: string | null;
   readonly updated_ms: number | null;
 }
-
-export type CodexExternalProbeResult =
-  | { readonly ok: true; readonly active: ReadonlySet<string> }
-  | { readonly ok: false; readonly diagnostic: string };
 
 function readDaemonLoadedThreads(
   codexHome: string,
@@ -204,38 +207,27 @@ export const listCodexResumableSessions = (
       codexHome,
       rows.map((row) => row.id),
     );
-    if (!probe.ok) {
-      yield* Effect.logWarning('Codex external thread lock probe failed').pipe(
-        Effect.annotateLogs({ diagnostic: probe.diagnostic }),
-      );
-      return yield* new ResumableSessionsUnavailableError({
-        reason: 'probe_failed',
-        diagnostic: probe.diagnostic,
-      });
-    }
+    const activeIds = yield* requireExternalProbeOk('codex', probe);
 
     return rows
       .filter((row) => typeof row.id === 'string' && row.id.length > 0)
       .map((row): ResumableSessionSummary => {
-        const title =
-          row.name?.trim() ||
-          row.title?.trim() ||
-          row.preview?.trim() ||
-          row.first_user_message?.trim() ||
-          'Untitled thread';
-        const previewText = row.preview?.trim() || row.first_user_message?.trim();
-        const preview = previewText && previewText !== title ? previewText : undefined;
         const updatedAt =
           typeof row.updated_ms === 'number' && Number.isFinite(row.updated_ms)
             ? new Date(row.updated_ms).toISOString()
             : new Date(0).toISOString();
-        return {
+        return buildResumableSummary({
           id: row.id,
-          title,
-          ...(preview ? { preview } : {}),
-          ...(row.git_branch ? { gitBranch: row.git_branch } : {}),
+          title:
+            row.name?.trim() ||
+            row.title?.trim() ||
+            row.preview?.trim() ||
+            row.first_user_message?.trim() ||
+            'Untitled thread',
+          preview: row.preview?.trim() || row.first_user_message?.trim(),
+          gitBranch: row.git_branch,
           updatedAt,
-          activeExternally: probe.active.has(row.id),
-        };
+          activeExternally: activeIds.has(row.id),
+        });
       });
   });

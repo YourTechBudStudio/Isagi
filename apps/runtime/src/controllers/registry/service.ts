@@ -65,7 +65,6 @@ export interface StartSdkExecutionInput {
   readonly agentSessionId: number;
   readonly session: ObservedSession;
   readonly resume: LaunchablePlan;
-  readonly explicitResume?: boolean | undefined;
   readonly options?: HarnessLaunchOptions | undefined;
   readonly approvalMode?: ApprovalModeId | null | undefined;
 }
@@ -232,7 +231,6 @@ export const makeControllerRegistry = (
                   session: input.session,
                   executionId,
                   resume: input.resume,
-                  ...(input.explicitResume === true ? { explicitResume: true } : {}),
                   environment,
                   initialSettings: {
                     ...(input.options?.model !== undefined ? { model: input.options.model } : {}),

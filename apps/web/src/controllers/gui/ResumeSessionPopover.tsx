@@ -1,12 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import type { ResumableGuiSessionWire } from '@isagi/shared/contracts';
 
 import { composerCopy } from '../../copy/index.js';
+import type { ResumeActionResult } from './session-driver.js';
 
-export type ResumeActionResult<T = void> =
-  | { readonly ok: true; readonly data: T }
-  | { readonly ok: false; readonly code: string | null; readonly diagnostic: string };
+export type { ResumeActionResult };
 
 export interface ResumeSessionPopoverProps {
   readonly harnessName: string;
@@ -39,6 +38,8 @@ export function ResumeSessionPopover({
   onClose,
 }: ResumeSessionPopoverProps) {
   const copy = composerCopy.resume;
+  const idPrefix = useId();
+  const listboxId = `${idPrefix}-list`;
   const popRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
@@ -81,7 +82,8 @@ export function ResumeSessionPopover({
   }, [busy, loadSessions]);
 
   useEffect(() => {
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (resumingToken !== null) return;
       if (!popRef.current?.contains(event.target as Node)) {
         onClose();
       }
@@ -90,16 +92,16 @@ export function ResumeSessionPopover({
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        if (resumingToken === null) onClose();
       }
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [onClose]);
+  }, [onClose, resumingToken]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -113,6 +115,13 @@ export function ResumeSessionPopover({
   }, [sessions, query]);
 
   const clampedIndex = filtered.length === 0 ? -1 : Math.min(selectedIndex, filtered.length - 1);
+  const activeOptionId = clampedIndex >= 0 ? `${idPrefix}-opt-${clampedIndex}` : undefined;
+
+  useEffect(() => {
+    if (!activeOptionId) return;
+    const activeEl = document.getElementById(activeOptionId);
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeOptionId]);
 
   const pick = async (token: string) => {
     if (resumingToken !== null || busy) return;
@@ -160,6 +169,10 @@ export function ResumeSessionPopover({
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-expanded={true}
+            aria-controls={listboxId}
+            aria-activedescendant={activeOptionId}
             value={query}
             disabled={resumingToken !== null}
             placeholder={copy.searchPlaceholder(harnessName)}
@@ -218,7 +231,7 @@ export function ResumeSessionPopover({
             <span>{copy.sectionHeading}</span>
             <span>{filtered.length}</span>
           </div>
-          <div className="resume-pop-list" role="listbox" aria-label={copy.label}>
+          <div id={listboxId} className="resume-pop-list" role="listbox" aria-label={copy.label}>
             {filtered.map((item, index) => {
               const selected = index === clampedIndex;
               const metaParts = [
@@ -228,6 +241,7 @@ export function ResumeSessionPopover({
               return (
                 <button
                   key={item.token}
+                  id={`${idPrefix}-opt-${index}`}
                   type="button"
                   role="option"
                   aria-selected={selected}
