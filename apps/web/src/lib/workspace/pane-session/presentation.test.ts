@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { ptyCopy } from '../../../copy/index.js';
-import { paneReconnectLabel, paneViewDimmed, paneViewErrored } from './presentation.js';
+import {
+  liveSessionStatusLabel,
+  NO_EXIT,
+  paneReconnectLabel,
+  paneStatusLabel,
+  paneViewDimmed,
+  paneViewErrored,
+} from './presentation.js';
 import type { PaneView, PtyPaneSession } from './view.js';
 
 type Detached = Extract<PaneView, { kind: 'detached' }>;
@@ -13,9 +20,12 @@ const detached = (reason: Detached['reason'], rejoinFailed = false): Detached =>
   rejoinFailed,
 });
 
-// Only `kind` and `status` matter to these rules.
-const session = (kind: PtyPaneSession['kind'], status: PtyPaneSession['status']) =>
-  ({ kind, status }) as PtyPaneSession;
+// Only `kind`, `status`, and `statusReason` matter to these rules.
+const session = (
+  kind: PtyPaneSession['kind'],
+  status: PtyPaneSession['status'],
+  statusReason: PtyPaneSession['statusReason'] = null,
+) => ({ kind, status, statusReason }) as PtyPaneSession;
 
 describe('paneReconnectLabel', () => {
   const cases: ReadonlyArray<{
@@ -94,4 +104,30 @@ describe('pane framing', () => {
       assert.equal(paneViewErrored(c.view), c.errored);
     });
   }
+});
+
+describe('liveSessionStatusLabel and paneStatusLabel', () => {
+  it('omits routine running status when there is no statusReason', () => {
+    assert.equal(liveSessionStatusLabel('running', null, NO_EXIT), '');
+    assert.equal(
+      paneStatusLabel({ kind: 'live' }, session('agent_session', 'running'), false, NO_EXIT),
+      '',
+    );
+  });
+
+  it('preserves attaching, starting, exited, and failure statuses', () => {
+    assert.equal(
+      paneStatusLabel({ kind: 'live' }, session('agent_session', 'running'), true, NO_EXIT),
+      ptyCopy.attaching,
+    );
+    assert.equal(liveSessionStatusLabel('starting', null, NO_EXIT), 'Starting');
+    assert.equal(
+      liveSessionStatusLabel('failed', 'agent_worker_failed', NO_EXIT),
+      'Worker stopped',
+    );
+    assert.equal(
+      liveSessionStatusLabel('exited', null, { exitCode: 1, signal: null }),
+      'Exited with code 1',
+    );
+  });
 });

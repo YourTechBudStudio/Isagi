@@ -4,8 +4,8 @@
  */
 
 /**
- * At or below this width the pane takes its compact layout (pane action cluster lifted clear of
- * the composer deck, compact plan reader/strip, tighter empty stage).
+ * At or below this width the pane takes its compact layout (stacked composer, compact plan
+ * reader/strip, tighter empty stage).
  */
 export const narrowPaneWidth = 540;
 

@@ -293,7 +293,7 @@ export function GuiController({
           ? chatScreenCopy.reconnecting.status
           : shown === 'faulted'
             ? chatScreenCopy.faulted.status
-            : (chatSession?.capabilities.protocolLabel ?? '');
+            : '';
 
   const switchToTerminal = () => {
     setScreenPending('terminal');

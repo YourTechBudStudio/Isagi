@@ -135,7 +135,7 @@ export function WorkspacePage() {
         return;
       }
       // The shortcut has no affordance of its own, so it reports through the
-      // target pane's action cluster, which pins visible while a delete runs.
+      // target pane's action cluster, which pins to full opacity while a delete runs.
       // That needs the pane id up front; when nothing is stored the command
       // still resolves its own target, it just runs without the local indicator.
       const activePaneId = activePaneBySurfaceId[activeSurface.id];

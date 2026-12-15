@@ -146,7 +146,7 @@ export function WorkbenchDrawer() {
           // `outline-none` is paired with a focus-visible ring, never left
           // bare: a keyboard handoff has to be visible. Pointer interaction
           // inside the drawer shows nothing.
-          className="absolute top-0 right-0 bottom-0 z-20 flex flex-col border-l border-line/24 bg-canvas/85 shadow-lift outline-none backdrop-blur-lg focus-visible:ring-1 focus-visible:ring-blue/40 focus-visible:ring-inset"
+          className="absolute top-0 right-0 bottom-0 z-20 flex flex-col border-l border-line/24 bg-canvas/85 shadow-lift outline-none backdrop-blur-lg [-webkit-app-region:no-drag] focus-visible:ring-1 focus-visible:ring-blue/40 focus-visible:ring-inset"
         >
           <div
             onPointerDown={startResize}

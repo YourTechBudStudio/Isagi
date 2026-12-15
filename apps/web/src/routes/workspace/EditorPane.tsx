@@ -162,34 +162,35 @@ export function EditorPane({
 
   const errored = view.kind === 'settled' && view.reason.kind !== 'unknown';
   const locked = actions?.locked ?? false;
-  // Once the probe has settled ready *and* the document has actually painted,
-  // the workbench owns the pane outright and Isagi's header is done: it is not
-  // hidden pending a gesture, it is gone. Three things still pin it — a
-  // request-local failure, a refused replacement, and a running delete — none of
-  // which the user should have to go looking for.
-  //
-  // There is deliberately no reveal trigger. Hover and focus both made the
-  // header flicker in and out while the user was working, which is noise rather
-  // than an affordance, and focus was worse than noise: the only focusable thing
-  // in this pane is the workbench, so it fired at exactly the wrong moment.
-  // Right-click inside a live workbench belongs to VS Code, and `PaneActionCluster`
-  // — a sibling of this header, not a child — keeps split and delete reachable.
-  const workbenchOwnsPane =
-    view.kind === 'ready' && frameLoaded && notice === null && banner === null && !locked;
+  const statusLabel =
+    view.kind === 'ready' && frameLoaded
+      ? ''
+      : view.kind === 'settled'
+        ? editorSettledStatusLabel(view.reason)
+        : editorPaneStatusCopy[view.kind];
 
   const header = (
-    <div className="flex min-h-9 items-center gap-2 border-b border-line/15 px-3 py-2">
+    <div className="flex min-h-9 items-center gap-1 border-b border-line/15 px-1.5 py-1 @[220px]:gap-2 @[220px]:pr-2 @[220px]:pl-3">
       <ToolIconTile tool="code_server" />
-      <span className="truncate font-mono text-[11.5px] text-fg-muted">{title}</span>
-      <span
-        className={`ml-auto truncate font-mono text-[10.5px] ${
-          errored ? 'text-error' : view.kind === 'ready' ? 'text-waiting' : 'text-fg-subtle'
-        }`}
-      >
-        {view.kind === 'settled'
-          ? editorSettledStatusLabel(view.reason)
-          : editorPaneStatusCopy[view.kind]}
-      </span>
+      <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-muted">{title}</span>
+      {statusLabel ? (
+        <span
+          className={`truncate font-mono text-[10.5px] ${
+            errored ? 'text-error' : view.kind === 'ready' ? 'text-waiting' : 'text-fg-subtle'
+          }`}
+        >
+          {statusLabel}
+        </span>
+      ) : null}
+      {actions ? (
+        <PaneActionCluster
+          onSplitRight={actions.onSplitRight}
+          onSplitDown={actions.onSplitDown}
+          onDelete={() => actions.onDelete('pane')}
+          disabled={locked}
+          deletePending={actions.clusterDeletePending}
+        />
+      ) : null}
     </div>
   );
 
@@ -234,11 +235,11 @@ export function EditorPane({
       aria-label={title}
       tabIndex={-1}
       onPointerDown={locked ? undefined : onFocus}
-      className={`group relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 backdrop-blur-sm transition-colors duration-ui ease-expo ${
+      className={`@container group relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 backdrop-blur-sm transition-colors duration-ui ease-expo ${
         errored ? 'border-error/35' : focused ? 'border-blue/40' : 'border-line/20'
       }`}
     >
-      {workbenchOwnsPane ? null : withPaneMenu(header)}
+      {withPaneMenu(header)}
 
       {notice ? (
         <p className="border-b border-error/16 bg-error/5 px-3 py-1.5 font-mono text-[10.5px] leading-relaxed text-error">
@@ -311,16 +312,6 @@ export function EditorPane({
           </div>,
         )
       )}
-
-      {actions ? (
-        <PaneActionCluster
-          onSplitRight={actions.onSplitRight}
-          onSplitDown={actions.onSplitDown}
-          onDelete={() => actions.onDelete('pane')}
-          disabled={locked}
-          deletePending={actions.clusterDeletePending}
-        />
-      ) : null}
     </section>
   );
 }

@@ -7,9 +7,9 @@ import type { WithPaneMenu } from './usePaneMenu.js';
 
 /**
  * The chrome every PTY-style pane shares, whatever its body holds: the section root and its focus
- * border, the header (tool tile with its corner attention badge, title, status label) inside the pane menu, an optional
- * notice bar, and the floating action cluster. One implementation, so a terminal pane and a
- * Fluidcast pane cannot drift.
+ * border, the header (tool tile with its corner attention badge, title, optional non-routine status
+ * label, and the docked action cluster) inside the pane menu, and an optional notice bar. One
+ * implementation, so a terminal pane, Chat UI pane, and Fluidcast pane cannot drift.
  */
 export function PaneFrame({
   sectionRef,
@@ -43,7 +43,7 @@ export function PaneFrame({
   readonly locked: boolean;
   readonly onFocus: () => void;
   readonly withPaneMenu: WithPaneMenu;
-  /** The pane's `PaneActionCluster`, floated lower-right; omitted when the pane offers none. */
+  /** The pane's `PaneActionCluster`, docked in the header; omitted when the pane offers none. */
   readonly cluster: ReactNode;
   /**
    * Extra classes and `data-*` state for the section root: the Chat UI scopes its component styles
@@ -63,12 +63,12 @@ export function PaneFrame({
       // Promoting a pane that is being deleted would retarget Cmd+W and the
       // active-pane commands at it. The pane body keeps its own focus either way.
       onPointerDown={locked ? undefined : onFocus}
-      className={`group relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 backdrop-blur-sm transition-colors duration-ui ease-expo ${
+      className={`@container group relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 backdrop-blur-sm transition-colors duration-ui ease-expo ${
         errored ? 'border-error/35' : focused ? 'border-blue/40' : 'border-line/20'
       } ${dimmed ? 'bg-elevated/38' : ''} ${rootClassName}`}
     >
       {withPaneMenu(
-        <div className="flex min-h-9 items-center gap-2 border-b border-line/15 px-3 py-2">
+        <div className="flex min-h-9 items-center gap-1 border-b border-line/15 px-1.5 py-1 @[220px]:gap-2 @[220px]:pr-2 @[220px]:pl-3">
           <IconStack
             size="tile"
             items={tool ? [{ id: 0, tool }] : []}
@@ -76,10 +76,13 @@ export function PaneFrame({
             showAttentionBadge
             animated={false}
           />
-          <span className="truncate font-mono text-[11.5px] text-fg-muted">{title}</span>
-          <span className="ml-auto truncate font-mono text-[10.5px] text-fg-subtle">
-            {statusLabel}
+          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-muted">
+            {title}
           </span>
+          {statusLabel ? (
+            <span className="truncate font-mono text-[10.5px] text-fg-subtle">{statusLabel}</span>
+          ) : null}
+          {cluster}
         </div>,
       )}
       {notice ? (
@@ -88,7 +91,6 @@ export function PaneFrame({
         </div>
       ) : null}
       {children}
-      {cluster}
     </section>
   );
 }

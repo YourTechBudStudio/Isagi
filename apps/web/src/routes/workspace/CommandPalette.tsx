@@ -756,7 +756,7 @@ export function CommandPalette() {
               closeCurrentPalette();
             }
           }}
-          className="fixed inset-0 z-50 flex justify-center bg-scrim/45 px-4 pt-[14vh] backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex justify-center bg-scrim/45 px-4 pt-[14vh] backdrop-blur-sm [-webkit-app-region:no-drag]"
         >
           {/* No `layout` here: it animates every height change (drilling paths,
               filtering commands) on the expo curve and scale-distorts the
