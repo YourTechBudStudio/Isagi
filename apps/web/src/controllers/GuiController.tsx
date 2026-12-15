@@ -60,7 +60,7 @@ export type GuiAgentSession = AgentSessionMetadata & {
   readonly interaction: Extract<AgentSessionMetadata['interaction'], { readonly mode: 'gui' }>;
 };
 
-/** At or below this width the pane takes its narrow layout (cluster lifted clear of the deck). */
+/** At or below this width the pane takes its narrow layout (stacked composer and sidebar sheet). */
 const narrowPaneWidth = 540;
 
 function useLiveSweep(agentSessionId: number, chat: ChatState): number {
@@ -287,7 +287,7 @@ export function GuiController({
           ? chatScreenCopy.reconnecting.status
           : shown === 'faulted'
             ? chatScreenCopy.faulted.status
-            : (chatSession?.capabilities.protocolLabel ?? '');
+            : '';
 
   const switchToTerminal = () => {
     setScreenPending('terminal');

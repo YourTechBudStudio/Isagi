@@ -88,6 +88,22 @@ export function paneReconnectLabel(
     : ptyCopy.detached.action.reconnect;
 }
 
+/**
+ * The header status label for a live session: omits the routine `running` state because the pane
+ * header's attention badge already carries live state, while preserving failures, exits, and
+ * startup transitions.
+ */
+export function liveSessionStatusLabel(
+  status: PtyPaneSession['status'],
+  statusReason: PtyPaneSession['statusReason'],
+  exit: ExitInfo,
+): string {
+  if (status === 'running' && statusReason === null) {
+    return '';
+  }
+  return ptyCopy.sessionStatus(status, statusReason, exit);
+}
+
 /** The compact, right-aligned header status for a pane. */
 export function paneStatusLabel(
   view: PaneView,
@@ -126,7 +142,7 @@ export function paneStatusLabel(
         return ptyCopy.attaching;
       }
       return session
-        ? ptyCopy.sessionStatus(session.status, session.statusReason, exit)
+        ? liveSessionStatusLabel(session.status, session.statusReason, exit)
         : ptyCopy.noSession;
   }
 }

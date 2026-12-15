@@ -4,21 +4,20 @@ import type { ReactNode } from 'react';
 import { Tooltip } from './Tooltip.js';
 
 /**
- * Quiet pane action affordances: a bottom-right cluster that stays out of the
- * work surface until the pane is hovered or focused. Callers keep ownership of
- * focus and command dispatch; this component is only chrome.
+ * Quiet pane action affordances docked in the pane header: low-contrast at rest
+ * and full contrast when the pane is hovered or focused. Callers keep ownership
+ * of focus and command dispatch; this component is only chrome.
  *
- * While `deletePending` is set the cluster becomes the pane's action surface: it
- * pins visible regardless of hover (otherwise moving the mouse away would take
- * the only running indicator off screen), every button goes inert, and the same
- * sweep the command palette uses runs along the bottom edge in the danger tone.
- * That also gives `Cmd+W` — which has no affordance of its own — somewhere
- * visible to report from.
+ * While `deletePending` is set the cluster pins to full opacity, every button
+ * goes inert, and the same sweep the command palette uses runs along the bottom
+ * edge in the danger tone. That also gives `Cmd+W` — which has no affordance of
+ * its own — somewhere visible to report from.
  *
  * A pane may add `leadingActions` before the split buttons (an agent pane's
  * GUI ↔ TUI switch and its Fluidcast toggle). `pressed` lights one; while any is
- * `pending` the cluster pins visible, goes inert and sweeps in the neutral tone, as
- * for a delete, and the pending button stays lit while the others recede.
+ * `pending` the cluster pins to full opacity, goes inert and sweeps in the
+ * neutral tone, as for a delete, and the pending button stays lit while the
+ * others recede.
  */
 export interface PaneLeadingAction {
   readonly label: string;
@@ -54,8 +53,8 @@ export function PaneActionCluster({
   return (
     <div
       data-pane-action-cluster
-      className={`absolute right-2 bottom-2 z-10 flex items-center gap-1 overflow-hidden rounded-sm border border-line/20 bg-elevated/70 p-1 shadow-soft backdrop-blur-sm transition duration-micro ease-expo group-focus-within:opacity-100 group-hover:opacity-100 focus-within:opacity-100 ${
-        pinned ? 'opacity-100' : 'opacity-0'
+      className={`relative flex flex-none items-center gap-px overflow-hidden rounded-sm py-0.5 transition-opacity duration-micro ease-expo group-focus-within:opacity-100 group-hover:opacity-100 focus-within:opacity-100 @[220px]:gap-0.5 ${
+        pinned ? 'opacity-100' : 'opacity-70'
       } ${className}`}
     >
       {leadingActions.map((action) => (
@@ -70,6 +69,9 @@ export function PaneActionCluster({
           {action.icon}
         </PaneActionButton>
       ))}
+      {leadingActions.length > 0 && (
+        <span aria-hidden className="mx-1 hidden h-3.5 w-px bg-line/30 @[220px]:block" />
+      )}
       <PaneActionButton label="Split pane right" disabled={inert} onClick={onSplitRight}>
         <PanelRight size={13} />
       </PaneActionButton>
@@ -115,14 +117,14 @@ function PaneActionButton({
   children: ReactNode;
 }) {
   return (
-    <Tooltip label={label} side="left">
+    <Tooltip label={label} side="bottom">
       <button
         type="button"
         aria-label={label}
         aria-pressed={pressed}
         disabled={disabled}
         onClick={onClick}
-        className={`grid size-6 place-items-center rounded-sm border ${
+        className={`grid size-5 place-items-center rounded-sm border @[220px]:size-6 ${
           pressed ? 'border-blue/30 bg-blue/10 text-blue' : 'border-transparent text-fg-subtle'
         } transition duration-micro ease-expo focus-visible:opacity-100 disabled:cursor-default ${
           danger

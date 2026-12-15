@@ -12,9 +12,9 @@ import { WorkbenchDrawer } from './WorkbenchDrawer.js';
 import { WorkflowBarContainer } from './WorkflowBarContainer.js';
 
 /**
- * The work area — everything right of the Rail: the canvas (hero), the floating
- * action bar, and the on-demand workbench drawer. The status strip sits under the
- * Rail and this area together, as `WorkspacePage`'s Global Status Bar.
+ * The work area — everything right of the Rail: the slim workspace top bar, the
+ * canvas (hero), and the on-demand workbench drawer. The status strip sits under
+ * the Rail and this area together, as `WorkspacePage`'s Global Status Bar.
  *
  * Zen mode shares one `layoutId` between the in-slot canvas and a fixed
  * fullscreen canvas, so toggling zen makes the canvas **expand out of its slot
@@ -27,6 +27,7 @@ export function WorkArea() {
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {!zen && <ActionBar />}
       {!zen && (
         <motion.div layoutId="zen-canvas" transition={zenTransition} className="min-h-0 flex-1 p-3">
           <Canvas />
@@ -34,7 +35,6 @@ export function WorkArea() {
       )}
 
       {error && !zen && <RuntimeErrorBanner error={error} />}
-      <ActionBar />
       {!zen && <WorkflowBarContainer />}
       <WorkbenchDrawer />
 
@@ -54,7 +54,7 @@ export function WorkArea() {
 
 function RuntimeErrorBanner({ error }: { error: string }) {
   return (
-    <div className="pointer-events-none absolute top-3 left-1/2 z-20 max-w-[min(42rem,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-error/28 bg-canvas/88 px-3.5 py-2 font-mono text-[11.5px] text-error shadow-soft backdrop-blur-md">
+    <div className="pointer-events-none absolute top-12 left-1/2 z-20 max-w-[min(42rem,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-error/28 bg-canvas/88 px-3.5 py-2 font-mono text-[11.5px] text-error shadow-soft backdrop-blur-md">
       {workAreaCopy.runtimeRefreshFailed(error)}
     </div>
   );

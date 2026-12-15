@@ -1920,15 +1920,6 @@
   margin-top: 2px;
 }
 
-/* The real PaneActionCluster sits bottom-right; in a narrow chat pane it lifts clear of the composer deck. */
-.gui-pane[data-narrow='true'] [data-pane-action-cluster] {
-  bottom: 122px;
-  right: 12px;
-}
-/* With the inline sidebar open, the cluster lifts clear of the sub-agent reply field. */
-.gui-pane[data-narrow='false']:has(.pane-split[data-side='open']) [data-pane-action-cluster] {
-  bottom: 64px;
-}
 .gui-pane .pa-toast {
   bottom: 44px;
   right: 10px;
