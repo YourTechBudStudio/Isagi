@@ -520,9 +520,9 @@ function SurfaceRow({
  * One line: a fixed-width left slot holds a quiet container icon (`GitBranch`
  * for Git projects, `Folder` for folder projects) so worktrees read distinctly
  * from the `IconStack` tool tiles on surface rows and stay visually stable
- * across collapse and expand. When collapsed and non-idle, the icon wears the
- * corner `AttentionDot` badge with a geometric cutout; when expanded, the
- * child surface rows below carry their own attention badges instead.
+ * across collapse and expand. Whenever the worktree is non-idle — whether
+ * collapsed or active — the icon wears the corner `AttentionDot` badge with a
+ * geometric cutout.
  */
 export function WorktreeRowBody({
   projectKind,
@@ -534,7 +534,7 @@ export function WorktreeRowBody({
   active: boolean;
 }) {
   const Icon = projectKind === 'folder' ? Folder : GitBranch;
-  const badged = !active && worktree.attention !== 'idle';
+  const badged = worktree.attention !== 'idle';
 
   return (
     <div className="flex w-full items-center gap-2.5 px-2.5 py-2">

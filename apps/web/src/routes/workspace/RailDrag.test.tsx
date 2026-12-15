@@ -87,9 +87,19 @@ describe('drag preview bodies', () => {
     assert.match(markup, /mask-image:radial-gradient/);
   });
 
-  it('keeps the container icon and hides the worktree corner badge while expanded', () => {
+  it('keeps the container icon and corner attention badge while active and non-idle', () => {
     const markup = renderToStaticMarkup(
       <WorktreeRowBody projectKind="git" worktree={{ ...worktree, attention: 'working' }} active />,
+    );
+
+    assert.match(markup, /data-worktree-icon="git"/);
+    assert.match(markup, /data-attention-badge="working"/);
+    assert.match(markup, /mask-image:radial-gradient/);
+  });
+
+  it('hides the worktree corner badge when active and idle', () => {
+    const markup = renderToStaticMarkup(
+      <WorktreeRowBody projectKind="git" worktree={{ ...worktree, attention: 'idle' }} active />,
     );
 
     assert.match(markup, /data-worktree-icon="git"/);
