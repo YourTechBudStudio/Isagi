@@ -1,4 +1,3 @@
-import { ClipboardList } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type {
@@ -28,7 +27,6 @@ export interface ComposerControlsProps {
   readonly onModel: (model: string) => void;
   readonly onEffort: (effort: string) => void;
   readonly onApprovalMode: (mode: ApprovalModeId) => void;
-  readonly onPlan: (plan: boolean) => void;
 }
 
 type FooterPopover = 'model' | 'mode' | 'context' | null;
@@ -49,8 +47,8 @@ function useChangeCount(value: unknown): number {
 }
 
 /**
- * The deck footer: Model · Reasoning, Approval Mode, Plan, and the Context Ring. Every list here is
- * the harness's own report (`capabilities`), never a table in the client; what is in force is
+ * The deck footer: Model · Reasoning, Approval Mode and the Context Ring. Every list here is the
+ * harness's own report (`capabilities`), never a table in the client; what is in force is
  * `settings`. A pick goes to the runtime, and the pills move when `SettingsChanged` says so, so a
  * refused pick never shows as taken.
  */
@@ -100,7 +98,6 @@ export function ComposerControls(props: ComposerControlsProps) {
           onClose={() => setOpen(null)}
         />
       ) : null}
-      {props.capabilities.plan.supported ? <PlanChip {...props} /> : null}
       <ContextPill {...props} open={open === 'context'} onToggle={() => toggle('context')} />
     </div>
   );
@@ -272,7 +269,15 @@ function ModePicker({
     null;
   const pendingOption =
     pending === null ? null : (modes.find((option) => option.id === pending) ?? null);
-  const whisper = pendingOption === null ? null : copy.whisper(pendingOption.applies, busy);
+  const pendingPlanChange =
+    settings.pendingPlan !== null && settings.pendingPlan !== settings.plan
+      ? settings.pendingPlan
+      : null;
+  const whisperParts = [
+    pendingOption === null ? null : copy.whisper(pendingOption.applies, busy),
+    pendingPlanChange === null ? null : copy.planWhisper(pendingPlanChange),
+  ].filter((part) => part !== null);
+  const whisper = whisperParts.length > 0 ? whisperParts.join(' · ') : null;
   const headerApplies = modes.every((option) => option.applies === 'next-turn')
     ? 'next-turn'
     : 'now';
@@ -287,7 +292,7 @@ function ModePicker({
         className="ctrl-pill mode-pill"
         aria-expanded={open}
         disabled={disabled}
-        data-pending={whisper !== null ? 'true' : undefined}
+        data-pending={pendingOption !== null ? 'true' : undefined}
         data-plan={settings.plan ? 'true' : undefined}
         title={settings.plan && shown ? copy.planDims(shown.label) : undefined}
         onClick={() => {
@@ -362,27 +367,6 @@ function ModePicker({
         </div>
       ) : null}
     </div>
-  );
-}
-
-function PlanChip({ capabilities, settings, disabled, onPlan }: ComposerControlsProps) {
-  const copy = composerControlsCopy.plan;
-  const target = settings.pendingPlan ?? settings.plan;
-  const flips = useChangeCount(target);
-  return (
-    <button
-      type="button"
-      className="ctrl-pill plan-chip"
-      aria-pressed={target}
-      disabled={disabled}
-      data-pending={settings.pendingPlan !== null ? 'true' : undefined}
-      title={capabilities.plan.applies === 'next-turn' ? copy.tipNextTurn : copy.tip}
-      onClick={() => onPlan(!target)}
-    >
-      <ClipboardList key={flips} size={12} className={flips > 0 ? 'plan-icon pop' : 'plan-icon'} />
-      <span>{copy.label}</span>
-      {settings.pendingPlan !== null ? <span className="mode-when">{copy.nextTurn}</span> : null}
-    </button>
   );
 }
 

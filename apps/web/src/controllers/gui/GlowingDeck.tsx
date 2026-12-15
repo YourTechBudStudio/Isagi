@@ -74,7 +74,7 @@ export interface GlowingDeckProps {
   readonly shelf?: ReactNode | undefined;
   /** Phase 5 slot: the approved-plan strip docked on the deck's top edge. */
   readonly strip?: ReactNode | undefined;
-  /** The footer: Model · Reasoning, Approval Mode, Plan, Context Ring. */
+  /** The footer: Model · Reasoning, Approval Mode, Context Ring. */
   readonly controls: ReactNode;
 }
 
