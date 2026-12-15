@@ -63,15 +63,35 @@ describe('GlowingDeck', () => {
 
   test('the slash menu lists local commands and the harness’s skills, filtered as typed', () => {
     const skills = [{ name: 'review', description: 'Review the diff' }];
-    const menu = render({ skills, draft: { ...emptyDraft, text: '/' } });
+    const menu = render({ skills, resumeSupported: true, draft: { ...emptyDraft, text: '/' } });
     assert.match(menu, /\/usage/);
     assert.match(menu, /\/context/);
     assert.match(menu, /\/plan/);
+    assert.match(menu, /\/resume/);
     assert.match(menu, /\/review/);
-    const filtered = render({ skills, draft: { ...emptyDraft, text: '/re' } });
+    const unsupported = render({
+      skills,
+      resumeSupported: false,
+      draft: { ...emptyDraft, text: '/' },
+    });
+    assert.doesNotMatch(unsupported, /\/resume/);
+    const filtered = render({
+      skills,
+      resumeSupported: true,
+      draft: { ...emptyDraft, text: '/re' },
+    });
+    assert.match(filtered, /\/resume/);
     assert.match(filtered, /\/review/);
     assert.doesNotMatch(filtered, /\/usage/);
     assert.doesNotMatch(render({ skills, draft: { ...emptyDraft, text: 'hello' } }), /slash-pop/);
+    const withPopover = render({
+      skills,
+      resumeSupported: true,
+      draft: { ...emptyDraft, text: '/' },
+      popover: <div className="custom-resume-popover" />,
+    });
+    assert.match(withPopover, /custom-resume-popover/);
+    assert.doesNotMatch(withPopover, /\/usage/);
   });
 
   test('a failed upload blocks sending until removed', () => {

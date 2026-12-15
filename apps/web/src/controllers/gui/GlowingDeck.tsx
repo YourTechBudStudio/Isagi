@@ -21,8 +21,8 @@ import {
 } from './composer-logic.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 
-/** A client-side command: drawn in the transcript, never sent to the agent. */
-export type LocalCommand = 'usage' | 'context' | 'plan';
+/** A client-side command: handled in the GUI, never sent to the agent. */
+export type LocalCommand = 'usage' | 'context' | 'plan' | 'resume';
 
 export interface ComposerSend {
   readonly text: string;
@@ -38,6 +38,7 @@ export interface GlowingDeckProps {
   readonly supportsInterrupt: boolean;
   readonly supportsImages: boolean;
   readonly planSupported: boolean;
+  readonly resumeSupported?: boolean | undefined;
   readonly busy: boolean;
   /** A pending approval, question or plan: typing skips it, or (for a plan) sends feedback. */
   readonly waiting: WaitingKind | null;
@@ -55,6 +56,8 @@ export interface GlowingDeckProps {
   readonly shelf?: ReactNode | undefined;
   /** Phase 5 slot: the approved-plan strip docked on the deck's top edge. */
   readonly strip?: ReactNode | undefined;
+  /** Optional overlay popover anchored above the deck (e.g. `/resume` session picker). */
+  readonly popover?: ReactNode | undefined;
   /** The footer: Model · Reasoning, Approval Mode, Plan, Context Ring. */
   readonly controls: ReactNode;
 }
@@ -176,6 +179,9 @@ export function GlowingDeck(props: GlowingDeckProps) {
           { ...composerCopy.slash.usage, local: 'usage' as const },
           { ...composerCopy.slash.context, local: 'context' as const },
           ...(props.planSupported ? [{ ...composerCopy.slash.plan, local: 'plan' as const }] : []),
+          ...(props.resumeSupported === true
+            ? [{ ...composerCopy.slash.resume, local: 'resume' as const }]
+            : []),
           ...props.skills.map((skill) => ({
             name: skill.name.startsWith('/') ? skill.name : `/${skill.name}`,
             description: skill.description,
@@ -194,7 +200,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
   const runLocal = (command: LocalCommand) => {
     onDraft((current) => ({ ...current, text: withoutToken(current.text) }));
     props.onLocalCommand(command);
-    textarea.current?.focus();
+    if (command !== 'resume') textarea.current?.focus();
   };
   const addSkill = (skill: string) => {
     onDraft((current) => ({
@@ -211,6 +217,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
       [composerCopy.slash.usage.name, 'usage'],
       [composerCopy.slash.context.name, 'context'],
       ...(props.planSupported ? [[composerCopy.slash.plan.name, 'plan']] : []),
+      ...(props.resumeSupported === true ? [[composerCopy.slash.resume.name, 'resume']] : []),
     ].find(([name]) => name === trimmed)?.[1] as LocalCommand | undefined;
     if (local !== undefined && draft.skills.length === 0 && draft.attachments.length === 0) {
       runLocal(local);
@@ -237,23 +244,24 @@ export function GlowingDeck(props: GlowingDeckProps) {
 
   return (
     <div ref={wrapRef} className="deck-wrap">
-      {options.length > 0 ? (
-        <div className="slash-pop open" role="listbox">
-          {options.map((option) => (
-            <button
-              key={option.name}
-              type="button"
-              className="slash-opt"
-              onClick={() =>
-                option.local !== null ? runLocal(option.local) : addSkill(option.name)
-              }
-            >
-              <span>{option.name}</span>
-              <small>{option.description}</small>
-            </button>
-          ))}
-        </div>
-      ) : null}
+      {props.popover ??
+        (options.length > 0 ? (
+          <div className="slash-pop open" role="listbox">
+            {options.map((option) => (
+              <button
+                key={option.name}
+                type="button"
+                className="slash-opt"
+                onClick={() =>
+                  option.local !== null ? runLocal(option.local) : addSkill(option.name)
+                }
+              >
+                <span>{option.name}</span>
+                <small>{option.description}</small>
+              </button>
+            ))}
+          </div>
+        ) : null)}
 
       {props.strip}
       <div

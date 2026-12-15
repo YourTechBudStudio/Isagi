@@ -265,6 +265,8 @@ function makeWorld(options: WorldOptions = {}) {
         return fake.session;
       }),
     readHarnessQuota: () => Effect.die('readHarnessQuota is not used'),
+    listResumableSessions: () => Effect.die('listResumableSessions is not used'),
+    prepareResume: () => Effect.die('prepareResume is not used'),
     cachedCapabilities: () => Effect.succeed(null),
   });
 
@@ -342,6 +344,8 @@ function makeWorld(options: WorldOptions = {}) {
     Layer.provide(options.controlPlane ?? AllowAllHarnessControlPlaneLayer),
     Layer.provide(registry),
     Layer.provide(fluidcastLayer),
+    Layer.provide(launchersLayer),
+    Layer.provide(launchEnvLayer),
     Layer.provideMerge(registry),
     Layer.provideMerge(fluidcastLayer),
   );

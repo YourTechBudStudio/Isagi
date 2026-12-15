@@ -1108,3 +1108,60 @@ test('thinkingStartedAt persists across steer prompts and status entries, and cl
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('source-emitted SettingsChanged with capabilities preserves supportsResume', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkEvent>();
+        const source = stubSource({
+          initialSessionId: 'ses-1',
+          connect: () => Stream.fromQueue(eventQueue),
+        });
+        const session = yield* makeLiveSdkSession({
+          executionId: 'exec-resume-caps',
+          harness: 'claude',
+          source,
+          cachedCapabilities: null,
+          supportsResume: true,
+        });
+
+        const received: LiveSdkObservation[] = [];
+        const collector = yield* Stream.runForEach(session.observe, (obs) =>
+          Effect.sync(() => {
+            received.push(obs);
+          }),
+        ).pipe(Effect.forkChild);
+
+        yield* Effect.yieldNow;
+        // Source emits SettingsChanged with fresh capabilities lacking `supportsResume`.
+        const emittedCaps = baseCaps();
+        assert.equal(emittedCaps.supportsResume, undefined);
+        yield* Queue.offer(eventQueue, {
+          _tag: 'SettingsChanged',
+          settings: { ...baseSettings(), plan: true },
+          capabilities: emittedCaps,
+        });
+
+        // Wait briefly for the event to propagate through the connect fiber.
+        for (let i = 0; i < 20; i++) {
+          if (received.some((obs) => obs._tag === 'SettingsChanged')) break;
+          yield* Effect.sleep('10 millis');
+        }
+        yield* Fiber.interrupt(collector);
+
+        const settingsEvent = received.find(
+          (obs): obs is Extract<LiveSdkObservation, { readonly _tag: 'SettingsChanged' }> =>
+            obs._tag === 'SettingsChanged' && obs.capabilities !== undefined,
+        );
+        assert.ok(settingsEvent, 'expected SettingsChanged event with capabilities');
+        assert.equal(settingsEvent.capabilities?.supportsResume, true);
+
+        const snap = yield* session.snapshot;
+        assert.equal(snap.capabilities.supportsResume, true);
+        const caps = yield* session.capabilities;
+        assert.equal(caps.supportsResume, true);
+      }),
+    ),
+  );
+});

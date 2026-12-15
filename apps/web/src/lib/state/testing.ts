@@ -93,6 +93,8 @@ const runtimeApiMembers = {
   fetchQuotas: true,
   refreshQuotas: true,
   openGuiSession: true,
+  listResumableGuiSessions: true,
+  resumeGuiSession: true,
   sendGuiMessage: true,
   interruptGuiSession: true,
   respondGuiInteraction: true,

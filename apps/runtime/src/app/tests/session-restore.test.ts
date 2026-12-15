@@ -452,6 +452,8 @@ function fakeAgentService(
           incarnation: `pty:${ptyProcessId}` as const,
         }))),
     openGuiSession: () => Effect.die('agent openGuiSession is not used'),
+    listResumableGuiSessions: () => Effect.die('agent listResumableGuiSessions is not used'),
+    resumeGuiSession: () => Effect.die('agent resumeGuiSession is not used'),
     requireTerminalMode: () => Effect.die('agent requireTerminalMode is not used'),
     requireGuiSession: () => Effect.die('agent requireGuiSession is not used'),
     withRunningTerminal: () => Effect.die('agent withRunningTerminal is not used'),

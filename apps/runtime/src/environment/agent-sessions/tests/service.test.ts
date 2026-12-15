@@ -485,6 +485,8 @@ function testLayer(input: {
     Layer.provide(input.controlPlaneLayer ?? AllowAllHarnessControlPlaneLayer),
     Layer.provide(registryLayer),
     Layer.provide(disabledFluidcast.layer),
+    Layer.provide(launchersLayer),
+    Layer.provide(launchEnvLayer),
   );
 }
 
@@ -585,6 +587,8 @@ function fakeLaunchers(launchInputs: RecordedLaunchInput[]): HarnessLaunchers['S
     headless: () => Effect.die('headless is not used'),
     sdkSession: () => Effect.die('sdkSession is not used'),
     readHarnessQuota: () => Effect.die('readHarnessQuota is not used'),
+    listResumableSessions: () => Effect.die('listResumableSessions is not used'),
+    prepareResume: () => Effect.die('prepareResume is not used'),
     cachedCapabilities: () => Effect.succeed(null),
   } satisfies HarnessLaunchers['Service'];
 }

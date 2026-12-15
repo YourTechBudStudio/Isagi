@@ -221,6 +221,35 @@ export interface SdkSessionContext {
   }) => Effect.Effect<void>;
 }
 
+export interface ResumableSessionSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly preview?: string;
+  readonly gitBranch?: string;
+  readonly updatedAt: string;
+  readonly messageCount?: number;
+  /** True when the harness detected this session is currently active in an external process. */
+  readonly activeExternally: boolean;
+}
+
+export interface ListResumableSessionsContext {
+  readonly cwd: string;
+  readonly environment: NodeJS.ProcessEnv;
+  /** When provided, the driver may restrict external probing to this single native ID. */
+  readonly targetId?: string | undefined;
+}
+
+export type ResumableSessionsUnavailableReason =
+  | 'unsupported'
+  | 'probe_failed'
+  | 'store_unreadable';
+
+export interface ResumableSessionsUnavailable {
+  readonly _tag: 'ResumableSessionsUnavailable';
+  readonly reason: ResumableSessionsUnavailableReason;
+  readonly diagnostic: string;
+}
+
 export interface SdkDriver {
   readonly protocolLabel: string;
   readonly openSession: (
@@ -228,4 +257,8 @@ export interface SdkDriver {
     context: SdkSessionContext,
   ) => Effect.Effect<LiveSdkSessionSource, HarnessAdapterError | WorkerSetupError, Scope.Scope>;
   readonly observe: Observe;
+  /** Lists native sessions started in `cwd`, marking any that are active in an external process. */
+  readonly listResumableSessions?: (
+    context: ListResumableSessionsContext,
+  ) => Effect.Effect<readonly ResumableSessionSummary[], ResumableSessionsUnavailable>;
 }

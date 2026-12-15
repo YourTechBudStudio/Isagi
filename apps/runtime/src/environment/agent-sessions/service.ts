@@ -15,7 +15,9 @@ import type {
   HarnessInterface,
   InterruptAgentSessionOutput,
   ListAgentSessionsQuery,
+  ListResumableGuiSessionsOutput,
   OpenGuiSessionOutput,
+  ResumeGuiSessionOutput,
   SendAgentPromptOutput,
   SetAgentSessionInteractionModeOutput,
 } from '@isagi/shared/contracts';
@@ -32,10 +34,12 @@ import {
   AgentObservations,
   HarnessAdapterError,
   HarnessControlPlane,
+  HarnessLaunchers,
   hasSdkDriver,
   normalizePromptForHarness,
   PromptInputError,
   ptyIncarnation,
+  ResumableTargetError,
   sdkIncarnation,
   WorkerSetupError,
   type ConversationUnavailable,
@@ -44,13 +48,15 @@ import {
   type LiveSdkSession,
   type Incarnation,
   type LaunchablePlan,
+  type NativeRef,
   type ObservedSession,
   type PromptModifier,
+  type ResumableSessionsUnavailable,
 } from '../../harnesses/index.js';
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { DatabaseError } from '../../platform/persistence/index.js';
-import { PtyService, type PtyLaunchError } from '../../pty-processes/index.js';
+import { LaunchEnvironment, PtyService, type PtyLaunchError } from '../../pty-processes/index.js';
 import { RuntimeConfig } from '../../runtime-config/index.js';
 import { SessionLifecycle } from '../sessions/lifecycle.js';
 import { sessionProcessIncarnation } from '../sessions/status.js';
@@ -70,9 +76,11 @@ import {
   AgentSessionError,
   AgentTerminalStopFailed,
   findAgentSessionOrFail,
+  GuiResumeError,
   interactionChanged,
   notInTerminalMode,
   type AgentSessionErrorCode,
+  type GuiResumeErrorCode,
 } from './errors.js';
 import {
   admitPrompt,
@@ -89,9 +97,11 @@ export {
   agentInVoiceMode,
   AgentSessionError,
   AgentTerminalStopFailed,
+  GuiResumeError,
   isSdkExecutionInterruptedByRuntime,
   notInTerminalMode,
   type AgentSessionErrorCode,
+  type GuiResumeErrorCode,
 };
 export type { StopUnlessPlacedOutcome };
 
@@ -166,6 +176,50 @@ const make = Effect.gen(function* () {
   const controlPlane = yield* HarnessControlPlane;
   const observations = yield* AgentObservations;
   const runtimeConfig = yield* RuntimeConfig;
+  const launchers = yield* HarnessLaunchers;
+  const launchEnvironment = yield* LaunchEnvironment;
+
+  /**
+   * Collects every recorded `NativeRef` owned by placed same-harness panes in this worktree —
+   * both live and dormant — so `/resume` never attaches a second pane to a conversation already
+   * claimed by another pane.
+   */
+  const inUseNativeRefsForWorktree = (worktreeId: number, harness: AgentHarness) =>
+    Effect.gen(function* () {
+      const placed = yield* repository.listPlaced({ worktreeId });
+      const matching = placed.filter(({ session: row }) => row.harness === harness);
+      const plans = yield* Effect.forEach(
+        matching,
+        ({ session: row }) => observations.resumePlan(observedSession(row)),
+        { concurrency: 'unbounded' },
+      );
+      const refs: NativeRef[] = [];
+      for (const plan of plans) {
+        if (plan._tag === 'Resume') refs.push(plan.native);
+      }
+      return refs;
+    });
+
+  const mapResumeUnavailable = (
+    harness: AgentHarness,
+    error: ResumableSessionsUnavailable | ResumableTargetError,
+  ): GuiResumeError => {
+    if (error._tag === 'ResumableTargetError') {
+      return new GuiResumeError(
+        error.reason === 'in_use' ? 'gui_resume_session_in_use' : 'gui_resume_session_not_found',
+        error.message,
+      );
+    }
+    if (error.reason === 'unsupported') {
+      return new GuiResumeError(
+        'gui_resume_unsupported',
+        `Harness ${harness} does not support resuming sessions in GUI mode.`,
+      );
+    }
+    return new GuiResumeError('gui_resume_listing_unavailable', error.diagnostic, {
+      reason: error.reason,
+    });
+  };
 
   const publishChanged = (agentSessionId: number) =>
     eventBus.publish({ type: 'agent_session_changed', agentSessionId });
@@ -306,6 +360,7 @@ const make = Effect.gen(function* () {
     session: AgentSessionRow,
     plan: LaunchablePlan,
     options?: HarnessLaunchOptions,
+    extra?: { readonly explicitResume?: boolean | undefined },
   ) {
     yield* controlPlane.assertCanCreateProcess(session.harness);
     const config = yield* runtimeConfig.get;
@@ -314,6 +369,7 @@ const make = Effect.gen(function* () {
       agentSessionId: session.id,
       session: observedSession(session),
       resume: plan,
+      ...(extra?.explicitResume === true ? { explicitResume: true } : {}),
       options,
       approvalMode,
     });
@@ -797,6 +853,102 @@ const make = Effect.gen(function* () {
         }),
       );
     }),
+    listResumableGuiSessions: Effect.fn('AgentSessionService.listResumableGuiSessions')(
+      function* (input) {
+        const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
+        const control = yield* readAgentControl(registry, fluidcast, session);
+        if (control.mode !== 'gui') {
+          return yield* new AgentSessionError(
+            'gui_mode_required',
+            `Agent session ${input.agentSessionId} is not in GUI mode.`,
+          );
+        }
+        const inUse = yield* inUseNativeRefsForWorktree(session.worktreeId, session.harness);
+        const sessions = yield* launchers
+          .listResumableSessions({
+            harness: session.harness,
+            cwd: session.cwd,
+            environment: launchEnvironment.userEnvironment,
+            inUse,
+          })
+          .pipe(Effect.mapError((error) => mapResumeUnavailable(session.harness, error)));
+        return { sessions } satisfies ListResumableGuiSessionsOutput;
+      },
+    ),
+    resumeGuiSession: Effect.fn('AgentSessionService.resumeGuiSession')(function* (input) {
+      return yield* lifecycle.withRestoreLock(
+        { kind: 'agent_session', sessionId: input.agentSessionId },
+        Effect.gen(function* () {
+          const session = yield* findAgentSessionOrFail(repository, input.agentSessionId);
+          yield* assertMayCreateController(session);
+          const control = yield* readAgentControl(registry, fluidcast, session);
+          yield* assertCurrentController(session, control, input.from);
+          if (control.mode !== 'gui') {
+            return yield* new AgentSessionError(
+              'gui_mode_required',
+              `Agent session ${input.agentSessionId} is not in GUI mode.`,
+            );
+          }
+          if ((control.hosted?.executionId ?? null) !== input.executionId) {
+            return yield* interactionChanged(session.id);
+          }
+          const inUse = yield* inUseNativeRefsForWorktree(session.worktreeId, session.harness);
+          const plan = yield* launchers
+            .prepareResume({
+              harness: session.harness,
+              cwd: session.cwd,
+              environment: launchEnvironment.userEnvironment,
+              token: input.token,
+              inUse,
+            })
+            .pipe(Effect.mapError((error) => mapResumeUnavailable(session.harness, error)));
+
+          // Re-check busy/background state right before tearing down the current execution.
+          // (GUI send/respond/interrupt do not take the restore lock, so this narrows the window
+          // to the immediate pre-switch boundary without silently skipping on snapshot errors.)
+          if (control.hosted?.status === 'live') {
+            const snap = yield* control.hosted.session.snapshot.pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning('GUI resume busy-check snapshot failed').pipe(
+                  Effect.annotateLogs({
+                    agentSessionId: session.id,
+                    cause: describeOperationalCause(cause),
+                  }),
+                ),
+              ),
+              Effect.mapError(
+                () =>
+                  new GuiResumeError(
+                    'gui_session_busy',
+                    `Agent session ${input.agentSessionId} could not be inspected before switching.`,
+                  ),
+              ),
+            );
+            const hasRunningSpawn = snap.spawns.some((spawn) => spawn.status === 'running');
+            if (
+              snap.busy ||
+              snap.activeInteraction !== null ||
+              snap.backgroundTasks > 0 ||
+              hasRunningSpawn
+            ) {
+              return yield* new GuiResumeError(
+                'gui_session_busy',
+                `Agent session ${input.agentSessionId} is currently busy and cannot switch sessions mid-turn.`,
+              );
+            }
+          }
+
+          const started = yield* startSdkForSession(session, plan, undefined, {
+            explicitResume: true,
+          }).pipe(Effect.tapError(() => publishControllerEnded(session.id)));
+          yield* publishChanged(session.id);
+          return {
+            executionId: started.executionId,
+            generation: control.generation,
+          } satisfies ResumeGuiSessionOutput;
+        }),
+      );
+    }),
     releaseControllers: (agentSessionIds) =>
       Effect.forEach(agentSessionIds, releaseController, {
         concurrency: 'unbounded',
@@ -1127,6 +1279,18 @@ export class AgentSessionService extends Context.Service<
       readonly agentSessionId: number;
       readonly relaunchFaulted?: boolean | undefined;
     }) => Effect.Effect<OpenGuiSessionOutput, OpenGuiSessionError>;
+    readonly listResumableGuiSessions: (input: {
+      readonly agentSessionId: number;
+    }) => Effect.Effect<
+      ListResumableGuiSessionsOutput,
+      DatabaseError | AgentSessionError | GuiResumeError
+    >;
+    readonly resumeGuiSession: (input: {
+      readonly agentSessionId: number;
+      readonly token: string;
+      readonly from: AgentSessionInteractionOrigin;
+      readonly executionId: string | null;
+    }) => Effect.Effect<ResumeGuiSessionOutput, OpenGuiSessionError | GuiResumeError>;
     readonly requireTerminalMode: (
       agentSessionId: number,
       expectedGeneration?: number,
@@ -1187,7 +1351,9 @@ export class AgentSessionService extends Context.Service<
       ControllerRegistry.layer,
       FluidcastSessions.layer,
       HarnessControlPlane.layer,
+      HarnessLaunchers.layer,
       InternalEvents.layer,
+      LaunchEnvironment.layer,
       PtyService.layer,
       SessionLifecycle.layer,
       TerminalController.layer,

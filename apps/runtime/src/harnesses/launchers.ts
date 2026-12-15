@@ -5,9 +5,14 @@
  * live executions through its targets port, so that dependency would be a layer cycle. SDK capture
  * losses therefore travel as internal events.
  */
-import { Clock, Context, Effect, Layer, type Scope } from 'effect';
+import { Clock, Context, Data, Effect, Layer, type Scope } from 'effect';
 
-import type { AgentHarness, ApprovalModeId, HarnessQuotaSnapshot } from '@isagi/shared/contracts';
+import type {
+  AgentHarness,
+  ApprovalModeId,
+  HarnessQuotaSnapshot,
+  ResumableGuiSessionWire,
+} from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../platform/diagnostics/index.js';
 import { InternalEvents } from '../platform/events/index.js';
@@ -16,9 +21,13 @@ import type { LaunchPtyProcessInput } from '../pty-processes/index.js';
 import { prepareHarnessIntegrationArtifacts } from './artifacts.js';
 import {
   QuotaUnavailable,
+  ResumableSessionsUnavailableError,
   type HeadlessLaunchContext,
   type LaunchablePlan,
+  type NativeRef,
   type ObservedSession,
+  type ResumableSessionsUnavailable,
+  type SdkDriver,
 } from './contract.js';
 import { launchSettings, readChosenSettings } from './drivers/sdk/chosen-settings.js';
 import {
@@ -30,9 +39,123 @@ import {
 } from './drivers/sdk/index.js';
 import { harnessEnvForProcess } from './env.js';
 import { AgentSessionArtifacts } from './ledger.js';
+import { nativeRef, nativeValue } from './native-ref.js';
 import { createSdkEventRecorder } from './observation/sdk-recorder.js';
 import { implementation } from './roster.js';
 import { HarnessAdapterError, type HarnessLaunchOptions } from './types.js';
+
+export class ResumableTargetError extends Data.TaggedError('ResumableTargetError')<{
+  readonly reason: 'not_found' | 'in_use';
+  readonly message: string;
+}> {}
+
+function encodeResumeToken(harness: AgentHarness, id: string): string {
+  return Buffer.from(JSON.stringify({ v: 1, h: harness, id }), 'utf8').toString('base64url');
+}
+
+function decodeResumeToken(harness: AgentHarness, token: string): string | null {
+  try {
+    const parsed = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as {
+      v?: unknown;
+      h?: unknown;
+      id?: unknown;
+    };
+    if (
+      parsed.v === 1 &&
+      parsed.h === harness &&
+      typeof parsed.id === 'string' &&
+      parsed.id.length > 0
+    ) {
+      return parsed.id;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function listResumableSessionsWithDriver(
+  sdk: SdkDriver | undefined,
+  input: {
+    readonly harness: AgentHarness;
+    readonly cwd: string;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly inUse: readonly NativeRef[];
+  },
+): Effect.Effect<readonly ResumableGuiSessionWire[], ResumableSessionsUnavailable> {
+  return Effect.gen(function* () {
+    if (sdk?.listResumableSessions === undefined) {
+      return yield* new ResumableSessionsUnavailableError({
+        reason: 'unsupported',
+        diagnostic: `Harness ${input.harness} does not support resuming sessions in GUI mode.`,
+      });
+    }
+    const candidates = yield* sdk.listResumableSessions({
+      cwd: input.cwd,
+      environment: input.environment,
+    });
+    const inUseIds = new Set(input.inUse.map(nativeValue));
+    return candidates
+      .filter((item) => !item.activeExternally && !inUseIds.has(item.id))
+      .map(({ id, activeExternally: _, ...rest }): ResumableGuiSessionWire => ({
+        ...rest,
+        token: encodeResumeToken(input.harness, id),
+      }));
+  });
+}
+
+export function prepareResumeWithDriver(
+  sdk: SdkDriver | undefined,
+  input: {
+    readonly harness: AgentHarness;
+    readonly cwd: string;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly token: string;
+    readonly inUse: readonly NativeRef[];
+  },
+): Effect.Effect<LaunchablePlan, ResumableSessionsUnavailable | ResumableTargetError> {
+  return Effect.gen(function* () {
+    if (sdk?.listResumableSessions === undefined) {
+      return yield* new ResumableSessionsUnavailableError({
+        reason: 'unsupported',
+        diagnostic: `Harness ${input.harness} does not support resuming sessions in GUI mode.`,
+      });
+    }
+    const targetId = decodeResumeToken(input.harness, input.token);
+    if (targetId === null) {
+      return yield* new ResumableTargetError({
+        reason: 'not_found',
+        message: 'The requested session token is invalid for this harness.',
+      });
+    }
+    const inUseIds = new Set(input.inUse.map(nativeValue));
+    if (inUseIds.has(targetId)) {
+      return yield* new ResumableTargetError({
+        reason: 'in_use',
+        message: 'The requested session is already assigned to a pane in this worktree.',
+      });
+    }
+    const matches = yield* sdk.listResumableSessions({
+      cwd: input.cwd,
+      environment: input.environment,
+      targetId,
+    });
+    const target = matches.find((item) => item.id === targetId);
+    if (!target) {
+      return yield* new ResumableTargetError({
+        reason: 'not_found',
+        message: 'The requested session was not found in this worktree.',
+      });
+    }
+    if (target.activeExternally) {
+      return yield* new ResumableTargetError({
+        reason: 'in_use',
+        message: 'The requested session is currently active in an external process.',
+      });
+    }
+    return { _tag: 'Resume', native: nativeRef(target.id) } satisfies LaunchablePlan;
+  });
+}
 
 const unavailable = (harness: AgentHarness) =>
   new HarnessAdapterError(
@@ -115,11 +238,12 @@ const make = Effect.gen(function* () {
         publish: events.publish,
       });
       yield* Effect.addFinalizer(() => recorder.flushPendingGap);
-      return yield* makeLiveSdkSession({
+      const liveSession = yield* makeLiveSdkSession({
         executionId: input.executionId,
         harness: input.session.harness,
         source,
         cachedCapabilities: cached,
+        supportsResume: sdk.listResumableSessions !== undefined,
         initialSettings,
         approvedPlanPath: folder.approvedPlanPath,
         chosenSettingsPath: folder.chosenSettingsPath,
@@ -128,6 +252,19 @@ const make = Effect.gen(function* () {
         onCapabilitiesRefreshed,
         onEvent: recorder.record,
       });
+      if (input.explicitResume === true && input.resume._tag === 'Resume') {
+        yield* recorder.recordResumedSession(nativeValue(input.resume.native));
+      }
+      return liveSession;
+    }),
+    listResumableSessions: Effect.fn('HarnessLaunchers.listResumableSessions')(function* (input) {
+      return yield* listResumableSessionsWithDriver(
+        implementation(input.harness)?.drivers.sdk,
+        input,
+      );
+    }),
+    prepareResume: Effect.fn('HarnessLaunchers.prepareResume')(function* (input) {
+      return yield* prepareResumeWithDriver(implementation(input.harness)?.drivers.sdk, input);
     }),
     readHarnessQuota: Effect.fn('HarnessLaunchers.readHarnessQuota')(function* (
       harness: AgentHarness,
@@ -162,6 +299,8 @@ export class HarnessLaunchers extends Context.Service<
       readonly session: ObservedSession;
       readonly executionId: string;
       readonly resume: LaunchablePlan;
+      /** Only true for explicit user `/resume` switches, not routine relaunches. */
+      readonly explicitResume?: boolean | undefined;
       /** The process-token environment only; no `ISAGI_*` hook variables. */
       readonly environment: NodeJS.ProcessEnv;
       /**
@@ -181,6 +320,19 @@ export class HarnessLaunchers extends Context.Service<
       harness: AgentHarness,
       environment: NodeJS.ProcessEnv,
     ) => Effect.Effect<HarnessQuotaSnapshot, QuotaUnavailable>;
+    readonly listResumableSessions: (input: {
+      readonly harness: AgentHarness;
+      readonly cwd: string;
+      readonly environment: NodeJS.ProcessEnv;
+      readonly inUse: readonly NativeRef[];
+    }) => Effect.Effect<readonly ResumableGuiSessionWire[], ResumableSessionsUnavailable>;
+    readonly prepareResume: (input: {
+      readonly harness: AgentHarness;
+      readonly cwd: string;
+      readonly environment: NodeJS.ProcessEnv;
+      readonly token: string;
+      readonly inUse: readonly NativeRef[];
+    }) => Effect.Effect<LaunchablePlan, ResumableSessionsUnavailable | ResumableTargetError>;
     readonly cachedCapabilities: (
       harness: AgentHarness,
     ) => Effect.Effect<HarnessCapabilities | null>;

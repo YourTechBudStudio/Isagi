@@ -65,6 +65,8 @@ export interface GuiSessionDriver {
   readonly reconnect: () => void;
   readonly retryNow: () => void;
   readonly localCard: (card: 'usage' | 'context') => void;
+  /** Resets pane-local state/outbox and attaches directly to an explicitly resumed execution. */
+  readonly switchExecution: (executionId: string) => void;
   readonly dispose: () => void;
 }
 
@@ -261,6 +263,21 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
     reconnect: () => step({ type: 'reconnect' }),
     retryNow: () => step({ type: 'retryNow' }),
     localCard: (card) => dispatchChat({ type: 'localCard', card, at: now() }),
+    switchExecution: (executionId) => {
+      if (disposed) return;
+      stream?.abort();
+      stream = null;
+      cancelRetry?.();
+      cancelRetry = null;
+      for (const cancel of resendTimers) cancel();
+      resendTimers.clear();
+      updateOutbox(registry, agentSessionId, () => []);
+      setView({
+        lifecycle: { phase: 'connecting', executionId },
+        chat: initialChatState,
+      });
+      perform({ type: 'connect' });
+    },
     dispose: () => {
       disposed = true;
       stream?.abort();
@@ -290,6 +307,7 @@ export interface GuiSessionHost {
   readonly reconnect: () => void;
   readonly retryNow: () => void;
   readonly localCard: (card: 'usage' | 'context') => void;
+  readonly switchExecution: (executionId: string) => void;
 }
 
 /**
@@ -327,5 +345,6 @@ export function makeGuiSessionHost(options: GuiSessionDriverOptions): GuiSession
     reconnect: () => current?.reconnect(),
     retryNow: () => current?.retryNow(),
     localCard: (card) => current?.localCard(card),
+    switchExecution: (executionId) => current?.switchExecution(executionId),
   };
 }
