@@ -9,7 +9,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { Deferred, Effect, Fiber, Queue, Stream } from 'effect';
 
-import type { LiveSdkEvent, LiveSdkSourceCommand } from '../../drivers/sdk/index.js';
+import type { LiveSdkSourceCommand, LiveSdkSourceEvent } from '../../drivers/sdk/index.js';
 import {
   buildClaudeQuestionAllowResult,
   mapClaudeAskUserQuestion,
@@ -167,7 +167,7 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
             queryFn,
           });
 
-          const events: LiveSdkEvent[] = [];
+          const events: LiveSdkSourceEvent[] = [];
           const planReqReady = yield* Deferred.make<string>();
           const fiber = yield* source
             .connect(Stream.never, {
@@ -290,14 +290,14 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
           });
 
           yield* source.handshake;
-          // Lazy skills uses handshake result without spawning another query()
-          const skills = yield* source.skills;
+          // discoverSkills reuses the live query() without spawning another process
+          const skills = yield* source.discoverSkills;
           assert.equal(skills.length, 1);
           assert.equal(skills[0]?.name, 'review');
           assert.equal(queryCalls, 1);
 
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
-          const events: LiveSdkEvent[] = [];
+          const events: LiveSdkSourceEvent[] = [];
           const fiber = yield* source
             .connect(Stream.fromQueue(inbox), {
               model: null,
@@ -389,6 +389,37 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
           );
 
           yield* Fiber.interrupt(fiber);
+        }),
+      ),
+    );
+  });
+
+  it('maps supportedCommands failure in discoverSkills to SkillsUnavailable', async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const queryFn: QueryFunction = () => {
+            async function* iterate(): AsyncIterable<SDKMessage> {
+              yield await new Promise<never>(() => {});
+            }
+            return Object.assign(iterate(), {
+              close: () => {},
+              supportedModels: async () => [],
+              supportedCommands: async () => {
+                throw new Error('commands failed');
+              },
+            });
+          };
+
+          const source = yield* claudeWorkerSource({
+            cwd: '/tmp',
+            executable: '/usr/local/bin/claude',
+            queryFn,
+          });
+
+          const failure = yield* Effect.flip(source.discoverSkills);
+          assert.equal(failure._tag, 'SkillsUnavailable');
+          assert.equal(failure.reason, 'Failed');
         }),
       ),
     );

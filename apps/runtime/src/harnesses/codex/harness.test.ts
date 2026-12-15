@@ -57,8 +57,6 @@ test('SDK openSession: fresh returns null initialSessionId and readQuota is wire
       codexHarness.drivers.sdk.openSession(session, {
         resume: { _tag: 'Fresh' },
         environment: {},
-        cachedCapabilities: null,
-        onCapabilitiesRefreshed: () => Effect.void,
         onQuotaObserved: () => Effect.void,
       }),
     ),

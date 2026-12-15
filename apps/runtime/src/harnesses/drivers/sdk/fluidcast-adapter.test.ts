@@ -5,7 +5,7 @@ import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { Effect, Fiber, Queue, Stream, type Cause } from 'effect';
 
 import type {
-  HarnessCapabilities,
+  DriverCapabilities,
   LiveSdkEvent,
   LiveSdkSessionSource,
   LiveSdkSourceCommand,
@@ -21,7 +21,7 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
       Effect.gen(function* () {
         const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
         const receivedCommands = yield* Queue.unbounded<LiveSdkSourceCommand>();
-        const caps: HarnessCapabilities = {
+        const caps: DriverCapabilities = {
           harness: 'claude',
           protocolLabel: 'Claude Agent SDK',
           models: [],
@@ -30,7 +30,6 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
           supportsSteer: true,
           supportsInterrupt: true,
           supportsImages: true,
-          skills: [],
           updatedAt: new Date(0).toISOString(),
         };
         const settings: SessionSettings = {
@@ -47,6 +46,8 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
           initialHistory: [],
           initialSpawns: [],
           handshake: Effect.succeed({ capabilities: caps, settings, context: null }),
+          skillRefresh: 'pull',
+          discoverSkills: Effect.succeed([]),
           connect: (input) =>
             Stream.unwrap(
               Effect.gen(function* () {
@@ -69,7 +70,6 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
           messageSubagent: () => Effect.void,
           stopSpawn: () => Effect.void,
           readWorkflowAgentTranscript: () => Effect.succeed([]),
-          skills: Effect.succeed([]),
         };
         const session = yield* makeLiveSdkSession({
           executionId: 'sdk-fc-1',

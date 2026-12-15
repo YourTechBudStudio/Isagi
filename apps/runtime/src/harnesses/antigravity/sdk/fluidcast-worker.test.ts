@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { Effect, Fiber, Queue, Stream } from 'effect';
+import { Deferred, Effect, Fiber, Queue, Stream } from 'effect';
 
-import type { LiveSdkEvent, LiveSdkSourceCommand } from '../../drivers/sdk/index.js';
+import type { LiveSdkSourceCommand, LiveSdkSourceEvent } from '../../drivers/sdk/index.js';
 import { AcpSpawnFailed } from './acp-process.js';
 import { makeFakeAcpPeer, type FakeAcpPeer } from './acp-testing.js';
 import { mergeToolCall, toolCallSpawn } from './fluidcast-transcript.js';
@@ -140,7 +140,7 @@ describe('Antigravity pure helpers', () => {
 });
 
 describe('Antigravity LiveSdkSessionSource', () => {
-  it('runs Phase 1 cold-cache agy models with zero session/new, handles Bypass idle relaunch + failure fallback, and Capture 2 Plan hand-off', async () => {
+  it('pre-warms Phase 1 session/new to surface skills before connect, reuses it on connect, handles Bypass relaunch + failure fallback, and Capture 2 Plan hand-off', async () => {
     const homeDir = mkdtempSync(join(tmpdir(), 'isagi-agy-worker-'));
     try {
       await Effect.runPromise(
@@ -169,25 +169,35 @@ describe('Antigravity LiveSdkSessionSource', () => {
                     agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
                   }),
                 );
-                peer.on('session/new', (req) => {
-                  newSessionCalls += 1;
-                  return peer.reply(req.id, {
-                    sessionId,
-                    configOptions: [
-                      {
-                        id: 'mode',
-                        category: 'mode',
-                        currentValue: 'default',
-                        options: [
-                          { value: 'default', name: 'Ask', description: 'Ask first' },
-                          { value: 'accept-edits', name: 'Auto-edit', description: 'Auto edits' },
-                          { value: 'auto', name: 'Auto', description: 'Auto mode' },
-                          { value: 'plan', name: 'Plan', description: 'Plan mode' },
-                        ],
-                      },
-                    ],
-                  });
-                });
+                peer.on('session/new', (req) =>
+                  Effect.gen(function* () {
+                    newSessionCalls += 1;
+                    yield* peer.reply(req.id, {
+                      sessionId,
+                      configOptions: [
+                        {
+                          id: 'mode',
+                          category: 'mode',
+                          currentValue: 'default',
+                          options: [
+                            { value: 'default', name: 'Ask', description: 'Ask first' },
+                            {
+                              value: 'accept-edits',
+                              name: 'Auto-edit',
+                              description: 'Auto edits',
+                            },
+                            { value: 'auto', name: 'Auto', description: 'Auto mode' },
+                            { value: 'plan', name: 'Plan', description: 'Plan mode' },
+                          ],
+                        },
+                      ],
+                    });
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'available_commands_update',
+                      availableCommands: [{ name: 'initial-skill', description: 'From Phase 1' }],
+                    });
+                  }),
+                );
                 peer.on('session/load', (req) => peer.reply(req.id, { sessionId }));
                 peer.on('session/resume', (req) =>
                   peer.reply(req.id, {
@@ -229,16 +239,20 @@ describe('Antigravity LiveSdkSessionSource', () => {
               timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
             });
 
-            // Phase 1 handshake: zero session/new!
+            // Phase 1 handshake pre-warms session/new and discoverSkills surfaces skills BEFORE connect!
             const hs = yield* source.handshake;
-            assert.equal(newSessionCalls, 0);
+            assert.equal(newSessionCalls, 1);
             assert.equal(hs.capabilities.models.length, 1);
             assert.equal(hs.capabilities.models[0]?.id, 'gemini-3-pro');
             assert.deepEqual(hs.capabilities.models[0]?.supportedEfforts, ['low', 'high']);
+            const initialSkills = yield* source.discoverSkills;
+            assert.deepEqual(initialSkills, [
+              { name: 'initial-skill', description: 'From Phase 1' },
+            ]);
 
-            // Phase 2 connect
+            // Phase 2 connect reuses the pre-warmed session (still 1 session/new total)
             const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
-            const events: LiveSdkEvent[] = [];
+            const events: LiveSdkSourceEvent[] = [];
             const fiber = yield* source.connect(Stream.fromQueue(inbox), hs.settings).pipe(
               Stream.runForEach((ev) =>
                 Effect.sync(() => {
@@ -281,7 +295,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             });
             yield* Effect.sleep('60 millis');
             const planReq = events.find(
-              (e): e is Extract<LiveSdkEvent, { _tag: 'InteractionRequested' }> =>
+              (e): e is Extract<LiveSdkSourceEvent, { _tag: 'InteractionRequested' }> =>
                 e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
             );
             assert.ok(planReq !== undefined);
@@ -308,7 +322,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
               events.some((e) => e._tag === 'PlanApproved' && e.plan.buildMode === 'auto-edit'),
             );
 
-            // Live available_commands_update updates lazy `source.skills` & current_mode_update emits SettingsChanged
+            // Live available_commands_update emits SkillsUpdated & updates discoverSkills
             const activePeer = peers.at(-1)!;
             yield* activePeer.update(sessionId, {
               sessionUpdate: 'available_commands_update',
@@ -319,8 +333,16 @@ describe('Antigravity LiveSdkSessionSource', () => {
               currentModeId: 'auto',
             });
             yield* Effect.sleep('25 millis');
-            const liveSkills = yield* source.skills;
+            const liveSkills = yield* source.discoverSkills;
             assert.deepEqual(liveSkills, [{ name: 'audit', description: 'Run audit' }]);
+            assert.ok(
+              events.some(
+                (e) =>
+                  e._tag === 'SkillsUpdated' &&
+                  e.skills.length === 1 &&
+                  e.skills[0]?.name === 'audit',
+              ),
+            );
             assert.ok(
               events.some(
                 (e) => e._tag === 'SettingsChanged' && e.settings.effectiveApprovalMode === 'auto',
@@ -400,7 +422,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             });
 
             const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
-            const events: LiveSdkEvent[] = [];
+            const events: LiveSdkSourceEvent[] = [];
             const fiber = yield* source
               .connect(Stream.fromQueue(inbox), {
                 model: null,
@@ -755,7 +777,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             });
 
             const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
-            const events: LiveSdkEvent[] = [];
+            const events: LiveSdkSourceEvent[] = [];
             const fiber = yield* source
               .connect(Stream.fromQueue(inbox), {
                 model: null,
@@ -802,7 +824,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             });
             yield* Effect.sleep('50 millis');
             const plan1 = events.findLast(
-              (e): e is Extract<LiveSdkEvent, { _tag: 'InteractionRequested' }> =>
+              (e): e is Extract<LiveSdkSourceEvent, { _tag: 'InteractionRequested' }> =>
                 e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
             );
             assert.ok(plan1 !== undefined);
@@ -817,7 +839,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             yield* Effect.sleep('40 millis');
             assert.ok(modeSets.includes('default'));
             const latestAfterFallback = events.findLast(
-              (e): e is Extract<LiveSdkEvent, { _tag: 'SettingsChanged' }> =>
+              (e): e is Extract<LiveSdkSourceEvent, { _tag: 'SettingsChanged' }> =>
                 e._tag === 'SettingsChanged',
             );
             assert.equal(latestAfterFallback?.settings.plan, false);
@@ -836,7 +858,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             });
             yield* Effect.sleep('50 millis');
             const plan2 = events.findLast(
-              (e): e is Extract<LiveSdkEvent, { _tag: 'InteractionRequested' }> =>
+              (e): e is Extract<LiveSdkSourceEvent, { _tag: 'InteractionRequested' }> =>
                 e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
             );
             assert.ok(plan2 !== undefined);
@@ -855,12 +877,417 @@ describe('Antigravity LiveSdkSessionSource', () => {
             yield* Effect.sleep('25 millis');
             assert.ok(modeSets.includes('default'));
             const latestAfterModeFail = events.findLast(
-              (e): e is Extract<LiveSdkEvent, { _tag: 'SettingsChanged' }> =>
+              (e): e is Extract<LiveSdkSourceEvent, { _tag: 'SettingsChanged' }> =>
                 e._tag === 'SettingsChanged',
             );
             assert.equal(latestAfterModeFail?.settings.effectiveApprovalMode, 'bypass');
 
             yield* Fiber.interrupt(fiber);
+          }),
+        ),
+      );
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('settles the first prompt on a reused non-Bypass pre-warmed connection and serializes concurrent handshake + discoverSkills', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'isagi-agy-prewarm-reuse-'));
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            let newSessionCalls = 0;
+
+            const openTransport = () =>
+              Effect.gen(function* () {
+                const peer = yield* makeFakeAcpPeer;
+                peer.on('initialize', (req) =>
+                  peer.reply(req.id, {
+                    protocolVersion: 1,
+                    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+                  }),
+                );
+                peer.on('session/new', (req) =>
+                  Effect.gen(function* () {
+                    newSessionCalls += 1;
+                    yield* peer.reply(req.id, {
+                      sessionId,
+                      configOptions: [
+                        {
+                          id: 'model',
+                          category: 'model',
+                          currentValue: 'gemini-4-neon',
+                          options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+                        },
+                      ],
+                    });
+                    // Pre-warm listener consumes these 2 updates on the same connection
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'available_commands_update',
+                      availableCommands: [{ name: 'prewarm-skill', description: 'Ready early' }],
+                    });
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'current_mode_update',
+                      currentModeId: 'accept-edits',
+                    });
+                  }),
+                );
+                peer.on('session/set_config_option', (req) =>
+                  peer.reply(req.id, { configOptions: [] }),
+                );
+                peer.on('session/prompt', (req) =>
+                  Effect.gen(function* () {
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'agent_message_chunk',
+                      content: { type: 'text', text: 'Hello from reused pre-warmed session.' },
+                    });
+                    yield* peer.reply(req.id, { stopReason: 'end_turn' });
+                  }),
+                );
+                return peer.transport;
+              });
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              brainRoot: homeDir,
+              openTransport,
+              listModelsTsv: () =>
+                Effect.die(
+                  new Error('should not spawn agy models when session/new returns models'),
+                ),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            // Concurrent handshake + discoverSkills must serialize to a single session/new
+            const [hs, skills] = yield* Effect.all([source.handshake, source.discoverSkills], {
+              concurrency: 'unbounded',
+            });
+            assert.equal(newSessionCalls, 1);
+            assert.deepEqual(skills, [{ name: 'prewarm-skill', description: 'Ready early' }]);
+
+            // Connect on the SAME non-Bypass connection and send a prompt -> must settle promptly!
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const events: LiveSdkSourceEvent[] = [];
+            const fiber = yield* source.connect(Stream.fromQueue(inbox), hs.settings).pipe(
+              Stream.runForEach((ev) =>
+                Effect.sync(() => {
+                  events.push(ev);
+                }),
+              ),
+              Effect.forkScoped,
+            );
+            yield* Queue.offer(inbox, {
+              id: 'p-reused',
+              prompt: 'Say hi',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* Effect.sleep('50 millis');
+            assert.equal(newSessionCalls, 1);
+            assert.ok(events.some((e) => e._tag === 'Settled'));
+
+            yield* Fiber.interrupt(fiber);
+          }),
+        ),
+      );
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles pre-warm session/new failure fallback, Bypass before first send, and resumed session skill discovery', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'isagi-agy-prewarm-edges-'));
+    try {
+      // 1. Pre-warm session/new failure falls back to agy models and connect() creates session cleanly
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            let newCalls = 0;
+            const openTransport = () =>
+              Effect.gen(function* () {
+                const peer = yield* makeFakeAcpPeer;
+                peer.on('initialize', (req) =>
+                  peer.reply(req.id, { protocolVersion: 1, agentCapabilities: {} }),
+                );
+                peer.on('session/new', (req) => {
+                  newCalls += 1;
+                  if (newCalls === 1) {
+                    return peer.fail(req.id, -32603, 'transient prewarm failure');
+                  }
+                  return peer.reply(req.id, { sessionId });
+                });
+                peer.on('session/set_config_option', (req) =>
+                  peer.reply(req.id, { configOptions: [] }),
+                );
+                return peer.transport;
+              });
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              brainRoot: homeDir,
+              openTransport,
+              listModelsTsv: () => Effect.succeed('gemini-4-neon-medium\tGemini 4 Neon\n'),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            const hs = yield* source.handshake;
+            assert.equal(newCalls, 1);
+            assert.equal(hs.capabilities.models[0]?.id, 'gemini-4-neon');
+
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const events: LiveSdkSourceEvent[] = [];
+            const fiber = yield* source.connect(Stream.fromQueue(inbox), hs.settings).pipe(
+              Stream.runForEach((ev) =>
+                Effect.sync(() => {
+                  events.push(ev);
+                }),
+              ),
+              Effect.forkScoped,
+            );
+            yield* Effect.sleep('25 millis');
+            assert.equal(newCalls, 2);
+            assert.ok(events.some((e) => e._tag === 'SessionStarted' && e.sessionId === sessionId));
+            yield* Fiber.interrupt(fiber);
+          }),
+        ),
+      );
+
+      // 2. Bypass toggled before first send: tries load+resume on Bypass process, falls back to newSession if load fails
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const bypassFlags: boolean[] = [];
+            let loadAttempts = 0;
+            let newCalls = 0;
+            const openTransport = ({ bypass }: { readonly bypass: boolean }) =>
+              Effect.gen(function* () {
+                bypassFlags.push(bypass);
+                const peer = yield* makeFakeAcpPeer;
+                peer.on('initialize', (req) =>
+                  peer.reply(req.id, {
+                    protocolVersion: 1,
+                    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+                  }),
+                );
+                peer.on('session/new', (req) => {
+                  newCalls += 1;
+                  return peer.reply(req.id, { sessionId: `${sessionId}-${newCalls}` });
+                });
+                peer.on('session/load', (req) => {
+                  loadAttempts += 1;
+                  return peer.fail(req.id, -32002, 'not persisted');
+                });
+                peer.on('session/set_config_option', (req) =>
+                  peer.reply(req.id, { configOptions: [] }),
+                );
+                return peer.transport;
+              });
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              brainRoot: homeDir,
+              openTransport,
+              listModelsTsv: () => Effect.succeed(''),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            const hs = yield* source.handshake;
+            assert.equal(newCalls, 1);
+
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const events: LiveSdkSourceEvent[] = [];
+            const fiber = yield* source
+              .connect(Stream.fromQueue(inbox), { ...hs.settings, approvalMode: 'bypass' })
+              .pipe(
+                Stream.runForEach((ev) =>
+                  Effect.sync(() => {
+                    events.push(ev);
+                  }),
+                ),
+                Effect.forkScoped,
+              );
+            yield* Effect.sleep('30 millis');
+            assert.deepEqual(bypassFlags, [false, true]);
+            assert.equal(loadAttempts, 1);
+            assert.equal(newCalls, 2);
+            assert.ok(
+              events.some((e) => e._tag === 'SessionStarted' && e.sessionId === `${sessionId}-2`),
+            );
+            yield* Fiber.interrupt(fiber);
+          }),
+        ),
+      );
+
+      // 3. Resumed session resolves discoverSkills from connect()'s session/load available_commands_update
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const openTransport = () =>
+              Effect.gen(function* () {
+                const peer = yield* makeFakeAcpPeer;
+                peer.on('initialize', (req) =>
+                  peer.reply(req.id, {
+                    protocolVersion: 1,
+                    agentCapabilities: {
+                      loadSession: true,
+                      sessionCapabilities: { resume: {}, list: {} },
+                    },
+                  }),
+                );
+                peer.on('session/list', (req) =>
+                  peer.reply(req.id, { sessions: [{ sessionId, cwd: '/repo' }] }),
+                );
+                peer.on('session/load', (req) =>
+                  Effect.gen(function* () {
+                    yield* peer.reply(req.id, { sessionId });
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'available_commands_update',
+                      availableCommands: [{ name: 'resumed-skill', description: 'On resume' }],
+                    });
+                  }),
+                );
+                peer.on('session/resume', (req) => peer.reply(req.id, { sessionId }));
+                peer.on('session/set_config_option', (req) =>
+                  peer.reply(req.id, { configOptions: [] }),
+                );
+                return peer.transport;
+              });
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              sessionId,
+              brainRoot: homeDir,
+              openTransport,
+              listModelsTsv: () => Effect.succeed(''),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            const hs = yield* source.handshake;
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const fiber = yield* source
+              .connect(Stream.fromQueue(inbox), hs.settings)
+              .pipe(Stream.runDrain, Effect.forkScoped);
+            const skills = yield* source.discoverSkills;
+            assert.deepEqual(skills, [{ name: 'resumed-skill', description: 'On resume' }]);
+            yield* Fiber.interrupt(fiber);
+          }),
+        ),
+      );
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes connect() with an in-flight pre-warm session/new and settles a prompt after a burst of pre-warm updates', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'isagi-agy-prewarm-race-'));
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const newSessionStarted = yield* Deferred.make<void>();
+            const releaseNewSession = yield* Deferred.make<void>();
+            let newSessionCalls = 0;
+
+            const openTransport = () =>
+              Effect.gen(function* () {
+                const peer = yield* makeFakeAcpPeer;
+                peer.on('initialize', (req) =>
+                  peer.reply(req.id, {
+                    protocolVersion: 1,
+                    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+                  }),
+                );
+                peer.on('session/new', (req) =>
+                  Effect.gen(function* () {
+                    newSessionCalls += 1;
+                    yield* Deferred.succeed(newSessionStarted, undefined);
+                    yield* Deferred.await(releaseNewSession);
+                    yield* peer.reply(req.id, { sessionId });
+                    // Emit a multi-update burst right after session/new
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'available_commands_update',
+                      availableCommands: [{ name: 'burst-skill', description: 'In burst' }],
+                    });
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'config_option_update',
+                      configOptions: [],
+                    });
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'current_mode_update',
+                      currentModeId: 'accept-edits',
+                    });
+                  }),
+                );
+                peer.on('session/set_config_option', (req) =>
+                  peer.reply(req.id, { configOptions: [] }),
+                );
+                peer.on('session/prompt', (req) =>
+                  Effect.gen(function* () {
+                    yield* peer.update(sessionId, {
+                      sessionUpdate: 'agent_message_chunk',
+                      content: { type: 'text', text: 'Answered after race.' },
+                    });
+                    yield* peer.reply(req.id, { stopReason: 'end_turn' });
+                  }),
+                );
+                return peer.transport;
+              });
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              brainRoot: homeDir,
+              openTransport,
+              listModelsTsv: () => Effect.succeed(''),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            // Start Phase 1 handshake so ensurePrewarmedFreshSession is blocked on session/new
+            const handshakeFiber = yield* Effect.forkScoped(source.handshake);
+            yield* Deferred.await(newSessionStarted);
+
+            // While session/new is still pending, connect() starts and a prompt is queued immediately
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const events: LiveSdkSourceEvent[] = [];
+            const connectFiber = yield* source
+              .connect(Stream.fromQueue(inbox), {
+                model: null,
+                effort: null,
+                approvalMode: null,
+                effectiveApprovalMode: 'ask',
+                pendingApprovalMode: null,
+                plan: false,
+                pendingPlan: null,
+              })
+              .pipe(
+                Stream.runForEach((ev) =>
+                  Effect.sync(() => {
+                    events.push(ev);
+                  }),
+                ),
+                Effect.forkScoped,
+              );
+            yield* Queue.offer(inbox, {
+              id: 'p-race',
+              prompt: 'Go right away',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+
+            // Release the in-flight pre-warm session/new
+            yield* Deferred.succeed(releaseNewSession, undefined);
+            yield* Fiber.join(handshakeFiber);
+            yield* Effect.sleep('60 millis');
+
+            // Connect adopted the single pre-warmed session, burst updates were not lost, and turn settled!
+            assert.equal(newSessionCalls, 1);
+            assert.ok(events.some((e) => e._tag === 'Settled'));
+            const skills = yield* source.discoverSkills;
+            assert.deepEqual(skills, [{ name: 'burst-skill', description: 'In burst' }]);
+
+            yield* Fiber.interrupt(connectFiber);
           }),
         ),
       );

@@ -74,6 +74,10 @@ export type ApprovedPlan = ApprovedPlanWire;
 export type PendingInteraction = PendingInteractionWire;
 export type InteractionResponse = InteractionResponseWire;
 export type HarnessCapabilities = HarnessCapabilitiesWire;
+/** Harness-global capabilities owned by `handshake` and `HarnessCapabilitiesCache` (no workspace skills). */
+export type DriverCapabilities = Omit<HarnessCapabilities, 'skills'>;
+/** How a harness surfaces mid-session skill updates: `'push'` emits `SkillsUpdated`, `'pull'` re-runs `discoverSkills`. */
+export type SkillRefreshMode = 'push' | 'pull';
 export type LiveSdkEntry = LiveSdkEntryWire;
 export type SpawnRecord = SpawnRecordWire;
 export type LiveSdkSnapshot = LiveSdkSnapshotWire;
@@ -151,8 +155,30 @@ export interface LiveSdkSourceCommand {
 
 export interface LiveSdkSettingsUpdate {
   readonly settings: SessionSettings;
-  readonly capabilities?: HarnessCapabilities | undefined;
+  readonly capabilities?: DriverCapabilities | undefined;
 }
+
+export interface SdkHandshakeResult {
+  readonly capabilities: DriverCapabilities;
+  readonly settings: SessionSettings;
+  readonly context: SessionContextUsage | null;
+}
+
+/**
+ * Runtime-internal source event emitted by `LiveSdkSessionSource.connect`.
+ * `makeLiveSdkSession` composes `DriverCapabilities` + workspace `skills` into wire `LiveSdkEvent`.
+ */
+export type LiveSdkSourceEvent =
+  | Exclude<LiveSdkEvent, { readonly _tag: 'SettingsChanged' }>
+  | {
+      readonly _tag: 'SettingsChanged';
+      readonly settings: SessionSettings;
+      readonly capabilities?: DriverCapabilities | undefined;
+    }
+  | {
+      readonly _tag: 'SkillsUpdated';
+      readonly skills: readonly Skill[];
+    };
 
 /**
  * Per-harness SDK session source returned by `SdkDriver.openSession` inside one Effect `Scope`.
@@ -161,24 +187,27 @@ export interface LiveSdkSettingsUpdate {
  * `setPlan` calls made before Phase 2 `connect` and passes them as `initialSettings` to `connect`
  * without calling `source.set*` beforehand. Once `connect` has started, setters invoke `source.set*`
  * first and commit local state only after the source succeeds.
+ *
+ * Skill discovery: every SDK harness must implement `discoverSkills` (for Phase 1 pre-first-turn
+ * discovery and Fluidcast `/worker/skills`) and declare `skillRefresh`:
+ * - `'push'`: the harness emits `SkillsUpdated` events on `connect` when skills change mid-session.
+ * - `'pull'`: `makeLiveSdkSession` re-invokes `discoverSkills` after completed turns (and emits
+ *   `SettingsChanged` only when the skill list changes).
  */
 export interface LiveSdkSessionSource {
   readonly initialSessionId: string | null;
   readonly initialHistory: readonly LiveSdkEntry[];
   readonly initialSpawns: readonly SpawnRecord[];
-  /** Phase 1 zero-session capability handshake (creates NO native session, emits NO SessionStarted). */
-  readonly handshake: Effect.Effect<
-    {
-      readonly capabilities: HarnessCapabilities;
-      readonly settings: SessionSettings;
-      readonly context: SessionContextUsage | null;
-    },
-    ToolFault
-  >;
+  /** Phase 1 harness capability handshake (models, modes, plan, settings, context; never emits SessionStarted). */
+  readonly handshake: Effect.Effect<SdkHandshakeResult, ToolFault>;
+  /** How this harness surfaces mid-session skill changes. */
+  readonly skillRefresh: SkillRefreshMode;
+  /** Required Phase 1 workspace-scoped skill discovery (must work before the first turn). */
+  readonly discoverSkills: Effect.Effect<readonly Skill[], SkillsUnavailable>;
   readonly connect: (
     input: Stream.Stream<LiveSdkSourceCommand>,
     initialSettings: SessionSettings,
-  ) => Stream.Stream<LiveSdkEvent, ToolFault>;
+  ) => Stream.Stream<LiveSdkSourceEvent, ToolFault>;
   readonly interrupt: Effect.Effect<void, ToolFault>;
   readonly respondToPrompt: (
     requestId: string,
@@ -199,7 +228,6 @@ export interface LiveSdkSessionSource {
     spawnId: string,
     agentId: string,
   ) => Effect.Effect<readonly LiveSdkEntry[], ToolFault>;
-  readonly skills: Effect.Effect<readonly Skill[], SkillsUnavailable>;
 }
 
 export interface SdkSessionContext {
@@ -212,8 +240,6 @@ export interface SdkSessionContext {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
-  readonly cachedCapabilities: HarnessCapabilities | null;
-  readonly onCapabilitiesRefreshed: (capabilities: HarnessCapabilities) => Effect.Effect<void>;
   readonly onQuotaObserved: (event: {
     readonly harness: AgentHarness;
     readonly rejected: boolean;

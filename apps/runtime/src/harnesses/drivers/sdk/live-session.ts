@@ -11,12 +11,14 @@
 import { readFileSync } from 'node:fs';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import {
   type Cause,
   Deferred,
   Effect,
   Fiber,
   Queue,
+  Schedule,
   Schema,
   type Scope,
   Semaphore,
@@ -38,6 +40,7 @@ import {
 import type {
   ApprovedPlan,
   AttachmentRef,
+  DriverCapabilities,
   HarnessCapabilities,
   LiveSdkEntry,
   LiveSdkEvent,
@@ -47,6 +50,7 @@ import type {
   LiveSdkSettingsUpdate,
   LiveSdkSnapshot,
   LiveSdkSourceCommand,
+  LiveSdkSourceEvent,
   LiveSdkTurnOutcome,
   PendingInteraction,
   ResolvedAttachment,
@@ -82,7 +86,8 @@ export interface MakeLiveSdkSessionInput {
   readonly executionId: string;
   readonly harness: AgentHarness;
   readonly source: LiveSdkSessionSource;
-  readonly cachedCapabilities: HarnessCapabilities | null;
+  readonly cachedCapabilities: DriverCapabilities | null;
+  readonly cachedSkills?: readonly Skill[] | null | undefined;
   readonly initialSettings?:
     | {
         readonly model?: string | undefined;
@@ -98,19 +103,29 @@ export interface MakeLiveSdkSessionInput {
   /** The session's `transcript-markers.jsonl`: read to re-place a resumed session's markers, appended to live. */
   readonly transcriptMarksPath?: string | null | undefined;
   readonly onCapabilitiesRefreshed?:
-    | ((capabilities: HarnessCapabilities) => Effect.Effect<void>)
+    | ((capabilities: DriverCapabilities) => Effect.Effect<void>)
     | undefined;
+  readonly onSkillsRefreshed?: ((skills: readonly Skill[]) => Effect.Effect<void>) | undefined;
   readonly onEvent?: ((event: LiveSdkEvent) => Effect.Effect<void>) | undefined;
 }
 
 type Subscriber = Queue.Queue<LiveSdkObservation, ToolFault | Cause.Done>;
+
+type SkillsState =
+  | { readonly _tag: 'Pending' }
+  | { readonly _tag: 'Loaded' }
+  | { readonly _tag: 'Failed'; readonly error: SkillsUnavailable };
 
 interface LiveSessionState {
   sessionId: string | null;
   busy: boolean;
   backgroundTasks: number;
   history: LiveSdkEntry[];
-  capabilities: HarnessCapabilities;
+  driverCapabilities: DriverCapabilities;
+  skills: readonly Skill[];
+  skillsState: SkillsState;
+  skillsGeneration: number;
+  skillsRefreshInFlight: Deferred.Deferred<readonly Skill[], SkillsUnavailable> | null;
   settings: SessionSettings;
   context: SessionContextUsage | null;
   spawns: SpawnRecord[];
@@ -138,7 +153,7 @@ interface LiveSessionState {
   readonly subscribers: Set<Subscriber>;
 }
 
-function emptyCapabilities(harness: AgentHarness): HarnessCapabilities {
+function emptyDriverCapabilities(harness: AgentHarness): DriverCapabilities {
   return {
     harness,
     protocolLabel: harness,
@@ -148,9 +163,24 @@ function emptyCapabilities(harness: AgentHarness): HarnessCapabilities {
     supportsSteer: false,
     supportsInterrupt: true,
     supportsImages: false,
-    skills: [],
     updatedAt: new Date(0).toISOString(),
   };
+}
+
+function skillsEqual(a: readonly Skill[], b: readonly Skill[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.name !== right.name ||
+      left.description !== right.description ||
+      left.argumentHint !== right.argumentHint
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function readApprovedPlan(
@@ -248,17 +278,17 @@ function recordAcceptedPrompt(map: Map<string, string>, id: string, acceptedAt: 
   }
 }
 
-/** Merges slower Phase 1 handshake capabilities into already-live source capabilities without clobbering. */
-function mergeCapabilities(
-  live: HarnessCapabilities,
-  handshake: HarnessCapabilities,
-): HarnessCapabilities {
+/** Merges driver capabilities preferring non-empty `primary` lists while falling back to `fallback`. */
+function mergeDriverCapabilities(
+  primary: DriverCapabilities,
+  fallback: DriverCapabilities,
+): DriverCapabilities {
   return {
-    ...handshake,
-    ...live,
-    models: live.models.length > 0 ? live.models : handshake.models,
-    approvalModes: live.approvalModes.length > 0 ? live.approvalModes : handshake.approvalModes,
-    skills: live.skills.length > 0 ? live.skills : handshake.skills,
+    ...fallback,
+    ...primary,
+    models: primary.models.length > 0 ? primary.models : fallback.models,
+    approvalModes:
+      primary.approvalModes.length > 0 ? primary.approvalModes : fallback.approvalModes,
   };
 }
 
@@ -295,7 +325,11 @@ export const makeLiveSdkSession = (
       busy: false,
       backgroundTasks: 0,
       history: restoredMarks.history.map(boundEntry),
-      capabilities: input.cachedCapabilities ?? emptyCapabilities(input.harness),
+      driverCapabilities: input.cachedCapabilities ?? emptyDriverCapabilities(input.harness),
+      skills: input.cachedSkills ?? [],
+      skillsState: { _tag: 'Pending' },
+      skillsGeneration: 0,
+      skillsRefreshInFlight: null,
       settings: {
         model: input.initialSettings?.model ?? null,
         effort: input.initialSettings?.effort ?? null,
@@ -330,13 +364,18 @@ export const makeLiveSdkSession = (
       subscribers: new Set(),
     };
 
+    const currentCapabilities = (): HarnessCapabilities => ({
+      ...state.driverCapabilities,
+      skills: state.skills,
+    });
+
     const currentSnapshot = (): LiveSdkSnapshot => ({
       _tag: 'Snapshot',
       sessionId: state.sessionId,
       busy: state.busy,
       backgroundTasks: state.backgroundTasks,
       history: [...state.history],
-      capabilities: state.capabilities,
+      capabilities: currentCapabilities(),
       settings: state.settings,
       context: state.context,
       spawns: [...state.spawns],
@@ -457,164 +496,310 @@ export const makeLiveSdkSession = (
         );
       });
 
-    const handleEvent = (rawEvent: LiveSdkEvent) =>
-      lock.withPermits(1)(
-        Effect.gen(function* () {
-          if (state.closing || state.fault !== undefined) return;
-          const event = sanitizeEvent(rawEvent);
-          let broadcastEvent: LiveSdkEvent = event;
-          switch (event._tag) {
-            case 'SessionStarted':
-              if (
-                state.approvedPlan !== null &&
-                state.approvedPlan.nativeSessionId !== event.sessionId
-              ) {
-                state.approvedPlan = null;
-              }
-              state.sessionId = event.sessionId;
-              break;
-            case 'BackgroundTasks':
-              state.backgroundTasks = event.count;
-              break;
-            case 'Entry': {
-              const entry = event.entry;
-              state.busy = true;
-              if (entry._tag === 'thinking' && entry.parentToolUseId === null) {
-                if (state.thinkingStartedAt === null) {
-                  state.thinkingStartedAt = entry.startedAt ?? Date.now();
-                }
-              } else if (
-                entry.parentToolUseId === null &&
-                (entry._tag === 'text' ||
-                  entry._tag === 'toolCall' ||
-                  entry._tag === 'toolResult' ||
-                  entry._tag === 'checklist' ||
-                  entry._tag === 'turnEnd')
-              ) {
-                state.thinkingStartedAt = null;
-              }
-              if (entry._tag === 'turnEnd' && entry.parentToolUseId === null) {
-                state.lastOutcome = entry.outcome;
-                if (entry.resetsAt !== undefined) {
-                  state.usageLimitResetsAt = entry.resetsAt;
-                }
-              }
-              state.history = [...state.history, entry];
-              break;
-            }
-            case 'TextDelta':
-              if (event.parentToolUseId === null) {
-                state.thinkingStartedAt = null;
-              }
-              break;
-            case 'Consumed':
-              break;
-            case 'Settled':
-              state.busy = false;
-              state.thinkingStartedAt = null;
-              break;
-            case 'SpawnUpserted': {
-              const idx = state.spawns.findIndex((s) => s.id === event.spawn.id);
-              if (idx >= 0) {
-                state.spawns = [
-                  ...state.spawns.slice(0, idx),
-                  event.spawn,
-                  ...state.spawns.slice(idx + 1),
-                ];
-              } else {
-                state.spawns = [...state.spawns, event.spawn];
-              }
-              break;
-            }
-            case 'SpawnOutputDelta': {
-              const idx = state.spawns.findIndex((s) => s.id === event.spawnId);
-              if (idx >= 0) {
-                const existing = state.spawns[idx]!;
-                const nextTail = boundTail(
-                  `${existing.outputTail ?? ''}${event.delta}`,
-                  maxSpawnOutputBytes,
-                );
-                state.spawns = [
-                  ...state.spawns.slice(0, idx),
-                  { ...existing, outputTail: nextTail },
-                  ...state.spawns.slice(idx + 1),
-                ];
-              }
-              break;
-            }
-            case 'WorkflowUpdated': {
-              const idx = state.spawns.findIndex((s) => s.id === event.spawnId);
-              if (idx >= 0) {
-                const existing = state.spawns[idx]!;
-                state.spawns = [
-                  ...state.spawns.slice(0, idx),
-                  { ...existing, status: event.workflow.status, workflow: event.workflow },
-                  ...state.spawns.slice(idx + 1),
-                ];
-              }
-              break;
-            }
-            case 'InteractionRequested':
-              state.activeInteraction = event.interaction;
-              state.thinkingStartedAt = null;
-              if (
-                event.interaction.kind === 'question' &&
-                event.interaction.questions.some((q) => q.isSecret)
-              ) {
-                state.secretRequestIds.add(event.interaction.requestId);
-                if (event.interaction.toolUseId) {
-                  state.redactedToolUseIds.set(event.interaction.toolUseId, REDACTED_SECRET);
-                }
-              }
-              break;
-            case 'InteractionResolved':
-              if (state.activeInteraction?.requestId === event.requestId) {
-                state.activeInteraction = null;
-              }
-              state.secretRequestIds.delete(event.requestId);
-              // `sanitizeEvent` already replaced a secret answer's summary.
-              yield* recordMark({
-                kind: 'interactionResolved',
-                interaction: event.kind,
-                outcome: event.outcome,
-                summary: event.summary ?? null,
-              });
-              break;
-            case 'ContextUpdated':
-              state.context = event.context;
-              state.sessionCostUsd = event.sessionCostUsd;
-              state.cacheHitRate = event.cacheHitRate;
-              break;
-            case 'SettingsChanged':
-              state.sourceReportedSettings = true;
-              state.settings = event.settings;
-              if (event.capabilities) {
-                state.capabilities = event.capabilities;
-              }
-              break;
-            case 'PlanApproved': {
-              const previousVersion =
-                state.approvedPlan?.nativeSessionId === event.plan.nativeSessionId
-                  ? state.approvedPlan.version
-                  : 0;
-              const normalizedPlan: ApprovedPlan = {
-                ...event.plan,
-                version: Math.max(event.plan.version, previousVersion + 1),
-              };
-              state.approvedPlan = normalizedPlan;
-              broadcastEvent = { _tag: 'PlanApproved', plan: normalizedPlan };
-              yield* persistApprovedPlan(normalizedPlan);
-              yield* recordMark({ kind: 'planApproved', plan: normalizedPlan });
-              break;
-            }
-            case 'Notice':
-            case 'ToolOutputDelta':
-            case 'SessionFaulted':
-              break;
+    /**
+     * Single skills-commit reducer with monotonic generation ordering:
+     * - A push (`expectedGeneration === undefined`) always wins and bumps `skillsGeneration`.
+     * - A pull/discovery passes the generation it started at; if a newer push or discovery
+     *   committed while it was in flight, the stale result is dropped and the current skills win.
+     */
+    const commitSkills = (
+      skills: readonly Skill[],
+      expectedGeneration?: number,
+    ): Effect.Effect<readonly Skill[]> =>
+      Effect.gen(function* () {
+        if (expectedGeneration !== undefined && state.skillsGeneration !== expectedGeneration) {
+          return state.skills;
+        }
+        state.skillsGeneration += 1;
+        const changed = !skillsEqual(state.skills, skills);
+        state.skills = skills;
+        state.skillsState = { _tag: 'Loaded' };
+        if (input.onSkillsRefreshed) {
+          yield* input.onSkillsRefreshed(skills).pipe(Effect.catch(() => Effect.void));
+        }
+        if (changed && !state.closing && state.fault === undefined) {
+          yield* emitEvent({
+            _tag: 'SettingsChanged',
+            settings: state.settings,
+            capabilities: currentCapabilities(),
+          });
+        }
+        return state.skills;
+      });
+
+    /** Merges and persists `driverCapabilities` (if given) and emits `SettingsChanged`. */
+    const commitDriverCapabilities = (
+      nextCapabilities: DriverCapabilities | undefined,
+      options?: { readonly preferExisting?: boolean; readonly replace?: boolean },
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (nextCapabilities !== undefined) {
+          state.driverCapabilities = options?.replace
+            ? nextCapabilities
+            : options?.preferExisting
+              ? mergeDriverCapabilities(state.driverCapabilities, nextCapabilities)
+              : mergeDriverCapabilities(nextCapabilities, state.driverCapabilities);
+          if (input.onCapabilitiesRefreshed) {
+            yield* input
+              .onCapabilitiesRefreshed(state.driverCapabilities)
+              .pipe(Effect.catch(() => Effect.void));
           }
-          yield* emitEvent(broadcastEvent);
-        }),
-      );
+        }
+        yield* emitEvent({
+          _tag: 'SettingsChanged',
+          settings: state.settings,
+          ...(nextCapabilities !== undefined ? { capabilities: currentCapabilities() } : {}),
+        });
+      });
+
+    const runSkillDiscovery = (options?: {
+      readonly retry?: boolean;
+    }): Effect.Effect<readonly Skill[], SkillsUnavailable> =>
+      Effect.gen(function* () {
+        const joinOrStart = yield* lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.skillsRefreshInFlight !== null) {
+              return { _tag: 'Join' as const, deferred: state.skillsRefreshInFlight };
+            }
+            const deferred = yield* Deferred.make<readonly Skill[], SkillsUnavailable>();
+            state.skillsRefreshInFlight = deferred;
+            return {
+              _tag: 'Start' as const,
+              deferred,
+              startGeneration: state.skillsGeneration,
+            };
+          }),
+        );
+        if (joinOrStart._tag === 'Join') {
+          return yield* Deferred.await(joinOrStart.deferred);
+        }
+        const { deferred, startGeneration } = joinOrStart;
+        const discoveryEffect = options?.retry
+          ? input.source.discoverSkills.pipe(
+              Effect.retry({ times: 2, schedule: Schedule.exponential('250 millis') }),
+            )
+          : input.source.discoverSkills;
+
+        return yield* discoveryEffect.pipe(
+          Effect.matchEffect({
+            onSuccess: (discovered) =>
+              lock.withPermits(1)(
+                Effect.gen(function* () {
+                  if (state.skillsRefreshInFlight === deferred) {
+                    state.skillsRefreshInFlight = null;
+                  }
+                  const effective = yield* commitSkills(discovered, startGeneration);
+                  yield* Deferred.succeed(deferred, effective);
+                  return effective;
+                }),
+              ),
+            onFailure: (error) =>
+              lock.withPermits(1)(
+                Effect.gen(function* () {
+                  if (state.skillsRefreshInFlight === deferred) {
+                    state.skillsRefreshInFlight = null;
+                  }
+                  if (state.skillsState._tag !== 'Loaded') {
+                    state.skillsState = { _tag: 'Failed', error };
+                  }
+                  yield* Effect.logWarning('SDK skill discovery failed').pipe(
+                    Effect.annotateLogs({
+                      executionId: input.executionId,
+                      harness: input.harness,
+                      reason: error.reason,
+                    }),
+                  );
+                  yield* Deferred.fail(deferred, error);
+                  return yield* error;
+                }),
+              ),
+          }),
+          Effect.onInterrupt(() =>
+            lock.withPermits(1)(
+              Effect.gen(function* () {
+                if (state.skillsRefreshInFlight === deferred) {
+                  state.skillsRefreshInFlight = null;
+                }
+                yield* Deferred.interrupt(deferred);
+              }),
+            ),
+          ),
+        );
+      });
+
+    const handleEvent = (rawEvent: LiveSdkSourceEvent) =>
+      Effect.gen(function* () {
+        let shouldPullRefreshSkills = false;
+        yield* lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.closing || state.fault !== undefined) return;
+            if (rawEvent._tag === 'SkillsUpdated') {
+              yield* commitSkills(rawEvent.skills);
+              return;
+            }
+            if (rawEvent._tag === 'SettingsChanged') {
+              state.sourceReportedSettings = true;
+              state.settings = rawEvent.settings;
+              yield* commitDriverCapabilities(rawEvent.capabilities);
+              return;
+            }
+            const event = sanitizeEvent(rawEvent);
+            let broadcastEvent: LiveSdkEvent = event;
+            switch (event._tag) {
+              case 'SessionStarted':
+                if (
+                  state.approvedPlan !== null &&
+                  state.approvedPlan.nativeSessionId !== event.sessionId
+                ) {
+                  state.approvedPlan = null;
+                }
+                state.sessionId = event.sessionId;
+                break;
+              case 'BackgroundTasks':
+                state.backgroundTasks = event.count;
+                break;
+              case 'Entry': {
+                const entry = event.entry;
+                state.busy = true;
+                if (entry._tag === 'thinking' && entry.parentToolUseId === null) {
+                  if (state.thinkingStartedAt === null) {
+                    state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                  }
+                } else if (
+                  entry.parentToolUseId === null &&
+                  (entry._tag === 'text' ||
+                    entry._tag === 'toolCall' ||
+                    entry._tag === 'toolResult' ||
+                    entry._tag === 'checklist' ||
+                    entry._tag === 'turnEnd')
+                ) {
+                  state.thinkingStartedAt = null;
+                }
+                if (entry._tag === 'turnEnd' && entry.parentToolUseId === null) {
+                  state.lastOutcome = entry.outcome;
+                  if (entry.resetsAt !== undefined) {
+                    state.usageLimitResetsAt = entry.resetsAt;
+                  }
+                }
+                state.history = [...state.history, entry];
+                break;
+              }
+              case 'TextDelta':
+                if (event.parentToolUseId === null) {
+                  state.thinkingStartedAt = null;
+                }
+                break;
+              case 'Consumed':
+                break;
+              case 'Settled':
+                state.busy = false;
+                state.thinkingStartedAt = null;
+                if (input.source.skillRefresh === 'pull') {
+                  shouldPullRefreshSkills = true;
+                }
+                break;
+              case 'SpawnUpserted': {
+                const idx = state.spawns.findIndex((s) => s.id === event.spawn.id);
+                if (idx >= 0) {
+                  state.spawns = [
+                    ...state.spawns.slice(0, idx),
+                    event.spawn,
+                    ...state.spawns.slice(idx + 1),
+                  ];
+                } else {
+                  state.spawns = [...state.spawns, event.spawn];
+                }
+                break;
+              }
+              case 'SpawnOutputDelta': {
+                const idx = state.spawns.findIndex((s) => s.id === event.spawnId);
+                if (idx >= 0) {
+                  const existing = state.spawns[idx]!;
+                  const nextTail = boundTail(
+                    `${existing.outputTail ?? ''}${event.delta}`,
+                    maxSpawnOutputBytes,
+                  );
+                  state.spawns = [
+                    ...state.spawns.slice(0, idx),
+                    { ...existing, outputTail: nextTail },
+                    ...state.spawns.slice(idx + 1),
+                  ];
+                }
+                break;
+              }
+              case 'WorkflowUpdated': {
+                const idx = state.spawns.findIndex((s) => s.id === event.spawnId);
+                if (idx >= 0) {
+                  const existing = state.spawns[idx]!;
+                  state.spawns = [
+                    ...state.spawns.slice(0, idx),
+                    { ...existing, status: event.workflow.status, workflow: event.workflow },
+                    ...state.spawns.slice(idx + 1),
+                  ];
+                }
+                break;
+              }
+              case 'InteractionRequested':
+                state.activeInteraction = event.interaction;
+                state.thinkingStartedAt = null;
+                if (
+                  event.interaction.kind === 'question' &&
+                  event.interaction.questions.some((q) => q.isSecret)
+                ) {
+                  state.secretRequestIds.add(event.interaction.requestId);
+                  if (event.interaction.toolUseId) {
+                    state.redactedToolUseIds.set(event.interaction.toolUseId, REDACTED_SECRET);
+                  }
+                }
+                break;
+              case 'InteractionResolved':
+                if (state.activeInteraction?.requestId === event.requestId) {
+                  state.activeInteraction = null;
+                }
+                state.secretRequestIds.delete(event.requestId);
+                // `sanitizeEvent` already replaced a secret answer's summary.
+                yield* recordMark({
+                  kind: 'interactionResolved',
+                  interaction: event.kind,
+                  outcome: event.outcome,
+                  summary: event.summary ?? null,
+                });
+                break;
+              case 'ContextUpdated':
+                state.context = event.context;
+                state.sessionCostUsd = event.sessionCostUsd;
+                state.cacheHitRate = event.cacheHitRate;
+                break;
+              case 'PlanApproved': {
+                const previousVersion =
+                  state.approvedPlan?.nativeSessionId === event.plan.nativeSessionId
+                    ? state.approvedPlan.version
+                    : 0;
+                const normalizedPlan: ApprovedPlan = {
+                  ...event.plan,
+                  version: Math.max(event.plan.version, previousVersion + 1),
+                };
+                state.approvedPlan = normalizedPlan;
+                broadcastEvent = { _tag: 'PlanApproved', plan: normalizedPlan };
+                yield* persistApprovedPlan(normalizedPlan);
+                yield* recordMark({ kind: 'planApproved', plan: normalizedPlan });
+                break;
+              }
+              case 'Notice':
+              case 'ToolOutputDelta':
+              case 'SessionFaulted':
+                break;
+            }
+            yield* emitEvent(broadcastEvent);
+          }),
+        );
+        if (shouldPullRefreshSkills && !state.closing && state.fault === undefined) {
+          yield* runSkillDiscovery({ retry: false }).pipe(
+            Effect.ignore,
+            Effect.forkIn(sessionScope),
+          );
+        }
+      });
 
     const handleFault = (fault: ToolFault) =>
       lock.withPermits(1)(
@@ -664,6 +849,9 @@ export const makeLiveSdkSession = (
         Effect.forkIn(sessionScope),
       );
       state.connectFiber = fiber;
+      if (state.skillsState._tag === 'Failed') {
+        yield* runSkillDiscovery({ retry: false }).pipe(Effect.ignore, Effect.forkIn(sessionScope));
+      }
     });
 
     // Register teardown finalizer BEFORE forking Phase 1 / Phase 2 fibers so normal scope close
@@ -686,67 +874,60 @@ export const makeLiveSdkSession = (
       }),
     );
 
-    // Phase 1: Eager zero-session capability handshake (non-blocking; never emits SessionStarted)
-    yield* input.source.handshake.pipe(
-      Effect.flatMap((result) =>
-        lock.withPermits(1)(
-          Effect.gen(function* () {
-            if (state.closing || state.fault !== undefined) return;
-            const liveSourceReported = state.sourceReportedSettings;
-            state.capabilities = liveSourceReported
-              ? mergeCapabilities(state.capabilities, result.capabilities)
-              : result.capabilities;
-            state.settings = {
-              model: state.settings.model ?? result.settings.model,
-              effort: state.settings.effort ?? result.settings.effort,
-              approvalMode:
-                state.userTouchedSettings.has('approvalMode') || liveSourceReported
-                  ? state.settings.approvalMode
-                  : (state.settings.approvalMode ?? result.settings.approvalMode),
-              // Never overwrite live source-reported effective/pending modes from a slower Phase 1 handshake.
-              effectiveApprovalMode: liveSourceReported
-                ? state.settings.effectiveApprovalMode
-                : (state.settings.effectiveApprovalMode ?? result.settings.effectiveApprovalMode),
-              pendingApprovalMode: liveSourceReported
-                ? state.settings.pendingApprovalMode
-                : (state.settings.pendingApprovalMode ?? result.settings.pendingApprovalMode),
-              plan:
-                state.userTouchedSettings.has('plan') || liveSourceReported
-                  ? state.settings.plan
-                  : result.settings.plan,
-              pendingPlan: liveSourceReported
-                ? state.settings.pendingPlan
-                : (state.settings.pendingPlan ?? result.settings.pendingPlan),
-            };
-            if (result.context !== null && state.context === null) {
-              state.context = result.context;
-            }
-            if (input.onCapabilitiesRefreshed) {
-              yield* input
-                .onCapabilitiesRefreshed(state.capabilities)
-                .pipe(Effect.catch(() => Effect.void));
-            }
-            if (!liveSourceReported) {
-              yield* emitEvent({
-                _tag: 'SettingsChanged',
-                settings: state.settings,
-                capabilities: state.capabilities,
-              });
-            }
-          }),
+    // Phase 1: Eager capability handshake followed by required workspace skill discovery
+    // (non-blocking; never emits SessionStarted; handshake failure does not block skill discovery).
+    yield* Effect.gen(function* () {
+      yield* input.source.handshake.pipe(
+        Effect.flatMap((result) =>
+          lock.withPermits(1)(
+            Effect.gen(function* () {
+              if (state.closing || state.fault !== undefined) return;
+              const liveSourceReported = state.sourceReportedSettings;
+              state.settings = {
+                model: state.settings.model ?? result.settings.model,
+                effort: state.settings.effort ?? result.settings.effort,
+                approvalMode:
+                  state.userTouchedSettings.has('approvalMode') || liveSourceReported
+                    ? state.settings.approvalMode
+                    : (state.settings.approvalMode ?? result.settings.approvalMode),
+                // Never overwrite live source-reported effective/pending modes from a slower Phase 1 handshake.
+                effectiveApprovalMode: liveSourceReported
+                  ? state.settings.effectiveApprovalMode
+                  : (state.settings.effectiveApprovalMode ?? result.settings.effectiveApprovalMode),
+                pendingApprovalMode: liveSourceReported
+                  ? state.settings.pendingApprovalMode
+                  : (state.settings.pendingApprovalMode ?? result.settings.pendingApprovalMode),
+                plan:
+                  state.userTouchedSettings.has('plan') || liveSourceReported
+                    ? state.settings.plan
+                    : result.settings.plan,
+                pendingPlan: liveSourceReported
+                  ? state.settings.pendingPlan
+                  : (state.settings.pendingPlan ?? result.settings.pendingPlan),
+              };
+              if (result.context !== null && state.context === null) {
+                state.context = result.context;
+              }
+              yield* commitDriverCapabilities(
+                result.capabilities,
+                liveSourceReported ? { preferExisting: true } : { replace: true },
+              );
+            }),
+          ),
         ),
-      ),
-      Effect.catch((error) =>
-        Effect.logWarning('SDK Phase 1 capability handshake failed').pipe(
-          Effect.annotateLogs({
-            executionId: input.executionId,
-            harness: input.harness,
-            reason: error.reason,
-          }),
+        Effect.catch((error) =>
+          Effect.logWarning('SDK Phase 1 capability handshake failed').pipe(
+            Effect.annotateLogs({
+              executionId: input.executionId,
+              harness: input.harness,
+              reason: error.reason,
+            }),
+          ),
         ),
-      ),
-      Effect.forkIn(sessionScope),
-    );
+      );
+      if (state.closing || state.fault !== undefined) return;
+      yield* runSkillDiscovery({ retry: true }).pipe(Effect.ignore);
+    }).pipe(Effect.forkIn(sessionScope));
 
     // Phase 2 for Resume: attach immediately; for Fresh, defer until first send().
     if (input.source.initialSessionId !== null) {
@@ -840,7 +1021,7 @@ export const makeLiveSdkSession = (
 
           const delivery = autoDelivery
             ? state.busy
-              ? state.capabilities.supportsSteer
+              ? state.driverCapabilities.supportsSteer
                 ? 'steer'
                 : 'queue'
               : 'send'
@@ -893,19 +1074,7 @@ export const makeLiveSdkSession = (
         if (updated !== undefined) {
           state.sourceReportedSettings = true;
           state.settings = updated.settings;
-          if (updated.capabilities !== undefined) {
-            state.capabilities = updated.capabilities;
-            if (input.onCapabilitiesRefreshed) {
-              yield* input
-                .onCapabilitiesRefreshed(updated.capabilities)
-                .pipe(Effect.catch(() => Effect.void));
-            }
-          }
-          yield* emitEvent({
-            _tag: 'SettingsChanged',
-            settings: state.settings,
-            ...(updated.capabilities !== undefined ? { capabilities: updated.capabilities } : {}),
-          });
+          yield* commitDriverCapabilities(updated.capabilities);
         } else {
           state.settings = fallbackSettings;
           yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
@@ -993,8 +1162,22 @@ export const makeLiveSdkSession = (
       stopSpawn: (spawnId) => input.source.stopSpawn(spawnId),
       readWorkflowAgentTranscript: (spawnId, agentId) =>
         input.source.readWorkflowAgentTranscript(spawnId, agentId),
-      capabilities: lock.withPermits(1)(Effect.sync(() => state.capabilities)),
-      skills: input.source.skills,
+      capabilities: lock.withPermits(1)(Effect.sync(() => currentCapabilities())),
+      skills: lock
+        .withPermits(1)(
+          Effect.sync(() =>
+            state.skillsState._tag === 'Loaded'
+              ? { _tag: 'Loaded' as const, skills: state.skills }
+              : { _tag: state.skillsState._tag },
+          ),
+        )
+        .pipe(
+          Effect.flatMap((current) =>
+            current._tag === 'Loaded'
+              ? Effect.succeed(current.skills)
+              : runSkillDiscovery({ retry: current._tag === 'Pending' }),
+          ),
+        ),
       snapshot: lock.withPermits(1)(
         Effect.suspend(() =>
           state.fault !== undefined ? Effect.fail(state.fault) : Effect.succeed(currentSnapshot()),

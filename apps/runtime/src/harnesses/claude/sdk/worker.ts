@@ -25,12 +25,13 @@ import { Effect, Queue, type Scope, Stream, type Cause } from 'effect';
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
 import {
+  boundedListing,
   commandRejectionEvents,
-  type HarnessCapabilities,
+  type DriverCapabilities,
   type InteractionResponse,
-  type LiveSdkEvent,
   type LiveSdkSessionSource,
   type LiveSdkSettingsUpdate,
+  type LiveSdkSourceEvent,
   maxSpawnOutputBytes,
   type PendingInteraction,
   type SessionContextUsage,
@@ -63,7 +64,7 @@ import {
   rewritePermissionsToSessionOnly,
   runTracker,
 } from './connect.js';
-import { claudeSkillOf, listSkillsWith } from './skills.js';
+import { claudeSkillOf } from './skills.js';
 import { makeClaudeTaskTracker } from './tasks.js';
 import type { TrackedToolCallMeta } from './transcript.js';
 import { initialTurnState } from './turn.js';
@@ -181,7 +182,7 @@ export const claudeWorkerSource = (
     // Bridge queue for pushing user messages into the single long-lived `query()` process.
     const messageQueue = yield* Queue.unbounded<SDKUserMessage, Cause.Done>();
     // Side-channel queue for events produced outside frame iteration (canUseTool, notices, etc.).
-    const sideEvents = yield* Queue.unbounded<LiveSdkEvent, Cause.Done>();
+    const sideEvents = yield* Queue.unbounded<LiveSdkSourceEvent, Cause.Done>();
 
     let openedQuery: ClaudeQueryHandle | null = null;
     let currentSessionId: string | null = options.sessionId ?? null;
@@ -190,7 +191,7 @@ export const claudeWorkerSource = (
     let heldApprovalMode: ApprovalModeId | null = options.initialSettings?.approvalMode ?? null;
     let nextRequestSeq = 0;
 
-    let capabilities: HarnessCapabilities = {
+    let capabilities: DriverCapabilities = {
       harness: 'claude',
       protocolLabel: 'Claude Agent SDK',
       models: [],
@@ -199,7 +200,6 @@ export const claudeWorkerSource = (
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
-      skills: [],
       updatedAt: new Date().toISOString(),
     };
 
@@ -213,11 +213,11 @@ export const claudeWorkerSource = (
       pendingPlan: null,
     };
 
-    const emitSideEvent = (event: LiveSdkEvent): Effect.Effect<void> =>
+    const emitSideEvent = (event: LiveSdkSourceEvent): Effect.Effect<void> =>
       Queue.offer(sideEvents, event).pipe(Effect.asVoid);
 
     // Callback-edge helper strictly for the external `canUseTool` Promise callback.
-    const emitFromCallback = (event: LiveSdkEvent): void => {
+    const emitFromCallback = (event: LiveSdkSourceEvent): void => {
       Queue.offerUnsafe(sideEvents, event);
     };
 
@@ -457,16 +457,10 @@ export const claudeWorkerSource = (
 
     const handshake: LiveSdkSessionSource['handshake'] = Effect.gen(function* () {
       const handle = yield* ensureQueryStarted();
-      const [modelsRaw, commandsRaw, contextRaw] = yield* Effect.all([
+      const [modelsRaw, contextRaw] = yield* Effect.all([
         handle.supportedModels
           ? Effect.tryPromise({
               try: () => handle.supportedModels!(),
-              catch: () => [],
-            }).pipe(Effect.catch(() => Effect.succeed([])))
-          : Effect.succeed([]),
-        handle.supportedCommands
-          ? Effect.tryPromise({
-              try: () => handle.supportedCommands!(),
               catch: () => [],
             }).pipe(Effect.catch(() => Effect.succeed([])))
           : Effect.succeed([]),
@@ -479,19 +473,33 @@ export const claudeWorkerSource = (
       ]);
 
       const models = mapClaudeModels(modelsRaw);
-      const skills: readonly Skill[] = commandsRaw.flatMap((cmd) =>
-        cmd.builtin === true ? [] : [claudeSkillOf(cmd)],
-      );
       capabilities = {
         ...capabilities,
         models: models.length > 0 ? models : capabilities.models,
-        skills,
         updatedAt: new Date().toISOString(),
       };
       const context: SessionContextUsage | null =
         contextRaw !== null ? mapClaudeContextUsage(contextRaw) : null;
       return { capabilities, settings, context };
     });
+
+    const discoverSkills: Effect.Effect<readonly Skill[], SkillsUnavailable> = boundedListing(
+      Effect.gen(function* () {
+        const handle = yield* ensureQueryStarted();
+        if (!handle.supportedCommands) return [] as readonly Skill[];
+        const commandsRaw = yield* Effect.tryPromise({
+          try: () => handle.supportedCommands!(),
+          catch: (error) => error,
+        });
+        return commandsRaw.flatMap((cmd) => (cmd.builtin === true ? [] : [claudeSkillOf(cmd)]));
+      }),
+      (error) =>
+        Effect.logWarning('Claude SDK worker skills unavailable').pipe(
+          Effect.annotateLogs({
+            error: error instanceof Error ? error.name : typeof error,
+          }),
+        ),
+    );
 
     const connect: LiveSdkSessionSource['connect'] = (input, initialSettings) =>
       Stream.unwrap(
@@ -608,7 +616,7 @@ export const claudeWorkerSource = (
               wasInterrupted: () => interruptedCurrentTurn,
               onFrame: (frame) =>
                 Effect.gen(function* () {
-                  const extra: LiveSdkEvent[] = [];
+                  const extra: LiveSdkSourceEvent[] = [];
                   const raw = frame as unknown as Readonly<Record<string, unknown>>;
 
                   if (frame.type === 'system' && frame.subtype === 'init') {
@@ -884,6 +892,8 @@ export const claudeWorkerSource = (
       initialHistory: attached.history,
       initialSpawns: attached.spawns,
       handshake,
+      skillRefresh: 'pull',
+      discoverSkills,
       connect,
       interrupt: Effect.gen(function* () {
         if (!openedQuery?.interrupt || !turnBusy) return;
@@ -955,14 +965,6 @@ export const claudeWorkerSource = (
         }),
       readWorkflowAgentTranscript: (spawnId, agentId) =>
         workflowTracker.readAgentTranscript(spawnId, agentId),
-      skills: Effect.suspend(() =>
-        capabilities.skills.length > 0
-          ? Effect.succeed(capabilities.skills)
-          : (listSkillsWith(
-              queryFn as unknown as Parameters<typeof listSkillsWith>[0],
-              connectOptions,
-            )(attached.cwd) as Effect.Effect<readonly Skill[], SkillsUnavailable>),
-      ),
     };
   });
 

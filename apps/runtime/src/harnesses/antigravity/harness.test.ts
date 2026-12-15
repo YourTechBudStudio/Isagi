@@ -234,8 +234,6 @@ const sdkOpen = (cwd: string, resume: LaunchablePlan, environment: NodeJS.Proces
       {
         resume,
         environment,
-        cachedCapabilities: null,
-        onCapabilitiesRefreshed: () => Effect.void,
         onQuotaObserved: () => Effect.void,
       },
     ),

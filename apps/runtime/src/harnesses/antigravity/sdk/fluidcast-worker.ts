@@ -16,14 +16,15 @@ import { Deferred, Effect, FiberHandle, Queue, Scope, Semaphore, Stream, type Ca
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
 import {
+  boundedListing,
   commandRejectionEvents,
   WorkerSetupError,
-  type HarnessCapabilities,
+  type DriverCapabilities,
   type InteractionResponse,
   type LiveSdkEntry,
-  type LiveSdkEvent,
   type LiveSdkSessionSource,
   type LiveSdkSourceCommand,
+  type LiveSdkSourceEvent,
   type PendingInteraction,
   type SessionSettings,
   type SpawnRecord,
@@ -42,7 +43,11 @@ import {
   type AcpServerRequest,
 } from './acp-rpc.js';
 import { AcpSessionNotFound, shortLivedAcp, type AcpConnection } from './acp-session.js';
-import { type AcpCommand, type AcpOpenedSession } from './acp-updates.js';
+import {
+  type AcpCommand,
+  type AcpOpenedSession,
+  type AcpSessionNotification,
+} from './acp-updates.js';
 import {
   antigravityBuildModes,
   antigravityModeFromNative,
@@ -107,10 +112,6 @@ export interface AntigravityWorkerOptions {
         readonly effort?: string | undefined;
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
-    | undefined;
-  readonly cachedCapabilities?: HarnessCapabilities | null | undefined;
-  readonly onCapabilitiesRefreshed?:
-    | ((caps: HarnessCapabilities) => Effect.Effect<void>)
     | undefined;
   readonly onQuotaObserved?:
     | ((event: {
@@ -265,9 +266,12 @@ export const antigravityWorkerSource = (
     }
 
     const idleDrainLock = yield* Semaphore.make(1);
+    const prewarmLock = yield* Semaphore.make(1);
     const pendingResponders = new Map<string, PendingAgyResponder>();
-    const sideEvents = yield* Queue.unbounded<LiveSdkEvent, Cause.Done>();
+    const sideEvents = yield* Queue.unbounded<LiveSdkSourceEvent, Cause.Done>();
     const queuedCommands: LiveSdkSourceCommand[] = [];
+    const updatesHandle = yield* FiberHandle.make<void, never>();
+    const initialSkillsDeferred = yield* Deferred.make<readonly Skill[]>();
 
     let attachConnUpdates: ((conn: AcpConnection) => Effect.Effect<void>) | null = null;
     let dispatchFollowUpPrompt: ((command: LiveSdkSourceCommand) => Effect.Effect<void>) | null =
@@ -276,6 +280,45 @@ export const antigravityWorkerSource = (
     let runIdleDrain: (() => Effect.Effect<void>) | null = null;
 
     let currentSessionId: string | null = options.sessionId ?? null;
+    let connectStarted = false;
+    let prewarmedSession: AcpOpenedSession | null = null;
+    let prewarmedConn: AcpConnection | null = null;
+    let prewarmTargetSessionId: string | null = null;
+    let activeUpdatesConn: AcpConnection | null = null;
+    let onSessionUpdate: ((n: AcpSessionNotification) => Effect.Effect<void>) | null = null;
+    let latestSkills: readonly Skill[] | null = null;
+
+    // Ordering barrier shared by the single per-connection consumer: ensures every update received
+    // by the connection before a prompt answer is processed before `PromptAnswered` is queued.
+    let updatesProcessed = 0;
+    const updateWaiters: Array<{
+      readonly target: number;
+      readonly deferred: Deferred.Deferred<void>;
+    }> = [];
+    const notifyUpdateWaiters = (): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        for (let i = updateWaiters.length - 1; i >= 0; i -= 1) {
+          const waiter = updateWaiters[i]!;
+          if (updatesProcessed >= waiter.target) {
+            updateWaiters.splice(i, 1);
+            yield* Deferred.succeed(waiter.deferred, undefined);
+          }
+        }
+      });
+    const flushUpdateWaiters = (): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const all = updateWaiters.splice(0, updateWaiters.length);
+        for (const waiter of all) {
+          yield* Deferred.succeed(waiter.deferred, undefined);
+        }
+      });
+    const waitForUpdates = (target: number): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (updatesProcessed >= target) return;
+        const deferred = yield* Deferred.make<void>();
+        updateWaiters.push({ target, deferred });
+        yield* Deferred.await(deferred);
+      });
     let turnBusy = false;
     let heldApprovalMode: ApprovalModeId | null = options.initialSettings?.approvalMode ?? null;
     let pendingPlan: PendingAgyPlan | null = null;
@@ -283,7 +326,7 @@ export const antigravityWorkerSource = (
     let planFileWrittenPath: string | null = null;
     let nextPlanSeq = 0;
 
-    let capabilities: HarnessCapabilities = options.cachedCapabilities ?? {
+    let capabilities: DriverCapabilities = {
       harness: 'antigravity',
       protocolLabel: 'Antigravity ACP',
       models: [],
@@ -292,7 +335,6 @@ export const antigravityWorkerSource = (
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
-      skills: [],
       updatedAt: new Date().toISOString(),
     };
 
@@ -309,8 +351,21 @@ export const antigravityWorkerSource = (
       pendingPlan: null,
     };
 
-    const emitSideEvent = (event: LiveSdkEvent): Effect.Effect<void> =>
+    const emitSideEvent = (event: LiveSdkSourceEvent): Effect.Effect<void> =>
       Queue.offer(sideEvents, event).pipe(Effect.asVoid);
+
+    const recordDiscoveredSkills = (
+      commands: readonly AcpCommand[],
+    ): Effect.Effect<readonly Skill[]> =>
+      Effect.gen(function* () {
+        const skills: Skill[] = commands.map((c: AcpCommand) => ({
+          name: c.name,
+          description: c.description ?? '',
+        }));
+        latestSkills = skills;
+        yield* Deferred.succeed(initialSkillsDeferred, skills).pipe(Effect.asVoid);
+        return skills;
+      });
 
     const abortPendingResponders = (): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -397,9 +452,8 @@ export const antigravityWorkerSource = (
 
     const refreshCapabilitiesFromConfigOptions = (
       configOptions: readonly unknown[],
-      persist: boolean,
     ): Effect.Effect<void> =>
-      Effect.gen(function* () {
+      Effect.sync(() => {
         if (configOptions.length === 0) return;
         const extracted = extractAgyConfigCapabilities(configOptions);
         const approvalModes = buildAntigravityApprovalModes(extracted.modes.available);
@@ -423,17 +477,6 @@ export const antigravityWorkerSource = (
               ? { effectiveApprovalMode: effective, plan: false, pendingPlan: null }
               : {}),
         };
-        if (persist && options.onCapabilitiesRefreshed) {
-          yield* options
-            .onCapabilitiesRefreshed(capabilities)
-            .pipe(
-              Effect.catch((err) =>
-                Effect.logWarning('Antigravity capability cache persistence failed').pipe(
-                  Effect.annotateLogs({ sessionId: currentSessionId, error: String(err) }),
-                ),
-              ),
-            );
-        }
       });
 
     const connManager = yield* makeAntigravityConnectionManager({
@@ -458,10 +501,115 @@ export const antigravityWorkerSource = (
       connManager.close().pipe(Effect.andThen(Queue.end(sideEvents)), Effect.asVoid),
     );
 
-    const handshake: LiveSdkSessionSource['handshake'] = Effect.gen(function* () {
-      // Phase 1: initialize agy acp (ZERO session/new!), skipping if connect already opened a live connection
-      yield* connManager.openIfNone(false);
+    const applySessionMetaUpdate = (
+      u: AcpSessionNotification['update'],
+      emit: boolean,
+    ): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        if (u.kind === 'available_commands_update') {
+          const skills = yield* recordDiscoveredSkills(u.commands);
+          if (emit) yield* emitSideEvent({ _tag: 'SkillsUpdated', skills });
+          return true;
+        }
+        if (u.kind === 'current_mode_update') {
+          const effective = antigravityModeFromNative(
+            u.currentModeId,
+            connManager.isBypassLaunched(),
+          );
+          if (effective === 'plan') {
+            settings = { ...settings, plan: true, pendingPlan: null };
+          } else if (effective !== null) {
+            heldApprovalMode = effective;
+            settings = {
+              ...settings,
+              effectiveApprovalMode: effective,
+              plan: false,
+              pendingPlan: null,
+            };
+          }
+          if (emit) yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+          return true;
+        }
+        if (u.kind === 'config_option_update') {
+          yield* refreshCapabilitiesFromConfigOptions(u.configOptions);
+          if (emit) yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
+          return true;
+        }
+        return false;
+      });
 
+    /**
+     * Ensures exactly one consumer fiber reads `targetConn.updates` for the lifetime of that
+     * connection, so `updatesProcessed` matches `targetConn.received` by construction across the
+     * Phase 1 pre-warm -> Phase 2 connect handoff and never drops mid-burst updates.
+     */
+    const ensureUpdatesConsumer = (targetConn: AcpConnection): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (activeUpdatesConn === targetConn) return;
+        activeUpdatesConn = targetConn;
+        updatesProcessed = 0;
+        yield* flushUpdateWaiters();
+        yield* FiberHandle.run(
+          updatesHandle,
+          targetConn.updates.pipe(
+            Stream.runForEach((n) =>
+              Effect.gen(function* () {
+                const handler = onSessionUpdate;
+                if (handler !== null) {
+                  yield* handler(n);
+                } else if (n.sessionId === prewarmTargetSessionId) {
+                  yield* applySessionMetaUpdate(n.update, false);
+                }
+                updatesProcessed += 1;
+                yield* notifyUpdateWaiters();
+              }),
+            ),
+            Effect.ensuring(flushUpdateWaiters()),
+          ),
+        );
+      });
+
+    const ensurePrewarmedFreshSession = (conn: AcpConnection): Effect.Effect<void> =>
+      prewarmLock.withPermits(1)(
+        Effect.gen(function* () {
+          if (
+            connectStarted ||
+            options.sessionId !== undefined ||
+            currentSessionId !== null ||
+            prewarmedSession !== null
+          ) {
+            return;
+          }
+          const opened = yield* conn.newSession({ cwd: resolvedCwd }).pipe(Effect.result);
+          if (opened._tag === 'Failure') {
+            yield* Effect.logWarning('Antigravity Phase 1 pre-warm session/new failed').pipe(
+              Effect.annotateLogs({ error: String(opened.failure) }),
+            );
+            return;
+          }
+          prewarmedSession = opened.success;
+          prewarmedConn = conn;
+          prewarmTargetSessionId = opened.success.sessionId;
+          if (opened.success.configOptions) {
+            yield* refreshCapabilitiesFromConfigOptions(opened.success.configOptions);
+          } else if (opened.success.modes.available.length > 0) {
+            capabilities = {
+              ...capabilities,
+              approvalModes: buildAntigravityApprovalModes(opened.success.modes.available),
+              updatedAt: new Date().toISOString(),
+            };
+          }
+          yield* ensureUpdatesConsumer(conn);
+        }),
+      );
+
+    const handshake: LiveSdkSessionSource['handshake'] = Effect.gen(function* () {
+      // Phase 1: open agy acp and pre-warm session/new for fresh sessions so ACP immediately
+      // pushes `available_commands_update` (and configOptions) without sending any prompt.
+      const conn = yield* connManager.openIfNone(false);
+      yield* ensurePrewarmedFreshSession(conn);
+
+      // Fallback only when `session/new` failed or did not include models in `configOptions`.
       if (capabilities.models.length === 0) {
         const tsv = yield* (
           options.listModelsTsv ? options.listModelsTsv() : readAgyModelsTsv(executable, env)
@@ -494,9 +642,45 @@ export const antigravityWorkerSource = (
       return { capabilities, settings, context: null };
     });
 
+    const discoverSkills: Effect.Effect<readonly Skill[], SkillsUnavailable> = Effect.suspend(() =>
+      latestSkills !== null
+        ? Effect.succeed(latestSkills)
+        : boundedListing(
+            Effect.gen(function* () {
+              if (
+                options.sessionId === undefined &&
+                currentSessionId === null &&
+                prewarmedSession === null
+              ) {
+                const conn = yield* connManager.openIfNone(false);
+                yield* ensurePrewarmedFreshSession(conn);
+              }
+              return yield* Deferred.await(initialSkillsDeferred);
+            }),
+            (error) =>
+              Effect.logWarning('Antigravity SDK worker skills unavailable').pipe(
+                Effect.annotateLogs({
+                  error: error instanceof ToolFault ? error.reason : String(error),
+                }),
+              ),
+          ),
+    );
+
     const connect: LiveSdkSessionSource['connect'] = (input, initialSettings) =>
       Stream.unwrap(
         Effect.gen(function* () {
+          // Serialize with any in-flight Phase 1 pre-warm so connect adopts its session rather
+          // than opening a second `session/new` or racing on `conn.updates`.
+          const { stagedSession, stagedConn } = yield* prewarmLock.withPermits(1)(
+            Effect.sync(() => {
+              connectStarted = true;
+              const result = { stagedSession: prewarmedSession, stagedConn: prewarmedConn };
+              prewarmedSession = null;
+              prewarmedConn = null;
+              return result;
+            }),
+          );
+
           let wantBypass = initialSettings.approvalMode === 'bypass';
           let conn: AcpConnection;
           const existingConn = connManager.getConnection();
@@ -530,10 +714,33 @@ export const antigravityWorkerSource = (
           }
 
           let session: AcpOpenedSession;
+
           if (options.sessionId === undefined) {
-            session = yield* conn
-              .newSession({ cwd: resolvedCwd })
-              .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravityStartup' })));
+            if (stagedSession !== null && stagedConn === conn) {
+              session = stagedSession;
+            } else if (stagedSession !== null) {
+              // User toggled to Bypass before first send: try resuming the pre-warmed session on
+              // the new Bypass process, falling back to a fresh session/new if unavailable.
+              const loadRes = yield* conn
+                .loadSession({ sessionId: stagedSession.sessionId, cwd: resolvedCwd })
+                .pipe(Effect.result);
+              const resumeRes =
+                loadRes._tag === 'Success'
+                  ? yield* conn
+                      .resumeSession({ sessionId: stagedSession.sessionId, cwd: resolvedCwd })
+                      .pipe(Effect.result)
+                  : loadRes;
+              session =
+                resumeRes._tag === 'Success'
+                  ? resumeRes.success
+                  : yield* conn
+                      .newSession({ cwd: resolvedCwd })
+                      .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravityStartup' })));
+            } else {
+              session = yield* conn
+                .newSession({ cwd: resolvedCwd })
+                .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravityStartup' })));
+            }
           } else {
             const loadRes = yield* conn
               .loadSession({ sessionId: options.sessionId, cwd: resolvedCwd })
@@ -556,7 +763,7 @@ export const antigravityWorkerSource = (
           currentSessionId = session.sessionId;
 
           if (session.configOptions) {
-            yield* refreshCapabilitiesFromConfigOptions(session.configOptions, true);
+            yield* refreshCapabilitiesFromConfigOptions(session.configOptions);
           } else if (session.modes.available.length > 0) {
             capabilities = {
               ...capabilities,
@@ -581,7 +788,7 @@ export const antigravityWorkerSource = (
                   ),
                 ),
               );
-            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts);
           }
           if (initialSettings.effort) {
             const nextOpts = yield* conn
@@ -600,7 +807,7 @@ export const antigravityWorkerSource = (
                   ),
                 ),
               );
-            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts);
           }
           if (initialSettings.plan) {
             const planRes = yield* conn
@@ -612,7 +819,7 @@ export const antigravityWorkerSource = (
               .pipe(Effect.result);
             if (planRes._tag === 'Success') {
               if (planRes.success.length > 0) {
-                yield* refreshCapabilitiesFromConfigOptions(planRes.success, true);
+                yield* refreshCapabilitiesFromConfigOptions(planRes.success);
               }
               settings = { ...settings, plan: true, pendingPlan: null };
             } else {
@@ -636,7 +843,7 @@ export const antigravityWorkerSource = (
               .pipe(Effect.result);
             if (modeRes._tag === 'Success') {
               if (modeRes.success.length > 0) {
-                yield* refreshCapabilitiesFromConfigOptions(modeRes.success, true);
+                yield* refreshCapabilitiesFromConfigOptions(modeRes.success);
               }
               settings = {
                 ...settings,
@@ -665,131 +872,42 @@ export const antigravityWorkerSource = (
           yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
 
           const turnInputs = yield* Queue.unbounded<TurnInput>();
-          const outEvents = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+          const outEvents = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
           const graceHandle = yield* FiberHandle.make<void, never>();
           const silenceHandle = yield* FiberHandle.make<void, never>();
-          const updatesHandle = yield* FiberHandle.make<void, never>();
           const closedHandle = yield* FiberHandle.make<void, never>();
 
           failOutEvents = (fault: ToolFault) => Queue.fail(outEvents, fault).pipe(Effect.asVoid);
 
-          // Ordering barrier: ensure every update received by the connection before a prompt answer
-          // has been pushed into `turnInputs` before `PromptAnswered` is queued.
-          let updatesProcessed = 0;
-          const updateWaiters: Array<{
-            readonly target: number;
-            readonly deferred: Deferred.Deferred<void>;
-          }> = [];
-          const notifyUpdateWaiters = (): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              for (let i = updateWaiters.length - 1; i >= 0; i -= 1) {
-                const waiter = updateWaiters[i]!;
-                if (updatesProcessed >= waiter.target) {
-                  updateWaiters.splice(i, 1);
-                  yield* Deferred.succeed(waiter.deferred, undefined);
-                }
-              }
-            });
-          const flushUpdateWaiters = (): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              const all = updateWaiters.splice(0, updateWaiters.length);
-              for (const waiter of all) {
-                yield* Deferred.succeed(waiter.deferred, undefined);
-              }
-            });
-          const waitForUpdates = (target: number): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              if (updatesProcessed >= target) return;
-              const deferred = yield* Deferred.make<void>();
-              updateWaiters.push({ target, deferred });
-              yield* Deferred.await(deferred);
-            });
-
-          // Forward live ACP updates into turnInputs & watch unexpected connection close;
+          // Route live ACP updates into turnInputs & watch unexpected connection close;
           // re-attached automatically whenever Bypass relaunches `agy acp`.
           const subscribeConnection = (targetConn: AcpConnection): Effect.Effect<void> =>
             Effect.gen(function* () {
-              updatesProcessed = 0;
-              yield* flushUpdateWaiters();
+              prewarmTargetSessionId = null;
+              onSessionUpdate = (n) =>
+                Effect.gen(function* () {
+                  if (n.sessionId !== session.sessionId) return;
+                  const u = n.update;
+                  if (yield* applySessionMetaUpdate(u, true)) return;
+                  if (u.kind === 'agent_message_chunk' && u.text) {
+                    lastTurnText += u.text;
+                  }
+                  if (u.kind === 'tool_call' || u.kind === 'tool_call_update') {
+                    const rawIn = isRecord(u.toolCall.rawInput) ? u.toolCall.rawInput : {};
+                    const targetPath =
+                      typeof rawIn['Path'] === 'string'
+                        ? rawIn['Path']
+                        : typeof rawIn['TargetFile'] === 'string'
+                          ? rawIn['TargetFile']
+                          : null;
+                    if (targetPath && targetPath.endsWith('implementation_plan.md')) {
+                      planFileWrittenPath = targetPath;
+                    }
+                  }
+                  yield* Queue.offer(turnInputs, { _tag: 'Update', update: u });
+                });
 
-              yield* FiberHandle.run(
-                updatesHandle,
-                targetConn.updates.pipe(
-                  Stream.runForEach((n) =>
-                    Effect.gen(function* () {
-                      if (n.sessionId === session.sessionId) {
-                        const u = n.update;
-                        if (u.kind === 'available_commands_update') {
-                          const skills: Skill[] = u.commands.map((c: AcpCommand) => ({
-                            name: c.name,
-                            description: c.description ?? '',
-                          }));
-                          capabilities = {
-                            ...capabilities,
-                            skills,
-                            updatedAt: new Date().toISOString(),
-                          };
-                          if (options.onCapabilitiesRefreshed) {
-                            yield* options.onCapabilitiesRefreshed(capabilities).pipe(
-                              Effect.catch((err) =>
-                                Effect.logWarning(
-                                  'Antigravity capability cache persist failed',
-                                ).pipe(
-                                  Effect.annotateLogs({
-                                    sessionId: session.sessionId,
-                                    error: String(err),
-                                  }),
-                                ),
-                              ),
-                            );
-                          }
-                          yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
-                        } else if (u.kind === 'current_mode_update') {
-                          const effective = antigravityModeFromNative(
-                            u.currentModeId,
-                            connManager.isBypassLaunched(),
-                          );
-                          if (effective === 'plan') {
-                            settings = { ...settings, plan: true, pendingPlan: null };
-                          } else if (effective !== null) {
-                            heldApprovalMode = effective;
-                            settings = {
-                              ...settings,
-                              effectiveApprovalMode: effective,
-                              plan: false,
-                              pendingPlan: null,
-                            };
-                          }
-                          yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
-                        } else if (u.kind === 'config_option_update') {
-                          yield* refreshCapabilitiesFromConfigOptions(u.configOptions, true);
-                          yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
-                        } else {
-                          if (u.kind === 'agent_message_chunk' && u.text) {
-                            lastTurnText += u.text;
-                          }
-                          if (u.kind === 'tool_call' || u.kind === 'tool_call_update') {
-                            const rawIn = isRecord(u.toolCall.rawInput) ? u.toolCall.rawInput : {};
-                            const targetPath =
-                              typeof rawIn['Path'] === 'string'
-                                ? rawIn['Path']
-                                : typeof rawIn['TargetFile'] === 'string'
-                                  ? rawIn['TargetFile']
-                                  : null;
-                            if (targetPath && targetPath.endsWith('implementation_plan.md')) {
-                              planFileWrittenPath = targetPath;
-                            }
-                          }
-                          yield* Queue.offer(turnInputs, { _tag: 'Update', update: u });
-                        }
-                      }
-                      updatesProcessed += 1;
-                      yield* notifyUpdateWaiters();
-                    }),
-                  ),
-                  Effect.ensuring(flushUpdateWaiters()),
-                ),
-              );
+              yield* ensureUpdatesConsumer(targetConn);
 
               yield* FiberHandle.run(
                 closedHandle,
@@ -1204,7 +1322,7 @@ export const antigravityWorkerSource = (
             Effect.forkScoped,
           );
 
-          const started: Stream.Stream<LiveSdkEvent> =
+          const started: Stream.Stream<LiveSdkSourceEvent> =
             options.sessionId === undefined
               ? Stream.make({ _tag: 'SessionStarted', sessionId: session.sessionId })
               : Stream.empty;
@@ -1300,7 +1418,7 @@ export const antigravityWorkerSource = (
                     Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModeFailed' })),
                   );
                 if (nextOpts.length > 0) {
-                  yield* refreshCapabilitiesFromConfigOptions(nextOpts, false);
+                  yield* refreshCapabilitiesFromConfigOptions(nextOpts);
                 }
               }
               heldApprovalMode = 'bypass';
@@ -1329,7 +1447,7 @@ export const antigravityWorkerSource = (
                     Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModeFailed' })),
                   );
                 if (nextOpts.length > 0) {
-                  yield* refreshCapabilitiesFromConfigOptions(nextOpts, false);
+                  yield* refreshCapabilitiesFromConfigOptions(nextOpts);
                 }
               }
               heldApprovalMode = nonBypassMode;
@@ -1436,6 +1554,8 @@ export const antigravityWorkerSource = (
       initialHistory,
       initialSpawns,
       handshake,
+      skillRefresh: 'push',
+      discoverSkills,
       connect,
       interrupt: Effect.gen(function* () {
         yield* abortPendingResponders();
@@ -1452,7 +1572,7 @@ export const antigravityWorkerSource = (
             const nextOpts = yield* activeConn
               .setConfigOption({ sessionId: currentSessionId, configId: 'model', value: modelId })
               .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModelFailed' })));
-            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts);
           }
           settings = { ...settings, model: modelId };
           return { settings, capabilities };
@@ -1468,7 +1588,7 @@ export const antigravityWorkerSource = (
                 value: effort,
               })
               .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetEffortFailed' })));
-            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts);
           }
           settings = { ...settings, effort };
           return { settings, capabilities };
@@ -1502,7 +1622,7 @@ export const antigravityWorkerSource = (
                 value: antigravityNativeMode(modeId),
               })
               .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModeFailed' })));
-            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts);
           }
           heldApprovalMode = modeId;
           settings = {
@@ -1529,7 +1649,7 @@ export const antigravityWorkerSource = (
                 value: targetValue,
               })
               .pipe(Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetPlanFailed' })));
-            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts, true);
+            if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts);
           }
           settings = { ...settings, plan: on, pendingPlan: null };
           return { settings, capabilities };
@@ -1538,9 +1658,5 @@ export const antigravityWorkerSource = (
       stopSpawn: () => Effect.fail(new ToolFault({ reason: 'StopSpawnUnsupported' })),
       readWorkflowAgentTranscript: () =>
         Effect.fail(new ToolFault({ reason: 'WorkflowTranscriptUnsupported' })),
-      skills: Effect.sync(() => capabilities.skills) as Effect.Effect<
-        readonly Skill[],
-        SkillsUnavailable
-      >,
     };
   });

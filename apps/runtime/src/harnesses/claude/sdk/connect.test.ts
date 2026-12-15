@@ -6,7 +6,7 @@ import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { Effect, Exit, Fiber, Queue, Ref, Stream } from 'effect';
 import { TestClock } from 'effect/testing';
 
-import type { LiveSdkEvent } from '../../drivers/sdk/index.js';
+import type { LiveSdkSourceEvent } from '../../drivers/sdk/index.js';
 import {
   encodeClaudeUserMessage,
   queryOptions,
@@ -25,9 +25,9 @@ const flush = Effect.gen(function* () {
 });
 
 /** Consumes a worker stream in the background, collecting its events. */
-const consume = (stream: Stream.Stream<LiveSdkEvent, ToolFault>) =>
+const consume = (stream: Stream.Stream<LiveSdkSourceEvent, ToolFault>) =>
   Effect.gen(function* () {
-    const events = yield* Ref.make<ReadonlyArray<LiveSdkEvent>>([]);
+    const events = yield* Ref.make<ReadonlyArray<LiveSdkSourceEvent>>([]);
     const fiber = yield* Effect.forkChild(
       Stream.runForEach(stream, (event) => Ref.update(events, (all) => [...all, event])),
     );

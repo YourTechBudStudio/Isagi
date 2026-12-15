@@ -5,22 +5,24 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import { type Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Deferred, Effect, Exit, Fiber, Queue, Result, Scope, Stream, type Cause } from 'effect';
 
 import { launchSettings, readChosenSettings } from './chosen-settings.js';
 import type {
   ApprovedPlan,
-  HarnessCapabilities,
+  DriverCapabilities,
   LiveSdkEntry,
   LiveSdkEvent,
   LiveSdkObservation,
   LiveSdkSessionSource,
   LiveSdkSourceCommand,
+  LiveSdkSourceEvent,
   SessionSettings,
 } from './contract.js';
 import { makeLiveSdkSession } from './live-session.js';
 
-function baseCaps(): HarnessCapabilities {
+function baseCaps(): DriverCapabilities {
   return {
     harness: 'claude',
     protocolLabel: 'Claude Agent SDK',
@@ -49,7 +51,6 @@ function baseCaps(): HarnessCapabilities {
     supportsSteer: true,
     supportsInterrupt: true,
     supportsImages: true,
-    skills: [],
     updatedAt: '2026-12-13T00:00:00.000Z',
   };
 }
@@ -80,6 +81,8 @@ function stubSource(
       settings: baseSettings(),
       context: null,
     }),
+    skillRefresh: 'pull',
+    discoverSkills: Effect.succeed([]),
     interrupt: Effect.void,
     respondToPrompt: () => Effect.void,
     cancelActivePrompt: () => Effect.void,
@@ -90,7 +93,6 @@ function stubSource(
     messageSubagent: () => Effect.void,
     stopSpawn: () => Effect.void,
     readWorkflowAgentTranscript: () => Effect.succeed([]),
-    skills: Effect.succeed([]),
     ...overrides,
   };
 }
@@ -607,8 +609,8 @@ test('connected setters commit authoritative LiveSdkSettingsUpdate without flick
     Effect.scoped(
       Effect.gen(function* () {
         const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
-        const refreshedCaps: HarnessCapabilities[] = [];
-        const updatedCaps: HarnessCapabilities = {
+        const refreshedCaps: DriverCapabilities[] = [];
+        const updatedCaps: DriverCapabilities = {
           ...baseCaps(),
           approvalModes: [
             {
@@ -1107,4 +1109,247 @@ test('thinkingStartedAt persists across steer prompts and status entries, and cl
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Phase 1 discoverSkills broadcasts SettingsChanged even when connect() already reported settings, and partial SettingsChanged never wipes skills', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const allowDiscovery = yield* Deferred.make<void>();
+        const eventsQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const recorded: LiveSdkEvent[] = [];
+
+        const source = stubSource({
+          initialSessionId: 'resume-1',
+          skillRefresh: 'pull',
+          discoverSkills: Deferred.await(allowDiscovery).pipe(
+            Effect.as([
+              { name: 'worktree-skill', description: 'Scoped to cwd' },
+            ] as readonly Skill[]),
+          ),
+          connect: () => Stream.fromQueue(eventsQueue),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-skills-race',
+          harness: 'codex',
+          source,
+          cachedCapabilities: baseCaps(),
+          onEvent: (event) =>
+            Effect.sync(() => {
+              recorded.push(event);
+            }),
+        });
+
+        // Connect emits SettingsChanged BEFORE discoverSkills resolves (setting sourceReportedSettings = true)
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'SettingsChanged',
+          settings: { ...baseSettings(), effectiveApprovalMode: 'auto' },
+          capabilities: baseCaps(),
+        });
+        yield* Effect.sleep('20 millis');
+
+        // Now allow Phase 1 discoverSkills to resolve
+        yield* Deferred.succeed(allowDiscovery, undefined);
+        yield* Effect.sleep('30 millis');
+
+        // Skills must have been broadcast despite sourceReportedSettings === true
+        assert.ok(
+          recorded.some(
+            (e) =>
+              e._tag === 'SettingsChanged' &&
+              e.capabilities?.skills.some((s) => s.name === 'worktree-skill'),
+          ),
+        );
+
+        // A subsequent partial SettingsChanged with DriverCapabilities must NEVER wipe skills
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'SettingsChanged',
+          settings: { ...baseSettings(), effectiveApprovalMode: 'ask' },
+          capabilities: baseCaps(),
+        });
+        yield* Effect.sleep('20 millis');
+        const caps = yield* session.capabilities;
+        assert.deepEqual(caps.skills, [{ name: 'worktree-skill', description: 'Scoped to cwd' }]);
+      }),
+    ),
+  );
+});
+
+test('Pull-based skillRefresh re-discovers after Settled (emitting only on diff), while push-based handles SkillsUpdated without polling', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        // 1. Pull-based harness (e.g. Codex / Claude)
+        let pullCalls = 0;
+        let currentPullSkills: readonly Skill[] = [{ name: 'initial', description: 'First' }];
+        const pullQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const pullRecorded: LiveSdkEvent[] = [];
+
+        const pullSession = yield* makeLiveSdkSession({
+          executionId: 'sdk-pull-refresh',
+          harness: 'codex',
+          source: stubSource({
+            initialSessionId: 'pull-1',
+            skillRefresh: 'pull',
+            discoverSkills: Effect.sync(() => {
+              pullCalls += 1;
+              return currentPullSkills;
+            }),
+            connect: () => Stream.fromQueue(pullQueue),
+          }),
+          cachedCapabilities: baseCaps(),
+          onEvent: (event) =>
+            Effect.sync(() => {
+              pullRecorded.push(event);
+            }),
+        });
+
+        yield* Effect.sleep('30 millis');
+        assert.equal(pullCalls, 1);
+        const settingsBeforeFirstSettled = pullRecorded.filter(
+          (e) => e._tag === 'SettingsChanged',
+        ).length;
+
+        // Settled with unchanged skills -> re-runs discoverSkills, but emits NO extra SettingsChanged
+        yield* Queue.offer(pullQueue, { _tag: 'Settled' });
+        yield* Effect.sleep('30 millis');
+        assert.equal(pullCalls, 2);
+        assert.equal(
+          pullRecorded.filter((e) => e._tag === 'SettingsChanged').length,
+          settingsBeforeFirstSettled,
+        );
+
+        // New skill appears on disk -> Settled re-runs discoverSkills and emits SettingsChanged
+        currentPullSkills = [
+          { name: 'initial', description: 'First' },
+          { name: 'added-mid-turn', description: 'Second' },
+        ];
+        yield* Queue.offer(pullQueue, { _tag: 'Settled' });
+        yield* Effect.sleep('30 millis');
+        assert.equal(pullCalls, 3);
+        const pullCaps = yield* pullSession.capabilities;
+        assert.equal(pullCaps.skills.length, 2);
+        assert.equal(pullCaps.skills[1]?.name, 'added-mid-turn');
+        assert.equal(
+          pullRecorded.filter((e) => e._tag === 'SettingsChanged').length,
+          settingsBeforeFirstSettled + 1,
+        );
+
+        // 2. Push-based harness (e.g. Antigravity)
+        let pushDiscoverCalls = 0;
+        const pushQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const pushSession = yield* makeLiveSdkSession({
+          executionId: 'sdk-push-refresh',
+          harness: 'antigravity',
+          source: stubSource({
+            initialSessionId: 'push-1',
+            skillRefresh: 'push',
+            discoverSkills: Effect.sync(() => {
+              pushDiscoverCalls += 1;
+              return [{ name: 'initial', description: 'First' }];
+            }),
+            connect: () => Stream.fromQueue(pushQueue),
+          }),
+          cachedCapabilities: baseCaps(),
+        });
+
+        yield* Effect.sleep('30 millis');
+        assert.equal(pushDiscoverCalls, 1);
+
+        // Settled must NOT poll discoverSkills for push-based harnesses
+        yield* Queue.offer(pushQueue, { _tag: 'Settled' });
+        yield* Effect.sleep('30 millis');
+        assert.equal(pushDiscoverCalls, 1);
+
+        // SkillsUpdated pushes new skills directly into session capabilities
+        yield* Queue.offer(pushQueue, {
+          _tag: 'SkillsUpdated',
+          skills: [{ name: 'pushed-skill', description: 'From ACP' }],
+        });
+        yield* Effect.sleep('20 millis');
+        const pushCaps = yield* pushSession.capabilities;
+        assert.deepEqual(pushCaps.skills, [{ name: 'pushed-skill', description: 'From ACP' }]);
+      }),
+    ),
+  );
+});
+
+test('Transient Phase 1 discoverSkills failure retries and populates session.skills cleanly', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        let attempts = 0;
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-retry-skills',
+          harness: 'claude',
+          source: stubSource({
+            skillRefresh: 'pull',
+            discoverSkills: Effect.suspend(() => {
+              attempts += 1;
+              if (attempts === 1) {
+                return Effect.fail(new SkillsUnavailable({ reason: 'Failed' }));
+              }
+              return Effect.succeed([{ name: 'recovered', description: 'After retry' }]);
+            }),
+            connect: () => Stream.empty,
+          }),
+          cachedCapabilities: baseCaps(),
+        });
+
+        const skills = yield* session.skills;
+        assert.equal(attempts, 2);
+        assert.deepEqual(skills, [{ name: 'recovered', description: 'After retry' }]);
+      }),
+    ),
+  );
+});
+
+test('Push SkillsUpdated landing while discoverSkills is in flight is not overwritten by stale discovery result', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const discoveryStarted = yield* Deferred.make<void>();
+        const releaseDiscovery = yield* Deferred.make<readonly Skill[]>();
+        const eventsQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const persistedSkills: (readonly Skill[])[] = [];
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-push-vs-discovery',
+          harness: 'antigravity',
+          source: stubSource({
+            initialSessionId: 'resume-push-1',
+            skillRefresh: 'push',
+            discoverSkills: Deferred.succeed(discoveryStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseDiscovery)),
+            ),
+            connect: () => Stream.fromQueue(eventsQueue),
+          }),
+          cachedCapabilities: baseCaps(),
+          onSkillsRefreshed: (skills) =>
+            Effect.sync(() => {
+              persistedSkills.push(skills);
+            }),
+        });
+
+        // Wait for Phase 1 discoverSkills to be in flight
+        yield* Deferred.await(discoveryStarted);
+
+        // Newer push arrives while discovery is still in flight
+        const pushed: readonly Skill[] = [{ name: 'newer-push', description: 'Fresh from ACP' }];
+        yield* Queue.offer(eventsQueue, { _tag: 'SkillsUpdated', skills: pushed });
+        yield* Effect.sleep('20 millis');
+
+        // Stale discovery finishes afterwards -> must NOT overwrite the newer pushed list
+        yield* Deferred.succeed(releaseDiscovery, [
+          { name: 'stale-discovery', description: 'Older' },
+        ]);
+        yield* Effect.sleep('20 millis');
+
+        const caps = yield* session.capabilities;
+        assert.deepEqual(caps.skills, pushed);
+        assert.deepEqual(persistedSkills.at(-1), pushed);
+      }),
+    ),
+  );
 });

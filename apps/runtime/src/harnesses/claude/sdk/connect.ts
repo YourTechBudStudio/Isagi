@@ -27,7 +27,7 @@ import { Effect, FiberHandle, Queue, Stream } from 'effect';
 
 import {
   type ApprovalOption,
-  type LiveSdkEvent,
+  type LiveSdkSourceEvent,
   type LiveSdkSourceCommand,
   type ModelCapability,
   type PendingInteraction,
@@ -402,7 +402,7 @@ export const readOnlyIterable = <A>(iterable: AsyncIterable<A>): AsyncIterable<A
 const graceDelay = '1 second';
 
 export interface RunTrackerHooks {
-  readonly onFrame?: (frame: SDKMessage) => Effect.Effect<readonly LiveSdkEvent[]>;
+  readonly onFrame?: (frame: SDKMessage) => Effect.Effect<readonly LiveSdkSourceEvent[]>;
   readonly toolMeta?: Map<string, TrackedToolCallMeta>;
   readonly tasks?: ClaudeTaskTracker;
   readonly wasInterrupted?: () => boolean;
@@ -415,8 +415,8 @@ export const runTracker = (
   frames: Stream.Stream<SDKMessage, ToolFault>,
   initial: TurnState,
   hooks?: RunTrackerHooks,
-): Stream.Stream<LiveSdkEvent, ToolFault> =>
-  Stream.callback<LiveSdkEvent, ToolFault>((events) =>
+): Stream.Stream<LiveSdkSourceEvent, ToolFault> =>
+  Stream.callback<LiveSdkSourceEvent, ToolFault>((events) =>
     Effect.gen(function* () {
       const inputs = yield* Queue.unbounded<
         TrackerInput | { readonly _tag: 'Ended'; readonly fault: ToolFault }

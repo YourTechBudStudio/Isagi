@@ -5,6 +5,7 @@
  * live executions through its targets port, so that dependency would be a layer cycle. SDK capture
  * losses therefore travel as internal events.
  */
+import type { Skill } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Clock, Context, Effect, Layer, type Scope } from 'effect';
 
 import type { AgentHarness, ApprovalModeId, HarnessQuotaSnapshot } from '@isagi/shared/contracts';
@@ -24,7 +25,7 @@ import { launchSettings, readChosenSettings } from './drivers/sdk/chosen-setting
 import {
   HarnessCapabilitiesCache,
   makeLiveSdkSession,
-  type HarnessCapabilities,
+  type DriverCapabilities,
   type LiveSdkSession,
   type WorkerSetupError,
 } from './drivers/sdk/index.js';
@@ -74,7 +75,13 @@ const make = Effect.gen(function* () {
       const sdk = implementation(input.session.harness)?.drivers.sdk;
       if (sdk === undefined) return yield* unavailable(input.session.harness);
       const cached = yield* capabilitiesCache.get(input.session.harness);
-      const onCapabilitiesRefreshed = (caps: HarnessCapabilities) => capabilitiesCache.set(caps);
+      const cachedSkills = yield* capabilitiesCache.getSkills(
+        input.session.harness,
+        input.session.cwd,
+      );
+      const onCapabilitiesRefreshed = (caps: DriverCapabilities) => capabilitiesCache.set(caps);
+      const onSkillsRefreshed = (skills: readonly Skill[]) =>
+        capabilitiesCache.setSkills(input.session.harness, input.session.cwd, skills);
       const paths = artifacts.paths({ agentSessionId: input.session.id });
       const chosenSettings = readChosenSettings(paths.chosenSettingsPath);
       const initialSettings = launchSettings(input.initialSettings ?? {}, chosenSettings);
@@ -82,8 +89,6 @@ const make = Effect.gen(function* () {
         resume: input.resume,
         environment: input.environment,
         initialSettings,
-        cachedCapabilities: cached,
-        onCapabilitiesRefreshed,
         onQuotaObserved: (ev) =>
           events.publish({
             type: 'harness_quota_observed',
@@ -120,12 +125,14 @@ const make = Effect.gen(function* () {
         harness: input.session.harness,
         source,
         cachedCapabilities: cached,
+        cachedSkills,
         initialSettings,
         approvedPlanPath: folder.approvedPlanPath,
         chosenSettingsPath: folder.chosenSettingsPath,
         chosenSettings,
         transcriptMarksPath: folder.transcriptMarksPath,
         onCapabilitiesRefreshed,
+        onSkillsRefreshed,
         onEvent: recorder.record,
       });
     }),
@@ -183,7 +190,7 @@ export class HarnessLaunchers extends Context.Service<
     ) => Effect.Effect<HarnessQuotaSnapshot, QuotaUnavailable>;
     readonly cachedCapabilities: (
       harness: AgentHarness,
-    ) => Effect.Effect<HarnessCapabilities | null>;
+    ) => Effect.Effect<DriverCapabilities | null>;
   }
 >()('isagi/runtime/harnesses/HarnessLaunchers') {
   static readonly layerNoDeps = Layer.effect(HarnessLaunchers, make);

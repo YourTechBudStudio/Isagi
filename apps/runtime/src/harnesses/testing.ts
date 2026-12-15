@@ -231,11 +231,15 @@ export function makeFakeLiveSdkSession(input: {
       ...input.settings,
     };
 
+    const { skills: fakeSkills, ...driverCaps } = caps;
+
     const source: LiveSdkSessionSource = {
       initialSessionId: input.sessionId ?? null,
       initialHistory: input.initialHistory ?? [],
       initialSpawns: [],
-      handshake: Effect.succeed({ capabilities: caps, settings, context: null }),
+      handshake: Effect.succeed({ capabilities: driverCaps, settings, context: null }),
+      skillRefresh: 'pull',
+      discoverSkills: Effect.succeed(fakeSkills),
       connect: (commandsStream) =>
         Stream.unwrap(
           Effect.gen(function* () {
@@ -267,14 +271,14 @@ export function makeFakeLiveSdkSession(input: {
       messageSubagent: () => Effect.void,
       stopSpawn: () => Effect.void,
       readWorkflowAgentTranscript: () => Effect.succeed([]),
-      skills: Effect.succeed(caps.skills),
     };
 
     const session = yield* makeLiveSdkSession({
       executionId: input.executionId ?? 'sdk-fake-1',
       harness,
       source,
-      cachedCapabilities: caps,
+      cachedCapabilities: driverCaps,
+      cachedSkills: fakeSkills,
     });
 
     return {

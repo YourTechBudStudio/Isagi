@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { Effect, Fiber, Queue, Stream } from 'effect';
 
-import type { LiveSdkEvent, LiveSdkSourceCommand } from '../../drivers/sdk/index.js';
+import type { LiveSdkSourceCommand, LiveSdkSourceEvent } from '../../drivers/sdk/index.js';
 import { mapCodexAsyncQuestion, mapCodexBlockingQuestion } from './connect.js';
 import { fakeServer, main, status, turnCompleted, turnStarted } from './frames-testing.js';
 import { codexSubagentSpawnKey } from './transcript.js';
@@ -181,7 +181,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
 
           // Phase 2 connect + Plan mode
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
-          const events: LiveSdkEvent[] = [];
+          const events: LiveSdkSourceEvent[] = [];
           const fiber = yield* source
             .connect(Stream.fromQueue(inbox), {
               ...hs.settings,
@@ -258,7 +258,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           yield* Effect.sleep('25 millis');
 
           const planReq = events.find(
-            (e): e is Extract<LiveSdkEvent, { _tag: 'InteractionRequested' }> =>
+            (e): e is Extract<LiveSdkSourceEvent, { _tag: 'InteractionRequested' }> =>
               e._tag === 'InteractionRequested' && e.interaction.kind === 'plan',
           );
           assert.ok(planReq !== undefined);
@@ -353,7 +353,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           );
 
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
-          const events: LiveSdkEvent[] = [];
+          const events: LiveSdkSourceEvent[] = [];
           const fiber = yield* source
             .connect(Stream.fromQueue(inbox), { ...hs.settings, approvalMode: 'ask' })
             .pipe(
@@ -439,7 +439,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           });
           yield* Effect.sleep('20 millis');
           const permReq = events.find(
-            (e): e is Extract<LiveSdkEvent, { _tag: 'InteractionRequested' }> =>
+            (e): e is Extract<LiveSdkSourceEvent, { _tag: 'InteractionRequested' }> =>
               e._tag === 'InteractionRequested' && e.interaction.requestId === '77',
           );
           assert.ok(permReq !== undefined && permReq.interaction.kind === 'approval');
@@ -560,7 +560,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
           const hs = yield* source.handshake;
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
-          const events: LiveSdkEvent[] = [];
+          const events: LiveSdkSourceEvent[] = [];
           const fiber = yield* source.connect(Stream.fromQueue(inbox), hs.settings).pipe(
             Stream.runForEach((ev) =>
               Effect.sync(() => {
@@ -697,6 +697,105 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             )?.['turnId'],
             'turn-early-int',
           );
+
+          yield* Fiber.interrupt(fiber);
+        }),
+      ),
+    );
+  });
+
+  it('discovers skills via skills/list, feeds skillPaths into turn/start input, and maps RPC failure to SkillsUnavailable', async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          let failSkills = false;
+          const server = yield* fakeServer((req) => {
+            switch (req.method) {
+              case 'initialize':
+                return { result: {} };
+              case 'model/list':
+                return { result: { data: [] } };
+              case 'collaborationMode/list':
+                return { result: { data: [] } };
+              case 'configRequirements/read':
+                return { result: {} };
+              case 'skills/list':
+                return failSkills
+                  ? { error: { code: -32600, message: 'skills failed' } }
+                  : {
+                      result: {
+                        data: [
+                          {
+                            cwd: '/repo',
+                            skills: [
+                              {
+                                name: 'audit',
+                                description: 'Run audit',
+                                path: '/repo/.agents/skills/audit/SKILL.md',
+                                enabled: true,
+                              },
+                              {
+                                name: 'disabled-skill',
+                                description: 'Hidden',
+                                path: '/repo/.agents/skills/disabled/SKILL.md',
+                                enabled: false,
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                    };
+              case 'thread/start':
+                return { result: { thread: { id: main } } };
+              case 'turn/start':
+                return { result: { turn: { id: 'turn-skill-1' } } };
+              default:
+                return undefined;
+            }
+          });
+
+          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const skills = yield* source.discoverSkills;
+          assert.deepEqual(skills, [{ name: 'audit', description: 'Run audit' }]);
+
+          const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+          const fiber = yield* source
+            .connect(Stream.fromQueue(inbox), {
+              model: null,
+              effort: null,
+              approvalMode: null,
+              effectiveApprovalMode: null,
+              pendingApprovalMode: null,
+              plan: false,
+              pendingPlan: null,
+            })
+            .pipe(Stream.runDrain, Effect.forkScoped);
+
+          yield* Queue.offer(inbox, {
+            id: 'p-skill',
+            prompt: 'Check this',
+            modifiers: [{ name: 'audit' }],
+            attachments: [],
+            delivery: 'send',
+          });
+          yield* Effect.sleep('25 millis');
+
+          const turnParams = server.requests('turn/start')[0]?.['params'] as
+            | { readonly input?: readonly Record<string, unknown>[] }
+            | undefined;
+          assert.ok(
+            turnParams?.input?.some(
+              (item) =>
+                item['type'] === 'skill' &&
+                item['name'] === 'audit' &&
+                item['path'] === '/repo/.agents/skills/audit/SKILL.md',
+            ),
+          );
+
+          failSkills = true;
+          const failure = yield* Effect.flip(source.discoverSkills);
+          assert.equal(failure._tag, 'SkillsUnavailable');
+          assert.equal(failure.reason, 'Failed');
 
           yield* Fiber.interrupt(fiber);
         }),

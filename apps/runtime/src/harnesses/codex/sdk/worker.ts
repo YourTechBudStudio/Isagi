@@ -12,12 +12,13 @@ import { Effect, PubSub, Queue, Schema, Scope, Semaphore, Stream, type Cause } f
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
 import {
+  boundedListing,
   commandRejectionEvents,
-  type HarnessCapabilities,
+  type DriverCapabilities,
   type InteractionResponse,
-  type LiveSdkEvent,
   type LiveSdkSessionSource,
   type LiveSdkSourceCommand,
+  type LiveSdkSourceEvent,
   type PendingInteraction,
   type SessionSettings,
   type WorkerSetupError,
@@ -47,6 +48,7 @@ import {
   type Notification,
 } from './protocol.js';
 import {
+  failureAnnotations,
   initialize,
   isNotSteerable,
   makeRpc,
@@ -54,7 +56,6 @@ import {
   type ServerRequest,
   type ServerRequestReply,
 } from './rpc.js';
-import { listSkillsWith } from './skills.js';
 import { initialTurnState, step, type TurnState } from './turn.js';
 
 export type { AttachedCodexThread } from './attach.js';
@@ -164,7 +165,7 @@ export const codexWorkerSource = (
 
     const skillPaths = new Map<string, string>();
     const blockingRequests = new Map<string, PendingBlockingServerRequest>();
-    const sideEvents = yield* Queue.unbounded<LiveSdkEvent, Cause.Done>();
+    const sideEvents = yield* Queue.unbounded<LiveSdkSourceEvent, Cause.Done>();
     const completions = yield* PubSub.unbounded<void>();
     const dispatchLock = yield* Semaphore.make(1);
     const queuedCommands: LiveSdkSourceCommand[] = [];
@@ -185,7 +186,7 @@ export const codexWorkerSource = (
     let latestPlanMarkdownInTurn: string | null = null;
     let nextPlanSeq = 0;
 
-    let capabilities: HarnessCapabilities = {
+    let capabilities: DriverCapabilities = {
       harness: 'codex',
       protocolLabel: 'Codex App Server',
       models: [],
@@ -194,7 +195,6 @@ export const codexWorkerSource = (
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
-      skills: [],
       updatedAt: new Date().toISOString(),
     };
 
@@ -208,7 +208,7 @@ export const codexWorkerSource = (
       pendingPlan: null,
     };
 
-    const emitSideEvent = (event: LiveSdkEvent): Effect.Effect<void> =>
+    const emitSideEvent = (event: LiveSdkSourceEvent): Effect.Effect<void> =>
       Queue.offer(sideEvents, event).pipe(Effect.asVoid);
 
     const onServerRequest = (req: ServerRequest): Effect.Effect<boolean> =>
@@ -242,16 +242,20 @@ export const codexWorkerSource = (
         return false;
       });
 
+    const rpcStartLock = yield* Semaphore.make(1);
+
     const ensureRpcStarted = (): Effect.Effect<Rpc, ToolFault, Scope.Scope> =>
-      Effect.gen(function* () {
-        if (rpc !== null) return rpc;
-        const startup = () => new ToolFault({ reason: 'CodexStartup' });
-        const transport = yield* open.pipe(Effect.mapError(startup));
-        const client = yield* makeRpc(transport, { onServerRequest });
-        yield* initialize(client).pipe(Effect.mapError(startup));
-        rpc = client;
-        return client;
-      });
+      rpcStartLock.withPermits(1)(
+        Effect.gen(function* () {
+          if (rpc !== null) return rpc;
+          const startup = () => new ToolFault({ reason: 'CodexStartup' });
+          const transport = yield* open.pipe(Effect.mapError(startup));
+          const client = yield* makeRpc(transport, { onServerRequest });
+          yield* initialize(client).pipe(Effect.mapError(startup));
+          rpc = client;
+          return client;
+        }),
+      );
 
     // Ensure the scope holds the single app-server lifecycle
     const sourceScope = yield* Effect.scope;
@@ -418,13 +422,9 @@ export const codexWorkerSource = (
     const handshake: LiveSdkSessionSource['handshake'] = Effect.gen(function* () {
       const client = yield* ensureRpcStarted().pipe(Scope.provide(sourceScope));
 
-      const [modelsRaw, collabRaw, skillsRaw, reqRaw] = yield* Effect.all([
+      const [modelsRaw, collabRaw, reqRaw] = yield* Effect.all([
         client.request('model/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
         client.request('collaborationMode/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
-        client.request('skills/list', { cwds: [attached.cwd] }).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(SkillsListResponse)),
-          Effect.catch(() => Effect.succeed({ data: [] })),
-        ),
         client
           .request('configRequirements/read', {})
           .pipe(Effect.catch(() => Effect.succeed(null))),
@@ -449,15 +449,6 @@ export const codexWorkerSource = (
         planSupported = list.some(
           (item) => isRecord(item) && (item['mode'] === 'plan' || item['id'] === 'plan'),
         );
-      }
-
-      const skills: Skill[] = [];
-      for (const entry of skillsRaw.data) {
-        for (const skill of entry.skills) {
-          if (!skill.enabled) continue;
-          skills.push({ name: skill.name, description: skill.description });
-          if (skill.path) skillPaths.set(skill.name, skill.path);
-        }
       }
 
       let requirements: CodexConfigRequirements | undefined;
@@ -486,7 +477,6 @@ export const codexWorkerSource = (
         models: parsedModels.models,
         approvalModes: buildCodexApprovalModes({ requirements: savedRequirements }),
         plan: { supported: planSupported, applies: 'next-turn' },
-        skills,
         updatedAt: new Date().toISOString(),
       };
 
@@ -500,6 +490,33 @@ export const codexWorkerSource = (
 
       return { capabilities, settings, context: null };
     });
+
+    const discoverSkills: Effect.Effect<readonly Skill[], SkillsUnavailable> = boundedListing(
+      Effect.gen(function* () {
+        const client = yield* ensureRpcStarted().pipe(Scope.provide(sourceScope));
+        const skillsRaw = yield* client
+          .request('skills/list', { cwds: [attached.cwd] })
+          .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SkillsListResponse)));
+        const skills: Skill[] = [];
+        skillPaths.clear();
+        for (const entry of skillsRaw.data) {
+          for (const skill of entry.skills) {
+            if (!skill.enabled) continue;
+            skills.push({ name: skill.name, description: skill.description });
+            if (skill.path) skillPaths.set(skill.name, skill.path);
+          }
+        }
+        return skills;
+      }),
+      (error) =>
+        Effect.logWarning('Codex SDK worker skills unavailable').pipe(
+          Effect.annotateLogs(
+            error instanceof ToolFault
+              ? { error: error.reason }
+              : failureAnnotations(error as Parameters<typeof failureAnnotations>[0]),
+          ),
+        ),
+    );
 
     const connect: LiveSdkSessionSource['connect'] = (input, initialSettings) =>
       Stream.unwrap(
@@ -568,11 +585,11 @@ export const codexWorkerSource = (
 
           const processNotification = (
             notification: Notification,
-          ): Effect.Effect<readonly LiveSdkEvent[]> =>
+          ): Effect.Effect<readonly LiveSdkSourceEvent[]> =>
             Effect.gen(function* () {
               const frame = frameOf(notification.method, notification.params);
-              const extraBefore: LiveSdkEvent[] = [];
-              const extraAfter: LiveSdkEvent[] = [];
+              const extraBefore: LiveSdkSourceEvent[] = [];
+              const extraAfter: LiveSdkSourceEvent[] = [];
 
               if (frame?._tag === 'TurnStarted' && frame.threadId === thread.id) {
                 turnBusy = true;
@@ -717,7 +734,7 @@ export const codexWorkerSource = (
                 }
               }
 
-              const mapped: LiveSdkEvent[] = [];
+              const mapped: LiveSdkSourceEvent[] = [];
               for (const o of outputs) {
                 if (o._tag !== 'MainTurnCompleted') mapped.push(o);
               }
@@ -730,7 +747,7 @@ export const codexWorkerSource = (
             Stream.flattenIterable,
           );
 
-          const started: Stream.Stream<LiveSdkEvent> =
+          const started: Stream.Stream<LiveSdkSourceEvent> =
             options.sessionId === undefined
               ? Stream.make({ _tag: 'SessionStarted', sessionId: thread.id })
               : Stream.empty;
@@ -934,6 +951,8 @@ export const codexWorkerSource = (
       initialHistory: attached.history,
       initialSpawns: attached.spawns,
       handshake,
+      skillRefresh: 'pull',
+      discoverSkills,
       connect,
       interrupt: Effect.gen(function* () {
         if (pendingAsyncQuestion !== null) {
@@ -1008,13 +1027,5 @@ export const codexWorkerSource = (
       stopSpawn: () => Effect.fail(new ToolFault({ reason: 'StopSpawnUnsupported' })),
       readWorkflowAgentTranscript: () =>
         Effect.fail(new ToolFault({ reason: 'WorkflowTranscriptUnsupported' })),
-      skills: Effect.suspend(() =>
-        capabilities.skills.length > 0
-          ? Effect.succeed(capabilities.skills)
-          : (listSkillsWith(open)(attached.cwd) as Effect.Effect<
-              readonly Skill[],
-              SkillsUnavailable
-            >),
-      ),
     };
   });

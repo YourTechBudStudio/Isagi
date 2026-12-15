@@ -18,8 +18,8 @@ import { Effect, Exit, Scope, Semaphore } from 'effect';
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
 import type {
-  HarnessCapabilities,
-  LiveSdkEvent,
+  DriverCapabilities,
+  LiveSdkSourceEvent,
   SessionSettings,
 } from '../../drivers/sdk/index.js';
 import type { AcpLineTransport, AcpSpawnFailed } from './acp-process.js';
@@ -36,15 +36,14 @@ export interface AntigravityConnectionManagerDeps {
   }) => Effect.Effect<AcpLineTransport, AcpSpawnFailed, Scope.Scope>;
   readonly onServerRequest: (request: AcpServerRequest) => Effect.Effect<AcpServerReply>;
   readonly abortPendingResponders: () => Effect.Effect<void>;
-  readonly emitSideEvent: (event: LiveSdkEvent) => Effect.Effect<void>;
+  readonly emitSideEvent: (event: LiveSdkSourceEvent) => Effect.Effect<void>;
   readonly refreshCapabilitiesFromConfigOptions: (
     configOptions: readonly unknown[],
-    persist: boolean,
   ) => Effect.Effect<void>;
   readonly getState: () => {
     readonly sessionId: string | null;
     readonly settings: SessionSettings;
-    readonly capabilities: HarnessCapabilities;
+    readonly capabilities: DriverCapabilities;
   };
   readonly setModeState: (update: {
     readonly heldApprovalMode: ApprovalModeId;
@@ -168,7 +167,7 @@ export const makeAntigravityConnectionManager = (
         if (resumeRes._tag === 'Success') {
           openedSession = resumeRes.success;
           if (openedSession.configOptions) {
-            yield* deps.refreshCapabilitiesFromConfigOptions(openedSession.configOptions, false);
+            yield* deps.refreshCapabilitiesFromConfigOptions(openedSession.configOptions);
           }
           return true;
         }
@@ -413,7 +412,7 @@ export const makeAntigravityConnectionManager = (
                   return yield* new ToolFault({ reason: 'AntigravitySetModeFailed' });
                 }
                 if (modeRes.success.length > 0) {
-                  yield* deps.refreshCapabilitiesFromConfigOptions(modeRes.success, false);
+                  yield* deps.refreshCapabilitiesFromConfigOptions(modeRes.success);
                 }
               }
 

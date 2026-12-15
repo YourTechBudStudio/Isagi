@@ -68,8 +68,6 @@ test('SDK openSession: refuses missing executable, strips CLAUDE_CODE_CHILD_SESS
       claudeHarness.drivers.sdk.openSession(session, {
         resume: { _tag: 'Fresh' },
         environment,
-        cachedCapabilities: null,
-        onCapabilitiesRefreshed: () => Effect.void,
         onQuotaObserved: () => Effect.void,
       }),
     ),
@@ -88,8 +86,6 @@ test('SDK openSession: refuses missing executable, strips CLAUDE_CODE_CHILD_SESS
         claudeHarness.drivers.sdk.openSession(session, {
           resume: { _tag: 'Fresh' },
           environment: { PATH: bin, CLAUDE_CODE_CHILD_SESSION: '1', KEEP: 'yes' },
-          cachedCapabilities: null,
-          onCapabilitiesRefreshed: () => Effect.void,
           onQuotaObserved: () => Effect.void,
         }),
       ),
