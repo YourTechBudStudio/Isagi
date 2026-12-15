@@ -201,7 +201,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
           skills: props.skills,
           localCommands: composerCopy.slash,
         });
-  const slashOpen = token !== null && token !== dismissedToken && options.length > 0;
+  const slashOpen =
+    props.popover == null && token !== null && token !== dismissedToken && options.length > 0;
   const navMatchesToken = token !== null && menuNav !== null && menuNav.token === token;
   const resolvedActiveIndex = slashOpen
     ? Math.min(navMatchesToken ? menuNav.index : 0, options.length - 1)

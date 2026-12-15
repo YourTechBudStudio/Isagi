@@ -113,6 +113,8 @@ describe('GlowingDeck', () => {
       popover: <div className="custom-resume-popover" />,
     });
     assert.match(withPopover, /custom-resume-popover/);
+    assert.match(withPopover, /aria-expanded="false"/);
+    assert.doesNotMatch(withPopover, /aria-activedescendant=/);
     assert.doesNotMatch(withPopover, /\/usage/);
   });
 
