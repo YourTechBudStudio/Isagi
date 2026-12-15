@@ -853,25 +853,16 @@
   animation: chat-fc-worker-sweep 1.5s cubic-bezier(0.33, 0, 0.2, 1) both;
 }
 
-.gui-pane .chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-bottom: 6px;
-}
-
-.gui-pane .chip-row:empty {
-  display: none;
-}
-
 .gui-pane .skill-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 1.5px 7px;
+  height: 22px;
+  padding: 0 7px;
   border-radius: 5px;
   font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1;
   color: var(--color-violet);
   background: color-mix(in srgb, var(--color-violet) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--color-violet) 26%, transparent);
@@ -895,6 +886,7 @@
 }
 
 .gui-pane .prompt-chev {
+  align-self: flex-start;
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 600;
@@ -903,8 +895,18 @@
   user-select: none;
 }
 
-.gui-pane .prompt-ta {
+.gui-pane .prompt-field {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.gui-pane .prompt-ta {
+  flex: 1 1 120px;
+  min-width: 80px;
   min-height: 24px;
   max-height: 110px;
   resize: none;
@@ -1425,6 +1427,8 @@
   right: 18px;
   bottom: calc(100% + 6px);
   z-index: 30;
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--color-line) 26%, transparent);
   background: var(--color-overlay);
@@ -1437,6 +1441,30 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.gui-pane .slash-section {
+  padding: 6px 9px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-fg-subtle);
+  user-select: none;
+}
+
+.gui-pane .slash-section:not(:first-child) {
+  margin-top: 3px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+}
+
+.gui-pane .slash-section.commands {
+  color: color-mix(in srgb, var(--color-blue) 78%, var(--color-fg-subtle));
+}
+
+.gui-pane .slash-section.skills {
+  color: color-mix(in srgb, var(--color-violet) 78%, var(--color-fg-subtle));
 }
 
 .gui-pane .slash-opt {
@@ -1456,14 +1484,46 @@
   text-align: left;
 }
 
-.gui-pane .slash-opt:hover {
-  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+.gui-pane .slash-opt:hover,
+.gui-pane .slash-opt[data-active='true'] {
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+
+.gui-pane .slash-opt .slash-name {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.gui-pane .slash-opt .slash-sigil-cmd {
+  color: var(--color-blue);
+  font-weight: 600;
+}
+
+.gui-pane .slash-opt .slash-sigil-skill {
+  color: var(--color-violet);
+  font-weight: 600;
+}
+
+.gui-pane .slash-opt mark.slash-match {
+  background: color-mix(in srgb, var(--color-violet) 24%, transparent);
+  color: var(--color-fg);
+  border-radius: 3px;
+  padding: 0 1px;
+  font-weight: 600;
+}
+
+.gui-pane .slash-opt.is-cmd mark.slash-match {
+  background: color-mix(in srgb, var(--color-blue) 24%, transparent);
 }
 
 .gui-pane .slash-opt small {
   color: var(--color-fg-subtle);
   font-family: var(--font-sans);
   font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .gui-pane .resume-pop {
@@ -2076,20 +2136,7 @@
   color: var(--color-fg-muted);
 }
 
-/* ── Plan chip ── */
-.gui-pane .plan-chip[aria-pressed='true'] {
-  color: var(--color-blue);
-  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
-  border-color: color-mix(in srgb, var(--color-blue) 30%, transparent);
-}
-.gui-pane .plan-chip[data-pending='true'] {
-  border-style: dashed;
-}
-.gui-pane .plan-icon.pop {
-  animation: chat-dot-pop 380ms var(--ease-expo) both;
-}
 @media (prefers-reduced-motion: reduce) {
-  .gui-pane .plan-icon.pop,
   .gui-pane .mode-when {
     animation: none;
   }

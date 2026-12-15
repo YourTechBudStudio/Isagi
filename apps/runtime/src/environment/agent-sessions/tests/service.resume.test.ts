@@ -165,6 +165,7 @@ function makeHarness(options: {
     },
     terminalAdmission: () => Effect.die('unused'),
     readConversation: () => Effect.die('unused'),
+    recordConversationReset: () => Effect.die('unused'),
   });
 
   const ptyLayer = Layer.succeed(

@@ -26,6 +26,7 @@ import type { ApprovalModeId } from '@isagi/shared/contracts';
 
 import {
   commandRejectionEvents,
+  normalizeSkills,
   type HarnessCapabilities,
   type InteractionResponse,
   type LiveSdkEvent,
@@ -479,8 +480,8 @@ export const claudeWorkerSource = (
       ]);
 
       const models = mapClaudeModels(modelsRaw);
-      const skills: readonly Skill[] = commandsRaw.flatMap((cmd) =>
-        cmd.builtin === true ? [] : [claudeSkillOf(cmd)],
+      const skills = normalizeSkills(
+        commandsRaw.flatMap((cmd) => (cmd.builtin === true ? [] : [claudeSkillOf(cmd)])),
       );
       capabilities = {
         ...capabilities,

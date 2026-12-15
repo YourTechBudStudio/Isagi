@@ -95,6 +95,7 @@ const runtimeApiMembers = {
   openGuiSession: true,
   listResumableGuiSessions: true,
   resumeGuiSession: true,
+  resetGuiSession: true,
   sendGuiMessage: true,
   interruptGuiSession: true,
   respondGuiInteraction: true,

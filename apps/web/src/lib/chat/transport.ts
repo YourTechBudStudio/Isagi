@@ -82,6 +82,12 @@ export const listResumableGuiSessions = (agentSessionId: number) =>
 export const resumeGui = (agentSessionId: number, input: ResumeGuiSessionInput) =>
   RuntimeApi.use((api) => Effect.uninterruptible(api.resumeGuiSession(agentSessionId, input)));
 
+/** Clears the conversation and starts a fresh hosted execution for the same session. */
+export const resetGui = (agentSessionId: number, executionId: string | null) =>
+  RuntimeApi.use((api) =>
+    Effect.uninterruptible(api.resetGuiSession(agentSessionId, { executionId })),
+  );
+
 /**
  * The session's observations, decoded: one `Snapshot`, then live events. It fails with the
  * runtime's or the transport's error; a stream that simply ends is a transport end too.

@@ -12,6 +12,7 @@ import type {
 
 import {
   chatDraftAtom,
+  clearDraft,
   patchAttachment,
   precheckAttachment,
   prependToDraft,
@@ -23,7 +24,6 @@ import {
 import type { GuiLifecycle, GuiProjection } from '../../lib/chat/lifecycle.js';
 import {
   chatOutboxAtom,
-  enqueue,
   keepAsDraft,
   newPromptId,
   updateOutbox,
@@ -63,6 +63,7 @@ export interface GuiSession {
   readonly addFiles: (files: readonly File[]) => void;
   readonly removeAttachment: (localId: string) => void;
   readonly localCard: (card: 'usage' | 'context') => void;
+  readonly reset: () => void;
   readonly interrupt: () => void;
   readonly updateSettings: (input: UpdateGuiSettingsInput) => void;
   readonly reconnect: () => void;
@@ -140,23 +141,19 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
       const attachments = current.attachments.flatMap((attachment) =>
         attachment.ref === null ? [] : [attachment.ref],
       );
-      updateOutbox(registry, agentSessionId, (items) =>
-        enqueue(items, {
-          id: newPromptId(),
-          text: input.text,
-          modifiers: skillModifiers(input.skills),
-          attachments,
-          delivery: input.delivery,
-          skipActivePrompt: input.skipActivePrompt,
-          createdAt: Date.now(),
-        }),
-      );
-      for (const attachment of current.attachments) {
-        if (attachment.localPreviewUrl !== null) URL.revokeObjectURL(attachment.localPreviewUrl);
-      }
-      updateDraft(registry, agentSessionId, () => ({ text: '', skills: [], attachments: [] }));
+      const accepted = driver.enqueue({
+        id: newPromptId(),
+        text: input.text,
+        modifiers: skillModifiers(input.skills),
+        attachments,
+        delivery: input.delivery,
+        skipActivePrompt: input.skipActivePrompt,
+        createdAt: Date.now(),
+      });
+      if (!accepted) return;
+      clearDraft(registry, agentSessionId);
     },
-    [registry, agentSessionId],
+    [registry, agentSessionId, driver],
   );
 
   const keep = useCallback(
@@ -312,18 +309,24 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     };
   }, [registry, agentSessionId, driver]);
 
+  const reset = useCallback(() => {
+    setControlError(null);
+    driver.reset();
+  }, [driver]);
+
   return {
     lifecycle: view.lifecycle,
     chat: view.chat,
     draft,
     outbox,
-    controlError,
+    controlError: controlError ?? view.resetError,
     updateDraft: editDraft,
     send,
     keepAsDraft: keep,
     addFiles,
     removeAttachment,
     localCard: driver.localCard,
+    reset,
     interrupt,
     updateSettings: settings,
     reconnect: driver.reconnect,

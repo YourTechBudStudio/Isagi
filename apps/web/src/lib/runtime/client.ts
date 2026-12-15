@@ -76,6 +76,7 @@ import {
   type ListResumableGuiSessionsOutput,
   type OpenGuiSessionInput,
   type OpenGuiSessionOutput,
+  type ResetGuiSessionInput,
   type QuotasSnapshotOutput,
   type RefreshQuotasInput,
   type ResumeGuiSessionInput,
@@ -573,6 +574,11 @@ export interface RuntimeApiShape {
     agentSessionId: number,
     input: ResumeGuiSessionInput,
   ) => Effect.Effect<ResumeGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.resume>>;
+  /** Clears the current conversation and starts a fresh hosted execution for the same session. */
+  readonly resetGuiSession: (
+    agentSessionId: number,
+    input: ResetGuiSessionInput,
+  ) => Effect.Effect<OpenGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.reset>>;
   /** Sends one prompt; the runtime deduplicates on `input.id`, so a resend is safe. */
   readonly sendGuiMessage: (
     agentSessionId: number,
@@ -843,6 +849,8 @@ export function makeRuntimeApi(
       request(apiEndpoints.gui.listResumableSessions, { agentSessionId }),
     resumeGuiSession: (agentSessionId, input) =>
       request(apiEndpoints.gui.resume, { agentSessionId }, input),
+    resetGuiSession: (agentSessionId, input) =>
+      request(apiEndpoints.gui.reset, { agentSessionId }, input),
     sendGuiMessage: (agentSessionId, input) =>
       request(apiEndpoints.gui.send, { agentSessionId }, input),
     interruptGuiSession: (agentSessionId) =>

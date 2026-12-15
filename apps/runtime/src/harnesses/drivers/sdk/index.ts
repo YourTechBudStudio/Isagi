@@ -77,6 +77,7 @@ export {
   maxPresentationBytes,
   maxSpawnOutputBytes,
   normalizeChecklistStepState,
+  normalizeSkills,
   oneThinkingPerStretch,
   WorkerSetupError,
   type InternalMessage,

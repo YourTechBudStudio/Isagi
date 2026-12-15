@@ -203,12 +203,19 @@ export const composerCopy = {
       `Queue (↵) · ${name} can't take a message mid-turn, so this waits for the turn to end`,
     removeToSend: (filename: string) => `Remove ${filename} to send`,
     waitingForUpload: 'Waiting for the image to upload',
+    resetting: 'Starting a fresh conversation…',
   },
   slash: {
+    new: { name: '/new', description: 'Clear this chat and start a fresh conversation' },
+    clear: { name: '/clear', description: 'Alias for /new — clear this chat and start fresh' },
     usage: { name: '/usage', description: 'Show model quota limits inline in chat' },
     context: { name: '/context', description: 'Show what is filling the context window' },
     plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
     resume: { name: '/resume', description: 'Clear this pane and resume an existing session' },
+  },
+  slashSections: {
+    commands: 'Commands',
+    skills: 'Skills',
   },
   removeSkill: (name: string) => `Remove ${name}`,
   resume: {
@@ -265,7 +272,7 @@ export const composerCopy = {
   },
 } as const;
 
-/** The footer: Model · Reasoning, Approval Mode, Plan and the Context Ring. */
+/** The footer: Model · Reasoning, Approval Mode and the Context Ring. */
 export const composerControlsCopy = {
   model: {
     dialogLabel: 'Model and reasoning selector',
@@ -292,14 +299,10 @@ export const composerControlsCopy = {
     /** When a picked mode takes over, beside the pill while it is pending. */
     whisper: (applies: ApprovalModeApplies, busy: boolean) =>
       applies === 'relaunch' ? (busy ? 'after this turn · relaunch' : 'relaunching…') : 'next turn',
+    /** When a `/plan` toggle takes over next turn, beside the mode pill while it is pending. */
+    planWhisper: (nextPlan: boolean) => (nextPlan ? 'Plan next turn' : 'Plan off next turn'),
     planDims: (label: string) => `Plan is on; ${label} resumes when you approve a plan`,
     harnessDefault: 'Harness default',
-  },
-  plan: {
-    label: 'Plan',
-    tip: 'Plan: research and propose, nothing runs (/plan)',
-    tipNextTurn: 'Plan: research and propose, nothing runs · applies next turn',
-    nextTurn: '· next turn',
   },
   context: {
     title: 'Context window usage',
@@ -522,6 +525,9 @@ export const guiErrorCodeCopy = {
   },
   gui_session_start_failed: {
     summary: "The Chat UI didn't start. The terminal was kept.",
+  },
+  gui_reset_failed: {
+    summary: "Couldn't reset this conversation. Your chat is still here.",
   },
   gui_action_failed: { summary: "The agent didn't take that. Try again." },
   steer_unsupported: {

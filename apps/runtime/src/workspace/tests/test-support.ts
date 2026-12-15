@@ -129,6 +129,7 @@ export const testAgentSessionService = {
   listResumableGuiSessions: () =>
     Effect.die('agent listResumableGuiSessions is not used by workspace tests'),
   resumeGuiSession: () => Effect.die('agent resumeGuiSession is not used by workspace tests'),
+  resetGuiSession: () => Effect.die('agent resetGuiSession is not used by workspace tests'),
   requireTerminalMode: () => Effect.die('agent requireTerminalMode is not used by workspace tests'),
   requireGuiSession: () => Effect.die('agent requireGuiSession is not used by workspace tests'),
   withRunningTerminal: () => Effect.die('agent withRunningTerminal is not used by workspace tests'),

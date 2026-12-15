@@ -610,6 +610,7 @@ function fakeObservations(
       }),
     terminalAdmission,
     readConversation: () => Effect.die('readConversation is not used'),
+    recordConversationReset: () => Effect.die('recordConversationReset is not used'),
   } satisfies AgentObservations['Service'];
 }
 

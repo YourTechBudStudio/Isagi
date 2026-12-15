@@ -532,6 +532,7 @@ function fakeAgentSessionService(
       Effect.die('agent listResumableGuiSessions is not used by surface service tests'),
     resumeGuiSession: () =>
       Effect.die('agent resumeGuiSession is not used by surface service tests'),
+    resetGuiSession: () => Effect.die('agent resetGuiSession is not used by surface service tests'),
     requireTerminalMode: () =>
       Effect.die('agent requireTerminalMode is not used by surface service tests'),
     requireGuiSession: () =>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -28,6 +28,7 @@ import {
 } from '../../../controllers/registry/index.js';
 import { TerminalController } from '../../../controllers/terminal/index.js';
 import {
+  AgentConversationResetError,
   AgentObservations,
   HarnessAdapterError,
   HarnessLaunchBlocked,
@@ -118,6 +119,8 @@ interface WorldOptions {
    * handoff actually reads.
    */
   readonly observationsRoot?: string;
+  /** When set (without `observationsRoot`), `recordConversationReset` fails with this error. */
+  readonly failResetRecord?: AgentConversationResetError;
 }
 
 /** Faults a test turns on and off while the world runs. */
@@ -282,6 +285,8 @@ function makeWorld(options: WorldOptions = {}) {
       }),
     terminalAdmission: () => Effect.die('terminalAdmission is not used'),
     readConversation: () => Effect.die('readConversation is not used'),
+    recordConversationReset: () =>
+      options.failResetRecord !== undefined ? Effect.fail(options.failResetRecord) : Effect.void,
   });
 
   const launchersLayer = Layer.succeed(HarnessLaunchers, launchers);
@@ -1938,4 +1943,225 @@ test('requireGuiSession returns the live session in GUI mode and refuses with gu
   );
   assert.ok(failedErr instanceof AgentSessionError);
   assert.equal(failedErr.code, 'gui_mode_required');
+});
+
+test('resetGuiSession closes the current SDK execution, records ConversationReset, and launches Fresh', async (t) => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-reset-'));
+  t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
+  const sessionDir = join(dataRoot, 'sessions', 'agent-sessions', '10');
+  mkdirSync(sessionDir, { recursive: true });
+  writeFileSync(
+    join(sessionDir, 'harness.json'),
+    JSON.stringify({ schemaVersion: 2, createdAt: '2026-01-01T00:00:00.000Z' }),
+  );
+  writeFileSync(
+    join(sessionDir, 'sdk-events.jsonl'),
+    [
+      JSON.stringify({
+        schemaVersion: 1,
+        receivedAt: '2026-01-01T00:01:00.000Z',
+        sdkExecutionId: 'exec-old',
+        event: { _tag: 'SessionStarted', sessionId: 'native-old' },
+      }),
+      JSON.stringify({
+        schemaVersion: 1,
+        receivedAt: '2026-01-01T00:01:01.000Z',
+        sdkExecutionId: 'exec-old',
+        event: { _tag: 'Consumed', ids: ['p1'] },
+      }),
+    ].join('\n') + '\n',
+  );
+
+  const world = makeWorld({
+    observationsRoot: dataRoot,
+    agents: [
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'gui',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
+    ],
+  });
+
+  const result = await world.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 10 });
+      // Stale controller identity is refused before any side effect.
+      const stale = yield* Effect.flip(
+        agents.resetGuiSession({ agentSessionId: 10, executionId: 'stale-exec' }),
+      );
+      const stillLive = yield* agents.requireGuiSession(10);
+      const reset = yield* agents.resetGuiSession({
+        agentSessionId: 10,
+        executionId: opened.executionId,
+      });
+      // Switching to terminal right after reset (before any prompt) must launch Fresh, not resume native-old.
+      const origin = yield* originOf(10);
+      yield* agents.setInteractionMode({ agentSessionId: 10, mode: 'terminal', from: origin });
+      return { opened, stale, stillLive, reset };
+    }),
+  );
+
+  assert.ok(result.stale instanceof AgentSessionError);
+  assert.equal(result.stale.code, 'interaction_changed');
+  assert.equal(result.stillLive.executionId, result.opened.executionId);
+  assert.notEqual(result.reset.executionId, result.opened.executionId);
+  assert.ok(result.reset.generation > result.opened.generation);
+  const sdkLines = readFileSync(join(sessionDir, 'sdk-events.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { event?: { _tag?: string } });
+  assert.equal(sdkLines.at(-1)?.event?._tag, 'ConversationReset');
+  assert.equal(world.world.sdkLaunches.length, 2);
+  assert.equal(world.world.sdkLaunches[0]?.resume, 'native-old');
+  assert.equal(world.world.sdkLaunches[1]?.resume, null);
+  assert.equal(world.world.launches.length, 1);
+  assert.equal(world.world.launches[0]?.resume, null);
+});
+
+test('resetGuiSession publishes controller ended on post-close failures and next open is Fresh when reset was recorded', async (t) => {
+  // 1. Start failure after reset was recorded: publishes null switch and next open is Fresh.
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-reset-start-fail-'));
+  t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
+  const sessionDir = join(dataRoot, 'sessions', 'agent-sessions', '10');
+  mkdirSync(sessionDir, { recursive: true });
+  writeFileSync(
+    join(sessionDir, 'harness.json'),
+    JSON.stringify({ schemaVersion: 2, createdAt: '2026-01-01T00:00:00.000Z' }),
+  );
+  writeFileSync(
+    join(sessionDir, 'sdk-events.jsonl'),
+    [
+      JSON.stringify({
+        schemaVersion: 1,
+        receivedAt: '2026-01-01T00:01:00.000Z',
+        sdkExecutionId: 'exec-old',
+        event: { _tag: 'SessionStarted', sessionId: 'native-old' },
+      }),
+      JSON.stringify({
+        schemaVersion: 1,
+        receivedAt: '2026-01-01T00:01:01.000Z',
+        sdkExecutionId: 'exec-old',
+        event: { _tag: 'Consumed', ids: ['p1'] },
+      }),
+    ].join('\n') + '\n',
+  );
+
+  let sdkStartCount = 0;
+  const startFailWorld = makeWorld({
+    observationsRoot: dataRoot,
+    onSdkStart: () => {
+      sdkStartCount += 1;
+      return sdkStartCount === 2
+        ? Effect.fail(new HarnessAdapterError('sdk_start_timeout', 'fresh start timed out'))
+        : Effect.void;
+    },
+    agents: [
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'gui',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
+    ],
+  });
+
+  const startFailResult = await startFailWorld.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 10 });
+      const err = yield* Effect.flip(
+        agents.resetGuiSession({ agentSessionId: 10, executionId: opened.executionId }),
+      );
+      const reopened = yield* agents.openGuiSession({ agentSessionId: 10 });
+      return { err, reopened };
+    }),
+  );
+  assert.ok(startFailResult.err instanceof HarnessAdapterError);
+  assert.ok(switches(startFailWorld.world.events).includes(null));
+  assert.equal(startFailWorld.world.sdkLaunches.length, 3);
+  assert.equal(startFailWorld.world.sdkLaunches[0]?.resume, 'native-old');
+  assert.equal(startFailWorld.world.sdkLaunches[1]?.resume, null);
+  assert.equal(startFailWorld.world.sdkLaunches[2]?.resume, null);
+  assert.ok(startFailResult.reopened.executionId.length > 0);
+
+  // 2. Reset-record write failure: fails with AgentConversationResetError and publishes controller ended.
+  const recordFailWorld = makeWorld({
+    failResetRecord: new AgentConversationResetError({
+      agentSessionId: 10,
+      message: 'disk full',
+      cause: new Error('ENOSPC'),
+    }),
+    agents: [
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'gui',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
+    ],
+  });
+  const recordErr = await recordFailWorld.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 10 });
+      return yield* Effect.flip(
+        agents.resetGuiSession({ agentSessionId: 10, executionId: opened.executionId }),
+      );
+    }),
+  );
+  assert.ok(recordErr instanceof AgentConversationResetError);
+  assert.equal(switches(recordFailWorld.world.events).at(-1), null);
+});
+
+test('resetGuiSession refuses with gui_mode_required when the session is in terminal or voice mode', async () => {
+  const terminalWorld = makeWorld({
+    agents: [
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'terminal',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
+    ],
+  });
+  const terminalErr = await terminalWorld.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      return yield* Effect.flip(agents.resetGuiSession({ agentSessionId: 10, executionId: null }));
+    }),
+  );
+  assert.ok(terminalErr instanceof AgentSessionError);
+  assert.equal(terminalErr.code, 'gui_mode_required');
+
+  const voiceWorld = makeWorld({
+    agents: [
+      {
+        id: 10,
+        harness: 'claude',
+        interfaceMode: 'gui',
+        activePtyProcessId: null,
+        activePtyProcess: null,
+      },
+    ],
+  });
+  const voiceErr = await voiceWorld.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 10 });
+      const origin = yield* originOf(10);
+      yield* agents.setInteractionMode({ agentSessionId: 10, mode: 'fluidcast', from: origin });
+      return yield* Effect.flip(
+        agents.resetGuiSession({ agentSessionId: 10, executionId: opened.executionId }),
+      );
+    }),
+  );
+  assert.ok(voiceErr instanceof AgentSessionError);
+  assert.equal(voiceErr.code, 'gui_mode_required');
 });

@@ -9,8 +9,13 @@
  */
 import { appendFileSync } from 'node:fs';
 
-import { Effect } from 'effect';
+import { Data, Effect } from 'effect';
 
+import {
+  describeOperationalCause,
+  describeSafely,
+  type SafeDiagnostic,
+} from '../../platform/diagnostics/index.js';
 import type { InternalEvent } from '../../platform/events/index.js';
 import { projectEntryForFluidcast, type LiveSdkEvent } from '../drivers/sdk/index.js';
 
@@ -135,4 +140,52 @@ export function createSdkEventRecorder(input: SdkRecorderInput): SdkEventRecorde
   });
 
   return { record, recordResumedSession, flushPendingGap };
+}
+
+export class AgentConversationResetError
+  extends Data.TaggedError('AgentConversationResetError')<{
+    readonly agentSessionId: number;
+    readonly message: string;
+    readonly cause: unknown;
+  }>
+  implements SafeDiagnostic
+{
+  [describeSafely]() {
+    return {
+      label: `Conversation reset record failed for agent session ${this.agentSessionId}`,
+      cause: this.cause,
+    };
+  }
+}
+
+/**
+ * Appends an explicit GUI conversation reset (`/new`, `/clear`) to `sdk-events.jsonl` and notifies
+ * observation so `decideResumePlan` immediately resolves to `Fresh` and attention returns to `idle`.
+ */
+export function recordSdkConversationReset(
+  input: SdkRecorderInput,
+): Effect.Effect<void, AgentConversationResetError> {
+  const append = input.append ?? defaultAppend;
+  return Effect.gen(function* () {
+    const receivedAt = yield* input.now;
+    const line = `${JSON.stringify({
+      schemaVersion: 1,
+      receivedAt,
+      event: { _tag: 'ConversationReset' },
+      sdkExecutionId: input.sdkExecutionId,
+    })}\n`;
+    yield* Effect.try({
+      try: () => append(input.recordPath, line),
+      catch: (cause) =>
+        new AgentConversationResetError({
+          agentSessionId: input.agentSessionId,
+          message: `Could not record GUI conversation reset: ${describeOperationalCause(cause)}`,
+          cause,
+        }),
+    });
+    yield* input.publish({
+      type: 'agent_session_sdk_event_recorded',
+      agentSessionId: input.agentSessionId,
+    });
+  });
 }

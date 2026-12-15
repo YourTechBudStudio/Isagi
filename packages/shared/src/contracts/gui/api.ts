@@ -37,6 +37,7 @@ import {
   messageGuiSubagentOutputSchema,
   openGuiSessionInputSchema,
   openGuiSessionOutputSchema,
+  resetGuiSessionInputSchema,
   respondGuiInteractionOutputSchema,
   resumeGuiSessionInputSchema,
   resumeGuiSessionOutputSchema,
@@ -77,6 +78,12 @@ export {
 
 export const guiActionFailedErrorSchema = Schema.Struct({
   code: Schema.Literal('gui_action_failed'),
+  status: Schema.Literal(500),
+  ...errorEnvelopeFields,
+});
+
+export const guiResetFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_reset_failed'),
   status: Schema.Literal(500),
   ...errorEnvelopeFields,
 });
@@ -195,6 +202,19 @@ export const openGuiSessionApiErrorSchema = Schema.Union([
   guiModeRequiredErrorSchema,
   guiSessionFaultedErrorSchema,
   sessionLaunchRejectedErrorSchema,
+  guiSessionUnreadableErrorSchema,
+  guiSessionStartFailedErrorSchema,
+]);
+
+export const resetGuiSessionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  agentSessionDeletingErrorSchema,
+  guiModeRequiredErrorSchema,
+  agentInteractionChangedErrorSchema,
+  sessionLaunchRejectedErrorSchema,
+  guiResetFailedErrorSchema,
   guiSessionUnreadableErrorSchema,
   guiSessionStartFailedErrorSchema,
 ]);
@@ -336,6 +356,15 @@ export const guiEndpoints = {
     output: openGuiSessionOutputSchema,
     errors: openGuiSessionApiErrorSchema,
   },
+  reset: {
+    id: 'gui.reset',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/reset',
+    params: agentSessionRouteParamsSchema,
+    body: resetGuiSessionInputSchema,
+    output: openGuiSessionOutputSchema,
+    errors: resetGuiSessionApiErrorSchema,
+  },
   send: {
     id: 'gui.send',
     method: 'POST',
@@ -418,6 +447,12 @@ export const guiEndpoints = {
     typeof openGuiSessionInputSchema,
     typeof openGuiSessionOutputSchema,
     typeof openGuiSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly reset: ApiEndpoint<
+    typeof resetGuiSessionInputSchema,
+    typeof openGuiSessionOutputSchema,
+    typeof resetGuiSessionApiErrorSchema,
     typeof agentSessionRouteParamsSchema
   >;
   readonly send: ApiEndpoint<
