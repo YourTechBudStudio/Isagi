@@ -34,6 +34,13 @@ import { ComposerControls } from './gui/ComposerControls.js';
 import { GlowingDeck } from './gui/GlowingDeck.js';
 import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
 import { InteractionShelf } from './gui/InteractionShelf.js';
+import {
+  initialSweepTracker,
+  nextSweep,
+  toolStarts,
+  type SweepSample,
+  type SweepTracker,
+} from './gui/live-sweep.js';
 import { OverviewPopover } from './gui/OverviewPopover.js';
 import { PlanReader } from './gui/PlanReader.js';
 import { PlanStrip } from './gui/PlanStrip.js';
@@ -55,13 +62,20 @@ export type GuiAgentSession = AgentSessionMetadata & {
 /** At or below this width the pane takes its narrow layout (cluster lifted clear of the deck). */
 const narrowPaneWidth = 540;
 
-/** How many tool calls the main thread has started: each new one fires a sweep around the deck. */
-function toolStarts(chat: ChatState): number {
-  let count = 0;
-  for (const entry of chat.session?.history ?? []) {
-    if (entry._tag === 'toolCall' && entry.parentToolUseId === null) count += 1;
-  }
-  return count;
+function useLiveSweep(agentSessionId: number, chat: ChatState): number {
+  const session = chat.session;
+  const count = useMemo(() => toolStarts(chat), [chat]);
+  const sample: SweepSample = {
+    sessionId: agentSessionId,
+    loaded: session !== null,
+    busy: session?.busy === true,
+    waiting: session !== null && session.activeInteraction !== null,
+    count,
+  };
+  const [tracker, setTracker] = useState<SweepTracker>(() => initialSweepTracker(sample));
+  const next = nextSweep(tracker, sample);
+  if (next !== tracker) setTracker(next);
+  return next.sweep;
 }
 
 function useNarrow(element: React.RefObject<HTMLElement | null>): boolean {
@@ -149,7 +163,7 @@ export function GuiController({
   const splitRef = useRef<HTMLDivElement>(null);
   const narrow = useNarrow(splitRef);
   const { scroll, onScroll } = useStickToBottom(session.chat.revision, session.outbox.length);
-  const sweep = useMemo(() => toolStarts(session.chat), [session.chat]);
+  const sweep = useLiveSweep(agentSession.id, session.chat);
   const [screenError, setScreenError] = useState<string | null>(null);
   const [screenPending, setScreenPending] = useState<'reconnect' | 'terminal' | null>(null);
 

@@ -220,7 +220,33 @@ describe('transcriptItems', () => {
     assert.equal(staleGroup.settled, true);
     assert.equal(staleGroup.runningRow, null);
     assert.equal(staleGroup.rows[0]?.status, 'unfinished');
-    assert.deepEqual(transcriptActivity(state.session!, items), { kind: 'thinking', since: null });
+    assert.equal(transcriptActivity(state.session!, items), null);
+  });
+
+  test('transcriptActivity only reports thinking when an explicit thinking event is active', () => {
+    const thinking = fold(
+      snapshot({ busy: true, thinkingStartedAt: 42, history: [prompt('Think')] }),
+    );
+    assert.deepEqual(transcriptActivity(thinking.session!, transcriptItems(thinking)), {
+      kind: 'thinking',
+      since: 42,
+    });
+
+    const idleWithStaleThinking = fold(
+      snapshot({ busy: false, thinkingStartedAt: 42, history: [prompt('Done')] }),
+    );
+    assert.equal(
+      transcriptActivity(idleWithStaleThinking.session!, transcriptItems(idleWithStaleThinking)),
+      null,
+    );
+
+    const busyWithoutThinking = fold(
+      snapshot({ busy: true, thinkingStartedAt: null, history: [prompt('Work')] }),
+    );
+    assert.equal(
+      transcriptActivity(busyWithoutThinking.session!, transcriptItems(busyWithoutThinking)),
+      null,
+    );
   });
 
   test('dockedChecklist and isChatEmpty encode composer strip and empty-stage policy', () => {

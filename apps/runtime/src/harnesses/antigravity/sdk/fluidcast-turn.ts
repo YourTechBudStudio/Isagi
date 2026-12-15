@@ -167,8 +167,14 @@ export const initialTurnState = (input: {
   readonly timing?: Partial<TurnTiming> | undefined;
   /** Subagents unfinished at connect, with their highest step index then (see `dormantSubagents`). */
   readonly dormantSubagents?: ReadonlyMap<string, number> | undefined;
+  /** Subagents already included in the initial attached history (never re-announced as live status). */
+  readonly announced?: ReadonlySet<string> | undefined;
+  /** Per-subagent pending tool-call state folded from attached history, so late results pair cleanly. */
+  readonly childSteps?: ReadonlyMap<string, ChildStepsState> | undefined;
   /** A wake was pending at connect (see `staleWake`). */
   readonly staleWake?: boolean | undefined;
+  /** Resumed sessions start settled so any late subagent entry settles cleanly instead of sticking busy. */
+  readonly settled?: boolean | undefined;
 }): TurnState => ({
   rootSessionId: input.rootSessionId,
   timing: { ...defaultTurnTiming, ...input.timing },
@@ -186,15 +192,15 @@ export const initialTurnState = (input: {
   activeSubagents: 0,
   reportedBackground: 0,
   anchors: new Map(),
-  announced: new Set(),
-  childSteps: new Map(),
+  announced: input.announced ?? new Set(),
+  childSteps: input.childSteps ?? new Map(),
   mainOutput: false,
   wakeReply: false,
   staleWake: input.staleWake ?? false,
   pendingCheck: null,
   lastCheck: 0,
   resultSeen: false,
-  settled: false,
+  settled: input.settled ?? false,
   activeGrace: 0,
   lastGrace: 0,
   activeSilence: 0,

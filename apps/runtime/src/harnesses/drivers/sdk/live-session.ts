@@ -485,7 +485,11 @@ export const makeLiveSdkSession = (
                 }
               } else if (
                 entry.parentToolUseId === null &&
-                (entry._tag === 'text' || entry._tag === 'toolCall' || entry._tag === 'turnEnd')
+                (entry._tag === 'text' ||
+                  entry._tag === 'toolCall' ||
+                  entry._tag === 'toolResult' ||
+                  entry._tag === 'checklist' ||
+                  entry._tag === 'turnEnd')
               ) {
                 state.thinkingStartedAt = null;
               }
@@ -552,6 +556,7 @@ export const makeLiveSdkSession = (
             }
             case 'InteractionRequested':
               state.activeInteraction = event.interaction;
+              state.thinkingStartedAt = null;
               if (
                 event.interaction.kind === 'question' &&
                 event.interaction.questions.some((q) => q.isSecret)
