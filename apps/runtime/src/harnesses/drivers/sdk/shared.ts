@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 
-import { SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { type Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Cause, type Duration, Effect, Schema } from 'effect';
 
 import type { ChecklistStepState, LiveSdkEntry, LiveSdkEvent } from './contract.js';
@@ -82,6 +82,28 @@ export function normalizeChecklistStepState(raw: string | undefined): ChecklistS
     default:
       return 'pending';
   }
+}
+
+/**
+ * Normalizes and deduplicates harness skills: trims whitespace, strips leading `/`, drops empty
+ * names, and keeps the first entry for each case-insensitive name while preserving extra fields.
+ */
+export function normalizeSkills<T extends Skill>(skills: readonly T[]): readonly T[] {
+  const seen = new Set<string>();
+  const normalized: T[] = [];
+  for (const skill of skills) {
+    const name = skill.name.trim().replace(/^\/+/, '');
+    if (name === '') continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push({
+      ...skill,
+      name,
+      description: skill.description.trim(),
+    });
+  }
+  return normalized;
 }
 
 /**
