@@ -57,9 +57,17 @@ import {
   readAntigravitySubagents,
   readAntigravitySubagentStates,
   readParentErrorAfterStep,
+  subagentStepCursor,
   watchAntigravityBrain,
 } from './brain-watch.js';
-import { replayToHistory, replayToSpawns } from './fluidcast-transcript.js';
+import {
+  childStepsToEntries,
+  initialChildSteps,
+  replayToHistory,
+  replayToSpawns,
+  subagentAnchor,
+  type ChildStepsState,
+} from './fluidcast-transcript.js';
 import {
   defaultTurnTiming,
   initialTurnState,
@@ -189,6 +197,10 @@ export const antigravityWorkerSource = (
     // For Resume, attach stored history up front via a short-lived ACP session/load
     let initialHistory: readonly LiveSdkEntry[] = [];
     let initialSpawns: readonly SpawnRecord[] = [];
+    let initialSubagentCursor: ReadonlyMap<string, number> = new Map();
+    let initialAnnouncedSubagents: ReadonlySet<string> = new Set();
+    let initialChildStepsMap: ReadonlyMap<string, ChildStepsState> = new Map();
+    let initialDormantSubagents: ReadonlyMap<string, number> = new Map();
     let resolvedCwd = options.cwd;
     if (options.sessionId !== undefined) {
       const attached = yield* shortLivedAcp(openTransport({ bypass: false }), (conn) =>
@@ -213,7 +225,29 @@ export const antigravityWorkerSource = (
             updates: loaded.replay,
             subagents,
           });
-          return { cwd, entries, spawns: replayToSpawns(loaded.replay) };
+          const subagentCursor = subagentStepCursor(subagents);
+          const childStepsMap = new Map<string, ChildStepsState>();
+          const dormant = new Map<string, number>();
+          for (const sub of subagents) {
+            // Only the pending-call state (`waiting`) is kept; entries are discarded, so the anchor is unused.
+            const [childState] = childStepsToEntries(initialChildSteps, sub.steps, {
+              conversationId: sub.conversationId,
+              parentToolUseId: subagentAnchor(sub, options.sessionId!).parentToolUseId,
+            });
+            childStepsMap.set(sub.conversationId, childState);
+            if (!sub.finished) {
+              dormant.set(sub.conversationId, subagentCursor.get(sub.conversationId) ?? -1);
+            }
+          }
+          return {
+            cwd,
+            entries,
+            spawns: replayToSpawns(loaded.replay),
+            subagentCursor,
+            announcedSubagents: new Set(subagents.map((sub) => sub.conversationId)),
+            childStepsMap,
+            dormant,
+          };
         }),
       ).pipe(
         Effect.mapError((error) =>
@@ -225,6 +259,10 @@ export const antigravityWorkerSource = (
       resolvedCwd = attached.cwd;
       initialHistory = attached.entries;
       initialSpawns = attached.spawns;
+      initialSubagentCursor = attached.subagentCursor;
+      initialAnnouncedSubagents = attached.announcedSubagents;
+      initialChildStepsMap = attached.childStepsMap;
+      initialDormantSubagents = attached.dormant;
     }
 
     const idleDrainLock = yield* Semaphore.make(1);
@@ -934,8 +972,11 @@ export const antigravityWorkerSource = (
 
           runIdleDrain = maybeRunDeferredIdleWork;
 
-          // Watch brain/ for subagents
-          yield* watchAntigravityBrain(session.sessionId, { home: brainRoot }).pipe(
+          // Watch brain/ for subagents (skipping steps already attached into initialHistory)
+          yield* watchAntigravityBrain(session.sessionId, {
+            home: brainRoot,
+            resumeAfter: initialSubagentCursor,
+          }).pipe(
             Stream.runForEach((event) => Queue.offer(turnInputs, { _tag: 'Brain', event })),
             Effect.catch((err) =>
               Effect.logWarning('Antigravity brain watcher stopped').pipe(
@@ -951,25 +992,9 @@ export const antigravityWorkerSource = (
             Effect.forkScoped,
           );
 
-          // Initialize resume state (`dormantSubagents` + `staleWake`) if resuming an existing session
-          const dormantSubagents = new Map<string, number>();
+          // Check whether a wake was already pending at resume (dormantSubagents come from the attach snapshot)
           let staleWake = false;
           if (options.sessionId !== undefined) {
-            const existingSubs = yield* readAntigravitySubagents(session.sessionId, {
-              home: brainRoot,
-            }).pipe(
-              Effect.catch((err) =>
-                Effect.logWarning('Antigravity resume subagent read failed').pipe(
-                  Effect.annotateLogs({ sessionId: session.sessionId, error: String(err) }),
-                  Effect.as([]),
-                ),
-              ),
-            );
-            for (const sub of existingSubs) {
-              if (!sub.finished) {
-                dormantSubagents.set(sub.conversationId, sub.steps.length);
-              }
-            }
             staleWake = yield* hasPendingHighPriorityWake(session.sessionId, {
               home: brainRoot,
             }).pipe(
@@ -986,8 +1011,11 @@ export const antigravityWorkerSource = (
           let trackerState: TurnState = initialTurnState({
             rootSessionId: session.sessionId,
             timing,
-            dormantSubagents,
+            dormantSubagents: initialDormantSubagents,
+            announced: initialAnnouncedSubagents,
+            childSteps: initialChildStepsMap,
             staleWake,
+            settled: options.sessionId !== undefined,
           });
           const runCommand = (cmd: TurnCommand): Effect.Effect<void> => {
             switch (cmd._tag) {

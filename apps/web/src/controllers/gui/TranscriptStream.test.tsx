@@ -167,7 +167,16 @@ describe('TranscriptStream thinking indicator', () => {
     );
   };
 
-  test('shows Thinking… while busy after tools finish and before the next block starts', () => {
+  test('shows Thinking… only when an explicit thinking event is active', () => {
+    const explicitThinking = renderStream({
+      busy: true,
+      thinkingStartedAt: 1,
+      history: [{ _tag: 'prompt', parentToolUseId: null, text: 'Check files', isMeta: false }],
+    });
+    assert.doesNotMatch(explicitThinking, /think-slot collapsed/);
+    assert.match(explicitThinking, /Thinking…/);
+
+    // Busy without an active thinking event stays collapsed (including after tools finish).
     const busyAfterTools = renderStream({
       busy: true,
       history: [
@@ -194,7 +203,7 @@ describe('TranscriptStream thinking indicator', () => {
         },
       ],
     });
-    assert.doesNotMatch(busyAfterTools, /think-slot collapsed/);
+    assert.match(busyAfterTools, /think-slot collapsed/);
 
     // While a tool is still running, Thinking… stays collapsed.
     const busyRunningTool = renderStream({
@@ -307,6 +316,6 @@ describe('TranscriptStream thinking indicator', () => {
     assert.doesNotMatch(markup, />✓<\/span>/);
     assert.match(markup, />–<\/span>/);
     assert.doesNotMatch(markup, /Running · old cmd/);
-    assert.match(markup, /Thinking…/);
+    assert.match(markup, /think-slot collapsed/);
   });
 });

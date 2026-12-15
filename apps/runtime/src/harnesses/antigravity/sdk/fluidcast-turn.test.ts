@@ -592,6 +592,114 @@ test('resume: a wake already pending at connect does not hold the settle; once c
   assert.equal(third.described.at(-1), `StartGrace:4+${graceMs}`);
 });
 
+test('resume: already-announced unplaced subagents do not re-emit status and late entries settle cleanly', () => {
+  const plannerStep = parseAgyTranscriptLine(
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: 'late note',
+    }),
+  )!;
+  const resumed = initialTurnState({
+    rootSessionId: root,
+    announced: new Set([childA]),
+    settled: true,
+  });
+  const unplaced = subagent({ parentToolCallId: null, finished: true });
+  const polled = drive([subagents([unplaced])], resumed);
+  assert.deepEqual(polled.described, []);
+
+  const late = drive(
+    [
+      {
+        _tag: 'Brain',
+        event: {
+          _tag: 'SubagentSteps',
+          subagent: subagent({ finished: true }),
+          steps: [plannerStep],
+          rebased: false,
+        },
+      },
+      elapsed(1),
+    ],
+    polled.state,
+  );
+  assert.deepEqual(late.described, [`text@${childA}:late note`, 'StartGrace:1+0', 'Settled']);
+});
+
+test('resume: seeded childSteps pairs a late GENERIC result with a tool call left pending at attach', () => {
+  const genericStep = parseAgyTranscriptLine(
+    JSON.stringify({
+      step_index: 6,
+      type: 'GENERIC',
+      status: 'DONE',
+      content: 'all clear',
+    }),
+  )!;
+  const resumed = initialTurnState({
+    rootSessionId: root,
+    announced: new Set([childA]),
+    childSteps: new Map([[childA, { waiting: [`${childA}:5:0`] }]]),
+    settled: true,
+  });
+  const late = drive(
+    [
+      {
+        _tag: 'Brain',
+        event: {
+          _tag: 'SubagentSteps',
+          subagent: subagent({ finished: true }),
+          steps: [genericStep],
+          rebased: false,
+        },
+      },
+      elapsed(1),
+    ],
+    resumed,
+  );
+  assert.deepEqual(late.described, [
+    `toolResult@call_A:${childA}:5:0`,
+    'StartGrace:1+0',
+    'Settled',
+  ]);
+});
+
+test('resume: settled: true with dormant subagents and staleWake settles late steps cleanly', () => {
+  const plannerStep = parseAgyTranscriptLine(
+    JSON.stringify({
+      step_index: 4,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: 'still dormant',
+    }),
+  )!;
+  const resumed = initialTurnState({
+    rootSessionId: root,
+    dormantSubagents: new Map([[childA, 4]]),
+    announced: new Set([childA]),
+    staleWake: true,
+    settled: true,
+  });
+  const afterPoll = drive(
+    [
+      subagents([subagent({ finished: false })]),
+      {
+        _tag: 'Brain',
+        event: {
+          _tag: 'SubagentSteps',
+          subagent: subagent({ finished: false }),
+          steps: [plannerStep],
+          rebased: false,
+        },
+      },
+      elapsed(1, true, [childA]),
+    ],
+    resumed,
+  );
+  assert.deepEqual(afterPoll.described, ['text@call_A:still dormant', 'StartGrace:1+0', 'Settled']);
+});
+
 test('tool call fields are kept only until the result is shown', () => {
   const { state } = drive([
     sent('m'),

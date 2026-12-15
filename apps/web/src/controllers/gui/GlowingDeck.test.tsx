@@ -114,7 +114,7 @@ describe('GlowingDeck', () => {
     assert.match(render({ draft }), /data-blocked="true"/);
   });
 
-  test('the sweep ring fires only after the first tool call', () => {
+  test('the sweep ring fires only when sweep is positive', () => {
     assert.doesNotMatch(render(), /ring-sweep fire/);
     assert.match(render({ sweep: 2 }), /ring-sweep fire/);
   });

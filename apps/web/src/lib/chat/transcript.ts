@@ -380,23 +380,23 @@ function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupIte
 }
 
 export type TranscriptActivity =
-  | { readonly kind: 'thinking'; readonly since: number | null }
+  | { readonly kind: 'thinking'; readonly since: number }
   | { readonly kind: 'background'; readonly title: string | null; readonly count: number }
   | { readonly kind: 'tool'; readonly summary: string };
 
 /**
  * What the bottom status line of a busy transcript should report, derived once from session state
- * and the rendered items: explicit thinking, running background work, a still-running command
- * sitting above a later reply, or model thinking between finished tools and the next block.
+ * and the rendered items: explicit thinking (only when a thinking event arrived with nothing after
+ * it), running background work, or a still-running command sitting above a later reply.
  */
 export function transcriptActivity(
   session: ChatSession,
   items: readonly TranscriptItem[],
 ): TranscriptActivity | null {
+  if (!session.busy || session.activeInteraction !== null) return null;
   if (session.thinkingStartedAt !== null) {
     return { kind: 'thinking', since: session.thinkingStartedAt };
   }
-  if (!session.busy || session.activeInteraction !== null) return null;
   const last = items.at(-1);
   if (last?.kind === 'reply' && last.streaming) return null;
 
@@ -423,8 +423,7 @@ export function transcriptActivity(
       return { kind: 'tool', summary: item.runningRow.summary };
     }
   }
-  if (last?.kind === 'tools' && last.runningRow !== null) return null;
-  return { kind: 'thinking', since: null };
+  return null;
 }
 
 /** The categories a group's odometer shows: those with calls, in workflow order. */
