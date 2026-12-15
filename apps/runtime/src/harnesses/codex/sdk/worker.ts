@@ -13,6 +13,7 @@ import type { ApprovalModeId } from '@isagi/shared/contracts';
 
 import {
   commandRejectionEvents,
+  normalizeSkills,
   type HarnessCapabilities,
   type InteractionResponse,
   type LiveSdkEvent,
@@ -451,13 +452,19 @@ export const codexWorkerSource = (
         );
       }
 
+      const normalizedSkills = normalizeSkills(
+        skillsRaw.data.flatMap((entry) =>
+          entry.skills.flatMap((skill) =>
+            skill.enabled
+              ? [{ name: skill.name, description: skill.description, path: skill.path }]
+              : [],
+          ),
+        ),
+      );
       const skills: Skill[] = [];
-      for (const entry of skillsRaw.data) {
-        for (const skill of entry.skills) {
-          if (!skill.enabled) continue;
-          skills.push({ name: skill.name, description: skill.description });
-          if (skill.path) skillPaths.set(skill.name, skill.path);
-        }
+      for (const { name, description, path } of normalizedSkills) {
+        if (path) skillPaths.set(name, path);
+        skills.push({ name, description });
       }
 
       let requirements: CodexConfigRequirements | undefined;

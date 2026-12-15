@@ -62,6 +62,7 @@ import {
   boundTail,
   maxPresentationBytes,
   maxSpawnOutputBytes,
+  normalizeSkills,
   writeJsonFileAtomically,
 } from './shared.js';
 import {
@@ -258,7 +259,7 @@ function mergeCapabilities(
     ...live,
     models: live.models.length > 0 ? live.models : handshake.models,
     approvalModes: live.approvalModes.length > 0 ? live.approvalModes : handshake.approvalModes,
-    skills: live.skills.length > 0 ? live.skills : handshake.skills,
+    skills: normalizeSkills(live.skills.length > 0 ? live.skills : handshake.skills),
   };
 }
 

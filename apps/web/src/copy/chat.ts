@@ -209,6 +209,10 @@ export const composerCopy = {
     context: { name: '/context', description: 'Show what is filling the context window' },
     plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
   },
+  slashSections: {
+    commands: 'Commands',
+    skills: 'Skills',
+  },
   removeSkill: (name: string) => `Remove ${name}`,
   image: {
     remove: (filename: string) => `Remove ${filename}`,

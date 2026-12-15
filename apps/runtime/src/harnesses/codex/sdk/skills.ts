@@ -5,7 +5,7 @@
 import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect, Schema } from 'effect';
 
-import { boundedListing } from '../../drivers/sdk/index.js';
+import { boundedListing, normalizeSkills } from '../../drivers/sdk/index.js';
 import type { OpenTransport } from './process.js';
 import { SkillsListResponse } from './protocol.js';
 import { failureAnnotations, shortLived } from './rpc.js';
@@ -21,9 +21,11 @@ export const listSkillsWith =
           .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SkillsListResponse))),
       ).pipe(
         Effect.map(({ data }) =>
-          data.flatMap((entry) =>
-            entry.skills.flatMap((skill) =>
-              skill.enabled ? [{ name: skill.name, description: skill.description }] : [],
+          normalizeSkills(
+            data.flatMap((entry) =>
+              entry.skills.flatMap((skill) =>
+                skill.enabled ? [{ name: skill.name, description: skill.description }] : [],
+              ),
             ),
           ),
         ),
