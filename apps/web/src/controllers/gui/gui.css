@@ -4525,10 +4525,16 @@
   overflow: hidden;
 }
 .gui-pane .todo-strip-head {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+}
+.gui-pane .todo-strip-toggle {
   appearance: none;
   border: 0;
   background: transparent;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4542,9 +4548,30 @@
     background-color var(--duration-micro) var(--ease-expo),
     color var(--duration-micro) var(--ease-expo);
 }
-.gui-pane .todo-strip-head:hover {
+.gui-pane .todo-strip-toggle:hover,
+.gui-pane .todo-strip-toggle:focus-visible {
   color: var(--color-fg);
   background: color-mix(in srgb, var(--color-tint) 4%, transparent);
+}
+.gui-pane .todo-strip-dismiss {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  cursor: pointer;
+  color: var(--color-fg-subtle);
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .todo-strip-dismiss:hover,
+.gui-pane .todo-strip-dismiss:focus-visible {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
 }
 .gui-pane .todo-strip-tag {
   font-family: var(--font-mono);

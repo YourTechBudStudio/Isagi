@@ -1,8 +1,8 @@
 /**
- * Browser storage for a Chat UI pane's kept work (its draft and outbox). The runtime owns the
- * conversation; what the user typed but has not handed over yet is the page's, so it lives in
- * `localStorage` and survives pane screens, remounts and reloads. A missing or broken storage
- * (private mode, quota, a node test) degrades to memory only.
+ * Browser storage for a Chat UI pane's kept client state (its draft, outbox, and checklist
+ * dismissal). The runtime owns the conversation; UI-local state that should survive pane screens,
+ * remounts, and reloads lives in `localStorage`. A missing or broken storage (private mode, quota,
+ * a node test) degrades to memory only.
  */
 import { Schema } from 'effect';
 import { Atom } from 'effect/reactivity';

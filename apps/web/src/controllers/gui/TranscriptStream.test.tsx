@@ -75,7 +75,7 @@ describe('activeChecklist and main-thread transcript suppression', () => {
       { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
     ]);
 
-    assert.deepEqual(activeChecklist(state), [
+    assert.deepEqual(activeChecklist(state)?.steps, [
       { state: 'in_progress', title: 'Current task' },
       { state: 'pending', title: 'Next' },
     ]);
@@ -86,7 +86,7 @@ describe('activeChecklist and main-thread transcript suppression', () => {
     assert.equal(statuses[0]?.text, 'Context compacted.');
   });
 
-  test('clears activeChecklist when a newer user prompt has no task updates yet', () => {
+  test('clears a completed activeChecklist when a newer user prompt has no task updates yet', () => {
     const state = makeState([
       { _tag: 'prompt', parentToolUseId: null, text: 'First turn', isMeta: false },
       {
@@ -97,6 +97,21 @@ describe('activeChecklist and main-thread transcript suppression', () => {
       { _tag: 'prompt', parentToolUseId: null, text: 'Second turn', isMeta: false },
     ]);
     assert.equal(activeChecklist(state), null);
+  });
+
+  test('carries an incomplete activeChecklist forward across a newer user prompt', () => {
+    const state = makeState([
+      { _tag: 'prompt', parentToolUseId: null, text: 'First turn', isMeta: false },
+      {
+        _tag: 'checklist',
+        parentToolUseId: null,
+        steps: [{ state: 'in_progress', title: 'Unfinished task' }],
+      },
+      { _tag: 'prompt', parentToolUseId: null, text: 'Second turn', isMeta: false },
+    ]);
+    assert.deepEqual(activeChecklist(state)?.steps, [
+      { state: 'in_progress', title: 'Unfinished task' },
+    ]);
   });
 });
 

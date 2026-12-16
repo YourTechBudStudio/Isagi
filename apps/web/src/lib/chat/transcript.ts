@@ -578,40 +578,58 @@ export function checklistGlyph(steps: readonly StatusStep[]): '!' | '✓' | '●
   return '◦';
 }
 
+export interface DockedChecklist {
+  /** Deterministic version key for this checklist snapshot in the session history. */
+  readonly key: string;
+  readonly steps: readonly StatusStep[];
+}
+
+function checklistFingerprint(steps: readonly StatusStep[]): string {
+  return steps.map((step) => `${step.state}:${step.title}`).join('\u001f');
+}
+
 /**
- * The latest main-thread task checklist from the current turn (after the last non-meta user prompt),
- * docked above the composer. Returns `null` once a newer prompt starts without new task updates.
+ * The latest main-thread task checklist that is still relevant to dock above the composer.
+ * Incomplete checklists carry forward across subsequent user prompts so the agent controls updates;
+ * completed checklists clear once a new non-steer user prompt starts.
  */
-export function activeChecklist(state: ChatState): readonly StatusStep[] | null {
+export function activeChecklist(state: ChatState): DockedChecklist | null {
   const session = state.session;
   if (session === null) return null;
-  let latest: readonly StatusStep[] | null = null;
-  for (const entry of session.history) {
-    if (entry.parentToolUseId !== null) continue;
-    if (entry._tag === 'prompt' && !entry.isMeta) {
-      latest = null;
+  let latest: DockedChecklist | null = null;
+  for (let index = 0; index < session.history.length; index += 1) {
+    const entry = session.history[index];
+    if (entry === undefined || entry.parentToolUseId !== null) continue;
+    if (entry._tag === 'prompt' && !entry.isMeta && entry.delivery !== 'steer') {
+      if (latest !== null && isChecklistComplete(latest.steps)) {
+        latest = null;
+      }
       continue;
     }
     if (entry._tag === 'checklist' && entry.steps.length > 0) {
-      latest = entry.steps;
+      latest = {
+        key: `${index}:${checklistFingerprint(entry.steps)}`,
+        steps: entry.steps,
+      };
     }
   }
   return latest;
 }
 
 /**
- * The checklist to dock above the composer right now: hidden while a new prompt is queued on an
- * idle session, and cleared once the turn that completed all its steps finishes.
+ * The checklist to dock above the composer right now: hidden once a turn that completed all its
+ * steps finishes, or when the user manually dismissed this checklist version.
  */
 export function dockedChecklist(
   state: ChatState,
-  outboxLength: number,
-): readonly StatusStep[] | null {
-  const steps = activeChecklist(state);
-  if (steps === null) return null;
+  dismissedKey: string | null = null,
+): DockedChecklist | null {
+  const entry = activeChecklist(state);
+  if (entry === null) return null;
   const busy = state.session?.busy === true;
-  if (!busy && (outboxLength > 0 || isChecklistComplete(steps))) return null;
-  return steps;
+  if (!busy && isChecklistComplete(entry.steps)) return null;
+  if (dismissedKey !== null && dismissedKey === entry.key) return null;
+  return entry;
 }
 
 /**

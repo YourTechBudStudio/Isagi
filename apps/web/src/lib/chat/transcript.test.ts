@@ -81,7 +81,7 @@ describe('transcriptItems', () => {
         '## Summary\nCreate a small `greet.sh`.\n\n## Implementation Changes\n- Add `greet.sh`.',
     });
     assert.equal(note?.kind, 'status');
-    assert.deepEqual(activeChecklist(state), [
+    assert.deepEqual(activeChecklist(state)?.steps, [
       { state: 'pending', title: 'Add greet.sh' },
       { state: 'pending', title: 'Test' },
     ]);
@@ -329,13 +329,33 @@ describe('transcriptItems', () => {
       }),
     );
     assert.notEqual(activeChecklist(completed), null);
-    assert.equal(dockedChecklist(completed, 0), null);
+    assert.equal(dockedChecklist(completed), null);
 
+    // Completed checklist does not resurrect once a new turn starts with a new user prompt.
+    const nextTurnAfterCompleted = fold(
+      snapshot({
+        busy: true,
+        history: [
+          prompt('Do it', 'p1'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'done', title: 'Done step' }],
+          },
+          prompt('Next task', 'p2'),
+        ],
+      }),
+    );
+    assert.equal(activeChecklist(nextTurnAfterCompleted), null);
+    assert.equal(dockedChecklist(nextTurnAfterCompleted), null);
+
+    // Incomplete checklist stays visible when idle, carries forward across new prompts, and
+    // hides only when its version key is dismissed (reappearing on a newer checklist update).
     const activeIdle = fold(
       snapshot({
         busy: false,
         history: [
-          prompt('Do it'),
+          prompt('Do it', 'p1'),
           {
             _tag: 'checklist',
             parentToolUseId: null,
@@ -344,8 +364,51 @@ describe('transcriptItems', () => {
         ],
       }),
     );
-    assert.equal(dockedChecklist(activeIdle, 0)?.length, 1);
-    assert.equal(dockedChecklist(activeIdle, 1), null);
+    const entry = dockedChecklist(activeIdle);
+    assert.notEqual(entry, null);
+    assert.equal(entry?.steps.length, 1);
+    assert.equal(dockedChecklist(activeIdle, entry?.key ?? null), null);
+
+    const carriedForward = fold(
+      snapshot({
+        busy: true,
+        history: [
+          prompt('Do it', 'p1'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Halfway' }],
+          },
+          prompt('Keep going', 'p2'),
+        ],
+      }),
+    );
+    assert.deepEqual(dockedChecklist(carriedForward)?.steps, [
+      { state: 'in_progress', title: 'Halfway' },
+    ]);
+
+    const updatedInNewTurn = fold(
+      snapshot({
+        busy: true,
+        history: [
+          prompt('Do it', 'p1'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Halfway' }],
+          },
+          prompt('Keep going', 'p2'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Updated task' }],
+          },
+        ],
+      }),
+    );
+    const updatedEntry = dockedChecklist(updatedInNewTurn, entry?.key ?? null);
+    assert.notEqual(updatedEntry, null);
+    assert.equal(updatedEntry?.steps[0]?.title, 'Updated task');
 
     const empty = fold(snapshot({ busy: false, history: [] }));
     assert.equal(
