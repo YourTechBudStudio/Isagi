@@ -62,6 +62,7 @@ import {
   hasPendingHighPriorityWake,
   readAntigravitySubagents,
   readAntigravitySubagentStates,
+  readCompletedBackgroundTasks,
   readParentErrorAfterStep,
   subagentStepCursor,
   watchAntigravityBrain,
@@ -231,6 +232,9 @@ export const antigravityWorkerSource = (
           const subagents = yield* readAntigravitySubagents(options.sessionId!, {
             home: brainRoot,
           });
+          const completedTasks = yield* readCompletedBackgroundTasks(options.sessionId!, {
+            home: brainRoot,
+          });
           const entries = replayToHistory({
             rootSessionId: options.sessionId!,
             updates: loaded.replay,
@@ -269,6 +273,7 @@ export const antigravityWorkerSource = (
               rootSessionId: options.sessionId!,
               subagents,
               parentSettings: attachParentSettings,
+              completedTasks,
             }),
             subagentCursor,
             announcedSubagents: new Set(subagents.map((sub) => sub.conversationId)),

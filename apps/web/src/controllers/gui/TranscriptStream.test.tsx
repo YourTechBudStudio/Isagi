@@ -48,6 +48,7 @@ describe('activeChecklist and main-thread transcript suppression', () => {
   const makeState = (history: ChatSession['history']): ChatState => ({
     session: { ...sessionStub, history },
     streaming: {},
+    streamingTools: {},
     extras: [],
     toolOutput: {},
     nextLocalId: 1,
@@ -74,7 +75,7 @@ describe('activeChecklist and main-thread transcript suppression', () => {
       { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
     ]);
 
-    assert.deepEqual(activeChecklist(state), [
+    assert.deepEqual(activeChecklist(state)?.steps, [
       { state: 'in_progress', title: 'Current task' },
       { state: 'pending', title: 'Next' },
     ]);
@@ -85,7 +86,7 @@ describe('activeChecklist and main-thread transcript suppression', () => {
     assert.equal(statuses[0]?.text, 'Context compacted.');
   });
 
-  test('clears activeChecklist when a newer user prompt has no task updates yet', () => {
+  test('clears a completed activeChecklist when a newer user prompt has no task updates yet', () => {
     const state = makeState([
       { _tag: 'prompt', parentToolUseId: null, text: 'First turn', isMeta: false },
       {
@@ -96,6 +97,21 @@ describe('activeChecklist and main-thread transcript suppression', () => {
       { _tag: 'prompt', parentToolUseId: null, text: 'Second turn', isMeta: false },
     ]);
     assert.equal(activeChecklist(state), null);
+  });
+
+  test('carries an incomplete activeChecklist forward across a newer user prompt', () => {
+    const state = makeState([
+      { _tag: 'prompt', parentToolUseId: null, text: 'First turn', isMeta: false },
+      {
+        _tag: 'checklist',
+        parentToolUseId: null,
+        steps: [{ state: 'in_progress', title: 'Unfinished task' }],
+      },
+      { _tag: 'prompt', parentToolUseId: null, text: 'Second turn', isMeta: false },
+    ]);
+    assert.deepEqual(activeChecklist(state)?.steps, [
+      { state: 'in_progress', title: 'Unfinished task' },
+    ]);
   });
 });
 
@@ -209,10 +225,12 @@ describe('TranscriptStream thinking indicator', () => {
   const renderStream = (
     overrides: Partial<ChatSession>,
     streaming: ChatState['streaming'] = {},
+    streamingTools: ChatState['streamingTools'] = {},
   ) => {
     const state: ChatState = {
       session: { ...sessionStub, ...overrides },
       streaming,
+      streamingTools,
       extras: [],
       toolOutput: {},
       nextLocalId: 1,
@@ -230,7 +248,7 @@ describe('TranscriptStream thinking indicator', () => {
     );
   };
 
-  test('shows Thinking… only when an explicit thinking event is active', () => {
+  test('shows Thinking… during explicit thinking and busy in-between gaps, but hides while a tool is active', () => {
     const explicitThinking = renderStream({
       busy: true,
       thinkingStartedAt: 1,
@@ -239,7 +257,7 @@ describe('TranscriptStream thinking indicator', () => {
     assert.doesNotMatch(explicitThinking, /think-slot collapsed/);
     assert.match(explicitThinking, /Thinking…/);
 
-    // Busy without an active thinking event stays collapsed (including after tools finish).
+    // Busy between finished tools and the next response/tool shows Thinking… so the UI never looks stuck.
     const busyAfterTools = renderStream({
       busy: true,
       history: [
@@ -266,7 +284,34 @@ describe('TranscriptStream thinking indicator', () => {
         },
       ],
     });
-    assert.match(busyAfterTools, /think-slot collapsed/);
+    assert.doesNotMatch(busyAfterTools, /think-slot collapsed/);
+    assert.doesNotMatch(busyAfterTools, /class="shimmer"[^>]*>Exploring/);
+    assert.doesNotMatch(busyAfterTools, /odo active/);
+
+    // While a tool is streaming arguments, it renders with a hollow purple outline and hides Thinking….
+    const busyStreamingTool = renderStream(
+      {
+        busy: true,
+        history: [{ _tag: 'prompt', parentToolUseId: null, text: 'Run tests', isMeta: false }],
+      },
+      {},
+      {
+        '': [
+          {
+            toolUseId: 't-stream',
+            name: 'Bash',
+            category: 'cmd',
+            summary: 'pnpm test',
+            input: '{"command":"pnpm test"}',
+            startedAt: 1,
+          },
+        ],
+      },
+    );
+    assert.match(busyStreamingTool, /think-slot collapsed/);
+    assert.match(busyStreamingTool, /g-dot streaming/);
+    assert.match(busyStreamingTool, />○</);
+    assert.doesNotMatch(busyStreamingTool, /odo active/);
 
     // While a tool is still running, Thinking… stays collapsed.
     const busyRunningTool = renderStream({
@@ -313,13 +358,22 @@ describe('TranscriptStream thinking indicator', () => {
       ],
     });
     assert.doesNotMatch(withShell, /think-slot collapsed/);
-    assert.match(withShell, /Running in background · pnpm dev…/);
+    assert.match(withShell, /Waiting on 1 command · pnpm dev…/);
     assert.doesNotMatch(withShell, /Thinking…/);
 
     const withCount = renderStream({ busy: true, backgroundTasks: 2 });
     assert.doesNotMatch(withCount, /think-slot collapsed/);
-    assert.match(withCount, /2 background jobs running…/);
+    assert.match(withCount, /Waiting on 2 background jobs…/);
     assert.doesNotMatch(withCount, /Thinking…/);
+
+    const withMixed = renderStream({
+      busy: true,
+      backgroundTasks: 4,
+      backgroundTasksByKind: { shell: 1, subagent: 3 },
+    });
+    assert.doesNotMatch(withMixed, /think-slot collapsed/);
+    assert.match(withMixed, /Waiting on 1 command and 3 agents…/);
+    assert.doesNotMatch(withMixed, /Thinking…/);
   });
 
   test('keeps a command group purple/live and shows a bottom running line when a reply follows a still-running command', () => {
@@ -346,8 +400,8 @@ describe('TranscriptStream thinking indicator', () => {
       ],
     });
     // The Commands group dot stays purple (`run`) and shows `live`, not green (`ok`).
-    assert.match(markup, /class="g-dot run" style="line-height:34px"/);
-    assert.doesNotMatch(markup, /class="g-dot ok" style="line-height:34px"/);
+    assert.match(markup, /class="g-dot run" style="line-height:30px"/);
+    assert.doesNotMatch(markup, /class="g-dot ok" style="line-height:30px"/);
     assert.match(markup, />live<\/span>/);
     // And the bottom status line shows the still-running command beneath the reply.
     assert.doesNotMatch(markup, /think-slot collapsed/);
@@ -379,7 +433,8 @@ describe('TranscriptStream thinking indicator', () => {
     assert.doesNotMatch(markup, />✓<\/span>/);
     assert.match(markup, />–<\/span>/);
     assert.doesNotMatch(markup, /Running · old cmd/);
-    assert.match(markup, /think-slot collapsed/);
+    assert.doesNotMatch(markup, /think-slot collapsed/);
+    assert.match(markup, /Thinking…/);
   });
 
   test('renders skill tool category with Skills label and violet odo.skill badge', () => {
@@ -431,5 +486,58 @@ describe('TranscriptStream thinking indicator', () => {
     });
     assert.match(active, />Loading skill</);
     assert.match(active, /class="odo skill active"/);
+  });
+
+  test('renders one unified tool list with hidden rows above the 3-row live conveyor and no duplicate rows', () => {
+    const history: ChatSession['history'] = [
+      { _tag: 'prompt', parentToolUseId: null, text: 'Run 5 commands', isMeta: false },
+      ...(['c1', 'c2', 'c3', 'c4', 'c5'] as const).flatMap((id) => [
+        {
+          _tag: 'toolCall' as const,
+          parentToolUseId: null,
+          toolUseId: id,
+          name: 'Bash',
+          input: `{"command":"echo ${id}"}`,
+          truncated: false,
+          category: 'cmd' as const,
+          summary: `echo ${id}`,
+          startedAt: 1,
+        },
+        ...(id === 'c5'
+          ? []
+          : [
+              {
+                _tag: 'toolResult' as const,
+                parentToolUseId: null,
+                toolUseId: id,
+                content: id,
+                truncated: false,
+                isError: false,
+                finishedAt: 2,
+              },
+            ]),
+      ]),
+    ];
+    const html = renderStream({ busy: true, history });
+    // Extract the `.medium-only` section to assert its unified list structure.
+    const mediumStart = html.indexOf('class="medium-only"');
+    const highStart = html.indexOf('class="high-only"');
+    assert.ok(mediumStart >= 0 && highStart > mediumStart);
+    const mediumHtml = html.slice(mediumStart, highStart);
+
+    // Earlier 2 rows live inside `.tool-hidden-wrap` above the 3 tail rows; each command appears once.
+    assert.match(mediumHtml, /class="tool-hidden-wrap"/);
+    for (const id of ['c1', 'c2', 'c3', 'c4', 'c5']) {
+      const matches = mediumHtml.match(new RegExp(`echo ${id}`, 'g')) ?? [];
+      assert.equal(matches.length, 1, `expected echo ${id} once in unified medium list`);
+    }
+    const tailStart = mediumHtml.indexOf('t-item conveyor-in');
+    assert.ok(tailStart > mediumHtml.indexOf('class="tool-hidden-wrap"'));
+    assert.ok(mediumHtml.indexOf('echo c1') < tailStart);
+    assert.ok(mediumHtml.indexOf('echo c2') < tailStart);
+    assert.ok(mediumHtml.indexOf('echo c3') > tailStart);
+    assert.match(mediumHtml, /t-item conveyor-in age-2/);
+    assert.match(mediumHtml, /t-item conveyor-in age-1/);
+    assert.doesNotMatch(mediumHtml, /acc-caret|t-caret/);
   });
 });

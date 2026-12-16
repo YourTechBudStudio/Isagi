@@ -81,7 +81,7 @@ describe('transcriptItems', () => {
         '## Summary\nCreate a small `greet.sh`.\n\n## Implementation Changes\n- Add `greet.sh`.',
     });
     assert.equal(note?.kind, 'status');
-    assert.deepEqual(activeChecklist(state), [
+    assert.deepEqual(activeChecklist(state)?.steps, [
       { state: 'pending', title: 'Add greet.sh' },
       { state: 'pending', title: 'Test' },
     ]);
@@ -222,10 +222,14 @@ describe('transcriptItems', () => {
     assert.equal(staleGroup.settled, true);
     assert.equal(staleGroup.runningRow, null);
     assert.equal(staleGroup.rows[0]?.status, 'unfinished');
-    assert.equal(transcriptActivity(state.session!, items), null);
+    // Stale tool from an earlier turn never hijacks activity as `kind: 'tool'`; busy turn shows thinking.
+    assert.deepEqual(transcriptActivity(state.session!, items), {
+      kind: 'thinking',
+      since: null,
+    });
   });
 
-  test('transcriptActivity only reports thinking when an explicit thinking event is active', () => {
+  test('transcriptActivity reports explicit thinking and busy in-between gaps, and hides when idle or a bottom tool is active', () => {
     const thinking = fold(
       snapshot({ busy: true, thinkingStartedAt: 42, history: [prompt('Think')] }),
     );
@@ -245,9 +249,68 @@ describe('transcriptItems', () => {
     const busyWithoutThinking = fold(
       snapshot({ busy: true, thinkingStartedAt: null, history: [prompt('Work')] }),
     );
-    assert.equal(
+    assert.deepEqual(
       transcriptActivity(busyWithoutThinking.session!, transcriptItems(busyWithoutThinking)),
+      { kind: 'thinking', since: null },
+    );
+
+    // When a tool at the bottom of the transcript is actively running or streaming, no redundant thinking line.
+    const busyRunningTool = fold(
+      snapshot({
+        busy: true,
+        thinkingStartedAt: null,
+        history: [prompt('Work'), toolCall('t1', 'cmd')],
+      }),
+    );
+    assert.equal(
+      transcriptActivity(busyRunningTool.session!, transcriptItems(busyRunningTool)),
       null,
+    );
+
+    const busyStreamingTool = fold(
+      snapshot({ busy: true, thinkingStartedAt: null, history: [prompt('Work')] }),
+      {
+        _tag: 'ToolCallDelta',
+        parentToolUseId: null,
+        toolUseId: 'ts1',
+        name: 'Bash',
+        category: 'cmd',
+        summary: 'pnpm test',
+      },
+    );
+    const streamingItems = transcriptItems(busyStreamingTool);
+    assert.equal(transcriptActivity(busyStreamingTool.session!, streamingItems), null);
+    const streamingGroup = streamingItems.find(
+      (item): item is ToolRunGroupItem => item.kind === 'tools',
+    );
+    assert.equal(streamingGroup?.key, 'tool-ts1');
+    assert.equal(streamingGroup?.rows[0]?.status, 'streaming');
+    assert.equal(streamingGroup?.activeCategory, null);
+    assert.equal(streamingGroup?.runningRow, null);
+    assert.equal(streamingGroup?.streamingRow?.toolUseId, 'ts1');
+
+    // Promoting the streaming call to a finalized toolCall keeps the exact same group key (no remount).
+    const finalized = foldObservation(busyStreamingTool, {
+      _tag: 'Entry',
+      entry: toolCall('ts1', 'cmd'),
+    });
+    const finalizedGroup = transcriptItems(finalized).find(
+      (item): item is ToolRunGroupItem => item.kind === 'tools',
+    );
+    assert.equal(finalizedGroup?.key, streamingGroup?.key);
+    assert.equal(finalizedGroup?.rows[0]?.status, 'running');
+    assert.equal(finalizedGroup?.activeCategory, 'cmd');
+
+    // Streaming tool rows are omitted once a reply starts streaming.
+    const withStreamingReply = foldObservation(busyStreamingTool, {
+      _tag: 'TextDelta',
+      parentToolUseId: null,
+      delta: 'Answering...',
+    });
+    const replyItems = transcriptItems(withStreamingReply);
+    assert.equal(
+      replyItems.some((item) => item.kind === 'tools'),
+      false,
     );
   });
 
@@ -266,13 +329,33 @@ describe('transcriptItems', () => {
       }),
     );
     assert.notEqual(activeChecklist(completed), null);
-    assert.equal(dockedChecklist(completed, 0), null);
+    assert.equal(dockedChecklist(completed), null);
 
+    // Completed checklist does not resurrect once a new turn starts with a new user prompt.
+    const nextTurnAfterCompleted = fold(
+      snapshot({
+        busy: true,
+        history: [
+          prompt('Do it', 'p1'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'done', title: 'Done step' }],
+          },
+          prompt('Next task', 'p2'),
+        ],
+      }),
+    );
+    assert.equal(activeChecklist(nextTurnAfterCompleted), null);
+    assert.equal(dockedChecklist(nextTurnAfterCompleted), null);
+
+    // Incomplete checklist stays visible when idle, carries forward across new prompts, and
+    // hides only when its version key is dismissed (reappearing on a newer checklist update).
     const activeIdle = fold(
       snapshot({
         busy: false,
         history: [
-          prompt('Do it'),
+          prompt('Do it', 'p1'),
           {
             _tag: 'checklist',
             parentToolUseId: null,
@@ -281,8 +364,51 @@ describe('transcriptItems', () => {
         ],
       }),
     );
-    assert.equal(dockedChecklist(activeIdle, 0)?.length, 1);
-    assert.equal(dockedChecklist(activeIdle, 1), null);
+    const entry = dockedChecklist(activeIdle);
+    assert.notEqual(entry, null);
+    assert.equal(entry?.steps.length, 1);
+    assert.equal(dockedChecklist(activeIdle, entry?.key ?? null), null);
+
+    const carriedForward = fold(
+      snapshot({
+        busy: true,
+        history: [
+          prompt('Do it', 'p1'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Halfway' }],
+          },
+          prompt('Keep going', 'p2'),
+        ],
+      }),
+    );
+    assert.deepEqual(dockedChecklist(carriedForward)?.steps, [
+      { state: 'in_progress', title: 'Halfway' },
+    ]);
+
+    const updatedInNewTurn = fold(
+      snapshot({
+        busy: true,
+        history: [
+          prompt('Do it', 'p1'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Halfway' }],
+          },
+          prompt('Keep going', 'p2'),
+          {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Updated task' }],
+          },
+        ],
+      }),
+    );
+    const updatedEntry = dockedChecklist(updatedInNewTurn, entry?.key ?? null);
+    assert.notEqual(updatedEntry, null);
+    assert.equal(updatedEntry?.steps[0]?.title, 'Updated task');
 
     const empty = fold(snapshot({ busy: false, history: [] }));
     assert.equal(
@@ -369,7 +495,10 @@ test('threadActivity derives sub-agent thinking and running tools identically to
     since: 420,
   });
   assert.equal(threadActivity(state.session, 'sub-1', items, false), null);
-  assert.equal(transcriptActivity(state.session, transcriptItems(state)), null);
+  assert.deepEqual(transcriptActivity(state.session, transcriptItems(state)), {
+    kind: 'thinking',
+    since: null,
+  });
 
   // Sub-thread running tool followed by a reply (non-last tool group) surfaces tool activity,
   // and sub-threads never surface the main-thread backgroundTasks banner.
@@ -400,5 +529,9 @@ test('threadActivity derives sub-agent thinking and running tools identically to
   });
   const idleSub = fold(snapshot({ busy: true, backgroundTasks: 2 }));
   assert.ok(idleSub.session);
-  assert.equal(threadActivity(idleSub.session, 'sub-1', [], true), null);
+  assert.deepEqual(threadActivity(idleSub.session, 'sub-1', [], true), {
+    kind: 'thinking',
+    since: null,
+  });
+  assert.equal(threadActivity(idleSub.session, 'sub-1', [], false), null);
 });

@@ -34,8 +34,10 @@ import {
 } from '../transcript.js';
 import {
   type AgyAgentMessage,
+  type AgyCompletedBackgroundTask,
   type AgySubagentRecord,
   type AgyUpstreamError,
+  completedBackgroundTasks,
   endsOnPendingWake,
   hasSubagentReportedBack,
   highMessagePriority,
@@ -266,6 +268,23 @@ export function currentParentStepIndex(
   );
 }
 
+/** Background command completions recorded in the root conversation's `transcript_full.jsonl`, keyed by task ID. */
+export function readCompletedBackgroundTasks(
+  rootSessionId: string,
+  options: BrainReadOptions = {},
+): Effect.Effect<ReadonlyMap<string, AgyCompletedBackgroundTask>> {
+  if (!isAgyConversationId(rootSessionId)) return Effect.succeed(new Map());
+  return readAgyTranscript({ conversation: rootSessionId, ...options }).pipe(
+    Effect.map((steps) => {
+      const map = new Map<string, AgyCompletedBackgroundTask>();
+      for (const task of completedBackgroundTasks(steps)) {
+        map.set(task.taskId, task);
+      }
+      return map;
+    }),
+  );
+}
+
 /** The upstream error the root conversation ended on after `afterStepIndex`, or null (see `unrecoveredUpstreamError`). */
 export function readParentErrorAfterStep(
   rootSessionId: string,
@@ -297,6 +316,11 @@ export type AgyBrainEvent =
       readonly subagent: AgySubagent;
       readonly steps: readonly AgyTranscriptStep[];
       readonly rebased: boolean;
+    }
+  /** Background command completions parsed from newly appended root `SYSTEM_MESSAGE` wake steps. */
+  | {
+      readonly _tag: 'BackgroundTasksCompleted';
+      readonly tasks: readonly AgyCompletedBackgroundTask[];
     };
 
 export interface WatchBrainOptions extends BrainReadOptions {
@@ -339,6 +363,9 @@ export function watchAntigravityBrain(
   return Stream.suspend(() => {
     const reader = makeBrainReader(rootSessionId, options);
     const tails = new Map<string, JsonlTail>();
+    const rootTail = isAgyConversationId(rootSessionId)
+      ? jsonlTail(agyTranscriptPaths(rootSessionId, options.home).full)
+      : null;
     let lastSignature: string | null = null;
     const cursors = new Map(options.resumeAfter ?? []);
     const latestTerminalStepByChild = new Map<string, number>();
@@ -401,6 +428,21 @@ export function watchAntigravityBrain(
         });
       }
       events.push(...stepEvents);
+      if (rootTail !== null) {
+        const read = yield* rootTail.read.pipe(
+          reader.degrade({ lines: [], rebased: false, size: 0 }),
+        );
+        if (read.lines.length > 0) {
+          const rootSteps = read.lines.flatMap((line) => {
+            const step = parseAgyTranscriptLine(line.text);
+            return step === null ? [] : [step];
+          });
+          const completed = completedBackgroundTasks(rootSteps);
+          if (completed.length > 0) {
+            events.push({ _tag: 'BackgroundTasksCompleted', tasks: completed });
+          }
+        }
+      }
       return events;
     });
 

@@ -12,6 +12,7 @@
  */
 import type {
   ApprovedPlanWire,
+  BackgroundTaskBreakdownWire,
   HarnessCapabilitiesWire,
   InteractionKindWire,
   InteractionOutcomeWire,
@@ -24,6 +25,7 @@ import type {
   SessionContextUsageWire,
   SessionSettingsWire,
   SpawnRecordWire,
+  ToolCategoryWire,
   TranscriptMarkerWire,
 } from '@isagi/shared/contracts';
 
@@ -64,6 +66,7 @@ export interface ChatSession {
   readonly sessionId: string | null;
   readonly busy: boolean;
   readonly backgroundTasks: number;
+  readonly backgroundTasksByKind: BackgroundTaskBreakdownWire | null;
   readonly history: readonly LiveSdkEntryWire[];
   readonly capabilities: HarnessCapabilitiesWire;
   readonly settings: SessionSettingsWire;
@@ -79,6 +82,16 @@ export interface ChatSession {
   readonly approvedPlan: ApprovedPlanWire | null;
 }
 
+/** An in-flight tool call whose arguments are still streaming in before execution begins. */
+export interface StreamingToolCall {
+  readonly toolUseId: string;
+  readonly name: string;
+  readonly category: ToolCategoryWire;
+  readonly summary: string;
+  readonly input: string;
+  readonly startedAt: number | null;
+}
+
 export interface ChatState {
   /** `null` until the first `Snapshot` lands. */
   readonly session: ChatSession | null;
@@ -87,6 +100,12 @@ export interface ChatState {
    * main thread). Cleared for a parent when its `text` entry arrives, on settle, and on a snapshot.
    */
   readonly streaming: Readonly<Record<string, string>>;
+  /**
+   * Tool calls streaming in before their finalized `toolCall` entry, keyed by parent tool use
+   * (`''` for the main thread). Cleared per call when its `toolCall`/`toolResult` arrives, and
+   * cleared entirely on settle, fault, or snapshot.
+   */
+  readonly streamingTools: Readonly<Record<string, readonly StreamingToolCall[]>>;
   /** Live stdout/stderr per running tool call, until its `toolResult` arrives. */
   readonly toolOutput: Readonly<Record<string, string>>;
   readonly extras: readonly AnchoredExtra[];
@@ -99,6 +118,7 @@ export interface ChatState {
 export const initialChatState: ChatState = {
   session: null,
   streaming: {},
+  streamingTools: {},
   toolOutput: {},
   extras: [],
   revision: 0,
@@ -116,11 +136,65 @@ const omit = <V>(record: Readonly<Record<string, V>>, key: string): Readonly<Rec
   return rest;
 };
 
+function removeStreamingTool(
+  streamingTools: ChatState['streamingTools'],
+  key: string,
+  toolUseId: string,
+): ChatState['streamingTools'] {
+  const list = streamingTools[key];
+  if (list === undefined) return streamingTools;
+  const filtered = list.filter((item) => item.toolUseId !== toolUseId);
+  if (filtered.length === list.length) return streamingTools;
+  if (filtered.length === 0) return omit(streamingTools, key);
+  return { ...streamingTools, [key]: filtered };
+}
+
+function upsertStreamingTool(
+  streamingTools: ChatState['streamingTools'],
+  key: string,
+  event: Extract<LiveSdkEventWire, { readonly _tag: 'ToolCallDelta' }>,
+): ChatState['streamingTools'] {
+  const list = streamingTools[key] ?? [];
+  const index = list.findIndex((item) => item.toolUseId === event.toolUseId);
+  if (index < 0) {
+    const initialInput = boundTail(event.input ?? event.inputDelta ?? '', maxToolOutputChars);
+    const created: StreamingToolCall = {
+      toolUseId: event.toolUseId,
+      name: event.name,
+      category: event.category ?? 'explore',
+      summary: event.summary ?? event.name,
+      input: initialInput,
+      startedAt: event.startedAt ?? null,
+    };
+    return { ...streamingTools, [key]: [...list, created] };
+  }
+  const existing = list[index]!;
+  const nextInput =
+    event.input !== undefined
+      ? boundTail(event.input, maxToolOutputChars)
+      : event.inputDelta !== undefined
+        ? boundTail(`${existing.input}${event.inputDelta}`, maxToolOutputChars)
+        : existing.input;
+  const updated: StreamingToolCall = {
+    toolUseId: existing.toolUseId,
+    name: event.name,
+    category: event.category ?? existing.category,
+    summary: event.summary ?? existing.summary,
+    input: nextInput,
+    startedAt: existing.startedAt ?? event.startedAt ?? null,
+  };
+  return {
+    ...streamingTools,
+    [key]: [...list.slice(0, index), updated, ...list.slice(index + 1)],
+  };
+}
+
 function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
   return {
     sessionId: snapshot.sessionId,
     busy: snapshot.busy,
     backgroundTasks: snapshot.backgroundTasks,
+    backgroundTasksByKind: snapshot.backgroundTasksByKind ?? null,
     history: snapshot.history,
     capabilities: snapshot.capabilities,
     settings: snapshot.settings,
@@ -216,14 +290,19 @@ function foldEntry(state: ChatState, session: ChatSession, entry: LiveSdkEntryWi
       turnEnd && entry.resetsAt !== undefined ? entry.resetsAt : session.usageLimitResetsAt,
     history: [...session.history, entry],
   };
+  const key = streamKey(entry.parentToolUseId);
+  const streamingTools =
+    entry._tag === 'toolCall' || entry._tag === 'toolResult'
+      ? removeStreamingTool(state.streamingTools, key, entry.toolUseId)
+      : entry._tag === 'turnEnd'
+        ? omit(state.streamingTools, key)
+        : state.streamingTools;
   return {
     ...state,
     session: nextSession,
     // The finalized text replaces what streamed in for the same parent.
-    streaming:
-      entry._tag === 'text'
-        ? omit(state.streaming, streamKey(entry.parentToolUseId))
-        : state.streaming,
+    streaming: entry._tag === 'text' ? omit(state.streaming, key) : state.streaming,
+    streamingTools,
     toolOutput:
       entry._tag === 'toolResult' ? omit(state.toolOutput, entry.toolUseId) : state.toolOutput,
   };
@@ -260,6 +339,26 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         },
       };
     }
+    case 'ToolCallDelta': {
+      const key = streamKey(event.parentToolUseId);
+      const nextSession =
+        event.parentToolUseId === null
+          ? { ...session, thinkingStartedAt: null }
+          : session.threadThinkingStartedAt[event.parentToolUseId] !== undefined
+            ? {
+                ...session,
+                threadThinkingStartedAt: omit(
+                  session.threadThinkingStartedAt,
+                  event.parentToolUseId,
+                ),
+              }
+            : session;
+      return {
+        ...state,
+        session: nextSession,
+        streamingTools: upsertStreamingTool(state.streamingTools, key, event),
+      };
+    }
     case 'ToolOutputDelta':
       return {
         ...state,
@@ -280,10 +379,14 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         ...state,
         session: { ...session, busy: false, thinkingStartedAt: null },
         streaming: {},
+        streamingTools: {},
         toolOutput: {},
       };
     case 'BackgroundTasks':
-      return withSession({ backgroundTasks: event.count });
+      return withSession({
+        backgroundTasks: event.count,
+        backgroundTasksByKind: event.byKind ?? null,
+      });
     case 'SessionStarted':
       return withSession({
         sessionId: event.sessionId,
@@ -390,12 +493,18 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
     case 'SessionFaulted':
       // The stream ends here; the lifecycle shows the faulted screen. The session is kept as it
       // was so the screen can still read its capabilities and the transcript returns intact.
-      return withSession({
-        busy: false,
-        backgroundTasks: 0,
-        thinkingStartedAt: null,
-        threadThinkingStartedAt: {},
-      });
+      return {
+        ...state,
+        session: {
+          ...session,
+          busy: false,
+          backgroundTasks: 0,
+          backgroundTasksByKind: null,
+          thinkingStartedAt: null,
+          threadThinkingStartedAt: {},
+        },
+        streamingTools: {},
+      };
   }
 }
 
@@ -411,6 +520,7 @@ export function foldObservation(state: ChatState, observation: LiveSdkObservatio
       ...state,
       session,
       streaming: {},
+      streamingTools: {},
       toolOutput: {},
       // History is the runtime's: an extra past the new end moves to the end instead of vanishing.
       // Markers are the runtime's too, so the snapshot's replace the ones live events added.

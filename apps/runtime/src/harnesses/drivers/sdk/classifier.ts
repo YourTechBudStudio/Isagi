@@ -79,15 +79,90 @@ const EXPLORE_TOKENS = new Set([
   'inspect',
   'question',
 ]);
-const SKILL_TARGET_FIELDS = [
-  'file_path',
-  'Path',
-  'path',
-  'TargetFile',
-  'command',
-  'CommandLine',
-  'cmd',
+const SKILL_NAME_FIELDS = ['skill', 'Skill', 'name'] as const;
+const PATH_TARGET_FIELDS = ['file_path', 'Path', 'path', 'TargetFile'] as const;
+const COMMAND_TARGET_FIELDS = ['command', 'CommandLine', 'cmd'] as const;
+const EXPLORE_TARGET_FIELDS = [
+  ...PATH_TARGET_FIELDS,
+  'pattern',
+  'query',
+  'url',
+  'DirectoryPath',
 ] as const;
+const SKILL_TARGET_FIELDS = [...PATH_TARGET_FIELDS, ...COMMAND_TARGET_FIELDS] as const;
+const PARTIAL_SUMMARY_FIELDS = Array.from(
+  new Set<string>([...SKILL_NAME_FIELDS, ...EXPLORE_TARGET_FIELDS, ...COMMAND_TARGET_FIELDS]),
+);
+const PARTIAL_INPUT_KEY_RE = new RegExp(
+  `"(${PARTIAL_SUMMARY_FIELDS.join('|')})"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`,
+  'g',
+);
+const SPAWN_TOOL_NAMES = new Set(['Workflow', 'run_workflow', 'Agent', 'Task']);
+
+export function isSpawnToolName(name: string): boolean {
+  return SPAWN_TOOL_NAMES.has(name);
+}
+
+const unescapePartialJsonString = (raw: string): string =>
+  raw.replace(
+    /\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g,
+    (_match, hex: string | undefined, ch: string | undefined) => {
+      if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
+      switch (ch) {
+        case 'n':
+          return '\n';
+        case 'r':
+          return '\r';
+        case 't':
+          return '\t';
+        case 'b':
+          return '\b';
+        case 'f':
+          return '\f';
+        default:
+          return ch ?? '';
+      }
+    },
+  );
+
+/**
+ * Best-effort parser for an in-flight tool call's partial JSON string. Uses `JSON.parse` when
+ * valid and otherwise scrapes the classifier's known target fields from the streamed prefix.
+ */
+export function parsePartialToolInput(partialJson: string): Record<string, unknown> {
+  if (partialJson.length === 0) return {};
+  try {
+    const parsed = JSON.parse(partialJson) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Still streaming: extract any known target string fields that have begun streaming.
+  }
+  const fields: Record<string, unknown> = {};
+  PARTIAL_INPUT_KEY_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PARTIAL_INPUT_KEY_RE.exec(partialJson)) !== null) {
+    const key = match[1];
+    const rawValue = match[2];
+    if (key !== undefined && rawValue !== undefined && !(key in fields)) {
+      const value = unescapePartialJsonString(rawValue);
+      if (value.trim().length > 0) fields[key] = value;
+    }
+  }
+  return fields;
+}
+
+/** Classifies and summarizes a tool call while its JSON arguments are still streaming in. */
+export function classifyStreamingToolCall(
+  name: string,
+  partialJson: string,
+): { readonly category: ToolCategory; readonly summary: string } {
+  const input = parsePartialToolInput(partialJson);
+  const category = classifyToolCategory(name, { input });
+  const summary = summarizeToolCall(name, category, input);
+  return { category, summary };
+}
 
 export interface ClassifyToolCategoryOptions {
   readonly kindHint?: string | null | undefined;
@@ -152,16 +227,16 @@ function mentionsSkillDoc(input: Record<string, unknown>): boolean {
 }
 
 function summarizeSkillTarget(name: string, input: Record<string, unknown>): string {
-  const direct = stringField(input, 'skill', 'Skill', 'name');
+  const direct = stringField(input, ...SKILL_NAME_FIELDS);
   if (direct) return direct;
-  const path = stringField(input, 'file_path', 'Path', 'path', 'TargetFile');
+  const path = stringField(input, ...PATH_TARGET_FIELDS);
   if (path) {
     const parent = basename(dirname(path));
     return parent && parent !== '.' && parent !== '/'
       ? `${parent}/${basename(path)}`
       : basename(path);
   }
-  const cmd = stringField(input, 'command', 'CommandLine', 'cmd');
+  const cmd = stringField(input, ...COMMAND_TARGET_FIELDS);
   if (cmd) {
     const match = cmd.match(/([^\s"'`]*skill\.md)/i);
     if (match?.[1]) {
@@ -234,16 +309,14 @@ export function summarizeToolCall(
     return text.length > 96 ? `${text.slice(0, 93)}...` : text;
   }
   if (category === 'explore') {
-    const target =
-      stringField(input, 'file_path', 'Path', 'path', 'pattern', 'query', 'url', 'DirectoryPath') ??
-      name;
+    const target = stringField(input, ...EXPLORE_TARGET_FIELDS) ?? name;
     return target.length > 96 ? `${target.slice(0, 93)}...` : target;
   }
   if (category === 'write') {
-    const filePath = stringField(input, 'file_path', 'Path', 'path', 'TargetFile');
+    const filePath = stringField(input, ...PATH_TARGET_FIELDS);
     return filePath ? basename(filePath) : name;
   }
-  const cmd = stringField(input, 'command', 'CommandLine', 'cmd') ?? name;
+  const cmd = stringField(input, ...COMMAND_TARGET_FIELDS) ?? name;
   const firstLine = cmd.split('\n', 1)[0] ?? cmd;
   return firstLine.length > 96 ? `${firstLine.slice(0, 93)}...` : firstLine;
 }

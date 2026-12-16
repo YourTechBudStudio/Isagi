@@ -17,7 +17,7 @@ import {
 } from '../../drivers/sdk/index.js';
 import { splitAgyModelEffort, unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
-import { subagentKilledState } from './brain-records.js';
+import { subagentKilledState, type AgyCompletedBackgroundTask } from './brain-records.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 
 export const thinkingMarker = (parentToolUseId: string | null): LiveSdkEntry => ({
@@ -479,17 +479,51 @@ export function unplacedStatusParent(
 // Stored history
 // ---------------------------------------------------------------------------------------------------------------
 
+/** Anchored on agy's exact handoff header at the start of a backgrounded `run_command` output. */
+const backgroundedTaskIdPattern =
+  /^(?:Created At:[^\n]*\n)?Tool is running as a background task with task id:\s*(\S+)/;
+
+/** Whether an ACP call is a non-daemon shell command (`execute` or `run_command`). */
+export const isCommandCall = (call: AcpToolCallFields): boolean => {
+  if (call.kind !== 'execute' && call.name !== 'run_command') return false;
+  const input = call.rawInput;
+  const daemon =
+    typeof input === 'object' &&
+    input !== null &&
+    (input as { IsDaemon?: unknown }).IsDaemon === true;
+  return !daemon;
+};
+
 /**
- * Builds a `kind: 'shell'` spawn record for a non-daemon `execute` command that agy carried into
- * the background after `PromptAnswered`, so the Chat UI can show it in the Overview, promote its
- * transcript row to a clickable `SpawnRow`, and open its details/output in the right sidebar.
+ * Extracts agy's background task ID when a `completed` `tool_call_update` for a non-daemon
+ * command is a mid-turn background handoff (`Tool is running as a background task with task id: …`)
+ * rather than a finished command. Returns `null` for ordinary completed/failed commands.
+ */
+export const extractBackgroundedTaskId = (call: AcpToolCallFields): string | null => {
+  if (!isCommandCall(call) || call.status === 'failed') return null;
+  if (exitCode(call.rawOutput) !== null) return null;
+  const text = toolOutputText(call);
+  if (text === '') return null;
+  const match = backgroundedTaskIdPattern.exec(text);
+  return match?.[1] ?? null;
+};
+
+/**
+ * Builds a `kind: 'shell'` spawn record for a non-daemon command that agy carried into
+ * the background (either mid-turn after `WaitMsBeforeAsync` or after `PromptAnswered`), so the
+ * Chat UI can show it in the Overview, promote its transcript row to a clickable `SpawnRow`, and
+ * open its details/output in the right sidebar.
  */
 export const backgroundCommandSpawn = (
   call: AcpToolCallFields,
   status: SpawnRecord['status'],
-  options?: { readonly startedAt?: number; readonly nowMs?: number },
+  options?: {
+    readonly startedAt?: number;
+    readonly nowMs?: number;
+    readonly outputTail?: string;
+  },
 ): SpawnRecord | null => {
-  if (call.kind !== 'execute') return null;
+  if (!isCommandCall(call)) return null;
   const nowMs = options?.nowMs ?? Date.now();
   const startedAt = options?.startedAt ?? nowMs;
   const rawInput = recordOf(call.rawInput);
@@ -514,7 +548,7 @@ export const backgroundCommandSpawn = (
     endedAt: status === 'running' ? null : nowMs,
     canReply: false,
     canStop: false,
-    outputTail: toolOutputText(call),
+    outputTail: options?.outputTail ?? toolOutputText(call),
     ...(rawCommand !== null ? { command: rawCommand } : {}),
   };
 };
@@ -621,6 +655,7 @@ export interface ReplaySpawnsOptions {
   readonly rootSessionId?: string | undefined;
   readonly subagents?: readonly AgySubagentWithSteps[] | undefined;
   readonly parentSettings?: ParentModelSettings | undefined;
+  readonly completedTasks?: ReadonlyMap<string, AgyCompletedBackgroundTask> | undefined;
 }
 
 /**
@@ -682,6 +717,15 @@ export function replayToSpawns(
           ...(resolved.effort !== null ? { effort: resolved.effort } : {}),
         },
       ];
+    }
+    const backgroundTaskId = extractBackgroundedTaskId(call);
+    if (backgroundTaskId !== null) {
+      const completed = options?.completedTasks?.get(backgroundTaskId);
+      const bgSpawn = backgroundCommandSpawn(call, completed ? completed.status : 'stopped', {
+        nowMs,
+        ...(completed ? { outputTail: completed.output } : {}),
+      });
+      return bgSpawn === null ? [] : [bgSpawn];
     }
     const status =
       call.status === 'failed' ? 'failed' : call.status === 'completed' ? 'completed' : 'stopped';

@@ -459,6 +459,34 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
       /class="ov-state-dot " data-state="stopped" role="img" aria-label="stopped"/,
     );
 
+    const recentOverview = renderToStaticMarkup(
+      <OverviewPopover
+        open
+        spawns={[
+          spawn({
+            id: 'recent-sub',
+            title: 'Researcher',
+            status: 'completed',
+            startedAt: Date.now() - 5 * 60_000,
+            endedAt: Date.now() - 3 * 60_000,
+          }),
+          spawn({
+            id: 'running-sub',
+            title: 'Active worker',
+            status: 'running',
+            startedAt: Date.now() - 4 * 60_000,
+            endedAt: null,
+          }),
+        ]}
+        models={models}
+        activeId={null}
+        onToggle={() => undefined}
+        onOpenSpawn={() => undefined}
+      />,
+    );
+    assert.match(recentOverview, /class="ov-row-age">3m ago<\/span>/);
+    assert.doesNotMatch(recentOverview, /class="ov-row-age">4m ago<\/span>/);
+
     const emptyChat = foldObservation(initialChatState, snapshot({ history: [] }));
     const runningEmptySidebar = renderSidebar({
       spawn: spawn({ id: 'empty-sub', status: 'running', prompt: null, entries: [] }),

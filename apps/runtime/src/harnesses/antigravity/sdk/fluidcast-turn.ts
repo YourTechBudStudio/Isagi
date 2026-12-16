@@ -16,20 +16,29 @@
  * - Settling: a seen result, no prompt in flight, no background work, no reply under way and no pending wake. After
  *   background work ends or a wake reply ends, a short grace lets agy start its reply first.
  */
-import type {
-  LiveSdkEntry,
-  LiveSdkEvent,
-  LiveSdkTurnOutcome,
-  SpawnRecord,
+import {
+  backgroundBreakdownEqual,
+  buildBackgroundBreakdown,
+  type BackgroundTaskBreakdown,
+  type LiveSdkEntry,
+  type LiveSdkEvent,
+  type LiveSdkTurnOutcome,
+  type SpawnRecord,
 } from '../../drivers/sdk/index.js';
 import { splitAgyModelEffort } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
-import { subagentKilledState, type AgyUpstreamError } from './brain-records.js';
+import {
+  subagentKilledState,
+  type AgyCompletedBackgroundTask,
+  type AgyUpstreamError,
+} from './brain-records.js';
 import type { AgyBrainEvent, AgySubagent } from './brain-watch.js';
 import {
   backgroundCommandSpawn,
   childStepsToEntries,
+  extractBackgroundedTaskId,
   initialChildSteps,
+  isCommandCall,
   isStepsCall,
   isSubagentSpawnCall,
   isTerminalStatus,
@@ -136,8 +145,10 @@ export interface TurnState {
   readonly open: ReadonlySet<string>;
   /** Calls whose result (or `update_steps` status) was shown. */
   readonly done: ReadonlySet<string>;
-  /** Commands and schedules still running after the last prompt was answered, mapped to start time. */
+  /** Commands and schedules still running in the background, mapped to start time. */
   readonly backgroundCalls: ReadonlyMap<string, number>;
+  /** agy background task IDs (from mid-turn handoffs) mapped to their originating `toolCallId`. */
+  readonly backgroundTaskIds: ReadonlyMap<string, string>;
   /** Unfinished subagents, as last read from `brain/`. */
   readonly unfinishedSubagents: ReadonlySet<string>;
   /**
@@ -149,6 +160,7 @@ export interface TurnState {
   /** Unfinished subagents that are not dormant: what holds the worker. */
   readonly activeSubagents: number;
   readonly reportedBackground: number;
+  readonly reportedBackgroundByKind: BackgroundTaskBreakdown | undefined;
   readonly anchors: ReadonlyMap<string, string>;
   readonly announced: ReadonlySet<string>;
   readonly childSteps: ReadonlyMap<string, ChildStepsState>;
@@ -209,10 +221,12 @@ export const initialTurnState = (input: {
   open: new Set(),
   done: new Set(),
   backgroundCalls: new Map(),
+  backgroundTaskIds: new Map(),
   unfinishedSubagents: new Set(),
   dormantSubagents: input.dormantSubagents ?? new Map(),
   activeSubagents: 0,
   reportedBackground: 0,
+  reportedBackgroundByKind: undefined,
   anchors: new Map(),
   announced: input.announced ?? new Set(),
   childSteps: input.childSteps ?? new Map(),
@@ -239,13 +253,7 @@ export const initialTurnState = (input: {
 /** A non-daemon command or a schedule: agy backgrounds these and wakes the agent when they finish. */
 export const isBackgroundable = (call: AcpToolCallFields) => {
   if (call.title === 'Run schedule' || call.title === 'Running schedule') return true;
-  if (call.kind !== 'execute') return false;
-  const input = call.rawInput;
-  const daemon =
-    typeof input === 'object' &&
-    input !== null &&
-    (input as { IsDaemon?: unknown }).IsDaemon === true;
-  return !daemon;
+  return isCommandCall(call);
 };
 
 /** One step's working copy: the next state and the outputs, built in order. */
@@ -301,11 +309,30 @@ class Step {
     return this.state.activeSubagents + this.state.backgroundCalls.size;
   }
 
+  backgroundByKind(): BackgroundTaskBreakdown | undefined {
+    let shell = 0;
+    for (const id of this.state.backgroundCalls.keys()) {
+      const call = this.state.calls.get(id);
+      if (call !== undefined && isCommandCall(call)) shell += 1;
+    }
+    return buildBackgroundBreakdown({ shell, subagent: this.state.activeSubagents });
+  }
+
   reportBackground() {
     const count = this.backgroundCount();
-    if (count === this.state.reportedBackground) return;
-    this.set({ reportedBackground: count });
-    this.outputs.push({ _tag: 'BackgroundTasks', count });
+    const byKind = this.backgroundByKind();
+    if (
+      count === this.state.reportedBackground &&
+      backgroundBreakdownEqual(byKind, this.state.reportedBackgroundByKind)
+    ) {
+      return;
+    }
+    this.set({ reportedBackground: count, reportedBackgroundByKind: byKind });
+    this.outputs.push({
+      _tag: 'BackgroundTasks',
+      count,
+      ...(byKind !== undefined ? { byKind } : {}),
+    });
   }
 
   /** Busy: anything that keeps the worker from settling. */
@@ -458,6 +485,31 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
         }
         return;
       }
+      const backgroundTaskId = !s.state.backgroundCalls.has(id)
+        ? extractBackgroundedTaskId(call)
+        : null;
+      if (backgroundTaskId !== null) {
+        // agy suspended a long-running command into a background task mid-turn: promote it to a
+        // running shell spawn via the standard interface, retain its task ID to correlate with the
+        // `SYSTEM_MESSAGE` completion wake, and keep it out of `done` in case a late update arrives.
+        const open = new Set(s.state.open);
+        open.delete(id);
+        const backgroundCalls = new Map(s.state.backgroundCalls);
+        const startedAt = backgroundCalls.get(id) ?? nowMs;
+        backgroundCalls.set(id, startedAt);
+        const backgroundTaskIds = new Map(s.state.backgroundTaskIds);
+        backgroundTaskIds.set(backgroundTaskId, id);
+        const spawn = backgroundCommandSpawn(call, 'running', { startedAt, nowMs });
+        if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
+        // Drop the transient handoff payload from `calls` so a later completion update's `rawOutput`
+        // or `content` is not shadowed by the background-handoff message.
+        const calls = new Map(s.state.calls);
+        const { content: _handoffContent, rawOutput: _handoffOutput, ...baseCall } = call;
+        calls.set(id, baseCall);
+        s.set({ open, backgroundCalls, backgroundTaskIds, calls });
+        s.reportBackground();
+        return;
+      }
       s.emit(toolResultEntry(call, null, nowMs));
       const open = new Set(s.state.open);
       open.delete(id);
@@ -508,9 +560,14 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
       }
       const calls = new Map(s.state.calls);
       calls.delete(id);
+      const backgroundTaskIds = new Map(s.state.backgroundTaskIds);
+      for (const [taskId, callId] of backgroundTaskIds) {
+        if (callId === id) backgroundTaskIds.delete(taskId);
+      }
       s.set({
         open,
         backgroundCalls,
+        backgroundTaskIds,
         calls,
         done: new Set(s.state.done).add(id),
       });
@@ -821,6 +878,41 @@ const subagentSteps = (
   }
 };
 
+const backgroundTasksCompleted = (
+  s: Step,
+  tasks: readonly AgyCompletedBackgroundTask[],
+  nowMs: number,
+) => {
+  const backgroundCalls = new Map(s.state.backgroundCalls);
+  const backgroundTaskIds = new Map(s.state.backgroundTaskIds);
+  const calls = new Map(s.state.calls);
+  const done = new Set(s.state.done);
+  let settledAny = false;
+  for (const task of tasks) {
+    const id = backgroundTaskIds.get(task.taskId);
+    if (id === undefined) continue;
+    backgroundTaskIds.delete(task.taskId);
+    const startedAt = backgroundCalls.get(id);
+    const wasBackground = backgroundCalls.delete(id);
+    const call = calls.get(id);
+    calls.delete(id);
+    done.add(id);
+    if (call !== undefined && startedAt !== undefined) {
+      const spawn = backgroundCommandSpawn(call, task.status, {
+        startedAt,
+        nowMs,
+        outputTail: task.output,
+      });
+      if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
+    }
+    if (wasBackground) settledAny = true;
+  }
+  if (!settledAny) return;
+  s.set({ backgroundCalls, backgroundTaskIds, calls, done });
+  s.reportBackground();
+  s.evaluate(true);
+};
+
 const silence = (s: Step, activity: boolean) => {
   const wanted =
     s.state.backgroundCalls.size > 0 && s.state.activeSubagents === 0 && s.state.inFlight === 0;
@@ -867,7 +959,11 @@ export function step(
       activity = true;
       if (input.event._tag === 'Subagents') {
         subagentsChanged(s, input.event.subagents, nowMs);
-      } else subagentSteps(s, input.event, nowMs);
+      } else if (input.event._tag === 'BackgroundTasksCompleted') {
+        backgroundTasksCompleted(s, input.event.tasks, nowMs);
+      } else {
+        subagentSteps(s, input.event, nowMs);
+      }
       break;
     case 'GraceElapsed':
       if (input.grace === 0 || input.grace !== s.state.activeGrace) break;
@@ -903,7 +999,7 @@ export function step(
         const stopped = backgroundCommandSpawn(call, 'stopped', { startedAt, nowMs });
         if (stopped !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn: stopped });
       }
-      s.set({ backgroundCalls: new Map(), calls });
+      s.set({ backgroundCalls: new Map(), backgroundTaskIds: new Map(), calls });
       s.emit({
         _tag: 'status',
         parentToolUseId: null,

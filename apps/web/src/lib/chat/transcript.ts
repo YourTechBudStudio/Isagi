@@ -17,11 +17,13 @@ import type {
   ToolResultDetailWire,
 } from '@isagi/shared/contracts';
 
+import type { BackgroundActivityCounts } from '../../copy/index.js';
 import { planDocumentHeading } from './plan-document.js';
 import {
   mainStreamingText,
   type ChatSession,
   type ChatState,
+  type StreamingToolCall,
   type TranscriptExtra,
 } from './reducer.js';
 
@@ -41,7 +43,7 @@ export interface ToolRowItem {
   readonly inputTruncated: boolean;
   readonly startedAt: number | null;
   readonly finishedAt: number | null;
-  readonly status: 'running' | 'ok' | 'error' | 'unfinished';
+  readonly status: 'streaming' | 'running' | 'ok' | 'error' | 'unfinished';
   readonly result: {
     readonly content: string;
     readonly truncated: boolean;
@@ -56,14 +58,16 @@ export interface ToolRunGroupItem {
   readonly key: string;
   readonly rows: readonly ToolRowItem[];
   readonly counts: Readonly<Record<ToolCategoryWire, number>>;
-  /** The category of the newest running row; `null` once the group settled. */
+  /** The category of the newest actively executing row; `null` when nothing is executing. */
   readonly activeCategory: ToolCategoryWire | null;
   readonly settled: boolean;
   readonly errorCount: number;
   readonly startedAt: number | null;
   readonly finishedAt: number | null;
-  /** The newest row still running in this group, propagated upward so callers never re-scan `rows`. */
+  /** The newest row still executing in this group, derived bottom-up from `rows`. */
   readonly runningRow: ToolRowItem | null;
+  /** The newest row still streaming arguments in this group, derived bottom-up from `rows`. */
+  readonly streamingRow: ToolRowItem | null;
 }
 
 export type TranscriptItem =
@@ -141,6 +145,7 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
     parent: null,
     extras: state.extras,
     streaming: mainStreamingText(state),
+    streamingTools: state.streamingTools[''] ?? [],
     toolOutput: state.toolOutput,
     busy: session.busy,
     spawnByToolUseId,
@@ -164,6 +169,7 @@ export function threadItems(
     parent: parentToolUseId,
     extras: [],
     streaming: streaming === undefined || streaming.length === 0 ? null : streaming,
+    streamingTools: state.streamingTools[parentToolUseId] ?? [],
     toolOutput: state.toolOutput,
     busy: running,
   });
@@ -182,6 +188,7 @@ export function entryItems(
     parent: 'any',
     extras: [],
     streaming: null,
+    streamingTools: [],
     toolOutput: {},
     busy: running,
   });
@@ -192,6 +199,7 @@ function buildItems({
   parent,
   extras,
   streaming,
+  streamingTools,
   toolOutput,
   busy,
   spawnByToolUseId,
@@ -201,6 +209,7 @@ function buildItems({
   readonly parent: string | null | 'any';
   readonly extras: ChatState['extras'];
   readonly streaming: string | null;
+  readonly streamingTools: readonly StreamingToolCall[];
   readonly toolOutput: ChatState['toolOutput'];
   readonly busy: boolean;
   /** Explicit `toolUseId -> spawn.id` map for tool calls promoted dynamically (e.g. background shells). */
@@ -223,6 +232,7 @@ function buildItems({
     }
   });
 
+  const seenToolUseIds = new Set<string>();
   let group: OpenGroup | null = null;
   const closeGroup = (settled: boolean) => {
     if (group === null) return;
@@ -257,6 +267,7 @@ function buildItems({
         });
         return;
       case 'toolCall': {
+        seenToolUseIds.add(entry.toolUseId);
         const spawnId = entry.spawnId ?? spawnByToolUseId?.get(entry.toolUseId);
         if (spawnId !== undefined) {
           closeGroup(true);
@@ -294,7 +305,7 @@ function buildItems({
                 },
           liveOutput: stillRunning ? (toolOutput[entry.toolUseId] ?? null) : null,
         };
-        group ??= { key, rows: [] };
+        group ??= { key: `tool-${entry.toolUseId}`, rows: [] };
         group.rows.push(row);
         return;
       }
@@ -346,7 +357,29 @@ function buildItems({
     }
   });
 
-  // The open group is still running while the turn is, unless a reply has started streaming.
+  // Append any tool calls still streaming arguments into the open group (before finalizing).
+  if (busy && streaming === null && streamingTools.length > 0) {
+    for (const st of streamingTools) {
+      if (seenToolUseIds.has(st.toolUseId)) continue;
+      const row: ToolRowItem = {
+        toolUseId: st.toolUseId,
+        name: st.name,
+        category: st.category,
+        summary: st.summary,
+        input: st.input,
+        inputTruncated: false,
+        startedAt: st.startedAt,
+        finishedAt: null,
+        status: 'streaming',
+        result: null,
+        liveOutput: null,
+      };
+      group ??= { key: `tool-${st.toolUseId}`, rows: [] };
+      group.rows.push(row);
+    }
+  }
+
+  // The open group stays unfolded while the turn is busy, unless a reply has started streaming.
   closeGroup(!busy || streaming !== null);
   pushExtras(history.length);
   if (streaming !== null) {
@@ -372,33 +405,44 @@ function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupIte
   let startedAt: number | null = null;
   let finishedAt: number | null = null;
   let running: ToolRowItem | null = null;
+  let streaming: ToolRowItem | null = null;
   for (const row of group.rows) {
     counts[row.category] += 1;
     if (row.status === 'error') errorCount += 1;
     if (row.status === 'running') running = row;
+    if (row.status === 'streaming') streaming = row;
     if (row.startedAt !== null) startedAt = Math.min(startedAt ?? row.startedAt, row.startedAt);
     if (row.finishedAt !== null)
       finishedAt = Math.max(finishedAt ?? row.finishedAt, row.finishedAt);
   }
   const settled = settledByContext;
-  const newest = group.rows.at(-1) ?? null;
   return {
     kind: 'tools',
     key: group.key,
     rows: group.rows,
     counts,
-    activeCategory: settled ? null : ((running ?? newest)?.category ?? null),
+    // Derived strictly bottom-up from individual tool call states: only an actively executing row
+    // highlights its category (never a finished row or one that is still streaming arguments).
+    activeCategory: running?.category ?? null,
     settled,
     errorCount,
     startedAt,
     finishedAt,
     runningRow: running,
+    streamingRow: streaming,
   };
 }
 
+export type { BackgroundActivityCounts };
+
 export type TranscriptActivity =
   | { readonly kind: 'thinking'; readonly since: number | null }
-  | { readonly kind: 'background'; readonly title: string | null; readonly count: number }
+  | {
+      readonly kind: 'background';
+      readonly title: string | null;
+      readonly count: number;
+      readonly byKind: BackgroundActivityCounts;
+    }
   | { readonly kind: 'tool'; readonly summary: string };
 
 /**
@@ -427,12 +471,35 @@ export function threadActivity(
 
   if (parentToolUseId === null) {
     const runningSpawns = session.spawns.filter((spawn) => spawn.status === 'running');
-    const backgroundCount = Math.max(runningSpawns.length, session.backgroundTasks);
+    let spawnShell = 0;
+    let spawnSubagent = 0;
+    let spawnWorkflow = 0;
+    for (const spawn of runningSpawns) {
+      if (spawn.kind === 'shell') spawnShell += 1;
+      else if (spawn.kind === 'subagent') spawnSubagent += 1;
+      else if (spawn.kind === 'workflow') spawnWorkflow += 1;
+    }
+    const reported = session.backgroundTasksByKind;
+    const shell = Math.max(spawnShell, reported?.shell ?? 0);
+    const subagent = Math.max(spawnSubagent, reported?.subagent ?? 0);
+    const workflow = Math.max(spawnWorkflow, reported?.workflow ?? 0);
+    const categorized = shell + subagent + workflow;
+    const backgroundCount = Math.max(categorized, runningSpawns.length, session.backgroundTasks);
     if (backgroundCount > 0) {
+      const other = Math.max(0, backgroundCount - categorized);
+      const onlySpawn =
+        backgroundCount === 1 && runningSpawns.length === 1 ? runningSpawns[0]! : null;
+      const singleTitle =
+        onlySpawn === null
+          ? null
+          : onlySpawn.kind === 'shell' && onlySpawn.subtitle
+            ? onlySpawn.subtitle
+            : onlySpawn.title;
       return {
         kind: 'background',
-        title: runningSpawns.length === 1 ? runningSpawns[0]!.title : null,
+        title: singleTitle,
         count: backgroundCount,
+        byKind: { shell, subagent, workflow, other },
       };
     }
   }
@@ -450,7 +517,12 @@ export function threadActivity(
       return { kind: 'tool', summary: item.runningRow.summary };
     }
   }
-  return null;
+  // If the bottom-most item is a tool group with an actively executing or streaming tool, that
+  // row already communicates live progress; otherwise the thread is busy between steps.
+  if (last?.kind === 'tools' && (last.runningRow !== null || last.streamingRow !== null)) {
+    return null;
+  }
+  return { kind: 'thinking', since: null };
 }
 
 /**
@@ -506,40 +578,58 @@ export function checklistGlyph(steps: readonly StatusStep[]): '!' | '✓' | '●
   return '◦';
 }
 
+export interface DockedChecklist {
+  /** Deterministic version key for this checklist snapshot in the session history. */
+  readonly key: string;
+  readonly steps: readonly StatusStep[];
+}
+
+function checklistFingerprint(steps: readonly StatusStep[]): string {
+  return steps.map((step) => `${step.state}:${step.title}`).join('\u001f');
+}
+
 /**
- * The latest main-thread task checklist from the current turn (after the last non-meta user prompt),
- * docked above the composer. Returns `null` once a newer prompt starts without new task updates.
+ * The latest main-thread task checklist that is still relevant to dock above the composer.
+ * Incomplete checklists carry forward across subsequent user prompts so the agent controls updates;
+ * completed checklists clear once a new non-steer user prompt starts.
  */
-export function activeChecklist(state: ChatState): readonly StatusStep[] | null {
+export function activeChecklist(state: ChatState): DockedChecklist | null {
   const session = state.session;
   if (session === null) return null;
-  let latest: readonly StatusStep[] | null = null;
-  for (const entry of session.history) {
-    if (entry.parentToolUseId !== null) continue;
-    if (entry._tag === 'prompt' && !entry.isMeta) {
-      latest = null;
+  let latest: DockedChecklist | null = null;
+  for (let index = 0; index < session.history.length; index += 1) {
+    const entry = session.history[index];
+    if (entry === undefined || entry.parentToolUseId !== null) continue;
+    if (entry._tag === 'prompt' && !entry.isMeta && entry.delivery !== 'steer') {
+      if (latest !== null && isChecklistComplete(latest.steps)) {
+        latest = null;
+      }
       continue;
     }
     if (entry._tag === 'checklist' && entry.steps.length > 0) {
-      latest = entry.steps;
+      latest = {
+        key: `${index}:${checklistFingerprint(entry.steps)}`,
+        steps: entry.steps,
+      };
     }
   }
   return latest;
 }
 
 /**
- * The checklist to dock above the composer right now: hidden while a new prompt is queued on an
- * idle session, and cleared once the turn that completed all its steps finishes.
+ * The checklist to dock above the composer right now: hidden once a turn that completed all its
+ * steps finishes, or when the user manually dismissed this checklist version.
  */
 export function dockedChecklist(
   state: ChatState,
-  outboxLength: number,
-): readonly StatusStep[] | null {
-  const steps = activeChecklist(state);
-  if (steps === null) return null;
+  dismissedKey: string | null = null,
+): DockedChecklist | null {
+  const entry = activeChecklist(state);
+  if (entry === null) return null;
   const busy = state.session?.busy === true;
-  if (!busy && (outboxLength > 0 || isChecklistComplete(steps))) return null;
-  return steps;
+  if (!busy && isChecklistComplete(entry.steps)) return null;
+  if (dismissedKey !== null && dismissedKey === entry.key) return null;
+  return entry;
 }
 
 /**

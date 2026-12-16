@@ -1,7 +1,10 @@
 export {
+  classifyStreamingToolCall,
   classifyToolCall,
   classifyToolCategory,
   extractToolResultDetail,
+  isSpawnToolName,
+  parsePartialToolInput,
   summarizeToolCall,
   type ClassifiedToolCall,
   type ClassifyToolCallInput,
@@ -13,6 +16,7 @@ export type {
   ApprovalOption,
   ApprovedPlan,
   AttachmentRef,
+  BackgroundTaskBreakdown,
   ChecklistStep,
   ChecklistStepState,
   DriverCapabilities,
@@ -86,9 +90,11 @@ export {
   type ExternalIdsProbeResult,
 } from './resumable-candidates.js';
 export {
+  backgroundBreakdownEqual,
   boundedListing,
   boundStart,
   boundTail,
+  buildBackgroundBreakdown,
   capped,
   commandRejectionEvents,
   maxContentLength,

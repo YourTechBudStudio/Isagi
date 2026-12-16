@@ -124,6 +124,42 @@ export function hasSubagentReportedBack(
   return true;
 }
 
+/** A background command task whose completion wake agy wrote into the root `SYSTEM_MESSAGE`. */
+export interface AgyCompletedBackgroundTask {
+  readonly taskId: string;
+  readonly status: 'completed' | 'failed';
+  readonly output: string;
+}
+
+const taskFinishedHeader = /Task id "([^"]+)" finished with result:\s*([\s\S]*)$/;
+const commandExitCodeLine = /^Command exited with code (\d+)\./m;
+
+/**
+ * Extracts background command completions from `SYSTEM_MESSAGE` steps in agy's root transcript.
+ * Each `[Message]` block whose `content` carries `Task id "<id>" finished with result:` produces
+ * one completion record; non-zero `Command exited with code N.` maps to `'failed'`.
+ */
+export function completedBackgroundTasks(
+  steps: readonly AgyTranscriptStep[],
+): readonly AgyCompletedBackgroundTask[] {
+  const found: AgyCompletedBackgroundTask[] = [];
+  for (const step of steps) {
+    if (step.type !== 'SYSTEM_MESSAGE' || step.content === null) continue;
+    const blocks = step.content.split(/(?=\[Message\]\s)/);
+    for (const block of blocks) {
+      const match = taskFinishedHeader.exec(block);
+      if (match === null) continue;
+      const taskId = match[1]!;
+      const body = match[2]!.replace(/\s*<\/SYSTEM_MESSAGE>\s*$/, '').trim();
+      const exitMatch = commandExitCodeLine.exec(body);
+      const status: 'completed' | 'failed' =
+        exitMatch !== null && Number(exitMatch[1]) !== 0 ? 'failed' : 'completed';
+      found.push({ taskId, status, output: body });
+    }
+  }
+  return found;
+}
+
 /** `priority=MESSAGE_PRIORITY_*` markers in a `SYSTEM_MESSAGE` step's `[Message]` headers. */
 const priorityMarker = /priority=(MESSAGE_PRIORITY_[A-Z_]+)/g;
 

@@ -280,13 +280,11 @@ function SubagentThread({
     items[0]?.kind !== 'user'
       ? spawn.prompt.trim()
       : null;
-  const streaming = items.at(-1)?.kind === 'reply' && items.at(-1)?.key === 'streaming';
   const rawActivity = threadActivity(session, parent, items, running);
   const activity =
-    rawActivity ??
-    (running && !streaming
-      ? ({ kind: 'thinking', since: items.length === 0 ? spawn.startedAt : null } as const)
-      : null);
+    rawActivity?.kind === 'thinking' && rawActivity.since === null && items.length === 0
+      ? { kind: 'thinking' as const, since: spawn.startedAt }
+      : rawActivity;
   const since = useActivitySince(activity);
   return (
     <>

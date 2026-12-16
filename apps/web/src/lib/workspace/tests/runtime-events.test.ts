@@ -416,13 +416,15 @@ const declaredRefreshes = {
   };
 };
 
-test('a deleted agent session takes its kept Chat UI draft and outbox with it', async (t) => {
+test('a deleted agent session takes its kept Chat UI state with it', async (t) => {
   const storage = memoryStorage();
   storage.set(
     'isagi.chat.draft.1',
     JSON.stringify({ text: 'half typed', skills: [], attachments: [] }),
   );
   storage.set('isagi.chat.draft.9', JSON.stringify({ text: 'other', skills: [], attachments: [] }));
+  storage.set('isagi.chat.dismissedChecklist.1', JSON.stringify('2:in_progress:Halfway'));
+  storage.set('isagi.chat.dismissedChecklist.9', JSON.stringify('1:in_progress:Other'));
   const { apply } = eventSession(t, { initialValues: [[keptStorageAtom, storage]] });
   await apply({
     id: 'evt_deleted',
@@ -432,6 +434,12 @@ test('a deleted agent session takes its kept Chat UI draft and outbox with it', 
   });
   assert.equal(storage.get('isagi.chat.draft.1'), null);
   assert.notEqual(storage.get('isagi.chat.draft.9'), null, "another session's draft stays");
+  assert.equal(storage.get('isagi.chat.dismissedChecklist.1'), null);
+  assert.notEqual(
+    storage.get('isagi.chat.dismissedChecklist.9'),
+    null,
+    "another session's checklist dismissal stays",
+  );
 });
 
 test('every runtime event type refreshes exactly its declared resources', async (t) => {
