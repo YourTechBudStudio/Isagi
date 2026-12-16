@@ -407,6 +407,7 @@ export const checklistCopy = {
 export const todoStripCopy = {
   label: 'Tasks',
   allDone: 'All tasks complete',
+  dismiss: 'Dismiss tasks',
 } as const;
 
 /** The full-pane plan reader and the approved-plan strip. */

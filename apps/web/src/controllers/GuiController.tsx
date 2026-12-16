@@ -1,10 +1,11 @@
-import { useAtomValue } from '@effect/atom-react';
+import { useAtom, useAtomValue } from '@effect/atom-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
 import { PaneActionCluster } from '../components/PaneActionCluster.js';
 import { chatScreenCopy, composerCopy } from '../copy/index.js';
+import { dismissedChecklistKeyAtom } from '../lib/chat/checklist-dismiss.js';
 import {
   paneScreenAttention,
   paneScreenFor,
@@ -251,9 +252,12 @@ export function GuiController({
   const screen = paneScreenFor(session.lifecycle);
   const chatSession = session.chat.session;
   const transcript = useMemo(() => transcriptItems(session.chat), [session.chat]);
+  const [dismissedChecklistKey, setDismissedChecklistKey] = useAtom(
+    dismissedChecklistKeyAtom(agentSession.id),
+  );
   const shownChecklist = useMemo(
-    () => dockedChecklist(session.chat, session.outbox.length),
-    [session.chat, session.outbox.length],
+    () => dockedChecklist(session.chat, dismissedChecklistKey),
+    [session.chat, dismissedChecklistKey],
   );
   const answer = useInteractionAnswer(
     chatSession?.activeInteraction?.requestId ?? null,
@@ -300,7 +304,7 @@ export function GuiController({
     isChatEmpty({
       session: chatSession,
       transcriptLength: transcript.length,
-      checklist: shownChecklist,
+      checklist: shownChecklist?.steps ?? null,
       outboxLength: session.outbox.length,
     });
   const emptyMotion = useEmptyStageMotion(isEmpty, liveChatMounted);
@@ -361,7 +365,16 @@ export function GuiController({
             onOpen={activity.openApprovedPlan}
           />
         ) : null}
-        {shownChecklist !== null ? <TodoStrip steps={shownChecklist} /> : null}
+        {shownChecklist !== null ? (
+          <TodoStrip
+            steps={shownChecklist.steps}
+            busy={chatSession.busy}
+            onDismiss={() => {
+              setDismissedChecklistKey(shownChecklist.key);
+              activity.focusComposer();
+            }}
+          />
+        ) : null}
         {rewind.active ? (
           <RewindStrip
             harnessName={harnessName}
