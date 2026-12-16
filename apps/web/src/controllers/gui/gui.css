@@ -3697,6 +3697,11 @@
   border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
 }
 
+.gui-pane .side-head .g-dot {
+  flex: none;
+  line-height: 1;
+}
+
 .gui-pane .side-head-title {
   font-family: var(--font-display);
   font-size: 13px;
@@ -3712,6 +3717,23 @@
   color: var(--color-fg-subtle);
   margin-left: auto;
   white-space: nowrap;
+}
+
+.gui-pane .side-head-live {
+  color: var(--color-working);
+}
+
+.gui-pane .side-meta-bar {
+  flex: none;
+  padding: 5px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 2.5%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gui-pane .side-close {
@@ -4827,6 +4849,29 @@
   flex-direction: column;
   gap: 16px;
 }
+.gui-pane .side-prompt {
+  margin: 0;
+}
+.gui-pane .side-prompt-text.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.gui-pane .side-prompt-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 0 0;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  transition: color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .side-prompt-toggle:hover {
+  color: var(--color-fg);
+}
 .gui-pane .side-artifact-path {
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -4867,6 +4912,9 @@
 .gui-pane .ov-state-dot[data-state='queued'] {
   background: var(--color-line);
   opacity: 0.5;
+}
+.gui-pane .ov-state-dot[data-state='stopped'] {
+  background: var(--color-idle);
 }
 .gui-pane .ov-state-dot[data-state='failed'] {
   background: var(--color-error);

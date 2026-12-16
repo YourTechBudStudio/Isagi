@@ -18,8 +18,10 @@ export const Item = Schema.Struct({
   id: Schema.String,
   // userMessage
   clientId: maybe(Schema.String),
-  // userMessage: input parts (`{type, text}`); reasoning: strings. Read only for userMessage.
+  // userMessage: input parts (`{type, text}`); reasoning: strings. Read according to item.type.
   content: maybe(Schema.Array(Schema.Unknown)),
+  // reasoning
+  summary: maybe(Schema.Array(Schema.String)),
   // agentMessage, plan
   text: maybe(Schema.String),
   delivery: maybe(Schema.String),
@@ -34,6 +36,17 @@ export const Item = Schema.Struct({
   // commandExecution
   command: maybe(Schema.String),
   cwd: maybe(Schema.String),
+  commandActions: maybe(
+    Schema.Array(
+      Schema.Struct({
+        type: Schema.String,
+        command: maybe(Schema.String),
+        path: maybe(Schema.String),
+        query: maybe(Schema.String),
+        name: maybe(Schema.String),
+      }),
+    ),
+  ),
   aggregatedOutput: maybe(Schema.String),
   exitCode: maybe(Schema.Number),
   // every tool item
@@ -52,6 +65,7 @@ export const Item = Schema.Struct({
   server: maybe(Schema.String),
   tool: maybe(Schema.String),
   namespace: maybe(Schema.String),
+  readOnlyHint: maybe(Schema.Boolean),
   arguments: Schema.optionalKey(Schema.Unknown),
   result: Schema.optionalKey(Schema.Unknown),
   error: maybe(Schema.Struct({ message: Schema.String })),
@@ -67,7 +81,7 @@ export const Item = Schema.Struct({
   revisedPrompt: maybe(Schema.String),
   savedPath: maybe(Schema.String),
   failure: Schema.optionalKey(Schema.Unknown),
-  // collabAgentToolCall
+  // collabAgentToolCall, subAgentActivity
   receiverThreadIds: maybe(Schema.Array(Schema.String)),
   prompt: maybe(Schema.String),
   model: maybe(Schema.String),

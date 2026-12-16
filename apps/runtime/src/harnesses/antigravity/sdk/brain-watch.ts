@@ -10,7 +10,9 @@
  * - `messages/<messageId>.json`: one agent message in that conversation's inbox (`sender`, `recipient`, `priority`,
  *   `sourceMetadata.tool.toolCall.{id,name}`); `read.json` maps delivered message IDs to `true`.
  *   A child's first inbox message, sent by its parent's `invoke_subagent` call, carries the call ID that ACP reports
- *   as `toolCallId`; a message from the child in the parent's inbox means it reported back (taken as finished).
+ *   as `toolCallId`; a message from the child in the parent's inbox means it reported back. If the parent later sends
+ *   a timestamped follow-up message newer than the child's latest reply, the child is treated as active again until
+ *   it replies again or finishes a terminal step at/after that dispatch.
  * - `logs/transcript.jsonl` and `logs/transcript_full.jsonl`: the same steps, the latter never trimmed.
  *
  * Reads are synchronous and bounded, like the shared JSONL tailer they build on: small JSON files and appended byte
@@ -35,6 +37,7 @@ import {
   type AgySubagentRecord,
   type AgyUpstreamError,
   endsOnPendingWake,
+  hasSubagentReportedBack,
   highMessagePriority,
   parseAgentMessage,
   parseReadMarkers,
@@ -161,30 +164,40 @@ function makeBrainReader(root: string, options: BrainReadOptions) {
     });
 
   /** Every subagent under the root, breadth first; a conversation seen twice (a cycle) is skipped. */
-  const subagents = Effect.gen(function* () {
-    const found: AgySubagent[] = [];
-    if (!isAgyConversationId(root)) return found;
-    const seen = new Set([root]);
-    const parents = [root];
-    while (parents.length > 0 && found.length < subagentCap) {
-      const parent = parents.shift()!;
-      const records = yield* subagentRecords(parent);
-      if (records.length === 0) continue;
-      const reportedBack = new Set((yield* inbox(parent)).map((message) => message.sender));
-      for (const record of records) {
-        if (seen.has(record.conversationId) || found.length >= subagentCap) continue;
-        seen.add(record.conversationId);
-        found.push({
-          ...record,
-          parentConversationId: parent,
-          parentToolCallId: spawningToolCallId(yield* inbox(record.conversationId), parent),
-          finished: reportedBack.has(record.conversationId) || record.state === subagentKilledState,
-        });
-        parents.push(record.conversationId);
+  const subagents = (latestTerminalStepByChild?: ReadonlyMap<string, number>) =>
+    Effect.gen(function* () {
+      const found: AgySubagent[] = [];
+      if (!isAgyConversationId(root)) return found;
+      const seen = new Set([root]);
+      const parents = [root];
+      while (parents.length > 0 && found.length < subagentCap) {
+        const parent = parents.shift()!;
+        const records = yield* subagentRecords(parent);
+        if (records.length === 0) continue;
+        const parentInbox = yield* inbox(parent);
+        for (const record of records) {
+          if (seen.has(record.conversationId) || found.length >= subagentCap) continue;
+          seen.add(record.conversationId);
+          const childInbox = yield* inbox(record.conversationId);
+          found.push({
+            ...record,
+            parentConversationId: parent,
+            parentToolCallId: spawningToolCallId(childInbox, parent),
+            finished:
+              record.state === subagentKilledState ||
+              hasSubagentReportedBack(
+                parentInbox,
+                childInbox,
+                parent,
+                record.conversationId,
+                latestTerminalStepByChild?.get(record.conversationId) ?? null,
+              ),
+          });
+          parents.push(record.conversationId);
+        }
       }
-    }
-    return found;
-  });
+      return found;
+    });
 
   return { subagents, inbox, readMarkers, degrade };
 }
@@ -215,7 +228,7 @@ export function readAntigravitySubagentStates(
   rootSessionId: string,
   options: BrainReadOptions = {},
 ): Effect.Effect<readonly AgySubagent[]> {
-  return makeBrainReader(rootSessionId, options).subagents;
+  return makeBrainReader(rootSessionId, options).subagents();
 }
 
 /**
@@ -328,6 +341,23 @@ export function watchAntigravityBrain(
     const tails = new Map<string, JsonlTail>();
     let lastSignature: string | null = null;
     const cursors = new Map(options.resumeAfter ?? []);
+    const latestTerminalStepByChild = new Map<string, number>();
+
+    const recordTerminalSteps = (conversationId: string, steps: readonly AgyTranscriptStep[]) => {
+      for (const step of steps) {
+        const isTerminal =
+          (step.type === 'PLANNER_RESPONSE' &&
+            step.status === 'DONE' &&
+            step.toolCalls.length === 0) ||
+          step.type === 'ERROR_MESSAGE';
+        if (!isTerminal || step.createdAt === null) continue;
+        const ts = step.createdAt;
+        const prev = latestTerminalStepByChild.get(conversationId);
+        if (prev === undefined || ts > prev) {
+          latestTerminalStepByChild.set(conversationId, ts);
+        }
+      }
+    };
 
     const tailSteps = (subagent: AgySubagent) =>
       Effect.gen(function* () {
@@ -337,32 +367,40 @@ export function watchAntigravityBrain(
           tails.set(subagent.conversationId, tail);
         }
         const read = yield* tail.read.pipe(reader.degrade({ lines: [], rebased: false, size: 0 }));
-        if (read.rebased) cursors.delete(subagent.conversationId);
+        if (read.rebased) {
+          cursors.delete(subagent.conversationId);
+          latestTerminalStepByChild.delete(subagent.conversationId);
+        }
         const after = cursors.get(subagent.conversationId);
-        const steps = read.lines.flatMap((line) => {
+        const allSteps = read.lines.flatMap((line) => {
           const step = parseAgyTranscriptLine(line.text);
-          if (step === null) return [];
-          return after !== undefined && step.stepIndex !== null && step.stepIndex <= after
-            ? []
-            : [step];
+          return step === null ? [] : [step];
         });
+        recordTerminalSteps(subagent.conversationId, allSteps);
+        const steps = allSteps.filter(
+          (step) => after === undefined || step.stepIndex === null || step.stepIndex > after,
+        );
         if (steps.length === 0 && !read.rebased) return [];
         return [{ _tag: 'SubagentSteps', subagent, steps, rebased: read.rebased } as const];
       });
 
     const poll = Effect.gen(function* () {
-      const subagents = yield* reader.subagents;
+      const subagents = yield* reader.subagents(latestTerminalStepByChild);
       const events: AgyBrainEvent[] = [];
-      const signature = JSON.stringify(subagents);
+      const stepEvents: AgyBrainEvent[] = [];
+      for (const subagent of subagents) stepEvents.push(...(yield* tailSteps(subagent)));
+      const refreshed =
+        stepEvents.length > 0 ? yield* reader.subagents(latestTerminalStepByChild) : subagents;
+      const signature = JSON.stringify(refreshed);
       if (signature !== lastSignature) {
         lastSignature = signature;
         events.push({
           _tag: 'Subagents',
-          subagents,
-          active: subagents.filter((subagent) => !subagent.finished).length,
+          subagents: refreshed,
+          active: refreshed.filter((subagent) => !subagent.finished).length,
         });
       }
-      for (const subagent of subagents) events.push(...(yield* tailSteps(subagent)));
+      events.push(...stepEvents);
       return events;
     });
 

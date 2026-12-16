@@ -6,10 +6,17 @@ import type { AgentHarness, LiveSdkEntryWire, SpawnRecordWire } from '@isagi/sha
 import { activityCopy } from '../../copy/index.js';
 import { clearedOutputStart, formatElapsed, spawnThreadParent } from '../../lib/chat/activity.js';
 import type { ChatSession, ChatState } from '../../lib/chat/reducer.js';
-import { entryItems, threadItems, type TranscriptItem } from '../../lib/chat/transcript.js';
+import {
+  entryItems,
+  threadActivity,
+  threadItems,
+  type TranscriptItem,
+} from '../../lib/chat/transcript.js';
 import { Markdown } from './Markdown.js';
 import type { SidebarResizeHandlers } from './sidebar-resize.js';
-import { TranscriptRow } from './TranscriptStream.js';
+import { spawnMetaLine, spawnStatusDotClass } from './spawn-presentation.js';
+import { activityLabel, useActivitySince } from './thread-activity.js';
+import { ThinkingLine, TranscriptRow } from './TranscriptStream.js';
 import { WorkflowVisualizer } from './WorkflowVisualizer.js';
 
 const copy = activityCopy.sidebar;
@@ -93,12 +100,30 @@ function SidebarContent({
     />
   );
 
+  const dotClass = spawnStatusDotClass(spawn.status);
+  const statusLabel = activityCopy.status[spawn.status];
+  const metaLine =
+    spawn.kind === 'subagent' ? spawnMetaLine(spawn, session.capabilities.models) : null;
+
   return (
-    <div className="side-main" data-spawn-kind={spawn.kind}>
+    <div className="side-main" data-spawn-kind={spawn.kind} data-status={spawn.status}>
       <div className="side-head">
+        {spawn.kind === 'subagent' ? (
+          <span
+            className={dotClass === '' ? 'g-dot' : `g-dot ${dotClass}`}
+            role="img"
+            aria-label={statusLabel}
+            title={statusLabel}
+          >
+            ⏺
+          </span>
+        ) : null}
         <span className="side-head-title">{spawn.title}</span>
         <span className="side-head-sub">
-          {activityCopy.kind[spawn.kind].toLowerCase()} · {running ? copy.live : copy.ready}
+          {activityCopy.kind[spawn.kind].toLowerCase()} ·{' '}
+          <span className={running ? 'side-head-live' : undefined}>
+            {running ? copy.live : copy.ready}
+          </span>
         </span>
         {spawn.kind === 'subagent' && canStop ? (
           <button type="button" className="shell-btn danger" disabled={stopping} onClick={stop}>
@@ -115,6 +140,11 @@ function SidebarContent({
           ×
         </button>
       </div>
+      {metaLine !== null ? (
+        <div className="side-meta-bar" title={metaLine}>
+          {metaLine}
+        </div>
+      ) : null}
       <div className="side-body">
         {spawn.kind === 'subagent' ? (
           <SubagentThread spawn={spawn} chat={chat} session={session} render={renderItems} />
@@ -193,6 +223,35 @@ function SidebarTranscript({
   );
 }
 
+const PROMPT_COLLAPSE_CHARS = 220;
+const PROMPT_COLLAPSE_LINES = 3;
+
+function SubagentPromptBand({ prompt }: { readonly prompt: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const collapsible =
+    prompt.length > PROMPT_COLLAPSE_CHARS || prompt.split('\n').length > PROMPT_COLLAPSE_LINES;
+  return (
+    <div className="user-band side-prompt">
+      <span className="chev">❯</span>
+      <div className="text">
+        <div className={collapsible && !expanded ? 'side-prompt-text clamped' : 'side-prompt-text'}>
+          {prompt}
+        </div>
+        {collapsible ? (
+          <button
+            type="button"
+            className="side-prompt-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? copy.collapsePrompt : copy.showFullPrompt}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function SubagentThread({
   spawn,
   chat,
@@ -214,19 +273,29 @@ function SubagentThread({
       ? thread
       : entryItems(spawn.entries, running);
   }, [chat, parent, running, spawn.entries]);
+  const initialPrompt =
+    spawn.prompt !== undefined &&
+    spawn.prompt !== null &&
+    spawn.prompt.trim().length > 0 &&
+    items[0]?.kind !== 'user'
+      ? spawn.prompt.trim()
+      : null;
   const streaming = items.at(-1)?.kind === 'reply' && items.at(-1)?.key === 'streaming';
+  const rawActivity = threadActivity(session, parent, items, running);
+  const activity =
+    rawActivity ??
+    (running && !streaming
+      ? ({ kind: 'thinking', since: items.length === 0 ? spawn.startedAt : null } as const)
+      : null);
+  const since = useActivitySince(activity);
   return (
     <>
-      {items.length === 0 && !running ? <div className="side-empty">{copy.emptyThread}</div> : null}
-      {render(items)}
-      {running && !streaming ? (
-        <div className="think-row">
-          <span className="g-dot run">⏺</span>
-          <span className="think-text">
-            <span className="shimmer">{spawn.subtitle ?? spawn.title}</span>
-          </span>
-        </div>
+      {initialPrompt !== null ? <SubagentPromptBand prompt={initialPrompt} /> : null}
+      {items.length === 0 && initialPrompt === null && !running ? (
+        <div className="side-empty">{copy.emptyThread}</div>
       ) : null}
+      {items.length > 0 ? render(items) : null}
+      <ThinkingLine since={since} label={activityLabel(activity)} />
     </>
   );
 }

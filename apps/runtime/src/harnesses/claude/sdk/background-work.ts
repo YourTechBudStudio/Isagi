@@ -19,6 +19,7 @@ import {
   asString,
   blocksOf,
   blockText,
+  isAsyncAgentLaunchText,
   isRecord,
   settledTaskStatus,
   type UnknownRecord,
@@ -48,9 +49,38 @@ export class ClaudeBackgroundWork {
   /** A `Read` of a background shell's output file, to that shell's spawn. */
   private readonly shellByRead = new Map<string, string>();
 
-  /** Records the latest state of a sub-agent or background-shell spawn the session emitted. */
+  /** Records the latest state of a sub-agent or background-shell spawn the session emitted, merging safely with any prior `task_started` state. */
   register(spawn: SpawnRecord): void {
-    if (spawn.kind === 'subagent' || spawn.kind === 'shell') this.spawns.set(spawn.id, spawn);
+    if (spawn.kind !== 'subagent' && spawn.kind !== 'shell') return;
+    const existing = this.spawns.get(spawn.id);
+    if (existing === undefined) {
+      this.spawns.set(spawn.id, spawn);
+      return;
+    }
+    const defaultTitle = spawn.kind === 'shell' ? 'Background shell' : 'Sub-agent';
+    const title =
+      spawn.title && spawn.title !== defaultTitle ? spawn.title : existing.title || spawn.title;
+    const subtitle = spawn.subtitle ?? existing.subtitle;
+    const model = spawn.model ?? existing.model;
+    const effort = spawn.effort ?? existing.effort;
+    const prompt = spawn.prompt ?? existing.prompt;
+    const outputTail = spawn.outputTail ?? existing.outputTail;
+    const entries = spawn.entries ?? existing.entries;
+    const merged: SpawnRecord = {
+      ...existing,
+      ...spawn,
+      title,
+      subtitle,
+      parentToolUseId: spawn.parentToolUseId ?? existing.parentToolUseId,
+      status: existing.status !== 'running' ? existing.status : spawn.status,
+      endedAt: existing.endedAt ?? spawn.endedAt,
+      ...(model !== undefined && model !== null ? { model } : {}),
+      ...(effort !== undefined && effort !== null ? { effort } : {}),
+      ...(prompt !== undefined && prompt !== null ? { prompt } : {}),
+      ...(outputTail !== undefined ? { outputTail } : {}),
+      ...(entries !== undefined ? { entries } : {}),
+    };
+    this.spawns.set(spawn.id, merged);
   }
 
   /** Returns the Claude task ID for a tracked sub-agent or background-shell spawn, if known. */
@@ -66,11 +96,12 @@ export class ClaudeBackgroundWork {
   ): ReadonlyArray<LiveSdkEvent> {
     const raw = frame as unknown as UnknownRecord;
     if (frame.type === 'assistant') {
-      this.observeToolCalls(frame.message.content, frame.parent_tool_use_id ?? null);
-      return [];
+      const parentToolUseId = frame.parent_tool_use_id ?? null;
+      this.observeToolCalls(frame.message.content, parentToolUseId);
+      return this.observeSubagentModel(parentToolUseId, frame.message);
     }
     if (frame.type === 'user') {
-      return this.observeToolResults(raw);
+      return this.observeToolResults(raw, nowMs);
     }
     if (frame.type !== 'system') return [];
 
@@ -85,20 +116,39 @@ export class ClaudeBackgroundWork {
         taskType === 'local_agent' || taskType === 'local_bash' || taskType === 'shell';
       if (!isTracked || taskId === undefined || toolUseId === undefined) return [];
       this.taskIdBySpawnId.set(toolUseId, taskId);
-      if (this.spawns.has(toolUseId)) return [];
+      const existing = this.spawns.get(toolUseId);
+      if (existing !== undefined) {
+        const taskSubtitle = asString(raw['subagent_type']);
+        const taskPrompt = asString(raw['prompt']);
+        const nextSubtitle = existing.subtitle ?? taskSubtitle ?? null;
+        const nextPrompt =
+          existing.prompt !== undefined && existing.prompt !== null ? existing.prompt : taskPrompt;
+        const changed = nextSubtitle !== existing.subtitle || nextPrompt !== existing.prompt;
+        if (!changed) return [];
+        const updated: SpawnRecord = {
+          ...existing,
+          subtitle: nextSubtitle,
+          ...(nextPrompt !== undefined ? { prompt: nextPrompt } : {}),
+        };
+        this.spawns.set(toolUseId, updated);
+        return [{ _tag: 'SpawnUpserted', spawn: updated }];
+      }
       const kind = taskType === 'local_bash' || taskType === 'shell' ? 'shell' : 'subagent';
+      const subtitle = asString(raw['subagent_type']) ?? null;
+      const prompt = asString(raw['prompt']);
       const spawn: SpawnRecord = {
         id: toolUseId,
         kind,
         title:
           asString(raw['description']) ?? (kind === 'shell' ? 'Background shell' : 'Sub-agent'),
-        subtitle: null,
+        subtitle,
         status: 'running',
         parentToolUseId: null,
         startedAt: nowMs,
         endedAt: null,
         canReply: false,
         canStop: true,
+        ...(prompt !== undefined ? { prompt } : {}),
       };
       this.spawns.set(toolUseId, spawn);
       return [{ _tag: 'SpawnUpserted', spawn }];
@@ -151,7 +201,21 @@ export class ClaudeBackgroundWork {
     }
   }
 
-  private observeToolResults(raw: UnknownRecord): ReadonlyArray<LiveSdkEvent> {
+  private observeSubagentModel(
+    parentToolUseId: string | null,
+    message: unknown,
+  ): ReadonlyArray<LiveSdkEvent> {
+    if (parentToolUseId === null || !isRecord(message)) return [];
+    const existing = this.spawns.get(parentToolUseId);
+    if (existing === undefined || existing.kind !== 'subagent') return [];
+    const model = asString(message['model']);
+    if (model === undefined || existing.model === model) return [];
+    const updated: SpawnRecord = { ...existing, model };
+    this.spawns.set(parentToolUseId, updated);
+    return [{ _tag: 'SpawnUpserted', spawn: updated }];
+  }
+
+  private observeToolResults(raw: UnknownRecord, nowMs: number): ReadonlyArray<LiveSdkEvent> {
     const message = isRecord(raw['message']) ? raw['message'] : {};
     const results = blocksOf(message['content']).filter((block) => block['type'] === 'tool_result');
     // `tool_use_result` describes the frame's result only when the frame carries exactly one.
@@ -161,11 +225,48 @@ export class ClaudeBackgroundWork {
     for (const block of results) {
       const toolUseId = asString(block['tool_use_id']);
       if (toolUseId === undefined) continue;
-      if (this.spawns.get(toolUseId)?.kind === 'shell') {
+      const tracked = this.spawns.get(toolUseId);
+      if (tracked?.kind === 'shell') {
         const path =
           asString(structured?.['backgroundOutputPath']) ??
           outputPathInText.exec(blockText(block))?.[1];
         if (path !== undefined) this.shellByOutputPath.set(path, toolUseId);
+        continue;
+      }
+      if (tracked?.kind === 'subagent') {
+        const text = blockText(block);
+        const resolvedModel = asString(structured?.['resolvedModel']);
+        const resultPrompt = asString(structured?.['prompt']);
+        const isAsyncLaunch =
+          structured?.['status'] === 'async_launched' ||
+          structured?.['isAsync'] === true ||
+          isAsyncAgentLaunchText(text);
+
+        let updated = tracked;
+        if (resolvedModel !== undefined && updated.model !== resolvedModel) {
+          updated = { ...updated, model: resolvedModel };
+        }
+        if (
+          resultPrompt !== undefined &&
+          (updated.prompt === undefined || updated.prompt === null)
+        ) {
+          updated = { ...updated, prompt: resultPrompt };
+        }
+        if (!isAsyncLaunch && updated.status === 'running') {
+          const isError =
+            block['is_error'] === true ||
+            structured?.['status'] === 'error' ||
+            structured?.['status'] === 'failed';
+          updated = {
+            ...updated,
+            status: isError ? 'failed' : 'completed',
+            endedAt: nowMs,
+          };
+        }
+        if (updated !== tracked) {
+          this.spawns.set(toolUseId, updated);
+          events.push({ _tag: 'SpawnUpserted', spawn: updated });
+        }
         continue;
       }
       const shellId = this.shellByRead.get(toolUseId);

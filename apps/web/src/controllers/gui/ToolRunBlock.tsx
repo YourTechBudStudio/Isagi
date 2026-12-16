@@ -250,7 +250,15 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
                       <span className={active ? 'shimmer' : ''}>
                         {toolCategoryLabels[category][active ? 0 : 1]}
                       </span>
-                      <span className={`odo ${active ? 'active' : ''}`}>
+                      <span
+                        className={[
+                          'odo',
+                          category === 'skill' ? 'skill' : null,
+                          active ? 'active' : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
                         <span className="odo-win">
                           <span
                             className="odo-strip"

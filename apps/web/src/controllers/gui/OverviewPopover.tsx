@@ -1,7 +1,7 @@
 import { Layers } from 'lucide-react';
 import { useState } from 'react';
 
-import type { SpawnKindWire, SpawnRecordWire } from '@isagi/shared/contracts';
+import type { ModelCapabilityWire, SpawnKindWire, SpawnRecordWire } from '@isagi/shared/contracts';
 
 import { activityCopy as copy } from '../../copy/index.js';
 import { runningCount, spawnGroups } from '../../lib/chat/activity.js';
@@ -16,12 +16,14 @@ export function OverviewPopover({
   open,
   spawns,
   activeId,
+  models,
   onToggle,
   onOpenSpawn,
 }: {
   readonly open: boolean;
   readonly spawns: readonly SpawnRecordWire[];
   readonly activeId: string | null;
+  readonly models?: readonly ModelCapabilityWire[] | undefined;
   readonly onToggle: (open: boolean) => void;
   readonly onOpenSpawn: (spawnId: string) => void;
 }) {
@@ -95,10 +97,14 @@ export function OverviewPopover({
                         <span className="ov-row-ic">{spawnKindIcon[spawn.kind]}</span>
                         <span className="ov-row-meta">
                           <span className="ov-row-title">{spawn.title}</span>
-                          <span className="ov-row-sub">{spawnStatusLine(spawn)}</span>
+                          <span className="ov-row-sub">{spawnStatusLine(spawn, models)}</span>
                         </span>
                         <span
                           className={`ov-state-dot ${spawn.status === 'running' ? 'run' : ''}`}
+                          data-state={spawn.status}
+                          role="img"
+                          aria-label={copy.status[spawn.status]}
+                          title={copy.status[spawn.status]}
                         />
                       </button>
                     ))}

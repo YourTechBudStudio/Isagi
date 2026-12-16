@@ -37,6 +37,10 @@ export const blockText = (block: UnknownRecord): string => {
 const notifiedExitCode = /exit code (-?\d+)/i;
 const trailerExitCode = /\[exited with code (-?\d+)\]\s*$/;
 
+/** True when an `Agent` tool_result text reports an async/background launch rather than completion. */
+export const isAsyncAgentLaunchText = (text: string): boolean =>
+  text.trimStart().startsWith('Async agent launched successfully');
+
 /** Maps a Claude `task_notification` status plus optional summary/output tail to a terminal spawn status. */
 export function settledTaskStatus(
   rawStatus: unknown,

@@ -415,6 +415,7 @@ export function GuiController({
                   open={activity.overviewOpen}
                   spawns={chatSession.spawns}
                   activeId={activity.activeSpawn?.id ?? null}
+                  models={chatSession.capabilities.models}
                   onToggle={activity.setOverviewOpen}
                   onOpenSpawn={activity.openSpawn}
                 />
@@ -439,6 +440,7 @@ export function GuiController({
                         <SpawnRow
                           spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}
                           selected={activity.activeSpawn?.id === spawnId}
+                          models={chatSession.capabilities.models}
                           onOpen={activity.openSpawn}
                         />
                       )}
