@@ -55,7 +55,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 20px 20px;
+  padding: 14px 20px 28px;
   -webkit-mask-image: linear-gradient(
     to bottom,
     black 0%,
@@ -4130,6 +4130,32 @@
 .gui-pane .wf-back:hover {
   text-decoration: underline;
 }
+.gui-pane .shell-cmd {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 36%, var(--color-canvas));
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--color-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gui-pane .shell-cmd-prompt {
+  color: var(--color-fg-subtle);
+  user-select: none;
+}
+
+.gui-pane .shell-empty {
+  padding: 4px 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+}
+
 .gui-pane .shell-log {
   margin: 0;
   padding: 12px;
@@ -4143,6 +4169,7 @@
   white-space: pre-wrap;
 }
 
+:root[data-theme='light'] .gui-pane .shell-cmd,
 :root[data-theme='light'] .gui-pane .shell-log {
   background: color-mix(in srgb, var(--color-canvas) 62%, var(--color-elevated));
 }
@@ -5011,17 +5038,21 @@
 }
 
 .gui-pane .msg-meta {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
   height: 18px;
-  margin-top: 2px;
   padding-right: 2px;
   font-family: var(--font-sans);
   font-size: 11.5px;
   color: var(--color-fg-subtle);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--duration-micro) var(--ease-expo);
   user-select: none;
 }
@@ -5031,6 +5062,7 @@
 .gui-pane .reply-wrap:hover .msg-meta,
 .gui-pane .reply-wrap:focus-within .msg-meta {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .gui-pane .user-band-wrap.is-rewind-target .msg-meta {

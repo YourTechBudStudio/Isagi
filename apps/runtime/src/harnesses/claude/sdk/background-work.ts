@@ -80,6 +80,7 @@ export class ClaudeBackgroundWork {
     const model = spawn.model ?? existing.model;
     const effort = spawn.effort ?? existing.effort;
     const prompt = spawn.prompt ?? existing.prompt;
+    const command = spawn.command ?? existing.command;
     const outputTail = spawn.outputTail ?? existing.outputTail;
     const entries = spawn.entries ?? existing.entries;
     const merged: SpawnRecord = {
@@ -93,6 +94,7 @@ export class ClaudeBackgroundWork {
       ...(model !== undefined && model !== null ? { model } : {}),
       ...(effort !== undefined && effort !== null ? { effort } : {}),
       ...(prompt !== undefined && prompt !== null ? { prompt } : {}),
+      ...(command !== undefined && command !== null ? { command } : {}),
       ...(outputTail !== undefined ? { outputTail } : {}),
       ...(entries !== undefined ? { entries } : {}),
     };
@@ -133,7 +135,8 @@ export class ClaudeBackgroundWork {
       this.taskIdBySpawnId.set(toolUseId, taskId);
       const existing = this.spawns.get(toolUseId);
       if (existing !== undefined) {
-        const taskSubtitle = asString(raw['subagent_type']);
+        const taskSubtitle =
+          existing.kind === 'subagent' ? asString(raw['subagent_type']) : undefined;
         const taskPrompt = asString(raw['prompt']);
         const nextSubtitle = existing.subtitle ?? taskSubtitle ?? null;
         const nextPrompt =
@@ -149,7 +152,7 @@ export class ClaudeBackgroundWork {
         return [{ _tag: 'SpawnUpserted', spawn: updated }];
       }
       const kind = taskKind;
-      const subtitle = asString(raw['subagent_type']) ?? null;
+      const subtitle = kind === 'subagent' ? (asString(raw['subagent_type']) ?? null) : null;
       const prompt = asString(raw['prompt']);
       const spawn: SpawnRecord = {
         id: toolUseId,
