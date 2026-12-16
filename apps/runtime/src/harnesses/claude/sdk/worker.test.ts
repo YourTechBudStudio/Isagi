@@ -165,6 +165,7 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
             cwd: '/tmp',
             executable: '/usr/local/bin/claude',
             queryFn,
+            readNativeLastUsed: () => ({ settingsModelEfforts: {} }),
           });
 
           const events: LiveSdkSourceEvent[] = [];
@@ -287,6 +288,7 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
             cwd: '/tmp',
             executable: '/usr/local/bin/claude',
             queryFn,
+            readNativeLastUsed: () => ({ settingsModelEfforts: {} }),
           });
 
           yield* source.handshake;
@@ -415,6 +417,7 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
             cwd: '/tmp',
             executable: '/usr/local/bin/claude',
             queryFn,
+            readNativeLastUsed: () => ({ settingsModelEfforts: {} }),
           });
 
           const failure = yield* Effect.flip(source.discoverSkills);

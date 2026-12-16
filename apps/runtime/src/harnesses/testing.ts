@@ -24,6 +24,7 @@ import {
   type LiveSdkSourceCommand,
   type SessionSettings,
 } from './drivers/sdk/index.js';
+import { LastUsedHarnessSettings } from './last-used-settings.js';
 import { HarnessLaunchers } from './launchers.js';
 import { AgentSessionArtifacts } from './ledger.js';
 import { nativeRef, nativeValue } from './native-ref.js';
@@ -134,7 +135,12 @@ export function harnessLaunchersTestLayer(
 ): Layer.Layer<HarnessLaunchers> {
   const directory = Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot));
   return HarnessLaunchers.layerNoDeps.pipe(
-    Layer.provide([AgentSessionArtifacts.layer.pipe(Layer.provide(directory)), events, directory]),
+    Layer.provide([
+      AgentSessionArtifacts.layer.pipe(Layer.provide(directory)),
+      events,
+      directory,
+      LastUsedHarnessSettings.inMemoryLayer,
+    ]),
     // A test data root that cannot take the generated hook files is a broken test, not a case.
     Layer.orDie,
   );

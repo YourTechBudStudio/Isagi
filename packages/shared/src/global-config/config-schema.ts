@@ -48,7 +48,7 @@ export const runtimeHarnessPolicyEntrySchema = Schema.Struct({
   }),
   approvalMode: Schema.optional(approvalModeIdSchema).annotate({
     description:
-      'Starting approval mode for new GUI panes of this harness: ask, auto-edit, auto, or bypass. Omitted uses the harness default. Does not affect terminal panes. Applied live to new panes.',
+      'Starting approval mode for new GUI panes of this harness: ask, auto-edit, auto, or bypass. When set, forces that mode over any last-used mode. Omitted uses the last-used mode across sessions before falling back to the harness default. Does not affect terminal panes. Applied live to new panes.',
   }),
 });
 
