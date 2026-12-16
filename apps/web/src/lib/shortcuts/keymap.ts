@@ -52,6 +52,42 @@ export const appKeymap = {
     phase: 'bubble',
     when: (event) => !event.defaultPrevented && !event.isComposing,
   },
+  // Bubble so local Escape-to-dismiss overlays and `interrupt-active-chat` run first; the GUI
+  // rewind hook owns the editable-target check (composer allowed, other inputs yield) and
+  // double-Esc timing when idle.
+  'rewind-active-chat': {
+    chord: 'Escape',
+    phase: 'bubble',
+    when: (event) => !event.defaultPrevented && !event.isComposing,
+  },
+  // Capture while the rewind strip is active so arrow stepping and Enter confirm before the
+  // composer textarea can move its caret or send the draft; bindings only enable while rewind
+  // is active inside the focused pane and yield to unrelated editable inputs.
+  'rewind-step-prev': {
+    chord: 'ArrowUp',
+    phase: 'capture',
+    when: (event) => !event.defaultPrevented && !event.isComposing,
+  },
+  'rewind-step-prev-left': {
+    chord: 'ArrowLeft',
+    phase: 'capture',
+    when: (event) => !event.defaultPrevented && !event.isComposing,
+  },
+  'rewind-step-next': {
+    chord: 'ArrowDown',
+    phase: 'capture',
+    when: (event) => !event.defaultPrevented && !event.isComposing,
+  },
+  'rewind-step-next-right': {
+    chord: 'ArrowRight',
+    phase: 'capture',
+    when: (event) => !event.defaultPrevented && !event.isComposing,
+  },
+  'rewind-confirm': {
+    chord: 'Enter',
+    phase: 'capture',
+    when: (event) => !event.defaultPrevented && !event.isComposing && !event.shiftKey,
+  },
 } as const satisfies Keymap;
 
 export type AppShortcutId = keyof typeof appKeymap;

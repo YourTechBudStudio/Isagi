@@ -7,7 +7,15 @@
  * text. A relaunched session (after a controller switch or a runtime restart) re-places the lines
  * of its native session against the restored history. Pure except for the two file helpers.
  */
-import { appendFileSync, readFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname } from 'node:path';
 
 import { Schema } from 'effect';
 
@@ -96,6 +104,44 @@ export function anchorKeyAt(history: readonly LiveSdkEntry[], anchor: number): M
 }
 
 /**
+ * Stateful anchor locator shared by both `restoreTranscriptMarks` and
+ * `rewriteTranscriptMarksAfterRewind` so disk retention and live/load restore agree identically
+ * on which tool calls and prompts survive.
+ */
+function makeAnchorLocator(history: readonly LiveSdkEntry[]) {
+  let promptCursor = 0;
+  return (key: MarkerAnchorKey): number | null => {
+    switch (key.at) {
+      case 'start':
+        return -1;
+      case 'tool': {
+        const tag = key.phase === 'call' ? 'toolCall' : 'toolResult';
+        const index = history.findIndex(
+          (entry) =>
+            entry._tag === tag &&
+            entry.parentToolUseId === null &&
+            entry.toolUseId === key.toolUseId,
+        );
+        return index < 0 ? null : index;
+      }
+      case 'prompt': {
+        for (let index = promptCursor; index < history.length; index += 1) {
+          const entry = history[index]!;
+          if (
+            isMainPrompt(entry) &&
+            (entry.text.includes(key.text) || promptKey(entry.text).includes(key.text))
+          ) {
+            promptCursor = index;
+            return index;
+          }
+        }
+        return null;
+      }
+    }
+  };
+}
+
+/**
  * Re-applies a native session's marks to its restored history: prompt tags go back onto their
  * prompts and the other marks become markers. A prompt key matches the next prompt (from the last
  * prompt matched) whose text holds it, a tool key the entry with its id; a mark whose entry is
@@ -107,35 +153,8 @@ export function restoreTranscriptMarks(
 ): { readonly history: readonly LiveSdkEntry[]; readonly markers: readonly TranscriptMarker[] } {
   const restored = [...history];
   const markers: TranscriptMarker[] = [];
-  let promptCursor = 0;
+  const locate = makeAnchorLocator(restored);
   let lastAnchor = 0;
-
-  const locate = (key: MarkerAnchorKey): number | null => {
-    switch (key.at) {
-      case 'start':
-        return -1;
-      case 'tool': {
-        const tag = key.phase === 'call' ? 'toolCall' : 'toolResult';
-        const index = restored.findIndex(
-          (entry) =>
-            entry._tag === tag &&
-            entry.parentToolUseId === null &&
-            entry.toolUseId === key.toolUseId,
-        );
-        return index < 0 ? null : index;
-      }
-      case 'prompt': {
-        for (let index = promptCursor; index < restored.length; index += 1) {
-          const entry = restored[index]!;
-          if (isMainPrompt(entry) && entry.text.includes(key.text)) {
-            promptCursor = index;
-            return index;
-          }
-        }
-        return null;
-      }
-    }
-  };
 
   for (const line of lines) {
     const index = locate(line.after);
@@ -217,4 +236,70 @@ export function readTranscriptMarks(
 /** Appends one line (mode `0o600`). Throws on a filesystem failure; the caller logs it. */
 export function appendTranscriptMark(path: string, line: TranscriptMarkLine): void {
   appendFileSync(path, `${JSON.stringify(line)}\n`, { encoding: 'utf8', mode: 0o600 });
+}
+
+/**
+ * Rewrites `transcript-markers.jsonl` after an in-place rewind by keeping only original lines
+ * whose anchor key (`after`) still matches an entry in `keptHistory` using the same locator as
+ * `restoreTranscriptMarks` (preserving `promptTag`, `interactionResolved`, and `planApproved`
+ * lines for surviving turns, plus all lines of other native sessions or unknown schema versions).
+ * When `cleared` is true (e.g. turn-1 reset), drops all lines for `nativeSessionId`.
+ */
+export function rewriteTranscriptMarksAfterRewind(
+  path: string,
+  nativeSessionId: string,
+  keptHistory: readonly LiveSdkEntry[],
+  cleared: boolean,
+): void {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch {
+    return;
+  }
+
+  const locate = makeAnchorLocator(keptHistory);
+  const anchorSurvives = (after: MarkerAnchorKey): boolean => {
+    if (cleared) return false;
+    if (after.at === 'start') return keptHistory.length > 0;
+    return locate(after) !== null;
+  };
+
+  const keptLines: string[] = [];
+  for (const text of raw.split('\n')) {
+    if (text.trim() === '') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      keptLines.push(text);
+      continue;
+    }
+    const decoded = decodeLine(parsed);
+    if (decoded._tag !== 'Some') {
+      keptLines.push(text);
+      continue;
+    }
+    if (decoded.value.nativeSessionId !== nativeSessionId || anchorSurvives(decoded.value.after)) {
+      keptLines.push(JSON.stringify(decoded.value));
+    }
+  }
+
+  const payload = keptLines.join('\n');
+  const tmpPath = `${path}.tmp.${process.pid}.${Date.now()}`;
+  mkdirSync(dirname(path), { recursive: true });
+  try {
+    writeFileSync(tmpPath, payload.length > 0 ? `${payload}\n` : '', {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    renameSync(tmpPath, path);
+  } catch (error) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort cleanup of temp file.
+    }
+    throw error;
+  }
 }

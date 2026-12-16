@@ -147,11 +147,13 @@ describe('TranscriptRow status and checklist rendering', () => {
         item={{
           kind: 'user',
           key: 'u-1',
+          promptId: 'u-1',
           text: 'Fix src/**/*.ts and __init__.py\n\n- Check **edge cases**\n- Escape <script>alert(1)</script>',
           skills: ['/review'],
           attachments: [],
           delivery: 'steer',
           skippedPrompt: false,
+          createdAt: null,
         }}
         session={sessionStub}
         harness="antigravity"
@@ -169,6 +171,36 @@ describe('TranscriptRow status and checklist rendering', () => {
     );
     assert.doesNotMatch(markup, /<strong>/);
     assert.doesNotMatch(markup, /<script>/);
+    // Steered prompts still expose Copy but never Edit from here.
+    assert.match(markup, /aria-label="Copy message"/);
+    assert.doesNotMatch(markup, /aria-label="Edit from here"/);
+  });
+
+  test('renders Edit from here only on eligible turn-opening user prompts when rewind is enabled', () => {
+    const markup = renderToStaticMarkup(
+      <TranscriptRow
+        item={{
+          kind: 'user',
+          key: 'u-2',
+          promptId: 'p-2',
+          text: 'Rewindable turn',
+          skills: [],
+          attachments: [],
+          delivery: 'send',
+          skippedPrompt: false,
+          createdAt: Date.now(),
+        }}
+        session={sessionStub}
+        harness="claude"
+        harnessName="Claude Code"
+        renderSpawn={undefined}
+        canRewind
+        onRewindSelect={() => undefined}
+      />,
+    );
+    assert.match(markup, /aria-label="Edit from here"/);
+    assert.match(markup, /aria-label="Copy message"/);
+    assert.match(markup, /class="msg-time"/);
   });
 });
 

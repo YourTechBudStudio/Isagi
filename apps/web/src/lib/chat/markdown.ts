@@ -30,6 +30,8 @@ import MarkdownIt from 'markdown-it';
 
 import type { ToolResultDetailWire } from '@isagi/shared/contracts';
 
+import { chatMessageActionsCopy } from '../../copy/chat.js';
+
 // A small, common set keeps the bundle lean; anything else renders escaped and unhighlighted.
 const languages = {
   bash,
@@ -131,23 +133,50 @@ markdown.renderer.rules.link_close = (tokens, index, options, _env, self) => {
 // A wide table scrolls inside its own frame instead of widening the reply.
 markdown.renderer.rules.table_open = () => '<div class="md-table"><table>\n';
 markdown.renderer.rules.table_close = () => '</table></div>\n';
+const CODE_COPY_ICON_SVG =
+  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-.5a1.5 1.5 0 0 1-1.5-1.5V3a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
+const CODE_CHECK_ICON_SVG =
+  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
+
+function codeHeadHtml(language: string): string {
+  const label = language === '' ? '<span></span>' : `<span>${escapeHtml(language)}</span>`;
+  const copyLabel = escapeHtml(chatMessageActionsCopy.copyCode);
+  return `<div class="code-head">${label}<button type="button" class="ghost-icon-btn code-copy-btn" data-code-copy="true" title="${copyLabel}" aria-label="${copyLabel}"><span class="code-copy-icon">${CODE_COPY_ICON_SVG}</span><span class="code-check-icon">${CODE_CHECK_ICON_SVG}</span></button></div>`;
+}
+
 markdown.renderer.rules.fence = (tokens, index) => {
   const token = tokens[index];
   if (token === undefined) return '';
   const language = fenceLanguage(token.info);
-  const head =
-    language === '' ? '' : `<div class="code-head"><span>${escapeHtml(language)}</span></div>`;
-  return `<div class="code-block">${head}<pre><code class="hljs">${highlightCode(token.content, language)}</code></pre></div>`;
+  return `<div class="code-block">${codeHeadHtml(language)}<pre><code class="hljs">${highlightCode(token.content, language)}</code></pre></div>`;
 };
 markdown.renderer.rules.code_block = (tokens, index) => {
   const token = tokens[index];
   return token === undefined
     ? ''
-    : `<div class="code-block"><pre><code>${escapeHtml(token.content)}</code></pre></div>`;
+    : `<div class="code-block">${codeHeadHtml('')}<pre><code>${escapeHtml(token.content)}</code></pre></div>`;
 };
 /** Safe HTML for one reply (or one block of a streaming reply). */
 export function renderMarkdown(source: string): string {
   return markdown.render(source);
+}
+
+/** Shared delegated click handler for the subtle copy button inside `.code-block` headers. */
+export function handleMarkdownCodeCopyClick(event: { readonly target: EventTarget | null }): void {
+  const target =
+    event.target instanceof Element ? event.target.closest('[data-code-copy="true"]') : null;
+  if (!(target instanceof HTMLButtonElement)) return;
+  const code = target.closest('.code-block')?.querySelector('pre code')?.textContent ?? '';
+  const write = navigator.clipboard?.writeText(code);
+  if (!write) return;
+  void write
+    .then(() => {
+      target.dataset.copied = 'true';
+      window.setTimeout(() => {
+        delete target.dataset.copied;
+      }, 1200);
+    })
+    .catch(() => undefined);
 }
 
 // One-line labels (a plan's title) take code spans, emphasis and escapes, never links or blocks, so

@@ -412,6 +412,8 @@ export interface SessionFolder {
   readonly chosenSettingsPath: string;
   /** The GUI transcript's markers and prompt tags, re-placed when the session is resumed. */
   readonly transcriptMarksPath: string;
+  /** Optional durable rewind point when an in-place rewind awaits the next prompt. */
+  readonly rewindStatePath: string;
 }
 
 export function sessionFolder(directory: string): SessionFolder {
@@ -423,6 +425,7 @@ export function sessionFolder(directory: string): SessionFolder {
     approvedPlanPath: join(directory, 'approved-plan.json'),
     chosenSettingsPath: join(directory, 'gui-settings.json'),
     transcriptMarksPath: join(directory, 'transcript-markers.jsonl'),
+    rewindStatePath: join(directory, 'rewind-point.json'),
   };
 }
 

@@ -7,7 +7,7 @@ export {
   type ClassifyToolCallInput,
   type ExtractToolResultDetailInput,
 } from './classifier.js';
-export { ResumableSessionsUnavailableError } from './contract.js';
+export { ResumableSessionsUnavailableError, RewindRefusedError } from './contract.js';
 export type {
   ApprovalModeCapability,
   ApprovalOption,
@@ -41,6 +41,13 @@ export type {
   ResumableSessionSummary,
   ResumableSessionsUnavailable,
   ResumableSessionsUnavailableReason,
+  RewindCapability,
+  RewindFilesPreview,
+  RewindPreview,
+  RewindRefusalReason,
+  RewindSessionInput,
+  RewindSessionResult,
+  RewindSourceResult,
   SdkDriver,
   SdkHandshakeResult,
   SdkSessionContext,

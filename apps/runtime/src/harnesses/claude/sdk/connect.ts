@@ -14,6 +14,7 @@ import type {
   PermissionMode,
   PermissionResult,
   PermissionUpdate,
+  RewindFilesResult,
   SDKControlGetContextUsageResponse,
   SDKMessage,
   SDKUserMessage,
@@ -54,6 +55,10 @@ export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
   readonly getContextUsage?: (opts?: {
     readonly detail?: 'summary' | 'full';
   }) => Promise<SDKControlGetContextUsageResponse>;
+  readonly rewindFiles?: (
+    userMessageId: string,
+    options?: { readonly dryRun?: boolean },
+  ) => Promise<RewindFilesResult>;
 }
 
 /** What the adapter needs of the SDK's `query`: frames, control methods, and a way to close it. */
@@ -79,6 +84,8 @@ export interface WorkerConnection {
   readonly cwd: string;
   /** The session to continue; `undefined`: a new session, whose ID Claude Code chooses. */
   readonly resume: string | undefined;
+  /** Optional chain-entry UUID to resume up to and including (used by in-place rewind). */
+  readonly resumeSessionAt?: string | undefined;
 }
 
 /**
@@ -146,8 +153,10 @@ export const queryOptions = (options: ConnectOptions, worker: WorkerConnection):
   cwd: worker.cwd,
   pathToClaudeCodeExecutable: options.executable,
   ...(worker.resume === undefined ? {} : { resume: worker.resume }),
+  ...(worker.resumeSessionAt === undefined ? {} : { resumeSessionAt: worker.resumeSessionAt }),
   ...(options.permissionMode !== undefined ? { permissionMode: options.permissionMode } : {}),
   allowDangerouslySkipPermissions: true,
+  enableFileCheckpointing: true,
   includePartialMessages: true,
   settingSources: ['user', 'project', 'local'],
   disallowedTools: [],
@@ -419,11 +428,14 @@ export const runTracker = (
   Stream.callback<LiveSdkSourceEvent, ToolFault>((events) =>
     Effect.gen(function* () {
       const inputs = yield* Queue.unbounded<
-        TrackerInput | { readonly _tag: 'Ended'; readonly fault: ToolFault }
+        | TrackerInput
+        | { readonly _tag: 'Completed' }
+        | { readonly _tag: 'Ended'; readonly fault: ToolFault }
       >();
       const timer = yield* FiberHandle.make<void, never>();
       yield* frames.pipe(
         Stream.runForEach((frame) => Queue.offer(inputs, { _tag: 'Frame', frame })),
+        Effect.andThen(Queue.offer(inputs, { _tag: 'Completed' })),
         Effect.catch((fault) => Queue.offer(inputs, { _tag: 'Ended', fault })),
         Effect.forkScoped,
       );
@@ -431,6 +443,7 @@ export const runTracker = (
       const loop = (state: TurnState): Effect.Effect<void> =>
         Effect.gen(function* () {
           const input = yield* Queue.take(inputs);
+          if (input._tag === 'Completed') return yield* Queue.end(events);
           if (input._tag === 'Ended') return yield* Queue.fail(events, input.fault);
           const [next, outputs] = step(state, input, {
             ...(hooks?.toolMeta ? { toolMeta: hooks.toolMeta } : {}),

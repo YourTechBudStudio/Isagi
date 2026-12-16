@@ -103,6 +103,7 @@ describe('transcriptItems', () => {
       key: 'streaming',
       text: 'Here',
       streaming: true,
+      createdAt: null,
     });
   });
 

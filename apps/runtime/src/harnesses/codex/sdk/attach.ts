@@ -74,23 +74,28 @@ export interface AttachedCodexThread {
   readonly spawns: ReadonlyArray<SpawnRecord>;
 }
 
+export const readCodexThreadHistory = (rpc: Rpc, sessionId: string) =>
+  Effect.gen(function* () {
+    const threads = new Map<string, ReadonlyArray<Item>>();
+    const turnIdsByItemId = new Map<string, string>();
+    const toRead = [sessionId];
+    while (toRead.length > 0) {
+      const threadId = toRead.shift()!;
+      if (threads.has(threadId)) continue;
+      const items = yield* threadItems(rpc, threadId, turnIdsByItemId);
+      threads.set(threadId, items);
+      toRead.push(...items.flatMap(spawnedThreads));
+    }
+    return historyWithSpawns(sessionId, threads, turnIdsByItemId);
+  });
+
 export const attachWith =
   (open: OpenTransport) =>
   (sessionId: string): Effect.Effect<AttachedCodexThread, WorkerSetupError> =>
     readThread(open, sessionId, (rpc) =>
       Effect.gen(function* () {
         const thread = yield* threadRecord(rpc, sessionId);
-        const threads = new Map<string, ReadonlyArray<Item>>();
-        const turnIdsByItemId = new Map<string, string>();
-        const toRead = [sessionId];
-        while (toRead.length > 0) {
-          const threadId = toRead.shift()!;
-          if (threads.has(threadId)) continue;
-          const items = yield* threadItems(rpc, threadId, turnIdsByItemId);
-          threads.set(threadId, items);
-          toRead.push(...items.flatMap(spawnedThreads));
-        }
-        const { history, spawns } = historyWithSpawns(sessionId, threads, turnIdsByItemId);
+        const { history, spawns } = yield* readCodexThreadHistory(rpc, sessionId);
         return {
           cwd: thread.cwd,
           model: thread.model ?? undefined,

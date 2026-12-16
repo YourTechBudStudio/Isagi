@@ -76,11 +76,15 @@ import {
   type ListResumableGuiSessionsOutput,
   type OpenGuiSessionInput,
   type OpenGuiSessionOutput,
+  type PreviewGuiRewindInput,
+  type PreviewGuiRewindOutput,
   type ResetGuiSessionInput,
   type QuotasSnapshotOutput,
   type RefreshQuotasInput,
   type ResumeGuiSessionInput,
   type ResumeGuiSessionOutput,
+  type RewindGuiSessionInput,
+  type RewindGuiSessionOutput,
   type SendGuiMessageInput,
   type SendGuiMessageOutput,
   type UpdateGuiSettingsInput,
@@ -587,6 +591,17 @@ export interface RuntimeApiShape {
   readonly interruptGuiSession: (
     agentSessionId: number,
   ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.interrupt>>;
+  readonly previewGuiRewind: (
+    agentSessionId: number,
+    input: PreviewGuiRewindInput,
+  ) => Effect.Effect<
+    PreviewGuiRewindOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.previewRewind>
+  >;
+  readonly rewindGuiSession: (
+    agentSessionId: number,
+    input: RewindGuiSessionInput,
+  ) => Effect.Effect<RewindGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.rewind>>;
   readonly respondGuiInteraction: (
     agentSessionId: number,
     requestId: string,
@@ -855,6 +870,10 @@ export function makeRuntimeApi(
       request(apiEndpoints.gui.send, { agentSessionId }, input),
     interruptGuiSession: (agentSessionId) =>
       request(apiEndpoints.gui.interrupt, { agentSessionId }),
+    previewGuiRewind: (agentSessionId, input) =>
+      request(apiEndpoints.gui.previewRewind, { agentSessionId }, input),
+    rewindGuiSession: (agentSessionId, input) =>
+      request(apiEndpoints.gui.rewind, { agentSessionId }, input),
     respondGuiInteraction: (agentSessionId, requestId, response) =>
       request(apiEndpoints.gui.respond, { agentSessionId, requestId }, response),
     updateGuiSettings: (agentSessionId, input) =>
