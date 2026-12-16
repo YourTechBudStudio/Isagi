@@ -60,6 +60,7 @@ import { useGuiActivity } from './gui/useGuiActivity.js';
 import { useGuiRewind } from './gui/useGuiRewind.js';
 import { useGuiSession } from './gui/useGuiSession.js';
 import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
+import { useStickToBottom } from './gui/useStickToBottom.js';
 
 export type GuiAgentSession = AgentSessionMetadata & {
   readonly interaction: Extract<AgentSessionMetadata['interaction'], { readonly mode: 'gui' }>;
@@ -99,22 +100,6 @@ function usePaneWidth(element: React.RefObject<HTMLElement | null>): number | nu
     return () => observer.disconnect();
   }, [element]);
   return width;
-}
-
-/** Keeps the transcript pinned to the bottom while new content arrives, unless the user scrolled up. */
-function useStickToBottom(revision: number, outboxLength: number) {
-  const scroll = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
-  const onScroll = useCallback(() => {
-    const node = scroll.current;
-    if (!node) return;
-    pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-  }, []);
-  useLayoutEffect(() => {
-    const node = scroll.current;
-    if (node && pinned.current) node.scrollTop = node.scrollHeight;
-  }, [revision, outboxLength]);
-  return { scroll, onScroll };
 }
 
 /** True when the user has an active non-collapsed text selection inside `shell`. */

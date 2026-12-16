@@ -46,6 +46,7 @@ import { useThreadActivity } from './thread-activity.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
 import { isRewindEligibleUserItem } from './useGuiRewind.js';
+import { useStreamingReveal } from './useStreamingReveal.js';
 
 export interface TranscriptStreamProps {
   readonly state: ChatState;
@@ -477,26 +478,17 @@ export function ThinkingLine({
 }
 
 /** One markdown block, rendered once per change of its own source. */
-const MarkdownBlock = memo(function MarkdownBlock({
-  source,
-  sweep,
-}: {
-  readonly source: string;
-  readonly sweep: boolean;
-}) {
+const MarkdownBlock = memo(function MarkdownBlock({ source }: { readonly source: string }) {
   // Safe by construction: markdown-it runs with `html: false` and a link validator (see markdown.ts).
   const html = useMemo(() => renderMarkdown(source), [source]);
-  return (
-    <div
-      className={sweep ? 'md-block sweep-line' : 'md-block'}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  );
+  return <div className="md-block" dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
 /**
- * An agent reply. While it streams, each top-level block mounts once and sweeps in; only the last
- * block keeps re-rendering as text arrives. A finalized reply renders still.
+ * An agent reply. While it streams, each top-level block mounts once and only the last block
+ * re-parses as text arrives; visual lines cascade in left-to-right behind a 5-line buffer with
+ * bounded catch-up so large replies finish promptly. Status dot and metadata reflect `streaming`
+ * directly so settled replies are immediately actionable. A restored reply renders still.
  */
 function Reply({
   text,
@@ -508,6 +500,7 @@ function Reply({
   readonly createdAt?: number | null;
 }) {
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
+  const { clipRef, mdRef } = useStreamingReveal(blocks, streaming);
   const onClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
     handleMarkdownCodeCopyClick(event);
   }, []);
@@ -515,10 +508,12 @@ function Reply({
     <div className="reply-wrap" onClick={onClick}>
       <div className="gutter">
         <span className={`g-dot ${streaming ? 'run' : ''}`}>⏺</span>
-        <div className="md">
-          {blocks.map((block, index) => (
-            <MarkdownBlock key={index} source={block} sweep={streaming} />
-          ))}
+        <div ref={clipRef} className="md-reveal-slot">
+          <div ref={mdRef} className="md">
+            {blocks.map((block, index) => (
+              <MarkdownBlock key={index} source={block} />
+            ))}
+          </div>
         </div>
       </div>
       {!streaming ? (

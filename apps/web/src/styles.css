@@ -597,18 +597,6 @@ body::after {
     transform: translateY(-10px);
   }
 }
-@keyframes chat-sweep-ltr {
-  0% {
-    -webkit-mask-position: 100% 0;
-    mask-position: 100% 0;
-    opacity: 0.25;
-  }
-  100% {
-    -webkit-mask-position: 0% 0;
-    mask-position: 0% 0;
-    opacity: 1;
-  }
-}
 @keyframes chat-ring-turn {
   from {
     transform: rotate(-90deg);

@@ -20,20 +20,8 @@
   color: transparent;
   animation: chat-shimmer 2s linear infinite;
 }
-.gui-pane .sweep-line {
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    black 0%,
-    black 38%,
-    transparent 64%,
-    transparent 100%
-  );
-  mask-image: linear-gradient(90deg, black 0%, black 38%, transparent 64%, transparent 100%);
-  -webkit-mask-size: 260% 100%;
-  mask-size: 260% 100%;
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-  animation: chat-sweep-ltr 480ms var(--ease-expo) both;
+.gui-pane .md-reveal-slot {
+  min-width: 0;
 }
 
 /* ── Chat Body ─────────────────────────────────────────────────────────── */

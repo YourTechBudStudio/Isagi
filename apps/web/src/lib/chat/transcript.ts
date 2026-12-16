@@ -241,6 +241,7 @@ function buildItems({
   });
 
   const seenToolUseIds = new Set<string>();
+  let replyOrdinal = 0;
   let group: OpenGroup | null = null;
   const closeGroup = (settled: boolean) => {
     if (group === null) return;
@@ -326,7 +327,7 @@ function buildItems({
         closeGroup(true);
         items.push({
           kind: 'reply',
-          key,
+          key: `reply-${replyOrdinal++}`,
           text: entry.text,
           streaming: false,
           createdAt: entry.createdAt ?? null,
@@ -402,7 +403,7 @@ function buildItems({
   if (streaming !== null) {
     items.push({
       kind: 'reply',
-      key: 'streaming',
+      key: `reply-${replyOrdinal++}`,
       text: streaming,
       streaming: true,
       createdAt: null,

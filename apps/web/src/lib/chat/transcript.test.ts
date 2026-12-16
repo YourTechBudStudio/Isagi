@@ -102,9 +102,20 @@ describe('transcriptItems', () => {
     assert.equal(groups(streaming)[0]?.settled, true);
     assert.deepEqual(transcriptItems(streaming).at(-1), {
       kind: 'reply',
-      key: 'streaming',
+      key: 'reply-0',
       text: 'Here',
       streaming: true,
+      createdAt: null,
+    });
+    const finalized = foldObservation(streaming, {
+      _tag: 'Entry',
+      entry: text('Here is the answer'),
+    });
+    assert.deepEqual(transcriptItems(finalized).at(-1), {
+      kind: 'reply',
+      key: 'reply-0',
+      text: 'Here is the answer',
+      streaming: false,
       createdAt: null,
     });
   });
