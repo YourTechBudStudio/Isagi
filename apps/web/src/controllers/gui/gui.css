@@ -953,6 +953,20 @@
   animation: chat-fc-worker-sweep 1.5s cubic-bezier(0.33, 0, 0.2, 1) both;
 }
 
+.gui-pane .skill-chips {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  padding-top: 1px;
+  pointer-events: none;
+  z-index: 1;
+}
+
 .gui-pane .skill-chip {
   display: inline-flex;
   align-items: center;
@@ -977,6 +991,7 @@
   opacity: 0.65;
   cursor: pointer;
   padding: 0;
+  pointer-events: auto;
 }
 
 .gui-pane .input-line {
@@ -996,19 +1011,20 @@
 }
 
 .gui-pane .prompt-field {
+  position: relative;
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
+  max-height: 110px;
+  overflow-y: auto;
+  scroll-padding-bottom: 4px;
 }
 
 .gui-pane .prompt-ta {
-  flex: 1 1 120px;
-  min-width: 80px;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
   min-height: 24px;
-  max-height: 110px;
+  overflow: hidden;
   resize: none;
   border: 0;
   outline: none;
@@ -1016,6 +1032,7 @@
   color: var(--color-fg);
   font-family: var(--font-mono);
   font-size: 12.5px;
+  /* Must stay in sync with PROMPT_LINE_HEIGHT in composer-logic.ts. */
   line-height: 24px;
   padding: 0;
 }

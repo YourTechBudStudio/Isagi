@@ -1545,4 +1545,69 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
       )
       .toEqual(['/Users/ada/Isagi/Markdown.tsx', 'Markdown.tsx', 'https://example.com/docs']);
   });
+
+  test('selected skills flow inline on the first line while multi-line text wraps below at full width', async ({
+    page,
+  }) => {
+    await open(page);
+    const textarea = composer(page);
+    await textarea.fill('/rev');
+    await expect(pane(page).locator('.slash-pop.open')).toBeVisible();
+    await textarea.press('Enter');
+
+    const chip = pane(page).locator('.skill-chip');
+    await expect(chip).toContainText('/review');
+
+    await textarea.fill('First line\nSecond line\nThird line');
+
+    const field = pane(page).locator('.prompt-field');
+    const [fieldBox, chevBox, chipBox, chipLayoutWidth, textareaBox, textIndent] =
+      await Promise.all([
+        field.boundingBox(),
+        pane(page).locator('.prompt-chev').boundingBox(),
+        chip.boundingBox(),
+        chip.evaluate((node) => (node as HTMLElement).offsetWidth),
+        textarea.boundingBox(),
+        textarea.evaluate((node) => Number.parseFloat(getComputedStyle(node).textIndent)),
+      ]);
+    expect(fieldBox).not.toBeNull();
+    expect(chevBox).not.toBeNull();
+    expect(chipBox).not.toBeNull();
+    expect(textareaBox).not.toBeNull();
+
+    // The skill chip shares the first line with the prompt chevron.
+    expect(Math.abs(chipBox!.y - chevBox!.y)).toBeLessThanOrEqual(4);
+    // The textarea starts on the same first line, spans the full prompt field width, and indents
+    // only the first line past the skill chip so lines 2+ wrap underneath it.
+    expect(Math.abs(textareaBox!.y - chipBox!.y)).toBeLessThanOrEqual(4);
+    expect(Math.abs(textareaBox!.x - fieldBox!.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(textareaBox!.width - fieldBox!.width)).toBeLessThanOrEqual(2);
+    expect(textIndent).toBe(chipLayoutWidth + 6);
+    // Three lines at 24px line-height = 72px (not pushed onto a fourth line below the chip).
+    expect(textareaBox!.height).toBeCloseTo(72, 0);
+
+    // When text exceeds the composer max-height and scrolls, the skill chip scrolls with line 1.
+    await textarea.fill('1\n2\n3\n4\n5\n6\n7\n8');
+    const chipTopBeforeScroll = (await chip.boundingBox())!.y;
+    const scrolled = await field.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+      return {
+        clientHeight: node.clientHeight,
+        scrollHeight: node.scrollHeight,
+        scrollTop: node.scrollTop,
+      };
+    });
+    expect(scrolled.clientHeight).toBeLessThanOrEqual(110);
+    expect(scrolled.scrollTop).toBeGreaterThan(0);
+    const chipTopAfterScroll = (await chip.boundingBox())!.y;
+    expect(chipTopAfterScroll).toBeLessThan(chipTopBeforeScroll - 20);
+
+    // Removing the skill resets the first-line indent back to zero.
+    await chip.locator('button').click({ force: true });
+    await expect(chip).toHaveCount(0);
+    const resetIndent = await textarea.evaluate((node) =>
+      Number.parseFloat(getComputedStyle(node).textIndent),
+    );
+    expect(resetIndent).toBe(0);
+  });
 });
