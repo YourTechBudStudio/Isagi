@@ -412,11 +412,24 @@ export const transcriptMarkerSchema = Schema.Union([
   }),
 ]);
 
+/**
+ * Optional per-kind breakdown of running background tasks published by harnesses that can
+ * distinguish them. Extensible: future harnesses may add new kinds while harnesses that do not
+ * distinguish omit `byKind` and publish only the total `count`.
+ */
+export const backgroundTaskBreakdownSchema = Schema.Struct({
+  shell: Schema.optional(nonNegativeInteger),
+  subagent: Schema.optional(nonNegativeInteger),
+  workflow: Schema.optional(nonNegativeInteger),
+});
+export type BackgroundTaskBreakdownWire = typeof backgroundTaskBreakdownSchema.Type;
+
 export const liveSdkSnapshotSchema = Schema.Struct({
   _tag: Schema.Literal('Snapshot'),
   sessionId: Schema.NullOr(Schema.String),
   busy: Schema.Boolean,
   backgroundTasks: nonNegativeInteger,
+  backgroundTasksByKind: Schema.optional(backgroundTaskBreakdownSchema),
   history: Schema.Array(liveSdkEntrySchema),
   capabilities: harnessCapabilitiesSchema,
   settings: sessionSettingsSchema,
@@ -438,7 +451,11 @@ export const liveSdkEventSchema = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal('Entry'), entry: liveSdkEntrySchema }),
   Schema.Struct({ _tag: Schema.Literal('Consumed'), ids: Schema.Array(Schema.String) }),
   Schema.Struct({ _tag: Schema.Literal('Settled') }),
-  Schema.Struct({ _tag: Schema.Literal('BackgroundTasks'), count: nonNegativeInteger }),
+  Schema.Struct({
+    _tag: Schema.Literal('BackgroundTasks'),
+    count: nonNegativeInteger,
+    byKind: Schema.optional(backgroundTaskBreakdownSchema),
+  }),
   Schema.Struct({ _tag: Schema.Literal('SessionStarted'), sessionId: Schema.String }),
   Schema.Struct({
     _tag: Schema.Literal('TextDelta'),

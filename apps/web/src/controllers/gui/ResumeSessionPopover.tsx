@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import type { ResumableGuiSessionWire } from '@isagi/shared/contracts';
 
-import { composerCopy } from '../../copy/index.js';
+import { composerCopy, formatRelativeAge } from '../../copy/index.js';
 import type { ResumeActionResult } from './session-driver.js';
 
 export type { ResumeActionResult };
@@ -13,21 +13,6 @@ export interface ResumeSessionPopoverProps {
   readonly loadSessions: () => Promise<ResumeActionResult<readonly ResumableGuiSessionWire[]>>;
   readonly onResume: (token: string) => Promise<ResumeActionResult>;
   readonly onClose: () => void;
-}
-
-function formatRelativeTime(iso: string, nowMs: number): string {
-  const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed) || parsed <= 0) return '';
-  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
-  if (diffSec < 60) return 'just now';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay === 1) return 'yesterday';
-  if (diffDay < 30) return `${diffDay}d ago`;
-  return new Date(parsed).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 export function ResumeSessionPopover({
@@ -258,7 +243,7 @@ export function ResumeSessionPopover({
                     ) : null}
                   </span>
                   <span className="resume-opt-time">
-                    {formatRelativeTime(item.updatedAt, nowMs)}
+                    {formatRelativeAge(item.updatedAt, nowMs)}
                   </span>
                 </button>
               );

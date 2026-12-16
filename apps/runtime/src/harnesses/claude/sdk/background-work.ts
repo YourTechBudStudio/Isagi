@@ -25,6 +25,22 @@ import {
   type UnknownRecord,
 } from './blocks.js';
 
+/** Maps Claude Code's `task_type` onto Isagi's background task kind, or `null` when unrecognized. */
+export function claudeTaskKind(
+  taskType: string | undefined,
+): 'shell' | 'subagent' | 'workflow' | null {
+  if (taskType === 'local_bash' || taskType === 'shell') return 'shell';
+  if (
+    taskType === 'local_agent' ||
+    taskType === 'remote_agent' ||
+    taskType === 'in_process_teammate'
+  ) {
+    return 'subagent';
+  }
+  if (taskType === 'local_workflow' || taskType === 'workflow') return 'workflow';
+  return null;
+}
+
 /** Reads the bounded tail of a background task's output file; `null` when it cannot be read. */
 export type ReadOutputTail = (path: string) => string | null;
 
@@ -111,9 +127,8 @@ export class ClaudeBackgroundWork {
       if (taskId !== undefined && toolUseId !== undefined) {
         this.toolUseOfTask.set(taskId, toolUseId);
       }
-      const taskType = asString(raw['task_type']);
-      const isTracked =
-        taskType === 'local_agent' || taskType === 'local_bash' || taskType === 'shell';
+      const taskKind = claudeTaskKind(asString(raw['task_type']));
+      const isTracked = taskKind === 'shell' || taskKind === 'subagent';
       if (!isTracked || taskId === undefined || toolUseId === undefined) return [];
       this.taskIdBySpawnId.set(toolUseId, taskId);
       const existing = this.spawns.get(toolUseId);
@@ -133,7 +148,7 @@ export class ClaudeBackgroundWork {
         this.spawns.set(toolUseId, updated);
         return [{ _tag: 'SpawnUpserted', spawn: updated }];
       }
-      const kind = taskType === 'local_bash' || taskType === 'shell' ? 'shell' : 'subagent';
+      const kind = taskKind;
       const subtitle = asString(raw['subagent_type']) ?? null;
       const prompt = asString(raw['prompt']);
       const spawn: SpawnRecord = {

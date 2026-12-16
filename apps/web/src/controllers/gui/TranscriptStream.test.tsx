@@ -313,13 +313,22 @@ describe('TranscriptStream thinking indicator', () => {
       ],
     });
     assert.doesNotMatch(withShell, /think-slot collapsed/);
-    assert.match(withShell, /Running in background · pnpm dev…/);
+    assert.match(withShell, /Waiting on 1 command · pnpm dev…/);
     assert.doesNotMatch(withShell, /Thinking…/);
 
     const withCount = renderStream({ busy: true, backgroundTasks: 2 });
     assert.doesNotMatch(withCount, /think-slot collapsed/);
-    assert.match(withCount, /2 background jobs running…/);
+    assert.match(withCount, /Waiting on 2 background jobs…/);
     assert.doesNotMatch(withCount, /Thinking…/);
+
+    const withMixed = renderStream({
+      busy: true,
+      backgroundTasks: 4,
+      backgroundTasksByKind: { shell: 1, subagent: 3 },
+    });
+    assert.doesNotMatch(withMixed, /think-slot collapsed/);
+    assert.match(withMixed, /Waiting on 1 command and 3 agents…/);
+    assert.doesNotMatch(withMixed, /Thinking…/);
   });
 
   test('keeps a command group purple/live and shows a bottom running line when a reply follows a still-running command', () => {

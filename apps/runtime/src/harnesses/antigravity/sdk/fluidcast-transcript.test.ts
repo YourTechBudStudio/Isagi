@@ -577,3 +577,81 @@ test('forwardAgentTool derives the ready opening from replayToHistory main-agent
     );
   }
 });
+
+test('replayToSpawns: mid-turn backgrounded run_command restores as a shell spawn matching completedTasks', () => {
+  const taskDone = `${root}/task-193`;
+  const taskUnfinished = `${root}/task-203`;
+  const updates = [
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'cmd_done',
+      name: 'run_command',
+      kind: 'execute',
+      status: 'completed',
+      rawInput: { CommandLine: 'pnpm check', toolSummary: 'Workspace check' },
+      content: [
+        {
+          type: 'content',
+          content: {
+            type: 'text',
+            text: `Tool is running as a background task with task id: ${taskDone}\nTask logs are available at: file:///tmp/193.log`,
+          },
+        },
+      ],
+    }),
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'cmd_unfinished',
+      name: 'run_command',
+      kind: 'execute',
+      status: 'completed',
+      rawInput: { CommandLine: 'pnpm test' },
+      content: [
+        {
+          type: 'content',
+          content: {
+            type: 'text',
+            text: `Tool is running as a background task with task id: ${taskUnfinished}`,
+          },
+        },
+      ],
+    }),
+  ];
+  const spawns = replayToSpawns(updates, 50, {
+    completedTasks: new Map([
+      [
+        taskDone,
+        {
+          taskId: taskDone,
+          status: 'failed',
+          output: 'Command exited with code 1.\nLint failed.',
+        },
+      ],
+    ]),
+  });
+  assert.deepEqual(
+    spawns.map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      toolUseId: s.toolUseId,
+      status: s.status,
+      outputTail: s.outputTail,
+    })),
+    [
+      {
+        id: 'cmd_done',
+        kind: 'shell',
+        toolUseId: 'cmd_done',
+        status: 'failed',
+        outputTail: 'Command exited with code 1.\nLint failed.',
+      },
+      {
+        id: 'cmd_unfinished',
+        kind: 'shell',
+        toolUseId: 'cmd_unfinished',
+        status: 'stopped',
+        outputTail: `Tool is running as a background task with task id: ${taskUnfinished}`,
+      },
+    ],
+  );
+});

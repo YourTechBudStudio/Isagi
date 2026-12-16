@@ -389,3 +389,43 @@ test('subagents: follow-up send_message wakes a finished child back to finished=
     message(home, { inbox: root, sender: childA, timestamp: '2026-12-04T05:37:05.000Z' });
     assert.equal((await readChild())?.finished, true, 'replied to follow-up');
   }));
+
+test('watch: root SYSTEM_MESSAGE background task completions emit BackgroundTasksCompleted', () =>
+  withHome(async (home) => {
+    const taskOk = `${root}/task-193`;
+    const taskFail = `${root}/task-203`;
+    const rootFull = agyTranscriptPaths(root, home).full;
+    mkdirSync(dirname(rootFull), { recursive: true });
+    writeFileSync(
+      rootFull,
+      `${JSON.stringify({
+        step_index: 10,
+        type: 'SYSTEM_MESSAGE',
+        content: [
+          '<SYSTEM_MESSAGE>',
+          `[Message] timestamp=2026-12-16T02:31:26Z sender=${taskOk} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskOk}" finished with result:`,
+          'Command exited with code 0.',
+          'All checks passed.',
+          `[Message] timestamp=2026-12-16T02:31:27Z sender=${taskFail} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskFail}" finished with result:`,
+          'Command exited with code 1.',
+          'Test failed.',
+          '</SYSTEM_MESSAGE>',
+        ].join('\n'),
+      })}\n`,
+    );
+    const seen = await Effect.runPromise(
+      watchUntil(watchAntigravityBrain(root, { home, pollIntervalMs: 5 }), [
+        (events) => events.some((event) => event._tag === 'BackgroundTasksCompleted'),
+      ]),
+    );
+    const completed = seen.find((event) => event._tag === 'BackgroundTasksCompleted');
+    assert.ok(completed && completed._tag === 'BackgroundTasksCompleted');
+    assert.deepEqual(completed.tasks, [
+      {
+        taskId: taskOk,
+        status: 'completed',
+        output: 'Command exited with code 0.\nAll checks passed.',
+      },
+      { taskId: taskFail, status: 'failed', output: 'Command exited with code 1.\nTest failed.' },
+    ]);
+  }));

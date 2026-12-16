@@ -400,4 +400,31 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
     assert.equal(h.spawns.get('fg_err')?.status, 'failed');
     assert.equal(h.spawns.get('fg_err')?.endedAt, 1_000);
   });
+
+  test('remote_agent and in_process_teammate task_started frames create subagent spawns', () => {
+    const work = new ClaudeBackgroundWork();
+    for (const [taskType, id] of [
+      ['remote_agent', 'toolu_remote'],
+      ['in_process_teammate', 'toolu_teammate'],
+    ] as const) {
+      const events = work.onFrame(
+        frame({
+          type: 'system',
+          subtype: 'task_started',
+          task_id: `task_${id}`,
+          tool_use_id: id,
+          task_type: taskType,
+          description: `Spawn ${taskType}`,
+        }),
+        () => null,
+        100,
+      );
+      assert.equal(events.length, 1);
+      assert.equal(events[0]?._tag, 'SpawnUpserted');
+      if (events[0]?._tag === 'SpawnUpserted') {
+        assert.equal(events[0].spawn.kind, 'subagent');
+        assert.equal(events[0].spawn.id, id);
+      }
+    }
+  });
 });

@@ -3463,13 +3463,31 @@
   flex-direction: column;
 }
 
+.gui-pane .ov-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
 .gui-pane .ov-row-title {
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.gui-pane .ov-row-age {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .gui-pane .ov-row-sub {

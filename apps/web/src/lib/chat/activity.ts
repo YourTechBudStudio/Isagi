@@ -30,6 +30,11 @@ export function spawnGroups(spawns: readonly SpawnRecordWire[]): readonly SpawnG
 export const runningCount = (spawns: readonly SpawnRecordWire[]) =>
   spawns.filter((spawn) => spawn.status === 'running').length;
 
+/** The timestamp of a spawn's most recent activity: when it ended, or when it started. */
+export function spawnLastActivityAt(spawn: SpawnRecordWire): number {
+  return spawn.endedAt ?? spawn.workflow?.endedAt ?? spawn.startedAt;
+}
+
 /**
  * Whether a workflow reports per-agent progress (a Ledger or Timeline). A script-only workflow
  * (Antigravity's) never lists agents, so an agent count there says nothing.

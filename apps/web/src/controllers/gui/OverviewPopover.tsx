@@ -1,10 +1,10 @@
 import { Layers } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { ModelCapabilityWire, SpawnKindWire, SpawnRecordWire } from '@isagi/shared/contracts';
 
-import { activityCopy as copy } from '../../copy/index.js';
-import { runningCount, spawnGroups } from '../../lib/chat/activity.js';
+import { activityCopy as copy, formatRelativeAge } from '../../copy/index.js';
+import { runningCount, spawnGroups, spawnLastActivityAt } from '../../lib/chat/activity.js';
 import { spawnKindIcon, spawnStatusLine } from './spawn-presentation.js';
 
 /**
@@ -30,6 +30,13 @@ export function OverviewPopover({
   const [openGroups, setOpenGroups] = useState<ReadonlySet<SpawnKindWire>>(
     () => new Set(['subagent', 'workflow']),
   );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!open) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [open]);
   const active = runningCount(spawns);
   const groups = spawnGroups(spawns);
   const toggleGroup = (kind: SpawnKindWire) =>
@@ -86,28 +93,37 @@ export function OverviewPopover({
                 </button>
                 <div className="ov-group-wrap">
                   <div className="ov-group-inner">
-                    {group.spawns.map((spawn) => (
-                      <button
-                        key={spawn.id}
-                        type="button"
-                        className={`ov-row ${activeId === spawn.id ? 'active' : ''}`}
-                        tabIndex={openGroups.has(group.kind) ? undefined : -1}
-                        onClick={() => onOpenSpawn(spawn.id)}
-                      >
-                        <span className="ov-row-ic">{spawnKindIcon[spawn.kind]}</span>
-                        <span className="ov-row-meta">
-                          <span className="ov-row-title">{spawn.title}</span>
-                          <span className="ov-row-sub">{spawnStatusLine(spawn, models)}</span>
-                        </span>
-                        <span
-                          className={`ov-state-dot ${spawn.status === 'running' ? 'run' : ''}`}
-                          data-state={spawn.status}
-                          role="img"
-                          aria-label={copy.status[spawn.status]}
-                          title={copy.status[spawn.status]}
-                        />
-                      </button>
-                    ))}
+                    {group.spawns.map((spawn) => {
+                      const age =
+                        spawn.status === 'running'
+                          ? ''
+                          : formatRelativeAge(spawnLastActivityAt(spawn), nowMs);
+                      return (
+                        <button
+                          key={spawn.id}
+                          type="button"
+                          className={`ov-row ${activeId === spawn.id ? 'active' : ''}`}
+                          tabIndex={openGroups.has(group.kind) ? undefined : -1}
+                          onClick={() => onOpenSpawn(spawn.id)}
+                        >
+                          <span className="ov-row-ic">{spawnKindIcon[spawn.kind]}</span>
+                          <span className="ov-row-meta">
+                            <span className="ov-row-head">
+                              <span className="ov-row-title">{spawn.title}</span>
+                              {age !== '' ? <span className="ov-row-age">{age}</span> : null}
+                            </span>
+                            <span className="ov-row-sub">{spawnStatusLine(spawn, models)}</span>
+                          </span>
+                          <span
+                            className={`ov-state-dot ${spawn.status === 'running' ? 'run' : ''}`}
+                            data-state={spawn.status}
+                            role="img"
+                            aria-label={copy.status[spawn.status]}
+                            title={copy.status[spawn.status]}
+                          />
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>

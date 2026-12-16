@@ -17,6 +17,7 @@ import type {
   ToolResultDetailWire,
 } from '@isagi/shared/contracts';
 
+import type { BackgroundActivityCounts } from '../../copy/index.js';
 import { planDocumentHeading } from './plan-document.js';
 import {
   mainStreamingText,
@@ -396,9 +397,16 @@ function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupIte
   };
 }
 
+export type { BackgroundActivityCounts };
+
 export type TranscriptActivity =
   | { readonly kind: 'thinking'; readonly since: number | null }
-  | { readonly kind: 'background'; readonly title: string | null; readonly count: number }
+  | {
+      readonly kind: 'background';
+      readonly title: string | null;
+      readonly count: number;
+      readonly byKind: BackgroundActivityCounts;
+    }
   | { readonly kind: 'tool'; readonly summary: string };
 
 /**
@@ -427,12 +435,35 @@ export function threadActivity(
 
   if (parentToolUseId === null) {
     const runningSpawns = session.spawns.filter((spawn) => spawn.status === 'running');
-    const backgroundCount = Math.max(runningSpawns.length, session.backgroundTasks);
+    let spawnShell = 0;
+    let spawnSubagent = 0;
+    let spawnWorkflow = 0;
+    for (const spawn of runningSpawns) {
+      if (spawn.kind === 'shell') spawnShell += 1;
+      else if (spawn.kind === 'subagent') spawnSubagent += 1;
+      else if (spawn.kind === 'workflow') spawnWorkflow += 1;
+    }
+    const reported = session.backgroundTasksByKind;
+    const shell = Math.max(spawnShell, reported?.shell ?? 0);
+    const subagent = Math.max(spawnSubagent, reported?.subagent ?? 0);
+    const workflow = Math.max(spawnWorkflow, reported?.workflow ?? 0);
+    const categorized = shell + subagent + workflow;
+    const backgroundCount = Math.max(categorized, runningSpawns.length, session.backgroundTasks);
     if (backgroundCount > 0) {
+      const other = Math.max(0, backgroundCount - categorized);
+      const onlySpawn =
+        backgroundCount === 1 && runningSpawns.length === 1 ? runningSpawns[0]! : null;
+      const singleTitle =
+        onlySpawn === null
+          ? null
+          : onlySpawn.kind === 'shell' && onlySpawn.subtitle
+            ? onlySpawn.subtitle
+            : onlySpawn.title;
       return {
         kind: 'background',
-        title: runningSpawns.length === 1 ? runningSpawns[0]!.title : null,
+        title: singleTitle,
         count: backgroundCount,
+        byKind: { shell, subagent, workflow, other },
       };
     }
   }

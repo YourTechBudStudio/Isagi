@@ -47,6 +47,7 @@ export {
   checklistCopy,
   composerControlsCopy,
   composerCopy,
+  formatRelativeAge,
   guiErrorCodeCopy,
   interactionShelfCopy,
   markdownLinkMenuCopy,
@@ -54,6 +55,7 @@ export {
   planReaderCopy,
   todoStripCopy,
   toolCategoryLabels,
+  type BackgroundActivityCounts,
   type ChatEmptyPrompt,
 } from './chat.js';
 export { formatQuotaAge, formatQuotaReset, quotasCopy } from './quotas.js';
