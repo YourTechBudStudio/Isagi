@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { classifyToolCall, extractToolResultDetail } from './classifier.js';
+import {
+  classifyStreamingToolCall,
+  classifyToolCall,
+  extractToolResultDetail,
+  isSpawnToolName,
+  parsePartialToolInput,
+} from './classifier.js';
 
 test('Stage 1 intercepts workflows, subagents, background shells, and named markdown artifacts', () => {
   const claudeWf = classifyToolCall({
@@ -339,4 +345,25 @@ test('Stage 1 extracts structured model, effort, and prompt for subagents and St
     assert.match(multiDiff.before ?? '', /const a = 1;/);
     assert.match(multiDiff.after ?? '', /const b = 4;/);
   }
+});
+
+test('parsePartialToolInput and classifyStreamingToolCall scrape shared classifier fields and unicode escapes', () => {
+  assert.deepEqual(parsePartialToolInput('{"command":"pnpm \\u0074est'), {
+    command: 'pnpm test',
+  });
+  assert.deepEqual(parsePartialToolInput('{"name":"design-system'), {
+    name: 'design-system',
+  });
+  const skill = classifyStreamingToolCall('Skill', '{"name":"design-system');
+  assert.equal(skill.category, 'skill');
+  assert.equal(skill.summary, 'design-system');
+
+  const write = classifyStreamingToolCall('Edit', '{"file_path":"/repo/src/ToolRunBlock.tsx');
+  assert.equal(write.category, 'write');
+  assert.equal(write.summary, 'ToolRunBlock.tsx');
+
+  assert.equal(isSpawnToolName('Agent'), true);
+  assert.equal(isSpawnToolName('Task'), true);
+  assert.equal(isSpawnToolName('Workflow'), true);
+  assert.equal(isSpawnToolName('Bash'), false);
 });

@@ -344,4 +344,106 @@ describe('turn tracker', () => {
     ]);
     assert.deepEqual(counts(outputs), [1, 2, 1, 0]);
   });
+
+  it('publishes bifurcated byKind counts and re-emits when kinds change at the same total', () => {
+    const tasksFrame = (
+      tasks: ReadonlyArray<{ readonly task_id: string; readonly task_type: string }>,
+    ): SDKMessage =>
+      ({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks,
+      }) as unknown as SDKMessage;
+    const { outputs } = track([
+      state('running'),
+      tasksFrame([
+        { task_id: 'sh-1', task_type: 'local_bash' },
+        { task_id: 'ag-1', task_type: 'local_agent' },
+        { task_id: 'ag-2', task_type: 'local_agent' },
+      ]),
+      // Total stays 3, but breakdown swaps to 2 shells + 1 agent: must emit.
+      tasksFrame([
+        { task_id: 'sh-1', task_type: 'local_bash' },
+        { task_id: 'sh-2', task_type: 'shell' },
+        { task_id: 'ag-1', task_type: 'local_agent' },
+      ]),
+      tasksFrame([]),
+    ]);
+    const bgEvents = outputs.filter((output) => output._tag === 'BackgroundTasks');
+    assert.deepEqual(bgEvents, [
+      { _tag: 'BackgroundTasks', count: 3, byKind: { shell: 1, subagent: 2 } },
+      { _tag: 'BackgroundTasks', count: 3, byKind: { shell: 2, subagent: 1 } },
+      { _tag: 'BackgroundTasks', count: 0 },
+    ]);
+  });
+
+  it('emits ToolCallDelta for streaming tool_use blocks and skips main-thread task tools', () => {
+    const stream = (event: Record<string, unknown>, parent: string | null = null): SDKMessage =>
+      ({
+        type: 'stream_event',
+        parent_tool_use_id: parent,
+        event,
+        uuid: 'u-stream',
+        session_id: 's1',
+      }) as unknown as SDKMessage;
+    const { outputs } = track([
+      state('running'),
+      stream({
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id: 'toolu_bash', name: 'Bash', input: {} },
+      }),
+      stream({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'input_json_delta', partial_json: '{"command":"pnpm ' },
+      }),
+      stream({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'input_json_delta', partial_json: 'check"}' },
+      }),
+      stream({ type: 'content_block_stop', index: 0 }),
+      // Main-thread Claude task tools and spawn tools are suppressed from streaming previews.
+      stream({
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'tool_use', id: 'toolu_todo', name: 'TodoWrite', input: {} },
+      }),
+      stream({
+        type: 'content_block_start',
+        index: 2,
+        content_block: { type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: {} },
+      }),
+    ]);
+    const deltas = outputs.filter((output) => output._tag === 'ToolCallDelta');
+    assert.equal(deltas.length, 3);
+    assert.equal(deltas[0]?.toolUseId, 'toolu_bash');
+    assert.equal(deltas[0]?.category, 'cmd');
+    assert.equal(deltas[1]?.summary, 'pnpm ');
+    assert.equal(deltas[2]?.summary, 'pnpm check');
+  });
+
+  it('does not double-emit thinking markers when stream_event arrives before the assistant frame', () => {
+    const stream = (event: Record<string, unknown>): SDKMessage =>
+      ({
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event,
+        uuid: 'u-stream',
+        session_id: 's1',
+      }) as unknown as SDKMessage;
+    const { outputs } = track([
+      state('running'),
+      thinkingTokens(50),
+      stream({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'Hi' },
+      }),
+      thinkingTokens(100),
+      say('Hi'),
+    ]);
+    assert.deepEqual(entryTags(outputs), ['thinking', 'text']);
+  });
 });

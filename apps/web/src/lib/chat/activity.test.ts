@@ -3,17 +3,19 @@ import { describe, test } from 'node:test';
 
 import type { ApprovedPlanWire, LiveSdkEntryWire, SpawnRecordWire } from '@isagi/shared/contracts';
 
+import { formatRelativeAge } from '../../copy/index.js';
 import {
   agentDurationMs,
   approvedPlanBuilding,
   clearedOutputStart,
   formatElapsed,
-  spawnRunView,
-  workflowTracksAgents,
   spawnGroups,
+  spawnLastActivityAt,
+  spawnRunView,
   spawnThreadParent,
   timelineBars,
   workflowPhases,
+  workflowTracksAgents,
   type WorkflowAgent,
 } from './activity.js';
 import { prompt } from './test-support.js';
@@ -89,6 +91,22 @@ describe('spawnGroups', () => {
       groups.map((group) => group.kind),
       ['subagent', 'shell', 'artifact'],
     );
+  });
+});
+
+describe('spawnLastActivityAt and formatRelativeAge', () => {
+  test('prefers endedAt over startedAt and formats compact relative ages', () => {
+    const running = { ...spawn('s1', 'shell', 'running'), startedAt: 1_000, endedAt: null };
+    const finished = { ...spawn('s2', 'subagent', 'completed'), startedAt: 1_000, endedAt: 5_000 };
+    assert.equal(spawnLastActivityAt(running), 1_000);
+    assert.equal(spawnLastActivityAt(finished), 5_000);
+
+    const now = Date.UTC(2026, 11, 15, 12, 0, 0);
+    assert.equal(formatRelativeAge(now - 20_000, now), 'just now');
+    assert.equal(formatRelativeAge(now - 3 * 60_000, now), '3m ago');
+    assert.equal(formatRelativeAge(now - 2 * 60 * 60_000, now), '2h ago');
+    assert.equal(formatRelativeAge(now - 26 * 60 * 60_000, now), 'yesterday');
+    assert.equal(formatRelativeAge(now - 4 * 24 * 60 * 60_000, now), '4d ago');
   });
 });
 

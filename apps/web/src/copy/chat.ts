@@ -110,12 +110,64 @@ export function chatEmptyPrompt(seed: number): ChatEmptyPrompt {
   return chatEmptyPrompts[index] ?? chatEmptyPrompts[0];
 }
 
+export interface BackgroundActivityCounts {
+  readonly shell: number;
+  readonly subagent: number;
+  readonly workflow: number;
+  readonly other: number;
+}
+
+/** Formats a compact relative age (`just now`, `3m ago`, `2h ago`, `yesterday`, `4d ago`). */
+export function formatRelativeAge(timestamp: number | string, nowMs: number): string {
+  const parsed = typeof timestamp === 'string' ? Date.parse(timestamp) : timestamp;
+  if (!Number.isFinite(parsed) || parsed <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay === 1) return 'yesterday';
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Date(parsed).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function joinActivityParts(parts: readonly string[]): string {
+  if (parts.length === 0) return '';
+  if (parts.length === 1) return parts[0]!;
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+}
+
 export const chatTranscriptCopy = {
   thinking: 'Thinking…',
   backgroundRunning: {
-    one: (title: string) => `Running in background · ${title}…`,
-    many: (count: number) => `${count} background jobs running…`,
-    fallback: 'Background job running…',
+    label: (input: {
+      readonly count: number;
+      readonly title: string | null;
+      readonly byKind: BackgroundActivityCounts;
+    }): string => {
+      const { count, title, byKind } = input;
+      const parts: string[] = [];
+      if (byKind.shell > 0) {
+        parts.push(`${byKind.shell} ${byKind.shell === 1 ? 'command' : 'commands'}`);
+      }
+      if (byKind.subagent > 0) {
+        parts.push(`${byKind.subagent} ${byKind.subagent === 1 ? 'agent' : 'agents'}`);
+      }
+      if (byKind.workflow > 0) {
+        parts.push(`${byKind.workflow} ${byKind.workflow === 1 ? 'workflow' : 'workflows'}`);
+      }
+      if (byKind.other > 0) {
+        parts.push(`${byKind.other} ${byKind.other === 1 ? 'background job' : 'background jobs'}`);
+      }
+      const summary = joinActivityParts(parts);
+      if (count === 1 && title !== null && title.trim() !== '') {
+        return `Waiting on ${summary} · ${title}…`;
+      }
+      return `Waiting on ${summary}…`;
+    },
   },
   toolRunning: (summary: string) => `Running · ${summary}`,
   sending: 'sending…',

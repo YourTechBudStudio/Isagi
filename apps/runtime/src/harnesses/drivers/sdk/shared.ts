@@ -6,7 +6,12 @@ import { basename, dirname, resolve } from 'node:path';
 import { type Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Cause, type Duration, Effect, Schema } from 'effect';
 
-import type { ChecklistStepState, LiveSdkEntry, LiveSdkEvent } from './contract.js';
+import type {
+  BackgroundTaskBreakdown,
+  ChecklistStepState,
+  LiveSdkEntry,
+  LiveSdkEvent,
+} from './contract.js';
 
 /** The cap on a tool call's input JSON and a tool result's text in Fluidcast & sdk-events.jsonl, in characters. */
 export const maxContentLength = 4000;
@@ -141,6 +146,38 @@ export const oneThinkingPerStretch = <Entry extends Pick<LiveSdkEntry, '_tag' | 
   }
   return out;
 };
+
+/**
+ * Builds a sparse `BackgroundTaskBreakdown` omitting zero-valued kinds, or returns `undefined`
+ * when no categorized background tasks are running.
+ */
+export function buildBackgroundBreakdown(counts: {
+  readonly shell?: number | undefined;
+  readonly subagent?: number | undefined;
+  readonly workflow?: number | undefined;
+}): BackgroundTaskBreakdown | undefined {
+  const shell = counts.shell ?? 0;
+  const subagent = counts.subagent ?? 0;
+  const workflow = counts.workflow ?? 0;
+  if (shell === 0 && subagent === 0 && workflow === 0) return undefined;
+  return {
+    ...(shell > 0 ? { shell } : {}),
+    ...(subagent > 0 ? { subagent } : {}),
+    ...(workflow > 0 ? { workflow } : {}),
+  };
+}
+
+/** Structural equality for two optional `BackgroundTaskBreakdown` values. */
+export function backgroundBreakdownEqual(
+  a: BackgroundTaskBreakdown | undefined,
+  b: BackgroundTaskBreakdown | undefined,
+): boolean {
+  return (
+    (a?.shell ?? 0) === (b?.shell ?? 0) &&
+    (a?.subagent ?? 0) === (b?.subagent ?? 0) &&
+    (a?.workflow ?? 0) === (b?.workflow ?? 0)
+  );
+}
 
 /** One composed message delivered to an agent connection. `id` is echoed back in `Consumed`. */
 export interface InternalMessage {

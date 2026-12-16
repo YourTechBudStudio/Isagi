@@ -909,3 +909,127 @@ test('async invoke_subagent stays running after ACP completed, enriches model/ef
     .map((ev) => ev.spawn.status);
   assert.deepEqual(failUpserts, ['running', 'failed']);
 });
+
+test('mid-turn auto-backgrounded run_command promotes via agy header and settles on Brain SYSTEM_MESSAGE wake', () => {
+  const taskId = `${root}/task-193`;
+  const handoffText = [
+    `Tool is running as a background task with task id: ${taskId}`,
+    `Task logs are available at: file:///tmp/${taskId}.log`,
+    'Log output:',
+    'Running workspace checks...',
+  ].join('\n');
+  const promoted = drive([
+    sent('run check'),
+    call('cmd_mid', {
+      name: 'run_command',
+      rawInput: {
+        CommandLine: 'pnpm check',
+        WaitMsBeforeAsync: 5000,
+        toolSummary: 'Workspace check',
+      },
+    }),
+    callDone('cmd_mid', {
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: handoffText } }],
+    }),
+    answered(),
+    checked(1),
+  ]);
+  const spawnUpsert = promoted.outputs.find(
+    (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> => ev._tag === 'SpawnUpserted',
+  );
+  assert.ok(spawnUpsert, 'Expected SpawnUpserted for mid-turn backgrounded run_command');
+  assert.equal(spawnUpsert.spawn.id, 'cmd_mid');
+  assert.equal(spawnUpsert.spawn.toolUseId, 'cmd_mid');
+  assert.equal(spawnUpsert.spawn.kind, 'shell');
+  assert.equal(spawnUpsert.spawn.title, 'Workspace check');
+  assert.equal(spawnUpsert.spawn.subtitle, 'pnpm check');
+  assert.equal(spawnUpsert.spawn.status, 'running');
+  assert.equal(spawnUpsert.spawn.outputTail, handoffText);
+
+  const bgEvent = promoted.outputs.find(
+    (ev): ev is Extract<TurnOutput, { _tag: 'BackgroundTasks' }> => ev._tag === 'BackgroundTasks',
+  );
+  assert.deepEqual(bgEvent, { _tag: 'BackgroundTasks', count: 1, byKind: { shell: 1 } });
+  assert.equal(promoted.state.done.has('cmd_mid'), false);
+  assert.equal(promoted.state.backgroundTaskIds.get(taskId), 'cmd_mid');
+
+  // Also add an active subagent to verify combined byKind breakdown.
+  const withSubagent = drive([subagents([subagent({ finished: false })])], promoted.state);
+  const combinedBg = withSubagent.outputs.find(
+    (ev): ev is Extract<TurnOutput, { _tag: 'BackgroundTasks' }> => ev._tag === 'BackgroundTasks',
+  );
+  assert.deepEqual(combinedBg, {
+    _tag: 'BackgroundTasks',
+    count: 2,
+    byKind: { shell: 1, subagent: 1 },
+  });
+
+  // Real agy completion arrives via Brain BackgroundTasksCompleted from the root SYSTEM_MESSAGE wake.
+  const completed = drive(
+    [
+      {
+        _tag: 'Brain',
+        event: {
+          _tag: 'BackgroundTasksCompleted',
+          tasks: [
+            {
+              taskId,
+              status: 'completed',
+              output: 'Command exited with code 0.\nAll checks passed.',
+            },
+          ],
+        },
+      },
+    ],
+    withSubagent.state,
+  );
+  const doneUpsert = completed.outputs.find(
+    (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> => ev._tag === 'SpawnUpserted',
+  );
+  assert.equal(doneUpsert?.spawn.status, 'completed');
+  assert.equal(doneUpsert?.spawn.outputTail, 'Command exited with code 0.\nAll checks passed.');
+  const afterDoneBg = completed.outputs.find(
+    (ev): ev is Extract<TurnOutput, { _tag: 'BackgroundTasks' }> => ev._tag === 'BackgroundTasks',
+  );
+  assert.deepEqual(afterDoneBg, { _tag: 'BackgroundTasks', count: 1, byKind: { subagent: 1 } });
+  assert.equal(completed.state.backgroundTaskIds.size, 0);
+  assert.equal(completed.state.done.has('cmd_mid'), true);
+
+  // When the subagent also finishes and grace elapses, the worker settles cleanly (not stuck for 30m).
+  const settled = drive([subagents([subagent({ finished: true })]), elapsed(1)], completed.state);
+  assert.ok(settled.outputs.some((ev) => ev._tag === 'Settled'));
+});
+
+test('ordinary command output mentioning "background task" does not false-positive as a handoff', () => {
+  const { state, outputs } = drive([
+    sent('grep for background task'),
+    call('cmd_grep', {
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'grep -rn "background task" .' },
+    }),
+    callDone('cmd_grep', {
+      status: 'completed',
+      content: [
+        {
+          type: 'content',
+          content: {
+            type: 'text',
+            text: 'src/app.ts:12: // server running in the background as a background task',
+          },
+        },
+      ],
+    }),
+    answered(),
+    checked(1),
+    elapsed(1),
+  ]);
+  assert.equal(state.backgroundCalls.size, 0);
+  assert.equal(state.backgroundTaskIds.size, 0);
+  assert.equal(
+    outputs.some((ev) => ev._tag === 'SpawnUpserted'),
+    false,
+  );
+  assert.ok(outputs.some((ev) => ev._tag === 'Settled'));
+});
