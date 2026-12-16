@@ -118,9 +118,10 @@ function useModifierHeld(): boolean {
 /**
  * The Glowing Deck: the composer inside the exterior Fluidcast glow. It edits the pane's draft (the
  * pane owns it, so a pane screen never loses it), keeps `/skill` tokens inline in the composer
- * input, runs enabled local commands (`/new`, `/clear`, `/usage`, `/context`, `/plan`, `/resume`)
- * from either the slash menu or a leading command token while preserving any remaining draft text,
- * and sends everything else verbatim so unknown `/command`s still reach the agent.
+ * input, runs enabled local commands (`/new`, `/clear`, `/model`, `/usage`, `/context`, `/plan`,
+ * `/resume`, `/delete`) from either the slash menu or a leading command token while preserving any
+ * remaining draft text, and sends everything else verbatim so unknown `/command`s still reach the
+ * agent.
  */
 export function GlowingDeck(props: GlowingDeckProps) {
   const { draft, onDraft, harnessName } = props;
@@ -313,7 +314,9 @@ export function GlowingDeck(props: GlowingDeckProps) {
     props.onLocalCommand(command);
     setMenuNav(null);
     setDismissedToken(null);
-    if (command !== 'resume') textarea.current?.focus();
+    if (command !== 'resume' && command !== 'model' && command !== 'delete') {
+      textarea.current?.focus();
+    }
   };
   const addSkill = (skill: string) => {
     const stripped = stripTokenFromDraft(tokenMatch, skill);
@@ -523,6 +526,10 @@ export function GlowingDeck(props: GlowingDeckProps) {
                     options,
                     activeIndex: resolvedActiveIndex,
                     explicitNavigation,
+                    isBareToken:
+                      tokenMatch !== null &&
+                      draft.text.slice(0, tokenMatch.start).trim() === '' &&
+                      draft.text.slice(tokenMatch.end).trim() === '',
                     skillCount: draft.skills.length,
                     selectionStart: event.currentTarget.selectionStart,
                     selectionEnd: event.currentTarget.selectionEnd,

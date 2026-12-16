@@ -811,6 +811,11 @@
     animation-name: chat-drop-in;
   }
 
+  .gui-pane .chat-body[data-empty='true'] .ctrl-pop.unified {
+    max-height: min(280px, calc(var(--chat-empty-lift) - var(--chat-deck-h, 112px) - 16px));
+    overflow: hidden;
+  }
+
   .gui-pane .chat-body[data-empty='true'] .slash-pop {
     top: calc(100% - 6px);
     bottom: auto;
@@ -1333,12 +1338,15 @@
   padding: 0;
   width: 410px;
   max-width: calc(100vw - 48px);
+  max-height: min(280px, 50vh);
   overflow: hidden;
 }
 
 .gui-pane .uni-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr);
+  min-height: 0;
+  flex: 1;
 }
 
 .gui-pane .uni-col {
@@ -1347,6 +1355,24 @@
   padding: 6px;
   gap: 2px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.gui-pane .uni-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.gui-pane .ctrl-pop.unified .ctrl-opt-desc {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gui-pane .uni-col + .uni-col {

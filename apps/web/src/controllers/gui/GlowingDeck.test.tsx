@@ -107,10 +107,12 @@ describe('GlowingDeck', () => {
     const menu = render({ skills, resumeSupported: true, draft: { ...emptyDraft, text: '/' } });
     assert.match(menu, /class="slash-section commands"[^>]*>Commands</);
     assert.match(menu, /class="slash-section skills"[^>]*>Skills</);
+    assert.match(menu, /model/);
     assert.match(menu, /usage/);
     assert.match(menu, /context/);
     assert.match(menu, /plan/);
     assert.match(menu, /resume/);
+    assert.match(menu, /delete/);
     assert.match(menu, /review/);
     assert.match(menu, /aria-selected="true"/);
 

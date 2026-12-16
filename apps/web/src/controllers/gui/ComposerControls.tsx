@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type {
   ApprovalModeId,
@@ -14,6 +14,8 @@ import { effortBars } from './composer-logic.js';
 
 const RING_CIRCUMFERENCE = 43.98;
 
+export type FooterPopover = 'model' | 'mode' | 'context' | null;
+
 export interface ComposerControlsProps {
   readonly harnessName: string;
   readonly capabilities: HarnessCapabilitiesWire;
@@ -24,12 +26,15 @@ export interface ComposerControlsProps {
   readonly busy: boolean;
   /** The pane is locked or switching interface: the pills show but do not open. */
   readonly disabled: boolean;
+  /** Which footer popover is open, owned by the pane controller so `/model` and pills share one state. */
+  readonly open: FooterPopover;
+  readonly onOpenChange: (popover: FooterPopover) => void;
+  /** Called when a popover closes via keyboard (Escape) or picking an option, to restore composer focus. */
+  readonly onPopoverDismissToComposer?: (() => void) | undefined;
   readonly onModel: (model: string) => void;
   readonly onEffort: (effort: string) => void;
   readonly onApprovalMode: (mode: ApprovalModeId) => void;
 }
-
-type FooterPopover = 'model' | 'mode' | 'context' | null;
 
 /** `high` → `High`; effort ids are the harness's own words. */
 const effortLabel = (effort: string) => effort.charAt(0).toUpperCase() + effort.slice(1);
@@ -53,18 +58,23 @@ function useChangeCount(value: unknown): number {
  * refused pick never shows as taken.
  */
 export function ComposerControls(props: ComposerControlsProps) {
-  const [open, setOpen] = useState<FooterPopover>(null);
+  const { open, onOpenChange, onPopoverDismissToComposer } = props;
   const footer = useRef<HTMLDivElement>(null);
+
+  const closeToComposer = useCallback(() => {
+    onOpenChange(null);
+    onPopoverDismissToComposer?.();
+  }, [onOpenChange, onPopoverDismissToComposer]);
 
   useEffect(() => {
     if (open === null) return;
     const onPointer = (event: PointerEvent) => {
-      if (!footer.current?.contains(event.target as Node)) setOpen(null);
+      if (!footer.current?.contains(event.target as Node)) onOpenChange(null);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        setOpen(null);
+        closeToComposer();
       }
     };
     document.addEventListener('pointerdown', onPointer);
@@ -73,14 +83,14 @@ export function ComposerControls(props: ComposerControlsProps) {
       document.removeEventListener('pointerdown', onPointer);
       document.removeEventListener('keydown', onKey, true);
     };
-  }, [open]);
+  }, [closeToComposer, onOpenChange, open]);
 
   useEffect(() => {
-    if (props.disabled) setOpen(null);
-  }, [props.disabled]);
+    if (props.disabled && open !== null) onOpenChange(null);
+  }, [onOpenChange, open, props.disabled]);
 
   const toggle = (which: Exclude<FooterPopover, null>) =>
-    setOpen((current) => (current === which ? null : which));
+    onOpenChange(open === which ? null : which);
 
   return (
     <div ref={footer} className="footer-row">
@@ -88,20 +98,25 @@ export function ComposerControls(props: ComposerControlsProps) {
         {...props}
         open={open === 'model'}
         onToggle={() => toggle('model')}
-        onClose={() => setOpen(null)}
+        onClose={closeToComposer}
       />
       {props.capabilities.approvalModes.length > 0 ? (
         <ModePicker
           {...props}
           open={open === 'mode'}
           onToggle={() => toggle('mode')}
-          onClose={() => setOpen(null)}
+          onClose={closeToComposer}
         />
       ) : null}
       <ContextPill {...props} open={open === 'context'} onToggle={() => toggle('context')} />
     </div>
   );
 }
+
+type PickerBaseProps = Omit<
+  ComposerControlsProps,
+  'open' | 'onOpenChange' | 'onPopoverDismissToComposer'
+>;
 
 interface PopoverProps {
   readonly open: boolean;
@@ -118,9 +133,18 @@ function ModelPicker({
   open,
   onToggle,
   onClose,
-}: ComposerControlsProps & PopoverProps) {
+}: PickerBaseProps & PopoverProps) {
   const copy = composerControlsCopy.model;
   const [search, setSearch] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const selectedModelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setSearch('');
+    searchInputRef.current?.focus();
+    selectedModelRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [open]);
   const model = capabilities.models.find((candidate) => candidate.id === settings.model) ?? null;
   const efforts = model?.supportedEfforts ?? [];
   const effort = settings.effort ?? model?.defaultEffort ?? null;
@@ -182,58 +206,69 @@ function ModelPicker({
                   ⌕
                 </span>
                 <input
+                  ref={searchInputRef}
                   type="text"
                   placeholder={copy.search}
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                 />
               </div>
-              {capabilities.models.length === 0 ? (
-                <div className="ctrl-opt-desc">{copy.noModels}</div>
-              ) : null}
-              {listed.map((candidate, index) => (
-                <button
-                  key={candidate.id}
-                  type="button"
-                  className="ctrl-opt"
-                  aria-checked={candidate.id === settings.model}
-                  onClick={() => {
-                    if (candidate.id !== settings.model) onModel(candidate.id);
-                  }}
-                >
-                  <span className="ctrl-opt-meta">
-                    <span className="ctrl-opt-name">{candidate.displayName}</span>
-                    {candidate.description ? (
-                      <span className="ctrl-opt-desc">{candidate.description}</span>
-                    ) : null}
-                  </span>
-                  <span className="ctrl-opt-check">✓</span>
-                  {index < 9 ? <Kbd>⌘{index + 1}</Kbd> : null}
-                </button>
-              ))}
+              <div className="uni-list">
+                {capabilities.models.length === 0 ? (
+                  <div className="ctrl-opt-desc">{copy.noModels}</div>
+                ) : null}
+                {listed.map((candidate, index) => {
+                  const isSelected = candidate.id === settings.model;
+                  return (
+                    <button
+                      key={candidate.id}
+                      ref={isSelected ? selectedModelRef : undefined}
+                      type="button"
+                      className="ctrl-opt"
+                      aria-checked={isSelected}
+                      onClick={() => {
+                        if (!isSelected) onModel(candidate.id);
+                      }}
+                    >
+                      <span className="ctrl-opt-meta">
+                        <span className="ctrl-opt-name">{candidate.displayName}</span>
+                        {candidate.description ? (
+                          <span className="ctrl-opt-desc" title={candidate.description}>
+                            {candidate.description}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="ctrl-opt-check">✓</span>
+                      {index < 9 ? <Kbd>⌘{index + 1}</Kbd> : null}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             {efforts.length > 0 ? (
               <div className="uni-col">
                 <div className="uni-col-head">
                   {copy.reasoning} <span>{model?.displayName}</span>
                 </div>
-                {efforts.map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    className="ctrl-opt"
-                    aria-checked={level === effort}
-                    onClick={() => {
-                      if (level !== effort) onEffort(level);
-                      onClose();
-                    }}
-                  >
-                    <span className="ctrl-opt-meta">
-                      <span className="ctrl-opt-name">{effortLabel(level)}</span>
-                    </span>
-                    <span className="ctrl-opt-check">✓</span>
-                  </button>
-                ))}
+                <div className="uni-list">
+                  {efforts.map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      className="ctrl-opt"
+                      aria-checked={level === effort}
+                      onClick={() => {
+                        if (level !== effort) onEffort(level);
+                        onClose();
+                      }}
+                    >
+                      <span className="ctrl-opt-meta">
+                        <span className="ctrl-opt-name">{effortLabel(level)}</span>
+                      </span>
+                      <span className="ctrl-opt-check">✓</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : null}
           </div>
@@ -253,7 +288,7 @@ function ModePicker({
   open,
   onToggle,
   onClose,
-}: ComposerControlsProps & PopoverProps) {
+}: PickerBaseProps & PopoverProps) {
   const copy = composerControlsCopy.mode;
   const modes = capabilities.approvalModes;
   const effective = settings.effectiveApprovalMode ?? settings.approvalMode;
@@ -400,7 +435,7 @@ function ContextPill({
   cacheHitRate,
   open,
   onToggle,
-}: ComposerControlsProps & Omit<PopoverProps, 'onClose'>) {
+}: PickerBaseProps & Omit<PopoverProps, 'onClose'>) {
   const copy = composerControlsCopy.context;
   const percent = context === null ? 0 : Math.round(context.percentage);
   const session = [

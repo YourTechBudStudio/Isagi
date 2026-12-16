@@ -31,7 +31,7 @@ import { PaneFrame } from '../routes/workspace/PaneFrame.js';
 import { usePaneChromeActions } from '../routes/workspace/usePaneChromeActions.js';
 import { usePaneMenu } from '../routes/workspace/usePaneMenu.js';
 import { ChatEmptyStage } from './gui/ChatEmptyStage.js';
-import { ComposerControls } from './gui/ComposerControls.js';
+import { ComposerControls, type FooterPopover } from './gui/ComposerControls.js';
 import { GlowingDeck } from './gui/GlowingDeck.js';
 import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
 import { InteractionShelf } from './gui/InteractionShelf.js';
@@ -237,14 +237,17 @@ export function GuiController({
   const [screenError, setScreenError] = useState<string | null>(null);
   const [screenPending, setScreenPending] = useState<'reconnect' | 'terminal' | null>(null);
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [openControlPopover, setOpenControlPopover] = useState<FooterPopover>(null);
 
   useEffect(() => {
     setResumeOpen(false);
+    setOpenControlPopover(null);
   }, [agentSession.id, interaction.executionId]);
 
   useEffect(() => {
     if (session.lifecycle.phase !== 'live' && session.lifecycle.phase !== 'resetting') {
       setResumeOpen(false);
+      setOpenControlPopover(null);
     }
   }, [session.lifecycle.phase]);
 
@@ -281,6 +284,7 @@ export function GuiController({
     paneRef: shellRef,
     blockedByOverlay:
       resumeOpen ||
+      openControlPopover !== null ||
       activity.overviewOpen ||
       activity.reader.open ||
       chatSession?.activeInteraction !== null,
@@ -547,10 +551,18 @@ export function GuiController({
                   onLocalCommand={(command) => {
                     if (command === 'new' || command === 'clear') {
                       session.reset();
+                    } else if (command === 'model') {
+                      if (!chrome.locked && !switchPending) {
+                        setResumeOpen(false);
+                        setOpenControlPopover('model');
+                      }
+                    } else if (command === 'delete') {
+                      if (!chrome.locked) chrome.onDelete('pane');
                     } else if (command === 'plan') {
                       const settings = chatSession.settings;
                       session.updateSettings({ plan: !(settings.pendingPlan ?? settings.plan) });
                     } else if (command === 'resume') {
+                      setOpenControlPopover(null);
                       setResumeOpen(true);
                     } else session.localCard(command);
                   }}
@@ -600,6 +612,9 @@ export function GuiController({
                       cacheHitRate={chatSession.cacheHitRate}
                       busy={chatSession.busy}
                       disabled={chrome.locked || switchPending}
+                      open={openControlPopover}
+                      onOpenChange={setOpenControlPopover}
+                      onPopoverDismissToComposer={activity.focusComposer}
                       onModel={(model) => session.updateSettings({ model })}
                       onEffort={(effort) => session.updateSettings({ effort })}
                       onApprovalMode={(approvalMode) => session.updateSettings({ approvalMode })}
