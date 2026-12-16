@@ -2,9 +2,14 @@
  * The composer's decisions, apart from its markup: which send the button makes, what reaches the
  * wire for it, where an effort sits on a model's scale, and how kept work reads in one line.
  */
-import type { PromptDeliveryModeWire } from '@isagi/shared/contracts';
+import type {
+  HarnessCapabilitiesWire,
+  PromptDeliveryModeWire,
+  SessionSettingsWire,
+} from '@isagi/shared/contracts';
 
 import { chatScreenCopy } from '../../copy/index.js';
+import { moveIndex } from '../../lib/keyboard-selection.js';
 
 export type SendMode = 'send' | 'steer' | 'queue' | 'skip';
 
@@ -68,6 +73,23 @@ export function deliveryFor(
 
 export type EffortBarLevel = 'low' | 'medium' | 'high' | 'max';
 
+export interface EffortScale {
+  readonly model: HarnessCapabilitiesWire['models'][number] | null;
+  readonly efforts: readonly string[];
+  readonly effort: string | null;
+}
+
+/** Resolves the active model, its supported effort scale, and the effective effort in force. */
+export function effortScale(
+  capabilities: HarnessCapabilitiesWire,
+  settings: SessionSettingsWire,
+): EffortScale {
+  const model = capabilities.models.find((candidate) => candidate.id === settings.model) ?? null;
+  const efforts = model?.supportedEfforts ?? [];
+  const effort = settings.effort ?? model?.defaultEffort ?? null;
+  return { model, efforts, effort };
+}
+
 /**
  * The three reasoning bars: how far up a model's own effort scale the pick sits.
  * Scales of four or more levels reserve `'max'` (all bars, violet) for the top rung and map the
@@ -82,6 +104,21 @@ export function effortBars(effort: string | null, efforts: readonly string[]): E
   const topRegularIndex = hasMaxTier ? efforts.length - 2 : efforts.length - 1;
   const position = topRegularIndex === 0 ? 1 : index / topRegularIndex;
   return position < 0.34 ? 'low' : position < 0.67 ? 'medium' : 'high';
+}
+
+/**
+ * Steps one rung higher (`delta: 1`) or lower (`delta: -1`) on a model's effort scale, wrapping
+ * around at either end. Returns `null` when the model has fewer than two effort levels.
+ */
+export function cycleEffort(
+  effort: string | null,
+  efforts: readonly string[],
+  delta: 1 | -1,
+): string | null {
+  if (efforts.length < 2) return null;
+  const index = effort === null ? -1 : efforts.indexOf(effort);
+  const next = moveIndex(index < 0 ? null : index, delta, efforts.length);
+  return next === null ? null : (efforts[next] ?? null);
 }
 
 /** One line of kept work: the first line of text, quoted and clipped, then its image count. */

@@ -10,7 +10,7 @@ import type {
 import { Kbd } from '../../components/Kbd.js';
 import { composerControlsCopy } from '../../copy/index.js';
 import { formatCost, formatTokens } from '../../lib/chat/format.js';
-import { effortBars } from './composer-logic.js';
+import { effortBars, effortScale } from './composer-logic.js';
 
 const RING_CIRCUMFERENCE = 43.98;
 
@@ -145,9 +145,7 @@ function ModelPicker({
     searchInputRef.current?.focus();
     selectedModelRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [open]);
-  const model = capabilities.models.find((candidate) => candidate.id === settings.model) ?? null;
-  const efforts = model?.supportedEfforts ?? [];
-  const effort = settings.effort ?? model?.defaultEffort ?? null;
+  const { model, efforts, effort } = effortScale(capabilities, settings);
   const modelChanges = useChangeCount(settings.model);
   const effortChanges = useChangeCount(effort);
   const rise = modelChanges + effortChanges;
@@ -163,6 +161,7 @@ function ModelPicker({
         className="ctrl-pill model-pill"
         aria-expanded={open}
         disabled={disabled}
+        title={efforts.length >= 2 ? copy.effortShortcutTitle : undefined}
         onClick={onToggle}
       >
         <span className="model-name-clip">

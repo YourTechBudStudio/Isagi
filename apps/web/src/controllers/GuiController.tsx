@@ -31,6 +31,7 @@ import { PaneFrame } from '../routes/workspace/PaneFrame.js';
 import { usePaneChromeActions } from '../routes/workspace/usePaneChromeActions.js';
 import { usePaneMenu } from '../routes/workspace/usePaneMenu.js';
 import { ChatEmptyStage } from './gui/ChatEmptyStage.js';
+import { effortScale } from './gui/composer-logic.js';
 import { ComposerControls, type FooterPopover } from './gui/ComposerControls.js';
 import { GlowingDeck } from './gui/GlowingDeck.js';
 import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
@@ -55,6 +56,7 @@ import { useSidebarResize } from './gui/sidebar-resize.js';
 import { SpawnRow } from './gui/SpawnRow.js';
 import { TodoStrip } from './gui/TodoStrip.js';
 import { TranscriptStream } from './gui/TranscriptStream.js';
+import { useEffortCycling } from './gui/useEffortCycling.js';
 import { useEmptyStageMotion } from './gui/useEmptyStageMotion.js';
 import { useGuiActivity } from './gui/useGuiActivity.js';
 import { useGuiRewind } from './gui/useGuiRewind.js';
@@ -333,6 +335,18 @@ export function GuiController({
     if (session.lifecycle.phase !== 'faulted') setScreenPending(null);
   }, [session.lifecycle.phase]);
 
+  const scale =
+    chatSession !== null ? effortScale(chatSession.capabilities, chatSession.settings) : null;
+  const supportedEfforts = scale?.efforts ?? [];
+  const currentEffort = scale?.effort ?? null;
+  const canCycleEffort = !chrome.locked && !switchPending && supportedEfforts.length >= 2;
+  const effortCycling = useEffortCycling({
+    efforts: supportedEfforts,
+    effort: currentEffort,
+    resetKey: `${agentSession.id}:${interaction.executionId ?? ''}:${chatSession?.settings.model ?? ''}`,
+    onEffort: (effort) => session.updateSettings({ effort }),
+  });
+
   const approvedPlan =
     chatSession !== null &&
     chatSession.approvedPlan !== null &&
@@ -533,6 +547,7 @@ export function GuiController({
                   onDraft={session.updateDraft}
                   onSend={session.send}
                   onInterrupt={session.interrupt}
+                  onCycleEffort={canCycleEffort ? effortCycling.cycle : undefined}
                   onLocalCommand={(command) => {
                     if (command === 'new' || command === 'clear') {
                       session.reset();
@@ -600,9 +615,17 @@ export function GuiController({
                       open={openControlPopover}
                       onOpenChange={setOpenControlPopover}
                       onPopoverDismissToComposer={activity.focusComposer}
-                      onModel={(model) => session.updateSettings({ model })}
-                      onEffort={(effort) => session.updateSettings({ effort })}
-                      onApprovalMode={(approvalMode) => session.updateSettings({ approvalMode })}
+                      onModel={(model) => {
+                        effortCycling.reset();
+                        void session.updateSettings({ model });
+                      }}
+                      onEffort={(effort) => {
+                        effortCycling.reset();
+                        void session.updateSettings({ effort });
+                      }}
+                      onApprovalMode={(approvalMode) => {
+                        void session.updateSettings({ approvalMode });
+                      }}
                     />
                   }
                 />

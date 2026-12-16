@@ -338,6 +338,7 @@ export const composerControlsCopy = {
     noModel: 'Default model',
     noEffort: 'Default',
     noModels: 'No models reported yet.',
+    effortShortcutTitle: 'Shift+↑ / Shift+↓ in composer to cycle effort',
   },
   mode: {
     title: 'Approval Mode',

@@ -63,7 +63,7 @@ export interface GuiSession {
   readonly localCard: (card: 'usage' | 'context') => void;
   readonly reset: () => void;
   readonly interrupt: () => void;
-  readonly updateSettings: (input: UpdateGuiSettingsInput) => void;
+  readonly updateSettings: (input: UpdateGuiSettingsInput) => Promise<boolean>;
   readonly reconnect: () => void;
   readonly retryNow: () => void;
   /**
@@ -248,11 +248,15 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
   }, [registry, agentSessionId]);
 
   const settings = useCallback(
-    (input: UpdateGuiSettingsInput) => {
+    (input: UpdateGuiSettingsInput): Promise<boolean> => {
       setControlError(null);
       // The pills move on `SettingsChanged`; a refusal arrives as an error here or a `Notice`.
-      runApp(registry, updateGuiSettings(agentSessionId, input)).catch((error: unknown) =>
-        setControlError(formatRuntimeError(error)),
+      return runApp(registry, updateGuiSettings(agentSessionId, input)).then(
+        () => true,
+        (error: unknown) => {
+          setControlError(formatRuntimeError(error));
+          return false;
+        },
       );
     },
     [registry, agentSessionId],

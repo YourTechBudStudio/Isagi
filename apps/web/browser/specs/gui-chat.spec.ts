@@ -1663,4 +1663,73 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
     expect(metaBox).not.toBeNull();
     expect(Math.abs(metaBox!.y - (wrapBox!.y + wrapBox!.height))).toBeLessThanOrEqual(2);
   });
+
+  test('Shift+Up and Shift+Down in the composer cycle reasoning effort without selecting text', async ({
+    page,
+  }) => {
+    await open(page);
+    const modelPill = pane(page).locator('.model-pill');
+    const textarea = composer(page);
+
+    await expect(modelPill).toContainText('Medium');
+    await textarea.click();
+    await textarea.fill('first line\nsecond line');
+
+    await textarea.press('Shift+ArrowUp');
+    await expect(modelPill).toContainText('High');
+    // Shift+Up was prevented so the textarea did not extend a text selection.
+    const selectionAfterUp = await textarea.evaluate((node) => ({
+      start: (node as HTMLTextAreaElement).selectionStart,
+      end: (node as HTMLTextAreaElement).selectionEnd,
+    }));
+    expect(selectionAfterUp.start).toBe(selectionAfterUp.end);
+
+    await textarea.press('Shift+ArrowUp');
+    await expect(modelPill).toContainText('Low');
+
+    await textarea.press('Shift+ArrowDown');
+    await expect(modelPill).toContainText('High');
+
+    await textarea.press('Shift+ArrowDown');
+    await expect(modelPill).toContainText('Medium');
+
+    await expect
+      .poll(() => bodiesOf(page, 'PATCH', /\/settings$/))
+      .toEqual([{ effort: 'high' }, { effort: 'low' }, { effort: 'high' }, { effort: 'medium' }]);
+
+    // When focus leaves the composer, Shift+Up does not cycle effort.
+    await textarea.evaluate((node) => (node as HTMLTextAreaElement).blur());
+    await page.keyboard.press('Shift+ArrowUp');
+    await expect(modelPill).toContainText('Medium');
+    expect(await bodiesOf(page, 'PATCH', /\/settings$/)).toEqual([
+      { effort: 'high' },
+      { effort: 'low' },
+      { effort: 'high' },
+      { effort: 'medium' },
+    ]);
+  });
+
+  test('rapid Shift+Up presses while a settings PATCH is in flight step from pending intent in order', async ({
+    page,
+  }) => {
+    await open(page);
+    const modelPill = pane(page).locator('.model-pill');
+    const textarea = composer(page);
+
+    await expect(modelPill).toContainText('Medium');
+    await textarea.click();
+
+    await page.evaluate(() => window.guiChat!.holdSettings());
+    await textarea.press('Shift+ArrowUp');
+    await textarea.press('Shift+ArrowUp');
+
+    // Only the first PATCH is in flight while held; the second is queued from the pending target.
+    await expect.poll(() => bodiesOf(page, 'PATCH', /\/settings$/)).toEqual([{ effort: 'high' }]);
+
+    await page.evaluate(() => window.guiChat!.releaseSettings());
+    await expect(modelPill).toContainText('Low');
+    await expect
+      .poll(() => bodiesOf(page, 'PATCH', /\/settings$/))
+      .toEqual([{ effort: 'high' }, { effort: 'low' }]);
+  });
 });

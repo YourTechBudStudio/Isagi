@@ -329,6 +329,8 @@ describe('slash-menu', () => {
       shiftKey: false,
       metaKey: false,
       ctrlKey: false,
+      altKey: false,
+      repeat: false,
       isComposing: false,
       slashOpen: true,
       options,
@@ -338,6 +340,7 @@ describe('slash-menu', () => {
       skillCount: 0,
       selectionStart: 20,
       selectionEnd: 20,
+      canCycleEffort: false,
     } as const;
 
     // Implicit Enter on a loose fuzzy match falls through to send verbatim.
@@ -374,6 +377,8 @@ describe('slash-menu', () => {
       shiftKey: false,
       metaKey: false,
       ctrlKey: false,
+      altKey: false,
+      repeat: false,
       isComposing: false,
       slashOpen: true,
       options,
@@ -383,6 +388,7 @@ describe('slash-menu', () => {
       skillCount: 1,
       selectionStart: 4,
       selectionEnd: 4,
+      canCycleEffort: false,
     } as const;
 
     assert.deepEqual(resolveComposerKeyAction({ ...base, key: 'Enter' }), {
@@ -455,6 +461,8 @@ describe('slash-menu', () => {
       shiftKey: false,
       metaKey: false,
       ctrlKey: false,
+      altKey: false,
+      repeat: false,
       isComposing: false,
       slashOpen: true,
       activeIndex: 0,
@@ -463,6 +471,7 @@ describe('slash-menu', () => {
       skillCount: 0,
       selectionStart: 7,
       selectionEnd: 7,
+      canCycleEffort: false,
     } as const;
 
     // Typing `/de` + Enter falls through to send rather than deleting the pane.
@@ -489,6 +498,61 @@ describe('slash-menu', () => {
         isBareToken: true,
       }),
       { type: 'select', option: prefixOptions[0]! },
+    );
+  });
+
+  test('Shift+ArrowUp and Shift+ArrowDown cycle effort when the slash menu is closed', () => {
+    const options = buildSlashOptions({
+      query: 'mo',
+      planSupported: false,
+      resumeSupported: false,
+      localCommands,
+      skills: [],
+    });
+    const base = {
+      key: 'ArrowUp',
+      shiftKey: true,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      repeat: false,
+      isComposing: false,
+      slashOpen: false,
+      options: [],
+      activeIndex: null,
+      explicitNavigation: false,
+      isBareToken: false,
+      skillCount: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      canCycleEffort: true,
+    } as const;
+
+    assert.deepEqual(resolveComposerKeyAction(base), { type: 'cycleEffort', delta: 1 });
+    assert.deepEqual(resolveComposerKeyAction({ ...base, key: 'ArrowDown' }), {
+      type: 'cycleEffort',
+      delta: -1,
+    });
+    // Key auto-repeat is consumed without firing another effort change or letting selection run.
+    assert.deepEqual(resolveComposerKeyAction({ ...base, repeat: true }), { type: 'consume' });
+    assert.deepEqual(resolveComposerKeyAction({ ...base, key: 'ArrowDown', repeat: true }), {
+      type: 'consume',
+    });
+    // Without Shift, arrows are normal caret movement.
+    assert.deepEqual(resolveComposerKeyAction({ ...base, shiftKey: false }), { type: 'noop' });
+    // Extra modifiers yield to OS/editor shortcuts.
+    assert.deepEqual(resolveComposerKeyAction({ ...base, metaKey: true }), { type: 'noop' });
+    assert.deepEqual(resolveComposerKeyAction({ ...base, ctrlKey: true }), { type: 'noop' });
+    assert.deepEqual(resolveComposerKeyAction({ ...base, altKey: true }), { type: 'noop' });
+    // Composing or disabled effort cycling yields.
+    assert.deepEqual(resolveComposerKeyAction({ ...base, isComposing: true }), { type: 'noop' });
+    assert.deepEqual(resolveComposerKeyAction({ ...base, canCycleEffort: false }), {
+      type: 'noop',
+    });
+    // When the slash menu is open, arrows navigate the menu instead.
+    assert.deepEqual(
+      resolveComposerKeyAction({ ...base, slashOpen: true, options, activeIndex: 0 }),
+      { type: 'move', delta: -1 },
     );
   });
 });
