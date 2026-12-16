@@ -200,6 +200,7 @@ export const liveSdkEntrySchema = Schema.Union([
     _tag: Schema.Literal('status'),
     parentToolUseId: Schema.NullOr(Schema.String),
     text: Schema.String,
+    createdAt: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
     _tag: Schema.Literal('checklist'),
@@ -207,6 +208,7 @@ export const liveSdkEntrySchema = Schema.Union([
     steps: Schema.Array(checklistStepSchema),
     /** Optional harness explanation (e.g. Codex `turn/plan/updated`), preserved for Fluidcast projection. */
     explanation: Schema.optional(Schema.String),
+    createdAt: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
     _tag: Schema.Literal('turnEnd'),
@@ -214,6 +216,7 @@ export const liveSdkEntrySchema = Schema.Union([
     outcome: liveSdkTurnOutcomeSchema,
     message: Schema.optional(Schema.String),
     resetsAt: Schema.optional(Schema.NullOr(Schema.Number)),
+    createdAt: Schema.optional(Schema.Number),
   }),
 ]);
 
@@ -430,6 +433,7 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   busy: Schema.Boolean,
   backgroundTasks: nonNegativeInteger,
   backgroundTasksByKind: Schema.optional(backgroundTaskBreakdownSchema),
+  backgroundTasksStartedAt: Schema.optional(Schema.NullOr(Schema.Number)),
   history: Schema.Array(liveSdkEntrySchema),
   capabilities: harnessCapabilitiesSchema,
   settings: sessionSettingsSchema,
@@ -455,6 +459,7 @@ export const liveSdkEventSchema = Schema.Union([
     _tag: Schema.Literal('BackgroundTasks'),
     count: nonNegativeInteger,
     byKind: Schema.optional(backgroundTaskBreakdownSchema),
+    startedAt: Schema.optional(Schema.Number),
   }),
   Schema.Struct({ _tag: Schema.Literal('SessionStarted'), sessionId: Schema.String }),
   Schema.Struct({
