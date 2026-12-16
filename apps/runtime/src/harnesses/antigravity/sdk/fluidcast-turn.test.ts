@@ -910,52 +910,74 @@ test('async invoke_subagent stays running after ACP completed, enriches model/ef
   assert.deepEqual(failUpserts, ['running', 'failed']);
 });
 
-test('mid-turn auto-backgrounded run_command promotes via agy header and settles on Brain SYSTEM_MESSAGE wake', () => {
-  const taskId = `${root}/task-193`;
-  const handoffText = [
-    `Tool is running as a background task with task id: ${taskId}`,
-    `Task logs are available at: file:///tmp/${taskId}.log`,
-    'Log output:',
-    'Running workspace checks...',
-  ].join('\n');
+test('mid-turn auto-backgrounded run_command promotes on reply progression, binds Brain taskId, and settles on SYSTEM_MESSAGE wake', () => {
+  const taskId = `${root}/task-33`;
+  // Grounded in captured agy acp traces (session 1596 sdk-events.jsonl & live agy acp probe):
+  // tool_call (in_progress), NO tool_call_update on handoff, then reply text while session/prompt
+  // stays open, followed by brain-watch emitting BackgroundTasksStarted from transcript_full.jsonl.
   const promoted = drive([
-    sent('run check'),
+    sent('Run pnpm check'),
     call('cmd_mid', {
       name: 'run_command',
+      kind: 'execute',
+      title: 'pnpm check',
       rawInput: {
         CommandLine: 'pnpm check',
         WaitMsBeforeAsync: 5000,
         toolSummary: 'Workspace check',
       },
     }),
-    callDone('cmd_mid', {
-      status: 'completed',
-      content: [{ type: 'content', content: { type: 'text', text: handoffText } }],
-    }),
-    answered(),
-    checked(1),
+    say('`pnpm check` is now running in the background.'),
   ]);
   const spawnUpsert = promoted.outputs.find(
     (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> => ev._tag === 'SpawnUpserted',
   );
-  assert.ok(spawnUpsert, 'Expected SpawnUpserted for mid-turn backgrounded run_command');
+  assert.ok(
+    spawnUpsert,
+    'Expected immediate SpawnUpserted when reply streams over open run_command',
+  );
   assert.equal(spawnUpsert.spawn.id, 'cmd_mid');
   assert.equal(spawnUpsert.spawn.toolUseId, 'cmd_mid');
   assert.equal(spawnUpsert.spawn.kind, 'shell');
   assert.equal(spawnUpsert.spawn.title, 'Workspace check');
   assert.equal(spawnUpsert.spawn.subtitle, 'pnpm check');
   assert.equal(spawnUpsert.spawn.status, 'running');
-  assert.equal(spawnUpsert.spawn.outputTail, handoffText);
 
   const bgEvent = promoted.outputs.find(
     (ev): ev is Extract<TurnOutput, { _tag: 'BackgroundTasks' }> => ev._tag === 'BackgroundTasks',
   );
   assert.deepEqual(bgEvent, { _tag: 'BackgroundTasks', count: 1, byKind: { shell: 1 } });
   assert.equal(promoted.state.done.has('cmd_mid'), false);
-  assert.equal(promoted.state.backgroundTaskIds.get(taskId), 'cmd_mid');
+
+  // Brain watcher reports the GENERIC RUNNING step: binds taskId and attaches initial Log output.
+  const bound = drive(
+    [
+      {
+        _tag: 'Brain',
+        event: {
+          _tag: 'BackgroundTasksStarted',
+          tasks: [
+            {
+              taskId,
+              createdAt: 1000,
+              description: 'pnpm check',
+              outputTail: 'Running workspace checks...',
+              commandIndex: null,
+            },
+          ],
+        },
+      },
+    ],
+    promoted.state,
+  );
+  assert.equal(bound.state.backgroundTaskIds.get(taskId), 'cmd_mid');
+  const tailUpsert = bound.outputs.find(
+    (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> => ev._tag === 'SpawnUpserted',
+  );
+  assert.equal(tailUpsert?.spawn.outputTail, 'Running workspace checks...');
 
   // Also add an active subagent to verify combined byKind breakdown.
-  const withSubagent = drive([subagents([subagent({ finished: false })])], promoted.state);
+  const withSubagent = drive([subagents([subagent({ finished: false })])], bound.state);
   const combinedBg = withSubagent.outputs.find(
     (ev): ev is Extract<TurnOutput, { _tag: 'BackgroundTasks' }> => ev._tag === 'BackgroundTasks',
   );
@@ -965,7 +987,7 @@ test('mid-turn auto-backgrounded run_command promotes via agy header and settles
     byKind: { shell: 1, subagent: 1 },
   });
 
-  // Real agy completion arrives via Brain BackgroundTasksCompleted from the root SYSTEM_MESSAGE wake.
+  // Completion arrives via Brain BackgroundTasksCompleted from the root SYSTEM_MESSAGE wake.
   const completed = drive(
     [
       {
@@ -981,14 +1003,19 @@ test('mid-turn auto-backgrounded run_command promotes via agy header and settles
           ],
         },
       },
+      // Late ACP tool_call_update for the already-completed call is ignored cleanly.
+      callDone('cmd_mid', { status: 'completed', rawOutput: { exit_code: 0 } }),
+      answered(),
+      checked(1),
     ],
     withSubagent.state,
   );
-  const doneUpsert = completed.outputs.find(
+  const doneUpserts = completed.outputs.filter(
     (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> => ev._tag === 'SpawnUpserted',
   );
-  assert.equal(doneUpsert?.spawn.status, 'completed');
-  assert.equal(doneUpsert?.spawn.outputTail, 'Command exited with code 0.\nAll checks passed.');
+  assert.equal(doneUpserts.length, 1);
+  assert.equal(doneUpserts[0]?.spawn.status, 'completed');
+  assert.equal(doneUpserts[0]?.spawn.outputTail, 'Command exited with code 0.\nAll checks passed.');
   const afterDoneBg = completed.outputs.find(
     (ev): ev is Extract<TurnOutput, { _tag: 'BackgroundTasks' }> => ev._tag === 'BackgroundTasks',
   );
@@ -1001,7 +1028,71 @@ test('mid-turn auto-backgrounded run_command promotes via agy header and settles
   assert.ok(settled.outputs.some((ev) => ev._tag === 'Settled'));
 });
 
-test('ordinary command output mentioning "background task" does not false-positive as a handoff', () => {
+test('silent mid-turn backgrounded run_command promotes via Brain BackgroundTasksStarted and settles as failed on non-zero ACP exit_code', () => {
+  const taskId = `${root}/task-41`;
+  const promoted = drive([
+    sent('Run tests silently'),
+    call('cmd_silent', {
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm test', toolSummary: 'Run tests' },
+    }),
+    // No agent_message_chunk — model silently invokes another tool while cmd_silent backgrounds.
+    call('read_1', { name: 'read_file', kind: 'read' }),
+    {
+      _tag: 'Brain',
+      event: {
+        _tag: 'BackgroundTasksStarted',
+        tasks: [
+          {
+            taskId,
+            createdAt: 2000,
+            description: 'pnpm test',
+            outputTail: 'Starting test suite...',
+            commandIndex: null,
+          },
+        ],
+      },
+    },
+  ]);
+  const runningUpsert = promoted.outputs.find(
+    (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> =>
+      ev._tag === 'SpawnUpserted' && ev.spawn.id === 'cmd_silent',
+  );
+  assert.equal(runningUpsert?.spawn.status, 'running');
+  assert.equal(runningUpsert?.spawn.outputTail, 'Starting test suite...');
+  assert.equal(promoted.state.backgroundTaskIds.get(taskId), 'cmd_silent');
+
+  // ACP tool_call_update arrives first with status: 'completed' but exit_code: 1 -> must settle as 'failed'.
+  const completed = drive(
+    [
+      callDone('cmd_silent', {
+        status: 'completed',
+        rawOutput: { exit_code: 1 },
+        content: [{ type: 'content', content: { type: 'text', text: '1 test failed' } }],
+      }),
+      // Later Brain completion for the same taskId is a no-op.
+      {
+        _tag: 'Brain',
+        event: {
+          _tag: 'BackgroundTasksCompleted',
+          tasks: [{ taskId, status: 'failed', output: 'Command exited with code 1.' }],
+        },
+      },
+    ],
+    promoted.state,
+  );
+  const doneUpserts = completed.outputs.filter(
+    (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> =>
+      ev._tag === 'SpawnUpserted' && ev.spawn.id === 'cmd_silent',
+  );
+  assert.equal(doneUpserts.length, 1);
+  assert.equal(doneUpserts[0]?.spawn.status, 'failed');
+  assert.equal(completed.state.backgroundCalls.size, 0);
+  assert.equal(completed.state.backgroundTaskIds.size, 0);
+});
+
+test('fast run_command finishing before Brain poll is ignored by late BackgroundTasksStarted', () => {
   const { state, outputs } = drive([
     sent('grep for background task'),
     call('cmd_grep', {
@@ -1011,6 +1102,7 @@ test('ordinary command output mentioning "background task" does not false-positi
     }),
     callDone('cmd_grep', {
       status: 'completed',
+      rawOutput: { exit_code: 0 },
       content: [
         {
           type: 'content',
@@ -1021,6 +1113,21 @@ test('ordinary command output mentioning "background task" does not false-positi
         },
       ],
     }),
+    {
+      _tag: 'Brain',
+      event: {
+        _tag: 'BackgroundTasksStarted',
+        tasks: [
+          {
+            taskId: `${root}/task-99`,
+            createdAt: 3000,
+            description: 'grep -rn "background task" .',
+            outputTail: '',
+            commandIndex: null,
+          },
+        ],
+      },
+    },
     answered(),
     checked(1),
     elapsed(1),
@@ -1031,5 +1138,78 @@ test('ordinary command output mentioning "background task" does not false-positi
     outputs.some((ev) => ev._tag === 'SpawnUpserted'),
     false,
   );
+  assert.ok(outputs.some((ev) => ev._tag === 'Settled'));
+});
+
+test('BackgroundTasksStarted skips a non-matching description when multiple commands are open', () => {
+  const { state, outputs } = drive([
+    sent('Run two commands'),
+    call('cmd_a', {
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm build' },
+    }),
+    call('cmd_b', {
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm lint' },
+    }),
+    {
+      _tag: 'Brain',
+      event: {
+        _tag: 'BackgroundTasksStarted',
+        tasks: [
+          {
+            taskId: `${root}/task-other`,
+            createdAt: 3000,
+            description: 'pnpm typecheck',
+            outputTail: 'running...',
+            commandIndex: null,
+          },
+        ],
+      },
+    },
+  ]);
+  assert.equal(state.backgroundCalls.size, 0);
+  assert.equal(state.backgroundTaskIds.size, 0);
+  assert.deepEqual([...state.open], ['cmd_a', 'cmd_b']);
+  assert.equal(
+    outputs.some((ev) => ev._tag === 'SpawnUpserted'),
+    false,
+  );
+});
+
+test('thought chunk over an open foreground command recovers cleanly when the command completes normally over ACP', () => {
+  const { state, outputs } = drive([
+    sent('Run quick command'),
+    call('cmd_fg', {
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'echo ok', toolSummary: 'Echo ok' },
+    }),
+    think,
+    callDone('cmd_fg', {
+      status: 'completed',
+      rawOutput: { exit_code: 0 },
+      content: [{ type: 'content', content: { type: 'text', text: 'ok' } }],
+    }),
+    answered(),
+    checked(1),
+    elapsed(1),
+  ]);
+  const spawnStatuses = outputs
+    .filter(
+      (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> =>
+        ev._tag === 'SpawnUpserted' && ev.spawn.id === 'cmd_fg',
+    )
+    .map((ev) => ev.spawn.status);
+  assert.deepEqual(spawnStatuses, ['running', 'completed']);
+  const bgCounts = outputs
+    .filter(
+      (ev): ev is Extract<TurnOutput, { _tag: 'BackgroundTasks' }> => ev._tag === 'BackgroundTasks',
+    )
+    .map((ev) => ev.count);
+  assert.deepEqual(bgCounts, [1, 0]);
+  assert.equal(state.backgroundCalls.size, 0);
   assert.ok(outputs.some((ev) => ev._tag === 'Settled'));
 });

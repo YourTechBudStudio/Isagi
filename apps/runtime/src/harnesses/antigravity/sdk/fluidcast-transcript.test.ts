@@ -609,7 +609,7 @@ test('backgroundCommandSpawn sets command only when CommandLine is present', () 
   assert.equal(withoutCommand?.subtitle, 'Run command');
 });
 
-test('replayToSpawns: mid-turn backgrounded run_command restores as a shell spawn matching completedTasks', () => {
+test('replayToSpawns: mid-turn backgrounded run_command restores as a shell spawn matching brain backgroundTasks', () => {
   const taskDone = `${root}/task-193`;
   const taskUnfinished = `${root}/task-203`;
   const updates = [
@@ -620,12 +620,13 @@ test('replayToSpawns: mid-turn backgrounded run_command restores as a shell spaw
       kind: 'execute',
       status: 'completed',
       rawInput: { CommandLine: 'pnpm check', toolSummary: 'Workspace check' },
+      rawOutput: { exit_code: 1 },
       content: [
         {
           type: 'content',
           content: {
             type: 'text',
-            text: `Tool is running as a background task with task id: ${taskDone}\nTask logs are available at: file:///tmp/193.log`,
+            text: 'Command exited with code 1.\nLint failed.',
           },
         },
       ],
@@ -635,30 +636,40 @@ test('replayToSpawns: mid-turn backgrounded run_command restores as a shell spaw
       toolCallId: 'cmd_unfinished',
       name: 'run_command',
       kind: 'execute',
-      status: 'completed',
+      status: 'in_progress',
       rawInput: { CommandLine: 'pnpm test' },
-      content: [
-        {
-          type: 'content',
-          content: {
-            type: 'text',
-            text: `Tool is running as a background task with task id: ${taskUnfinished}`,
-          },
-        },
-      ],
     }),
   ];
   const spawns = replayToSpawns(updates, 50, {
-    completedTasks: new Map([
-      [
-        taskDone,
+    backgroundTasks: {
+      started: [
         {
           taskId: taskDone,
-          status: 'failed',
-          output: 'Command exited with code 1.\nLint failed.',
+          createdAt: 10,
+          description: 'pnpm check',
+          outputTail: 'Running checks...',
+          commandIndex: 0,
+        },
+        {
+          taskId: taskUnfinished,
+          createdAt: 20,
+          description: 'pnpm test',
+          outputTail: 'Running tests...',
+          commandIndex: 1,
         },
       ],
-    ]),
+      completed: new Map([
+        [
+          taskDone,
+          {
+            taskId: taskDone,
+            status: 'failed',
+            output: 'Command exited with code 1.\nLint failed.',
+          },
+        ],
+      ]),
+      highestStepIndex: 40,
+    },
   });
   assert.deepEqual(
     spawns.map((s) => ({
@@ -681,8 +692,86 @@ test('replayToSpawns: mid-turn backgrounded run_command restores as a shell spaw
         kind: 'shell',
         toolUseId: 'cmd_unfinished',
         status: 'stopped',
-        outputTail: `Tool is running as a background task with task id: ${taskUnfinished}`,
+        outputTail: 'Running tests...',
       },
     ],
+  );
+});
+
+test('replayToSpawns: repeated command does not mis-associate an earlier fast call with a later background task', () => {
+  const taskLater = `${root}/task-55`;
+  const updates = [
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'cmd_first_fast',
+      name: 'run_command',
+      kind: 'execute',
+      status: 'completed',
+      rawInput: { CommandLine: 'pnpm check', toolSummary: 'Run pnpm check' },
+      rawOutput: { exit_code: 0 },
+      content: [{ type: 'content', content: { type: 'text', text: 'All green' } }],
+    }),
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'cmd_second_bg',
+      name: 'run_command',
+      kind: 'execute',
+      status: 'completed',
+      rawInput: { CommandLine: 'pnpm check', toolSummary: 'Run pnpm check' },
+      rawOutput: { exit_code: 1 },
+      content: [{ type: 'content', content: { type: 'text', text: 'Check failed' } }],
+    }),
+  ];
+  const completed = new Map([
+    [
+      taskLater,
+      {
+        taskId: taskLater,
+        status: 'failed' as const,
+        output: 'Command exited with code 1.\nCheck failed',
+      },
+    ],
+  ]);
+
+  // With exact commandIndex (from full root transcript)
+  const exactSpawns = replayToSpawns(updates, 100, {
+    backgroundTasks: {
+      started: [
+        {
+          taskId: taskLater,
+          createdAt: 55,
+          description: 'pnpm check',
+          outputTail: 'running...',
+          commandIndex: 1,
+        },
+      ],
+      completed,
+      highestStepIndex: 60,
+    },
+  });
+  assert.deepEqual(
+    exactSpawns.map((s) => ({ id: s.id, status: s.status, startedAt: s.startedAt })),
+    [{ id: 'cmd_second_bg', status: 'failed', startedAt: 55 }],
+  );
+
+  // Without commandIndex (latest-first fallback)
+  const fallbackSpawns = replayToSpawns(updates, 100, {
+    backgroundTasks: {
+      started: [
+        {
+          taskId: taskLater,
+          createdAt: 55,
+          description: 'pnpm check',
+          outputTail: 'running...',
+          commandIndex: null,
+        },
+      ],
+      completed,
+      highestStepIndex: 60,
+    },
+  });
+  assert.deepEqual(
+    fallbackSpawns.map((s) => ({ id: s.id, status: s.status, startedAt: s.startedAt })),
+    [{ id: 'cmd_second_bg', status: 'failed', startedAt: 55 }],
   );
 });

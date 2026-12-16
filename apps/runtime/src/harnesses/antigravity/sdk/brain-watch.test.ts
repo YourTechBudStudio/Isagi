@@ -19,6 +19,7 @@ import {
   hasPendingHighPriorityWake,
   readAntigravitySubagents,
   readAntigravitySubagentStates,
+  readBackgroundTaskRecords,
   readParentErrorAfterStep,
   subagentStepCursor,
   watchAntigravityBrain,
@@ -427,5 +428,111 @@ test('watch: root SYSTEM_MESSAGE background task completions emit BackgroundTask
         output: 'Command exited with code 0.\nAll checks passed.',
       },
       { taskId: taskFail, status: 'failed', output: 'Command exited with code 1.\nTest failed.' },
+    ]);
+  }));
+
+test('watchAntigravityBrain: emits BackgroundTasksStarted from root GENERIC handoff and honors rootResumeAfter', () =>
+  withHome(async (home) => {
+    const taskOld = `${root}/task-12`;
+    const taskNew = `${root}/task-33`;
+    const rootFull = agyTranscriptPaths(root, home).full;
+    mkdirSync(dirname(rootFull), { recursive: true });
+    writeFileSync(
+      rootFull,
+      [
+        JSON.stringify({
+          step_index: 12,
+          type: 'GENERIC',
+          status: 'RUNNING',
+          created_at: '2026-12-16T16:40:00Z',
+          content: [
+            'Created At: 2026-12-16T09:40:00-07:00',
+            `Tool is running as a background task with task id: ${taskOld}`,
+            'Task Description: pnpm build',
+            `Task logs are available at: file:///tmp/task-12.log`,
+          ].join('\n'),
+        }),
+        JSON.stringify({
+          step_index: 33,
+          type: 'GENERIC',
+          status: 'RUNNING',
+          created_at: '2026-12-16T16:49:29Z',
+          content: [
+            'Created At: 2026-12-16T09:49:29-07:00',
+            `Tool is running as a background task with task id: ${taskNew}`,
+            'Task Description: pnpm check',
+            `Task logs are available at: file:///tmp/task-33.log`,
+            'Log output:',
+            'apps/web build$ vite build',
+          ].join('\n'),
+        }),
+      ].join('\n') + '\n',
+    );
+    const seen = await Effect.runPromise(
+      watchUntil(watchAntigravityBrain(root, { home, pollIntervalMs: 5, rootResumeAfter: 20 }), [
+        (events) => events.some((event) => event._tag === 'BackgroundTasksStarted'),
+      ]),
+    );
+    const started = seen.find((event) => event._tag === 'BackgroundTasksStarted');
+    assert.ok(started && started._tag === 'BackgroundTasksStarted');
+    assert.deepEqual(started.tasks, [
+      {
+        taskId: taskNew,
+        createdAt: Date.parse('2026-12-16T16:49:29Z'),
+        description: 'pnpm check',
+        outputTail: 'apps/web build$ vite build',
+        commandIndex: null,
+      },
+    ]);
+  }));
+
+test('readBackgroundTaskRecords: pairs GENERIC handoff with its run_command ordinal and returns highestStepIndex', () =>
+  withHome(async (home) => {
+    const taskBg = `${root}/task-5`;
+    const rootTranscript = agyTranscriptPaths(root, home).transcript;
+    mkdirSync(dirname(rootTranscript), { recursive: true });
+    writeFileSync(
+      rootTranscript,
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: '"pnpm check"' } }],
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'GENERIC',
+          status: 'DONE',
+          content: 'Command exited with code 0.',
+        }),
+        JSON.stringify({
+          step_index: 4,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: '"pnpm check"' } }],
+        }),
+        JSON.stringify({
+          step_index: 5,
+          type: 'GENERIC',
+          status: 'RUNNING',
+          created_at: '2026-12-16T16:49:29Z',
+          content: [
+            `Tool is running as a background task with task id: ${taskBg}`,
+            'Task Description: pnpm check',
+            'Log output:',
+            'building...',
+          ].join('\n'),
+        }),
+      ].join('\n') + '\n',
+    );
+    const records = await Effect.runPromise(readBackgroundTaskRecords(root, { home }));
+    assert.equal(records.highestStepIndex, 5);
+    assert.deepEqual(records.started, [
+      {
+        taskId: taskBg,
+        createdAt: Date.parse('2026-12-16T16:49:29Z'),
+        description: 'pnpm check',
+        outputTail: 'building...',
+        commandIndex: 1,
+      },
     ]);
   }));

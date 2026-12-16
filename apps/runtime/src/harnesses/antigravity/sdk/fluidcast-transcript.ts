@@ -17,7 +17,11 @@ import {
 } from '../../drivers/sdk/index.js';
 import { splitAgyModelEffort, unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
-import { subagentKilledState, type AgyCompletedBackgroundTask } from './brain-records.js';
+import {
+  subagentKilledState,
+  type AgyBackgroundTaskRecords,
+  type AgyStartedBackgroundTask,
+} from './brain-records.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 
 export const thinkingMarker = (parentToolUseId: string | null): LiveSdkEntry => ({
@@ -226,10 +230,16 @@ const contentText = (content: readonly unknown[] | undefined): string =>
     .join('\n');
 
 /** A command's exit code from agy's `rawOutput` (`exit_code`, or `exitCode`). */
-const exitCode = (output: unknown): number | null => {
+export const callExitCode = (output: unknown): number | null => {
   const record = recordOf(output);
   const code = record.exit_code ?? record.exitCode;
   return typeof code === 'number' ? code : null;
+};
+
+/** Terminal outcome of a tool/command call: `'failed'` when ACP failed or `exit_code` is non-zero. */
+export const commandOutcome = (call: AcpToolCallFields): 'completed' | 'failed' => {
+  const code = callExitCode(call.rawOutput);
+  return call.status === 'failed' || (code !== null && code !== 0) ? 'failed' : 'completed';
 };
 
 /** Readable output from an ACP tool call: content blocks first, else stringified `rawOutput`. */
@@ -246,8 +256,8 @@ export const toolResultEntry = (
   nowMs = Date.now(),
 ): LiveSdkEntry => {
   const text = toolOutputText(call);
-  const code = exitCode(call.rawOutput);
-  const isError = call.status === 'failed' || (code !== null && code !== 0);
+  const code = callExitCode(call.rawOutput);
+  const isError = commandOutcome(call) === 'failed';
   const name = toolName(call);
   const rawInput = recordOf(call.rawInput);
   const classified = classifyToolCall({
@@ -479,10 +489,6 @@ export function unplacedStatusParent(
 // Stored history
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Anchored on agy's exact handoff header at the start of a backgrounded `run_command` output. */
-const backgroundedTaskIdPattern =
-  /^(?:Created At:[^\n]*\n)?Tool is running as a background task with task id:\s*(\S+)/;
-
 /** Whether an ACP call is a non-daemon shell command (`execute` or `run_command`). */
 export const isCommandCall = (call: AcpToolCallFields): boolean => {
   if (call.kind !== 'execute' && call.name !== 'run_command') return false;
@@ -495,17 +501,44 @@ export const isCommandCall = (call: AcpToolCallFields): boolean => {
 };
 
 /**
- * Extracts agy's background task ID when a `completed` `tool_call_update` for a non-daemon
- * command is a mid-turn background handoff (`Tool is running as a background task with task id: …`)
- * rather than a finished command. Returns `null` for ordinary completed/failed commands.
+ * Whether a `brain/` background task's `Task Description:` matches an ACP command call's
+ * `CommandLine`, `toolSummary`, or `title`.
  */
-export const extractBackgroundedTaskId = (call: AcpToolCallFields): string | null => {
-  if (!isCommandCall(call) || call.status === 'failed') return null;
-  if (exitCode(call.rawOutput) !== null) return null;
-  const text = toolOutputText(call);
-  if (text === '') return null;
-  const match = backgroundedTaskIdPattern.exec(text);
-  return match?.[1] ?? null;
+export const commandMatchesTaskDescription = (
+  call: AcpToolCallFields,
+  description: string | null,
+): boolean => {
+  if (description === null) return false;
+  const needle = description.trim();
+  if (needle === '') return false;
+  const rawInput = recordOf(call.rawInput);
+  const candidates = [
+    typeof rawInput.CommandLine === 'string' ? rawInput.CommandLine.trim() : '',
+    typeof rawInput.toolSummary === 'string' ? rawInput.toolSummary.trim() : '',
+    typeof call.title === 'string' ? call.title.trim() : '',
+  ];
+  return candidates.some((candidate) => candidate !== '' && candidate === needle);
+};
+
+/**
+ * Shared rule for matching a `brain/` background task to one of `candidates` (ordered by caller
+ * preference): exact `Task Description:` match first; if `description` is present and nothing
+ * matches, fall back only when there is a single unambiguous candidate; if `description` is null,
+ * take the first candidate.
+ */
+export const matchBackgroundTaskCall = (
+  task: Pick<AgyStartedBackgroundTask, 'description'>,
+  candidates: readonly AcpToolCallFields[],
+): AcpToolCallFields | null => {
+  if (candidates.length === 0) return null;
+  if (task.description !== null) {
+    const matched = candidates.find((call) =>
+      commandMatchesTaskDescription(call, task.description),
+    );
+    if (matched !== undefined) return matched;
+    return candidates.length === 1 ? candidates[0]! : null;
+  }
+  return candidates[0]!;
 };
 
 /**
@@ -655,7 +688,7 @@ export interface ReplaySpawnsOptions {
   readonly rootSessionId?: string | undefined;
   readonly subagents?: readonly AgySubagentWithSteps[] | undefined;
   readonly parentSettings?: ParentModelSettings | undefined;
-  readonly completedTasks?: ReadonlyMap<string, AgyCompletedBackgroundTask> | undefined;
+  readonly backgroundTasks?: AgyBackgroundTaskRecords | undefined;
 }
 
 /**
@@ -677,6 +710,47 @@ export function replayToSpawns(
       (options?.rootSessionId === undefined || sub.parentConversationId === options.rootSessionId)
     ) {
       subagentByCallId.set(sub.parentToolCallId, sub);
+    }
+  }
+  const commandCalls = [...calls.values()].filter(
+    (call) => !isStepsCall(call) && isCommandCall(call),
+  );
+  const startedByCallId = new Map<string, AgyStartedBackgroundTask>();
+  const unmatchedTasks: AgyStartedBackgroundTask[] = [];
+  for (const task of options?.backgroundTasks?.started ?? []) {
+    const indexed =
+      task.commandIndex !== null && task.commandIndex >= 0
+        ? commandCalls[task.commandIndex]
+        : undefined;
+    if (
+      indexed !== undefined &&
+      !startedByCallId.has(indexed.toolCallId) &&
+      (task.description === null || commandMatchesTaskDescription(indexed, task.description))
+    ) {
+      startedByCallId.set(indexed.toolCallId, task);
+    } else {
+      unmatchedTasks.push(task);
+    }
+  }
+  // Fallback when `commandIndex` is absent or replay order drifted: pair latest-first so a
+  // repeated command (e.g. an earlier fast `pnpm check` and a later backgrounded one) binds to
+  // the later call rather than mis-associating the earlier completed one.
+  for (let i = unmatchedTasks.length - 1; i >= 0; i -= 1) {
+    const task = unmatchedTasks[i]!;
+    const unclaimedLatestFirst = commandCalls
+      .filter((call) => !startedByCallId.has(call.toolCallId))
+      .reverse();
+    const isCompleted = options?.backgroundTasks?.completed.has(task.taskId) === true;
+    const preferred = isCompleted
+      ? unclaimedLatestFirst
+      : unclaimedLatestFirst.filter((call) => !isTerminalStatus(call.status));
+    const matched =
+      matchBackgroundTaskCall(task, preferred) ??
+      (preferred.length !== unclaimedLatestFirst.length
+        ? matchBackgroundTaskCall(task, unclaimedLatestFirst)
+        : null);
+    if (matched !== null) {
+      startedByCallId.set(matched.toolCallId, task);
     }
   }
   return [...calls.values()].flatMap((call): SpawnRecord[] => {
@@ -718,17 +792,26 @@ export function replayToSpawns(
         },
       ];
     }
-    const backgroundTaskId = extractBackgroundedTaskId(call);
-    if (backgroundTaskId !== null) {
-      const completed = options?.completedTasks?.get(backgroundTaskId);
-      const bgSpawn = backgroundCommandSpawn(call, completed ? completed.status : 'stopped', {
+    const startedTask = startedByCallId.get(call.toolCallId) ?? null;
+    if (startedTask !== null) {
+      const completed = options?.backgroundTasks?.completed.get(startedTask.taskId);
+      const status: SpawnRecord['status'] =
+        completed !== undefined
+          ? completed.status
+          : isTerminalStatus(call.status)
+            ? commandOutcome(call)
+            : 'stopped';
+      const callOutput = toolOutputText(call);
+      const outputTail =
+        completed?.output ?? (callOutput !== '' ? callOutput : startedTask.outputTail);
+      const bgSpawn = backgroundCommandSpawn(call, status, {
+        startedAt: startedTask.createdAt ?? nowMs,
         nowMs,
-        ...(completed ? { outputTail: completed.output } : {}),
+        outputTail,
       });
       return bgSpawn === null ? [] : [bgSpawn];
     }
-    const status =
-      call.status === 'failed' ? 'failed' : call.status === 'completed' ? 'completed' : 'stopped';
+    const status = isTerminalStatus(call.status) ? commandOutcome(call) : 'stopped';
     const spawn =
       settledSpawn(call, status, nowMs) ??
       (status === 'stopped' ? backgroundCommandSpawn(call, 'stopped', { nowMs }) : null);

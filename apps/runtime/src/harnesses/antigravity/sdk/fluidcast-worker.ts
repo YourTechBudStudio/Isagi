@@ -62,7 +62,7 @@ import {
   hasPendingHighPriorityWake,
   readAntigravitySubagents,
   readAntigravitySubagentStates,
-  readCompletedBackgroundTasks,
+  readBackgroundTaskRecords,
   readParentErrorAfterStep,
   subagentStepCursor,
   watchAntigravityBrain,
@@ -209,6 +209,7 @@ export const antigravityWorkerSource = (
     let initialHistory: readonly LiveSdkEntry[] = [];
     let initialSpawns: readonly SpawnRecord[] = [];
     let initialSubagentCursor: ReadonlyMap<string, number> = new Map();
+    let initialRootStepCursor: number | undefined;
     let initialAnnouncedSubagents: ReadonlySet<string> = new Set();
     let initialChildStepsMap: ReadonlyMap<string, ChildStepsState> = new Map();
     let initialSubagentModels: ReadonlyMap<string, string> = new Map();
@@ -232,7 +233,7 @@ export const antigravityWorkerSource = (
           const subagents = yield* readAntigravitySubagents(options.sessionId!, {
             home: brainRoot,
           });
-          const completedTasks = yield* readCompletedBackgroundTasks(options.sessionId!, {
+          const backgroundTasks = yield* readBackgroundTaskRecords(options.sessionId!, {
             home: brainRoot,
           });
           const entries = replayToHistory({
@@ -273,9 +274,11 @@ export const antigravityWorkerSource = (
               rootSessionId: options.sessionId!,
               subagents,
               parentSettings: attachParentSettings,
-              completedTasks,
+              backgroundTasks,
             }),
             subagentCursor,
+            rootStepCursor:
+              backgroundTasks.highestStepIndex >= 0 ? backgroundTasks.highestStepIndex : undefined,
             announcedSubagents: new Set(subagents.map((sub) => sub.conversationId)),
             childStepsMap,
             subagentModels,
@@ -293,6 +296,7 @@ export const antigravityWorkerSource = (
       initialHistory = attached.entries;
       initialSpawns = attached.spawns;
       initialSubagentCursor = attached.subagentCursor;
+      initialRootStepCursor = attached.rootStepCursor;
       initialAnnouncedSubagents = attached.announcedSubagents;
       initialChildStepsMap = attached.childStepsMap;
       initialSubagentModels = attached.subagentModels;
@@ -1160,10 +1164,11 @@ export const antigravityWorkerSource = (
 
           runIdleDrain = maybeRunDeferredIdleWork;
 
-          // Watch brain/ for subagents (skipping steps already attached into initialHistory)
+          // Watch brain/ for subagents and background command events (skipping steps already attached)
           yield* watchAntigravityBrain(session.sessionId, {
             home: brainRoot,
             resumeAfter: initialSubagentCursor,
+            rootResumeAfter: initialRootStepCursor,
           }).pipe(
             Stream.runForEach((event) => Queue.offer(turnInputs, { _tag: 'Brain', event })),
             Effect.catch((err) =>

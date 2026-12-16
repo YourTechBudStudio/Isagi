@@ -4,7 +4,7 @@
  * built on these live in `brain-watch.ts`.
  */
 import { isAgyConversationId } from '../paths.js';
-import type { AgyTranscriptStep } from '../transcript.js';
+import { unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
 
 export const subagentKilledState = 'SUBAGENT_STATE_KILLED';
 export const highMessagePriority = 'MESSAGE_PRIORITY_HIGH';
@@ -124,11 +124,80 @@ export function hasSubagentReportedBack(
   return true;
 }
 
+/** A background command task whose mid-turn handoff agy wrote as a root `GENERIC` step. */
+export interface AgyStartedBackgroundTask {
+  readonly taskId: string;
+  readonly createdAt: number | null;
+  /** `Task Description:` line from agy's handoff (typically the command line), or null when absent. */
+  readonly description: string | null;
+  /** Initial `Log output:` preview from the handoff step, or `''` when absent. */
+  readonly outputTail: string;
+  /**
+   * 0-based ordinal of this non-daemon `run_command` call in the root transcript (paired from
+   * preceding `PLANNER_RESPONSE.toolCalls` in FIFO order), or null when unavailable (e.g. tailed
+   * incrementally without prior planner steps).
+   */
+  readonly commandIndex: number | null;
+}
+
 /** A background command task whose completion wake agy wrote into the root `SYSTEM_MESSAGE`. */
 export interface AgyCompletedBackgroundTask {
   readonly taskId: string;
   readonly status: 'completed' | 'failed';
   readonly output: string;
+}
+
+/** Snapshot of background command handoffs, completions, and highest step index from the root transcript. */
+export interface AgyBackgroundTaskRecords {
+  readonly started: readonly AgyStartedBackgroundTask[];
+  readonly completed: ReadonlyMap<string, AgyCompletedBackgroundTask>;
+  readonly highestStepIndex: number;
+}
+
+const taskStartedHeader =
+  /^(?:Created At:[^\n]*\n)?Tool is running as a background task with task id:\s*(\S+)/;
+const taskDescriptionLine = /^Task Description:\s*(.+)$/m;
+const taskLogOutputHeader = /^Log output:\r?\n([\s\S]*)$/m;
+
+/**
+ * Extracts mid-turn background command handoffs from root `GENERIC` steps in agy's transcript.
+ * `agy acp` does not emit a `tool_call_update` when `WaitMsBeforeAsync` elapses; it writes the
+ * handoff header (`Tool is running as a background task with task id: <id>`) only to `brain/`.
+ * When full transcript steps including `PLANNER_RESPONSE`s are supplied, each handoff is also
+ * tagged with its 0-based non-daemon `run_command` ordinal (`commandIndex`) for exact restore pairing.
+ */
+export function startedBackgroundTasks(
+  steps: readonly AgyTranscriptStep[],
+): readonly AgyStartedBackgroundTask[] {
+  const found: AgyStartedBackgroundTask[] = [];
+  const waiting: Array<number | null> = [];
+  let commandOrdinal = 0;
+  for (const step of steps) {
+    if (step.type === 'PLANNER_RESPONSE') {
+      for (const call of step.toolCalls) {
+        const raw = unwrapAgyToolArgs(call.args);
+        const isNonDaemonCmd = call.name === 'run_command' && raw.IsDaemon !== true;
+        waiting.push(isNonDaemonCmd ? commandOrdinal++ : null);
+      }
+      continue;
+    }
+    if (step.type !== 'GENERIC') continue;
+    const commandIndex = waiting.length > 0 ? (waiting.shift() ?? null) : null;
+    if (step.content === null) continue;
+    const match = taskStartedHeader.exec(step.content);
+    if (match === null) continue;
+    const taskId = match[1]!;
+    const description = taskDescriptionLine.exec(step.content)?.[1]?.trim() ?? null;
+    const outputTail = taskLogOutputHeader.exec(step.content)?.[1]?.trim() ?? '';
+    found.push({
+      taskId,
+      createdAt: step.createdAt,
+      description: description !== null && description !== '' ? description : null,
+      outputTail,
+      commandIndex,
+    });
+  }
+  return found;
 }
 
 const taskFinishedHeader = /Task id "([^"]+)" finished with result:\s*([\s\S]*)$/;
@@ -158,6 +227,25 @@ export function completedBackgroundTasks(
     }
   }
   return found;
+}
+
+/** Extracts started/completed background command records and highest step index from one root transcript pass. */
+export function backgroundTaskRecords(
+  steps: readonly AgyTranscriptStep[],
+): AgyBackgroundTaskRecords {
+  const completed = new Map<string, AgyCompletedBackgroundTask>();
+  for (const task of completedBackgroundTasks(steps)) {
+    completed.set(task.taskId, task);
+  }
+  const highestStepIndex = steps.reduce(
+    (highest, step) => Math.max(highest, step.stepIndex ?? -1),
+    -1,
+  );
+  return {
+    started: startedBackgroundTasks(steps),
+    completed,
+    highestStepIndex,
+  };
 }
 
 /** `priority=MESSAGE_PRIORITY_*` markers in a `SYSTEM_MESSAGE` step's `[Message]` headers. */

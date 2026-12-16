@@ -34,9 +34,12 @@ import {
 } from '../transcript.js';
 import {
   type AgyAgentMessage,
+  type AgyBackgroundTaskRecords,
   type AgyCompletedBackgroundTask,
+  type AgyStartedBackgroundTask,
   type AgySubagentRecord,
   type AgyUpstreamError,
+  backgroundTaskRecords,
   completedBackgroundTasks,
   endsOnPendingWake,
   hasSubagentReportedBack,
@@ -45,6 +48,7 @@ import {
   parseReadMarkers,
   parseSubagentRecord,
   spawningToolCallId,
+  startedBackgroundTasks,
   subagentKilledState,
   unrecoveredUpstreamError,
 } from './brain-records.js';
@@ -268,20 +272,16 @@ export function currentParentStepIndex(
   );
 }
 
-/** Background command completions recorded in the root conversation's `transcript_full.jsonl`, keyed by task ID. */
-export function readCompletedBackgroundTasks(
+/** Background command handoffs, completions, and highest step index from a single read of `transcript_full.jsonl`. */
+export function readBackgroundTaskRecords(
   rootSessionId: string,
   options: BrainReadOptions = {},
-): Effect.Effect<ReadonlyMap<string, AgyCompletedBackgroundTask>> {
-  if (!isAgyConversationId(rootSessionId)) return Effect.succeed(new Map());
+): Effect.Effect<AgyBackgroundTaskRecords> {
+  if (!isAgyConversationId(rootSessionId)) {
+    return Effect.succeed({ started: [], completed: new Map(), highestStepIndex: -1 });
+  }
   return readAgyTranscript({ conversation: rootSessionId, ...options }).pipe(
-    Effect.map((steps) => {
-      const map = new Map<string, AgyCompletedBackgroundTask>();
-      for (const task of completedBackgroundTasks(steps)) {
-        map.set(task.taskId, task);
-      }
-      return map;
-    }),
+    Effect.map((steps) => backgroundTaskRecords(steps)),
   );
 }
 
@@ -317,6 +317,11 @@ export type AgyBrainEvent =
       readonly steps: readonly AgyTranscriptStep[];
       readonly rebased: boolean;
     }
+  /** Mid-turn background command handoffs parsed from newly appended root `GENERIC` steps. */
+  | {
+      readonly _tag: 'BackgroundTasksStarted';
+      readonly tasks: readonly AgyStartedBackgroundTask[];
+    }
   /** Background command completions parsed from newly appended root `SYSTEM_MESSAGE` wake steps. */
   | {
       readonly _tag: 'BackgroundTasksCompleted';
@@ -333,6 +338,11 @@ export interface WatchBrainOptions extends BrainReadOptions {
    * voids that subagent's cursor.
    */
   readonly resumeAfter?: ReadonlyMap<string, number> | undefined;
+  /**
+   * Highest root transcript step index already attached on resume. Root background-task events at or below this
+   * cursor are not emitted again unless the root transcript is replaced (`rebased`).
+   */
+  readonly rootResumeAfter?: number | undefined;
 }
 
 /** The resume cursor for `watchAntigravityBrain`: each subagent's highest step index in what was read. */
@@ -368,6 +378,7 @@ export function watchAntigravityBrain(
       : null;
     let lastSignature: string | null = null;
     const cursors = new Map(options.resumeAfter ?? []);
+    let rootCursor = options.rootResumeAfter;
     const latestTerminalStepByChild = new Map<string, number>();
 
     const recordTerminalSteps = (conversationId: string, steps: readonly AgyTranscriptStep[]) => {
@@ -432,11 +443,24 @@ export function watchAntigravityBrain(
         const read = yield* rootTail.read.pipe(
           reader.degrade({ lines: [], rebased: false, size: 0 }),
         );
+        if (read.rebased) rootCursor = undefined;
         if (read.lines.length > 0) {
-          const rootSteps = read.lines.flatMap((line) => {
-            const step = parseAgyTranscriptLine(line.text);
-            return step === null ? [] : [step];
-          });
+          const rootSteps = read.lines
+            .flatMap((line) => {
+              const step = parseAgyTranscriptLine(line.text);
+              return step === null ? [] : [step];
+            })
+            .filter(
+              (step) =>
+                rootCursor === undefined || step.stepIndex === null || step.stepIndex > rootCursor,
+            );
+          const started = startedBackgroundTasks(rootSteps).map((task) => ({
+            ...task,
+            commandIndex: null,
+          }));
+          if (started.length > 0) {
+            events.push({ _tag: 'BackgroundTasksStarted', tasks: started });
+          }
           const completed = completedBackgroundTasks(rootSteps);
           if (completed.length > 0) {
             events.push({ _tag: 'BackgroundTasksCompleted', tasks: completed });

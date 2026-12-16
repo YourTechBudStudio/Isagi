@@ -30,19 +30,21 @@ import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
 import {
   subagentKilledState,
   type AgyCompletedBackgroundTask,
+  type AgyStartedBackgroundTask,
   type AgyUpstreamError,
 } from './brain-records.js';
 import type { AgyBrainEvent, AgySubagent } from './brain-watch.js';
 import {
   backgroundCommandSpawn,
   childStepsToEntries,
-  extractBackgroundedTaskId,
+  commandOutcome,
   initialChildSteps,
   isCommandCall,
   isStepsCall,
   isSubagentSpawnCall,
   isTerminalStatus,
   latestTranscriptModel,
+  matchBackgroundTaskCall,
   mergeToolCall,
   resolveSubagentModelEffort,
   settledSpawn,
@@ -405,6 +407,31 @@ function mergeSubagentSpawn(
   };
 }
 
+/**
+ * Promotes any still-open non-daemon command or schedule into `backgroundCalls` when agy moves on
+ * to a new planner response (thought or reply text) without completing the tool call over ACP.
+ */
+const promoteOpenBackgroundCalls = (s: Step, nowMs: number) => {
+  if (s.state.open.size === 0) return;
+  let open: Set<string> | null = null;
+  let backgroundCalls: Map<string, number> | null = null;
+  for (const id of s.state.open) {
+    const call = s.state.calls.get(id);
+    if (call === undefined || !isBackgroundable(call) || isTerminalStatus(call.status)) continue;
+    open ??= new Set(s.state.open);
+    open.delete(id);
+    backgroundCalls ??= new Map(s.state.backgroundCalls);
+    if (!backgroundCalls.has(id)) {
+      backgroundCalls.set(id, nowMs);
+      const spawn = backgroundCommandSpawn(call, 'running', { startedAt: nowMs, nowMs });
+      if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
+    }
+  }
+  if (open === null || backgroundCalls === null) return;
+  s.set({ open, backgroundCalls });
+  s.reportBackground();
+};
+
 const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
   const idle = s.state.inFlight === 0 && s.state.pendingCheck === null;
   const startsReply = () => {
@@ -416,11 +443,13 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
   switch (update.kind) {
     case 'agent_message_chunk':
       if (update.text === null || update.text === '') return;
+      promoteOpenBackgroundCalls(s, nowMs);
       startsReply();
       s.outputs.push({ _tag: 'TextDelta', parentToolUseId: null, delta: update.text });
       s.set({ text: s.state.text + update.text, mainOutput: true });
       return;
     case 'agent_thought_chunk':
+      promoteOpenBackgroundCalls(s, nowMs);
       startsReply();
       s.emit(thinkingMarker(null));
       return;
@@ -485,31 +514,6 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
         }
         return;
       }
-      const backgroundTaskId = !s.state.backgroundCalls.has(id)
-        ? extractBackgroundedTaskId(call)
-        : null;
-      if (backgroundTaskId !== null) {
-        // agy suspended a long-running command into a background task mid-turn: promote it to a
-        // running shell spawn via the standard interface, retain its task ID to correlate with the
-        // `SYSTEM_MESSAGE` completion wake, and keep it out of `done` in case a late update arrives.
-        const open = new Set(s.state.open);
-        open.delete(id);
-        const backgroundCalls = new Map(s.state.backgroundCalls);
-        const startedAt = backgroundCalls.get(id) ?? nowMs;
-        backgroundCalls.set(id, startedAt);
-        const backgroundTaskIds = new Map(s.state.backgroundTaskIds);
-        backgroundTaskIds.set(backgroundTaskId, id);
-        const spawn = backgroundCommandSpawn(call, 'running', { startedAt, nowMs });
-        if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
-        // Drop the transient handoff payload from `calls` so a later completion update's `rawOutput`
-        // or `content` is not shadowed by the background-handoff message.
-        const calls = new Map(s.state.calls);
-        const { content: _handoffContent, rawOutput: _handoffOutput, ...baseCall } = call;
-        calls.set(id, baseCall);
-        s.set({ open, backgroundCalls, backgroundTaskIds, calls });
-        s.reportBackground();
-        return;
-      }
       s.emit(toolResultEntry(call, null, nowMs));
       const open = new Set(s.state.open);
       open.delete(id);
@@ -550,7 +554,7 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
           }
         }
       } else {
-        const finalStatus = call.status === 'failed' ? 'failed' : 'completed';
+        const finalStatus = commandOutcome(call);
         const doneSpawn =
           settledSpawn(call, finalStatus, nowMs) ??
           (startedAt !== undefined
@@ -650,22 +654,15 @@ const promptAnswered = (s: Step, stopReason: string | null, nowMs: number) => {
   // Superseded: a newer prompt steers the turn and its answer ends it.
   if (inFlight > 0) return;
   // Calls still open now are dropped, except commands and schedules agy carries on in the background.
-  const backgroundCalls = new Map(s.state.backgroundCalls);
-  const calls = new Map(s.state.calls);
-  for (const id of s.state.open) {
-    const call = calls.get(id);
-    if (call !== undefined && isBackgroundable(call) && !isTerminalStatus(call.status)) {
-      if (!backgroundCalls.has(id)) {
-        backgroundCalls.set(id, nowMs);
-        const spawn = backgroundCommandSpawn(call, 'running', { startedAt: nowMs, nowMs });
-        if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
-      }
-    } else {
+  promoteOpenBackgroundCalls(s, nowMs);
+  if (s.state.open.size > 0) {
+    const calls = new Map(s.state.calls);
+    for (const id of s.state.open) {
       // A dropped call's fields go; a late result is built from its own update.
       calls.delete(id);
     }
+    s.set({ open: new Set(), calls });
   }
-  s.set({ open: new Set(), backgroundCalls, calls });
   s.reportBackground();
   const reason = stopReason ?? 'end_turn';
   if (reason === 'end_turn' || reason === 'refusal') {
@@ -878,6 +875,67 @@ const subagentSteps = (
   }
 };
 
+const backgroundTasksStarted = (
+  s: Step,
+  tasks: readonly AgyStartedBackgroundTask[],
+  nowMs: number,
+) => {
+  const open = new Set(s.state.open);
+  const backgroundCalls = new Map(s.state.backgroundCalls);
+  const backgroundTaskIds = new Map(s.state.backgroundTaskIds);
+  const boundCallIds = new Set(backgroundTaskIds.values());
+  let changed = false;
+  let promotedAny = false;
+
+  const findCandidate = (task: AgyStartedBackgroundTask): AcpToolCallFields | null => {
+    const candidates: AcpToolCallFields[] = [];
+    for (const id of backgroundCalls.keys()) {
+      if (!boundCallIds.has(id) && !s.state.done.has(id)) {
+        const call = s.state.calls.get(id);
+        if (call !== undefined && isBackgroundable(call)) candidates.push(call);
+      }
+    }
+    for (const id of open) {
+      if (!boundCallIds.has(id) && !s.state.done.has(id) && !backgroundCalls.has(id)) {
+        const call = s.state.calls.get(id);
+        if (call !== undefined && isBackgroundable(call) && !isTerminalStatus(call.status)) {
+          candidates.push(call);
+        }
+      }
+    }
+    return matchBackgroundTaskCall(task, candidates);
+  };
+
+  for (const task of tasks) {
+    if (backgroundTaskIds.has(task.taskId)) continue;
+    const call = findCandidate(task);
+    if (call === null) continue;
+    const id = call.toolCallId;
+    backgroundTaskIds.set(task.taskId, id);
+    boundCallIds.add(id);
+    changed = true;
+    const wasOpen = open.delete(id);
+    const existingStartedAt = backgroundCalls.get(id);
+    const startedAt = existingStartedAt ?? task.createdAt ?? nowMs;
+    if (existingStartedAt === undefined) {
+      backgroundCalls.set(id, startedAt);
+      promotedAny = true;
+    }
+    if (wasOpen || existingStartedAt === undefined || task.outputTail !== '') {
+      const spawn = backgroundCommandSpawn(call, 'running', {
+        startedAt,
+        nowMs,
+        ...(task.outputTail !== '' ? { outputTail: task.outputTail } : {}),
+      });
+      if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
+    }
+  }
+
+  if (!changed) return;
+  s.set({ open, backgroundCalls, backgroundTaskIds });
+  if (promotedAny) s.reportBackground();
+};
+
 const backgroundTasksCompleted = (
   s: Step,
   tasks: readonly AgyCompletedBackgroundTask[],
@@ -959,6 +1017,8 @@ export function step(
       activity = true;
       if (input.event._tag === 'Subagents') {
         subagentsChanged(s, input.event.subagents, nowMs);
+      } else if (input.event._tag === 'BackgroundTasksStarted') {
+        backgroundTasksStarted(s, input.event.tasks, nowMs);
       } else if (input.event._tag === 'BackgroundTasksCompleted') {
         backgroundTasksCompleted(s, input.event.tasks, nowMs);
       } else {
