@@ -15,10 +15,12 @@ import {
 const localCommands = {
   new: { name: '/new', description: 'Start a fresh conversation' },
   clear: { name: '/clear', description: 'Alias for /new' },
+  model: { name: '/model', description: 'Open the model and reasoning selector' },
   usage: { name: '/usage', description: 'Show usage' },
   context: { name: '/context', description: 'Show context' },
   plan: { name: '/plan', description: 'Toggle plan mode' },
   resume: { name: '/resume', description: 'Resume an existing conversation' },
+  delete: { name: '/delete', description: 'Close this pane' },
 };
 
 describe('slash-menu', () => {
@@ -93,6 +95,34 @@ describe('slash-menu', () => {
       }),
       null,
     );
+    assert.deepEqual(
+      matchLeadingLocalCommand({
+        text: '/model',
+        planSupported: false,
+        resumeSupported: false,
+        localCommands,
+      }),
+      { command: 'model', match: { token: '/model', start: 0, end: 6 } },
+    );
+    assert.deepEqual(
+      matchLeadingLocalCommand({
+        text: '/delete',
+        planSupported: false,
+        resumeSupported: false,
+        localCommands,
+      }),
+      { command: 'delete', match: { token: '/delete', start: 0, end: 7 } },
+    );
+    // Destructive `/delete` only matches when it is the entire draft; trailing text sends to the agent.
+    assert.equal(
+      matchLeadingLocalCommand({
+        text: '/delete the stale fixtures',
+        planSupported: false,
+        resumeSupported: false,
+        localCommands,
+      }),
+      null,
+    );
     assert.equal(
       matchLeadingLocalCommand({
         text: '/review fix this bug',
@@ -128,6 +158,12 @@ describe('slash-menu', () => {
       [
         { name: '/new', kind: 'command', local: 'new', description: 'Start a fresh conversation' },
         { name: '/clear', kind: 'command', local: 'clear', description: 'Alias for /new' },
+        {
+          name: '/model',
+          kind: 'command',
+          local: 'model',
+          description: 'Open the model and reasoning selector',
+        },
         { name: '/usage', kind: 'command', local: 'usage', description: 'Show usage' },
         { name: '/context', kind: 'command', local: 'context', description: 'Show context' },
         { name: '/plan', kind: 'command', local: 'plan', description: 'Toggle plan mode' },
@@ -137,6 +173,7 @@ describe('slash-menu', () => {
           local: 'resume',
           description: 'Resume an existing conversation',
         },
+        { name: '/delete', kind: 'command', local: 'delete', description: 'Close this pane' },
         { name: '/review', kind: 'skill', local: null, description: 'Review diff (first)' },
       ],
     );
@@ -168,7 +205,7 @@ describe('slash-menu', () => {
     );
   });
 
-  test('caps both unfiltered and filtered lists to MAX_SLASH_OPTIONS (8)', () => {
+  test('caps both unfiltered and filtered lists to MAX_SLASH_OPTIONS (10)', () => {
     const manySkills = Array.from({ length: 20 }, (_, i) => ({
       name: `plan-step-${i + 1}`,
       description: `Step ${i + 1}`,
@@ -297,6 +334,7 @@ describe('slash-menu', () => {
       options,
       activeIndex: 0,
       explicitNavigation: false,
+      isBareToken: false,
       skillCount: 0,
       selectionStart: 20,
       selectionEnd: 20,
@@ -341,6 +379,7 @@ describe('slash-menu', () => {
       options,
       activeIndex: 0,
       explicitNavigation: false,
+      isBareToken: true,
       skillCount: 1,
       selectionStart: 4,
       selectionEnd: 4,
@@ -388,5 +427,68 @@ describe('slash-menu', () => {
     assert.deepEqual(resolveComposerKeyAction({ ...base, key: 'Enter', isComposing: true }), {
       type: 'noop',
     });
+  });
+
+  test('Enter only runs /delete on an exact bare token or explicit navigation', () => {
+    const prefixOptions = buildSlashOptions({
+      query: 'de',
+      planSupported: false,
+      resumeSupported: false,
+      localCommands,
+      skills: [],
+    });
+    assert.equal(prefixOptions[0]?.local, 'delete');
+    assert.equal(prefixOptions[0]?.matchKind, 'prefix');
+
+    const exactOptions = buildSlashOptions({
+      query: 'delete',
+      planSupported: false,
+      resumeSupported: false,
+      localCommands,
+      skills: [],
+    });
+    assert.equal(exactOptions[0]?.local, 'delete');
+    assert.equal(exactOptions[0]?.matchKind, 'exact');
+
+    const base = {
+      key: 'Enter',
+      shiftKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      isComposing: false,
+      slashOpen: true,
+      activeIndex: 0,
+      explicitNavigation: false,
+      isBareToken: false,
+      skillCount: 0,
+      selectionStart: 7,
+      selectionEnd: 7,
+    } as const;
+
+    // Typing `/de` + Enter falls through to send rather than deleting the pane.
+    assert.deepEqual(
+      resolveComposerKeyAction({ ...base, options: prefixOptions, isBareToken: true }),
+      { type: 'send', queue: false },
+    );
+    // Typing `fix POST /delete` + Enter (non-bare token) falls through to send.
+    assert.deepEqual(
+      resolveComposerKeyAction({ ...base, options: exactOptions, isBareToken: false }),
+      { type: 'send', queue: false },
+    );
+    // Typing bare `/delete` + Enter selects `/delete`.
+    assert.deepEqual(
+      resolveComposerKeyAction({ ...base, options: exactOptions, isBareToken: true }),
+      { type: 'select', option: exactOptions[0]! },
+    );
+    // Explicitly navigating to `/delete` + Enter selects `/delete`.
+    assert.deepEqual(
+      resolveComposerKeyAction({
+        ...base,
+        options: prefixOptions,
+        explicitNavigation: true,
+        isBareToken: true,
+      }),
+      { type: 'select', option: prefixOptions[0]! },
+    );
   });
 });

@@ -21,6 +21,8 @@ const render = (overrides: Partial<ComposerControlsProps> = {}) => {
       cacheHitRate={null}
       busy={false}
       disabled={false}
+      open={null}
+      onOpenChange={noop}
       onModel={noop}
       onEffort={noop}
       onApprovalMode={noop}
@@ -106,6 +108,12 @@ describe('ComposerControls', () => {
       },
     });
     assert.match(markup, />25%</);
+  });
+
+  test('open="model" renders the model and reasoning selector open', () => {
+    const markup = render({ open: 'model' });
+    assert.match(markup, /role="dialog" aria-label="Model and reasoning selector"/);
+    assert.match(markup, /aria-expanded="true"/);
   });
 });
 

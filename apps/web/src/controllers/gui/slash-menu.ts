@@ -7,10 +7,18 @@
 import type { GuiSkill } from '@isagi/shared/contracts';
 
 /** Maximum number of slash options shown at once (both on bare `/` and while filtering). */
-export const MAX_SLASH_OPTIONS = 8;
+export const MAX_SLASH_OPTIONS = 10;
 
 /** A client-side command: handled by Isagi, never sent to the agent. */
-export type LocalCommand = 'new' | 'clear' | 'usage' | 'context' | 'plan' | 'resume';
+export type LocalCommand =
+  | 'new'
+  | 'clear'
+  | 'model'
+  | 'usage'
+  | 'context'
+  | 'plan'
+  | 'resume'
+  | 'delete';
 
 export type SlashOptionKind = 'command' | 'skill';
 
@@ -24,10 +32,12 @@ export interface LocalCommandCopy {
 export interface LocalCommandCatalog {
   readonly new: LocalCommandCopy;
   readonly clear: LocalCommandCopy;
+  readonly model: LocalCommandCopy;
   readonly usage: LocalCommandCopy;
   readonly context: LocalCommandCopy;
   readonly plan: LocalCommandCopy;
   readonly resume: LocalCommandCopy;
+  readonly delete: LocalCommandCopy;
 }
 
 export interface SlashTokenMatch {
@@ -135,16 +145,24 @@ function enabledLocalCommands(
   return [
     ['new', localCommands.new],
     ['clear', localCommands.clear],
+    ['model', localCommands.model],
     ['usage', localCommands.usage],
     ['context', localCommands.context],
     ...(flags.planSupported ? ([['plan', localCommands.plan]] as const) : []),
     ...(flags.resumeSupported ? ([['resume', localCommands.resume]] as const) : []),
+    ['delete', localCommands.delete],
   ];
 }
 
+const DESTRUCTIVE_LOCAL_COMMANDS: ReadonlySet<LocalCommand> = new Set(['delete']);
+
+const isDestructiveLocalCommand = (command: LocalCommand | null): boolean =>
+  command !== null && DESTRUCTIVE_LOCAL_COMMANDS.has(command);
+
 /**
  * Matches an enabled local command at the start of `text` (even when followed by trailing prompt
- * text), returning the command and its token span so callers can strip only the command token.
+ * text, except for destructive commands like `/delete` which only match when they are the entire
+ * draft), returning the command and its token span so callers can strip only the command token.
  */
 export function matchLeadingLocalCommand(input: {
   readonly text: string;
@@ -156,11 +174,15 @@ export function matchLeadingLocalCommand(input: {
   if (leading === null) return null;
   const start = leading[1]!.length;
   const token = leading[2]!;
+  const end = start + token.length;
   const needle = token.toLowerCase();
   for (const [command, copy] of enabledLocalCommands(input.localCommands, input)) {
     const name = normalizeSlashName(copy.name);
     if (name !== null && name.toLowerCase() === needle) {
-      return { command, match: { token, start, end: start + token.length } };
+      if (isDestructiveLocalCommand(command) && input.text.slice(end).trim() !== '') {
+        return null;
+      }
+      return { command, match: { token, start, end } };
     }
   }
   return null;
@@ -269,8 +291,10 @@ export function highlightIndices(text: string, indices: readonly number[]): read
  * - `ArrowDown` / `ArrowUp` move the highlight; `Escape` dismisses the menu.
  * - `Tab` always accepts the highlighted option.
  * - `Enter` (without Shift) accepts the highlighted option only when the user explicitly moved the
- *   highlight or the active option is an exact/prefix match; otherwise it falls through to `send`
- *   so prose ending in a loose path or unknown `/word` (e.g. `clean up /tmp`) still sends verbatim.
+ *   highlight or the active option is an exact/prefix match (destructive `/delete` requires an
+ *   exact bare token or explicit navigation so typing `/d` or `fix POST /delete` + Enter never
+ *   closes the pane); otherwise it falls through to `send` so prose ending in a loose path or
+ *   unknown `/word` (e.g. `clean up /tmp`) still sends verbatim.
  */
 export function resolveComposerKeyAction(input: {
   readonly key: string;
@@ -282,6 +306,7 @@ export function resolveComposerKeyAction(input: {
   readonly options: readonly SlashOption[];
   readonly activeIndex: number | null;
   readonly explicitNavigation: boolean;
+  readonly isBareToken: boolean;
   readonly skillCount: number;
   readonly selectionStart: number | null;
   readonly selectionEnd: number | null;
@@ -298,10 +323,12 @@ export function resolveComposerKeyAction(input: {
     }
     if (input.key === 'Enter' && !input.shiftKey) {
       const chosen = input.options[input.activeIndex ?? 0];
-      if (
+      const implicitMatch =
         chosen !== undefined &&
-        (input.explicitNavigation || chosen.matchKind === 'exact' || chosen.matchKind === 'prefix')
-      ) {
+        (isDestructiveLocalCommand(chosen.local)
+          ? chosen.matchKind === 'exact' && input.isBareToken
+          : chosen.matchKind === 'exact' || chosen.matchKind === 'prefix');
+      if (chosen !== undefined && (input.explicitNavigation || implicitMatch)) {
         return { type: 'select', option: chosen };
       }
     }

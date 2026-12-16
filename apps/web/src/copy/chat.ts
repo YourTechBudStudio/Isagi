@@ -262,10 +262,12 @@ export const composerCopy = {
   slash: {
     new: { name: '/new', description: 'Clear this chat and start a fresh conversation' },
     clear: { name: '/clear', description: 'Alias for /new — clear this chat and start fresh' },
+    model: { name: '/model', description: 'Open the model and reasoning selector' },
     usage: { name: '/usage', description: 'Show model quota limits inline in chat' },
     context: { name: '/context', description: 'Show what is filling the context window' },
     plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
     resume: { name: '/resume', description: 'Clear this pane and resume an existing session' },
+    delete: { name: '/delete', description: 'Close this pane' },
   },
   slashSections: {
     commands: 'Commands',
