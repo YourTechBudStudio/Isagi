@@ -1610,4 +1610,36 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
     );
     expect(resetIndent).toBe(0);
   });
+
+  test('hover message metadata sits out of flow without inflating inter-message gaps', async ({
+    page,
+  }) => {
+    await open(page);
+    const userWrap = pane(page).locator('.user-band-wrap').first();
+    const userBand = userWrap.locator('.user-band');
+    const firstAssistantRow = pane(page).locator('.measure .gutter').first();
+    const meta = userWrap.locator('.msg-meta');
+
+    const [wrapBox, bandBox, nextBox] = await Promise.all([
+      userWrap.boundingBox(),
+      userBand.boundingBox(),
+      firstAssistantRow.boundingBox(),
+    ]);
+    expect(wrapBox).not.toBeNull();
+    expect(bandBox).not.toBeNull();
+    expect(nextBox).not.toBeNull();
+
+    // `.msg-meta` is out of flow, so `.user-band-wrap` matches `.user-band` height and the gap
+    // to the next row stays at the intended 18px measure rhythm (not 38px).
+    expect(Math.abs(wrapBox!.height - bandBox!.height)).toBeLessThanOrEqual(1);
+    expect(nextBox!.y - (wrapBox!.y + wrapBox!.height)).toBeCloseTo(18, 0);
+
+    // Hovering the user message reveals `.msg-meta` right below it and makes its buttons interactive.
+    await userBand.hover();
+    await expect(meta).toHaveCSS('opacity', '1');
+    await expect(meta).toHaveCSS('pointer-events', 'auto');
+    const metaBox = await meta.boundingBox();
+    expect(metaBox).not.toBeNull();
+    expect(Math.abs(metaBox!.y - (wrapBox!.y + wrapBox!.height))).toBeLessThanOrEqual(2);
+  });
 });

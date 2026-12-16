@@ -55,7 +55,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 20px 20px;
+  padding: 14px 20px 28px;
   -webkit-mask-image: linear-gradient(
     to bottom,
     black 0%,
@@ -5011,17 +5011,21 @@
 }
 
 .gui-pane .msg-meta {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
   height: 18px;
-  margin-top: 2px;
   padding-right: 2px;
   font-family: var(--font-sans);
   font-size: 11.5px;
   color: var(--color-fg-subtle);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--duration-micro) var(--ease-expo);
   user-select: none;
 }
@@ -5031,6 +5035,7 @@
 .gui-pane .reply-wrap:hover .msg-meta,
 .gui-pane .reply-wrap:focus-within .msg-meta {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .gui-pane .user-band-wrap.is-rewind-target .msg-meta {
