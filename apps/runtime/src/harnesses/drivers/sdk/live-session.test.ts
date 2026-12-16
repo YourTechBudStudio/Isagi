@@ -2046,3 +2046,216 @@ test('rewind preserves surviving promptTag markers, re-anchors via restoreTransc
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('live Entry, ToolCallDelta, and BackgroundTasks broadcasts carry runtime-stamped timestamps matching snapshot', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventsQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const recorded: LiveSdkEvent[] = [];
+
+        const source = stubSource({
+          initialSessionId: 'stamp-1',
+          connect: () => Stream.fromQueue(eventsQueue),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-stamps',
+          harness: 'claude',
+          source,
+          onEvent: (event) =>
+            Effect.sync(() => {
+              recorded.push(event);
+            }),
+        });
+
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'Entry',
+          entry: { _tag: 'thinking', parentToolUseId: null, summary: 'planning' },
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'ToolCallDelta',
+          parentToolUseId: null,
+          toolUseId: 'tc-1',
+          name: 'Bash',
+          inputDelta: '{"command":"ls"}',
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'toolCall',
+            parentToolUseId: null,
+            toolUseId: 'tc-1',
+            name: 'Bash',
+            input: '{"command":"ls"}',
+            truncated: false,
+          },
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'toolResult',
+            parentToolUseId: null,
+            toolUseId: 'tc-1',
+            content: 'ok',
+            truncated: false,
+            isError: false,
+          },
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'Entry',
+          entry: { _tag: 'status', parentToolUseId: null, text: 'Compacted' },
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'checklist',
+            parentToolUseId: null,
+            steps: [{ state: 'in_progress', title: 'Verify' }],
+          },
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'Entry',
+          entry: { _tag: 'text', parentToolUseId: null, text: 'Done' },
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'BackgroundTasks',
+          count: 1,
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'Entry',
+          entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'success' },
+        });
+        yield* Effect.sleep('40 millis');
+
+        const snap = yield* session.snapshot;
+
+        const thinkingEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'Entry' }> =>
+            e._tag === 'Entry' && e.entry._tag === 'thinking',
+        );
+        assert.ok(thinkingEvent && thinkingEvent.entry._tag === 'thinking');
+        assert.equal(typeof thinkingEvent.entry.startedAt, 'number');
+
+        const deltaEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'ToolCallDelta' }> => e._tag === 'ToolCallDelta',
+        );
+        assert.ok(deltaEvent);
+        assert.equal(typeof deltaEvent.startedAt, 'number');
+
+        const toolCallEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'Entry' }> =>
+            e._tag === 'Entry' && e.entry._tag === 'toolCall',
+        );
+        assert.ok(toolCallEvent && toolCallEvent.entry._tag === 'toolCall');
+        assert.equal(typeof toolCallEvent.entry.startedAt, 'number');
+
+        const toolResultEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'Entry' }> =>
+            e._tag === 'Entry' && e.entry._tag === 'toolResult',
+        );
+        assert.ok(toolResultEvent && toolResultEvent.entry._tag === 'toolResult');
+        assert.equal(typeof toolResultEvent.entry.finishedAt, 'number');
+
+        const statusEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'Entry' }> =>
+            e._tag === 'Entry' && e.entry._tag === 'status',
+        );
+        assert.ok(statusEvent && statusEvent.entry._tag === 'status');
+        assert.equal(typeof statusEvent.entry.createdAt, 'number');
+
+        const checklistEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'Entry' }> =>
+            e._tag === 'Entry' && e.entry._tag === 'checklist',
+        );
+        assert.ok(checklistEvent && checklistEvent.entry._tag === 'checklist');
+        assert.equal(typeof checklistEvent.entry.createdAt, 'number');
+
+        const textEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'Entry' }> =>
+            e._tag === 'Entry' && e.entry._tag === 'text',
+        );
+        assert.ok(textEvent && textEvent.entry._tag === 'text');
+        assert.equal(typeof textEvent.entry.createdAt, 'number');
+
+        const turnEndEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'Entry' }> =>
+            e._tag === 'Entry' && e.entry._tag === 'turnEnd',
+        );
+        assert.ok(turnEndEvent && turnEndEvent.entry._tag === 'turnEnd');
+        assert.equal(typeof turnEndEvent.entry.createdAt, 'number');
+
+        const bgEvent = recorded.find(
+          (e): e is Extract<LiveSdkEvent, { _tag: 'BackgroundTasks' }> =>
+            e._tag === 'BackgroundTasks',
+        );
+        assert.ok(bgEvent);
+        assert.equal(typeof bgEvent.startedAt, 'number');
+        assert.equal(snap.backgroundTasksStartedAt, bgEvent.startedAt);
+      }),
+    ),
+  );
+});
+
+test('BackgroundTasks startedAt only stays anchored for 0 -> 1 and clears across 1 -> 2 -> 1 -> 0', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventsQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const bgEvents: Array<Extract<LiveSdkEvent, { _tag: 'BackgroundTasks' }>> = [];
+
+        const source = stubSource({
+          initialSessionId: 'bg-transitions',
+          connect: () => Stream.fromQueue(eventsQueue),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-bg-transitions',
+          harness: 'claude',
+          source,
+          onEvent: (event) =>
+            Effect.sync(() => {
+              if (event._tag === 'BackgroundTasks') bgEvents.push(event);
+            }),
+        });
+
+        // 0 -> 1 stamps startedAt.
+        yield* Queue.offer(eventsQueue, { _tag: 'BackgroundTasks', count: 1 });
+        yield* Effect.sleep('20 millis');
+        const snap1 = yield* session.snapshot;
+        assert.equal(typeof snap1.backgroundTasksStartedAt, 'number');
+        const t1 = snap1.backgroundTasksStartedAt!;
+        assert.equal(bgEvents.at(-1)?.startedAt, t1);
+
+        // 1 -> 1 preserves t1 and broadcasts t1 even if the source sends another startedAt.
+        yield* Queue.offer(eventsQueue, { _tag: 'BackgroundTasks', count: 1, startedAt: t1 + 999 });
+        yield* Effect.sleep('20 millis');
+        const snap1Again = yield* session.snapshot;
+        assert.equal(snap1Again.backgroundTasksStartedAt, t1);
+        assert.equal(bgEvents.at(-1)?.startedAt, t1);
+
+        // 1 -> 2 clears startedAt.
+        yield* Queue.offer(eventsQueue, { _tag: 'BackgroundTasks', count: 2 });
+        yield* Effect.sleep('20 millis');
+        const snap2 = yield* session.snapshot;
+        assert.equal(snap2.backgroundTasksStartedAt, null);
+        assert.equal(bgEvents.at(-1)?.startedAt, undefined);
+
+        // 2 -> 1 keeps startedAt null so task B never inherits finished task A's start time.
+        yield* Queue.offer(eventsQueue, { _tag: 'BackgroundTasks', count: 1 });
+        yield* Effect.sleep('20 millis');
+        const snapBackTo1 = yield* session.snapshot;
+        assert.equal(snapBackTo1.backgroundTasksStartedAt, null);
+        assert.equal(bgEvents.at(-1)?.startedAt, undefined);
+
+        // 1 -> 0 clears startedAt, and a fresh 0 -> 1 stamps a new time.
+        yield* Queue.offer(eventsQueue, { _tag: 'BackgroundTasks', count: 0 });
+        yield* Queue.offer(eventsQueue, { _tag: 'BackgroundTasks', count: 1 });
+        yield* Effect.sleep('20 millis');
+        const snapFresh1 = yield* session.snapshot;
+        assert.equal(typeof snapFresh1.backgroundTasksStartedAt, 'number');
+        assert.equal(bgEvents.at(-1)?.startedAt, snapFresh1.backgroundTasksStartedAt);
+      }),
+    ),
+  );
+});

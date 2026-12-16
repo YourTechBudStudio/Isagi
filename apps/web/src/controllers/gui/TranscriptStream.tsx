@@ -42,7 +42,7 @@ import { quotasAtom } from '../../lib/quotas/queries.js';
 import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 import { StepRow } from './StepRow.js';
-import { activityLabel, useActivitySince } from './thread-activity.js';
+import { useThreadActivity } from './thread-activity.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
 import { isRewindEligibleUserItem } from './useGuiRewind.js';
@@ -87,7 +87,7 @@ export function TranscriptStream({
   const [mountedAt] = useState(() => Date.now());
   const session = state.session;
   const activity = session === null ? null : transcriptActivity(session, items);
-  const since = useActivitySince(activity);
+  const status = useThreadActivity(activity);
   const rewindCutIndex = useMemo(() => {
     if (rewindTargetPromptId === null) return -1;
     return items.findIndex(
@@ -121,7 +121,7 @@ export function TranscriptStream({
           </div>
         );
       })}
-      <ThinkingLine since={since} label={activityLabel(activity)} />
+      <ThinkingLine visible={status.visible} since={status.since} label={status.label} />
       {outbox.map((item) => (
         <PendingBand key={item.id} item={item} onKeepAsDraft={onKeepAsDraft} />
       ))}
@@ -443,29 +443,31 @@ function PendingBand({
 
 /** The ephemeral status line (`Thinking…` or running background job): takes no space once settled. */
 export function ThinkingLine({
+  visible,
   since,
   label = chatTranscriptCopy.thinking,
 }: {
+  readonly visible: boolean;
   readonly since: number | null;
   readonly label?: string | undefined;
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (since === null) return;
+    if (!visible || since === null) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 100);
     return () => window.clearInterval(timer);
-  }, [since]);
+  }, [visible, since]);
   const elapsed = since === null ? 0 : Math.max(0, (now - since) / 1000);
   return (
-    <div className={`think-slot ${since === null ? 'collapsed' : ''}`} aria-live="polite">
+    <div className={`think-slot ${visible ? '' : 'collapsed'}`} aria-live="polite">
       <div className="think-inner">
         <div className="think-row">
           <span className="g-dot run">⏺</span>
           <span className="think-text">
             <span className="shimmer">{label}</span>
             <span className="think-sec">
-              {since !== null && elapsed >= 0.4 ? `${elapsed.toFixed(1)}s` : ''}
+              {visible && since !== null && elapsed >= 0.4 ? `${elapsed.toFixed(1)}s` : ''}
             </span>
           </span>
         </div>

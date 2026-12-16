@@ -79,6 +79,7 @@ describe('transcriptItems', () => {
       title: 'Tiny Bash Greeting Script',
       markdown:
         '## Summary\nCreate a small `greet.sh`.\n\n## Implementation Changes\n- Add `greet.sh`.',
+      createdAt: null,
     });
     assert.equal(note?.kind, 'status');
     assert.deepEqual(activeChecklist(state)?.steps, [
@@ -226,6 +227,7 @@ describe('transcriptItems', () => {
     assert.deepEqual(transcriptActivity(state.session!, items), {
       kind: 'thinking',
       since: null,
+      inferred: true,
     });
   });
 
@@ -236,6 +238,7 @@ describe('transcriptItems', () => {
     assert.deepEqual(transcriptActivity(thinking.session!, transcriptItems(thinking)), {
       kind: 'thinking',
       since: 42,
+      inferred: false,
     });
 
     const idleWithStaleThinking = fold(
@@ -251,7 +254,7 @@ describe('transcriptItems', () => {
     );
     assert.deepEqual(
       transcriptActivity(busyWithoutThinking.session!, transcriptItems(busyWithoutThinking)),
-      { kind: 'thinking', since: null },
+      { kind: 'thinking', since: null, inferred: true },
     );
 
     // When a tool at the bottom of the transcript is actively running or streaming, no redundant thinking line.
@@ -493,11 +496,13 @@ test('threadActivity derives sub-agent thinking and running tools identically to
   assert.deepEqual(threadActivity(state.session, 'sub-1', items, true), {
     kind: 'thinking',
     since: 420,
+    inferred: false,
   });
   assert.equal(threadActivity(state.session, 'sub-1', items, false), null);
   assert.deepEqual(transcriptActivity(state.session, transcriptItems(state)), {
     kind: 'thinking',
     since: null,
+    inferred: true,
   });
 
   // Sub-thread running tool followed by a reply (non-last tool group) surfaces tool activity,
@@ -516,6 +521,7 @@ test('threadActivity derives sub-agent thinking and running tools identically to
           truncated: false,
           category: 'cmd',
           summary: 'pnpm test',
+          startedAt: 777,
         },
         { _tag: 'text', parentToolUseId: 'sub-1', text: 'Working on it.' },
       ],
@@ -526,12 +532,151 @@ test('threadActivity derives sub-agent thinking and running tools identically to
   assert.deepEqual(threadActivity(withToolAndBg.session, 'sub-1', subItems, true), {
     kind: 'tool',
     summary: 'pnpm test',
+    since: 777,
   });
   const idleSub = fold(snapshot({ busy: true, backgroundTasks: 2 }));
   assert.ok(idleSub.session);
+  assert.deepEqual(threadActivity(idleSub.session, 'sub-1', [], true, 555), {
+    kind: 'thinking',
+    since: 555,
+    inferred: true,
+  });
   assert.deepEqual(threadActivity(idleSub.session, 'sub-1', [], true), {
     kind: 'thinking',
     since: null,
+    inferred: true,
   });
   assert.equal(threadActivity(idleSub.session, 'sub-1', [], false), null);
+});
+
+test('threadActivity anchors background and inferred thinking to runtime timestamps, omitting when ambiguous', () => {
+  const singleSpawn = fold(
+    snapshot({
+      busy: true,
+      spawns: [
+        {
+          id: 'bg-1',
+          kind: 'subagent',
+          title: 'Worker',
+          subtitle: null,
+          status: 'running',
+          parentToolUseId: null,
+          startedAt: 2500,
+          endedAt: null,
+          canReply: false,
+          canStop: false,
+        },
+      ],
+    }),
+  );
+  assert.equal(transcriptActivity(singleSpawn.session!, transcriptItems(singleSpawn))?.since, 2500);
+
+  const multiSpawns = fold(
+    snapshot({
+      busy: true,
+      spawns: [
+        {
+          id: 'bg-1',
+          kind: 'subagent',
+          title: 'Worker 1',
+          subtitle: null,
+          status: 'running',
+          parentToolUseId: null,
+          startedAt: 2500,
+          endedAt: null,
+          canReply: false,
+          canStop: false,
+        },
+        {
+          id: 'bg-2',
+          kind: 'shell',
+          title: 'dev',
+          subtitle: 'pnpm dev',
+          status: 'running',
+          parentToolUseId: null,
+          startedAt: 3000,
+          endedAt: null,
+          canReply: false,
+          canStop: false,
+        },
+      ],
+    }),
+  );
+  assert.equal(transcriptActivity(multiSpawns.session!, transcriptItems(multiSpawns))?.since, null);
+
+  const countOnlySingle = fold(
+    snapshot({
+      busy: true,
+      backgroundTasks: 1,
+      backgroundTasksStartedAt: 4100,
+    }),
+  );
+  assert.equal(
+    transcriptActivity(countOnlySingle.session!, transcriptItems(countOnlySingle))?.since,
+    4100,
+  );
+
+  const afterToolResult = fold(
+    snapshot({
+      busy: true,
+      history: [
+        prompt('Check', 'p1'),
+        toolCall('t1', 'explore'),
+        {
+          _tag: 'toolResult',
+          parentToolUseId: null,
+          toolUseId: 't1',
+          content: 'ok',
+          truncated: false,
+          isError: false,
+          finishedAt: 9100,
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(transcriptActivity(afterToolResult.session!, transcriptItems(afterToolResult)), {
+    kind: 'thinking',
+    since: 9100,
+    inferred: true,
+  });
+
+  // Steered or queued follow-up prompts do not restart inferred thinking's elapsed anchor.
+  const withQueuedFollowUp = fold(
+    snapshot({
+      busy: true,
+      history: [
+        prompt('Check', 'p1'),
+        toolCall('t1', 'explore'),
+        {
+          _tag: 'toolResult',
+          parentToolUseId: null,
+          toolUseId: 't1',
+          content: 'ok',
+          truncated: false,
+          isError: false,
+          finishedAt: 9100,
+        },
+        {
+          _tag: 'prompt',
+          parentToolUseId: null,
+          text: 'Also check tests',
+          isMeta: false,
+          delivery: 'queue',
+          createdAt: 15_000,
+        },
+        {
+          _tag: 'prompt',
+          parentToolUseId: null,
+          text: 'Focus on web first',
+          isMeta: false,
+          delivery: 'steer',
+          createdAt: 16_000,
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    transcriptActivity(withQueuedFollowUp.session!, transcriptItems(withQueuedFollowUp)),
+    { kind: 'thinking', since: 9100, inferred: true },
+  );
 });

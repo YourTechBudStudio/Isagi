@@ -42,6 +42,7 @@ const sessionStub = {
   streaming: new Map(),
   thinkingStartedAt: null,
   threadThinkingStartedAt: {},
+  backgroundTasksStartedAt: null,
 } as unknown as ChatSession;
 
 describe('activeChecklist and main-thread transcript suppression', () => {
@@ -127,6 +128,7 @@ describe('TranscriptRow status and checklist rendering', () => {
             { state: 'in_progress', title: 'Wire Escape' },
             { state: 'pending', title: 'Verify' },
           ],
+          createdAt: null,
         }}
         session={sessionStub}
         harness="antigravity"
@@ -146,7 +148,7 @@ describe('TranscriptRow status and checklist rendering', () => {
   test('renders ordinary info status notes with the calm dot glyph instead of ↻', () => {
     const markup = renderToStaticMarkup(
       <TranscriptRow
-        item={{ kind: 'status', key: 's-2', text: 'Compacting conversation…' }}
+        item={{ kind: 'status', key: 's-2', text: 'Compacting conversation…', createdAt: null }}
         session={sessionStub}
         harness="antigravity"
         harnessName="Antigravity"
@@ -539,5 +541,52 @@ describe('TranscriptStream thinking indicator', () => {
     assert.match(mediumHtml, /t-item conveyor-in age-2/);
     assert.match(mediumHtml, /t-item conveyor-in age-1/);
     assert.doesNotMatch(mediumHtml, /acc-caret|t-caret/);
+  });
+
+  test('ThinkingLine anchors elapsed time to runtime timestamps across separate mounts and omits it when since is null', () => {
+    const now = Date.now();
+    const sessionInput = {
+      busy: true,
+      history: [
+        {
+          _tag: 'prompt' as const,
+          parentToolUseId: null,
+          text: 'Build',
+          isMeta: false,
+          createdAt: now - 41_000,
+        },
+        {
+          _tag: 'toolCall' as const,
+          parentToolUseId: null,
+          toolUseId: 't-build',
+          name: 'Bash',
+          input: '{"command":"pnpm build"}',
+          truncated: false,
+          category: 'cmd' as const,
+          summary: 'pnpm build',
+          startedAt: now - 40_000,
+        },
+        {
+          _tag: 'text' as const,
+          parentToolUseId: null,
+          text: 'Building…',
+          createdAt: now - 39_000,
+        },
+      ],
+    };
+    const firstMount = renderStream(sessionInput);
+    const secondMount = renderStream(sessionInput);
+    const firstMatch = firstMount.match(/<span class="think-sec">([^<]*)<\/span>/);
+    const secondMatch = secondMount.match(/<span class="think-sec">([^<]*)<\/span>/);
+    assert.ok(firstMatch && Number.parseFloat(firstMatch[1]!) >= 39.5);
+    assert.ok(secondMatch && Number.parseFloat(secondMatch[1]!) >= 39.5);
+
+    const noTimestamp = renderStream({
+      busy: true,
+      history: [{ _tag: 'prompt', parentToolUseId: null, text: 'Wait', isMeta: false }],
+    });
+    assert.doesNotMatch(noTimestamp, /think-slot collapsed/);
+    assert.match(noTimestamp, /Thinking…/);
+    assert.match(noTimestamp, /<span class="think-sec"><\/span>/);
   });
 });

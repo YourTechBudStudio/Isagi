@@ -58,17 +58,6 @@ function BreathingCircle({
   return <CircleDashed size={size ?? 18} className={`${className ?? ''} pane-breathe`} />;
 }
 
-/** Seconds since mount, ticking while shown; under 0.4s it says nothing, so a fast start is calm. */
-function useElapsedSeconds(): number {
-  const [started] = useState(() => Date.now());
-  const [now, setNow] = useState(started);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 100);
-    return () => window.clearInterval(timer);
-  }, []);
-  return (now - started) / 1000;
-}
-
 function useSecondsUntil(at: number | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -194,7 +183,6 @@ function StartingPrompt({
   readonly harnessName: string;
   readonly relaunching: boolean;
 }) {
-  const elapsed = useElapsedSeconds();
   const copy = relaunching ? chatScreenCopy.relaunching : chatScreenCopy.starting;
   return (
     <PanePrompt
@@ -202,7 +190,7 @@ function StartingPrompt({
       iconClassName="text-working"
       title={copy.title(harnessName)}
       body={copy.body}
-      diagnostic={elapsed >= 0.4 ? { code: `${elapsed.toFixed(1)}s`, detail: null } : null}
+      diagnostic={null}
       actions={[]}
     />
   );
