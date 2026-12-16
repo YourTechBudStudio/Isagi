@@ -91,3 +91,29 @@ export function keptPreview(skills: readonly string[], text: string, images: num
   const media = images > 0 ? chatScreenCopy.kept.images(images) : '';
   return [clipped && `“${clipped}”`, media].filter(Boolean).join(' · ');
 }
+
+// Must match `.gui-pane .prompt-ta` line-height (24px) and `.skill-chips` row pitch in `gui.css`.
+const PROMPT_LINE_HEIGHT = 24;
+const SKILL_TEXT_GAP = 6;
+const MIN_INLINE_TEXT_WIDTH = 48;
+
+/**
+ * Computes the first-line `text-indent` and `padding-top` for `.prompt-ta` so typed text starts
+ * immediately to the right of the last selected skill chip and wraps to the left edge below it.
+ */
+export function computeSkillTextOffset(input: {
+  readonly fieldWidth: number;
+  readonly lastChipLeft: number;
+  readonly lastChipTop: number;
+  readonly lastChipWidth: number;
+}): { readonly textIndent: number; readonly paddingTop: number } {
+  const rowTop = Math.max(
+    0,
+    Math.floor(input.lastChipTop / PROMPT_LINE_HEIGHT) * PROMPT_LINE_HEIGHT,
+  );
+  const chipRight = Math.ceil(input.lastChipLeft + input.lastChipWidth) + SKILL_TEXT_GAP;
+  if (input.fieldWidth > 0 && input.fieldWidth - chipRight < MIN_INLINE_TEXT_WIDTH) {
+    return { textIndent: 0, paddingTop: rowTop + PROMPT_LINE_HEIGHT };
+  }
+  return { textIndent: chipRight, paddingTop: rowTop };
+}

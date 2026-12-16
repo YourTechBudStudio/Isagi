@@ -1,6 +1,7 @@
 import { ArrowUp, CornerDownRight, ListPlus, SkipForward, Square } from 'lucide-react';
 import {
   Fragment,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -23,6 +24,7 @@ import {
 import { moveIndex } from '../../lib/keyboard-selection.js';
 import {
   composerActionMode,
+  computeSkillTextOffset,
   deliveryFor,
   sendMode,
   type ComposerActionMode,
@@ -121,6 +123,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
   const { draft, onDraft, harnessName } = props;
   const listboxId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const chipsRef = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [menuNav, setMenuNav] = useState<{
@@ -216,12 +220,49 @@ export function GlowingDeck(props: GlowingDeckProps) {
     optionRefs.current[resolvedActiveIndex]?.scrollIntoView?.({ block: 'nearest' });
   }, [slashOpen, resolvedActiveIndex]);
 
-  useLayoutEffect(() => {
+  const syncPromptLayout = useCallback(() => {
     const element = textarea.current;
     if (!element) return;
+    const field = fieldRef.current;
+    const lastChip = chipsRef.current?.lastElementChild as HTMLElement | null;
+    if (lastChip && field) {
+      const { textIndent, paddingTop } = computeSkillTextOffset({
+        fieldWidth: field.clientWidth,
+        lastChipLeft: lastChip.offsetLeft,
+        lastChipTop: lastChip.offsetTop,
+        lastChipWidth: lastChip.offsetWidth,
+      });
+      element.style.textIndent = textIndent > 0 ? `${textIndent}px` : '';
+      element.style.paddingTop = paddingTop > 0 ? `${paddingTop}px` : '';
+    } else {
+      element.style.textIndent = '';
+      element.style.paddingTop = '';
+    }
+    const scrollTop = field?.scrollTop ?? 0;
     element.style.height = 'auto';
-    element.style.height = `${Math.min(110, element.scrollHeight)}px`;
-  }, [draft.text, draft.skills.length]);
+    element.style.height = `${element.scrollHeight}px`;
+    if (field) field.scrollTop = scrollTop;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncPromptLayout();
+  }, [draft.text, draft.skills, syncPromptLayout]);
+
+  useEffect(() => {
+    const field = fieldRef.current;
+    if (!field) return;
+    let cancelled = false;
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => syncPromptLayout());
+    observer?.observe(field);
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) syncPromptLayout();
+    });
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
+  }, [syncPromptLayout]);
 
   const runLocal = (command: LocalCommand) => {
     if (props.replacing) return;
@@ -383,26 +424,30 @@ export function GlowingDeck(props: GlowingDeckProps) {
           ) : null}
           <div className="input-line">
             <span className="prompt-chev">❯</span>
-            <div className="prompt-field">
-              {draft.skills.map((skill) => (
-                <span key={skill} className="skill-chip">
-                  {skill}{' '}
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={composerCopy.removeSkill(skill)}
-                    onClick={() => {
-                      onDraft((current) => ({
-                        ...current,
-                        skills: current.skills.filter((value) => value !== skill),
-                      }));
-                      textarea.current?.focus();
-                    }}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
+            <div ref={fieldRef} className="prompt-field">
+              {draft.skills.length > 0 ? (
+                <div ref={chipsRef} className="skill-chips">
+                  {draft.skills.map((skill) => (
+                    <span key={skill} className="skill-chip">
+                      {skill}{' '}
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-label={composerCopy.removeSkill(skill)}
+                        onClick={() => {
+                          onDraft((current) => ({
+                            ...current,
+                            skills: current.skills.filter((value) => value !== skill),
+                          }));
+                          textarea.current?.focus();
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
               <textarea
                 ref={textarea}
                 className="prompt-ta"
