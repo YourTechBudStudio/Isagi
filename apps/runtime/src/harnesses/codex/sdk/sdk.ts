@@ -14,6 +14,7 @@ export const codexSdkDriver: SdkDriver = {
       cwd: session.cwd,
       environment: context.environment,
       initialSettings: context.initialSettings,
+      lastUsedSettings: context.lastUsedSettings,
       onQuotaObserved: context.onQuotaObserved,
       ...(sessionId === undefined ? {} : { sessionId }),
     });

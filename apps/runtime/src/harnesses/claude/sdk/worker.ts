@@ -24,11 +24,13 @@ import { Effect, Queue, type Scope, Stream, type Cause } from 'effect';
 
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
   commandRejectionEvents,
   type DriverCapabilities,
   type InteractionResponse,
+  type LastUsedSettings,
   type LiveSdkSessionSource,
   type LiveSdkSettingsUpdate,
   type LiveSdkSourceEvent,
@@ -64,6 +66,11 @@ import {
   rewritePermissionsToSessionOnly,
   runTracker,
 } from './connect.js';
+import {
+  readClaudeNativeLastUsed,
+  resolveClaudeStartupSettings,
+  type ClaudeNativeLastUsed,
+} from './last-used.js';
 import { claudeSkillOf } from './skills.js';
 import { makeClaudeTaskTracker } from './tasks.js';
 import type { TrackedToolCallMeta } from './transcript.js';
@@ -85,6 +92,7 @@ export interface ClaudeWorkerOptions {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
+  readonly lastUsedSettings?: LastUsedSettings | undefined;
   readonly onQuotaObserved?:
     | ((event: {
         readonly harness: 'claude';
@@ -95,6 +103,7 @@ export interface ClaudeWorkerOptions {
   /** Test seams. */
   readonly queryFn?: QueryFunction | undefined;
   readonly sessionStore?: SessionStore | undefined;
+  readonly readNativeLastUsed?: (() => ClaudeNativeLastUsed) | undefined;
 }
 
 const defaultStore: SessionStore = {
@@ -478,13 +487,48 @@ export const claudeWorkerSource = (
         models: models.length > 0 ? models : capabilities.models,
         updatedAt: new Date().toISOString(),
       };
-      const defaultModel = capabilities.models[0];
-      if (settings.model === null && defaultModel !== undefined) {
+      if (options.sessionId === undefined) {
+        const nativeLastUsed = yield* Effect.try(() =>
+          options.readNativeLastUsed
+            ? options.readNativeLastUsed()
+            : readClaudeNativeLastUsed({ cwd: options.cwd, environment: env }),
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logDebug('Failed to read Claude native last-used settings').pipe(
+              Effect.annotateLogs({ cause: describeOperationalCause(error) }),
+              Effect.as<ClaudeNativeLastUsed>({ settingsModelEfforts: {} }),
+            ),
+          ),
+        );
+        const resolved = resolveClaudeStartupSettings({
+          isagiLastUsed: options.lastUsedSettings,
+          nativeLastUsed,
+          modelsRaw,
+          models: capabilities.models,
+          approvalModes: capabilities.approvalModes,
+          fixedModel: settings.model,
+          fixedEffort: settings.effort,
+          fixedApprovalMode: settings.approvalMode,
+        });
         settings = {
           ...settings,
-          model: defaultModel.id,
-          effort: settings.effort ?? defaultModel.defaultEffort ?? null,
+          model: resolved.model,
+          effort: resolved.effort,
+          approvalMode: resolved.approvalMode,
+          effectiveApprovalMode: resolved.approvalMode ?? settings.effectiveApprovalMode,
         };
+        if (resolved.approvalMode !== null) {
+          heldApprovalMode = resolved.approvalMode;
+        }
+      } else {
+        const defaultModel = capabilities.models[0];
+        if (settings.model === null && defaultModel !== undefined) {
+          settings = {
+            ...settings,
+            model: defaultModel.id,
+            effort: settings.effort ?? defaultModel.defaultEffort ?? null,
+          };
+        }
       }
       const context: SessionContextUsage | null =
         contextRaw !== null ? mapClaudeContextUsage(contextRaw) : null;

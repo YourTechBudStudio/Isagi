@@ -15,6 +15,7 @@ import { workspaceSnapshotSchema } from '@isagi/shared/contracts';
 import * as commandTables from '../../commands/tables.js';
 import * as editorTables from '../../editor/tables.js';
 import * as environmentTables from '../../environment/tables.js';
+import * as harnessTables from '../../harnesses/tables.js';
 import {
   DataDirectory,
   RuntimeDatabase,
@@ -365,6 +366,7 @@ test('every module table is a migrated table with the same columns, and every mi
     commandTables,
     editorTables,
     environmentTables,
+    harnessTables,
     projectTables,
     ptyProcessTables,
     workflowsTables,

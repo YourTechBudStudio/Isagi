@@ -103,6 +103,10 @@ export interface MakeLiveSdkSessionInput {
   readonly chosenSettings?: ChosenSettings | undefined;
   /** The session's `transcript-markers.jsonl`: read to re-place a resumed session's markers, appended to live. */
   readonly transcriptMarksPath?: string | null | undefined;
+  /** Optional hook called whenever the person sets `model`, `effort` or `approvalMode` (never `plan`). */
+  readonly onChosenSetting?:
+    | ((field: ChosenSettingField, value: string | null) => Effect.Effect<void>)
+    | undefined;
   readonly onEvent?: ((event: LiveSdkEvent) => Effect.Effect<void>) | undefined;
 }
 
@@ -496,13 +500,18 @@ export const makeLiveSdkSession = (
       settings: Pick<SessionSettings, ChosenSettingField>,
     ) =>
       Effect.gen(function* () {
-        if (!input.chosenSettingsPath) return;
-        const path = input.chosenSettingsPath;
-        state.chosen = { ...state.chosen, [field]: settings[field] };
-        const kept = state.chosen;
-        yield* bestEffort('Failed to persist gui-settings.json', () =>
-          writeChosenSettings(path, kept),
-        );
+        const value = settings[field];
+        if (input.chosenSettingsPath) {
+          const path = input.chosenSettingsPath;
+          state.chosen = { ...state.chosen, [field]: value };
+          const kept = state.chosen;
+          yield* bestEffort('Failed to persist gui-settings.json', () =>
+            writeChosenSettings(path, kept),
+          );
+        }
+        if (input.onChosenSetting !== undefined) {
+          yield* input.onChosenSetting(field, value);
+        }
       });
 
     /**
@@ -642,6 +651,36 @@ export const makeLiveSdkSession = (
                   };
                   if (result.context !== null && state.context === null) {
                     state.context = result.context;
+                  }
+                  // Keep handshake-resolved startup settings in this session's `gui-settings.json`
+                  // so a later terminal↔GUI switch or runtime restart preserves them (and keeps
+                  // this existing session pinned even if `config.yaml` changes later), without
+                  // calling `onChosenSetting` (which records only explicit user choices globally).
+                  if (input.chosenSettingsPath) {
+                    const nextChosen: ChosenSettings = {
+                      ...state.chosen,
+                      ...(state.chosen.model === undefined && state.settings.model !== null
+                        ? { model: state.settings.model }
+                        : {}),
+                      ...(state.chosen.effort === undefined && state.settings.effort !== null
+                        ? { effort: state.settings.effort }
+                        : {}),
+                      ...(state.chosen.approvalMode === undefined &&
+                      state.settings.approvalMode !== null
+                        ? { approvalMode: state.settings.approvalMode }
+                        : {}),
+                    };
+                    if (
+                      nextChosen.model !== state.chosen.model ||
+                      nextChosen.effort !== state.chosen.effort ||
+                      nextChosen.approvalMode !== state.chosen.approvalMode
+                    ) {
+                      state.chosen = nextChosen;
+                      const path = input.chosenSettingsPath;
+                      yield* bestEffort('Failed to persist handshake gui-settings.json', () =>
+                        writeChosenSettings(path, nextChosen),
+                      );
+                    }
                   }
                   yield* commitDriverCapabilities(
                     result.capabilities,
@@ -1229,11 +1268,15 @@ export const makeLiveSdkSession = (
                 }
               }
             }
+            const prevEffort = state.settings.effort;
             yield* commitSettingUpdate(
               'model',
               { ...state.settings, model: modelId, effort: nextEffort },
               updated,
             );
+            if (state.settings.effort !== prevEffort) {
+              yield* keepChosenSetting('effort', state.settings);
+            }
           }),
         ),
       setEffort: (effort) =>

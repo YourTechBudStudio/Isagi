@@ -153,6 +153,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
                 return { result: { data: [] } };
               case 'configRequirements/read':
                 return { result: {} };
+              case 'config/read':
+                return { result: {} };
               case 'thread/start':
                 return {
                   result: {
@@ -171,6 +173,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           const source = yield* codexWorkerSource({
             cwd: '/repo',
             openTransport: server.open,
+            readNativeLastUsed: () => ({}),
           });
 
           // Phase 1 handshake: zero thread/start
@@ -345,7 +348,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             }
           });
 
-          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            openTransport: server.open,
+            readNativeLastUsed: () => ({}),
+          });
           const hs = yield* source.handshake;
           assert.equal(
             hs.capabilities.approvalModes.find((m) => m.id === 'bypass')?.available,
@@ -546,6 +553,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
                 return { result: { data: [] } };
               case 'configRequirements/read':
                 return { result: {} };
+              case 'config/read':
+                return { result: {} };
               case 'thread/start':
                 return { result: { thread: { id: main } } };
               case 'turn/start':
@@ -557,7 +566,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             }
           });
 
-          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            openTransport: server.open,
+            readNativeLastUsed: () => ({}),
+          });
           const hs = yield* source.handshake;
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
           const events: LiveSdkSourceEvent[] = [];
@@ -621,6 +634,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
                 return { result: { data: [] } };
               case 'configRequirements/read':
                 return { result: {} };
+              case 'config/read':
+                return { result: {} };
               case 'thread/start':
                 return { result: { thread: { id: main } } };
               case 'turn/start': {
@@ -635,7 +650,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             }
           });
 
-          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            openTransport: server.open,
+            readNativeLastUsed: () => ({}),
+          });
           const hs = yield* source.handshake;
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
           const fiber = yield* source
@@ -719,6 +738,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
                 return { result: { data: [] } };
               case 'configRequirements/read':
                 return { result: {} };
+              case 'config/read':
+                return { result: {} };
               case 'skills/list':
                 return failSkills
                   ? { error: { code: -32600, message: 'skills failed' } }
@@ -754,7 +775,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             }
           });
 
-          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            openTransport: server.open,
+            readNativeLastUsed: () => ({}),
+          });
           const skills = yield* source.discoverSkills;
           assert.deepEqual(skills, [{ name: 'audit', description: 'Run audit' }]);
 

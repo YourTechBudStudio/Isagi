@@ -22,7 +22,7 @@ import {
 
 export type { ExternalIdsProbeResult };
 
-function claudeConfigDir(environment: NodeJS.ProcessEnv): string {
+export function claudeConfigDir(environment: NodeJS.ProcessEnv): string {
   const configured = environment.CLAUDE_CONFIG_DIR?.trim();
   if (configured && configured.length > 0) return configured;
   const home = environment.HOME?.trim() || homedir();

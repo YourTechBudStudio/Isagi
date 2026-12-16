@@ -15,12 +15,14 @@ import { Deferred, Effect, FiberHandle, Queue, Scope, Semaphore, Stream, type Ca
 
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
   commandRejectionEvents,
   WorkerSetupError,
   type DriverCapabilities,
   type InteractionResponse,
+  type LastUsedSettings,
   type LiveSdkEntry,
   type LiveSdkSessionSource,
   type LiveSdkSourceCommand,
@@ -89,6 +91,11 @@ import {
   mapAgyElicitationRequest,
   mapAgyPermissionRequest,
 } from './interactions.js';
+import {
+  readAntigravityNativeLastUsed,
+  resolveAntigravityStartupSettings,
+  type AntigravityNativeLastUsed,
+} from './last-used.js';
 import { makeAntigravityConnectionManager } from './relaunch.js';
 
 export {
@@ -113,6 +120,7 @@ export interface AntigravityWorkerOptions {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
+  readonly lastUsedSettings?: LastUsedSettings | undefined;
   readonly onQuotaObserved?:
     | ((event: {
         readonly harness: 'antigravity';
@@ -128,6 +136,7 @@ export interface AntigravityWorkerOptions {
     | undefined;
   readonly listModelsTsv?: (() => Effect.Effect<string, unknown>) | undefined;
   readonly timing?: TurnTiming | undefined;
+  readonly readNativeLastUsed?: (() => AntigravityNativeLastUsed) | undefined;
 }
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
@@ -631,7 +640,45 @@ export const antigravityWorkerSource = (
         }
       }
 
-      if (settings.model === null && capabilities.models.length > 0) {
+      if (options.sessionId === undefined) {
+        const nativeLastUsed = yield* Effect.try(() =>
+          options.readNativeLastUsed
+            ? options.readNativeLastUsed()
+            : readAntigravityNativeLastUsed({
+                environment: env,
+                ...(options.brainRoot !== undefined ? { homeDir: options.brainRoot } : {}),
+              }),
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logDebug('Failed to read Antigravity native last-used settings').pipe(
+              Effect.annotateLogs({ cause: describeOperationalCause(error) }),
+              Effect.as<AntigravityNativeLastUsed>({}),
+            ),
+          ),
+        );
+        const resolved = resolveAntigravityStartupSettings({
+          isagiLastUsed: options.lastUsedSettings,
+          nativeLastUsed,
+          models: capabilities.models,
+          approvalModes: capabilities.approvalModes,
+          acpDefaultModel: settings.model,
+          acpDefaultEffort: settings.effort,
+          acpDefaultApprovalMode: settings.effectiveApprovalMode,
+          fixedModel: options.initialSettings?.model ?? null,
+          fixedEffort: options.initialSettings?.effort ?? null,
+          fixedApprovalMode: options.initialSettings?.approvalMode ?? null,
+        });
+        settings = {
+          ...settings,
+          model: resolved.model,
+          effort: resolved.effort,
+          approvalMode: resolved.approvalMode,
+          effectiveApprovalMode: resolved.effectiveApprovalMode,
+        };
+        if (resolved.approvalMode !== null) {
+          heldApprovalMode = resolved.approvalMode;
+        }
+      } else if (settings.model === null && capabilities.models.length > 0) {
         settings = {
           ...settings,
           model: capabilities.models[0]!.id,
