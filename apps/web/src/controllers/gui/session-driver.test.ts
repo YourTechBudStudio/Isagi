@@ -289,7 +289,7 @@ describe('GUI session driver over a fake event stream', () => {
     assert.equal(host.getView().chat.extras.length, 1, 'actions reach the mounted driver');
   });
 
-  test('reset keeps transcript, draft and outbox until confirmed, then clears them and reconnects without a restart marker', async (t) => {
+  test('reset keeps transcript and outbox until confirmed, preserves the draft, and reconnects without a restart marker', async (t) => {
     let resolveReset!: (value: { executionId: string; generation: number }) => void;
     const h = harness({
       reset: () =>
@@ -305,7 +305,11 @@ describe('GUI session driver over a fake event stream', () => {
     await flush();
     await h.feed(snapshot({ history: [prompt('before', 'gui-before')] }));
     h.driver.localCard('usage');
-    updateDraft(h.registry, sessionId, () => ({ text: '/new', skills: [], attachments: [] }));
+    updateDraft(h.registry, sessionId, () => ({
+      text: 'keep my prompt',
+      skills: [],
+      attachments: [],
+    }));
     h.registry.set(
       chatOutboxAtom(sessionId),
       enqueue([], {
@@ -329,7 +333,7 @@ describe('GUI session driver over a fake event stream', () => {
     assert.equal(h.driver.getView().chat.session?.history.length, 1);
     assert.equal(h.driver.getView().chat.extras.length, 1);
     assert.equal(h.outbox().length, 1);
-    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, '/new');
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, 'keep my prompt');
     assert.deepEqual(h.resetInputs, [{ executionId: 'exec-0' }]);
 
     resolveReset({ executionId: 'reset-1', generation: 2 });
@@ -338,7 +342,7 @@ describe('GUI session driver over a fake event stream', () => {
     assert.equal(h.driver.getView().chat.session, null);
     assert.deepEqual(h.driver.getView().chat.extras, []);
     assert.deepEqual(h.outbox(), []);
-    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, '');
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, 'keep my prompt');
     assert.equal(h.streams.length, 2);
 
     await h.feed(snapshot({ history: [] }));
@@ -532,7 +536,7 @@ describe('GUI session driver over a fake event stream', () => {
     );
   });
 
-  test('driver.resume succeeds through resetting(resume), clears draft/outbox, and reconnects to the new executionId', async (t) => {
+  test('driver.resume succeeds through resetting(resume), preserves draft, clears outbox, and reconnects to the new executionId', async (t) => {
     const h = harness();
     t.after(() => h.driver.dispose());
     h.driver.start(live);
@@ -564,7 +568,7 @@ describe('GUI session driver over a fake event stream', () => {
     const result = await resultPromise;
     assert.deepEqual(result, { ok: true, data: undefined });
     assert.equal(h.driver.getView().lifecycle.executionId, 'resumed-1');
-    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, '');
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, 'half-typed');
     assert.deepEqual(h.outbox(), []);
     assert.equal(h.streams.length, 2);
 

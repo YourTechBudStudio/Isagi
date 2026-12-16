@@ -3,12 +3,13 @@ import { describe, test } from 'node:test';
 
 import {
   buildSlashOptions,
+  findSlashToken,
   fuzzyMatch,
   highlightIndices,
+  matchLeadingLocalCommand,
   MAX_SLASH_OPTIONS,
+  removeSlashToken,
   resolveComposerKeyAction,
-  slashToken,
-  withoutSlashToken,
 } from './slash-menu.js';
 
 const localCommands = {
@@ -21,14 +22,86 @@ const localCommands = {
 };
 
 describe('slash-menu', () => {
-  test('extracts and strips trailing slash tokens', () => {
-    assert.equal(slashToken('/'), '/');
-    assert.equal(slashToken('/pla'), '/pla');
-    assert.equal(slashToken('check this /rev'), '/rev');
-    assert.equal(slashToken('check this /rev '), null);
-    assert.equal(slashToken('hello'), null);
-    assert.equal(withoutSlashToken('/pla'), '');
-    assert.equal(withoutSlashToken('check this /rev'), 'check this');
+  test('extracts and strips trailing, leading, and caret-positioned slash tokens while preserving surrounding text', () => {
+    assert.deepEqual(findSlashToken('/'), { token: '/', start: 0, end: 1 });
+    assert.deepEqual(findSlashToken('/pla'), { token: '/pla', start: 0, end: 4 });
+    assert.deepEqual(findSlashToken('check this /rev'), { token: '/rev', start: 11, end: 15 });
+    assert.equal(findSlashToken('check this /rev '), null);
+    assert.equal(findSlashToken('/rev '), null);
+    assert.equal(findSlashToken('hello'), null);
+    // Without an explicit caret, caret defaults to end-of-text (no leading-fallback mismatch).
+    assert.equal(findSlashToken('/rev fix this bug'), null);
+
+    assert.deepEqual(removeSlashToken('/pla', { token: '/pla', start: 0, end: 4 }), {
+      text: '',
+      caret: 0,
+    });
+    assert.deepEqual(removeSlashToken('check this /rev', { token: '/rev', start: 11, end: 15 }), {
+      text: 'check this',
+      caret: 10,
+    });
+
+    // Caret-scoped detection handles typing `/` directly before existing text with or without a space.
+    assert.deepEqual(findSlashToken('/ fix this bug', 1), { token: '/', start: 0, end: 1 });
+    assert.deepEqual(findSlashToken('/rev fix this bug', 4), { token: '/rev', start: 0, end: 4 });
+    assert.deepEqual(findSlashToken('/fix this bug', 1), { token: '/', start: 0, end: 1 });
+    assert.deepEqual(findSlashToken('/revfix this bug', 4), { token: '/rev', start: 0, end: 4 });
+    assert.deepEqual(
+      removeSlashToken('/revfix this bug', { token: '/rev', start: 0, end: 4 }, '/review'),
+      { text: 'fix this bug', caret: 0 },
+    );
+    assert.deepEqual(
+      removeSlashToken('/rev fix this bug', { token: '/rev', start: 0, end: 4 }, '/review'),
+      { text: 'fix this bug', caret: 0 },
+    );
+    assert.deepEqual(
+      removeSlashToken('hello /rev world', { token: '/rev', start: 6, end: 10 }, '/review'),
+      { text: 'hello world', caret: 6 },
+    );
+
+    // Editing mid-token inside an existing command/skill strips the whole matched token cleanly.
+    const midToken = findSlashToken('/review fix', 3);
+    assert.deepEqual(midToken, { token: '/re', start: 0, end: 3 });
+    assert.deepEqual(removeSlashToken('/review fix', midToken, '/review'), {
+      text: 'fix',
+      caret: 0,
+    });
+
+    // Moving the caret past a space or away from the leading token closes the menu.
+    assert.equal(findSlashToken('/rev fix this bug', 5), null);
+    assert.equal(findSlashToken('/rev fix this bug', 17), null);
+    // File paths are not slash tokens.
+    assert.equal(findSlashToken('src/app.ts', 10), null);
+  });
+
+  test('matches enabled leading local commands even when followed by draft text', () => {
+    assert.deepEqual(
+      matchLeadingLocalCommand({
+        text: '/new fix this bug',
+        planSupported: true,
+        resumeSupported: true,
+        localCommands,
+      }),
+      { command: 'new', match: { token: '/new', start: 0, end: 4 } },
+    );
+    assert.equal(
+      matchLeadingLocalCommand({
+        text: '/plan fix this bug',
+        planSupported: false,
+        resumeSupported: false,
+        localCommands,
+      }),
+      null,
+    );
+    assert.equal(
+      matchLeadingLocalCommand({
+        text: '/review fix this bug',
+        planSupported: true,
+        resumeSupported: true,
+        localCommands,
+      }),
+      null,
+    );
   });
 
   test('deduplicates skills case-insensitively with local commands winning and tagged as command', () => {
@@ -200,7 +273,7 @@ describe('slash-menu', () => {
   });
 
   test('Enter sends verbatim when trailing /token is only a loose fuzzy match (e.g. "please clean up /tmp")', () => {
-    const token = slashToken('please clean up /tmp');
+    const token = findSlashToken('please clean up /tmp')?.token ?? null;
     assert.equal(token, '/tmp');
     const options = buildSlashOptions({
       query: token.slice(1),

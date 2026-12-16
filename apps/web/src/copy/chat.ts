@@ -271,7 +271,6 @@ export const composerCopy = {
     commands: 'Commands',
     skills: 'Skills',
   },
-  removeSkill: (name: string) => `Remove ${name}`,
   resume: {
     label: 'Resume session',
     searchPlaceholder: (harnessName: string) => `Filter ${harnessName} sessions in this worktree…`,

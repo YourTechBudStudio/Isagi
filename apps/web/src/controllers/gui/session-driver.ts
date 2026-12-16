@@ -11,7 +11,6 @@ import type { AtomRegistry } from 'effect/reactivity';
 
 import type { AgentSessionInteractionOrigin } from '@isagi/shared/contracts';
 
-import { clearDraft } from '../../lib/chat/draft-store.js';
 import {
   initialLifecycle,
   stepLifecycle,
@@ -258,7 +257,6 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
         for (const cancel of resendTimers) cancel();
         resendTimers.clear();
         updateOutbox(registry, agentSessionId, () => []);
-        clearDraft(registry, agentSessionId);
         if (view.resetError !== null) setView({ ...view, resetError: null });
         dispatchChat({ type: 'reset' });
         return;

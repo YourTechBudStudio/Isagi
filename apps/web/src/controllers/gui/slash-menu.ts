@@ -21,6 +21,26 @@ export interface LocalCommandCopy {
   readonly description: string;
 }
 
+export interface LocalCommandCatalog {
+  readonly new: LocalCommandCopy;
+  readonly clear: LocalCommandCopy;
+  readonly usage: LocalCommandCopy;
+  readonly context: LocalCommandCopy;
+  readonly plan: LocalCommandCopy;
+  readonly resume: LocalCommandCopy;
+}
+
+export interface SlashTokenMatch {
+  readonly token: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface LeadingLocalCommandMatch {
+  readonly command: LocalCommand;
+  readonly match: SlashTokenMatch;
+}
+
 export interface SlashOption {
   readonly name: string;
   readonly description: string;
@@ -51,13 +71,100 @@ export type ComposerKeyAction =
   | { readonly type: 'send'; readonly queue: boolean }
   | { readonly type: 'noop' };
 
-/** The token being typed at the end of the text, if it is a `/` word. */
-export const slashToken = (text: string): string | null =>
-  /(?:^|\s)(\/\S*)$/.exec(text)?.[1] ?? null;
+/**
+ * Finds the active `/token` span ending at `caret` (defaulting to the end of `text`).
+ *
+ * Inspects only the text immediately preceding `caret` so a `/` typed at the start (or middle) of
+ * existing draft text activates the switcher even with no separating space.
+ */
+export function findSlashToken(text: string, caret: number = text.length): SlashTokenMatch | null {
+  const pos = Math.max(0, Math.min(caret, text.length));
+  const match = /(?:^|\s)(\/\S*)$/.exec(text.slice(0, pos));
+  if (match === null) return null;
+  const token = match[1]!;
+  return { token, start: pos - token.length, end: pos };
+}
 
-/** Removes a trailing `/token` being completed from the draft text. */
-export const withoutSlashToken = (text: string): string =>
-  text.replace(/(?:^|\s)\/\S*$/, '').trimStart();
+/**
+ * Removes the matched `/token` span from `text`, preserving surrounding text and cleaning up at
+ * most one adjacent horizontal space. When `chosenName` is provided and the text starting at
+ * `match.start` already contains that full command/skill token (e.g. editing mid-token at caret 3
+ * in `/review fix`), removes the full token rather than leaving its suffix behind.
+ */
+export function removeSlashToken(
+  text: string,
+  match: SlashTokenMatch,
+  chosenName?: string,
+): { readonly text: string; readonly caret: number } {
+  let end = match.end;
+  if (chosenName !== undefined) {
+    const candidateEnd = match.start + chosenName.length;
+    if (
+      candidateEnd > end &&
+      candidateEnd <= text.length &&
+      text.slice(match.start, candidateEnd).toLowerCase() === chosenName.toLowerCase() &&
+      (candidateEnd === text.length || /\s/.test(text[candidateEnd]!))
+    ) {
+      end = candidateEnd;
+    }
+  }
+
+  const before = text.slice(0, match.start);
+  const after = text.slice(end);
+
+  if (before === '') {
+    return { text: after.replace(/^[ \t]/, ''), caret: 0 };
+  }
+
+  if (after === '') {
+    const nextBefore = before.replace(/[ \t]+$/, '');
+    return { text: nextBefore, caret: nextBefore.length };
+  }
+
+  if (/[ \t\n]$/.test(before) && /^[ \t]/.test(after)) {
+    return { text: `${before}${after.slice(1)}`, caret: before.length };
+  }
+
+  return { text: `${before}${after}`, caret: before.length };
+}
+
+function enabledLocalCommands(
+  localCommands: LocalCommandCatalog,
+  flags: { readonly planSupported: boolean; readonly resumeSupported: boolean },
+): ReadonlyArray<readonly [LocalCommand, LocalCommandCopy]> {
+  return [
+    ['new', localCommands.new],
+    ['clear', localCommands.clear],
+    ['usage', localCommands.usage],
+    ['context', localCommands.context],
+    ...(flags.planSupported ? ([['plan', localCommands.plan]] as const) : []),
+    ...(flags.resumeSupported ? ([['resume', localCommands.resume]] as const) : []),
+  ];
+}
+
+/**
+ * Matches an enabled local command at the start of `text` (even when followed by trailing prompt
+ * text), returning the command and its token span so callers can strip only the command token.
+ */
+export function matchLeadingLocalCommand(input: {
+  readonly text: string;
+  readonly planSupported: boolean;
+  readonly resumeSupported: boolean;
+  readonly localCommands: LocalCommandCatalog;
+}): LeadingLocalCommandMatch | null {
+  const leading = /^([ \t]*)(\/\S+)(?=$|\s)/.exec(input.text);
+  if (leading === null) return null;
+  const start = leading[1]!.length;
+  const token = leading[2]!;
+  const needle = token.toLowerCase();
+  for (const [command, copy] of enabledLocalCommands(input.localCommands, input)) {
+    const name = normalizeSlashName(copy.name);
+    if (name !== null && name.toLowerCase() === needle) {
+      return { command, match: { token, start, end: start + token.length } };
+    }
+  }
+  return null;
+}
 
 const isWordBoundary = (text: string, index: number): boolean => {
   if (index === 0) return true;
@@ -252,14 +359,7 @@ export function buildSlashOptions(input: {
   readonly planSupported: boolean;
   readonly resumeSupported: boolean;
   readonly skills: readonly GuiSkill[];
-  readonly localCommands: {
-    readonly new: LocalCommandCopy;
-    readonly clear: LocalCommandCopy;
-    readonly usage: LocalCommandCopy;
-    readonly context: LocalCommandCopy;
-    readonly plan: LocalCommandCopy;
-    readonly resume: LocalCommandCopy;
-  };
+  readonly localCommands: LocalCommandCatalog;
   readonly limit?: number;
 }): readonly SlashOption[] {
   const limit = input.limit ?? MAX_SLASH_OPTIONS;
@@ -280,40 +380,8 @@ export function buildSlashOptions(input: {
     catalog.push({ name, description, kind, local });
   };
 
-  addEntry(input.localCommands.new.name, input.localCommands.new.description, 'command', 'new');
-  addEntry(
-    input.localCommands.clear.name,
-    input.localCommands.clear.description,
-    'command',
-    'clear',
-  );
-  addEntry(
-    input.localCommands.usage.name,
-    input.localCommands.usage.description,
-    'command',
-    'usage',
-  );
-  addEntry(
-    input.localCommands.context.name,
-    input.localCommands.context.description,
-    'command',
-    'context',
-  );
-  if (input.planSupported) {
-    addEntry(
-      input.localCommands.plan.name,
-      input.localCommands.plan.description,
-      'command',
-      'plan',
-    );
-  }
-  if (input.resumeSupported) {
-    addEntry(
-      input.localCommands.resume.name,
-      input.localCommands.resume.description,
-      'command',
-      'resume',
-    );
+  for (const [command, copy] of enabledLocalCommands(input.localCommands, input)) {
+    addEntry(copy.name, copy.description, 'command', command);
   }
   for (const skill of input.skills) {
     addEntry(skill.name, skill.description, 'skill', null);
