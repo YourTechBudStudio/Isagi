@@ -13,6 +13,8 @@ import {
   parseAgyTranscript,
   parseAgyTranscriptLine,
   readAgyTranscript,
+  splitAgyModelEffort,
+  unwrapAgyToolArgs,
 } from './transcript.js';
 
 const conversation = '0c5587cf-81fd-42ee-8037-779266a9db13';
@@ -43,6 +45,7 @@ test('a step keeps status, source, thinking, tool calls, error and truncated fie
       createdAt: Date.parse('2026-12-04T05:36:46Z'),
       content: 'reply',
       thinking: 'plan',
+      model: 'ignored',
       toolCalls: [{ name: 'invoke_subagent', args: { Role: 'r' } }],
       error: null,
       truncatedFields: ['thinking'],
@@ -113,4 +116,55 @@ test('readAgyTranscript reads in place, hydrates, and returns nothing for a miss
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('splitAgyModelEffort splits known trailing effort suffixes and preserves non-effort suffixes', () => {
+  assert.deepEqual(splitAgyModelEffort('gemini-4-neon-medium'), {
+    model: 'gemini-4-neon',
+    effort: 'medium',
+  });
+  assert.deepEqual(splitAgyModelEffort('gemini-3.8-flash-low'), {
+    model: 'gemini-3.8-flash',
+    effort: 'low',
+  });
+  assert.deepEqual(splitAgyModelEffort('claude-opus-4-6-high'), {
+    model: 'claude-opus-4-6',
+    effort: 'high',
+  });
+  assert.deepEqual(splitAgyModelEffort('claude-opus-4-6-xhigh'), {
+    model: 'claude-opus-4-6',
+    effort: 'xhigh',
+  });
+  assert.deepEqual(splitAgyModelEffort('claude-sonnet-4-6-max'), {
+    model: 'claude-sonnet-4-6',
+    effort: 'max',
+  });
+  assert.deepEqual(splitAgyModelEffort('gemini-3.5-flash-lite'), {
+    model: 'gemini-3.5-flash-lite',
+    effort: null,
+  });
+  assert.deepEqual(splitAgyModelEffort('pro'), { model: 'pro', effort: null });
+});
+
+test('unwrapAgyToolArgs decodes double-JSON-encoded arg values and falls back to raw strings', () => {
+  assert.deepEqual(
+    unwrapAgyToolArgs({
+      Path: '"/abs/path.ts"',
+      IsDaemon: 'true',
+      WaitMsBeforeAsync: '5000',
+      Edits: '[{"Target":"old()","Replacement":"new()"}]',
+      Plain: '/already/unquoted.ts',
+      AlreadyTyped: 42,
+    }),
+    {
+      Path: '/abs/path.ts',
+      IsDaemon: true,
+      WaitMsBeforeAsync: 5000,
+      Edits: [{ Target: 'old()', Replacement: 'new()' }],
+      Plain: '/already/unquoted.ts',
+      AlreadyTyped: 42,
+    },
+  );
+  assert.deepEqual(unwrapAgyToolArgs(null), {});
+  assert.deepEqual(unwrapAgyToolArgs(undefined), {});
 });

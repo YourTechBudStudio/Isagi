@@ -13,7 +13,7 @@ import { runtimeUrlAtom } from '../../lib/runtime/runtime-url.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { reassertActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
-import { NO_EXIT } from '../../lib/workspace/pane-session/presentation.js';
+import { liveSessionStatusLabel, NO_EXIT } from '../../lib/workspace/pane-session/presentation.js';
 import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
 import { useAgentPaneLeadingActions } from './agentPaneActions.js';
 import { PaneFrame } from './PaneFrame.js';
@@ -101,15 +101,13 @@ export function FluidcastPane({
       title={pane.title}
       tool={paneToolIconId(pane.session)}
       attention={attention}
-      statusLabel={ptyCopy.sessionStatus(status, statusReason, NO_EXIT)}
+      statusLabel={liveSessionStatusLabel(status, statusReason, NO_EXIT)}
       notice={failed ? ptyCopy.sessionNotice(status, statusReason) : null}
       focused={focused}
       errored={failed}
       locked={chrome.locked}
       onFocus={onFocus}
       withPaneMenu={withPaneMenu}
-      // The same floating, hover-revealed cluster as every other pane (the user's choice): one
-      // place for split, delete and the toggle, although it overlaps the player's dock when shown.
       cluster={
         <PaneActionCluster
           leadingActions={leadingActions}

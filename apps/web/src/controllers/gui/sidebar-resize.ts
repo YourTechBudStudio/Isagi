@@ -1,7 +1,6 @@
 import { useMemo, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 
-/** The inline sidebar's width range while the pane is wide. */
-export const sidebarWidthRange = { min: 300, max: 640, initial: 440 } as const;
+import { clampInlineSidebarWidth, sidebarWidthRange } from './pane-layout.js';
 
 /** The resizer's pointer handlers. */
 export interface SidebarResizeHandlers {
@@ -33,12 +32,7 @@ export function useSidebarResize(splitRef: RefObject<HTMLElement | null>) {
         if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
         const rect = splitRef.current?.getBoundingClientRect();
         if (!rect) return;
-        setWidth(
-          Math.max(
-            sidebarWidthRange.min,
-            Math.min(sidebarWidthRange.max, rect.right - event.clientX),
-          ),
-        );
+        setWidth(clampInlineSidebarWidth(rect.right - event.clientX, rect.width));
       },
       onPointerUp: end,
       onPointerCancel: end,

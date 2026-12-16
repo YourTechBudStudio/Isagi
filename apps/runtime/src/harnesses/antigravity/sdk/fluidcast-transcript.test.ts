@@ -137,9 +137,10 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       generic(2, { content: 'file a' }),
     ],
     anchor,
+    1000,
   );
   assert.deepEqual(first, [
-    { _tag: 'thinking', parentToolUseId: 'call_A', summary: '' },
+    { _tag: 'thinking', parentToolUseId: 'call_A', summary: 'secret thoughts' },
     { _tag: 'text', parentToolUseId: 'call_A', text: 'Looking.' },
     {
       _tag: 'toolCall',
@@ -148,6 +149,9 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       name: 'view_file',
       input: '{"Path":"/a"}',
       truncated: false,
+      category: 'explore',
+      summary: '/a',
+      startedAt: 1000,
     },
     {
       _tag: 'toolCall',
@@ -156,6 +160,9 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       name: 'run_command',
       input: '{"CommandLine":"ls"}',
       truncated: false,
+      category: 'cmd',
+      summary: 'ls',
+      startedAt: 1000,
     },
     {
       _tag: 'toolResult',
@@ -164,6 +171,7 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       content: 'file a',
       truncated: false,
       isError: false,
+      detail: { kind: 'output', label: '/a', text: 'file a' },
     },
   ]);
   const [, second] = childStepsToEntries(
@@ -174,6 +182,7 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       generic(5, { content: 'unpaired' }),
     ],
     anchor,
+    2000,
   );
   assert.deepEqual(second, [
     {
@@ -183,9 +192,76 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       content: 'exit 1',
       truncated: false,
       isError: true,
+      detail: { kind: 'command', label: 'ls', command: 'ls', exitCode: null, stdout: 'exit 1' },
     },
     { _tag: 'status', parentToolUseId: 'call_A', text: 'HTTP 503' },
   ]);
+});
+
+test('childStepsToEntries: unwraps double-JSON args, converts update_steps without misaligning results, and extracts typed detail', () => {
+  const anchor = { conversationId: childA, parentToolUseId: 'call_A' };
+  const t0 = '2026-12-04T05:36:46Z';
+  const t1 = '2026-12-04T05:36:48Z';
+  const [, entries] = childStepsToEntries(
+    initialChildSteps,
+    [
+      planner(1, {
+        created_at: t0,
+        thinking: '  Plan the edit.  ',
+        tool_calls: [
+          {
+            name: 'update_steps',
+            args: { steps: '[{"status":"in_progress","title":"Edit app"}]' },
+          },
+          {
+            name: 'read_file',
+            args: { Path: '"/repo/.agents/skills/design-system/SKILL.md"' },
+          },
+          {
+            name: 'edit_file',
+            args: {
+              Path: '"/repo/src/app.ts"',
+              Edits: '[{"Target":"old()","Replacement":"new()"}]',
+            },
+          },
+        ],
+      }),
+      generic(2, { created_at: t1, content: 'steps updated' }),
+      generic(3, { created_at: t1, content: '# Design System' }),
+      generic(4, { created_at: t1, content: 'Applied 1 edit' }),
+    ],
+    anchor,
+  );
+  assert.deepEqual(
+    entries.map((e) => e._tag),
+    ['thinking', 'checklist', 'toolCall', 'toolCall', 'toolResult', 'toolResult'],
+  );
+  const [thinking, checklist, skillCall, editCall, skillResult, editResult] = entries;
+  assert.deepEqual(thinking, {
+    _tag: 'thinking',
+    parentToolUseId: 'call_A',
+    summary: 'Plan the edit.',
+    startedAt: Date.parse(t0),
+  });
+  assert.deepEqual(checklist, {
+    _tag: 'checklist',
+    parentToolUseId: 'call_A',
+    steps: [{ state: 'in_progress', title: 'Edit app' }],
+  });
+  assert.equal(skillCall?._tag === 'toolCall' && skillCall.category, 'skill');
+  assert.equal(skillCall?._tag === 'toolCall' && skillCall.summary, 'design-system/SKILL.md');
+  assert.equal(editCall?._tag === 'toolCall' && editCall.category, 'write');
+  assert.equal(editCall?._tag === 'toolCall' && editCall.summary, 'app.ts');
+  assert.equal(skillResult?._tag === 'toolResult' && skillResult.toolUseId, `${childA}:1:1`);
+  assert.equal(editResult?._tag === 'toolResult' && editResult.toolUseId, `${childA}:1:2`);
+  assert.deepEqual(editResult?._tag === 'toolResult' ? editResult.detail : null, {
+    kind: 'diff',
+    label: 'app.ts',
+    path: '/repo/src/app.ts',
+    before: 'old()',
+    after: 'new()',
+  });
+  assert.equal(editResult?._tag === 'toolResult' && editResult.finishedAt, Date.parse(t1));
 });
 
 const replay: AcpSessionUpdate[] = [
@@ -353,6 +429,91 @@ test('replayToSpawns: a restored run_workflow call keeps its Workflow spawn, so 
   );
   assert.equal(spawns[0]?.workflow?.status, 'completed');
   assert.equal(spawns[0]?.workflow?.script, 'print(1)');
+});
+
+test('replayToSpawns: subagent spawns reflect brain/ status and resolved model/effort/prompt', () => {
+  const updates = [
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_run',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawInput: { TypeName: 'research', Role: 'Active', Model: 'inherit', Prompt: 'Check A' },
+    }),
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_done',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawInput: { TypeName: 'research', Role: 'Done', Model: 'flash', Prompt: 'Check B' },
+    }),
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_killed',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawInput: { TypeName: 'research', Role: 'Killed', Prompt: 'Check C' },
+    }),
+  ];
+  const spawns = replayToSpawns(updates, 99, {
+    rootSessionId: root,
+    parentSettings: { model: 'gemini-4-neon', effort: 'high' },
+    subagents: [
+      child(childA, {
+        parentToolCallId: 'call_run',
+        finished: false,
+        steps: [],
+      }),
+      child(childB, {
+        parentToolCallId: 'call_done',
+        finished: true,
+        steps: [planner(1, { model: 'gemini-3.5-flash-lite', content: 'ok' })],
+      }),
+      child(grandchild, {
+        parentConversationId: root,
+        parentToolCallId: 'call_killed',
+        state: 'SUBAGENT_STATE_KILLED',
+        finished: true,
+        steps: [planner(1, { model: 'gemini-4-neon-medium', content: 'partial' })],
+      }),
+    ],
+  });
+  assert.deepEqual(
+    spawns.map((s) => ({
+      id: s.id,
+      status: s.status,
+      endedAt: s.endedAt,
+      model: s.model,
+      effort: s.effort ?? null,
+      prompt: s.prompt,
+    })),
+    [
+      {
+        id: 'call_run',
+        status: 'running',
+        endedAt: null,
+        model: 'gemini-4-neon',
+        effort: 'high',
+        prompt: 'Check A',
+      },
+      {
+        id: 'call_done',
+        status: 'completed',
+        endedAt: 99,
+        model: 'gemini-3.5-flash-lite',
+        effort: null,
+        prompt: 'Check B',
+      },
+      {
+        id: 'call_killed',
+        status: 'stopped',
+        endedAt: 99,
+        model: 'gemini-4-neon',
+        effort: 'medium',
+        prompt: 'Check C',
+      },
+    ],
+  );
 });
 
 const openingMessages = (history: ReadonlyArray<WorkerEntry>) =>

@@ -82,7 +82,7 @@ export function ContextMenu({
     >
       <BaseContextMenu.Trigger render={children} />
       <BaseContextMenu.Portal>
-        <BaseContextMenu.Positioner className="z-50 outline-none">
+        <BaseContextMenu.Positioner className="z-50 outline-none [-webkit-app-region:no-drag]">
           <BaseContextMenu.Popup className="origin-(--transform-origin) min-w-44 rounded-md border border-line/30 bg-elevated/90 p-1 shadow-soft backdrop-blur-xl transition-[opacity,transform] duration-ui ease-expo data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0">
             {items.map((item) => {
               const Icon = item.icon;

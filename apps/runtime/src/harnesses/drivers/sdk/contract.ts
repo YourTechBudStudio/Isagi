@@ -48,6 +48,7 @@ import type {
 
 import type { LaunchablePlan, Observe, ObservedSession } from '../../contract.js';
 import type { HarnessAdapterError } from '../../types.js';
+import type { LastUsedSettings } from './last-used-settings.js';
 import type { WorkerSetupError } from './shared.js';
 
 // Single source of truth: alias wire-identical DTOs directly from `@isagi/shared/contracts`
@@ -283,6 +284,12 @@ export interface SdkSessionContext {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
+  /**
+   * Last-used GUI settings recorded by Isagi for this harness (present for fresh sessions only).
+   * Drivers compare these by timestamp against their own native config/session state before
+   * falling back to harness defaults.
+   */
+  readonly lastUsedSettings?: LastUsedSettings | undefined;
   readonly onQuotaObserved: (event: {
     readonly harness: AgentHarness;
     readonly rejected: boolean;

@@ -60,9 +60,10 @@ export const chatScreenCopy = {
   },
 } as const;
 
-/** `Explored · Writes · Commands`: [while running, once settled]. */
+/** `Explored · Skills · Writes · Commands`: [while running, once settled]. */
 export const toolCategoryLabels: Readonly<Record<ToolCategoryWire, readonly [string, string]>> = {
   explore: ['Exploring', 'Explored'],
+  skill: ['Loading skill', 'Skills'],
   write: ['Writing', 'Writes'],
   cmd: ['Running', 'Commands'],
 };
@@ -330,8 +331,8 @@ export const composerControlsCopy = {
 
 /** Copy for an agent pane's GUI ↔ TUI switch. Switching is silent: the pane changing is the feedback. */
 export const chatToggleCopy = {
-  toTerminal: 'Switch to terminal (saves default)',
-  toGui: 'Switch to Chat UI (saves default)',
+  toTerminal: 'Switch to terminal',
+  toGui: 'Switch to Chat UI',
   paletteLabel: 'Switch active pane between terminal and Chat UI',
   notAnAgentPane: "The active pane isn't an agent, so there's no Chat UI to switch to.",
   unsupported: "This agent's harness has no Chat UI, so it stays in the terminal.",
@@ -481,6 +482,8 @@ export const activityCopy = {
     running: (elapsed: string) => `running · ${elapsed}`,
     actionFailed: (message: string) => `That didn't go through: ${message}`,
     emptyThread: 'Nothing yet.',
+    showFullPrompt: 'show full prompt',
+    collapsePrompt: 'show less',
   },
   workflow: {
     agents: (count: number) => plural(count, 'agent'),

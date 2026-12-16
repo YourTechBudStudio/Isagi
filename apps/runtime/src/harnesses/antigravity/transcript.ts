@@ -31,6 +31,7 @@ export interface AgyTranscriptStep {
   readonly createdAt: number | null;
   readonly content: string | null;
   readonly thinking: string | null;
+  readonly model?: string | null;
   readonly toolCalls: readonly AgyToolCall[];
   /** A failed step's error text (`GENERIC` tool results, `ERROR_MESSAGE`). */
   readonly error: string | null;
@@ -60,6 +61,7 @@ export function parseAgyTranscriptLine(line: string): AgyTranscriptStep | null {
     createdAt: Number.isNaN(createdAt) ? null : createdAt,
     content: stringOrNull(record.content),
     thinking: stringOrNull(record.thinking),
+    model: stringOrNull(record.model),
     toolCalls: toolCallsOf(record.tool_calls),
     error: stringOrNull(record.error),
     truncatedFields: Array.isArray(record.truncated_fields)
@@ -176,4 +178,53 @@ export function isMissing(error: unknown) {
     'code' in error &&
     (error as { readonly code?: unknown }).code === 'ENOENT'
   );
+}
+
+const AGY_MODEL_EFFORT_RE = /^(.+)-(low|medium|high|xhigh|max)$/i;
+
+/**
+ * Splits a trailing Antigravity effort suffix (`-low`, `-medium`, `-high`, `-xhigh`, `-max`) from
+ * a raw `PLANNER_RESPONSE.model` string (e.g. `"gemini-4-neon-medium"` -> `{ model: "gemini-4-neon", effort: "medium" }`).
+ * Non-effort suffixes such as `"-lite"` stay part of `model`.
+ */
+export function splitAgyModelEffort(rawModel: string): {
+  readonly model: string;
+  readonly effort: string | null;
+} {
+  const trimmed = rawModel.trim();
+  const match = AGY_MODEL_EFFORT_RE.exec(trimmed);
+  if (match?.[1] && match[2]) {
+    return { model: match[1], effort: match[2].toLowerCase() };
+  }
+  return { model: trimmed, effort: null };
+}
+
+/**
+ * Unwraps Antigravity `transcript.jsonl` `PLANNER_RESPONSE.tool_calls[].args`, where each value is
+ * JSON-serialized as a string (e.g. `"\"/abs/path.ts\""`, `"5000"`, `"true"`, `"[...]"`).
+ * Plain strings that are not valid JSON fall back to their raw value.
+ */
+export function unwrapAgyToolArgs(args: unknown): Record<string, unknown> {
+  let obj: unknown = args;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return {};
+    }
+  }
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return {};
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+    if (typeof value === 'string') {
+      try {
+        result[key] = JSON.parse(value);
+      } catch {
+        result[key] = value;
+      }
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
 }

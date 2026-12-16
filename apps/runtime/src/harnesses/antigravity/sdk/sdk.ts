@@ -27,6 +27,7 @@ export const antigravitySdkDriver: SdkDriver = {
         executable,
         environment: context.environment,
         initialSettings: context.initialSettings,
+        lastUsedSettings: context.lastUsedSettings,
         onQuotaObserved: context.onQuotaObserved,
         ...(sessionId === undefined ? {} : { sessionId }),
       });

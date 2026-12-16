@@ -11,12 +11,14 @@ import { Effect, PubSub, Queue, Schema, Scope, Semaphore, Stream, type Cause } f
 
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
   commandRejectionEvents,
   normalizeSkills,
   type DriverCapabilities,
   type InteractionResponse,
+  type LastUsedSettings,
   type LiveSdkSessionSource,
   type LiveSdkSourceCommand,
   type LiveSdkSourceEvent,
@@ -44,6 +46,12 @@ import {
   threadRequest,
   turnStartParams,
 } from './connect.js';
+import {
+  parseCodexConfigRead,
+  readCodexNativeLastUsed,
+  resolveCodexStartupSettings,
+  type CodexNativeLastUsed,
+} from './last-used.js';
 import { openAppServer, type OpenTransport } from './process.js';
 import {
   errorInfoName,
@@ -79,6 +87,7 @@ export interface CodexWorkerOptions {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
+  readonly lastUsedSettings?: LastUsedSettings | undefined;
   readonly onQuotaObserved?:
     | ((event: {
         readonly harness: 'codex';
@@ -86,8 +95,9 @@ export interface CodexWorkerOptions {
         readonly resetsAt: number | null;
       }) => Effect.Effect<void>)
     | undefined;
-  /** Test seam. */
+  /** Test seams. */
   readonly openTransport?: OpenTransport | undefined;
+  readonly readNativeLastUsed?: (() => CodexNativeLastUsed) | undefined;
 }
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
@@ -445,13 +455,27 @@ export const codexWorkerSource = (
     const handshake: LiveSdkSessionSource['handshake'] = Effect.gen(function* () {
       const client = yield* ensureRpcStarted().pipe(Scope.provide(sourceScope));
 
-      const [modelsRaw, collabRaw, reqRaw] = yield* Effect.all([
-        client.request('model/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
-        client.request('collaborationMode/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
-        client
-          .request('configRequirements/read', {})
-          .pipe(Effect.catch(() => Effect.succeed(null))),
-      ]);
+      const [modelsRaw, collabRaw, reqRaw, configRaw] = yield* Effect.all(
+        [
+          client.request('model/list', {}).pipe(Effect.catch(() => Effect.succeed(null))),
+          client
+            .request('collaborationMode/list', {})
+            .pipe(Effect.catch(() => Effect.succeed(null))),
+          client
+            .request('configRequirements/read', {})
+            .pipe(Effect.catch(() => Effect.succeed(null))),
+          options.sessionId === undefined
+            ? client.request('config/read', { includeLayers: true, cwd: attached.cwd }).pipe(
+                Effect.timeoutOrElse({
+                  duration: '2 seconds',
+                  orElse: () => Effect.succeed(null),
+                }),
+                Effect.catch(() => Effect.succeed(null)),
+              )
+            : Effect.succeed(null),
+        ],
+        { concurrency: 'unbounded' },
+      );
 
       const parsedModels = parseCodexModelList(modelsRaw);
       defaultModelId = parsedModels.defaultModelId ?? defaultModelId;
@@ -503,26 +527,64 @@ export const codexWorkerSource = (
         updatedAt: new Date().toISOString(),
       };
 
-      const defaultApprovalMode =
-        capabilities.approvalModes.find((m) => m.isHarnessDefault && m.available)?.id ??
-        capabilities.approvalModes.find((m) => m.available)?.id ??
-        null;
-      if (settings.effectiveApprovalMode === null) {
-        const resolvedMode = settings.approvalMode ?? defaultApprovalMode;
-        if (resolvedMode !== null) {
-          settings = {
-            ...settings,
-            effectiveApprovalMode: resolvedMode,
-          };
-        }
-      }
-
-      if (settings.model === null && defaultModelId !== null) {
+      if (options.sessionId === undefined) {
+        const nativeLastUsed = yield* Effect.try(() =>
+          options.readNativeLastUsed
+            ? options.readNativeLastUsed()
+            : readCodexNativeLastUsed({ environment: options.environment ?? process.env }),
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logDebug('Failed to read Codex native last-used settings').pipe(
+              Effect.annotateLogs({ cause: describeOperationalCause(error) }),
+              Effect.as<CodexNativeLastUsed>({}),
+            ),
+          ),
+        );
+        const configRead = parseCodexConfigRead(configRaw);
+        const resolved = resolveCodexStartupSettings({
+          isagiLastUsed: options.lastUsedSettings,
+          nativeLastUsed,
+          configRead,
+          models: capabilities.models,
+          defaultModelId,
+          defaultEffortByModel,
+          approvalModes: capabilities.approvalModes,
+          fixedModel: settings.model,
+          fixedEffort: settings.effort,
+          fixedApprovalMode: settings.approvalMode,
+        });
         settings = {
           ...settings,
-          model: defaultModelId,
-          effort: settings.effort ?? defaultEffortByModel.get(defaultModelId) ?? null,
+          model: resolved.model,
+          effort: resolved.effort,
+          approvalMode: resolved.approvalMode,
+          effectiveApprovalMode: resolved.effectiveApprovalMode,
         };
+        if (resolved.approvalMode !== null) {
+          heldApprovalMode = resolved.approvalMode;
+        }
+      } else {
+        const defaultApprovalMode =
+          capabilities.approvalModes.find((m) => m.isHarnessDefault && m.available)?.id ??
+          capabilities.approvalModes.find((m) => m.available)?.id ??
+          null;
+        if (settings.effectiveApprovalMode === null) {
+          const resolvedMode = settings.approvalMode ?? defaultApprovalMode;
+          if (resolvedMode !== null) {
+            settings = {
+              ...settings,
+              effectiveApprovalMode: resolvedMode,
+            };
+          }
+        }
+
+        if (settings.model === null && defaultModelId !== null) {
+          settings = {
+            ...settings,
+            model: defaultModelId,
+            effort: settings.effort ?? defaultEffortByModel.get(defaultModelId) ?? null,
+          };
+        }
       }
 
       return { capabilities, settings, context: null };

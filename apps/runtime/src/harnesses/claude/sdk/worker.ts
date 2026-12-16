@@ -24,11 +24,13 @@ import { Deferred, Effect, Queue, type Scope, Stream, type Cause } from 'effect'
 
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
   commandRejectionEvents,
   type DriverCapabilities,
   type InteractionResponse,
+  type LastUsedSettings,
   type LiveSdkSessionSource,
   type LiveSdkSettingsUpdate,
   type LiveSdkSourceEvent,
@@ -69,6 +71,11 @@ import {
   runTracker,
 } from './connect.js';
 import {
+  readClaudeNativeLastUsed,
+  resolveClaudeStartupSettings,
+  type ClaudeNativeLastUsed,
+} from './last-used.js';
+import {
   clearClaudeRewindPoint,
   readClaudeRewindPointResult,
   resolveClaudeRewindCut,
@@ -97,6 +104,7 @@ export interface ClaudeWorkerOptions {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
+  readonly lastUsedSettings?: LastUsedSettings | undefined;
   readonly onQuotaObserved?:
     | ((event: {
         readonly harness: 'claude';
@@ -107,6 +115,7 @@ export interface ClaudeWorkerOptions {
   /** Test seams. */
   readonly queryFn?: QueryFunction | undefined;
   readonly sessionStore?: SessionStore | undefined;
+  readonly readNativeLastUsed?: (() => ClaudeNativeLastUsed) | undefined;
 }
 
 const defaultStore: SessionStore = {
@@ -196,6 +205,16 @@ export const claudeWorkerSource = (
       );
     }
 
+    let settings: SessionSettings = {
+      model: options.initialSettings?.model ?? null,
+      effort: options.initialSettings?.effort ?? null,
+      approvalMode: options.initialSettings?.approvalMode ?? null,
+      effectiveApprovalMode: options.initialSettings?.approvalMode ?? 'ask',
+      pendingApprovalMode: null,
+      plan: false,
+      pendingPlan: null,
+    };
+
     let workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
     let backgroundWork = new ClaudeBackgroundWork();
     for (const spawn of attached.spawns) backgroundWork.register(spawn);
@@ -254,16 +273,6 @@ export const claudeWorkerSource = (
       supportsInterrupt: true,
       supportsImages: true,
       updatedAt: new Date().toISOString(),
-    };
-
-    let settings: SessionSettings = {
-      model: options.initialSettings?.model ?? null,
-      effort: options.initialSettings?.effort ?? null,
-      approvalMode: options.initialSettings?.approvalMode ?? null,
-      effectiveApprovalMode: options.initialSettings?.approvalMode ?? 'ask',
-      pendingApprovalMode: null,
-      plan: false,
-      pendingPlan: null,
     };
 
     const emitSideEvent = (event: LiveSdkSourceEvent): Effect.Effect<void> =>
@@ -543,13 +552,48 @@ export const claudeWorkerSource = (
         models: models.length > 0 ? models : capabilities.models,
         updatedAt: new Date().toISOString(),
       };
-      const defaultModel = capabilities.models[0];
-      if (settings.model === null && defaultModel !== undefined) {
+      if (options.sessionId === undefined) {
+        const nativeLastUsed = yield* Effect.try(() =>
+          options.readNativeLastUsed
+            ? options.readNativeLastUsed()
+            : readClaudeNativeLastUsed({ cwd: options.cwd, environment: env }),
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logDebug('Failed to read Claude native last-used settings').pipe(
+              Effect.annotateLogs({ cause: describeOperationalCause(error) }),
+              Effect.as<ClaudeNativeLastUsed>({ settingsModelEfforts: {} }),
+            ),
+          ),
+        );
+        const resolved = resolveClaudeStartupSettings({
+          isagiLastUsed: options.lastUsedSettings,
+          nativeLastUsed,
+          modelsRaw,
+          models: capabilities.models,
+          approvalModes: capabilities.approvalModes,
+          fixedModel: settings.model,
+          fixedEffort: settings.effort,
+          fixedApprovalMode: settings.approvalMode,
+        });
         settings = {
           ...settings,
-          model: defaultModel.id,
-          effort: settings.effort ?? defaultModel.defaultEffort ?? null,
+          model: resolved.model,
+          effort: resolved.effort,
+          approvalMode: resolved.approvalMode,
+          effectiveApprovalMode: resolved.approvalMode ?? settings.effectiveApprovalMode,
         };
+        if (resolved.approvalMode !== null) {
+          heldApprovalMode = resolved.approvalMode;
+        }
+      } else {
+        const defaultModel = capabilities.models[0];
+        if (settings.model === null && defaultModel !== undefined) {
+          settings = {
+            ...settings,
+            model: defaultModel.id,
+            effort: settings.effort ?? defaultModel.defaultEffort ?? null,
+          };
+        }
       }
       const context: SessionContextUsage | null =
         contextRaw !== null ? mapClaudeContextUsage(contextRaw) : null;
@@ -689,6 +733,9 @@ export const claudeWorkerSource = (
                 toolMeta,
                 tasks,
                 wasInterrupted: () => interruptedCurrentTurn,
+                onSpawn: (spawn) => {
+                  if (spawn.kind !== 'workflow') backgroundWork.register(spawn);
+                },
                 onFrame: (frame) =>
                   Effect.gen(function* () {
                     const extra: LiveSdkSourceEvent[] = [];
@@ -892,9 +939,6 @@ export const claudeWorkerSource = (
                 Effect.sync(() => {
                   if (ev._tag === 'Settled') {
                     turnBusy = false;
-                  }
-                  if (ev._tag === 'SpawnUpserted' && ev.spawn.kind !== 'workflow') {
-                    backgroundWork.register(ev.spawn);
                   }
                 }),
               ),

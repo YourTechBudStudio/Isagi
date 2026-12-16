@@ -26,7 +26,7 @@ import {
 
 export type CodexExternalProbeResult = ExternalIdsProbeResult;
 
-function codexHomeDir(environment: NodeJS.ProcessEnv): string {
+export function codexHomeDir(environment: NodeJS.ProcessEnv): string {
   const configured = environment.CODEX_HOME?.trim();
   if (configured && configured.length > 0) return configured;
   const home = environment.HOME?.trim() || homedir();

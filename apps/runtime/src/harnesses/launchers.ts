@@ -35,6 +35,7 @@ import {
   type WorkerSetupError,
 } from './drivers/sdk/index.js';
 import { harnessEnvForProcess } from './env.js';
+import { LastUsedHarnessSettings } from './last-used-settings.js';
 import { AgentSessionArtifacts } from './ledger.js';
 import { nativeValue } from './native-ref.js';
 import { createSdkEventRecorder, recordSdkConversationReset } from './observation/sdk-recorder.js';
@@ -56,6 +57,7 @@ const make = Effect.gen(function* () {
   const directory = yield* DataDirectory;
   const artifacts = yield* AgentSessionArtifacts;
   const events = yield* InternalEvents;
+  const lastUsed = yield* LastUsedHarnessSettings;
   const dataRoot = directory.paths.root;
   yield* prepareHarnessIntegrationArtifacts(dataRoot);
 
@@ -87,11 +89,14 @@ const make = Effect.gen(function* () {
       const paths = artifacts.paths({ agentSessionId: input.session.id });
       const chosenSettings = readChosenSettings(paths.chosenSettingsPath);
       const initialSettings = launchSettings(input.initialSettings ?? {}, chosenSettings);
+      const lastUsedSettings =
+        input.resume._tag === 'Fresh' ? yield* lastUsed.read(input.session.harness) : undefined;
       const source = yield* sdk.openSession(input.session, {
         resume: input.resume,
         environment: input.environment,
         rewindStatePath: paths.rewindStatePath,
         initialSettings,
+        lastUsedSettings,
         onQuotaObserved: (ev) =>
           events.publish({
             type: 'harness_quota_observed',
@@ -133,6 +138,7 @@ const make = Effect.gen(function* () {
         chosenSettingsPath: folder.chosenSettingsPath,
         chosenSettings,
         transcriptMarksPath: folder.transcriptMarksPath,
+        onChosenSetting: (field, value) => lastUsed.record(input.session.harness, field, value),
         onEvent: recorder.record,
         onConversationReset: () =>
           recordSdkConversationReset({
@@ -225,6 +231,10 @@ export class HarnessLaunchers extends Context.Service<
 >()('isagi/runtime/harnesses/HarnessLaunchers') {
   static readonly layerNoDeps = Layer.effect(HarnessLaunchers, make);
   static readonly layer = HarnessLaunchers.layerNoDeps.pipe(
-    Layer.provide([AgentSessionArtifacts.layer, InternalEvents.layer]),
+    Layer.provide([
+      AgentSessionArtifacts.layer,
+      InternalEvents.layer,
+      LastUsedHarnessSettings.layer,
+    ]),
   );
 }

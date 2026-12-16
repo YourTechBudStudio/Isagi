@@ -354,3 +354,38 @@ test('watch: an unreadable source is warned about once and the watcher keeps goi
     assert.equal(warnings[0]?.annotations.conversation, root);
     assert.equal(warnings[0]?.annotations.reason, 'not_regular_file');
   }));
+
+test('subagents: follow-up send_message wakes a finished child back to finished=false until it replies again', () =>
+  withHome(async (home) => {
+    const readChild = async () =>
+      (await Effect.runPromise(readAntigravitySubagentStates(root, { home }))).find(
+        (entry) => entry.conversationId === childA,
+      );
+
+    subagent(home, root, childA);
+    message(home, {
+      inbox: childA,
+      sender: root,
+      timestamp: '2026-12-04T05:36:46.000Z',
+      toolCall: { id: 'call_A', name: 'invoke_subagent' },
+    });
+    assert.equal((await readChild())?.finished, false, 'just spawned');
+
+    // Child sends two replies in turn 1 -> finished.
+    message(home, { inbox: root, sender: childA, timestamp: '2026-12-04T05:36:50.000Z' });
+    message(home, { inbox: root, sender: childA, timestamp: '2026-12-04T05:36:52.000Z' });
+    assert.equal((await readChild())?.finished, true, 'replied in turn 1');
+
+    // Parent wakes child with a follow-up send_message -> unfinished again even though total replies >= total dispatches.
+    message(home, {
+      inbox: childA,
+      sender: root,
+      timestamp: '2026-12-04T05:37:00.000Z',
+      toolCall: { id: 'call_wake', name: 'send_message' },
+    });
+    assert.equal((await readChild())?.finished, false, 'woken by follow-up send_message');
+
+    // Child replies to the follow-up -> finished again.
+    message(home, { inbox: root, sender: childA, timestamp: '2026-12-04T05:37:05.000Z' });
+    assert.equal((await readChild())?.finished, true, 'replied to follow-up');
+  }));

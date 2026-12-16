@@ -108,6 +108,10 @@ export interface MakeLiveSdkSessionInput {
   readonly chosenSettings?: ChosenSettings | undefined;
   /** The session's `transcript-markers.jsonl`: read to re-place a resumed session's markers, appended to live. */
   readonly transcriptMarksPath?: string | null | undefined;
+  /** Optional hook called whenever the person sets `model`, `effort` or `approvalMode` (never `plan`). */
+  readonly onChosenSetting?:
+    | ((field: ChosenSettingField, value: string | null) => Effect.Effect<void>)
+    | undefined;
   readonly onEvent?: ((event: LiveSdkEvent) => Effect.Effect<void>) | undefined;
   /** Called when an in-place rewind resets to a fresh conversation (`sessionId === null`, e.g. turn 1). */
   readonly onConversationReset?: (() => Effect.Effect<void, ToolFault>) | undefined;
@@ -147,6 +151,7 @@ interface LiveSessionState {
   sessionCostUsd: number | null;
   cacheHitRate: number | null;
   thinkingStartedAt: number | null;
+  threadThinkingStartedAt: Record<string, number>;
   approvedPlan: ApprovedPlan | null;
   markers: TranscriptMarker[];
   nextMarkerSeq: number;
@@ -363,6 +368,7 @@ export const makeLiveSdkSession = (
       sessionCostUsd: null,
       cacheHitRate: null,
       thinkingStartedAt: null,
+      threadThinkingStartedAt: {},
       approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
       markers: [...restoredMarks.markers],
       nextMarkerSeq: restoredMarks.markers.length,
@@ -403,6 +409,7 @@ export const makeLiveSdkSession = (
       sessionCostUsd: state.sessionCostUsd,
       cacheHitRate: state.cacheHitRate,
       thinkingStartedAt: state.thinkingStartedAt,
+      threadThinkingStartedAt: { ...state.threadThinkingStartedAt },
       approvedPlan: state.approvedPlan,
       markers: [...state.markers],
     });
@@ -504,13 +511,18 @@ export const makeLiveSdkSession = (
       settings: Pick<SessionSettings, ChosenSettingField>,
     ) =>
       Effect.gen(function* () {
-        if (!input.chosenSettingsPath) return;
-        const path = input.chosenSettingsPath;
-        state.chosen = { ...state.chosen, [field]: settings[field] };
-        const kept = state.chosen;
-        yield* bestEffort('Failed to persist gui-settings.json', () =>
-          writeChosenSettings(path, kept),
-        );
+        const value = settings[field];
+        if (input.chosenSettingsPath) {
+          const path = input.chosenSettingsPath;
+          state.chosen = { ...state.chosen, [field]: value };
+          const kept = state.chosen;
+          yield* bestEffort('Failed to persist gui-settings.json', () =>
+            writeChosenSettings(path, kept),
+          );
+        }
+        if (input.onChosenSetting !== undefined) {
+          yield* input.onChosenSetting(field, value);
+        }
       });
 
     /**
@@ -650,6 +662,36 @@ export const makeLiveSdkSession = (
                   };
                   if (result.context !== null && state.context === null) {
                     state.context = result.context;
+                  }
+                  // Keep handshake-resolved startup settings in this session's `gui-settings.json`
+                  // so a later terminal↔GUI switch or runtime restart preserves them (and keeps
+                  // this existing session pinned even if `config.yaml` changes later), without
+                  // calling `onChosenSetting` (which records only explicit user choices globally).
+                  if (input.chosenSettingsPath) {
+                    const nextChosen: ChosenSettings = {
+                      ...state.chosen,
+                      ...(state.chosen.model === undefined && state.settings.model !== null
+                        ? { model: state.settings.model }
+                        : {}),
+                      ...(state.chosen.effort === undefined && state.settings.effort !== null
+                        ? { effort: state.settings.effort }
+                        : {}),
+                      ...(state.chosen.approvalMode === undefined &&
+                      state.settings.approvalMode !== null
+                        ? { approvalMode: state.settings.approvalMode }
+                        : {}),
+                    };
+                    if (
+                      nextChosen.model !== state.chosen.model ||
+                      nextChosen.effort !== state.chosen.effort ||
+                      nextChosen.approvalMode !== state.chosen.approvalMode
+                    ) {
+                      state.chosen = nextChosen;
+                      const path = input.chosenSettingsPath;
+                      yield* bestEffort('Failed to persist handshake gui-settings.json', () =>
+                        writeChosenSettings(path, nextChosen),
+                      );
+                    }
                   }
                   yield* commitDriverCapabilities(
                     result.capabilities,
@@ -806,19 +848,31 @@ export const makeLiveSdkSession = (
                     ? { ...event.entry, createdAt: Date.now() }
                     : event.entry;
                 state.busy = true;
-                if (entry._tag === 'thinking' && entry.parentToolUseId === null) {
-                  if (state.thinkingStartedAt === null) {
-                    state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                if (entry._tag === 'thinking') {
+                  if (entry.parentToolUseId === null) {
+                    if (state.thinkingStartedAt === null) {
+                      state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                    }
+                  } else if (state.threadThinkingStartedAt[entry.parentToolUseId] === undefined) {
+                    state.threadThinkingStartedAt = {
+                      ...state.threadThinkingStartedAt,
+                      [entry.parentToolUseId]: entry.startedAt ?? Date.now(),
+                    };
                   }
                 } else if (
-                  entry.parentToolUseId === null &&
-                  (entry._tag === 'text' ||
-                    entry._tag === 'toolCall' ||
-                    entry._tag === 'toolResult' ||
-                    entry._tag === 'checklist' ||
-                    entry._tag === 'turnEnd')
+                  entry._tag === 'text' ||
+                  entry._tag === 'toolCall' ||
+                  entry._tag === 'toolResult' ||
+                  entry._tag === 'checklist' ||
+                  entry._tag === 'turnEnd'
                 ) {
-                  state.thinkingStartedAt = null;
+                  if (entry.parentToolUseId === null) {
+                    state.thinkingStartedAt = null;
+                  } else if (state.threadThinkingStartedAt[entry.parentToolUseId] !== undefined) {
+                    const next = { ...state.threadThinkingStartedAt };
+                    delete next[entry.parentToolUseId];
+                    state.threadThinkingStartedAt = next;
+                  }
                 }
                 if (entry._tag === 'turnEnd' && entry.parentToolUseId === null) {
                   state.lastOutcome = entry.outcome;
@@ -832,6 +886,10 @@ export const makeLiveSdkSession = (
               case 'TextDelta':
                 if (event.parentToolUseId === null) {
                   state.thinkingStartedAt = null;
+                } else if (state.threadThinkingStartedAt[event.parentToolUseId] !== undefined) {
+                  const next = { ...state.threadThinkingStartedAt };
+                  delete next[event.parentToolUseId];
+                  state.threadThinkingStartedAt = next;
                 }
                 break;
               case 'Consumed':
@@ -853,6 +911,24 @@ export const makeLiveSdkSession = (
                   ];
                 } else {
                   state.spawns = [...state.spawns, event.spawn];
+                }
+                if (event.spawn.status !== 'running') {
+                  const keysToClear = new Set<string>([event.spawn.id]);
+                  if (event.spawn.toolUseId !== undefined) keysToClear.add(event.spawn.toolUseId);
+                  for (const entry of state.history) {
+                    if (entry._tag === 'toolCall' && entry.spawnId === event.spawn.id) {
+                      keysToClear.add(entry.toolUseId);
+                    }
+                  }
+                  let changed = false;
+                  const next = { ...state.threadThinkingStartedAt };
+                  for (const key of keysToClear) {
+                    if (next[key] !== undefined) {
+                      delete next[key];
+                      changed = true;
+                    }
+                  }
+                  if (changed) state.threadThinkingStartedAt = next;
                 }
                 break;
               }
@@ -954,6 +1030,7 @@ export const makeLiveSdkSession = (
         state.busy = false;
         state.backgroundTasks = 0;
         state.thinkingStartedAt = null;
+        state.threadThinkingStartedAt = {};
         state.lastError = { code: fault.reason, diagnostic: fault.reason };
         const faultFrame: LiveSdkEvent = {
           _tag: 'SessionFaulted',
@@ -1245,11 +1322,15 @@ export const makeLiveSdkSession = (
                 }
               }
             }
+            const prevEffort = state.settings.effort;
             yield* commitSettingUpdate(
               'model',
               { ...state.settings, model: modelId, effort: nextEffort },
               updated,
             );
+            if (state.settings.effort !== prevEffort) {
+              yield* keepChosenSetting('effort', state.settings);
+            }
           }),
         ),
       setEffort: (effort) =>
@@ -1401,6 +1482,7 @@ export const makeLiveSdkSession = (
             state.lastOutcome = null;
             state.lastError = null;
             state.thinkingStartedAt = null;
+            state.threadThinkingStartedAt = {};
             state.busy = false;
             state.backgroundTasks = 0;
             if (result.sessionId === null && input.onConversationReset !== undefined) {

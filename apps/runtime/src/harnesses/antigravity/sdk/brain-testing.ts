@@ -46,6 +46,7 @@ export const message = (
     readonly inbox: string;
     readonly sender: string;
     readonly priority?: string;
+    readonly timestamp?: string;
     readonly toolCall?: { readonly id: string; readonly name: string };
     readonly id?: string;
   },
@@ -56,7 +57,7 @@ export const message = (
     recipient: input.inbox,
     sender: input.sender,
     priority: input.priority ?? 'MESSAGE_PRIORITY_HIGH',
-    timestamp: '2026-12-04T05:36:46.426490Z',
+    timestamp: input.timestamp ?? '2026-12-04T05:36:46.426490Z',
     content: 'synthetic',
     sourceMetadata:
       input.toolCall === undefined

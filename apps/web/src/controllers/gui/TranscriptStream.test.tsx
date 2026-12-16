@@ -41,6 +41,7 @@ const sessionStub = {
   spawns: [],
   streaming: new Map(),
   thinkingStartedAt: null,
+  threadThinkingStartedAt: {},
 } as unknown as ChatSession;
 
 describe('activeChecklist and main-thread transcript suppression', () => {
@@ -379,5 +380,56 @@ describe('TranscriptStream thinking indicator', () => {
     assert.match(markup, />–<\/span>/);
     assert.doesNotMatch(markup, /Running · old cmd/);
     assert.match(markup, /think-slot collapsed/);
+  });
+
+  test('renders skill tool category with Skills label and violet odo.skill badge', () => {
+    const settled = renderStream({
+      busy: false,
+      history: [
+        { _tag: 'prompt', parentToolUseId: null, text: 'Use a skill', isMeta: false },
+        {
+          _tag: 'toolCall',
+          parentToolUseId: null,
+          toolUseId: 'sk-1',
+          name: 'Skill',
+          input: '{"skill":"design-system"}',
+          truncated: false,
+          category: 'skill',
+          summary: 'design-system',
+          startedAt: 1,
+        },
+        {
+          _tag: 'toolResult',
+          parentToolUseId: null,
+          toolUseId: 'sk-1',
+          content: 'ok',
+          truncated: false,
+          isError: false,
+          finishedAt: 2,
+        },
+      ],
+    });
+    assert.match(settled, />Skills</);
+    assert.match(settled, /class="odo skill"/);
+
+    const active = renderStream({
+      busy: true,
+      history: [
+        { _tag: 'prompt', parentToolUseId: null, text: 'Use a skill', isMeta: false },
+        {
+          _tag: 'toolCall',
+          parentToolUseId: null,
+          toolUseId: 'sk-2',
+          name: 'Skill',
+          input: '{"skill":"design-system"}',
+          truncated: false,
+          category: 'skill',
+          summary: 'design-system',
+          startedAt: 1,
+        },
+      ],
+    });
+    assert.match(active, />Loading skill</);
+    assert.match(active, /class="odo skill active"/);
   });
 });
