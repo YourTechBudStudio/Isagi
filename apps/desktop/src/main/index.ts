@@ -33,6 +33,7 @@ import {
   dispatchDesktopUpdateIntent,
 } from './updater/index.js';
 import {
+  allowedExternalUrl,
   isAllowedWindowNavigation,
   isLoaderDocument,
   isUiDocument,
@@ -258,10 +259,11 @@ function createWindow() {
 
 /**
  * The window's containment boundary: its main frame navigates only between its two documents, by navigation or by
- * redirect; it opens no windows; and a main-frame load failure of the UI shows the failure page. Subframes (the Code
- * Server workbench) navigate freely inside the UI's CSP. The UI's content security policy is the runtime's own
- * (`apps/runtime/src/web-ui/policy.ts`); the loader carries its policy in a meta tag. No log names a raw URL: the
- * loader's query carries its diagnostic.
+ * redirect; it opens no child Electron windows, while handing `http:`/`https:` opens from any frame (both the UI and
+ * the embedded Code Server workbench) to the OS default browser; and a main-frame load failure of the UI shows the
+ * failure page. Subframes (the Code Server workbench) navigate freely inside the UI's CSP. The UI's content security
+ * policy is the runtime's own (`apps/runtime/src/web-ui/policy.ts`); the loader carries its policy in a meta tag. No
+ * log names a raw URL: the loader's query carries its diagnostic.
  */
 function installWindowContainment(window: BrowserWindow) {
   const isContained = (url: string) =>
@@ -296,6 +298,15 @@ function installWindowContainment(window: BrowserWindow) {
   });
 
   window.webContents.setWindowOpenHandler(({ url }) => {
+    const externalUrl = allowedExternalUrl(url);
+    if (externalUrl !== null) {
+      void shell.openExternal(externalUrl).catch((error: unknown) => {
+        console.warn(
+          `[desktop] failed to open external link ${navigationDenialCoordinate(externalUrl)}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+      return { action: 'deny' };
+    }
     console.info(`[desktop] denied window open for ${navigationDenialCoordinate(url)}`);
     return { action: 'deny' };
   });

@@ -112,7 +112,8 @@ markdown.renderer.rules.link_open = (tokens, index, options, _env, self) => {
   const href = String(token.attrGet('href') ?? '');
   if (isFileReference(href)) {
     token.meta = { fileReference: true };
-    return `<span class="md-file-link" title="${escapeHtml(fileReferencePath(href))}">`;
+    const path = escapeHtml(fileReferencePath(href));
+    return `<span class="md-file-link" data-file-path="${path}" title="${path}">`;
   }
   token.attrSet('target', '_blank');
   token.attrSet('rel', 'noopener noreferrer');

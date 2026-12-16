@@ -429,12 +429,17 @@
   border-top: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
 }
 
-/* A link to a local file: link-coloured but inert, its path in the title. */
+/* A link to a local file: link-coloured and non-navigating; right-click copies its path or label. */
 .gui-pane .md .md-file-link {
   color: var(--color-blue);
   text-decoration: underline dotted;
-  text-underline-offset: 2px;
-  cursor: help;
+  text-decoration-color: color-mix(in srgb, var(--color-blue) 55%, transparent);
+  text-underline-offset: 3px;
+  cursor: default;
+  transition: text-decoration-color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .md .md-file-link:hover {
+  text-decoration-color: var(--color-blue);
 }
 
 /* Inline marks in one-line labels (a plan's title). */

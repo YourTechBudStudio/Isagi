@@ -56,17 +56,21 @@ describe('Markdown', () => {
     );
   });
 
-  test('a link to a local file shows its label, inert, with the path as its title', () => {
+  test('a link to a local file shows its label, inert, with the path in data-file-path and title', () => {
     const html = render(
       'See [math.js](file:///private/tmp/demo/math.js) and [a.ts](src/a%20b.ts) or [docs](https://example.com).',
     );
     assert.match(
       html,
-      /<span class="md-file-link" title="\/private\/tmp\/demo\/math.js">math.js<\/span>/,
+      /<span class="md-file-link" data-file-path="\/private\/tmp\/demo\/math.js" title="\/private\/tmp\/demo\/math.js">math.js<\/span>/,
     );
-    assert.match(html, /<span class="md-file-link" title="src\/a b.ts">a.ts<\/span>/);
+    assert.match(
+      html,
+      /<span class="md-file-link" data-file-path="src\/a b.ts" title="src\/a b.ts">a.ts<\/span>/,
+    );
     assert.ok(!html.includes('href="file:'));
     assert.ok(!html.includes('[math.js]'));
+    assert.doesNotMatch(ruleFor('.gui-pane .md .md-file-link') ?? '', /cursor:\s*help/);
     assert.match(
       html,
       /<a href="https:\/\/example.com" target="_blank" rel="noopener noreferrer">docs<\/a>/,

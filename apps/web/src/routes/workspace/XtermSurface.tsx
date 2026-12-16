@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ptyCopy } from '../../copy/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
+import { clipboardWriteFailedToast } from '../../lib/toast/index.js';
 import type {
   PtyStreamSink,
   PtyStreamSurfaceTransport,
@@ -15,7 +16,6 @@ import {
 } from '../../lib/workspace/terminal-geometry.js';
 import {
   browserClipboardWriter,
-  clipboardWriteFailedToast,
   installTerminalSelectionCopy,
 } from '../../lib/workspace/terminal-host-integration/index.js';
 

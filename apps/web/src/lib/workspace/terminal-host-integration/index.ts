@@ -15,4 +15,3 @@ export {
   OSC52_MAX_PAYLOAD_LENGTH,
   type Osc52ClipboardOptions,
 } from './osc52.js';
-export { clipboardWriteFailedToast } from './toast.js';

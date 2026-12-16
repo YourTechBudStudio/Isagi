@@ -106,6 +106,19 @@ export function isAllowedWindowNavigation(input: {
   );
 }
 
+/**
+ * Normalizes a URL that the desktop shell may hand off to the operating system's default browser
+ * when any frame in the window — including the UI and the embedded Code Server workbench — opens a
+ * link in a new context (`target="_blank"` or `window.open`). Returns `parsed.href` for `http:` and
+ * `https:` URLs, or `null` otherwise so local files, scripts, `mailto:`, and custom schemes stay
+ * denied.
+ */
+export function allowedExternalUrl(url: string): string | null {
+  const parsed = parse(url);
+  if (!parsed || !isHttpProtocol(parsed.protocol)) return null;
+  return parsed.href;
+}
+
 /** Electron's `ERR_ABORTED`: a load superseded by another (main loading the next state) or stopped. Not a failure. */
 const abortedLoad = -3;
 

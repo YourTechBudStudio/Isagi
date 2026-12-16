@@ -548,3 +548,11 @@ export const guiErrorCodeCopy = {
   approval_mode_unavailable: { summary: "That approval mode isn't available for this agent." },
   plan_unsupported: { summary: "This agent doesn't support Plan." },
 } as const;
+
+/** Right-click menu labels for links inside rendered agent markdown. */
+export const markdownLinkMenuCopy = {
+  openLink: 'Open link',
+  copyLinkAddress: 'Copy link address',
+  copyPath: 'Copy path',
+  copyLinkText: 'Copy link text',
+} as const;

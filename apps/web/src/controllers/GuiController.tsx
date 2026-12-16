@@ -41,6 +41,7 @@ import {
   type SweepSample,
   type SweepTracker,
 } from './gui/live-sweep.js';
+import { MarkdownLinkMenu, type MarkdownLinkMenuHandle } from './gui/MarkdownLinkMenu.js';
 import { OverviewPopover } from './gui/OverviewPopover.js';
 import { PlanReader } from './gui/PlanReader.js';
 import { PlanStrip } from './gui/PlanStrip.js';
@@ -263,6 +264,10 @@ export function GuiController({
   const focusShell = usePaneClickFocus(shellRef, { skip: activity.reader.open });
   usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
   const sidebar = useSidebarResize(splitRef);
+  const linkMenuRef = useRef<MarkdownLinkMenuHandle>(null);
+  const onLinkContextMenuCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    linkMenuRef.current?.openFromEvent(event);
+  }, []);
   // A snapshot must land before the chat draws; until then, a quiet screen of the right kind.
   const shown: GuiPaneScreenKind | 'blank' | null =
     screen === null && chatSession === null ? 'blank' : screen;
@@ -377,6 +382,7 @@ export function GuiController({
               ? 'open'
               : 'closed'
           }
+          onContextMenuCapture={onLinkContextMenuCapture}
         >
           <div
             className="chat-body"
@@ -570,6 +576,7 @@ export function GuiController({
           ) : null}
         </div>,
       )}
+      <MarkdownLinkMenu ref={linkMenuRef} />
     </PaneFrame>
   );
 }

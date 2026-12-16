@@ -3,13 +3,13 @@ import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'r
 
 import { useRegistry } from '../../state/registry.js';
 import { runApp } from '../../state/runtime.js';
+import { clipboardWriteFailedToast } from '../../toast/index.js';
 import { paneFocusAllowed } from '../activation.js';
 import {
   type TerminalPlacement,
   type TerminalSessionIdentity,
   type TerminalVisibilityAcquisition,
 } from '../terminal-cache/index.js';
-import { clipboardWriteFailedToast } from '../terminal-host-integration/index.js';
 import {
   decideTerminalAttachment,
   presentationOutlivedIncarnation,

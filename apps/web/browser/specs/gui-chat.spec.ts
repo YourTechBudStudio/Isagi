@@ -1409,4 +1409,69 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
     expect(secondHeadingTop).toBeGreaterThanOrEqual(12);
     expect(firstParagraphBottom).toBeGreaterThanOrEqual(10);
   });
+
+  test('right-clicking markdown links opens the link menu and copies path, address, or text', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const copied: string[] = [];
+      (window as unknown as { copiedByTest?: string[] }).copiedByTest = copied;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied.push(text);
+          },
+        },
+      });
+    });
+
+    await open(page);
+    await play(page, 'busy');
+
+    await page.evaluate(() => {
+      window.guiChat!.push({
+        _tag: 'Entry',
+        entry: {
+          _tag: 'text',
+          parentToolUseId: null,
+          text: 'See [Markdown.tsx](file:///Users/ada/Isagi/Markdown.tsx) and [Docs](https://example.com/docs).',
+        },
+      } as never);
+    });
+
+    const fileLink = pane(page).locator('.md .md-file-link', { hasText: 'Markdown.tsx' });
+    await expect(fileLink).toBeVisible();
+    await fileLink.click({ button: 'right' });
+
+    const copyPath = page.getByRole('menuitem', { name: 'Copy path' });
+    await expect(copyPath).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Copy link text' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Split Right' })).toHaveCount(0);
+
+    await copyPath.click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { copiedByTest?: string[] }).copiedByTest),
+      )
+      .toEqual(['/Users/ada/Isagi/Markdown.tsx']);
+
+    await fileLink.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Copy link text' }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { copiedByTest?: string[] }).copiedByTest),
+      )
+      .toEqual(['/Users/ada/Isagi/Markdown.tsx', 'Markdown.tsx']);
+
+    const webLink = pane(page).locator('.md a', { hasText: 'Docs' });
+    await webLink.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Open link' })).toBeVisible();
+    await page.getByRole('menuitem', { name: 'Copy link address' }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { copiedByTest?: string[] }).copiedByTest),
+      )
+      .toEqual(['/Users/ada/Isagi/Markdown.tsx', 'Markdown.tsx', 'https://example.com/docs']);
+  });
 });

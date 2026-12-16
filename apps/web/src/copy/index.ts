@@ -47,6 +47,7 @@ export {
   composerCopy,
   guiErrorCodeCopy,
   interactionShelfCopy,
+  markdownLinkMenuCopy,
   noticeCopy,
   planReaderCopy,
   todoStripCopy,

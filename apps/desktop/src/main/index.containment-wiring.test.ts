@@ -67,7 +67,7 @@ test("the runtime authorization hook is the default session's single, filterless
   );
 });
 
-test('navigation is limited to the two documents, window opening is denied, and no log names a raw URL', () => {
+test('navigation is limited to the two documents, child windows are denied with http(s) OS handoff, and no log names a raw URL', () => {
   assert.match(source, /window\.webContents\.on\('will-navigate'/u);
   assert.match(source, /isAllowedWindowNavigation\(\{\s*url,\s*loaderBaseUrl: loaderBase,/u);
   assert.match(
@@ -75,17 +75,19 @@ test('navigation is limited to the two documents, window opening is denied, and 
     /'will-navigate', \(details\) => \{\s*if \(isContained\(details\.url\)\) return;/u,
   );
   assert.match(source, /details\.preventDefault\(\)/u);
-  assert.match(source, /setWindowOpenHandler\(\(\{ url \}\) =>/u);
-  assert.match(source, /action: 'deny'/u);
+  assert.match(
+    source,
+    /setWindowOpenHandler\(\(\{ url \}\) => \{\s*const externalUrl = allowedExternalUrl\(url\);\s*if \(externalUrl !== null\) \{[\s\S]*?shell\.openExternal\(externalUrl\)[\s\S]*?return \{ action: 'deny' \};\s*\}[\s\S]*?return \{ action: 'deny' \};\s*\}\);/u,
+  );
   // `will-frame-navigate` would include the workbench's own iframe navigation
   // and break Code Server; its absence is deliberate.
   assert.doesNotMatch(source, /will-frame-navigate/u);
 
   // The loader URL carries its diagnostic, and a denied URL can carry anything: logs use coordinates.
-  for (const [, argument] of source.matchAll(/console\.(?:info|warn|error)\(([^\n]*)/gu)) {
+  for (const [, argument] of source.matchAll(/console\.(?:info|warn|error)\(([\s\S]*?)\);/gu)) {
     assert.doesNotMatch(
       argument ?? '',
-      /\$\{(?:details\.url|url|target|validatedURL|loaderBase|process\.env)\}/u,
+      /\$\{(?:details\.url|url|externalUrl|target|validatedURL|loaderBase|process\.env)\}/u,
       `a log must carry a coordinate, not the raw value: ${argument}`,
     );
   }

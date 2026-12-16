@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 
 import {
+  allowedExternalUrl,
   isAllowedWindowNavigation,
   isLoaderDocument,
   loaderBaseUrl,
@@ -83,6 +84,26 @@ test('navigation is allowed only to the loader and the UI origin', () => {
     'not a url',
   ]) {
     assert.equal(allowed(url), false, url);
+  }
+});
+
+test('external link handoff allows only http and https URLs and returns the normalized href', () => {
+  assert.equal(
+    allowedExternalUrl('https://example.test/docs?a=1#top'),
+    'https://example.test/docs?a=1#top',
+  );
+  assert.equal(allowedExternalUrl('http://localhost:3000'), 'http://localhost:3000/');
+  for (const url of [
+    'mailto:dev@example.test',
+    'mailto:dev@example.test?attach=/etc/passwd',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'data:text/html,<b>x</b>',
+    'smb://server/share',
+    'ftp://example.test/file',
+    'not a url',
+  ]) {
+    assert.equal(allowedExternalUrl(url), null, url);
   }
 });
 

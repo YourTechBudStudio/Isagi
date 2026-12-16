@@ -18,7 +18,7 @@ export const toastCopy = {
   workbenchCommandFailed: {
     title: 'Could not run that command.',
   },
-  terminalClipboardWriteFailed: {
+  clipboardWriteFailed: {
     title: 'Could not copy to your clipboard.',
     subtitle: 'The browser said no. Try the copy again.',
   },

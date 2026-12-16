@@ -1,5 +1,6 @@
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu';
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { Menu as BaseMenu } from '@base-ui/react/menu';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 
 import type { IconType } from '../lib/icon.js';
 import { didPendingActionSettleSuccessfully } from './context-menu-state.js';
@@ -23,6 +24,33 @@ export interface ContextMenuItem {
   readonly pending?: boolean;
   readonly disabled?: boolean;
   readonly onSelect: () => void;
+}
+
+export interface ContextMenuPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+const positionerClass = 'z-50 outline-none [-webkit-app-region:no-drag]';
+const popupClass =
+  'origin-(--transform-origin) min-w-44 rounded-md border border-line/30 bg-elevated/90 p-1 shadow-soft backdrop-blur-xl transition-[opacity,transform] duration-ui ease-expo data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0';
+
+function itemClass(danger: boolean | undefined, dimmed: boolean) {
+  return `relative flex cursor-default items-center gap-2.5 overflow-hidden rounded-sm px-2.5 py-1.75 text-[12.5px] outline-none transition-opacity duration-ui ease-expo select-none ${
+    danger
+      ? 'text-error data-highlighted:bg-error/12'
+      : 'text-fg-muted data-highlighted:bg-tint/8 data-highlighted:text-fg'
+  } ${dimmed ? 'opacity-40' : ''}`;
+}
+
+function ContextMenuItemContent({ item }: { readonly item: ContextMenuItem }) {
+  const Icon = item.icon;
+  return (
+    <>
+      {Icon && <Icon size={14} className="shrink-0" />}
+      <span className="truncate">{item.label}</span>
+    </>
+  );
 }
 
 /**
@@ -82,10 +110,9 @@ export function ContextMenu({
     >
       <BaseContextMenu.Trigger render={children} />
       <BaseContextMenu.Portal>
-        <BaseContextMenu.Positioner className="z-50 outline-none [-webkit-app-region:no-drag]">
-          <BaseContextMenu.Popup className="origin-(--transform-origin) min-w-44 rounded-md border border-line/30 bg-elevated/90 p-1 shadow-soft backdrop-blur-xl transition-[opacity,transform] duration-ui ease-expo data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0">
+        <BaseContextMenu.Positioner className={positionerClass}>
+          <BaseContextMenu.Popup className={popupClass}>
             {items.map((item) => {
-              const Icon = item.icon;
               const inert = item.disabled || pending;
               return (
                 <BaseContextMenu.Item
@@ -93,14 +120,9 @@ export function ContextMenu({
                   onClick={item.onSelect}
                   disabled={inert}
                   closeOnClick={!item.keepsMenuOpen}
-                  className={`relative flex cursor-default items-center gap-2.5 overflow-hidden rounded-sm px-2.5 py-1.75 text-[12.5px] outline-none transition-opacity duration-ui ease-expo select-none ${
-                    item.danger
-                      ? 'text-error data-highlighted:bg-error/12'
-                      : 'text-fg-muted data-highlighted:bg-tint/8 data-highlighted:text-fg'
-                  } ${inert && !item.pending ? 'opacity-40' : ''}`}
+                  className={itemClass(item.danger, inert && !item.pending)}
                 >
-                  {Icon && <Icon size={14} className="shrink-0" />}
-                  <span className="truncate">{item.label}</span>
+                  <ContextMenuItemContent item={item} />
                   {item.pending && (
                     <span
                       aria-hidden
@@ -122,5 +144,76 @@ export function ContextMenu({
         </BaseContextMenu.Positioner>
       </BaseContextMenu.Portal>
     </BaseContextMenu.Root>
+  );
+}
+
+/**
+ * Themed context menu anchored to a viewport point, for delegated right-clicks (such as links
+ * inside rendered markdown). Shares the popup and item styling of `ContextMenu`.
+ */
+export function PointContextMenu({
+  point,
+  items,
+  onClose,
+}: {
+  readonly point: ContextMenuPoint | null;
+  readonly items: readonly ContextMenuItem[];
+  readonly onClose: () => void;
+}) {
+  const anchor = useMemo(() => {
+    if (point === null) return undefined;
+    const { x, y } = point;
+    return {
+      getBoundingClientRect: () => ({
+        x,
+        y,
+        top: y,
+        left: x,
+        right: x,
+        bottom: y,
+        width: 0,
+        height: 0,
+        toJSON: () => ({}),
+      }),
+    };
+  }, [point]);
+
+  return (
+    <BaseMenu.Root
+      modal={false}
+      open={point !== null && items.length > 0}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <BaseMenu.Portal>
+        <BaseMenu.Positioner
+          anchor={anchor}
+          side="bottom"
+          align="start"
+          className={positionerClass}
+        >
+          <BaseMenu.Popup
+            className={popupClass}
+            // Stop pointer-down from bubbling across the React portal into pane focus handlers.
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            {items.map((item) => {
+              const inert = Boolean(item.disabled);
+              return (
+                <BaseMenu.Item
+                  key={item.label}
+                  onClick={item.onSelect}
+                  disabled={inert}
+                  className={itemClass(item.danger, inert)}
+                >
+                  <ContextMenuItemContent item={item} />
+                </BaseMenu.Item>
+              );
+            })}
+          </BaseMenu.Popup>
+        </BaseMenu.Positioner>
+      </BaseMenu.Portal>
+    </BaseMenu.Root>
   );
 }
