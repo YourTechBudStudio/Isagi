@@ -12,6 +12,7 @@
  */
 import type {
   ApprovedPlanWire,
+  BackgroundTaskBreakdownWire,
   HarnessCapabilitiesWire,
   InteractionKindWire,
   InteractionOutcomeWire,
@@ -65,6 +66,7 @@ export interface ChatSession {
   readonly sessionId: string | null;
   readonly busy: boolean;
   readonly backgroundTasks: number;
+  readonly backgroundTasksByKind: BackgroundTaskBreakdownWire | null;
   readonly history: readonly LiveSdkEntryWire[];
   readonly capabilities: HarnessCapabilitiesWire;
   readonly settings: SessionSettingsWire;
@@ -192,6 +194,7 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     sessionId: snapshot.sessionId,
     busy: snapshot.busy,
     backgroundTasks: snapshot.backgroundTasks,
+    backgroundTasksByKind: snapshot.backgroundTasksByKind ?? null,
     history: snapshot.history,
     capabilities: snapshot.capabilities,
     settings: snapshot.settings,
@@ -380,7 +383,10 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         toolOutput: {},
       };
     case 'BackgroundTasks':
-      return withSession({ backgroundTasks: event.count });
+      return withSession({
+        backgroundTasks: event.count,
+        backgroundTasksByKind: event.byKind ?? null,
+      });
     case 'SessionStarted':
       return withSession({
         sessionId: event.sessionId,
@@ -493,6 +499,7 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
           ...session,
           busy: false,
           backgroundTasks: 0,
+          backgroundTasksByKind: null,
           thinkingStartedAt: null,
           threadThinkingStartedAt: {},
         },

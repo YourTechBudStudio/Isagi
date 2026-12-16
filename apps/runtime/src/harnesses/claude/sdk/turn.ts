@@ -8,11 +8,15 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 
 import {
+  backgroundBreakdownEqual,
+  buildBackgroundBreakdown,
   classifyStreamingToolCall,
   isSpawnToolName,
+  type BackgroundTaskBreakdown,
   type LiveSdkEvent,
   type SpawnRecord,
 } from '../../drivers/sdk/index.js';
+import { claudeTaskKind } from './background-work.js';
 import { faultOf, type RateLimit } from './failure.js';
 import { isClaudeTaskTool, type ClaudeTaskTracker } from './tasks.js';
 import { frameEntries, type TrackedToolCallMeta } from './transcript.js';
@@ -31,6 +35,8 @@ export interface TurnState {
   readonly session: 'idle' | 'running' | 'requires_action';
   /** Non-ambient background task IDs, replaced on each change. */
   readonly background: ReadonlySet<string>;
+  /** Last reported per-kind breakdown of non-ambient background tasks. */
+  readonly backgroundByKind: BackgroundTaskBreakdown | undefined;
   /** The main agent is in a thinking stretch that already has its marker. */
   readonly thinking: boolean;
   /** A result arrived since the latest turn start. */
@@ -51,6 +57,7 @@ export interface TurnState {
 export const initialTurnState = (newSession: boolean): TurnState => ({
   session: 'idle',
   background: new Set(),
+  backgroundByKind: undefined,
   thinking: false,
   resultSeen: false,
   grace: 0,
@@ -72,6 +79,21 @@ export type TrackerOutput =
   | { readonly _tag: 'Fault'; readonly fault: ToolFault };
 
 type Step = readonly [TurnState, ReadonlyArray<TrackerOutput>];
+
+const claudeBackgroundBreakdown = (
+  tasks: ReadonlyArray<{ readonly task_type?: string | undefined }>,
+): BackgroundTaskBreakdown | undefined => {
+  let shell = 0;
+  let subagent = 0;
+  let workflow = 0;
+  for (const task of tasks) {
+    const kind = claudeTaskKind(task.task_type);
+    if (kind === 'shell') shell += 1;
+    else if (kind === 'subagent') subagent += 1;
+    else if (kind === 'workflow') workflow += 1;
+  }
+  return buildBackgroundBreakdown({ shell, subagent, workflow });
+};
 
 const cancelGrace = (state: TurnState): Step =>
   state.grace === 0 ? [state, []] : [{ ...state, grace: 0 }, [{ _tag: 'CancelGrace' }]];
@@ -244,14 +266,22 @@ const onFrame = (state: TurnState, frame: SDKMessage): Step => {
               ]
             : [state, []];
         case 'background_tasks_changed': {
-          const background = new Set(
-            frame.tasks.filter((task) => task.ambient !== true).map((task) => task.task_id),
-          );
-          const next = { ...state, background };
-          const count: ReadonlyArray<TrackerOutput> =
-            background.size === state.background.size
-              ? []
-              : [{ _tag: 'BackgroundTasks', count: background.size }];
+          const active = frame.tasks.filter((task) => task.ambient !== true);
+          const background = new Set(active.map((task) => task.task_id));
+          const byKind = claudeBackgroundBreakdown(active);
+          const next = { ...state, background, backgroundByKind: byKind };
+          const changed =
+            background.size !== state.background.size ||
+            !backgroundBreakdownEqual(byKind, state.backgroundByKind);
+          const count: ReadonlyArray<TrackerOutput> = changed
+            ? [
+                {
+                  _tag: 'BackgroundTasks',
+                  count: background.size,
+                  ...(byKind !== undefined ? { byKind } : {}),
+                },
+              ]
+            : [];
           if (!state.resultSeen || state.background.size === 0 || background.size > 0) {
             return [next, count];
           }

@@ -41,6 +41,7 @@ import {
   RewindRefusedError,
   type ApprovedPlan,
   type AttachmentRef,
+  type BackgroundTaskBreakdown,
   type DriverCapabilities,
   type HarnessCapabilities,
   type LiveSdkEntry,
@@ -133,6 +134,7 @@ interface LiveSessionState {
   sessionId: string | null;
   busy: boolean;
   backgroundTasks: number;
+  backgroundTasksByKind: BackgroundTaskBreakdown | undefined;
   history: LiveSdkEntry[];
   driverCapabilities: DriverCapabilities;
   skills: readonly Skill[];
@@ -342,6 +344,7 @@ export const makeLiveSdkSession = (
       sessionId: input.source.initialSessionId,
       busy: false,
       backgroundTasks: 0,
+      backgroundTasksByKind: undefined,
       history: restoredMarks.history.map(boundEntry),
       driverCapabilities: emptyDriverCapabilities(input.harness),
       skills: [],
@@ -397,6 +400,9 @@ export const makeLiveSdkSession = (
       sessionId: state.sessionId,
       busy: state.busy,
       backgroundTasks: state.backgroundTasks,
+      ...(state.backgroundTasksByKind !== undefined
+        ? { backgroundTasksByKind: state.backgroundTasksByKind }
+        : {}),
       history: [...state.history],
       capabilities: currentCapabilities(),
       settings: state.settings,
@@ -841,6 +847,7 @@ export const makeLiveSdkSession = (
                 break;
               case 'BackgroundTasks':
                 state.backgroundTasks = event.count;
+                state.backgroundTasksByKind = event.byKind;
                 break;
               case 'Entry': {
                 const entry =
@@ -1030,6 +1037,7 @@ export const makeLiveSdkSession = (
         state.fault = fault;
         state.busy = false;
         state.backgroundTasks = 0;
+        state.backgroundTasksByKind = undefined;
         state.thinkingStartedAt = null;
         state.threadThinkingStartedAt = {};
         state.lastError = { code: fault.reason, diagnostic: fault.reason };
@@ -1486,6 +1494,7 @@ export const makeLiveSdkSession = (
             state.threadThinkingStartedAt = {};
             state.busy = false;
             state.backgroundTasks = 0;
+            state.backgroundTasksByKind = undefined;
             if (result.sessionId === null && input.onConversationReset !== undefined) {
               yield* input
                 .onConversationReset()

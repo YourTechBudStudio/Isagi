@@ -9,10 +9,7 @@ export const INFERRED_THINKING_DEBOUNCE_MS = 250;
 export function activityLabel(activity: TranscriptActivity | null): string {
   if (activity === null || activity.kind === 'thinking') return chatTranscriptCopy.thinking;
   if (activity.kind === 'tool') return chatTranscriptCopy.toolRunning(activity.summary);
-  if (activity.title !== null) return chatTranscriptCopy.backgroundRunning.one(activity.title);
-  return activity.count > 1
-    ? chatTranscriptCopy.backgroundRunning.many(activity.count)
-    : chatTranscriptCopy.backgroundRunning.fallback;
+  return chatTranscriptCopy.backgroundRunning.label(activity);
 }
 
 /**

@@ -345,6 +345,38 @@ describe('turn tracker', () => {
     assert.deepEqual(counts(outputs), [1, 2, 1, 0]);
   });
 
+  it('publishes bifurcated byKind counts and re-emits when kinds change at the same total', () => {
+    const tasksFrame = (
+      tasks: ReadonlyArray<{ readonly task_id: string; readonly task_type: string }>,
+    ): SDKMessage =>
+      ({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks,
+      }) as unknown as SDKMessage;
+    const { outputs } = track([
+      state('running'),
+      tasksFrame([
+        { task_id: 'sh-1', task_type: 'local_bash' },
+        { task_id: 'ag-1', task_type: 'local_agent' },
+        { task_id: 'ag-2', task_type: 'local_agent' },
+      ]),
+      // Total stays 3, but breakdown swaps to 2 shells + 1 agent: must emit.
+      tasksFrame([
+        { task_id: 'sh-1', task_type: 'local_bash' },
+        { task_id: 'sh-2', task_type: 'shell' },
+        { task_id: 'ag-1', task_type: 'local_agent' },
+      ]),
+      tasksFrame([]),
+    ]);
+    const bgEvents = outputs.filter((output) => output._tag === 'BackgroundTasks');
+    assert.deepEqual(bgEvents, [
+      { _tag: 'BackgroundTasks', count: 3, byKind: { shell: 1, subagent: 2 } },
+      { _tag: 'BackgroundTasks', count: 3, byKind: { shell: 2, subagent: 1 } },
+      { _tag: 'BackgroundTasks', count: 0 },
+    ]);
+  });
+
   it('emits ToolCallDelta for streaming tool_use blocks and skips main-thread task tools', () => {
     const stream = (event: Record<string, unknown>, parent: string | null = null): SDKMessage =>
       ({

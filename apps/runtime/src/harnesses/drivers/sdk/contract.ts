@@ -13,6 +13,7 @@ import type {
   ApprovalOptionWire,
   ApprovedPlanWire,
   AttachmentRefWire,
+  BackgroundTaskBreakdownWire,
   ChecklistStepStateWire,
   ChecklistStepWire,
   DynamicWorkflowStateWire,
@@ -89,6 +90,7 @@ export type DriverCapabilities = Omit<HarnessCapabilities, 'skills' | 'supportsR
 export type SkillRefreshMode = 'push' | 'pull';
 export type LiveSdkEntry = LiveSdkEntryWire;
 export type SpawnRecord = SpawnRecordWire;
+export type BackgroundTaskBreakdown = BackgroundTaskBreakdownWire;
 export type LiveSdkSnapshot = LiveSdkSnapshotWire;
 export type LiveSdkEvent = LiveSdkEventWire;
 export type LiveSdkObservation = LiveSdkObservationWire;
