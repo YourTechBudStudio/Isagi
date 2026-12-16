@@ -493,19 +493,20 @@ export const backgroundCommandSpawn = (
   const nowMs = options?.nowMs ?? Date.now();
   const startedAt = options?.startedAt ?? nowMs;
   const rawInput = recordOf(call.rawInput);
-  const command =
+  const rawCommand =
     typeof rawInput.CommandLine === 'string' && rawInput.CommandLine.trim() !== ''
       ? rawInput.CommandLine.trim()
-      : (call.title ?? toolName(call));
+      : null;
+  const fallbackLabel = call.title ?? toolName(call);
   const title =
     typeof rawInput.toolSummary === 'string' && rawInput.toolSummary.trim() !== ''
       ? rawInput.toolSummary.trim()
-      : command;
+      : (rawCommand ?? fallbackLabel);
   return {
     id: call.toolCallId,
     kind: 'shell',
     title,
-    subtitle: command,
+    subtitle: rawCommand ?? fallbackLabel,
     status,
     parentToolUseId: null,
     toolUseId: call.toolCallId,
@@ -514,6 +515,7 @@ export const backgroundCommandSpawn = (
     canReply: false,
     canStop: false,
     outputTail: toolOutputText(call),
+    ...(rawCommand !== null ? { command: rawCommand } : {}),
   };
 };
 

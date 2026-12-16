@@ -85,7 +85,7 @@ const spawnOf = (id: string, kind: 'subagent' | 'shell'): SpawnRecord => ({
   endedAt: null,
   canReply: false,
   canStop: true,
-  ...(kind === 'shell' ? { outputTail: '' } : { entries: [] }),
+  ...(kind === 'shell' ? { outputTail: '', command: 'echo ticks' } : { entries: [] }),
 });
 
 describe('Claude background sub-agents', () => {

@@ -331,6 +331,7 @@ function spawnChanged(a: SpawnRecord, b: SpawnRecord): boolean {
     a.endedAt !== b.endedAt ||
     a.title !== b.title ||
     a.subtitle !== b.subtitle ||
+    (a.command ?? null) !== (b.command ?? null) ||
     (a.model ?? null) !== (b.model ?? null) ||
     (a.effort ?? null) !== (b.effort ?? null) ||
     (a.prompt ?? null) !== (b.prompt ?? null)

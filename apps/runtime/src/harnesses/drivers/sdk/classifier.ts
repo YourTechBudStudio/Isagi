@@ -407,7 +407,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
   }
 
   if (call.name === 'Bash' && input.run_in_background === true) {
-    const cmd = stringField(input, 'command') ?? 'Background shell';
+    const cmd = stringField(input, 'command');
     return {
       category: 'cmd',
       summary: summarizeToolCall(call.name, 'cmd', input),
@@ -415,7 +415,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
       spawn: {
         id: call.toolUseId,
         kind: 'shell',
-        title: stringField(input, 'description') ?? cmd.split('\n', 1)[0] ?? 'Background shell',
+        title: stringField(input, 'description') ?? cmd?.split('\n', 1)[0] ?? 'Background shell',
         subtitle: cmd,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
@@ -424,12 +424,13 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         canReply: false,
         canStop: true,
         outputTail: '',
+        ...(cmd !== null ? { command: cmd } : {}),
       },
     };
   }
 
   if (call.name === 'run_command' && input.IsDaemon === true) {
-    const cmd = stringField(input, 'CommandLine') ?? 'Background shell';
+    const cmd = stringField(input, 'CommandLine');
     return {
       category: 'cmd',
       summary: summarizeToolCall(call.name, 'cmd', input),
@@ -437,7 +438,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
       spawn: {
         id: call.toolUseId,
         kind: 'shell',
-        title: stringField(input, 'toolSummary') ?? cmd.split('\n', 1)[0] ?? 'Background shell',
+        title: stringField(input, 'toolSummary') ?? cmd?.split('\n', 1)[0] ?? 'Background shell',
         subtitle: cmd,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
@@ -446,6 +447,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         canReply: false,
         canStop: false,
         outputTail: '',
+        ...(cmd !== null ? { command: cmd } : {}),
       },
     };
   }

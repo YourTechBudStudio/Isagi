@@ -482,6 +482,8 @@ export const activityCopy = {
     running: (elapsed: string) => `running · ${elapsed}`,
     actionFailed: (message: string) => `That didn't go through: ${message}`,
     emptyThread: 'Nothing yet.',
+    noOutputYet: 'No output yet.',
+    noOutput: 'No output.',
     showFullPrompt: 'show full prompt',
     collapsePrompt: 'show less',
   },

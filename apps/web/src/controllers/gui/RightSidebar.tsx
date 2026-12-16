@@ -350,6 +350,7 @@ function ShellView({
   readonly stopping: boolean;
   readonly onStop: (() => void) | null;
 }) {
+  const command = spawn.command?.trim() || null;
   const log = spawn.outputTail ?? '';
   const [cleared, setCleared] = useState<string | null>(null);
   const running = spawn.status === 'running';
@@ -393,12 +394,24 @@ function ShellView({
           </span>
         ) : null}
       </div>
+      {command !== null ? (
+        <pre className="shell-cmd">
+          <span className="shell-cmd-prompt" aria-hidden="true">
+            ${' '}
+          </span>
+          {command}
+        </pre>
+      ) : null}
       {start > 0 ? (
         <button type="button" className="shell-cleared" onClick={() => setCleared(null)}>
           {copy.hiddenLines(hiddenLines)}
         </button>
       ) : null}
-      <pre className="shell-log">{shown}</pre>
+      {shown.length > 0 ? (
+        <pre className="shell-log">{shown}</pre>
+      ) : start === 0 ? (
+        <div className="shell-empty">{running ? copy.noOutputYet : copy.noOutput}</div>
+      ) : null}
     </div>
   );
 }

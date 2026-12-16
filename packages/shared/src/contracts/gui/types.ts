@@ -279,6 +279,7 @@ export const spawnRecordSchema = Schema.Struct({
   canReply: Schema.Boolean,
   canStop: Schema.Boolean,
   outputTail: Schema.optional(Schema.String),
+  command: Schema.optional(Schema.NullOr(Schema.String)),
   artifactPath: Schema.optional(Schema.String),
   model: Schema.optional(Schema.NullOr(Schema.String)),
   effort: Schema.optional(Schema.NullOr(Schema.String)),

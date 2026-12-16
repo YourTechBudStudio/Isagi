@@ -18,6 +18,7 @@ import { parseAgyTranscriptLine, type AgyTranscriptStep } from '../transcript.js
 import { decodeSessionUpdate, type AcpSessionUpdate } from './acp-updates.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 import {
+  backgroundCommandSpawn,
   childStepsToEntries,
   initialChildSteps,
   replayToHistory,
@@ -576,4 +577,34 @@ test('forwardAgentTool derives the ready opening from replayToHistory main-agent
       fixture.expected,
     );
   }
+});
+
+test('backgroundCommandSpawn sets command only when CommandLine is present', () => {
+  const withCommand = backgroundCommandSpawn(
+    {
+      toolCallId: 'cmd-1',
+      kind: 'execute',
+      title: 'Run dev server',
+      rawInput: { CommandLine: '  pnpm --filter @isagi/web dev  ', toolSummary: 'Dev server' },
+    },
+    'running',
+    { startedAt: 100, nowMs: 200 },
+  );
+  assert.equal(withCommand?.title, 'Dev server');
+  assert.equal(withCommand?.command, 'pnpm --filter @isagi/web dev');
+  assert.equal(withCommand?.subtitle, 'pnpm --filter @isagi/web dev');
+
+  const withoutCommand = backgroundCommandSpawn(
+    {
+      toolCallId: 'cmd-2',
+      kind: 'execute',
+      title: 'Run command',
+      rawInput: {},
+    },
+    'running',
+    { startedAt: 100, nowMs: 200 },
+  );
+  assert.equal(withoutCommand?.title, 'Run command');
+  assert.equal(withoutCommand?.command, undefined);
+  assert.equal(withoutCommand?.subtitle, 'Run command');
 });
