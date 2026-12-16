@@ -129,3 +129,214 @@ test('a question to the user counts with explore, not as a command, and summariz
   assert.equal(ask.summary, 'Which language should the greeting script use?');
   assert.equal(ask.spawn, null);
 });
+
+test('Stage 2 classifies skills (explicit tool or skill.md in path/command) and uses best-effort matching', () => {
+  const skillTool = classifyToolCall({
+    toolUseId: 'sk-1',
+    name: 'Skill',
+    rawInput: { skill: 'design-system' },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(skillTool.category, 'skill');
+  assert.equal(skillTool.summary, 'design-system');
+
+  const skillRead = classifyToolCall({
+    toolUseId: 'sk-2',
+    name: 'read_file',
+    rawInput: { Path: '/repo/.agents/skills/design-system/SKILL.md' },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(skillRead.category, 'skill');
+  assert.equal(skillRead.summary, 'design-system/SKILL.md');
+
+  const skillBash = classifyToolCall({
+    toolUseId: 'sk-3',
+    name: 'Bash',
+    rawInput: { command: 'cat /repo/skills/fix-bug/skill.md' },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(skillBash.category, 'skill');
+  assert.equal(skillBash.summary, 'fix-bug/skill.md');
+
+  // Regular bash with rg/grep stays cmd (chained commands could mutate), unless categoryHint says explore
+  const bashGrep = classifyToolCall({
+    toolUseId: 'cmd-1',
+    name: 'Bash',
+    rawInput: { command: 'rg foo src/ && echo done > out.txt' },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(bashGrep.category, 'cmd');
+
+  const hintedExplore = classifyToolCall({
+    toolUseId: 'cmd-2',
+    name: 'Shell',
+    rawInput: { command: 'rg foo src/' },
+    categoryHint: 'explore',
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(hintedExplore.category, 'explore');
+
+  // Best-effort substring matching for new/unseen tool names
+  assert.equal(
+    classifyToolCall({
+      toolUseId: 'exp-1',
+      name: 'ToolSearch',
+      rawInput: { query: 'auth' },
+      parentToolUseId: null,
+      startedAt: 1,
+    }).category,
+    'explore',
+  );
+  assert.equal(
+    classifyToolCall({
+      toolUseId: 'exp-2',
+      name: 'ask_question',
+      rawInput: { questions: [{ question: 'Continue?' }] },
+      parentToolUseId: null,
+      startedAt: 1,
+    }).category,
+    'explore',
+  );
+
+  // Writes to SKILL.md (or content mentioning SKILL.md) MUST stay 'write' so diffs & artifacts work
+  const editSkill = classifyToolCall({
+    toolUseId: 'wr-sk-1',
+    name: 'Edit',
+    rawInput: {
+      file_path: '/repo/apps/runtime/src/harnesses/skill-content/SKILL.md',
+      old_string: 'a',
+      new_string: 'b',
+    },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(editSkill.category, 'write');
+  const editSkillDetail = extractToolResultDetail({
+    category: editSkill.category,
+    toolName: 'Edit',
+    rawInput: {
+      file_path: '/repo/apps/runtime/src/harnesses/skill-content/SKILL.md',
+      old_string: 'a',
+      new_string: 'b',
+    },
+    content: 'ok',
+  });
+  assert.equal(editSkillDetail.kind, 'diff');
+
+  const writeMentioningSkill = classifyToolCall({
+    toolUseId: 'wr-sk-2',
+    name: 'Write',
+    rawInput: {
+      file_path: '/repo/docs/guide.md',
+      content: 'Read SKILL.md before editing.',
+    },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(writeMentioningSkill.category, 'write');
+  assert.equal(writeMentioningSkill.spawn?.kind, 'artifact');
+
+  const codexFileChangeSkill = classifyToolCall({
+    toolUseId: 'wr-sk-3',
+    name: 'fileChange',
+    categoryHint: 'write',
+    rawInput: { path: '/repo/.agents/skills/design-system/SKILL.md' },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(codexFileChangeSkill.category, 'write');
+
+  // Whole-token matching prevents substring false positives (spreadsheet, webhook, preview, review, todo)
+  for (const name of [
+    'mcp__sheets__update_spreadsheet',
+    'submit_review',
+    'webhook_trigger',
+    'preview_deploy',
+    'create_thread',
+    'TodoWrite',
+  ]) {
+    assert.equal(
+      classifyToolCall({
+        toolUseId: `fp-${name}`,
+        name,
+        rawInput: {},
+        parentToolUseId: null,
+        startedAt: 1,
+      }).category,
+      'cmd',
+      `${name} should classify as cmd`,
+    );
+  }
+});
+
+test('Stage 1 extracts structured model, effort, and prompt for subagents and Stage 3 handles multi-edit Edits', () => {
+  const agy = classifyToolCall({
+    toolUseId: 'sub-1',
+    name: 'invoke_subagent',
+    rawInput: {
+      TypeName: 'research',
+      Role: 'Codebase Researcher',
+      Model: 'pro',
+      Prompt: 'Inspect auth routes',
+    },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(agy.spawn?.title, 'Codebase Researcher');
+  assert.equal(agy.spawn?.subtitle, 'research');
+  assert.equal(agy.spawn?.model, 'pro');
+  assert.equal(agy.spawn?.prompt, 'Inspect auth routes');
+
+  const agyInherit = classifyToolCall({
+    toolUseId: 'sub-2',
+    name: 'invoke_subagent',
+    rawInput: {
+      TypeName: 'self',
+      Role: 'Worker',
+      Model: 'inherit',
+      Prompt: 'Do work',
+    },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(agyInherit.spawn?.model, undefined);
+
+  const codex = classifyToolCall({
+    toolUseId: 'sub-3',
+    name: 'collabAgentToolCall',
+    rawInput: {
+      model: 'gpt-6.2-sol',
+      reasoningEffort: 'high',
+      prompt: 'Check types',
+    },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(codex.spawn?.model, 'gpt-6.2-sol');
+  assert.equal(codex.spawn?.effort, 'high');
+  assert.equal(codex.spawn?.prompt, 'Check types');
+
+  const multiDiff = extractToolResultDetail({
+    category: 'write',
+    toolName: 'edit_file',
+    rawInput: {
+      Path: '/repo/src/app.ts',
+      Edits: [
+        { Target: 'const a = 1;', Replacement: 'const a = 2;' },
+        { Target: 'const b = 3;', Replacement: 'const b = 4;' },
+      ],
+    },
+    content: 'Applied 2 edits',
+  });
+  assert.equal(multiDiff.kind, 'diff');
+  if (multiDiff.kind === 'diff') {
+    assert.equal(multiDiff.path, '/repo/src/app.ts');
+    assert.match(multiDiff.before ?? '', /const a = 1;/);
+    assert.match(multiDiff.after ?? '', /const b = 4;/);
+  }
+});

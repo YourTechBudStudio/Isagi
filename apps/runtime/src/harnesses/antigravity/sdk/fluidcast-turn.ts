@@ -16,17 +16,26 @@
  * - Settling: a seen result, no prompt in flight, no background work, no reply under way and no pending wake. After
  *   background work ends or a wake reply ends, a short grace lets agy start its reply first.
  */
-import type { LiveSdkEntry, LiveSdkEvent, LiveSdkTurnOutcome } from '../../drivers/sdk/index.js';
+import type {
+  LiveSdkEntry,
+  LiveSdkEvent,
+  LiveSdkTurnOutcome,
+  SpawnRecord,
+} from '../../drivers/sdk/index.js';
+import { splitAgyModelEffort } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
-import type { AgyUpstreamError } from './brain-records.js';
+import { subagentKilledState, type AgyUpstreamError } from './brain-records.js';
 import type { AgyBrainEvent, AgySubagent } from './brain-watch.js';
 import {
   backgroundCommandSpawn,
   childStepsToEntries,
   initialChildSteps,
   isStepsCall,
+  isSubagentSpawnCall,
   isTerminalStatus,
+  latestTranscriptModel,
   mergeToolCall,
+  resolveSubagentModelEffort,
   settledSpawn,
   stepsStatus,
   subagentAnchor,
@@ -37,6 +46,7 @@ import {
   unplacedStatusParent,
   unplacedSubagent,
   type ChildStepsState,
+  type ParentModelSettings,
 } from './fluidcast-transcript.js';
 
 /** How long the tracker waits after background work or a wake reply ends before it settles. */
@@ -142,6 +152,12 @@ export interface TurnState {
   readonly anchors: ReadonlyMap<string, string>;
   readonly announced: ReadonlySet<string>;
   readonly childSteps: ReadonlyMap<string, ChildStepsState>;
+  /** Active and settled subagent spawn records, keyed by spawning `toolCallId`. */
+  readonly subagentSpawns: ReadonlyMap<string, SpawnRecord>;
+  /** Latest `PLANNER_RESPONSE.model` observed per subagent `conversationId`. */
+  readonly subagentModels: ReadonlyMap<string, string>;
+  /** Parent session's current model & effort for resolving `'inherit'` / omitted subagent models. */
+  readonly parentSettings: ParentModelSettings;
   /** The main agent wrote text or made a call since the busy stretch began. */
   readonly mainOutput: boolean;
   /** agy is replying on its own (a wake), with no prompt in flight. */
@@ -171,6 +187,12 @@ export const initialTurnState = (input: {
   readonly announced?: ReadonlySet<string> | undefined;
   /** Per-subagent pending tool-call state folded from attached history, so late results pair cleanly. */
   readonly childSteps?: ReadonlyMap<string, ChildStepsState> | undefined;
+  /** Restored spawns from attached history; subagent spawns are seeded for live reconciliation. */
+  readonly initialSpawns?: readonly SpawnRecord[] | undefined;
+  /** Latest `PLANNER_RESPONSE.model` per subagent from attached history. */
+  readonly subagentModels?: ReadonlyMap<string, string> | undefined;
+  /** Parent session's current model & effort. */
+  readonly parentSettings?: ParentModelSettings | undefined;
   /** A wake was pending at connect (see `staleWake`). */
   readonly staleWake?: boolean | undefined;
   /** Resumed sessions start settled so any late subagent entry settles cleanly instead of sticking busy. */
@@ -194,6 +216,13 @@ export const initialTurnState = (input: {
   anchors: new Map(),
   announced: input.announced ?? new Set(),
   childSteps: input.childSteps ?? new Map(),
+  subagentSpawns: new Map(
+    (input.initialSpawns ?? [])
+      .filter((spawn) => spawn.kind === 'subagent')
+      .map((spawn) => [spawn.id, spawn] as const),
+  ),
+  subagentModels: input.subagentModels ?? new Map(),
+  parentSettings: input.parentSettings ?? { model: null, effort: null },
   mainOutput: false,
   wakeReply: false,
   staleWake: input.staleWake ?? false,
@@ -296,7 +325,59 @@ class Step {
   }
 }
 
-const updateStep = (s: Step, update: AcpSessionUpdate) => {
+function spawnChanged(a: SpawnRecord, b: SpawnRecord): boolean {
+  return (
+    a.status !== b.status ||
+    a.endedAt !== b.endedAt ||
+    a.title !== b.title ||
+    a.subtitle !== b.subtitle ||
+    (a.model ?? null) !== (b.model ?? null) ||
+    (a.effort ?? null) !== (b.effort ?? null) ||
+    (a.prompt ?? null) !== (b.prompt ?? null)
+  );
+}
+
+function hasExplicitSubagentModel(call: { readonly rawInput?: unknown }): boolean {
+  if (!call.rawInput || typeof call.rawInput !== 'object' || Array.isArray(call.rawInput)) {
+    return false;
+  }
+  const raw = call.rawInput as Record<string, unknown>;
+  const model =
+    typeof raw['Model'] === 'string'
+      ? raw['Model'].trim()
+      : typeof raw['model'] === 'string'
+        ? raw['model'].trim()
+        : '';
+  return model.length > 0 && model !== 'inherit';
+}
+
+function mergeSubagentSpawn(
+  existing: SpawnRecord | undefined,
+  incoming: SpawnRecord,
+  options?: { readonly incomingExplicitModel?: boolean },
+): SpawnRecord {
+  if (existing === undefined) return incoming;
+  const title = incoming.title !== 'Sub-agent' ? incoming.title : existing.title;
+  const subtitle = incoming.subtitle ?? existing.subtitle;
+  const preferIncomingModel = options?.incomingExplicitModel === true;
+  const model = preferIncomingModel
+    ? (incoming.model ?? existing.model)
+    : (existing.model ?? incoming.model);
+  const effort = preferIncomingModel
+    ? (incoming.effort ?? existing.effort)
+    : (existing.effort ?? incoming.effort);
+  const prompt = incoming.prompt ?? existing.prompt;
+  return {
+    ...existing,
+    title,
+    subtitle,
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+    ...(prompt !== undefined ? { prompt } : {}),
+  };
+}
+
+const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
   const idle = s.state.inFlight === 0 && s.state.pendingCheck === null;
   const startsReply = () => {
     if (!idle || s.state.wakeReply) return;
@@ -333,9 +414,14 @@ const updateStep = (s: Step, update: AcpSessionUpdate) => {
         return;
       }
       if (!known) {
-        s.emit(toolCallEntry(call, null));
-        const spawn = toolCallSpawn(call, null);
-        if (spawn) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
+        s.emit(toolCallEntry(call, null, nowMs));
+        const spawn = toolCallSpawn(call, null, nowMs, s.state.parentSettings);
+        if (spawn) {
+          if (spawn.kind === 'subagent') {
+            s.set({ subagentSpawns: new Map(s.state.subagentSpawns).set(spawn.id, spawn) });
+          }
+          s.outputs.push({ _tag: 'SpawnUpserted', spawn });
+        }
         s.set({
           shown: new Set(s.state.shown).add(id),
           open: new Set(s.state.open).add(id),
@@ -343,24 +429,82 @@ const updateStep = (s: Step, update: AcpSessionUpdate) => {
         });
       }
       if (!isTerminalStatus(call.status)) {
+        if (known && isSubagentSpawnCall(call)) {
+          const existing = s.state.subagentSpawns.get(id);
+          const refreshed = toolCallSpawn(
+            call,
+            null,
+            existing?.startedAt ?? nowMs,
+            s.state.parentSettings,
+          );
+          if (refreshed) {
+            const hasObservedChildModel = [...s.state.anchors.entries()].some(
+              ([childId, anchor]) => anchor === id && s.state.subagentModels.has(childId),
+            );
+            const merged = mergeSubagentSpawn(existing, refreshed, {
+              incomingExplicitModel: !hasObservedChildModel && hasExplicitSubagentModel(call),
+            });
+            if (!existing || spawnChanged(existing, merged)) {
+              s.set({ subagentSpawns: new Map(s.state.subagentSpawns).set(id, merged) });
+              s.outputs.push({ _tag: 'SpawnUpserted', spawn: merged });
+            }
+          }
+        }
         const startedAt = s.state.backgroundCalls.get(id);
         if (startedAt !== undefined) {
-          const updated = backgroundCommandSpawn(call, 'running', { startedAt });
+          const updated = backgroundCommandSpawn(call, 'running', { startedAt, nowMs });
           if (updated) s.outputs.push({ _tag: 'SpawnUpserted', spawn: updated });
         }
         return;
       }
-      s.emit(toolResultEntry(call, null));
+      s.emit(toolResultEntry(call, null, nowMs));
       const open = new Set(s.state.open);
       open.delete(id);
       const backgroundCalls = new Map(s.state.backgroundCalls);
       const startedAt = backgroundCalls.get(id);
       const wasBackground = backgroundCalls.delete(id);
-      const finalStatus = call.status === 'failed' ? 'failed' : 'completed';
-      const doneSpawn =
-        settledSpawn(call, finalStatus) ??
-        (startedAt !== undefined ? backgroundCommandSpawn(call, finalStatus, { startedAt }) : null);
-      if (doneSpawn) s.outputs.push({ _tag: 'SpawnUpserted', spawn: doneSpawn });
+      if (isSubagentSpawnCall(call)) {
+        if (call.status === 'failed') {
+          const existing = s.state.subagentSpawns.get(id);
+          const failedSpawn = existing
+            ? { ...existing, status: 'failed' as const, endedAt: nowMs }
+            : settledSpawn(call, 'failed', nowMs, s.state.parentSettings);
+          if (failedSpawn) {
+            s.set({ subagentSpawns: new Map(s.state.subagentSpawns).set(id, failedSpawn) });
+            s.outputs.push({ _tag: 'SpawnUpserted', spawn: failedSpawn });
+          }
+        } else {
+          // Async invoke_subagent / swarm completes its ACP tool call immediately after launching
+          // the background subagent; keep the spawn running until brain-watch reports completion.
+          const existing = s.state.subagentSpawns.get(id);
+          const refreshed = toolCallSpawn(
+            call,
+            null,
+            existing?.startedAt ?? nowMs,
+            s.state.parentSettings,
+          );
+          if (refreshed) {
+            const hasObservedChildModel = [...s.state.anchors.entries()].some(
+              ([childId, anchor]) => anchor === id && s.state.subagentModels.has(childId),
+            );
+            const merged = mergeSubagentSpawn(existing, refreshed, {
+              incomingExplicitModel: !hasObservedChildModel && hasExplicitSubagentModel(call),
+            });
+            if (!existing || spawnChanged(existing, merged)) {
+              s.set({ subagentSpawns: new Map(s.state.subagentSpawns).set(id, merged) });
+              s.outputs.push({ _tag: 'SpawnUpserted', spawn: merged });
+            }
+          }
+        }
+      } else {
+        const finalStatus = call.status === 'failed' ? 'failed' : 'completed';
+        const doneSpawn =
+          settledSpawn(call, finalStatus, nowMs) ??
+          (startedAt !== undefined
+            ? backgroundCommandSpawn(call, finalStatus, { startedAt, nowMs })
+            : null);
+        if (doneSpawn) s.outputs.push({ _tag: 'SpawnUpserted', spawn: doneSpawn });
+      }
       const calls = new Map(s.state.calls);
       calls.delete(id);
       s.set({
@@ -541,7 +685,7 @@ const upstreamChecked = (s: Step, input: Extract<TurnInput, { _tag: 'UpstreamChe
   endTurn(s, { outcome: 'success' });
 };
 
-const subagentsChanged = (s: Step, subagents: readonly AgySubagent[]) => {
+const subagentsChanged = (s: Step, subagents: readonly AgySubagent[], nowMs: number) => {
   const anchors = new Map(s.state.anchors);
   for (const subagent of subagents) {
     anchors.set(
@@ -550,18 +694,65 @@ const subagentsChanged = (s: Step, subagents: readonly AgySubagent[]) => {
     );
   }
   s.set({ anchors });
+  const subagentSpawns = new Map(s.state.subagentSpawns);
+  let spawnsDirty = false;
   for (const subagent of subagents) {
-    if (s.state.announced.has(subagent.conversationId)) continue;
-    s.set({ announced: new Set(s.state.announced).add(subagent.conversationId) });
-    if (subagentAnchor(subagent, s.state.rootSessionId).placed) continue;
-    s.emit({
-      _tag: 'status',
-      parentToolUseId: unplacedStatusParent(subagent, (id) =>
-        id === s.state.rootSessionId ? undefined : anchors.get(id),
-      ),
-      text: unplacedSubagent,
-    });
+    const anchor = subagentAnchor(subagent, s.state.rootSessionId);
+    if (!s.state.announced.has(subagent.conversationId)) {
+      s.set({ announced: new Set(s.state.announced).add(subagent.conversationId) });
+      if (!anchor.placed) {
+        s.emit({
+          _tag: 'status',
+          parentToolUseId: unplacedStatusParent(subagent, (id) =>
+            id === s.state.rootSessionId ? undefined : anchors.get(id),
+          ),
+          text: unplacedSubagent,
+        });
+      }
+    }
+    if (!anchor.placed) continue;
+    const existing = subagentSpawns.get(anchor.parentToolUseId);
+    if (existing === undefined || existing.status === 'failed') continue;
+    const targetStatus: SpawnRecord['status'] =
+      subagent.state === subagentKilledState
+        ? 'stopped'
+        : subagent.finished
+          ? 'completed'
+          : 'running';
+    const endedAt =
+      targetStatus === 'running'
+        ? null
+        : existing.status === targetStatus && existing.endedAt !== null
+          ? existing.endedAt
+          : nowMs;
+    const transcriptModel = s.state.subagentModels.get(subagent.conversationId);
+    let model = existing.model;
+    let effort = existing.effort;
+    if (transcriptModel !== undefined) {
+      const resolved = splitAgyModelEffort(transcriptModel);
+      model = resolved.model;
+      effort = resolved.effort;
+    } else if (!model) {
+      const inherited = resolveSubagentModelEffort({ parentSettings: s.state.parentSettings });
+      if (inherited.model !== null) model = inherited.model;
+      if (inherited.effort !== null) effort = inherited.effort;
+    }
+    const nextSpawn: SpawnRecord = {
+      ...existing,
+      status: targetStatus,
+      endedAt,
+      ...(existing.title === 'Sub-agent' && subagent.role ? { title: subagent.role } : {}),
+      ...(existing.subtitle === null && subagent.typeName ? { subtitle: subagent.typeName } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+    };
+    if (spawnChanged(existing, nextSpawn)) {
+      subagentSpawns.set(anchor.parentToolUseId, nextSpawn);
+      spawnsDirty = true;
+      s.outputs.push({ _tag: 'SpawnUpserted', spawn: nextSpawn });
+    }
   }
+  if (spawnsDirty) s.set({ subagentSpawns });
   const before = s.backgroundCount();
   s.set({
     unfinishedSubagents: new Set(
@@ -574,18 +765,46 @@ const subagentsChanged = (s: Step, subagents: readonly AgySubagent[]) => {
   else if (before > 0) s.evaluate(true);
 };
 
-const subagentSteps = (s: Step, event: Extract<AgyBrainEvent, { _tag: 'SubagentSteps' }>) => {
+const subagentSteps = (
+  s: Step,
+  event: Extract<AgyBrainEvent, { _tag: 'SubagentSteps' }>,
+  nowMs: number,
+) => {
   const { subagent } = event;
   const parentToolUseId =
     s.state.anchors.get(subagent.conversationId) ??
     subagentAnchor(subagent, s.state.rootSessionId).parentToolUseId;
   const known = event.rebased ? undefined : s.state.childSteps.get(subagent.conversationId);
-  const [next, entries] = childStepsToEntries(known ?? initialChildSteps, event.steps, {
-    conversationId: subagent.conversationId,
-    parentToolUseId,
-  });
+  const [next, entries] = childStepsToEntries(
+    known ?? initialChildSteps,
+    event.steps,
+    {
+      conversationId: subagent.conversationId,
+      parentToolUseId,
+    },
+    nowMs,
+  );
   s.set({ childSteps: new Map(s.state.childSteps).set(subagent.conversationId, next) });
   for (const entry of entries) s.emit(entry);
+  const transcriptModel = latestTranscriptModel(event.steps);
+  if (transcriptModel !== null) {
+    const subagentModels = new Map(s.state.subagentModels);
+    subagentModels.set(subagent.conversationId, transcriptModel);
+    s.set({ subagentModels });
+    const existing = s.state.subagentSpawns.get(parentToolUseId);
+    if (existing !== undefined) {
+      const resolved = splitAgyModelEffort(transcriptModel);
+      const updated: SpawnRecord = {
+        ...existing,
+        model: resolved.model,
+        effort: resolved.effort,
+      };
+      if (spawnChanged(existing, updated)) {
+        s.set({ subagentSpawns: new Map(s.state.subagentSpawns).set(parentToolUseId, updated) });
+        s.outputs.push({ _tag: 'SpawnUpserted', spawn: updated });
+      }
+    }
+  }
   // A dormant subagent that writes a newer step is running after all: it holds the worker from now on.
   const dormantAt = s.state.dormantSubagents.get(subagent.conversationId);
   if (
@@ -632,7 +851,7 @@ export function step(
   switch (input._tag) {
     case 'Update':
       activity = true;
-      updateStep(s, input.update);
+      updateStep(s, input.update, nowMs);
       break;
     case 'PromptSent':
       promptSent(s, input.id, input.parentStep);
@@ -646,8 +865,8 @@ export function step(
     case 'Brain':
       activity = true;
       if (input.event._tag === 'Subagents') {
-        subagentsChanged(s, input.event.subagents);
-      } else subagentSteps(s, input.event);
+        subagentsChanged(s, input.event.subagents, nowMs);
+      } else subagentSteps(s, input.event, nowMs);
       break;
     case 'GraceElapsed':
       if (input.grace === 0 || input.grace !== s.state.activeGrace) break;

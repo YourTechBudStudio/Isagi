@@ -1620,3 +1620,115 @@ test('driver-owned supportsResume is present before handshake and preserved acro
     ),
   );
 });
+
+test('threadThinkingStartedAt clears by linked toolCall.toolUseId, spawn.toolUseId, and child TextDelta', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const source = stubSource({
+          initialSessionId: 'native-think',
+          connect: () => Stream.fromQueue(eventQueue),
+        });
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-thread-thinking',
+          harness: 'codex',
+          source,
+        });
+
+        // 1. Linked toolCall.toolUseId differs from spawn.id (Codex)
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'toolCall',
+            parentToolUseId: null,
+            toolUseId: 'call-codex-1',
+            name: 'collabAgentToolCall',
+            input: '{}',
+            truncated: false,
+            spawnId: 'codex:t1:turn1:0',
+          },
+        });
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'thinking',
+            parentToolUseId: 'call-codex-1',
+            summary: 'Inspecting',
+            startedAt: 100,
+          },
+        });
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'thinking',
+            parentToolUseId: 'call-promoted-1',
+            summary: 'Running',
+            startedAt: 200,
+          },
+        });
+        yield* Effect.sleep('20 millis');
+        assert.deepEqual((yield* session.snapshot).threadThinkingStartedAt, {
+          'call-codex-1': 100,
+          'call-promoted-1': 200,
+        });
+
+        // Settling Codex spawn clears call-codex-1 via history toolCall.spawnId
+        yield* Queue.offer(eventQueue, {
+          _tag: 'SpawnUpserted',
+          spawn: {
+            id: 'codex:t1:turn1:0',
+            kind: 'subagent',
+            title: 'Sub-agent',
+            subtitle: null,
+            status: 'failed',
+            parentToolUseId: null,
+            startedAt: 50,
+            endedAt: 150,
+            canReply: false,
+            canStop: false,
+          },
+        });
+        // Settling spawn with toolUseId clears call-promoted-1 via spawn.toolUseId
+        yield* Queue.offer(eventQueue, {
+          _tag: 'SpawnUpserted',
+          spawn: {
+            id: 'promoted-spawn',
+            toolUseId: 'call-promoted-1',
+            kind: 'subagent',
+            title: 'Promoted',
+            subtitle: null,
+            status: 'completed',
+            parentToolUseId: null,
+            startedAt: 50,
+            endedAt: 250,
+            canReply: false,
+            canStop: false,
+          },
+        });
+        yield* Effect.sleep('20 millis');
+        assert.deepEqual((yield* session.snapshot).threadThinkingStartedAt, {});
+
+        // TextDelta for a child thread clears only that thread's thinking stamp
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'thinking',
+            parentToolUseId: 'call-live-1',
+            summary: 'Thinking',
+            startedAt: 300,
+          },
+        });
+        yield* Effect.sleep('20 millis');
+        assert.deepEqual((yield* session.snapshot).threadThinkingStartedAt, { 'call-live-1': 300 });
+        yield* Queue.offer(eventQueue, {
+          _tag: 'TextDelta',
+          parentToolUseId: 'call-live-1',
+          delta: 'hello',
+        });
+        yield* Effect.sleep('20 millis');
+        assert.deepEqual((yield* session.snapshot).threadThinkingStartedAt, {});
+      }),
+    ),
+  );
+});

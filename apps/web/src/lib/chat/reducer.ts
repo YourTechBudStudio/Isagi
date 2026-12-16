@@ -75,6 +75,7 @@ export interface ChatSession {
   readonly sessionCostUsd: number | null;
   readonly cacheHitRate: number | null;
   readonly thinkingStartedAt: number | null;
+  readonly threadThinkingStartedAt: Readonly<Record<string, number>>;
   readonly approvedPlan: ApprovedPlanWire | null;
 }
 
@@ -131,6 +132,7 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     sessionCostUsd: snapshot.sessionCostUsd,
     cacheHitRate: snapshot.cacheHitRate,
     thinkingStartedAt: snapshot.thinkingStartedAt,
+    threadThinkingStartedAt: snapshot.threadThinkingStartedAt ?? {},
     approvedPlan: snapshot.approvedPlan,
   };
 }
@@ -180,23 +182,35 @@ function addExtra(state: ChatState, extra: (id: string) => TranscriptExtra): Cha
 function foldEntry(state: ChatState, session: ChatSession, entry: LiveSdkEntryWire): ChatState {
   const main = entry.parentToolUseId === null;
   let thinkingStartedAt = session.thinkingStartedAt;
-  if (entry._tag === 'thinking' && main) {
-    thinkingStartedAt ??= entry.startedAt ?? Date.now();
+  let threadThinkingStartedAt = session.threadThinkingStartedAt;
+  if (entry._tag === 'thinking') {
+    if (main) {
+      thinkingStartedAt ??= entry.startedAt ?? Date.now();
+    } else if (threadThinkingStartedAt[entry.parentToolUseId] === undefined) {
+      threadThinkingStartedAt = {
+        ...threadThinkingStartedAt,
+        [entry.parentToolUseId]: entry.startedAt ?? Date.now(),
+      };
+    }
   } else if (
-    main &&
-    (entry._tag === 'text' ||
-      entry._tag === 'toolCall' ||
-      entry._tag === 'toolResult' ||
-      entry._tag === 'checklist' ||
-      entry._tag === 'turnEnd')
+    entry._tag === 'text' ||
+    entry._tag === 'toolCall' ||
+    entry._tag === 'toolResult' ||
+    entry._tag === 'checklist' ||
+    entry._tag === 'turnEnd'
   ) {
-    thinkingStartedAt = null;
+    if (main) {
+      thinkingStartedAt = null;
+    } else if (threadThinkingStartedAt[entry.parentToolUseId] !== undefined) {
+      threadThinkingStartedAt = omit(threadThinkingStartedAt, entry.parentToolUseId);
+    }
   }
   const turnEnd = entry._tag === 'turnEnd' && main;
   const nextSession: ChatSession = {
     ...session,
     busy: true,
     thinkingStartedAt,
+    threadThinkingStartedAt,
     lastOutcome: turnEnd ? entry.outcome : session.lastOutcome,
     usageLimitResetsAt:
       turnEnd && entry.resetsAt !== undefined ? entry.resetsAt : session.usageLimitResetsAt,
@@ -225,9 +239,21 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
       return foldEntry(state, session, event.entry);
     case 'TextDelta': {
       const key = streamKey(event.parentToolUseId);
+      const nextSession =
+        event.parentToolUseId === null
+          ? { ...session, thinkingStartedAt: null }
+          : session.threadThinkingStartedAt[event.parentToolUseId] !== undefined
+            ? {
+                ...session,
+                threadThinkingStartedAt: omit(
+                  session.threadThinkingStartedAt,
+                  event.parentToolUseId,
+                ),
+              }
+            : session;
       return {
         ...state,
-        session: event.parentToolUseId === null ? { ...session, thinkingStartedAt: null } : session,
+        session: nextSession,
         streaming: {
           ...state.streaming,
           [key]: boundTail(`${state.streaming[key] ?? ''}${event.delta}`, maxStreamingChars),
@@ -266,10 +292,27 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
             ? null
             : session.approvedPlan,
       });
-    case 'SpawnUpserted':
+    case 'SpawnUpserted': {
+      let threadThinkingStartedAt = session.threadThinkingStartedAt;
+      if (event.spawn.status !== 'running') {
+        const keysToClear = new Set<string>([event.spawn.id]);
+        if (event.spawn.toolUseId !== undefined) keysToClear.add(event.spawn.toolUseId);
+        for (const entry of session.history) {
+          if (entry._tag === 'toolCall' && entry.spawnId === event.spawn.id) {
+            keysToClear.add(entry.toolUseId);
+          }
+        }
+        for (const key of keysToClear) {
+          if (threadThinkingStartedAt[key] !== undefined) {
+            threadThinkingStartedAt = omit(threadThinkingStartedAt, key);
+          }
+        }
+      }
       return withSession({
         spawns: upsertSpawn(session.spawns, event.spawn.id, () => event.spawn),
+        threadThinkingStartedAt,
       });
+    }
     case 'SpawnOutputDelta':
       return withSession({
         spawns: upsertSpawn(session.spawns, event.spawnId, (current) =>
@@ -347,7 +390,12 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
     case 'SessionFaulted':
       // The stream ends here; the lifecycle shows the faulted screen. The session is kept as it
       // was so the screen can still read its capabilities and the transcript returns intact.
-      return withSession({ busy: false, backgroundTasks: 0, thinkingStartedAt: null });
+      return withSession({
+        busy: false,
+        backgroundTasks: 0,
+        thinkingStartedAt: null,
+        threadThinkingStartedAt: {},
+      });
   }
 }
 

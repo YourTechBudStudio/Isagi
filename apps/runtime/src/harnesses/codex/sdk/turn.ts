@@ -9,7 +9,10 @@ import {
   isSubagentSpawnItem,
   isToolItem,
   planChecklistEntries,
+  promptText,
+  reasoningSummary,
   spawnedThreads,
+  thinkingEntry,
   toolCall,
   toolResult,
   turnEnd,
@@ -25,8 +28,13 @@ export interface TurnState {
   readonly spawnedBy: ReadonlyMap<string, string>;
   readonly subagentOrdinalByTurn: ReadonlyMap<string, number>;
   readonly spawnKeyByItemId: ReadonlyMap<string, string>;
+  readonly spawnByItemId: ReadonlyMap<string, SpawnRecord>;
   readonly spawnByChildThread: ReadonlyMap<string, SpawnRecord>;
-  readonly thinking: ReadonlySet<string>;
+  readonly childrenBySpawn: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly failedSpawns: ReadonlySet<string>;
+  readonly initialPromptSkipped: ReadonlySet<string>;
+  /** Threads currently in a thinking stretch; value is whether a non-empty summary was emitted. */
+  readonly thinking: ReadonlyMap<string, boolean>;
   readonly openCalls: ReadonlySet<string>;
   readonly consumed: ReadonlySet<string>;
   readonly resetsAt: number | undefined;
@@ -42,8 +50,12 @@ export const initialTurnState = (mainThreadId: string): TurnState => ({
   spawnedBy: new Map(),
   subagentOrdinalByTurn: new Map(),
   spawnKeyByItemId: new Map(),
+  spawnByItemId: new Map(),
   spawnByChildThread: new Map(),
-  thinking: new Set(),
+  childrenBySpawn: new Map(),
+  failedSpawns: new Set(),
+  initialPromptSkipped: new Set(),
+  thinking: new Map(),
   openCalls: new Set(),
   consumed: new Set(),
   resetsAt: undefined,
@@ -60,6 +72,44 @@ const entry = (value: LiveSdkEntry): TrackerOutput => ({ _tag: 'Entry', entry: v
 
 const parentOf = (state: TurnState, threadId: string): string | null =>
   threadId === state.mainThreadId ? null : (state.spawnedBy.get(threadId) ?? threadId);
+
+const spawnMetadataChanged = (prev: SpawnRecord | undefined, next: SpawnRecord): boolean => {
+  if (prev === undefined) return true;
+  return (
+    prev.title !== next.title ||
+    prev.subtitle !== next.subtitle ||
+    prev.model !== next.model ||
+    prev.effort !== next.effort ||
+    prev.prompt !== next.prompt ||
+    prev.status !== next.status
+  );
+};
+
+const bindSpawnChildren = (
+  spawnByChildThread: ReadonlyMap<string, SpawnRecord>,
+  childrenBySpawn: ReadonlyMap<string, ReadonlySet<string>>,
+  spawn: SpawnRecord,
+  children: ReadonlyArray<string>,
+): {
+  readonly spawnByChildThread: ReadonlyMap<string, SpawnRecord>;
+  readonly childrenBySpawn: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly allChildren: ReadonlyArray<string>;
+} => {
+  const merged = new Set(childrenBySpawn.get(spawn.id));
+  for (const child of children) merged.add(child);
+  const allChildren = [...merged];
+  if (allChildren.length === 0) {
+    return { spawnByChildThread, childrenBySpawn, allChildren };
+  }
+  const nextSpawnByChild = new Map(spawnByChildThread);
+  for (const child of allChildren) nextSpawnByChild.set(child, spawn);
+  const nextChildrenBySpawn = new Map(childrenBySpawn).set(spawn.id, merged);
+  return {
+    spawnByChildThread: nextSpawnByChild,
+    childrenBySpawn: nextChildrenBySpawn,
+    allChildren,
+  };
+};
 
 const noteSpawn = (state: TurnState, item: Item): TurnState => {
   const children = spawnedThreads(item);
@@ -89,6 +139,62 @@ const consumedOf = (state: TurnState, threadId: string, item: Item): Step => {
   ];
 };
 
+const setSubagent = (state: TurnState, threadId: string, busy: boolean): TurnState => ({
+  ...state,
+  subagents: new Map(state.subagents).set(threadId, busy),
+});
+
+const settleChildThread = (state: TurnState, childThreadId: string, failed: boolean): Step => {
+  const nextState = setSubagent(state, childThreadId, false);
+  const childSpawn = nextState.spawnByChildThread.get(childThreadId);
+  if (!childSpawn) return [nextState, []];
+
+  const failedSpawns = failed
+    ? new Set([...nextState.failedSpawns, childSpawn.id])
+    : nextState.failedSpawns;
+  const siblings = nextState.childrenBySpawn.get(childSpawn.id);
+  const stillBusy =
+    siblings !== undefined &&
+    [...siblings].some((sibling) => nextState.subagents.get(sibling) === true);
+
+  if (stillBusy) {
+    return [{ ...nextState, failedSpawns }, []];
+  }
+
+  const spawnByChildThread = new Map(nextState.spawnByChildThread);
+  if (siblings) {
+    for (const sibling of siblings) spawnByChildThread.delete(sibling);
+  } else {
+    spawnByChildThread.delete(childThreadId);
+  }
+  const childrenBySpawn = new Map(nextState.childrenBySpawn);
+  childrenBySpawn.delete(childSpawn.id);
+  const nextFailedSpawns = new Set(failedSpawns);
+  const spawnFailed = nextFailedSpawns.delete(childSpawn.id);
+  const settled: SpawnRecord = {
+    ...childSpawn,
+    status: spawnFailed ? 'failed' : 'completed',
+    endedAt: Date.now(),
+  };
+  const spawnByItemId = new Map(nextState.spawnByItemId);
+  for (const [itemId, tracked] of spawnByItemId) {
+    if (tracked.id === childSpawn.id) {
+      spawnByItemId.set(itemId, settled);
+    }
+  }
+
+  return [
+    {
+      ...nextState,
+      spawnByItemId,
+      spawnByChildThread,
+      childrenBySpawn,
+      failedSpawns: nextFailedSpawns,
+    },
+    [{ _tag: 'SpawnUpserted', spawn: settled }],
+  ];
+};
+
 const onItem = (
   state: TurnState,
   threadId: string,
@@ -96,16 +202,61 @@ const onItem = (
   item: Item,
   completed: boolean,
 ): Step => {
-  if (item.type === 'userMessage') return consumedOf(state, threadId, item);
+  if (item.type === 'userMessage') {
+    if (threadId === state.mainThreadId) return consumedOf(state, threadId, item);
+    if (!completed) return [state, []];
+    const text = promptText(item);
+    if (text === '') return [state, []];
+    const childSpawn = state.spawnByChildThread.get(threadId);
+    if (
+      childSpawn?.prompt &&
+      !state.initialPromptSkipped.has(threadId) &&
+      childSpawn.prompt.trim() === text.trim()
+    ) {
+      return [
+        {
+          ...state,
+          initialPromptSkipped: new Set([...state.initialPromptSkipped, threadId]),
+        },
+        [],
+      ];
+    }
+    return [
+      state,
+      [entry({ _tag: 'prompt', parentToolUseId: parentOf(state, threadId), text, isMeta: false })],
+    ];
+  }
   const next = noteSpawn(state, item);
   const parent = parentOf(next, threadId);
   if (item.type === 'reasoning') {
-    return completed || next.thinking.has(threadId)
-      ? [next, []]
-      : [
-          { ...next, thinking: new Set([...next.thinking, threadId]) },
-          [entry({ _tag: 'thinking', parentToolUseId: parent, summary: '' })],
-        ];
+    const summary = reasoningSummary(item);
+    const sentSummary = next.thinking.get(threadId);
+    if (!completed) {
+      if (sentSummary !== undefined && (summary.length === 0 || sentSummary)) {
+        return [next, []];
+      }
+      const thinking = new Map(next.thinking).set(threadId, summary.length > 0);
+      return [{ ...next, thinking }, [entry(thinkingEntry(item, parent))]];
+    }
+    if (summary.length > 0 && sentSummary !== true) {
+      const thinking = new Map(next.thinking).set(threadId, true);
+      return [{ ...next, thinking }, [entry(thinkingEntry(item, parent))]];
+    }
+    return [next, []];
+  }
+  if (item.type === 'subAgentActivity' && !isToolItem(item)) {
+    if (
+      completed &&
+      item.agentThreadId &&
+      (item.kind === 'completed' || item.kind === 'interrupted' || item.kind === 'failed')
+    ) {
+      return settleChildThread(
+        next,
+        item.agentThreadId,
+        item.kind === 'interrupted' || item.kind === 'failed',
+      );
+    }
+    return [next, []];
   }
   if (!isToolItem(item)) {
     return [next, completed ? completedEntries(item, parent, false).map(entry) : []];
@@ -130,21 +281,31 @@ const onItem = (
   if (!completed) {
     if (next.openCalls.has(item.id)) return [next, []];
     const mapped = toolCall(item, parent, spawnKey);
-    const spawnByChildThread =
+    const bound =
       mapped.spawn !== null
-        ? (() => {
-            const m = new Map(next.spawnByChildThread);
-            for (const child of spawnedThreads(item)) m.set(child, mapped.spawn!);
-            return m;
-          })()
-        : next.spawnByChildThread;
+        ? bindSpawnChildren(
+            next.spawnByChildThread,
+            next.childrenBySpawn,
+            mapped.spawn,
+            spawnedThreads(item),
+          )
+        : {
+            spawnByChildThread: next.spawnByChildThread,
+            childrenBySpawn: next.childrenBySpawn,
+          };
+    const spawnByItemId =
+      mapped.spawn !== null
+        ? new Map(next.spawnByItemId).set(item.id, mapped.spawn)
+        : next.spawnByItemId;
     return [
       {
         ...next,
         openCalls: new Set([...next.openCalls, item.id]),
         subagentOrdinalByTurn,
         spawnKeyByItemId,
-        spawnByChildThread,
+        spawnByItemId,
+        spawnByChildThread: bound.spawnByChildThread,
+        childrenBySpawn: bound.childrenBySpawn,
       },
       [
         entry(mapped.entry),
@@ -155,44 +316,84 @@ const onItem = (
   const openCalls = new Set(next.openCalls);
   const shown = openCalls.delete(item.id);
   const outputs: TrackerOutput[] = [];
-  const mapped = toolCall(item, parent, spawnKey);
+  const prevSpawn = next.spawnByItemId.get(item.id);
+  const mapped = toolCall(item, parent, spawnKey, prevSpawn?.startedAt);
+  let spawnByItemId = next.spawnByItemId;
   let spawnByChildThread = next.spawnByChildThread;
+  let childrenBySpawn = next.childrenBySpawn;
+  let failedSpawns = next.failedSpawns;
   if (!shown) {
     outputs.push(entry(mapped.entry));
   }
   if (mapped.spawn) {
-    const children = spawnedThreads(item);
-    const hasBusyChild = children.some((child) => next.subagents.get(child) === true);
+    const bound = bindSpawnChildren(
+      spawnByChildThread,
+      childrenBySpawn,
+      mapped.spawn,
+      spawnedThreads(item),
+    );
+    const hasBusyChild = bound.allChildren.some((child) => next.subagents.get(child) === true);
     const failed = item.status === 'failed' || item.status === 'declined';
     if (hasBusyChild && !failed) {
-      const m = new Map(spawnByChildThread);
-      for (const child of children) m.set(child, mapped.spawn);
-      spawnByChildThread = m;
-      if (!shown) {
+      spawnByChildThread = bound.spawnByChildThread;
+      childrenBySpawn = bound.childrenBySpawn;
+      spawnByItemId = new Map(spawnByItemId).set(item.id, mapped.spawn);
+      if (!shown || spawnMetadataChanged(prevSpawn, mapped.spawn)) {
         outputs.push({ _tag: 'SpawnUpserted', spawn: mapped.spawn });
       }
     } else {
-      outputs.push({
-        _tag: 'SpawnUpserted',
-        spawn: {
-          ...mapped.spawn,
-          status: failed ? 'failed' : 'completed',
-          endedAt: Date.now(),
-        },
-      });
+      const nextSpawnByChild = new Map(spawnByChildThread);
+      for (const child of bound.allChildren) nextSpawnByChild.delete(child);
+      spawnByChildThread = nextSpawnByChild;
+      const nextChildrenBySpawn = new Map(childrenBySpawn);
+      nextChildrenBySpawn.delete(mapped.spawn.id);
+      childrenBySpawn = nextChildrenBySpawn;
+      const nextFailedSpawns = new Set(failedSpawns);
+      const childFailed = nextFailedSpawns.delete(mapped.spawn.id);
+      failedSpawns = nextFailedSpawns;
+      const settledSpawn: SpawnRecord =
+        prevSpawn !== undefined && prevSpawn.status !== 'running'
+          ? {
+              ...mapped.spawn,
+              status:
+                prevSpawn.status === 'failed' || failed || childFailed
+                  ? 'failed'
+                  : prevSpawn.status,
+              endedAt: prevSpawn.endedAt ?? Date.now(),
+            }
+          : {
+              ...mapped.spawn,
+              status: failed || childFailed ? 'failed' : 'completed',
+              endedAt: Date.now(),
+            };
+      spawnByItemId = new Map(spawnByItemId).set(item.id, settledSpawn);
+      if (
+        prevSpawn === undefined ||
+        prevSpawn.status === 'running' ||
+        spawnMetadataChanged(prevSpawn, settledSpawn)
+      ) {
+        outputs.push({
+          _tag: 'SpawnUpserted',
+          spawn: settledSpawn,
+        });
+      }
     }
   }
   outputs.push(entry(toolResult(item, parent)));
   return [
-    { ...next, openCalls, subagentOrdinalByTurn, spawnKeyByItemId, spawnByChildThread },
+    {
+      ...next,
+      openCalls,
+      subagentOrdinalByTurn,
+      spawnKeyByItemId,
+      spawnByItemId,
+      spawnByChildThread,
+      childrenBySpawn,
+      failedSpawns,
+    },
     outputs,
   ];
 };
-
-const setSubagent = (state: TurnState, threadId: string, busy: boolean): TurnState => ({
-  ...state,
-  subagents: new Map(state.subagents).set(threadId, busy),
-});
 
 const onFrame = (state: TurnState, frame: Frame): Step => {
   const main = 'threadId' in frame && frame.threadId === state.mainThreadId;
@@ -219,27 +420,11 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
           ],
         ];
       }
-      {
-        const nextState = setSubagent(state, frame.threadId, false);
-        const childSpawn = nextState.spawnByChildThread.get(frame.threadId);
-        if (!childSpawn) return [nextState, []];
-        const spawnByChildThread = new Map(nextState.spawnByChildThread);
-        spawnByChildThread.delete(frame.threadId);
-        const failed = frame.status === 'failed' || frame.status === 'interrupted';
-        return [
-          { ...nextState, spawnByChildThread },
-          [
-            {
-              _tag: 'SpawnUpserted',
-              spawn: {
-                ...childSpawn,
-                status: failed ? 'failed' : 'completed',
-                endedAt: Date.now(),
-              },
-            },
-          ],
-        ];
-      }
+      return settleChildThread(
+        state,
+        frame.threadId,
+        frame.status === 'failed' || frame.status === 'interrupted',
+      );
     case 'ThreadStatus':
       return main
         ? [{ ...state, mainIdle: frame.status === 'idle' || frame.status === 'systemError' }, []]
@@ -322,7 +507,7 @@ const endStretch = (frame: Frame, [state, outputs]: Step): Step => {
     frame._tag === 'TurnCompleted' ||
     outputs.some((output) => output._tag === 'Entry' && output.entry._tag !== 'thinking');
   if (!boundary) return [state, outputs];
-  const thinking = new Set(state.thinking);
+  const thinking = new Map(state.thinking);
   thinking.delete(frame.threadId);
   return [{ ...state, thinking }, outputs];
 };
