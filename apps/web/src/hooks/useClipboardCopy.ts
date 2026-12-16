@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { createClipboardCopy, type ClipboardCopyState } from './clipboard-copy.js';
+import {
+  createClipboardCopy,
+  type ClipboardCopy,
+  type ClipboardCopyState,
+} from './clipboard-copy.js';
 
 /**
  * The one copy-with-confirmation mechanism. Every URL affordance uses it, so the
@@ -17,25 +21,33 @@ export function useClipboardCopy(onSettled?: (state: 'copied' | 'failed') => voi
   const [state, setState] = useState<ClipboardCopyState>('idle');
   const settledRef = useRef(onSettled);
   settledRef.current = onSettled;
+  const controllerRef = useRef<ClipboardCopy | null>(null);
 
-  const controller = useMemo(
-    () =>
-      createClipboardCopy({
-        writeText:
-          typeof navigator !== 'undefined' && navigator.clipboard
-            ? (text) => navigator.clipboard.writeText(text)
-            : null,
-        onState: setState,
-        onSettled: (settledState) => settledRef.current?.(settledState),
-        setTimer: (run, ms) => setTimeout(run, ms),
-        clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      }),
-    [],
-  );
+  // Owned by the effect so React StrictMode's mount → cleanup → remount cycle creates a fresh
+  // controller instead of reusing a disposed one, and nothing survives a real unmount.
+  useEffect(() => {
+    const controller = createClipboardCopy({
+      writeText:
+        typeof navigator !== 'undefined' && navigator.clipboard
+          ? (text) => navigator.clipboard.writeText(text)
+          : null,
+      onState: setState,
+      onSettled: (settledState) => settledRef.current?.(settledState),
+      setTimer: (run, ms) => setTimeout(run, ms),
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    });
+    controllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+    };
+  }, []);
 
-  // Nothing survives the component: the pending reset is cleared and any late
-  // settlement is dropped before it can write state into an unmounted tree.
-  useEffect(() => () => controller.dispose(), [controller]);
+  const copy = useCallback((text: string) => {
+    controllerRef.current?.copy(text);
+  }, []);
 
-  return { state, copy: controller.copy };
+  return { state, copy };
 }
