@@ -33,7 +33,11 @@ export const claudeSdkDriver: SdkDriver = {
           executable,
           environment: claudeWorkerEnvironment(context.environment),
           initialSettings: context.initialSettings,
+          lastUsedSettings: context.lastUsedSettings,
           onQuotaObserved: context.onQuotaObserved,
+          ...(context.rewindStatePath === undefined
+            ? {}
+            : { rewindStatePath: context.rewindStatePath }),
           ...(sessionId === undefined ? {} : { sessionId }),
         });
       }),

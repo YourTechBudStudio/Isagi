@@ -16,6 +16,7 @@ import type {
   ChecklistStepStateWire,
   ChecklistStepWire,
   DynamicWorkflowStateWire,
+  GuiRewindRefusalReason,
   HarnessCapabilitiesWire,
   InteractionResponseWire,
   LiveSdkEntryWire,
@@ -27,9 +28,12 @@ import type {
   PendingInteractionWire,
   PlanCapabilityWire,
   PlanDocumentWire,
+  PreviewGuiRewindOutput,
   PromptDeliveryModeWire,
   QuestionItemWire,
   QuestionOptionWire,
+  RewindCapabilityWire,
+  RewindFilesPreviewWire,
   SessionContextUsageWire,
   SessionSettingsWire,
   SpawnKindWire,
@@ -44,6 +48,7 @@ import type {
 
 import type { LaunchablePlan, Observe, ObservedSession } from '../../contract.js';
 import type { HarnessAdapterError } from '../../types.js';
+import type { LastUsedSettings } from './last-used-settings.js';
 import type { WorkerSetupError } from './shared.js';
 
 // Single source of truth: alias wire-identical DTOs directly from `@isagi/shared/contracts`
@@ -51,6 +56,10 @@ import type { WorkerSetupError } from './shared.js';
 export type ModelCapability = ModelCapabilityWire;
 export type ApprovalModeCapability = ApprovalModeCapabilityWire;
 export type PlanCapability = PlanCapabilityWire;
+export type RewindCapability = RewindCapabilityWire;
+export type RewindFilesPreview = RewindFilesPreviewWire;
+export type RewindPreview = PreviewGuiRewindOutput;
+export type RewindRefusalReason = GuiRewindRefusalReason;
 export type SessionSettings = SessionSettingsWire;
 export type SessionContextUsage = SessionContextUsageWire;
 export type AttachmentRef = AttachmentRefWire;
@@ -113,6 +122,27 @@ export interface SendSdkPromptReceipt {
   readonly acceptedAt: string;
 }
 
+export class RewindRefusedError extends Data.TaggedError('RewindRefused')<{
+  readonly reason: RewindRefusalReason;
+  readonly diagnostic: string;
+}> {}
+
+export interface RewindSessionInput {
+  readonly targetPromptId: string;
+  readonly revertFiles: boolean;
+}
+
+export interface RewindSourceResult {
+  readonly sessionId: string | null;
+  readonly history: readonly LiveSdkEntry[];
+  readonly spawns: readonly SpawnRecord[];
+  readonly filesReverted: number;
+}
+
+export interface RewindSessionResult {
+  readonly filesReverted: number;
+}
+
 export interface LiveSdkSession {
   readonly executionId: string;
   readonly harness: AgentHarness;
@@ -138,6 +168,12 @@ export interface LiveSdkSession {
     spawnId: string,
     agentId: string,
   ) => Effect.Effect<readonly LiveSdkEntry[], ToolFault>;
+  readonly previewRewind: (
+    targetPromptId: string,
+  ) => Effect.Effect<RewindPreview, RewindRefusedError | ToolFault>;
+  readonly rewind: (
+    input: RewindSessionInput,
+  ) => Effect.Effect<RewindSessionResult, RewindRefusedError | ToolFault>;
   readonly capabilities: Effect.Effect<HarnessCapabilities>;
   readonly skills: Effect.Effect<readonly Skill[], SkillsUnavailable>;
   readonly snapshot: Effect.Effect<LiveSdkSnapshot, ToolFault>;
@@ -228,11 +264,19 @@ export interface LiveSdkSessionSource {
     spawnId: string,
     agentId: string,
   ) => Effect.Effect<readonly LiveSdkEntry[], ToolFault>;
+  readonly previewRewind?: (
+    targetPromptId: string,
+  ) => Effect.Effect<RewindPreview, RewindRefusedError>;
+  readonly rewind?: (
+    input: RewindSessionInput,
+  ) => Effect.Effect<RewindSourceResult, RewindRefusedError | ToolFault>;
 }
 
 export interface SdkSessionContext {
   readonly resume: LaunchablePlan;
   readonly environment: NodeJS.ProcessEnv;
+  /** Optional runtime-owned path for persisting a pending in-place rewind point across restarts. */
+  readonly rewindStatePath?: string | undefined;
   readonly initialSettings?:
     | {
         readonly model?: string | undefined;
@@ -240,6 +284,12 @@ export interface SdkSessionContext {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
+  /**
+   * Last-used GUI settings recorded by Isagi for this harness (present for fresh sessions only).
+   * Drivers compare these by timestamp against their own native config/session state before
+   * falling back to harness defaults.
+   */
+  readonly lastUsedSettings?: LastUsedSettings | undefined;
   readonly onQuotaObserved: (event: {
     readonly harness: AgentHarness;
     readonly rejected: boolean;

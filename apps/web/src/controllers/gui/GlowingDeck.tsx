@@ -428,6 +428,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
                   if (addFiles([...event.clipboardData.files])) event.preventDefault();
                 }}
                 onKeyDown={(event) => {
+                  if (event.defaultPrevented) return;
                   const action = resolveComposerKeyAction({
                     key: event.key,
                     shiftKey: event.shiftKey,

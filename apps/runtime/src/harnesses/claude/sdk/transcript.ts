@@ -16,8 +16,10 @@ import {
   type ToolCategory,
 } from '../../drivers/sdk/index.js';
 import {
+  asString,
   blocksOf,
   blockText,
+  isAsyncAgentLaunchText,
   isRecord,
   settledTaskStatus,
   stringField,
@@ -51,7 +53,12 @@ const assistantEntries = (
   const nowMs = ctx?.nowMs ?? Date.now();
   return blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
     if (block['type'] === 'thinking' || block['type'] === 'redacted_thinking') {
-      return history ? [{ _tag: 'thinking', parentToolUseId, summary: '' }] : [];
+      if (!history && parentToolUseId === null) return [];
+      const summary =
+        parentToolUseId !== null && block['type'] === 'thinking'
+          ? (stringField(block, 'thinking')?.trim() ?? '')
+          : '';
+      return [{ _tag: 'thinking', parentToolUseId, summary }];
     }
     if (block['type'] === 'text') {
       const text = stringField(block, 'text');
@@ -134,7 +141,7 @@ const toolResultEntries = (
   });
 };
 
-const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
+export const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
   const raw = message as unknown as UnknownRecord;
   if (raw['isMeta'] === true || raw['is_meta'] === true || raw['isCompactSummary'] === true) {
     return true;
@@ -144,19 +151,37 @@ const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
   return text.trimStart().startsWith('<task-notification>');
 };
 
+const storedTimestampMs = (message: SessionMessage): number | undefined => {
+  const raw = message as unknown as UnknownRecord;
+  const ts = raw['timestamp'];
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'string' && ts.length > 0) {
+    const parsed = Date.parse(ts);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+};
+
 const storedUserEntries = (
   message: SessionMessage,
   content: unknown,
   parentToolUseId: string | null,
   ctx?: ProjectionContext,
 ): ReadonlyArray<LiveSdkEntry> => {
+  const rawId =
+    typeof message.uuid === 'string' && message.uuid.length > 0 ? message.uuid : undefined;
+  const createdAt = storedTimestampMs(message);
   if (typeof content === 'string') {
+    const isMeta = isMetaUserMessage(message, content);
+    const id = parentToolUseId === null && !isMeta ? rawId : undefined;
     return [
       {
         _tag: 'prompt',
         parentToolUseId,
         text: content,
-        isMeta: isMetaUserMessage(message, content),
+        isMeta,
+        ...(id !== undefined ? { id } : {}),
+        ...(createdAt !== undefined ? { createdAt } : {}),
       },
     ];
   }
@@ -167,6 +192,8 @@ const storedUserEntries = (
       return value === undefined ? [] : [value];
     })
     .join('\n\n');
+  const isMeta = text !== '' ? isMetaUserMessage(message, text) : false;
+  const id = parentToolUseId === null && !isMeta ? rawId : undefined;
   const prompt: ReadonlyArray<LiveSdkEntry> =
     text !== ''
       ? [
@@ -174,7 +201,9 @@ const storedUserEntries = (
             _tag: 'prompt',
             parentToolUseId,
             text,
-            isMeta: isMetaUserMessage(message, text),
+            isMeta,
+            ...(id !== undefined ? { id } : {}),
+            ...(createdAt !== undefined ? { createdAt } : {}),
           },
         ]
       : [];
@@ -400,31 +429,73 @@ export const historyWithSpawns = (
     );
 
   const history = oneThinkingPerStretch(render(mainMessages, null));
-  // Mark completed spawns whose toolResult exists in history
-  const completedToolIds = new Set(
-    history
-      .filter((e): e is Extract<LiveSdkEntry, { _tag: 'toolResult' }> => e._tag === 'toolResult')
-      .map((e) => e.toolUseId),
-  );
+  const toolResultById = new Map<string, string>();
+  for (const e of history) {
+    if (e._tag === 'toolResult') toolResultById.set(e.toolUseId, e.content);
+  }
+  const childMetaFor = (spawnId: string): { readonly model?: string; readonly prompt?: string } => {
+    let model: string | undefined;
+    let prompt: string | undefined;
+    for (const agentId of started.get(spawnId) ?? []) {
+      for (const msg of messagesOf.get(agentId) ?? []) {
+        if (!isRecord(msg.message)) continue;
+        if (model === undefined && msg.type === 'assistant') {
+          model = asString(msg.message['model']);
+        }
+        if (prompt === undefined && msg.type === 'user') {
+          const text = blockText({ content: msg.message['content'] }).trim();
+          if (text.length > 0 && !isMetaUserMessage(msg, text)) {
+            prompt = text;
+          }
+        }
+        if (model !== undefined && prompt !== undefined) return { model, prompt };
+      }
+    }
+    return {
+      ...(model !== undefined ? { model } : {}),
+      ...(prompt !== undefined ? { prompt } : {}),
+    };
+  };
   const settled = settledBackgroundTasks(mainMessages);
   const spawns = collectedSpawns
     .filter((s) => s.kind !== 'workflow') // Workflows are restored with full disk state by restoreClaudeWorkflows
-    .map((s): SpawnRecord => {
+    .map((rawSpawn): SpawnRecord => {
+      let s = rawSpawn;
+      if (s.kind === 'subagent') {
+        const child = childMetaFor(s.id);
+        const resolvedModel = child.model ?? s.model;
+        const resolvedPrompt =
+          s.prompt !== undefined && s.prompt !== null ? s.prompt : child.prompt;
+        if (resolvedModel !== s.model || resolvedPrompt !== s.prompt) {
+          s = {
+            ...s,
+            ...(resolvedModel !== undefined && resolvedModel !== null
+              ? { model: resolvedModel }
+              : {}),
+            ...(resolvedPrompt !== undefined && resolvedPrompt !== null
+              ? { prompt: resolvedPrompt }
+              : {}),
+          };
+        }
+      }
       const final = settled.get(s.id);
       if (final !== undefined && (s.kind === 'shell' || s.kind === 'subagent')) {
         return { ...s, status: final };
       }
       // A background agent or shell's tool result only says it launched. Without a final
       // notification it was still working when its process went away, so it restores as stopped.
-      if (
-        s.kind === 'shell' ||
-        (s.kind === 'subagent' && toolMeta.get(s.id)?.rawInput['run_in_background'] === true)
-      ) {
+      const rawInput = toolMeta.get(s.id)?.rawInput;
+      const resultText = toolResultById.get(s.id);
+      const isAsyncSubagent =
+        s.kind === 'subagent' &&
+        (rawInput?.['run_in_background'] === true ||
+          (rawInput?.['run_in_background'] !== false &&
+            resultText !== undefined &&
+            isAsyncAgentLaunchText(resultText)));
+      if (s.kind === 'shell' || isAsyncSubagent) {
         return { ...s, status: 'stopped' };
       }
-      return s.status === 'running' && completedToolIds.has(s.id)
-        ? { ...s, status: 'completed' }
-        : s;
+      return s.status === 'running' && toolResultById.has(s.id) ? { ...s, status: 'completed' } : s;
     });
 
   return { history, spawns, tasks };

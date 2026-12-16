@@ -13,7 +13,9 @@ import {
   type GuiModifier,
   type InteractionResponseWire,
   type LiveSdkObservationWire,
+  type PreviewGuiRewindInput,
   type ResumeGuiSessionInput,
+  type RewindGuiSessionInput,
   type SendGuiMessageInput,
   type UpdateGuiSettingsInput,
 } from '@isagi/shared/contracts';
@@ -108,6 +110,12 @@ export const sendGuiPrompt = (agentSessionId: number, input: SendGuiMessageInput
 
 export const interruptGui = (agentSessionId: number) =>
   RuntimeApi.use((api) => Effect.uninterruptible(api.interruptGuiSession(agentSessionId)));
+
+export const previewGuiRewind = (agentSessionId: number, input: PreviewGuiRewindInput) =>
+  RuntimeApi.use((api) => api.previewGuiRewind(agentSessionId, input));
+
+export const rewindGui = (agentSessionId: number, input: RewindGuiSessionInput) =>
+  RuntimeApi.use((api) => Effect.uninterruptible(api.rewindGuiSession(agentSessionId, input)));
 
 export const respondGui = (
   agentSessionId: number,

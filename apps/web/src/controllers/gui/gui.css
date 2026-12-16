@@ -74,6 +74,7 @@
   gap: 18px;
 }
 .gui-pane .measure > .user-band:not(:first-child),
+.gui-pane .measure > .transcript-row-slot:not(:first-child) > .user-band-wrap,
 .gui-pane .measure > .band-pending:not(:first-child) {
   margin-top: 8px;
 }
@@ -3297,6 +3298,7 @@
   gap: 2px;
   position: absolute;
   top: 12px;
+  /* Width and right inset are mirrored by `overviewFitWidth` in pane-layout.ts. */
   right: 14px;
   z-index: 22;
   width: 236px;
@@ -3648,20 +3650,20 @@
 .gui-pane .pane-split.resizing .side-panel {
   transition: none;
 }
-.gui-pane[data-narrow='true'] .pane-split .split-resizer {
+.gui-pane[data-side-overlay='true'] .pane-split .split-resizer {
   display: none;
 }
 
-.gui-pane[data-narrow='true'] .pane-split .side-scrim {
+.gui-pane[data-side-overlay='true'] .pane-split .side-scrim {
   display: block;
 }
 
-.gui-pane[data-narrow='true'] .pane-split[data-side='open'] .side-scrim {
+.gui-pane[data-side-overlay='true'] .pane-split[data-side='open'] .side-scrim {
   opacity: 1;
   pointer-events: auto;
 }
 
-.gui-pane[data-narrow='true'] .pane-split .side-panel {
+.gui-pane[data-side-overlay='true'] .pane-split .side-panel {
   position: absolute;
   top: 0;
   right: 0;
@@ -3674,7 +3676,7 @@
   transition: transform var(--duration-surface) var(--ease-expo);
 }
 
-.gui-pane[data-narrow='true'] .pane-split[data-side='open'] .side-panel {
+.gui-pane[data-side-overlay='true'] .pane-split[data-side='open'] .side-panel {
   transform: translateX(0);
 }
 .gui-pane .side-main {
@@ -3693,6 +3695,11 @@
   border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
 }
 
+.gui-pane .side-head .g-dot {
+  flex: none;
+  line-height: 1;
+}
+
 .gui-pane .side-head-title {
   font-family: var(--font-display);
   font-size: 13px;
@@ -3708,6 +3715,23 @@
   color: var(--color-fg-subtle);
   margin-left: auto;
   white-space: nowrap;
+}
+
+.gui-pane .side-head-live {
+  color: var(--color-working);
+}
+
+.gui-pane .side-meta-bar {
+  flex: none;
+  padding: 5px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 2.5%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gui-pane .side-close {
@@ -4823,6 +4847,29 @@
   flex-direction: column;
   gap: 16px;
 }
+.gui-pane .side-prompt {
+  margin: 0;
+}
+.gui-pane .side-prompt-text.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.gui-pane .side-prompt-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 0 0;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  transition: color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .side-prompt-toggle:hover {
+  color: var(--color-fg);
+}
 .gui-pane .side-artifact-path {
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -4863,6 +4910,9 @@
 .gui-pane .ov-state-dot[data-state='queued'] {
   background: var(--color-line);
   opacity: 0.5;
+}
+.gui-pane .ov-state-dot[data-state='stopped'] {
+  background: var(--color-idle);
 }
 .gui-pane .ov-state-dot[data-state='failed'] {
   background: var(--color-error);
@@ -4913,4 +4963,316 @@
 }
 .gui-pane .wf-drill-head span[data-state='completed'] {
   color: var(--color-green);
+}
+
+/* ── Message hover meta rows (timestamp + icon-only ghost actions) ── */
+.gui-pane .user-band-wrap,
+.gui-pane .reply-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.gui-pane .msg-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  height: 18px;
+  margin-top: 2px;
+  padding-right: 2px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--color-fg-subtle);
+  opacity: 0;
+  transition: opacity var(--duration-micro) var(--ease-expo);
+  user-select: none;
+}
+
+.gui-pane .user-band-wrap:hover .msg-meta,
+.gui-pane .user-band-wrap:focus-within .msg-meta,
+.gui-pane .reply-wrap:hover .msg-meta,
+.gui-pane .reply-wrap:focus-within .msg-meta {
+  opacity: 1;
+}
+
+.gui-pane .user-band-wrap.is-rewind-target .msg-meta {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gui-pane .msg-time {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.005em;
+}
+
+.gui-pane .msg-meta-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.gui-pane .ghost-icon-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-fg-subtle);
+  cursor: pointer;
+  transition:
+    color var(--duration-micro) var(--ease-expo),
+    background-color var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .ghost-icon-btn:hover:not(:disabled) {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+
+.gui-pane .ghost-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.gui-pane .ghost-icon-btn.copied,
+.gui-pane .code-copy-btn[data-copied='true'] {
+  color: var(--color-green);
+}
+
+.gui-pane .ghost-icon-btn svg {
+  width: 13.5px;
+  height: 13.5px;
+  display: block;
+}
+
+.gui-pane .md .code-head {
+  align-items: center;
+  padding: 4px 8px 4px 12px;
+}
+
+.gui-pane .code-copy-btn {
+  opacity: 0.5;
+}
+
+.gui-pane .md .code-block:hover .code-copy-btn,
+.gui-pane .code-copy-btn:focus-visible,
+.gui-pane .code-copy-btn[data-copied='true'] {
+  opacity: 1;
+}
+
+.gui-pane .code-copy-btn .code-check-icon {
+  display: none;
+}
+
+.gui-pane .code-copy-btn[data-copied='true'] .code-copy-icon {
+  display: none;
+}
+
+.gui-pane .code-copy-btn[data-copied='true'] .code-check-icon {
+  display: inline-flex;
+}
+
+/* ── Rewind cut preview & docked stepped-stack RewindStrip ── */
+.gui-pane .rewind-cut-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 -6px 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-blue);
+}
+
+.gui-pane .rewind-cut-line::before,
+.gui-pane .rewind-cut-line::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-blue) 36%, transparent);
+}
+
+.gui-pane .rewind-cut-line::before {
+  flex: 0 0 14px;
+}
+
+.gui-pane .user-band.user-band-rewind-target {
+  opacity: 1;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--color-blue) 70%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 10%, var(--color-terminal-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-blue) 16%, transparent);
+}
+
+.gui-pane .transcript-row-slot {
+  display: contents;
+}
+
+.gui-pane .transcript-row-slot.transcript-discard-preview {
+  display: block;
+  opacity: 0.32;
+  transition: opacity var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .rewind-strip {
+  position: relative;
+  z-index: 2;
+  width: calc(100% - 28px);
+  margin: 0 auto -1px;
+  border-radius: 9px 9px 0 0;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--color-elevated) 84%, var(--color-terminal-surface));
+  overflow: hidden;
+  animation: chat-strip-dock 320ms var(--ease-expo) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .rewind-strip {
+    animation: none;
+  }
+}
+
+.gui-pane .rewind-strip-inner {
+  padding: 10px 14px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.gui-pane .rewind-top-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.gui-pane .rewind-headline {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--color-fg);
+}
+
+.gui-pane .rewind-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-blue);
+  flex: none;
+  letter-spacing: 0.02em;
+}
+
+.gui-pane .rewind-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  flex: none;
+  white-space: nowrap;
+}
+
+.gui-pane .rewind-bottom-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.gui-pane .rewind-detail {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.gui-pane .rewind-diff-stat {
+  display: inline-flex;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.gui-pane .rewind-diff-stat .add {
+  color: var(--color-green);
+}
+
+.gui-pane .rewind-diff-stat .del {
+  color: var(--color-error);
+}
+
+.gui-pane .rewind-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.gui-pane .rewind-strip-btn {
+  appearance: none;
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 6.5px;
+  border: 1px solid color-mix(in srgb, var(--color-blue) 42%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 15%, transparent);
+  color: var(--color-blue);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+  transition: all var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .rewind-strip-btn:hover:not(:disabled) {
+  background: var(--color-blue);
+  color: var(--color-on-accent);
+}
+
+.gui-pane .rewind-strip-btn.danger {
+  border-color: color-mix(in srgb, var(--color-error) 42%, transparent);
+  background: color-mix(in srgb, var(--color-error) 10%, transparent);
+  color: var(--color-error);
+}
+
+.gui-pane .rewind-strip-btn.danger:hover:not(:disabled) {
+  background: var(--color-error);
+  border-color: var(--color-error);
+  color: var(--color-on-accent);
+}
+
+.gui-pane .rewind-strip-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-fg-muted);
+  padding: 0 9px;
+}
+
+.gui-pane .rewind-strip-btn.ghost:hover:not(:disabled) {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+
+.gui-pane .rewind-strip-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.gui-pane .rewind-strip-error {
+  padding: 6px 14px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--color-error) 22%, transparent);
+  background: color-mix(in srgb, var(--color-error) 8%, transparent);
+  color: var(--color-error);
+  font-family: var(--font-mono);
+  font-size: 11px;
 }

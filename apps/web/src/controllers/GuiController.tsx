@@ -43,9 +43,11 @@ import {
 } from './gui/live-sweep.js';
 import { MarkdownLinkMenu, type MarkdownLinkMenuHandle } from './gui/MarkdownLinkMenu.js';
 import { OverviewPopover } from './gui/OverviewPopover.js';
+import { clampInlineSidebarWidth, guiPaneLayout } from './gui/pane-layout.js';
 import { PlanReader } from './gui/PlanReader.js';
 import { PlanStrip } from './gui/PlanStrip.js';
 import { ResumeSessionPopover } from './gui/ResumeSessionPopover.js';
+import { RewindStrip } from './gui/RewindStrip.js';
 import { RightSidebar } from './gui/RightSidebar.js';
 import { buildModeOption, focusPaneKeyboardHome } from './gui/shelf-model.js';
 import { useSidebarResize } from './gui/sidebar-resize.js';
@@ -54,15 +56,13 @@ import { TodoStrip } from './gui/TodoStrip.js';
 import { TranscriptStream } from './gui/TranscriptStream.js';
 import { useEmptyStageMotion } from './gui/useEmptyStageMotion.js';
 import { useGuiActivity } from './gui/useGuiActivity.js';
+import { useGuiRewind } from './gui/useGuiRewind.js';
 import { useGuiSession } from './gui/useGuiSession.js';
 import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
 
 export type GuiAgentSession = AgentSessionMetadata & {
   readonly interaction: Extract<AgentSessionMetadata['interaction'], { readonly mode: 'gui' }>;
 };
-
-/** At or below this width the pane takes its narrow layout (stacked composer and sidebar sheet). */
-const narrowPaneWidth = 540;
 
 function useLiveSweep(agentSessionId: number, chat: ChatState): number {
   const session = chat.session;
@@ -80,18 +80,24 @@ function useLiveSweep(agentSessionId: number, chat: ChatState): number {
   return next.sweep;
 }
 
-function useNarrow(element: React.RefObject<HTMLElement | null>): boolean {
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
+function usePaneWidth(element: React.RefObject<HTMLElement | null>): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
     const node = element.current;
-    if (!node || typeof ResizeObserver === 'undefined') return;
+    if (!node) return;
+    const update = (next: number) => {
+      const rounded = Math.round(next);
+      setWidth((current) => (current === rounded ? current : rounded));
+    };
+    update(node.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setNarrow(entry.contentRect.width <= narrowPaneWidth);
+      if (entry) update(entry.contentRect.width);
     });
     observer.observe(node);
     return () => observer.disconnect();
   }, [element]);
-  return narrow;
+  return width;
 }
 
 /** Keeps the transcript pinned to the bottom while new content arrives, unless the user scrolled up. */
@@ -223,7 +229,8 @@ export function GuiController({
     fault: interaction.fault,
   });
   const splitRef = useRef<HTMLDivElement>(null);
-  const narrow = useNarrow(splitRef);
+  const paneWidth = usePaneWidth(splitRef);
+  const layout = guiPaneLayout(paneWidth);
   const { scroll, onScroll } = useStickToBottom(session.chat.revision, session.outbox.length);
   const sweep = useLiveSweep(agentSession.id, session.chat);
   const [screenError, setScreenError] = useState<string | null>(null);
@@ -253,17 +260,33 @@ export function GuiController({
     session.respond,
   );
   const activity = useGuiActivity({
-    agentSessionId: agentSession.id,
     answer,
     chatSession,
-    narrow,
+    narrow: layout.narrow,
+    overviewFits: layout.overviewFits,
     focused,
     paneRef: shellRef,
     onInterrupt: session.interrupt,
   });
+  const rewind = useGuiRewind({
+    agentSessionId: agentSession.id,
+    executionId: interaction.executionId,
+    chatSession,
+    transcript,
+    focused,
+    paneRef: shellRef,
+    blockedByOverlay:
+      resumeOpen ||
+      activity.overviewOpen ||
+      activity.reader.open ||
+      chatSession?.activeInteraction !== null,
+    onRestoreDraft: session.updateDraft,
+    onFocusComposer: activity.focusComposer,
+  });
   const focusShell = usePaneClickFocus(shellRef, { skip: activity.reader.open });
   usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
   const sidebar = useSidebarResize(splitRef);
+  const sidebarWidth = clampInlineSidebarWidth(sidebar.width, paneWidth);
   const linkMenuRef = useRef<MarkdownLinkMenuHandle>(null);
   const onLinkContextMenuCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     linkMenuRef.current?.openFromEvent(event);
@@ -324,7 +347,7 @@ export function GuiController({
       ? chatSession.approvedPlan
       : null;
   const deckStrip =
-    chatSession !== null && (approvedPlan !== null || shownChecklist !== null) ? (
+    chatSession !== null && (approvedPlan !== null || shownChecklist !== null || rewind.active) ? (
       <div className="deck-strip-stack">
         {approvedPlan !== null ? (
           <PlanStrip
@@ -334,17 +357,35 @@ export function GuiController({
             modeLabel={buildModeOption(chatSession.capabilities, approvedPlan.buildMode).label}
             version={approvedPlan.version}
             session={chatSession}
-            tiered={shownChecklist !== null}
+            tiered={shownChecklist !== null || rewind.active}
             onOpen={activity.openApprovedPlan}
           />
         ) : null}
         {shownChecklist !== null ? <TodoStrip steps={shownChecklist} /> : null}
+        {rewind.active ? (
+          <RewindStrip
+            harnessName={harnessName}
+            supportsFiles={rewind.supportsFiles}
+            turnIndex={rewind.targetIndex}
+            totalTurns={rewind.totalTargets}
+            discardedTurns={rewind.discardedTurns}
+            previewLoading={rewind.previewLoading}
+            filesStatus={rewind.filesStatus}
+            filesPreview={rewind.filesPreview}
+            pending={rewind.pending}
+            error={rewind.error}
+            onCancel={rewind.cancel}
+            onRewindConversation={() => rewind.confirm(false)}
+            onRewindWithCode={() => rewind.confirm(true)}
+          />
+        ) : null}
       </div>
     ) : null;
 
   const rootData = {
     'data-verbosity': verbosity,
-    'data-narrow': narrow ? 'true' : 'false',
+    'data-narrow': layout.narrow ? 'true' : 'false',
+    'data-side-overlay': layout.sidebarOverlay ? 'true' : 'false',
     'data-state': attention === 'working' || attention === 'waiting' ? attention : 'idle',
   } as const;
 
@@ -421,6 +462,7 @@ export function GuiController({
                   open={activity.overviewOpen}
                   spawns={chatSession.spawns}
                   activeId={activity.activeSpawn?.id ?? null}
+                  models={chatSession.capabilities.models}
                   onToggle={activity.setOverviewOpen}
                   onOpenSpawn={activity.openSpawn}
                 />
@@ -441,10 +483,14 @@ export function GuiController({
                       harnessName={harnessName}
                       outbox={session.outbox}
                       onKeepAsDraft={session.keepAsDraft}
+                      canRewind={rewind.supported}
+                      rewindTargetPromptId={rewind.targetPromptId}
+                      onRewindSelect={rewind.openAt}
                       renderSpawn={(spawnId) => (
                         <SpawnRow
                           spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}
                           selected={activity.activeSpawn?.id === spawnId}
+                          models={chatSession.capabilities.models}
                           onOpen={activity.openSpawn}
                         />
                       )}
@@ -566,7 +612,7 @@ export function GuiController({
               session={chatSession}
               harness={agentSession.harness}
               harnessName={harnessName}
-              width={sidebar.width}
+              width={sidebarWidth}
               resize={sidebar.handlers}
               onClose={activity.closeSpawn}
               messageSpawn={session.messageSpawn}

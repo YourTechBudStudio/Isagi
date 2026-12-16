@@ -7,6 +7,7 @@ import type { SpawnRecordWire } from '@isagi/shared/contracts';
 
 import { foldObservation, initialChatState } from '../../lib/chat/reducer.js';
 import { snapshot, text } from '../../lib/chat/test-support.js';
+import { OverviewPopover } from './OverviewPopover.js';
 import { PlanShelf } from './PlanShelf.js';
 import { PlanStrip } from './PlanStrip.js';
 import { RightSidebar, type RightSidebarProps } from './RightSidebar.js';
@@ -124,6 +125,78 @@ describe('RightSidebar', () => {
     assert.match(html, /aria-hidden="true"/);
     assert.doesNotMatch(html, /side-main/);
   });
+
+  test('sub-agent header shows color status dot, live accent, metadata strip, and collapsible prompt', () => {
+    const longPrompt =
+      'Inspect every driver in the runtime and compare how subagent tool calls, model capabilities, reasoning efforts, and thinking state transitions are folded across snapshots and live events so nothing diverges between main chat and the sidebar.';
+    const html = renderSidebar({
+      spawn: spawn({
+        model: 'opus',
+        effort: 'high',
+        subtitle: 'Explore',
+        prompt: longPrompt,
+      }),
+    });
+    assert.match(html, /class="g-dot run"[^>]*aria-label="running"/);
+    assert.match(html, /class="side-head-live">live</);
+    assert.match(html, /class="side-meta-bar"[^>]*>Opus · high · Explore</);
+    assert.match(html, /class="user-band side-prompt"/);
+    assert.match(html, /class="side-prompt-text clamped"/);
+    assert.match(html, /show full prompt/);
+  });
+
+  test('sub-agent sidebar does not duplicate initial prompt when thread already starts with a user entry', () => {
+    const chat = foldObservation(
+      initialChatState,
+      snapshot({
+        history: [
+          {
+            _tag: 'prompt',
+            parentToolUseId: 'task-1',
+            text: 'Already in thread',
+            isMeta: false,
+          },
+        ],
+      }),
+    );
+    assert.ok(chat.session);
+    const html = renderSidebar({
+      chat,
+      session: chat.session,
+      spawn: spawn({ prompt: 'Already in thread' }),
+    });
+    assert.doesNotMatch(html, /side-prompt/);
+    assert.match(html, /Already in thread/);
+  });
+
+  test('sub-agent sidebar uses ThinkingLine driven by threadThinkingStartedAt', () => {
+    let chat = foldObservation(initialChatState, snapshot({ busy: true }));
+    chat = foldObservation(chat, {
+      _tag: 'Entry',
+      entry: {
+        _tag: 'thinking',
+        parentToolUseId: 'task-1',
+        summary: 'checking',
+        startedAt: 1_500,
+      },
+    });
+    assert.ok(chat.session);
+    const live = renderSidebar({
+      chat,
+      session: chat.session,
+      spawn: spawn({ status: 'running' }),
+    });
+    assert.match(live, /class="think-slot "/);
+    assert.match(live, /Thinking…/);
+
+    const done = renderSidebar({
+      chat,
+      session: chat.session,
+      spawn: spawn({ status: 'completed' }),
+    });
+    assert.match(done, /class="think-slot collapsed"/);
+    assert.match(done, /class="g-dot ok"[^>]*aria-label="done"/);
+  });
 });
 
 describe('WorkflowVisualizer', () => {
@@ -224,6 +297,124 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
     );
     assert.match(html, /<strong>done<\/strong><span>· 12s<\/span>/);
     assert.doesNotMatch(html, /ov-state-dot run|running/);
+  });
+
+  test('sub-agent SpawnRow shows model and effort without redundant running or done text', () => {
+    const models = [
+      {
+        id: 'gemini-4-neon',
+        displayName: 'Gemini 4 Neon',
+        supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+        supportsImages: true,
+      },
+    ];
+    const running = renderToStaticMarkup(
+      <SpawnRow
+        spawn={spawn({
+          status: 'running',
+          model: 'gemini-4-neon',
+          effort: 'medium',
+          subtitle: 'self',
+        })}
+        models={models}
+        selected={false}
+        onOpen={() => undefined}
+      />,
+    );
+    assert.match(running, /class="g-dot run"[^>]*aria-label="running"/);
+    assert.match(
+      running,
+      /class="spawn-status" title="Gemini 4 Neon · medium">Gemini 4 Neon · medium</,
+    );
+
+    const completed = renderToStaticMarkup(
+      <SpawnRow
+        spawn={spawn({
+          status: 'completed',
+          model: 'gemini-4-neon',
+          effort: 'medium',
+          subtitle: 'self',
+        })}
+        models={models}
+        selected={false}
+        onOpen={() => undefined}
+      />,
+    );
+    assert.match(completed, /class="g-dot ok"[^>]*aria-label="done"/);
+    assert.match(
+      completed,
+      /class="spawn-status" title="Gemini 4 Neon · medium">Gemini 4 Neon · medium</,
+    );
+
+    const failed = renderToStaticMarkup(
+      <SpawnRow
+        spawn={spawn({
+          status: 'failed',
+          model: 'gemini-4-neon',
+          effort: 'medium',
+        })}
+        models={models}
+        selected={false}
+        onOpen={() => undefined}
+      />,
+    );
+    assert.match(failed, /class="g-dot err"[^>]*aria-label="failed"/);
+    assert.match(
+      failed,
+      /class="spawn-status" title="failed · Gemini 4 Neon · medium">failed · Gemini 4 Neon · medium</,
+    );
+
+    const noMeta = renderToStaticMarkup(
+      <SpawnRow
+        spawn={spawn({
+          status: 'running',
+          subtitle: null,
+          model: null,
+          effort: null,
+        })}
+        selected={false}
+        onOpen={() => undefined}
+      />,
+    );
+    assert.match(noMeta, /class="spawn-status" title="running">running</);
+
+    const stoppedSpawn = spawn({
+      status: 'stopped',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      endedAt: 2_000,
+    });
+    const stoppedRow = renderToStaticMarkup(
+      <SpawnRow spawn={stoppedSpawn} models={models} selected={false} onOpen={() => undefined} />,
+    );
+    assert.match(stoppedRow, /class="g-dot"[^>]*aria-label="stopped"/);
+    assert.match(stoppedRow, /stopped · Gemini 4 Neon · medium/);
+
+    const overviewStopped = renderToStaticMarkup(
+      <OverviewPopover
+        open
+        spawns={[stoppedSpawn]}
+        models={models}
+        activeId={null}
+        onToggle={() => undefined}
+        onOpenSpawn={() => undefined}
+      />,
+    );
+    assert.match(
+      overviewStopped,
+      /class="ov-state-dot " data-state="stopped" role="img" aria-label="stopped"/,
+    );
+
+    const emptyChat = foldObservation(initialChatState, snapshot({ history: [] }));
+    const runningEmptySidebar = renderSidebar({
+      spawn: spawn({ id: 'empty-sub', status: 'running', prompt: null, entries: [] }),
+      chat: emptyChat,
+      session: emptyChat.session!,
+    });
+    assert.match(runningEmptySidebar, /class="think-slot\s*"/);
+    assert.doesNotMatch(runningEmptySidebar, /think-slot collapsed/);
+    assert.match(runningEmptySidebar, /Thinking…/);
   });
 
   test('a script-only workflow row shows no agent count', () => {

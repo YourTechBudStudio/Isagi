@@ -520,6 +520,41 @@ export function readClaudeLatestConversation(input: {
 }
 
 /**
+ * Returns the UUID of the last user/assistant message in the active branch of a Claude native
+ * transcript, or `undefined` if the transcript cannot be found or has no message UUIDs.
+ * Used by the terminal driver to self-invalidate a persisted rewind point once new turns land.
+ */
+export function readClaudeTranscriptLeafUuid(input: {
+  readonly agentSessionId: number;
+  readonly cwd: string;
+  readonly harnessSessionId: string;
+  readonly claudeDirectory?: string | undefined;
+}): Effect.Effect<string | undefined> {
+  return Effect.gen(function* () {
+    const direct = yield* readClaudeEntriesFromPaths({
+      agentSessionId: input.agentSessionId,
+      paths: directNativeTranscriptPaths(input),
+      missingIsExpected: true,
+    });
+    const transcript = direct.foundReadable
+      ? direct
+      : yield* readClaudeEntriesFromPaths({
+          agentSessionId: input.agentSessionId,
+          paths: yield* discoverNativeTranscriptPaths(input),
+          missingIsExpected: true,
+        });
+    if (!transcript.foundReadable) return undefined;
+    for (let i = transcript.entries.length - 1; i >= 0; i -= 1) {
+      const entry = transcript.entries[i]!;
+      if (entry.type !== 'user' && entry.type !== 'assistant') continue;
+      const uuid = stableUuid(entry);
+      if (uuid !== null) return uuid;
+    }
+    return undefined;
+  });
+}
+
+/**
  * The latest `Stop` reply, when no prompt was submitted after it and it left no background task running: a `Stop`
  * with live background work is progress, not the turn's answer (the turn stays open until that work exits).
  */

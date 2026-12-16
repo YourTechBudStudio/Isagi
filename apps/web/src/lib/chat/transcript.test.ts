@@ -13,6 +13,7 @@ import {
   formatDuration,
   isChatEmpty,
   presentCategories,
+  threadActivity,
   threadItems,
   transcriptActivity,
   transcriptItems,
@@ -103,6 +104,7 @@ describe('transcriptItems', () => {
       key: 'streaming',
       text: 'Here',
       streaming: true,
+      createdAt: null,
     });
   });
 
@@ -331,4 +333,72 @@ test('formatDuration', () => {
   assert.equal(formatDuration(3_140), '3.1s');
   assert.equal(formatDuration(42_000), '42s');
   assert.equal(formatDuration(125_000), '2m 05s');
+});
+
+test('skill tool category orders between explore and write', () => {
+  const state = fold(
+    snapshot({
+      history: [
+        prompt('go', 'p1'),
+        toolCall('c', 'cmd'),
+        toolResult('c'),
+        toolCall('w', 'write'),
+        toolResult('w'),
+        toolCall('s', 'skill'),
+        toolResult('s'),
+        toolCall('e', 'explore'),
+        toolResult('e'),
+      ],
+    }),
+  );
+  const [group] = groups(state);
+  assert.ok(group);
+  assert.deepEqual(group.counts, { explore: 1, skill: 1, write: 1, cmd: 1 });
+  assert.deepEqual(presentCategories(group), ['explore', 'skill', 'write', 'cmd']);
+});
+
+test('threadActivity derives sub-agent thinking and running tools identically to main thread', () => {
+  const state = fold(snapshot({ busy: true }), {
+    _tag: 'Entry',
+    entry: { _tag: 'thinking', parentToolUseId: 'sub-1', summary: 'working', startedAt: 420 },
+  });
+  assert.ok(state.session);
+  const items = threadItems(state, 'sub-1', true);
+  assert.deepEqual(threadActivity(state.session, 'sub-1', items, true), {
+    kind: 'thinking',
+    since: 420,
+  });
+  assert.equal(threadActivity(state.session, 'sub-1', items, false), null);
+  assert.equal(transcriptActivity(state.session, transcriptItems(state)), null);
+
+  // Sub-thread running tool followed by a reply (non-last tool group) surfaces tool activity,
+  // and sub-threads never surface the main-thread backgroundTasks banner.
+  const withToolAndBg = fold(
+    snapshot({
+      busy: true,
+      backgroundTasks: 2,
+      history: [
+        {
+          _tag: 'toolCall',
+          parentToolUseId: 'sub-1',
+          toolUseId: 't-sub',
+          name: 'Bash',
+          input: '{"command":"pnpm test"}',
+          truncated: false,
+          category: 'cmd',
+          summary: 'pnpm test',
+        },
+        { _tag: 'text', parentToolUseId: 'sub-1', text: 'Working on it.' },
+      ],
+    }),
+  );
+  assert.ok(withToolAndBg.session);
+  const subItems = threadItems(withToolAndBg, 'sub-1', true);
+  assert.deepEqual(threadActivity(withToolAndBg.session, 'sub-1', subItems, true), {
+    kind: 'tool',
+    summary: 'pnpm test',
+  });
+  const idleSub = fold(snapshot({ busy: true, backgroundTasks: 2 }));
+  assert.ok(idleSub.session);
+  assert.equal(threadActivity(idleSub.session, 'sub-1', [], true), null);
 });

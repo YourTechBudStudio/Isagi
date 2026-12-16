@@ -26,7 +26,7 @@ import {
 } from './reducer.js';
 
 /** The odometer's categories, always in workflow order. */
-export const toolCategoryOrder: readonly ToolCategoryWire[] = ['explore', 'write', 'cmd'];
+export const toolCategoryOrder: readonly ToolCategoryWire[] = ['explore', 'skill', 'write', 'cmd'];
 
 /** The conveyor shows the newest three rows of a running group. */
 export const conveyorRows = 3;
@@ -70,11 +70,13 @@ export type TranscriptItem =
   | {
       readonly kind: 'user';
       readonly key: string;
+      readonly promptId: string | null;
       readonly text: string;
       readonly skills: readonly string[];
       readonly attachments: readonly AttachmentRefWire[];
       readonly delivery: PromptDeliveryModeWire | null;
       readonly skippedPrompt: boolean;
+      readonly createdAt: number | null;
     }
   | ToolRunGroupItem
   | {
@@ -88,6 +90,7 @@ export type TranscriptItem =
       readonly key: string;
       readonly text: string;
       readonly streaming: boolean;
+      readonly createdAt: number | null;
     }
   | { readonly kind: 'status'; readonly key: string; readonly text: string }
   | {
@@ -244,11 +247,13 @@ function buildItems({
         items.push({
           kind: 'user',
           key: entry.id ?? key,
+          promptId: entry.id ?? null,
           text: entry.text,
           skills: skillNames(entry.modifiers),
           attachments: entry.attachments ?? [],
           delivery: entry.delivery ?? null,
           skippedPrompt: entry.skippedPrompt === true,
+          createdAt: entry.createdAt ?? null,
         });
         return;
       case 'toolCall': {
@@ -300,7 +305,13 @@ function buildItems({
       case 'text':
         if (entry.text.trim().length === 0) return;
         closeGroup(true);
-        items.push({ kind: 'reply', key, text: entry.text, streaming: false });
+        items.push({
+          kind: 'reply',
+          key,
+          text: entry.text,
+          streaming: false,
+          createdAt: entry.createdAt ?? null,
+        });
         return;
       case 'checklist':
         // Main-thread checklists dock onto the composer (`activeChecklist`) instead of repeating
@@ -339,7 +350,13 @@ function buildItems({
   closeGroup(!busy || streaming !== null);
   pushExtras(history.length);
   if (streaming !== null) {
-    items.push({ kind: 'reply', key: 'streaming', text: streaming, streaming: true });
+    items.push({
+      kind: 'reply',
+      key: 'streaming',
+      text: streaming,
+      streaming: true,
+      createdAt: null,
+    });
   }
   // Extras anchored past the end (never, once clamped) still render rather than vanish.
   for (const [anchor, anchored] of extrasByAnchor) {
@@ -350,7 +367,7 @@ function buildItems({
 }
 
 function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupItem {
-  const counts: Record<ToolCategoryWire, number> = { explore: 0, write: 0, cmd: 0 };
+  const counts: Record<ToolCategoryWire, number> = { explore: 0, skill: 0, write: 0, cmd: 0 };
   let errorCount = 0;
   let startedAt: number | null = null;
   let finishedAt: number | null = null;
@@ -380,34 +397,44 @@ function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupIte
 }
 
 export type TranscriptActivity =
-  | { readonly kind: 'thinking'; readonly since: number }
+  | { readonly kind: 'thinking'; readonly since: number | null }
   | { readonly kind: 'background'; readonly title: string | null; readonly count: number }
   | { readonly kind: 'tool'; readonly summary: string };
 
 /**
- * What the bottom status line of a busy transcript should report, derived once from session state
- * and the rendered items: explicit thinking (only when a thinking event arrived with nothing after
- * it), running background work, or a still-running command sitting above a later reply.
+ * What the bottom status line of a busy thread (main transcript or sub-agent sidebar) should
+ * report, derived once from session state and the rendered items: explicit thinking (only when a
+ * thinking event arrived with nothing after it), running background work (main thread only), or a
+ * still-running command sitting above a later reply.
  */
-export function transcriptActivity(
+export function threadActivity(
   session: ChatSession,
+  parentToolUseId: string | null,
   items: readonly TranscriptItem[],
+  running: boolean,
 ): TranscriptActivity | null {
-  if (!session.busy || session.activeInteraction !== null) return null;
-  if (session.thinkingStartedAt !== null) {
-    return { kind: 'thinking', since: session.thinkingStartedAt };
+  if (!running) return null;
+  if (parentToolUseId === null && session.activeInteraction !== null) return null;
+  const thinkingStartedAt =
+    parentToolUseId === null
+      ? session.thinkingStartedAt
+      : (session.threadThinkingStartedAt[parentToolUseId] ?? null);
+  if (thinkingStartedAt !== null) {
+    return { kind: 'thinking', since: thinkingStartedAt };
   }
   const last = items.at(-1);
   if (last?.kind === 'reply' && last.streaming) return null;
 
-  const runningSpawns = session.spawns.filter((spawn) => spawn.status === 'running');
-  const backgroundCount = Math.max(runningSpawns.length, session.backgroundTasks);
-  if (backgroundCount > 0) {
-    return {
-      kind: 'background',
-      title: runningSpawns.length === 1 ? runningSpawns[0]!.title : null,
-      count: backgroundCount,
-    };
+  if (parentToolUseId === null) {
+    const runningSpawns = session.spawns.filter((spawn) => spawn.status === 'running');
+    const backgroundCount = Math.max(runningSpawns.length, session.backgroundTasks);
+    if (backgroundCount > 0) {
+      return {
+        kind: 'background',
+        title: runningSpawns.length === 1 ? runningSpawns[0]!.title : null,
+        count: backgroundCount,
+      };
+    }
   }
 
   let lastUserIndex = -1;
@@ -424,6 +451,16 @@ export function transcriptActivity(
     }
   }
   return null;
+}
+
+/**
+ * What the bottom status line of the main transcript should report.
+ */
+export function transcriptActivity(
+  session: ChatSession,
+  items: readonly TranscriptItem[],
+): TranscriptActivity | null {
+  return threadActivity(session, null, items, session.busy);
 }
 
 /** The categories a group's odometer shows: those with calls, in workflow order. */

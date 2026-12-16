@@ -52,12 +52,18 @@ export const planCapabilitySchema = Schema.Struct({
   applies: Schema.Literals(['now', 'next-turn']),
 });
 
+export const rewindCapabilitySchema = Schema.Struct({
+  conversation: Schema.Boolean,
+  files: Schema.Boolean,
+});
+
 export const harnessCapabilitiesSchema = Schema.Struct({
   harness: agentHarnessSchema,
   protocolLabel: Schema.String,
   models: Schema.Array(modelCapabilitySchema),
   approvalModes: Schema.Array(approvalModeCapabilitySchema),
   plan: planCapabilitySchema,
+  rewind: Schema.optional(rewindCapabilitySchema),
   supportsSteer: Schema.Boolean,
   supportsInterrupt: Schema.Boolean,
   supportsImages: Schema.Boolean,
@@ -95,7 +101,7 @@ export const attachmentRefSchema = Schema.Struct({
 });
 
 export const promptDeliveryModeSchema = Schema.Literals(['send', 'steer', 'queue']);
-export const toolCategorySchema = Schema.Literals(['explore', 'write', 'cmd']);
+export const toolCategorySchema = Schema.Literals(['explore', 'skill', 'write', 'cmd']);
 
 export const toolResultDetailSchema = Schema.Union([
   Schema.Struct({
@@ -274,6 +280,9 @@ export const spawnRecordSchema = Schema.Struct({
   canStop: Schema.Boolean,
   outputTail: Schema.optional(Schema.String),
   artifactPath: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.NullOr(Schema.String)),
+  effort: Schema.optional(Schema.NullOr(Schema.String)),
+  prompt: Schema.optional(Schema.NullOr(Schema.String)),
   entries: Schema.optional(Schema.Array(liveSdkEntrySchema)),
   workflow: Schema.optional(dynamicWorkflowStateSchema),
 });
@@ -420,6 +429,7 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   sessionCostUsd: Schema.NullOr(Schema.Number),
   cacheHitRate: Schema.NullOr(Schema.Number),
   thinkingStartedAt: Schema.NullOr(Schema.Number),
+  threadThinkingStartedAt: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   approvedPlan: Schema.NullOr(approvedPlanSchema),
   markers: Schema.Array(transcriptMarkerSchema),
 });
@@ -604,6 +614,44 @@ export const resumeGuiSessionInputSchema = Schema.Struct({
 
 export const resumeGuiSessionOutputSchema = openGuiSessionOutputSchema;
 
+export const guiRewindRefusalReasonSchema = Schema.Literals([
+  'unsupported',
+  'files_unsupported',
+  'busy',
+  'invalid_target',
+  'legacy_history',
+  'ephemeral_session',
+  'files_failed',
+  'provider_failed',
+]);
+
+export const rewindFilesPreviewSchema = Schema.Struct({
+  count: nonNegativeInteger,
+  insertions: nonNegativeInteger,
+  deletions: nonNegativeInteger,
+});
+
+export const previewGuiRewindInputSchema = Schema.Struct({
+  targetPromptId: nonEmptyString,
+});
+
+export const previewGuiRewindOutputSchema = Schema.Struct({
+  canRewind: Schema.Boolean,
+  filesStatus: Schema.Literals(['checked', 'unknown', 'unsupported']),
+  files: Schema.NullOr(rewindFilesPreviewSchema),
+});
+
+export const rewindGuiSessionInputSchema = Schema.Struct({
+  targetPromptId: nonEmptyString,
+  revertFiles: Schema.Boolean,
+  executionId: Schema.NullOr(Schema.String),
+});
+
+export const rewindGuiSessionOutputSchema = Schema.Struct({
+  rewoundAt: Schema.String,
+  filesReverted: nonNegativeInteger,
+});
+
 export type GuiAttachmentMimeType = typeof guiAttachmentMimeTypeSchema.Type;
 export type GuiModifier = typeof guiModifierSchema.Type;
 export type GuiSkill = typeof guiSkillSchema.Type;
@@ -612,6 +660,7 @@ export type ApprovalModeTone = typeof approvalModeToneSchema.Type;
 export type ApprovalModeApplies = typeof approvalModeAppliesSchema.Type;
 export type ApprovalModeCapabilityWire = typeof approvalModeCapabilitySchema.Type;
 export type PlanCapabilityWire = typeof planCapabilitySchema.Type;
+export type RewindCapabilityWire = typeof rewindCapabilitySchema.Type;
 export type HarnessCapabilitiesWire = typeof harnessCapabilitiesSchema.Type;
 export type SessionSettingsWire = typeof sessionSettingsSchema.Type;
 export type SessionContextUsageWire = typeof sessionContextUsageSchema.Type;
@@ -665,3 +714,9 @@ export type ResumableGuiSessionWire = typeof resumableGuiSessionSchema.Type;
 export type ListResumableGuiSessionsOutput = typeof listResumableGuiSessionsOutputSchema.Type;
 export type ResumeGuiSessionInput = typeof resumeGuiSessionInputSchema.Type;
 export type ResumeGuiSessionOutput = typeof resumeGuiSessionOutputSchema.Type;
+export type GuiRewindRefusalReason = typeof guiRewindRefusalReasonSchema.Type;
+export type RewindFilesPreviewWire = typeof rewindFilesPreviewSchema.Type;
+export type PreviewGuiRewindInput = typeof previewGuiRewindInputSchema.Type;
+export type PreviewGuiRewindOutput = typeof previewGuiRewindOutputSchema.Type;
+export type RewindGuiSessionInput = typeof rewindGuiSessionInputSchema.Type;
+export type RewindGuiSessionOutput = typeof rewindGuiSessionOutputSchema.Type;

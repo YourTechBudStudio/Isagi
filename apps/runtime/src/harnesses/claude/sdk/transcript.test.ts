@@ -55,17 +55,21 @@ const prompt = (
   value: string,
   parentToolUseId: string | null = null,
   isMeta = false,
+  id = 'u',
+  createdAt?: number,
 ): WorkerEntry => ({
   _tag: 'prompt',
   parentToolUseId,
   text: value,
   isMeta,
+  ...(parentToolUseId === null && !isMeta ? { id } : {}),
+  ...(createdAt !== undefined ? { createdAt } : {}),
 });
 
-const thinking = (parentToolUseId: string | null = null): TranscriptEntry => ({
+const thinking = (parentToolUseId: string | null = null, summary = ''): TranscriptEntry => ({
   _tag: 'thinking',
   parentToolUseId,
-  summary: '',
+  summary,
 });
 
 /** A stored message recorded at `minute` past an arbitrary hour, as the SDK's readers pass it. */
@@ -137,6 +141,27 @@ describe('frame entries', () => {
     assert.deepEqual(
       frameEntries(assistant([text('Found it.')], { parent: 'call_9' }), undefined),
       [line('Found it.', 'call_9')],
+    );
+  });
+
+  it('preserves live subagent thinking blocks with trimmed summary while dropping main-thread thinking', () => {
+    assert.deepEqual(
+      frameEntries(
+        assistant(
+          [
+            { type: 'thinking', thinking: '  Checking routes first.  ' },
+            { type: 'redacted_thinking', data: 'x' },
+            text('Done.'),
+          ],
+          { parent: 'call_sub' },
+        ),
+        undefined,
+      ),
+      [
+        thinking('call_sub', 'Checking routes first.'),
+        thinking('call_sub', ''),
+        line('Done.', 'call_sub'),
+      ],
     );
   });
 
@@ -239,7 +264,7 @@ describe('history entries', () => {
         thinking(),
         call('call_agent', 'Agent', '{}'),
         prompt('Explore.', 'call_agent'),
-        thinking('call_agent'),
+        thinking('call_agent', 'Hm.'),
         line('Explored.', 'call_agent'),
         // Its call ended the earlier stretch; the subagent's entries in between are not its own.
         thinking(),
@@ -406,9 +431,9 @@ describe('history entries', () => {
       ],
     };
     const expected = [
-      prompt('Start again.'),
+      prompt('Start again.', null, false, 'u', 1795169400000),
       call('call_retry', 'Agent', '{"prompt":"Explore."}'),
-      prompt('Explore.', 'call_retry'),
+      prompt('Explore.', 'call_retry', false, 'u', 1795169460000),
       line('New.', 'call_retry'),
     ];
     // The SDK's listing order decides nothing.
@@ -520,7 +545,7 @@ describe('history entries', () => {
     );
     assert.deepEqual(entries, [
       call('call_a', 'Agent', '{"prompt":"Explore."}'),
-      prompt('Explore.', 'call_a'),
+      prompt('Explore.', 'call_a', false, 'u', 1795169400000),
       answer('call_a', 'agentId: kept'),
     ]);
   });
@@ -659,5 +684,59 @@ describe('restored background task status', () => {
       'ag-done': 'completed',
       'ag-lost': 'stopped',
     });
+  });
+
+  it('restores omitted run_in_background async Agent as stopped and enriches model and prompt from child messages', () => {
+    const mainMessages: SessionMessage[] = [
+      stored('user', 'Audit the repo.'),
+      stored('assistant', [
+        toolUse('ag-omitted-bg', 'Agent', {
+          description: 'Audit dependencies',
+          model: 'haiku',
+        }),
+        toolUse('ag-fg-done', 'Agent', {
+          description: 'Quick check',
+          run_in_background: false,
+          prompt: 'Check README',
+        }),
+      ]),
+      stored('user', [
+        toolResult(
+          'ag-omitted-bg',
+          'Async agent launched successfully.\nagentId: sub-bg\noutput_file: /tmp/sub.output',
+        ),
+        toolResult('ag-fg-done', 'README looks good.'),
+      ]),
+    ];
+
+    const subAssistantWithModel: SessionMessage = {
+      ...stored('assistant', [text('Still scanning.')], 'ag-omitted-bg'),
+      message: {
+        role: 'assistant',
+        model: 'claude-haiku-4-5-20251001',
+        content: [text('Still scanning.')],
+      },
+    } as SessionMessage;
+
+    const { spawns } = historyWithSpawns(mainMessages, [
+      {
+        agentId: 'sub-bg',
+        messages: [
+          stored('user', 'Scan package.json for outdated deps', 'ag-omitted-bg'),
+          subAssistantWithModel,
+        ],
+      },
+    ]);
+
+    const bgSpawn = spawns.find((s) => s.id === 'ag-omitted-bg');
+    assert.ok(bgSpawn);
+    assert.equal(bgSpawn.status, 'stopped');
+    assert.equal(bgSpawn.model, 'claude-haiku-4-5-20251001');
+    assert.equal(bgSpawn.prompt, 'Scan package.json for outdated deps');
+
+    const fgSpawn = spawns.find((s) => s.id === 'ag-fg-done');
+    assert.ok(fgSpawn);
+    assert.equal(fgSpawn.status, 'completed');
+    assert.equal(fgSpawn.prompt, 'Check README');
   });
 });

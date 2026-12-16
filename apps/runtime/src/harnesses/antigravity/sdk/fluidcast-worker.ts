@@ -15,12 +15,14 @@ import { Deferred, Effect, FiberHandle, Queue, Scope, Semaphore, Stream, type Ca
 
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
   commandRejectionEvents,
   WorkerSetupError,
   type DriverCapabilities,
   type InteractionResponse,
+  type LastUsedSettings,
   type LiveSdkEntry,
   type LiveSdkSessionSource,
   type LiveSdkSourceCommand,
@@ -67,6 +69,7 @@ import {
 import {
   childStepsToEntries,
   initialChildSteps,
+  latestTranscriptModel,
   replayToHistory,
   replayToSpawns,
   subagentAnchor,
@@ -89,6 +92,11 @@ import {
   mapAgyElicitationRequest,
   mapAgyPermissionRequest,
 } from './interactions.js';
+import {
+  readAntigravityNativeLastUsed,
+  resolveAntigravityStartupSettings,
+  type AntigravityNativeLastUsed,
+} from './last-used.js';
 import { makeAntigravityConnectionManager } from './relaunch.js';
 
 export {
@@ -113,6 +121,7 @@ export interface AntigravityWorkerOptions {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
+  readonly lastUsedSettings?: LastUsedSettings | undefined;
   readonly onQuotaObserved?:
     | ((event: {
         readonly harness: 'antigravity';
@@ -128,6 +137,7 @@ export interface AntigravityWorkerOptions {
     | undefined;
   readonly listModelsTsv?: (() => Effect.Effect<string, unknown>) | undefined;
   readonly timing?: TurnTiming | undefined;
+  readonly readNativeLastUsed?: (() => AntigravityNativeLastUsed) | undefined;
 }
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
@@ -200,6 +210,7 @@ export const antigravityWorkerSource = (
     let initialSubagentCursor: ReadonlyMap<string, number> = new Map();
     let initialAnnouncedSubagents: ReadonlySet<string> = new Set();
     let initialChildStepsMap: ReadonlyMap<string, ChildStepsState> = new Map();
+    let initialSubagentModels: ReadonlyMap<string, string> = new Map();
     let initialDormantSubagents: ReadonlyMap<string, number> = new Map();
     let resolvedCwd = options.cwd;
     if (options.sessionId !== undefined) {
@@ -227,6 +238,7 @@ export const antigravityWorkerSource = (
           });
           const subagentCursor = subagentStepCursor(subagents);
           const childStepsMap = new Map<string, ChildStepsState>();
+          const subagentModels = new Map<string, string>();
           const dormant = new Map<string, number>();
           for (const sub of subagents) {
             // Only the pending-call state (`waiting`) is kept; entries are discarded, so the anchor is unused.
@@ -235,17 +247,33 @@ export const antigravityWorkerSource = (
               parentToolUseId: subagentAnchor(sub, options.sessionId!).parentToolUseId,
             });
             childStepsMap.set(sub.conversationId, childState);
+            const transcriptModel = latestTranscriptModel(sub.steps);
+            if (transcriptModel !== null) {
+              subagentModels.set(sub.conversationId, transcriptModel);
+            }
             if (!sub.finished) {
               dormant.set(sub.conversationId, subagentCursor.get(sub.conversationId) ?? -1);
             }
           }
+          const loadedConfig = loaded.session.configOptions
+            ? extractAgyConfigCapabilities(loaded.session.configOptions)
+            : null;
+          const attachParentSettings = {
+            model: loadedConfig?.currentModel ?? options.initialSettings?.model ?? null,
+            effort: loadedConfig?.currentEffort ?? options.initialSettings?.effort ?? null,
+          };
           return {
             cwd,
             entries,
-            spawns: replayToSpawns(loaded.replay),
+            spawns: replayToSpawns(loaded.replay, Date.now(), {
+              rootSessionId: options.sessionId!,
+              subagents,
+              parentSettings: attachParentSettings,
+            }),
             subagentCursor,
             announcedSubagents: new Set(subagents.map((sub) => sub.conversationId)),
             childStepsMap,
+            subagentModels,
             dormant,
           };
         }),
@@ -262,6 +290,7 @@ export const antigravityWorkerSource = (
       initialSubagentCursor = attached.subagentCursor;
       initialAnnouncedSubagents = attached.announcedSubagents;
       initialChildStepsMap = attached.childStepsMap;
+      initialSubagentModels = attached.subagentModels;
       initialDormantSubagents = attached.dormant;
     }
 
@@ -332,6 +361,7 @@ export const antigravityWorkerSource = (
       models: [],
       approvalModes: buildAntigravityApprovalModes(),
       plan: { supported: true, applies: 'now' },
+      rewind: { conversation: false, files: false },
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
@@ -631,7 +661,45 @@ export const antigravityWorkerSource = (
         }
       }
 
-      if (settings.model === null && capabilities.models.length > 0) {
+      if (options.sessionId === undefined) {
+        const nativeLastUsed = yield* Effect.try(() =>
+          options.readNativeLastUsed
+            ? options.readNativeLastUsed()
+            : readAntigravityNativeLastUsed({
+                environment: env,
+                ...(options.brainRoot !== undefined ? { homeDir: options.brainRoot } : {}),
+              }),
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logDebug('Failed to read Antigravity native last-used settings').pipe(
+              Effect.annotateLogs({ cause: describeOperationalCause(error) }),
+              Effect.as<AntigravityNativeLastUsed>({}),
+            ),
+          ),
+        );
+        const resolved = resolveAntigravityStartupSettings({
+          isagiLastUsed: options.lastUsedSettings,
+          nativeLastUsed,
+          models: capabilities.models,
+          approvalModes: capabilities.approvalModes,
+          acpDefaultModel: settings.model,
+          acpDefaultEffort: settings.effort,
+          acpDefaultApprovalMode: settings.effectiveApprovalMode,
+          fixedModel: options.initialSettings?.model ?? null,
+          fixedEffort: options.initialSettings?.effort ?? null,
+          fixedApprovalMode: options.initialSettings?.approvalMode ?? null,
+        });
+        settings = {
+          ...settings,
+          model: resolved.model,
+          effort: resolved.effort,
+          approvalMode: resolved.approvalMode,
+          effectiveApprovalMode: resolved.effectiveApprovalMode,
+        };
+        if (resolved.approvalMode !== null) {
+          heldApprovalMode = resolved.approvalMode;
+        }
+      } else if (settings.model === null && capabilities.models.length > 0) {
         settings = {
           ...settings,
           model: capabilities.models[0]!.id,
@@ -1129,6 +1197,9 @@ export const antigravityWorkerSource = (
             dormantSubagents: initialDormantSubagents,
             announced: initialAnnouncedSubagents,
             childSteps: initialChildStepsMap,
+            initialSpawns,
+            subagentModels: initialSubagentModels,
+            parentSettings: { model: settings.model, effort: settings.effort },
             staleWake,
             settled: options.sessionId !== undefined,
           });
@@ -1223,6 +1294,15 @@ export const antigravityWorkerSource = (
           yield* Stream.fromQueue(turnInputs).pipe(
             Stream.runForEach((turnInput) =>
               Effect.gen(function* () {
+                if (
+                  trackerState.parentSettings.model !== settings.model ||
+                  trackerState.parentSettings.effort !== settings.effort
+                ) {
+                  trackerState = {
+                    ...trackerState,
+                    parentSettings: { model: settings.model, effort: settings.effort },
+                  };
+                }
                 const [nextState, outputs] = stepTurn(trackerState, turnInput);
                 trackerState = nextState;
 

@@ -171,6 +171,68 @@ export function registerGuiRoutes(
     }),
   );
 
+  registerApiEndpoint(fastify, runtime, guiEndpoints.previewRewind, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      return yield* hosted.previewRewind(request.body.targetPromptId).pipe(
+        Effect.catchTag('RewindRefused', (error) =>
+          request.reject({
+            code: 'gui_rewind_refused',
+            status: 409,
+            message: error.diagnostic,
+            data: { reason: error.reason },
+          }),
+        ),
+        Effect.catchTag('ToolFault', (fault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Previewing rewind failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.rewind, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      if (request.body.executionId !== null && request.body.executionId !== hosted.executionId) {
+        return yield* request.reject({
+          code: 'agent_interaction_changed',
+          status: 409,
+          message: 'Agent session execution changed before rewind.',
+        });
+      }
+      const result = yield* hosted
+        .rewind({
+          targetPromptId: request.body.targetPromptId,
+          revertFiles: request.body.revertFiles,
+        })
+        .pipe(
+          Effect.catchTag('RewindRefused', (error) =>
+            request.reject({
+              code: 'gui_rewind_refused',
+              status: 409,
+              message: error.diagnostic,
+              data: { reason: error.reason },
+            }),
+          ),
+          Effect.catchTag('ToolFault', (fault) =>
+            request.reject({
+              code: 'gui_action_failed',
+              status: 500,
+              message: `Rewinding GUI session failed: ${fault.reason}.`,
+            }),
+          ),
+        );
+      return {
+        rewoundAt: yield* nowIso,
+        filesReverted: result.filesReverted,
+      };
+    }),
+  );
+
   registerApiEndpoint(fastify, runtime, guiEndpoints.respond, (request) =>
     Effect.gen(function* () {
       const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);

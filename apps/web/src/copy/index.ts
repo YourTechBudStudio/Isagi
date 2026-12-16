@@ -38,6 +38,8 @@ export {
   chatCopy,
   chatEmptyPrompt,
   chatEmptyPrompts,
+  chatMessageActionsCopy,
+  chatRewindCopy,
   chatScreenCopy,
   activityCopy,
   chatToggleCopy,

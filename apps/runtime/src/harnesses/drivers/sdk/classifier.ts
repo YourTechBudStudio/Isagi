@@ -2,10 +2,10 @@
  * Shared deterministic tool classifier and spawn interceptor for all SDK drivers.
  *
  * Stage 1: Spawn interception (workflows, subagents, background shells, named markdown artifacts).
- * Stage 2: Normal tool categorization in fixed workflow order (`explore` -> `write` -> `cmd`).
+ * Stage 2: Best-effort tool categorization (`explore` -> `skill` -> `write` -> `cmd`).
  * Stage 3: Typed `ToolResultDetail` extraction (`diff` | `command` | `output`).
  */
-import { basename } from 'node:path';
+import { basename, dirname } from 'node:path';
 
 import type {
   DynamicWorkflowState,
@@ -14,12 +14,24 @@ import type {
   ToolResultDetail,
 } from './contract.js';
 
+export interface SubagentSpawnMeta {
+  readonly title?: string | null | undefined;
+  readonly subtitle?: string | null | undefined;
+  readonly model?: string | null | undefined;
+  readonly effort?: string | null | undefined;
+  readonly prompt?: string | null | undefined;
+  readonly canReply?: boolean | undefined;
+  readonly canStop?: boolean | undefined;
+}
+
 export interface ClassifyToolCallInput {
   readonly toolUseId: string;
   readonly name: string;
   readonly rawInput?: Record<string, unknown> | null | undefined;
   readonly inputText?: string | undefined;
   readonly kindHint?: string | null | undefined;
+  readonly categoryHint?: ToolCategory | null | undefined;
+  readonly subagentMeta?: SubagentSpawnMeta | undefined;
   readonly parentToolUseId: string | null;
   readonly startedAt: number;
 }
@@ -32,37 +44,65 @@ export interface ClassifiedToolCall {
   readonly interceptedOnly: boolean;
 }
 
-const EXPLORE_TOOLS = new Set([
-  'Read',
-  'Glob',
-  'Grep',
-  'LS',
-  'Find',
-  'WebSearch',
-  'WebFetch',
-  'read_file',
-  'list_dir',
-  'find_by_name',
-  'grep_search',
-  'search_web',
-  'ViewImage',
+const SKILL_MD_RE = /skill\.md/i;
+const WRITE_TOKENS = new Set(['edit', 'write', 'patch', 'replace', 'notebook']);
+const MUTATING_CMD_TOKENS = new Set([
+  'update',
+  'set',
+  'delete',
+  'remove',
+  'create',
+  'send',
+  'post',
+  'submit',
+  'put',
+  'kill',
+  'stop',
+  'run',
+  'exec',
+  'execute',
+  'apply',
+  'publish',
+  'deploy',
 ]);
-
-/**
- * Tools that ask the user rather than act. The question itself is an interaction; its row is information gathering,
- * so it counts with `explore`, never as a command, and its summary is the first question.
- */
-const QUESTION_TOOLS = new Set(['AskUserQuestion']);
-
-const WRITE_TOOLS = new Set([
-  'Edit',
-  'Write',
-  'MultiEdit',
-  'NotebookEdit',
-  'edit_file',
-  'write_file',
-  'replace_file_content',
+const EXPLORE_TOKENS = new Set([
+  'read',
+  'glob',
+  'grep',
+  'search',
+  'find',
+  'list',
+  'ls',
+  'fetch',
+  'web',
+  'view',
+  'inspect',
+  'question',
 ]);
+const SKILL_TARGET_FIELDS = [
+  'file_path',
+  'Path',
+  'path',
+  'TargetFile',
+  'command',
+  'CommandLine',
+  'cmd',
+] as const;
+
+export interface ClassifyToolCategoryOptions {
+  readonly kindHint?: string | null | undefined;
+  readonly categoryHint?: ToolCategory | null | undefined;
+  readonly input?: Record<string, unknown> | null | undefined;
+}
+
+function tokenizeToolName(name: string): readonly string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^a-zA-Z0-9]+/)
+    .filter((token) => token.length > 0)
+    .map((token) => token.toLowerCase());
+}
 
 const ARTIFACT_PATH_PATTERNS = [
   /(?:^|\/)scratch\/.+\.md$/i,
@@ -103,17 +143,73 @@ function isNamedMarkdownArtifact(filePath: string): boolean {
   return ARTIFACT_PATH_PATTERNS.some((pattern) => pattern.test(filePath));
 }
 
-export function classifyToolCategory(name: string, kindHint?: string | null): ToolCategory {
+function mentionsSkillDoc(input: Record<string, unknown>): boolean {
+  for (const key of SKILL_TARGET_FIELDS) {
+    const val = input[key];
+    if (typeof val === 'string' && SKILL_MD_RE.test(val)) return true;
+  }
+  return false;
+}
+
+function summarizeSkillTarget(name: string, input: Record<string, unknown>): string {
+  const direct = stringField(input, 'skill', 'Skill', 'name');
+  if (direct) return direct;
+  const path = stringField(input, 'file_path', 'Path', 'path', 'TargetFile');
+  if (path) {
+    const parent = basename(dirname(path));
+    return parent && parent !== '.' && parent !== '/'
+      ? `${parent}/${basename(path)}`
+      : basename(path);
+  }
+  const cmd = stringField(input, 'command', 'CommandLine', 'cmd');
+  if (cmd) {
+    const match = cmd.match(/([^\s"'`]*skill\.md)/i);
+    if (match?.[1]) {
+      const parent = basename(dirname(match[1]));
+      return parent && parent !== '.' && parent !== '/'
+        ? `${parent}/${basename(match[1])}`
+        : basename(match[1]);
+    }
+  }
+  return name;
+}
+
+export function classifyToolCategory(
+  name: string,
+  options: ClassifyToolCategoryOptions = {},
+): ToolCategory {
+  const tokens = tokenizeToolName(name);
+  const isWriteName = !tokens.includes('todo') && tokens.some((token) => WRITE_TOKENS.has(token));
+
+  // Explicit write signals always win so edits to SKILL.md (or files mentioning SKILL.md)
+  // keep their diff details and named-markdown artifact interception.
   if (
-    kindHint === 'read' ||
-    kindHint === 'search' ||
-    EXPLORE_TOOLS.has(name) ||
-    QUESTION_TOOLS.has(name)
+    options.categoryHint === 'write' ||
+    options.kindHint === 'edit' ||
+    options.kindHint === 'write' ||
+    isWriteName
   ) {
+    return 'write';
+  }
+
+  if (
+    tokens.some((token) => token === 'skill' || token === 'skills') ||
+    mentionsSkillDoc(options.input ?? {})
+  ) {
+    return 'skill';
+  }
+
+  if (options.categoryHint) {
+    return options.categoryHint;
+  }
+  if (options.kindHint === 'read' || options.kindHint === 'search') {
     return 'explore';
   }
-  if (kindHint === 'edit' || kindHint === 'write' || WRITE_TOOLS.has(name)) {
-    return 'write';
+  if (tokens.some((token) => MUTATING_CMD_TOKENS.has(token))) {
+    return 'cmd';
+  }
+  if (tokens.some((token) => EXPLORE_TOKENS.has(token))) {
+    return 'explore';
   }
   return 'cmd';
 }
@@ -123,7 +219,11 @@ export function summarizeToolCall(
   category: ToolCategory,
   input: Record<string, unknown>,
 ): string {
-  if (QUESTION_TOOLS.has(name)) {
+  if (category === 'skill') {
+    const target = summarizeSkillTarget(name, input);
+    return target.length > 96 ? `${target.slice(0, 93)}...` : target;
+  }
+  if (tokenizeToolName(name).includes('question')) {
     const questions = Array.isArray(input['questions']) ? input['questions'] : [];
     const first: unknown = questions[0];
     const question =
@@ -230,7 +330,15 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
   }
 
   if (call.name === 'Agent' || call.name === 'Task') {
-    const title = stringField(input, 'description', 'name', 'subagent_type') ?? 'Sub-agent';
+    const meta = call.subagentMeta;
+    const title =
+      meta?.title ?? stringField(input, 'description', 'name', 'subagent_type') ?? 'Sub-agent';
+    const subtitle =
+      meta?.subtitle !== undefined ? meta.subtitle : stringField(input, 'subagent_type');
+    const model = meta?.model !== undefined ? meta.model : stringField(input, 'model');
+    const effort =
+      meta?.effort !== undefined ? meta.effort : stringField(input, 'effort', 'reasoningEffort');
+    const prompt = meta?.prompt !== undefined ? meta.prompt : stringField(input, 'prompt');
     return {
       category: 'cmd',
       summary: title,
@@ -239,13 +347,16 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         id: call.toolUseId,
         kind: 'subagent',
         title,
-        subtitle: stringField(input, 'subagent_type', 'model'),
+        subtitle,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
         startedAt: call.startedAt,
         endedAt: null,
-        canReply: false,
-        canStop: true,
+        canReply: meta?.canReply ?? false,
+        canStop: meta?.canStop ?? true,
+        ...(model !== null ? { model } : {}),
+        ...(effort !== null ? { effort } : {}),
+        ...(prompt !== null ? { prompt } : {}),
         entries: [],
       },
     };
@@ -257,8 +368,21 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     call.name === 'invoke_subagent' ||
     call.name === 'swarm'
   ) {
+    const meta = call.subagentMeta;
     const title =
-      stringField(input, 'Role', 'role', 'description', 'name', 'TypeName') ?? 'Sub-agent';
+      meta?.title ??
+      stringField(input, 'Role', 'role', 'description', 'name', 'agentPath', 'TypeName') ??
+      'Sub-agent';
+    const subtitle =
+      meta?.subtitle !== undefined
+        ? meta.subtitle
+        : stringField(input, 'TypeName', 'agentPath', 'role');
+    const rawModel = meta?.model !== undefined ? meta.model : stringField(input, 'model', 'Model');
+    const model = rawModel === 'inherit' ? null : rawModel;
+    const effort =
+      meta?.effort !== undefined ? meta.effort : stringField(input, 'reasoningEffort', 'effort');
+    const prompt =
+      meta?.prompt !== undefined ? meta.prompt : stringField(input, 'prompt', 'Prompt', 'brief');
     return {
       category: 'cmd',
       summary: title,
@@ -267,13 +391,16 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         id: call.toolUseId,
         kind: 'subagent',
         title,
-        subtitle: stringField(input, 'TypeName', 'model'),
+        subtitle,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
         startedAt: call.startedAt,
         endedAt: null,
-        canReply: false,
-        canStop: false,
+        canReply: meta?.canReply ?? false,
+        canStop: meta?.canStop ?? false,
+        ...(model !== null ? { model } : {}),
+        ...(effort !== null ? { effort } : {}),
+        ...(prompt !== null ? { prompt } : {}),
         entries: [],
       },
     };
@@ -323,8 +450,12 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     };
   }
 
-  // Stage 2: Normal tool classification (`explore` -> `write` -> `cmd`)
-  const category = classifyToolCategory(call.name, call.kindHint);
+  // Stage 2: Best-effort tool classification (`explore` -> `skill` -> `write` -> `cmd`)
+  const category = classifyToolCategory(call.name, {
+    kindHint: call.kindHint,
+    categoryHint: call.categoryHint,
+    input,
+  });
   const summary = summarizeToolCall(call.name, category, input);
 
   // Named markdown artifact produces BOTH a normal write row AND an artifact SpawnRecord
@@ -376,11 +507,26 @@ export function extractToolResultDetail(input: ExtractToolResultDetailInput): To
   const raw = input.rawInput ?? {};
   if (input.category === 'write') {
     const path = stringField(raw, 'file_path', 'Path', 'path', 'TargetFile') ?? input.toolName;
-    const before = input.before ?? stringField(raw, 'old_string', 'Target') ?? undefined;
-    const after =
+    let before = input.before ?? stringField(raw, 'old_string', 'Target') ?? undefined;
+    let after =
       input.after ??
       stringField(raw, 'new_string', 'Replacement', 'content', 'Content') ??
       undefined;
+    if (before === undefined && after === undefined && Array.isArray(raw['Edits'])) {
+      const edits = raw['Edits'].filter(
+        (e): e is Record<string, unknown> => typeof e === 'object' && e !== null,
+      );
+      if (edits.length > 0) {
+        const targets = edits
+          .map((e) => stringField(e, 'Target', 'old_string'))
+          .filter((v): v is string => v !== null);
+        const replacements = edits
+          .map((e) => stringField(e, 'Replacement', 'new_string'))
+          .filter((v): v is string => v !== null);
+        if (targets.length > 0) before = targets.join('\n---\n');
+        if (replacements.length > 0) after = replacements.join('\n---\n');
+      }
+    }
     const unified = input.unifiedDiff ?? undefined;
     if (before !== undefined || after !== undefined || unified !== undefined) {
       return {
@@ -394,7 +540,10 @@ export function extractToolResultDetail(input: ExtractToolResultDetailInput): To
     }
   }
 
-  if (input.category === 'cmd') {
+  if (
+    input.category === 'cmd' ||
+    (input.category === 'skill' && stringField(raw, 'command', 'CommandLine', 'cmd') !== null)
+  ) {
     const command = stringField(raw, 'command', 'CommandLine', 'cmd') ?? input.toolName;
     const firstLine = command.split('\n', 1)[0] ?? command;
     const label = firstLine.length > 72 ? `${firstLine.slice(0, 69)}...` : firstLine;

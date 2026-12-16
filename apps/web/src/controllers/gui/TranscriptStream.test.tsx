@@ -41,6 +41,7 @@ const sessionStub = {
   spawns: [],
   streaming: new Map(),
   thinkingStartedAt: null,
+  threadThinkingStartedAt: {},
 } as unknown as ChatSession;
 
 describe('activeChecklist and main-thread transcript suppression', () => {
@@ -147,11 +148,13 @@ describe('TranscriptRow status and checklist rendering', () => {
         item={{
           kind: 'user',
           key: 'u-1',
+          promptId: 'u-1',
           text: 'Fix src/**/*.ts and __init__.py\n\n- Check **edge cases**\n- Escape <script>alert(1)</script>',
           skills: ['/review'],
           attachments: [],
           delivery: 'steer',
           skippedPrompt: false,
+          createdAt: null,
         }}
         session={sessionStub}
         harness="antigravity"
@@ -169,6 +172,36 @@ describe('TranscriptRow status and checklist rendering', () => {
     );
     assert.doesNotMatch(markup, /<strong>/);
     assert.doesNotMatch(markup, /<script>/);
+    // Steered prompts still expose Copy but never Edit from here.
+    assert.match(markup, /aria-label="Copy message"/);
+    assert.doesNotMatch(markup, /aria-label="Edit from here"/);
+  });
+
+  test('renders Edit from here only on eligible turn-opening user prompts when rewind is enabled', () => {
+    const markup = renderToStaticMarkup(
+      <TranscriptRow
+        item={{
+          kind: 'user',
+          key: 'u-2',
+          promptId: 'p-2',
+          text: 'Rewindable turn',
+          skills: [],
+          attachments: [],
+          delivery: 'send',
+          skippedPrompt: false,
+          createdAt: Date.now(),
+        }}
+        session={sessionStub}
+        harness="claude"
+        harnessName="Claude Code"
+        renderSpawn={undefined}
+        canRewind
+        onRewindSelect={() => undefined}
+      />,
+    );
+    assert.match(markup, /aria-label="Edit from here"/);
+    assert.match(markup, /aria-label="Copy message"/);
+    assert.match(markup, /class="msg-time"/);
   });
 });
 
@@ -347,5 +380,56 @@ describe('TranscriptStream thinking indicator', () => {
     assert.match(markup, />–<\/span>/);
     assert.doesNotMatch(markup, /Running · old cmd/);
     assert.match(markup, /think-slot collapsed/);
+  });
+
+  test('renders skill tool category with Skills label and violet odo.skill badge', () => {
+    const settled = renderStream({
+      busy: false,
+      history: [
+        { _tag: 'prompt', parentToolUseId: null, text: 'Use a skill', isMeta: false },
+        {
+          _tag: 'toolCall',
+          parentToolUseId: null,
+          toolUseId: 'sk-1',
+          name: 'Skill',
+          input: '{"skill":"design-system"}',
+          truncated: false,
+          category: 'skill',
+          summary: 'design-system',
+          startedAt: 1,
+        },
+        {
+          _tag: 'toolResult',
+          parentToolUseId: null,
+          toolUseId: 'sk-1',
+          content: 'ok',
+          truncated: false,
+          isError: false,
+          finishedAt: 2,
+        },
+      ],
+    });
+    assert.match(settled, />Skills</);
+    assert.match(settled, /class="odo skill"/);
+
+    const active = renderStream({
+      busy: true,
+      history: [
+        { _tag: 'prompt', parentToolUseId: null, text: 'Use a skill', isMeta: false },
+        {
+          _tag: 'toolCall',
+          parentToolUseId: null,
+          toolUseId: 'sk-2',
+          name: 'Skill',
+          input: '{"skill":"design-system"}',
+          truncated: false,
+          category: 'skill',
+          summary: 'design-system',
+          startedAt: 1,
+        },
+      ],
+    });
+    assert.match(active, />Loading skill</);
+    assert.match(active, /class="odo skill active"/);
   });
 });

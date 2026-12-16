@@ -7,7 +7,7 @@ export {
   type ClassifyToolCallInput,
   type ExtractToolResultDetailInput,
 } from './classifier.js';
-export { ResumableSessionsUnavailableError } from './contract.js';
+export { ResumableSessionsUnavailableError, RewindRefusedError } from './contract.js';
 export type {
   ApprovalModeCapability,
   ApprovalOption,
@@ -41,6 +41,13 @@ export type {
   ResumableSessionSummary,
   ResumableSessionsUnavailable,
   ResumableSessionsUnavailableReason,
+  RewindCapability,
+  RewindFilesPreview,
+  RewindPreview,
+  RewindRefusalReason,
+  RewindSessionInput,
+  RewindSessionResult,
+  RewindSourceResult,
   SdkDriver,
   SdkHandshakeResult,
   SdkSessionContext,
@@ -63,6 +70,14 @@ export {
   projectEntryForFluidcast,
   projectObservationForFluidcast,
 } from './fluidcast-adapter.js';
+export {
+  parseEpochMs,
+  parseIsoTimestampMs,
+  pickNewestCandidate,
+  readFileTailUtf8,
+  type LastUsedSettings,
+  type TimestampedValue,
+} from './last-used-settings.js';
 export { makeLiveSdkSession, type MakeLiveSdkSessionInput } from './live-session.js';
 export { recommendedOptionLabel } from './question-options.js';
 export {

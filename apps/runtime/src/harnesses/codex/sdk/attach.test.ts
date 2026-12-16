@@ -81,7 +81,6 @@ describe('attachWith', () => {
           [
             ['prompt', null],
             ['toolCall', null],
-            ['prompt', 'call-a'],
             ['text', 'call-a'],
             ['toolResult', null],
             ['text', null],

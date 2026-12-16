@@ -8,7 +8,7 @@
  * the person's chosen model/effort/approval mode kept for the next launch (`chosen-settings.ts`),
  * unified `onEvent` recording sink, and in-session `fault` reporting.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
@@ -37,29 +37,33 @@ import {
   type ChosenSettings,
   writeChosenSettings,
 } from './chosen-settings.js';
-import type {
-  ApprovedPlan,
-  AttachmentRef,
-  DriverCapabilities,
-  HarnessCapabilities,
-  LiveSdkEntry,
-  LiveSdkEvent,
-  LiveSdkObservation,
-  LiveSdkSession,
-  LiveSdkSessionSource,
-  LiveSdkSettingsUpdate,
-  LiveSdkSnapshot,
-  LiveSdkSourceCommand,
-  LiveSdkSourceEvent,
-  LiveSdkTurnOutcome,
-  PendingInteraction,
-  ResolvedAttachment,
-  SendSdkPromptInput,
-  SendSdkPromptReceipt,
-  SessionContextUsage,
-  SessionSettings,
-  SpawnRecord,
-  ToolResultDetail,
+import {
+  RewindRefusedError,
+  type ApprovedPlan,
+  type AttachmentRef,
+  type DriverCapabilities,
+  type HarnessCapabilities,
+  type LiveSdkEntry,
+  type LiveSdkEvent,
+  type LiveSdkObservation,
+  type LiveSdkSession,
+  type LiveSdkSessionSource,
+  type LiveSdkSettingsUpdate,
+  type LiveSdkSnapshot,
+  type LiveSdkSourceCommand,
+  type LiveSdkSourceEvent,
+  type LiveSdkTurnOutcome,
+  type PendingInteraction,
+  type ResolvedAttachment,
+  type RewindPreview,
+  type RewindSessionInput,
+  type RewindSessionResult,
+  type SendSdkPromptInput,
+  type SendSdkPromptReceipt,
+  type SessionContextUsage,
+  type SessionSettings,
+  type SpawnRecord,
+  type ToolResultDetail,
 } from './contract.js';
 import {
   boundStart,
@@ -76,6 +80,7 @@ import {
   maxTranscriptMarkers,
   readTranscriptMarks,
   restoreTranscriptMarks,
+  rewriteTranscriptMarksAfterRewind,
   type TranscriptMark,
   type TranscriptMarker,
 } from './transcript-markers.js';
@@ -103,7 +108,13 @@ export interface MakeLiveSdkSessionInput {
   readonly chosenSettings?: ChosenSettings | undefined;
   /** The session's `transcript-markers.jsonl`: read to re-place a resumed session's markers, appended to live. */
   readonly transcriptMarksPath?: string | null | undefined;
+  /** Optional hook called whenever the person sets `model`, `effort` or `approvalMode` (never `plan`). */
+  readonly onChosenSetting?:
+    | ((field: ChosenSettingField, value: string | null) => Effect.Effect<void>)
+    | undefined;
   readonly onEvent?: ((event: LiveSdkEvent) => Effect.Effect<void>) | undefined;
+  /** Called when an in-place rewind resets to a fresh conversation (`sessionId === null`, e.g. turn 1). */
+  readonly onConversationReset?: (() => Effect.Effect<void, ToolFault>) | undefined;
 }
 
 type Subscriber = Queue.Queue<LiveSdkObservation, ToolFault | Cause.Done>;
@@ -140,6 +151,7 @@ interface LiveSessionState {
   sessionCostUsd: number | null;
   cacheHitRate: number | null;
   thinkingStartedAt: number | null;
+  threadThinkingStartedAt: Record<string, number>;
   approvedPlan: ApprovedPlan | null;
   markers: TranscriptMarker[];
   nextMarkerSeq: number;
@@ -165,6 +177,7 @@ function emptyDriverCapabilities(harness: AgentHarness): DriverCapabilities {
     models: [],
     approvalModes: [],
     plan: { supported: false, applies: 'now' },
+    rewind: { conversation: false, files: false },
     supportsSteer: false,
     supportsInterrupt: true,
     supportsImages: false,
@@ -355,6 +368,7 @@ export const makeLiveSdkSession = (
       sessionCostUsd: null,
       cacheHitRate: null,
       thinkingStartedAt: null,
+      threadThinkingStartedAt: {},
       approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
       markers: [...restoredMarks.markers],
       nextMarkerSeq: restoredMarks.markers.length,
@@ -395,6 +409,7 @@ export const makeLiveSdkSession = (
       sessionCostUsd: state.sessionCostUsd,
       cacheHitRate: state.cacheHitRate,
       thinkingStartedAt: state.thinkingStartedAt,
+      threadThinkingStartedAt: { ...state.threadThinkingStartedAt },
       approvedPlan: state.approvedPlan,
       markers: [...state.markers],
     });
@@ -496,13 +511,18 @@ export const makeLiveSdkSession = (
       settings: Pick<SessionSettings, ChosenSettingField>,
     ) =>
       Effect.gen(function* () {
-        if (!input.chosenSettingsPath) return;
-        const path = input.chosenSettingsPath;
-        state.chosen = { ...state.chosen, [field]: settings[field] };
-        const kept = state.chosen;
-        yield* bestEffort('Failed to persist gui-settings.json', () =>
-          writeChosenSettings(path, kept),
-        );
+        const value = settings[field];
+        if (input.chosenSettingsPath) {
+          const path = input.chosenSettingsPath;
+          state.chosen = { ...state.chosen, [field]: value };
+          const kept = state.chosen;
+          yield* bestEffort('Failed to persist gui-settings.json', () =>
+            writeChosenSettings(path, kept),
+          );
+        }
+        if (input.onChosenSetting !== undefined) {
+          yield* input.onChosenSetting(field, value);
+        }
       });
 
     /**
@@ -642,6 +662,36 @@ export const makeLiveSdkSession = (
                   };
                   if (result.context !== null && state.context === null) {
                     state.context = result.context;
+                  }
+                  // Keep handshake-resolved startup settings in this session's `gui-settings.json`
+                  // so a later terminal↔GUI switch or runtime restart preserves them (and keeps
+                  // this existing session pinned even if `config.yaml` changes later), without
+                  // calling `onChosenSetting` (which records only explicit user choices globally).
+                  if (input.chosenSettingsPath) {
+                    const nextChosen: ChosenSettings = {
+                      ...state.chosen,
+                      ...(state.chosen.model === undefined && state.settings.model !== null
+                        ? { model: state.settings.model }
+                        : {}),
+                      ...(state.chosen.effort === undefined && state.settings.effort !== null
+                        ? { effort: state.settings.effort }
+                        : {}),
+                      ...(state.chosen.approvalMode === undefined &&
+                      state.settings.approvalMode !== null
+                        ? { approvalMode: state.settings.approvalMode }
+                        : {}),
+                    };
+                    if (
+                      nextChosen.model !== state.chosen.model ||
+                      nextChosen.effort !== state.chosen.effort ||
+                      nextChosen.approvalMode !== state.chosen.approvalMode
+                    ) {
+                      state.chosen = nextChosen;
+                      const path = input.chosenSettingsPath;
+                      yield* bestEffort('Failed to persist handshake gui-settings.json', () =>
+                        writeChosenSettings(path, nextChosen),
+                      );
+                    }
                   }
                   yield* commitDriverCapabilities(
                     result.capabilities,
@@ -793,21 +843,36 @@ export const makeLiveSdkSession = (
                 state.backgroundTasks = event.count;
                 break;
               case 'Entry': {
-                const entry = event.entry;
+                const entry =
+                  event.entry._tag === 'text' && event.entry.createdAt === undefined
+                    ? { ...event.entry, createdAt: Date.now() }
+                    : event.entry;
                 state.busy = true;
-                if (entry._tag === 'thinking' && entry.parentToolUseId === null) {
-                  if (state.thinkingStartedAt === null) {
-                    state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                if (entry._tag === 'thinking') {
+                  if (entry.parentToolUseId === null) {
+                    if (state.thinkingStartedAt === null) {
+                      state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                    }
+                  } else if (state.threadThinkingStartedAt[entry.parentToolUseId] === undefined) {
+                    state.threadThinkingStartedAt = {
+                      ...state.threadThinkingStartedAt,
+                      [entry.parentToolUseId]: entry.startedAt ?? Date.now(),
+                    };
                   }
                 } else if (
-                  entry.parentToolUseId === null &&
-                  (entry._tag === 'text' ||
-                    entry._tag === 'toolCall' ||
-                    entry._tag === 'toolResult' ||
-                    entry._tag === 'checklist' ||
-                    entry._tag === 'turnEnd')
+                  entry._tag === 'text' ||
+                  entry._tag === 'toolCall' ||
+                  entry._tag === 'toolResult' ||
+                  entry._tag === 'checklist' ||
+                  entry._tag === 'turnEnd'
                 ) {
-                  state.thinkingStartedAt = null;
+                  if (entry.parentToolUseId === null) {
+                    state.thinkingStartedAt = null;
+                  } else if (state.threadThinkingStartedAt[entry.parentToolUseId] !== undefined) {
+                    const next = { ...state.threadThinkingStartedAt };
+                    delete next[entry.parentToolUseId];
+                    state.threadThinkingStartedAt = next;
+                  }
                 }
                 if (entry._tag === 'turnEnd' && entry.parentToolUseId === null) {
                   state.lastOutcome = entry.outcome;
@@ -821,6 +886,10 @@ export const makeLiveSdkSession = (
               case 'TextDelta':
                 if (event.parentToolUseId === null) {
                   state.thinkingStartedAt = null;
+                } else if (state.threadThinkingStartedAt[event.parentToolUseId] !== undefined) {
+                  const next = { ...state.threadThinkingStartedAt };
+                  delete next[event.parentToolUseId];
+                  state.threadThinkingStartedAt = next;
                 }
                 break;
               case 'Consumed':
@@ -842,6 +911,24 @@ export const makeLiveSdkSession = (
                   ];
                 } else {
                   state.spawns = [...state.spawns, event.spawn];
+                }
+                if (event.spawn.status !== 'running') {
+                  const keysToClear = new Set<string>([event.spawn.id]);
+                  if (event.spawn.toolUseId !== undefined) keysToClear.add(event.spawn.toolUseId);
+                  for (const entry of state.history) {
+                    if (entry._tag === 'toolCall' && entry.spawnId === event.spawn.id) {
+                      keysToClear.add(entry.toolUseId);
+                    }
+                  }
+                  let changed = false;
+                  const next = { ...state.threadThinkingStartedAt };
+                  for (const key of keysToClear) {
+                    if (next[key] !== undefined) {
+                      delete next[key];
+                      changed = true;
+                    }
+                  }
+                  if (changed) state.threadThinkingStartedAt = next;
                 }
                 break;
               }
@@ -935,32 +1022,38 @@ export const makeLiveSdkSession = (
         }
       });
 
-    const handleFault = (fault: ToolFault) =>
-      lock.withPermits(1)(
-        Effect.gen(function* () {
-          // Graceful scope teardown must never report a fault.
-          if (state.closing || state.fault !== undefined) return;
-          state.fault = fault;
-          state.busy = false;
-          state.backgroundTasks = 0;
-          state.thinkingStartedAt = null;
-          state.lastError = { code: fault.reason, diagnostic: fault.reason };
-          const faultFrame: LiveSdkEvent = {
-            _tag: 'SessionFaulted',
-            code: fault.reason,
-            diagnostic: fault.reason,
-          };
-          const subscribers = [...state.subscribers];
-          state.subscribers.clear();
-          yield* Effect.forEach(
-            subscribers,
-            (queue) =>
-              Queue.offer(queue, faultFrame).pipe(Effect.andThen(Queue.fail(queue, fault))),
-            { discard: true },
-          );
-          yield* Deferred.succeed(faultDeferred, fault);
-        }),
-      );
+    const applyFaultLocked = (fault: ToolFault) =>
+      Effect.gen(function* () {
+        // Graceful scope teardown must never report a fault.
+        if (state.closing || state.fault !== undefined) return;
+        state.fault = fault;
+        state.busy = false;
+        state.backgroundTasks = 0;
+        state.thinkingStartedAt = null;
+        state.threadThinkingStartedAt = {};
+        state.lastError = { code: fault.reason, diagnostic: fault.reason };
+        const faultFrame: LiveSdkEvent = {
+          _tag: 'SessionFaulted',
+          code: fault.reason,
+          diagnostic: fault.reason,
+        };
+        const subscribers = [...state.subscribers];
+        state.subscribers.clear();
+        yield* Effect.forEach(
+          subscribers,
+          (queue) => Queue.offer(queue, faultFrame).pipe(Effect.andThen(Queue.fail(queue, fault))),
+          { discard: true },
+        );
+        yield* Deferred.succeed(faultDeferred, fault);
+      });
+
+    const handleFault = (fault: ToolFault) => lock.withPermits(1)(applyFaultLocked(fault));
+
+    const isBusyForRewind = (): boolean =>
+      state.busy ||
+      state.activeInteraction !== null ||
+      state.backgroundTasks > 0 ||
+      state.spawns.some((spawn) => spawn.status === 'running');
 
     const ensureConnected = Effect.gen(function* () {
       if (state.connected) return;
@@ -1229,11 +1322,15 @@ export const makeLiveSdkSession = (
                 }
               }
             }
+            const prevEffort = state.settings.effort;
             yield* commitSettingUpdate(
               'model',
               { ...state.settings, model: modelId, effort: nextEffort },
               updated,
             );
+            if (state.settings.effort !== prevEffort) {
+              yield* keepChosenSetting('effort', state.settings);
+            }
           }),
         ),
       setEffort: (effort) =>
@@ -1279,6 +1376,127 @@ export const makeLiveSdkSession = (
       stopSpawn: (spawnId) => input.source.stopSpawn(spawnId),
       readWorkflowAgentTranscript: (spawnId, agentId) =>
         input.source.readWorkflowAgentTranscript(spawnId, agentId),
+      previewRewind: (
+        targetPromptId,
+      ): Effect.Effect<RewindPreview, RewindRefusedError | ToolFault> =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const rewindCap = currentCapabilities().rewind;
+            if (!rewindCap?.conversation || !input.source.previewRewind) {
+              return yield* new RewindRefusedError({
+                reason: 'unsupported',
+                diagnostic: `Harness ${input.harness} does not support rewind.`,
+              });
+            }
+            if (isBusyForRewind()) {
+              return yield* new RewindRefusedError({
+                reason: 'busy',
+                diagnostic: 'Session is busy.',
+              });
+            }
+            return yield* input.source.previewRewind(targetPromptId);
+          }),
+        ),
+      rewind: (
+        rewindInput: RewindSessionInput,
+      ): Effect.Effect<RewindSessionResult, RewindRefusedError | ToolFault> =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const rewindCap = currentCapabilities().rewind;
+            if (!rewindCap?.conversation || !input.source.rewind) {
+              return yield* new RewindRefusedError({
+                reason: 'unsupported',
+                diagnostic: `Harness ${input.harness} does not support rewind.`,
+              });
+            }
+            if (rewindInput.revertFiles && !rewindCap.files) {
+              return yield* new RewindRefusedError({
+                reason: 'files_unsupported',
+                diagnostic: `Harness ${input.harness} does not support file rewind.`,
+              });
+            }
+            if (isBusyForRewind()) {
+              return yield* new RewindRefusedError({
+                reason: 'busy',
+                diagnostic: 'Session is busy.',
+              });
+            }
+            const result = yield* input.source
+              .rewind(rewindInput)
+              .pipe(
+                Effect.tapError((error) =>
+                  error._tag === 'ToolFault' ? applyFaultLocked(error) : Effect.void,
+                ),
+              );
+            const prevSessionId = state.sessionId;
+            const boundedHistory = result.history.map(boundEntry);
+            state.sessionId = result.sessionId;
+            state.spawns = [...result.spawns];
+            // Rewrite `transcript-markers.jsonl` using key-based survival, then rebuild live
+            // history promptTags and markers through `restoreTranscriptMarks` so live state and
+            // relaunch state agree identically (R12).
+            if (input.transcriptMarksPath && prevSessionId !== null) {
+              const marksPath = input.transcriptMarksPath;
+              yield* bestEffort('Failed to rewrite transcript-markers.jsonl after rewind', () =>
+                rewriteTranscriptMarksAfterRewind(
+                  marksPath,
+                  prevSessionId,
+                  boundedHistory,
+                  result.sessionId === null,
+                ),
+              );
+            }
+            if (result.sessionId === null) {
+              state.history = boundedHistory;
+              state.markers = [];
+            } else if (input.transcriptMarksPath) {
+              const restored = restoreTranscriptMarks(
+                boundedHistory,
+                readTranscriptMarks(input.transcriptMarksPath, result.sessionId),
+              );
+              state.history = [...restored.history];
+              state.markers = [...restored.markers];
+            } else {
+              state.history = boundedHistory;
+              state.markers = state.markers.filter((m) => m.anchor <= boundedHistory.length);
+            }
+            // Sync `approvedPlan` both in memory and on disk from the freshly restored markers (R6).
+            const survivingPlanMarker = [...state.markers]
+              .reverse()
+              .find((m) => m.kind === 'planApproved');
+            if (result.sessionId === null || survivingPlanMarker === undefined) {
+              state.approvedPlan = null;
+              if (input.approvedPlanPath) {
+                const planPath = input.approvedPlanPath;
+                yield* bestEffort('Failed to remove approved-plan.json after rewind', () =>
+                  rmSync(planPath, { force: true }),
+                );
+              }
+            } else {
+              state.approvedPlan = survivingPlanMarker.plan;
+              yield* persistApprovedPlan(survivingPlanMarker.plan);
+            }
+            state.activeInteraction = null;
+            state.lastOutcome = null;
+            state.lastError = null;
+            state.thinkingStartedAt = null;
+            state.threadThinkingStartedAt = {};
+            state.busy = false;
+            state.backgroundTasks = 0;
+            if (result.sessionId === null && input.onConversationReset !== undefined) {
+              yield* input
+                .onConversationReset()
+                .pipe(Effect.tapError((fault) => applyFaultLocked(fault)));
+            }
+            const snapshot = currentSnapshot();
+            yield* Effect.forEach([...state.subscribers], (queue) => Queue.offer(queue, snapshot), {
+              discard: true,
+            });
+            return { filesReverted: result.filesReverted };
+          }),
+        ),
       capabilities: lock.withPermits(1)(Effect.sync(() => currentCapabilities())),
       skills: lock
         .withPermits(1)(

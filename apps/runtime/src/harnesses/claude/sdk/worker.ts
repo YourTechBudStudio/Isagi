@@ -20,20 +20,26 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import { Effect, Queue, type Scope, Stream, type Cause } from 'effect';
+import { Deferred, Effect, Queue, type Scope, Stream, type Cause } from 'effect';
 
 import type { ApprovalModeId } from '@isagi/shared/contracts';
 
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
   commandRejectionEvents,
   type DriverCapabilities,
   type InteractionResponse,
+  type LastUsedSettings,
   type LiveSdkSessionSource,
   type LiveSdkSettingsUpdate,
   type LiveSdkSourceEvent,
   maxSpawnOutputBytes,
   type PendingInteraction,
+  RewindRefusedError,
+  type RewindPreview,
+  type RewindSessionInput,
+  type RewindSourceResult,
   type SessionContextUsage,
   type SessionSettings,
   type WorkerSetupError,
@@ -47,7 +53,7 @@ import {
   markClaudeModeUnavailable,
   nextSaferClaudeMode,
 } from './approval-modes.js';
-import { attachWith, type SessionStore } from './attach.js';
+import { attachWith, projectClaudeSession, type SessionStore } from './attach.js';
 import { ClaudeBackgroundWork, type ReadOutputTail } from './background-work.js';
 import {
   buildClaudeQuestionAllowResult,
@@ -64,6 +70,17 @@ import {
   rewritePermissionsToSessionOnly,
   runTracker,
 } from './connect.js';
+import {
+  readClaudeNativeLastUsed,
+  resolveClaudeStartupSettings,
+  type ClaudeNativeLastUsed,
+} from './last-used.js';
+import {
+  clearClaudeRewindPoint,
+  readClaudeRewindPointResult,
+  resolveClaudeRewindCut,
+  writeClaudeRewindPoint,
+} from './rewind-state.js';
 import { claudeSkillOf } from './skills.js';
 import { makeClaudeTaskTracker } from './tasks.js';
 import type { TrackedToolCallMeta } from './transcript.js';
@@ -78,6 +95,8 @@ export interface ClaudeWorkerOptions {
   readonly executable: string;
   readonly sessionId?: string | undefined;
   readonly environment?: NodeJS.ProcessEnv | undefined;
+  /** Optional runtime-owned sidecar path persisting an active `resumeSessionAt` rewind point. */
+  readonly rewindStatePath?: string | undefined;
   readonly initialSettings?:
     | {
         readonly model?: string | undefined;
@@ -85,6 +104,7 @@ export interface ClaudeWorkerOptions {
         readonly approvalMode?: ApprovalModeId | null | undefined;
       }
     | undefined;
+  readonly lastUsedSettings?: LastUsedSettings | undefined;
   readonly onQuotaObserved?:
     | ((event: {
         readonly harness: 'claude';
@@ -95,6 +115,7 @@ export interface ClaudeWorkerOptions {
   /** Test seams. */
   readonly queryFn?: QueryFunction | undefined;
   readonly sessionStore?: SessionStore | undefined;
+  readonly readNativeLastUsed?: (() => ClaudeNativeLastUsed) | undefined;
 }
 
 const defaultStore: SessionStore = {
@@ -142,6 +163,17 @@ export const claudeWorkerSource = (
     const queryFn = options.queryFn ?? (query as unknown as QueryFunction);
     const store = options.sessionStore ?? defaultStore;
     const env = options.environment ?? process.env;
+    const initialRewindRead = readClaudeRewindPointResult(
+      options.rewindStatePath,
+      options.sessionId,
+    );
+    if (initialRewindRead._tag === 'Corrupt') {
+      yield* Effect.logWarning('Claude SDK worker found corrupt rewind sidecar').pipe(
+        Effect.annotateLogs({ sessionId: options.sessionId, error: initialRewindRead.error }),
+      );
+    }
+    const initialRewindPoint =
+      initialRewindRead._tag === 'Ok' ? initialRewindRead.point : undefined;
 
     const attached =
       options.sessionId === undefined
@@ -152,37 +184,76 @@ export const claudeWorkerSource = (
             workflowMeta: [],
             tasks: makeClaudeTaskTracker(),
           }
-        : yield* attachWith(store, options.cwd, env)(options.sessionId);
+        : yield* attachWith(store, options.cwd, env, initialRewindPoint)(options.sessionId);
 
-    const workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
-    const backgroundWork = new ClaudeBackgroundWork();
+    let activeResumeSessionAt: string | undefined = attached.supersededRewindPoint
+      ? undefined
+      : initialRewindPoint?.resumeSessionAt;
+    let activeRewindTailUuid: string | undefined = attached.supersededRewindPoint
+      ? undefined
+      : initialRewindPoint?.tailUuid;
+    if (attached.supersededRewindPoint) {
+      yield* Effect.try({
+        try: () => clearClaudeRewindPoint(options.rewindStatePath),
+        catch: (error) => (error instanceof Error ? error.message : String(error)),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning('Claude SDK worker could not remove superseded rewind sidecar').pipe(
+            Effect.annotateLogs({ sessionId: options.sessionId, error }),
+          ),
+        ),
+      );
+    }
+
+    let settings: SessionSettings = {
+      model: options.initialSettings?.model ?? null,
+      effort: options.initialSettings?.effort ?? null,
+      approvalMode: options.initialSettings?.approvalMode ?? null,
+      effectiveApprovalMode: options.initialSettings?.approvalMode ?? 'ask',
+      pendingApprovalMode: null,
+      plan: false,
+      pendingPlan: null,
+    };
+
+    let workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
+    let backgroundWork = new ClaudeBackgroundWork();
     for (const spawn of attached.spawns) backgroundWork.register(spawn);
     const toolMeta = new Map<string, TrackedToolCallMeta>();
-    const tasks = attached.tasks;
-    for (const entry of attached.history) {
-      if (entry._tag === 'toolCall') {
-        let rawInput: Record<string, unknown> = {};
-        try {
-          const parsed: unknown = JSON.parse(entry.input);
-          if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-            rawInput = parsed as Record<string, unknown>;
+    let tasks = attached.tasks;
+    const seedToolMeta = (entries: readonly { readonly _tag: string }[]) => {
+      toolMeta.clear();
+      for (const entry of entries as typeof attached.history) {
+        if (entry._tag === 'toolCall') {
+          let rawInput: Record<string, unknown> = {};
+          try {
+            const parsed: unknown = JSON.parse(entry.input);
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+              rawInput = parsed as Record<string, unknown>;
+            }
+          } catch {
+            rawInput = {};
           }
-        } catch {
-          rawInput = {};
+          toolMeta.set(entry.toolUseId, {
+            name: entry.name,
+            category: entry.category ?? 'explore',
+            rawInput,
+          });
         }
-        toolMeta.set(entry.toolUseId, {
-          name: entry.name,
-          category: entry.category ?? 'explore',
-          rawInput,
-        });
       }
-    }
+    };
+    seedToolMeta(attached.history);
     const pendingResponders = new Map<string, PendingResponder>();
 
-    // Bridge queue for pushing user messages into the single long-lived `query()` process.
-    const messageQueue = yield* Queue.unbounded<SDKUserMessage, Cause.Done>();
+    // Bridge queue for pushing user messages into the active `query()` process (replaced on rewind).
+    let messageQueue = yield* Queue.unbounded<SDKUserMessage, Cause.Done>();
     // Side-channel queue for events produced outside frame iteration (canUseTool, notices, etc.).
     const sideEvents = yield* Queue.unbounded<LiveSdkSourceEvent, Cause.Done>();
+    // Per-handle hand-off map: when `rewind` supersedes an older query handle, its stream awaits
+    // the replacement handle here instead of racing on shared mutable flags (fixes B2).
+    const replacedBy = new WeakMap<
+      ClaudeQueryHandle,
+      Deferred.Deferred<ClaudeQueryHandle, ToolFault>
+    >();
 
     let openedQuery: ClaudeQueryHandle | null = null;
     let currentSessionId: string | null = options.sessionId ?? null;
@@ -197,20 +268,11 @@ export const claudeWorkerSource = (
       models: [],
       approvalModes: buildClaudeApprovalModes(),
       plan: { supported: true, applies: 'now' },
+      rewind: { conversation: true, files: true },
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
       updatedAt: new Date().toISOString(),
-    };
-
-    let settings: SessionSettings = {
-      model: options.initialSettings?.model ?? null,
-      effort: options.initialSettings?.effort ?? null,
-      approvalMode: options.initialSettings?.approvalMode ?? null,
-      effectiveApprovalMode: options.initialSettings?.approvalMode ?? 'ask',
-      pendingApprovalMode: null,
-      plan: false,
-      pendingPlan: null,
     };
 
     const emitSideEvent = (event: LiveSdkSourceEvent): Effect.Effect<void> =>
@@ -301,26 +363,38 @@ export const claudeWorkerSource = (
       canUseTool,
     };
 
+    const startQuery = (
+      resume: string | undefined,
+      resumeSessionAt?: string | undefined,
+      permissionMode?: PermissionMode | undefined,
+    ): Effect.Effect<ClaudeQueryHandle, ToolFault> =>
+      Effect.try({
+        try: () => {
+          const promptIterable = Stream.toAsyncIterable(Stream.fromQueue(messageQueue));
+          const handle = queryFn({
+            prompt: promptIterable,
+            options: queryOptions(
+              permissionMode === undefined ? connectOptions : { ...connectOptions, permissionMode },
+              {
+                cwd: attached.cwd,
+                resume,
+                ...(resumeSessionAt !== undefined ? { resumeSessionAt } : {}),
+              },
+            ),
+          });
+          openedQuery = handle;
+          return handle;
+        },
+        catch: () => new ToolFault({ reason: 'ClaudeStartup' }),
+      });
+
     const ensureQueryStarted = (): Effect.Effect<ClaudeQueryHandle, ToolFault> =>
       Effect.sync(() => openedQuery).pipe(
-        Effect.flatMap((existing) => {
-          if (existing !== null) return Effect.succeed(existing);
-          const promptIterable = Stream.toAsyncIterable(Stream.fromQueue(messageQueue));
-          return Effect.try({
-            try: () => {
-              const handle = queryFn({
-                prompt: promptIterable,
-                options: queryOptions(connectOptions, {
-                  cwd: attached.cwd,
-                  resume: options.sessionId,
-                }),
-              });
-              openedQuery = handle;
-              return handle;
-            },
-            catch: () => new ToolFault({ reason: 'ClaudeStartup' }),
-          });
-        }),
+        Effect.flatMap((existing) =>
+          existing !== null
+            ? Effect.succeed(existing)
+            : startQuery(currentSessionId ?? undefined, activeResumeSessionAt),
+        ),
       );
 
     // Close the query process and clear any pending responders on scope exit.
@@ -478,13 +552,48 @@ export const claudeWorkerSource = (
         models: models.length > 0 ? models : capabilities.models,
         updatedAt: new Date().toISOString(),
       };
-      const defaultModel = capabilities.models[0];
-      if (settings.model === null && defaultModel !== undefined) {
+      if (options.sessionId === undefined) {
+        const nativeLastUsed = yield* Effect.try(() =>
+          options.readNativeLastUsed
+            ? options.readNativeLastUsed()
+            : readClaudeNativeLastUsed({ cwd: options.cwd, environment: env }),
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logDebug('Failed to read Claude native last-used settings').pipe(
+              Effect.annotateLogs({ cause: describeOperationalCause(error) }),
+              Effect.as<ClaudeNativeLastUsed>({ settingsModelEfforts: {} }),
+            ),
+          ),
+        );
+        const resolved = resolveClaudeStartupSettings({
+          isagiLastUsed: options.lastUsedSettings,
+          nativeLastUsed,
+          modelsRaw,
+          models: capabilities.models,
+          approvalModes: capabilities.approvalModes,
+          fixedModel: settings.model,
+          fixedEffort: settings.effort,
+          fixedApprovalMode: settings.approvalMode,
+        });
         settings = {
           ...settings,
-          model: defaultModel.id,
-          effort: settings.effort ?? defaultModel.defaultEffort ?? null,
+          model: resolved.model,
+          effort: resolved.effort,
+          approvalMode: resolved.approvalMode,
+          effectiveApprovalMode: resolved.approvalMode ?? settings.effectiveApprovalMode,
         };
+        if (resolved.approvalMode !== null) {
+          heldApprovalMode = resolved.approvalMode;
+        }
+      } else {
+        const defaultModel = capabilities.models[0];
+        if (settings.model === null && defaultModel !== undefined) {
+          settings = {
+            ...settings,
+            model: defaultModel.id,
+            effort: settings.effort ?? defaultModel.defaultEffort ?? null,
+          };
+        }
       }
       const context: SessionContextUsage | null =
         contextRaw !== null ? mapClaudeContextUsage(contextRaw) : null;
@@ -613,161 +722,216 @@ export const claudeWorkerSource = (
           );
 
           const exited = () => new ToolFault({ reason: 'ClaudeExited' });
-          const frameStream = runTracker(
-            Stream.fromAsyncIterable(readOnlyIterable(handle), exited).pipe(
-              Stream.concat(Stream.fail(exited())),
-            ),
-            initialTurnState(options.sessionId === undefined),
-            {
-              toolMeta,
-              tasks,
-              wasInterrupted: () => interruptedCurrentTurn,
-              onFrame: (frame) =>
-                Effect.gen(function* () {
-                  const extra: LiveSdkSourceEvent[] = [];
-                  const raw = frame as unknown as Readonly<Record<string, unknown>>;
+          const streamForHandle = (
+            activeHandle: ClaudeQueryHandle,
+            isNewSession: boolean,
+          ): Stream.Stream<LiveSdkSourceEvent, ToolFault> =>
+            runTracker(
+              Stream.fromAsyncIterable(readOnlyIterable(activeHandle), exited),
+              initialTurnState(isNewSession),
+              {
+                toolMeta,
+                tasks,
+                wasInterrupted: () => interruptedCurrentTurn,
+                onSpawn: (spawn) => {
+                  if (spawn.kind !== 'workflow') backgroundWork.register(spawn);
+                },
+                onFrame: (frame) =>
+                  Effect.gen(function* () {
+                    const extra: LiveSdkSourceEvent[] = [];
+                    const raw = frame as unknown as Readonly<Record<string, unknown>>;
 
-                  if (frame.type === 'system' && frame.subtype === 'init') {
-                    currentSessionId = frame.session_id;
-                    const initModel =
-                      typeof raw['model'] === 'string' && raw['model'].length > 0
-                        ? raw['model']
-                        : null;
-                    const mode = claudeApprovalModeFromNative(
-                      typeof raw['permissionMode'] === 'string' ? raw['permissionMode'] : undefined,
-                    );
-                    let settingsChanged = false;
-                    if (initModel !== null && settings.model === null) {
-                      settings = { ...settings, model: initModel };
-                      settingsChanged = true;
+                    if (
+                      activeHandle === openedQuery &&
+                      activeResumeSessionAt !== undefined &&
+                      frame.type !== 'system'
+                    ) {
+                      // First non-system frame of the new turn: Claude has now appended the new
+                      // branch to the JSONL, so clear the durable rewind point.
+                      const clearAttempt = yield* Effect.try({
+                        try: () => clearClaudeRewindPoint(options.rewindStatePath),
+                        catch: (error) => (error instanceof Error ? error.message : String(error)),
+                      }).pipe(Effect.result);
+                      if (clearAttempt._tag === 'Success') {
+                        activeResumeSessionAt = undefined;
+                        activeRewindTailUuid = undefined;
+                      } else {
+                        yield* Effect.logWarning('Clearing Claude rewind point failed').pipe(
+                          Effect.annotateLogs({
+                            sessionId: currentSessionId,
+                            error: clearAttempt.failure,
+                          }),
+                        );
+                        extra.push({
+                          _tag: 'Notice',
+                          tone: 'warn',
+                          code: 'rewind_state_clear_failed',
+                          text: `Could not clear persisted rewind point (${clearAttempt.failure}).`,
+                          at: Date.now(),
+                        });
+                      }
                     }
-                    if (mode === 'plan') {
-                      settings = { ...settings, plan: true, pendingPlan: null };
-                      settingsChanged = true;
-                    } else if (mode !== null) {
-                      heldApprovalMode = mode;
-                      settings = {
-                        ...settings,
-                        effectiveApprovalMode: mode,
-                        pendingApprovalMode: null,
-                        plan: false,
-                        pendingPlan: null,
-                      };
-                      settingsChanged = true;
+
+                    if (frame.type === 'system' && frame.subtype === 'init') {
+                      currentSessionId = frame.session_id;
+                      const initModel =
+                        typeof raw['model'] === 'string' && raw['model'].length > 0
+                          ? raw['model']
+                          : null;
+                      const mode = claudeApprovalModeFromNative(
+                        typeof raw['permissionMode'] === 'string'
+                          ? raw['permissionMode']
+                          : undefined,
+                      );
+                      let settingsChanged = false;
+                      if (initModel !== null && settings.model === null) {
+                        settings = { ...settings, model: initModel };
+                        settingsChanged = true;
+                      }
+                      if (mode === 'plan') {
+                        settings = { ...settings, plan: true, pendingPlan: null };
+                        settingsChanged = true;
+                      } else if (mode !== null) {
+                        heldApprovalMode = mode;
+                        settings = {
+                          ...settings,
+                          effectiveApprovalMode: mode,
+                          pendingApprovalMode: null,
+                          plan: false,
+                          pendingPlan: null,
+                        };
+                        settingsChanged = true;
+                      }
+                      if (settingsChanged) {
+                        extra.push({ _tag: 'SettingsChanged', settings });
+                      }
                     }
-                    if (settingsChanged) {
-                      extra.push({ _tag: 'SettingsChanged', settings });
+
+                    if (frame.type === 'system' && frame.subtype === 'status') {
+                      const mode = claudeApprovalModeFromNative(
+                        typeof raw['permissionMode'] === 'string'
+                          ? raw['permissionMode']
+                          : undefined,
+                      );
+                      if (mode === 'plan') {
+                        settings = { ...settings, plan: true, pendingPlan: null };
+                        extra.push({ _tag: 'SettingsChanged', settings });
+                      } else if (mode !== null) {
+                        heldApprovalMode = mode;
+                        settings = {
+                          ...settings,
+                          effectiveApprovalMode: mode,
+                          pendingApprovalMode: null,
+                          plan: false,
+                          pendingPlan: null,
+                        };
+                        extra.push({ _tag: 'SettingsChanged', settings });
+                      }
                     }
-                  }
 
-                  if (frame.type === 'system' && frame.subtype === 'status') {
-                    const mode = claudeApprovalModeFromNative(
-                      typeof raw['permissionMode'] === 'string' ? raw['permissionMode'] : undefined,
-                    );
-                    if (mode === 'plan') {
-                      settings = { ...settings, plan: true, pendingPlan: null };
-                      extra.push({ _tag: 'SettingsChanged', settings });
-                    } else if (mode !== null) {
-                      heldApprovalMode = mode;
-                      settings = {
-                        ...settings,
-                        effectiveApprovalMode: mode,
-                        pendingApprovalMode: null,
-                        plan: false,
-                        pendingPlan: null,
-                      };
-                      extra.push({ _tag: 'SettingsChanged', settings });
+                    if (frame.type === 'rate_limit_event' && options.onQuotaObserved) {
+                      yield* options
+                        .onQuotaObserved({
+                          harness: 'claude',
+                          rejected: frame.rate_limit_info.status === 'rejected',
+                          resetsAt: frame.rate_limit_info.resetsAt ?? null,
+                        })
+                        .pipe(Effect.catch(() => Effect.void));
                     }
-                  }
 
-                  if (frame.type === 'rate_limit_event' && options.onQuotaObserved) {
-                    yield* options
-                      .onQuotaObserved({
-                        harness: 'claude',
-                        rejected: frame.rate_limit_info.status === 'rejected',
-                        resetsAt: frame.rate_limit_info.resetsAt ?? null,
-                      })
-                      .pipe(Effect.catch(() => Effect.void));
-                  }
+                    const workflowEvent = workflowTracker.onFrame(frame);
+                    if (workflowEvent !== null) extra.push(workflowEvent);
+                    extra.push(...backgroundWork.onFrame(frame, readBackgroundOutputTail));
 
-                  const workflowEvent = workflowTracker.onFrame(frame);
-                  if (workflowEvent !== null) extra.push(workflowEvent);
-                  extra.push(...backgroundWork.onFrame(frame, readBackgroundOutputTail));
-
-                  if (frame.type === 'result') {
-                    interruptedCurrentTurn = false;
-                    const costUsd =
-                      typeof raw['total_cost_usd'] === 'number' ? raw['total_cost_usd'] : null;
-                    const modelUsage = raw['modelUsage'] as
-                      | Readonly<Record<string, Readonly<Record<string, unknown>>>>
-                      | undefined;
-                    let inputTokens = 0;
-                    let cacheRead = 0;
-                    let cacheCreation = 0;
-                    let outputTokens = 0;
-                    let contextWindow = 200_000;
-                    if (modelUsage && typeof modelUsage === 'object') {
-                      for (const usage of Object.values(modelUsage)) {
-                        if (typeof usage['inputTokens'] === 'number')
-                          inputTokens += usage['inputTokens'];
-                        if (typeof usage['cacheReadInputTokens'] === 'number')
-                          cacheRead += usage['cacheReadInputTokens'];
-                        if (typeof usage['cacheCreationInputTokens'] === 'number')
-                          cacheCreation += usage['cacheCreationInputTokens'];
-                        if (typeof usage['outputTokens'] === 'number')
-                          outputTokens += usage['outputTokens'];
-                        if (
-                          typeof usage['contextWindow'] === 'number' &&
-                          usage['contextWindow'] > 0
-                        ) {
-                          contextWindow = usage['contextWindow'];
+                    if (frame.type === 'result') {
+                      interruptedCurrentTurn = false;
+                      const costUsd =
+                        typeof raw['total_cost_usd'] === 'number' ? raw['total_cost_usd'] : null;
+                      const modelUsage = raw['modelUsage'] as
+                        | Readonly<Record<string, Readonly<Record<string, unknown>>>>
+                        | undefined;
+                      let inputTokens = 0;
+                      let cacheRead = 0;
+                      let cacheCreation = 0;
+                      let outputTokens = 0;
+                      let contextWindow = 200_000;
+                      if (modelUsage && typeof modelUsage === 'object') {
+                        for (const usage of Object.values(modelUsage)) {
+                          if (typeof usage['inputTokens'] === 'number')
+                            inputTokens += usage['inputTokens'];
+                          if (typeof usage['cacheReadInputTokens'] === 'number')
+                            cacheRead += usage['cacheReadInputTokens'];
+                          if (typeof usage['cacheCreationInputTokens'] === 'number')
+                            cacheCreation += usage['cacheCreationInputTokens'];
+                          if (typeof usage['outputTokens'] === 'number')
+                            outputTokens += usage['outputTokens'];
+                          if (
+                            typeof usage['contextWindow'] === 'number' &&
+                            usage['contextWindow'] > 0
+                          ) {
+                            contextWindow = usage['contextWindow'];
+                          }
                         }
                       }
-                    }
-                    const totalInput = inputTokens + cacheRead + cacheCreation;
-                    const cacheHitRate = totalInput > 0 ? cacheRead / totalInput : null;
+                      const totalInput = inputTokens + cacheRead + cacheCreation;
+                      const cacheHitRate = totalInput > 0 ? cacheRead / totalInput : null;
 
-                    let context: SessionContextUsage | null = null;
-                    if (handle.getContextUsage) {
-                      const summary = yield* Effect.tryPromise({
-                        try: () => handle.getContextUsage!({ detail: 'summary' }),
-                        catch: () => null,
-                      }).pipe(Effect.catch(() => Effect.succeed(null)));
-                      if (summary !== null) {
+                      let context: SessionContextUsage | null = null;
+                      if (activeHandle.getContextUsage) {
+                        const summary = yield* Effect.tryPromise({
+                          try: () => activeHandle.getContextUsage!({ detail: 'summary' }),
+                          catch: () => null,
+                        }).pipe(Effect.catch(() => Effect.succeed(null)));
+                        if (summary !== null) {
+                          context = {
+                            ...mapClaudeContextUsage(summary),
+                            inputTokens: totalInput > 0 ? inputTokens : null,
+                            cachedTokens: cacheRead > 0 ? cacheRead : null,
+                            outputTokens: outputTokens > 0 ? outputTokens : null,
+                          };
+                        }
+                      }
+                      if (context === null && totalInput > 0) {
+                        const usedTokens = totalInput + outputTokens;
                         context = {
-                          ...mapClaudeContextUsage(summary),
-                          inputTokens: totalInput > 0 ? inputTokens : null,
-                          cachedTokens: cacheRead > 0 ? cacheRead : null,
-                          outputTokens: outputTokens > 0 ? outputTokens : null,
+                          usedTokens,
+                          maxTokens: contextWindow,
+                          percentage: Math.min(100, Math.round((usedTokens / contextWindow) * 100)),
+                          autoCompactAtPercent: null,
+                          inputTokens,
+                          cachedTokens: cacheRead,
+                          outputTokens,
                         };
                       }
+                      if (context !== null) {
+                        extra.push({
+                          _tag: 'ContextUpdated',
+                          context,
+                          sessionCostUsd: costUsd,
+                          cacheHitRate,
+                        });
+                      }
                     }
-                    if (context === null && totalInput > 0) {
-                      const usedTokens = totalInput + outputTokens;
-                      context = {
-                        usedTokens,
-                        maxTokens: contextWindow,
-                        percentage: Math.min(100, Math.round((usedTokens / contextWindow) * 100)),
-                        autoCompactAtPercent: null,
-                        inputTokens,
-                        cachedTokens: cacheRead,
-                        outputTokens,
-                      };
-                    }
-                    if (context !== null) {
-                      extra.push({
-                        _tag: 'ContextUpdated',
-                        context,
-                        sessionCostUsd: costUsd,
-                        cacheHitRate,
-                      });
-                    }
-                  }
 
-                  return extra;
-                }),
-            },
-          );
+                    return extra;
+                  }),
+              },
+            ).pipe(
+              Stream.concat(
+                Stream.unwrap(
+                  Effect.gen(function* () {
+                    const wait = replacedBy.get(activeHandle);
+                    if (wait === undefined) {
+                      return Stream.fail(exited());
+                    }
+                    const replacement = yield* Deferred.await(wait);
+                    return streamForHandle(replacement, currentSessionId === null);
+                  }),
+                ),
+              ),
+            );
+
+          const frameStream = streamForHandle(handle, options.sessionId === undefined);
 
           return Stream.merge(
             frameStream.pipe(
@@ -775,9 +939,6 @@ export const claudeWorkerSource = (
                 Effect.sync(() => {
                   if (ev._tag === 'Settled') {
                     turnBusy = false;
-                  }
-                  if (ev._tag === 'SpawnUpserted' && ev.spawn.kind !== 'workflow') {
-                    backgroundWork.register(ev.spawn);
                   }
                 }),
               ),
@@ -985,6 +1146,332 @@ export const claudeWorkerSource = (
         }),
       readWorkflowAgentTranscript: (spawnId, agentId) =>
         workflowTracker.readAgentTranscript(spawnId, agentId),
+      previewRewind: (targetPromptId): Effect.Effect<RewindPreview, RewindRefusedError> =>
+        Effect.gen(function* () {
+          if (turnBusy) {
+            return yield* new RewindRefusedError({
+              reason: 'busy',
+              diagnostic: 'Claude session is busy.',
+            });
+          }
+          const sessionId = currentSessionId;
+          if (!sessionId) {
+            return yield* new RewindRefusedError({
+              reason: 'invalid_target',
+              diagnostic: 'Claude session has no recorded session ID yet.',
+            });
+          }
+          const allMessages = yield* Effect.tryPromise({
+            try: () => store.getSessionMessages(sessionId, { dir: attached.cwd }),
+            catch: (error) =>
+              new RewindRefusedError({
+                reason: 'provider_failed',
+                diagnostic: error instanceof Error ? error.message : String(error),
+              }),
+          });
+          const cut = resolveClaudeRewindCut(allMessages, targetPromptId, activeResumeSessionAt);
+          if (!cut.ok) {
+            return yield* new RewindRefusedError({
+              reason: 'invalid_target',
+              diagnostic: `Prompt ${targetPromptId} is not an eligible rewind target.`,
+            });
+          }
+          if (!openedQuery?.rewindFiles) {
+            return { canRewind: true, filesStatus: 'unknown', files: null };
+          }
+          const dryRun = yield* Effect.tryPromise({
+            try: () => openedQuery!.rewindFiles!(targetPromptId, { dryRun: true }),
+            catch: () => null,
+          }).pipe(Effect.catch(() => Effect.succeed(null)));
+          if (dryRun === null || !dryRun.canRewind) {
+            return { canRewind: true, filesStatus: 'unknown', files: null };
+          }
+          return {
+            canRewind: true,
+            filesStatus: 'checked',
+            files: {
+              count: dryRun.filesChanged?.length ?? 0,
+              insertions: dryRun.insertions ?? 0,
+              deletions: dryRun.deletions ?? 0,
+            },
+          };
+        }),
+      rewind: ({
+        targetPromptId,
+        revertFiles,
+      }: RewindSessionInput): Effect.Effect<RewindSourceResult, RewindRefusedError | ToolFault> =>
+        Effect.gen(function* () {
+          if (turnBusy) {
+            return yield* new RewindRefusedError({
+              reason: 'busy',
+              diagnostic: 'Claude session is busy.',
+            });
+          }
+          const sessionId = currentSessionId;
+          if (!sessionId) {
+            return yield* new RewindRefusedError({
+              reason: 'invalid_target',
+              diagnostic: 'Claude session has no recorded session ID yet.',
+            });
+          }
+          const allMessages = yield* Effect.tryPromise({
+            try: () => store.getSessionMessages(sessionId, { dir: attached.cwd }),
+            catch: (error) =>
+              new RewindRefusedError({
+                reason: 'provider_failed',
+                diagnostic: error instanceof Error ? error.message : String(error),
+              }),
+          });
+          const cut = resolveClaudeRewindCut(allMessages, targetPromptId, activeResumeSessionAt);
+          if (!cut.ok) {
+            return yield* new RewindRefusedError({
+              reason: 'invalid_target',
+              diagnostic: `Prompt ${targetPromptId} is not an eligible rewind target.`,
+            });
+          }
+
+          // Project the kept prefix using the exact same shared projection as `attachWith`
+          // BEFORE mutating files or replacing the query, so a store failure refuses cleanly.
+          const rebuilt =
+            cut.keptMessages.length === 0
+              ? {
+                  cwd: attached.cwd,
+                  history: [],
+                  spawns: [],
+                  workflowMeta: [],
+                  tasks: makeClaudeTaskTracker(),
+                }
+              : yield* projectClaudeSession(
+                  store,
+                  sessionId,
+                  attached.cwd,
+                  cut.keptMessages,
+                  env,
+                ).pipe(
+                  Effect.mapError(
+                    () =>
+                      new RewindRefusedError({
+                        reason: 'provider_failed',
+                        diagnostic: 'Could not read Claude subagent history for rewind.',
+                      }),
+                  ),
+                );
+
+          // Persist the rewind point BEFORE mutating files or replacing the query (R-B1 / R13).
+          // Recording `tailUuid` (the transcript's current leaf message UUID) lets both SDK and
+          // terminal launches self-invalidate and remove the sidecar as soon as new entries land.
+          const previousResumeSessionAt = activeResumeSessionAt;
+          const previousRewindTailUuid = activeRewindTailUuid;
+          const currentTailUuid = allMessages.at(-1)?.uuid;
+          if (cut.resumeSessionAt !== undefined) {
+            yield* Effect.try({
+              try: () =>
+                writeClaudeRewindPoint(options.rewindStatePath, {
+                  sessionId,
+                  resumeSessionAt: cut.resumeSessionAt!,
+                  ...(currentTailUuid !== undefined ? { tailUuid: currentTailUuid } : {}),
+                }),
+              catch: (error) =>
+                new RewindRefusedError({
+                  reason: 'provider_failed',
+                  diagnostic: `Could not persist Claude rewind point: ${error instanceof Error ? error.message : String(error)}`,
+                }),
+            });
+          } else {
+            yield* Effect.try({
+              try: () => clearClaudeRewindPoint(options.rewindStatePath),
+              catch: (error) =>
+                new RewindRefusedError({
+                  reason: 'provider_failed',
+                  diagnostic: `Could not clear Claude rewind point: ${error instanceof Error ? error.message : String(error)}`,
+                }),
+            });
+          }
+
+          // Single rollback helper for the rewind-point sidecar if pre-commit steps refuse (R10).
+          const rollbackRewindPoint = (previousPoint: string | undefined): Effect.Effect<void> =>
+            Effect.try({
+              try: () => {
+                if (previousPoint !== undefined) {
+                  writeClaudeRewindPoint(options.rewindStatePath, {
+                    sessionId,
+                    resumeSessionAt: previousPoint,
+                    ...(previousRewindTailUuid !== undefined
+                      ? { tailUuid: previousRewindTailUuid }
+                      : {}),
+                  });
+                } else {
+                  clearClaudeRewindPoint(options.rewindStatePath);
+                }
+              },
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning('Rolling back Claude rewind point failed').pipe(
+                  Effect.annotateLogs({ sessionId, error }),
+                  Effect.andThen(
+                    emitSideEvent({
+                      _tag: 'Notice',
+                      tone: 'warn',
+                      code: 'rewind_state_rollback_failed',
+                      text: `Could not restore previous rewind point (${error}).`,
+                      at: Date.now(),
+                    }),
+                  ),
+                ),
+              ),
+            );
+
+          let filesReverted = 0;
+          if (revertFiles) {
+            if (!openedQuery?.rewindFiles) {
+              yield* rollbackRewindPoint(previousResumeSessionAt);
+              return yield* new RewindRefusedError({
+                reason: 'files_unsupported',
+                diagnostic: 'Claude query handle does not support rewindFiles.',
+              });
+            }
+            const fileResult = yield* Effect.tryPromise({
+              try: () => openedQuery!.rewindFiles!(targetPromptId),
+              catch: (error) =>
+                new RewindRefusedError({
+                  reason: 'files_failed',
+                  diagnostic: error instanceof Error ? error.message : String(error),
+                }),
+            }).pipe(Effect.tapError(() => rollbackRewindPoint(previousResumeSessionAt)));
+            if (!fileResult.canRewind) {
+              yield* rollbackRewindPoint(previousResumeSessionAt);
+              return yield* new RewindRefusedError({
+                reason: 'files_failed',
+                diagnostic: fileResult.error ?? 'Claude could not rewind files to this turn.',
+              });
+            }
+            filesReverted = fileResult.filesChanged?.length ?? 0;
+          }
+
+          // Pass the held approval mode / plan directly to `startQuery` so the replacement CLI
+          // boots in the exact right permission mode from byte 0 (R5).
+          const targetPermissionMode: PermissionMode | undefined = settings.plan
+            ? 'plan'
+            : heldApprovalMode !== null
+              ? claudeNativePermissionMode(heldApprovalMode)
+              : undefined;
+
+          // Uninterruptible hand-off (R4): once `replacedBy` is registered for `previousQuery`,
+          // we MUST settle `ready` (succeed or fail) so the old stream continuation never wedges.
+          // State resets happen BEFORE `Deferred.succeed` (R9), and post-start control RPCs are
+          // bounded by a timeout (R11).
+          yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              const ready = yield* Deferred.make<ClaudeQueryHandle, ToolFault>();
+              const previousQuery = openedQuery;
+              const previousQueue = messageQueue;
+              if (previousQuery !== null) {
+                replacedBy.set(previousQuery, ready);
+              }
+              messageQueue = yield* Queue.unbounded<SDKUserMessage, Cause.Done>();
+              openedQuery = null;
+              if (previousQuery !== null) {
+                previousQuery.close();
+              }
+              yield* Queue.end(previousQueue);
+
+              const nextResume = cut.resumeSessionAt !== undefined ? sessionId : undefined;
+              const replacementResult = yield* startQuery(
+                nextResume,
+                cut.resumeSessionAt,
+                targetPermissionMode,
+              ).pipe(Effect.result);
+              if (replacementResult._tag === 'Failure') {
+                const fault = new ToolFault({
+                  reason:
+                    filesReverted > 0
+                      ? 'ClaudeRewindRestartFailedAfterFileRevert'
+                      : 'ClaudeRewindRestartFailed',
+                });
+                yield* Deferred.fail(ready, fault);
+                return yield* fault;
+              }
+              const nextHandle = replacementResult.success;
+
+              // Apply model/effort with a 5s bound (R11) so a stalled CLI cannot wedge the lock.
+              if (settings.model && nextHandle.setModel) {
+                const res = yield* Effect.tryPromise({
+                  try: () => nextHandle.setModel!(settings.model!),
+                  catch: (error) => (error instanceof Error ? error.message : String(error)),
+                }).pipe(
+                  Effect.timeoutOption('5 seconds'),
+                  Effect.flatMap((opt) =>
+                    opt._tag === 'Some' ? Effect.void : Effect.fail('timed out'),
+                  ),
+                  Effect.result,
+                );
+                if (res._tag === 'Failure') {
+                  const refusedModel = settings.model;
+                  settings = { ...settings, model: null };
+                  yield* emitSideEvent({
+                    _tag: 'Notice',
+                    tone: 'warn',
+                    code: 'set_model_failed',
+                    text: `Claude refused model ${refusedModel} (${res.failure}).`,
+                    at: Date.now(),
+                  });
+                  yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+                }
+              }
+              if (settings.effort && nextHandle.applyFlagSettings) {
+                const res = yield* Effect.tryPromise({
+                  try: () => nextHandle.applyFlagSettings!({ effortLevel: settings.effort! }),
+                  catch: (error) => (error instanceof Error ? error.message : String(error)),
+                }).pipe(
+                  Effect.timeoutOption('5 seconds'),
+                  Effect.flatMap((opt) =>
+                    opt._tag === 'Some' ? Effect.void : Effect.fail('timed out'),
+                  ),
+                  Effect.result,
+                );
+                if (res._tag === 'Failure') {
+                  const refusedEffort = settings.effort;
+                  settings = { ...settings, effort: null };
+                  yield* emitSideEvent({
+                    _tag: 'Notice',
+                    tone: 'warn',
+                    code: 'set_effort_failed',
+                    text: `Claude refused effort ${refusedEffort} (${res.failure}).`,
+                    at: Date.now(),
+                  });
+                  yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+                }
+              }
+
+              // Reset all worker state BEFORE waking the stream continuation via `Deferred.succeed`
+              // so `streamForHandle` sees the fresh `currentSessionId`, `tasks`, and trackers (R9).
+              if (cut.resumeSessionAt !== undefined) {
+                activeResumeSessionAt = cut.resumeSessionAt;
+                activeRewindTailUuid = currentTailUuid;
+              } else {
+                activeResumeSessionAt = undefined;
+                activeRewindTailUuid = undefined;
+                currentSessionId = null;
+              }
+              workflowTracker = new ClaudeWorkflowTracker(rebuilt.spawns, rebuilt.workflowMeta);
+              backgroundWork = new ClaudeBackgroundWork();
+              for (const spawn of rebuilt.spawns) backgroundWork.register(spawn);
+              tasks = rebuilt.tasks;
+              seedToolMeta(rebuilt.history);
+              interruptedCurrentTurn = false;
+
+              yield* Deferred.succeed(ready, nextHandle);
+            }),
+          );
+
+          return {
+            sessionId: currentSessionId,
+            history: rebuilt.history,
+            spawns: rebuilt.spawns,
+            filesReverted,
+          };
+        }),
     };
   });
 

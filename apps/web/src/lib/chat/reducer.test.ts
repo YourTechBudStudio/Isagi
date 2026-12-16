@@ -335,3 +335,82 @@ test('a late running workflow frame does not flip a finished spawn back to runni
   });
   assert.equal(failed.session?.spawns.find((s) => s.id === 'wf-1')?.status, 'failed');
 });
+
+test('tracks threadThinkingStartedAt per sub-agent from snapshot, entries, deltas, and spawn end', () => {
+  const hydrated = fold(snapshot({ threadThinkingStartedAt: { 'sub-1': 100 } }));
+  assert.deepEqual(hydrated.session?.threadThinkingStartedAt, { 'sub-1': 100 });
+
+  const thinking = foldObservation(hydrated, {
+    _tag: 'Entry',
+    entry: { _tag: 'thinking', parentToolUseId: 'sub-2', summary: 'plan', startedAt: 250 },
+  });
+  assert.equal(thinking.session?.thinkingStartedAt, null);
+  assert.deepEqual(thinking.session?.threadThinkingStartedAt, { 'sub-1': 100, 'sub-2': 250 });
+
+  const afterDelta = foldObservation(thinking, {
+    _tag: 'TextDelta',
+    parentToolUseId: 'sub-1',
+    delta: 'hi',
+  });
+  assert.deepEqual(afterDelta.session?.threadThinkingStartedAt, { 'sub-2': 250 });
+
+  const afterSpawnDone = foldObservation(afterDelta, {
+    _tag: 'SpawnUpserted',
+    spawn: {
+      id: 'sub-2',
+      kind: 'subagent',
+      title: 'Researcher',
+      subtitle: 'research',
+      status: 'completed',
+      parentToolUseId: null,
+      startedAt: 1,
+      endedAt: 500,
+      canReply: false,
+      canStop: false,
+    },
+  });
+  assert.deepEqual(afterSpawnDone.session?.threadThinkingStartedAt, {});
+});
+
+test('SpawnUpserted clears threadThinkingStartedAt by linked toolCall.toolUseId when spawn.id differs (Codex)', () => {
+  const s0 = foldObservation(initialChatState, snapshot());
+  const withCall = foldObservation(s0, {
+    _tag: 'Entry',
+    entry: {
+      _tag: 'toolCall',
+      parentToolUseId: null,
+      toolUseId: 'call-codex-1',
+      name: 'collabAgentToolCall',
+      input: '{}',
+      truncated: false,
+      spawnId: 'codex:thread-1:turn-1:0',
+    },
+  });
+  const withThinking = foldObservation(withCall, {
+    _tag: 'Entry',
+    entry: {
+      _tag: 'thinking',
+      parentToolUseId: 'call-codex-1',
+      summary: 'Inspecting code',
+      startedAt: 420,
+    },
+  });
+  assert.deepEqual(withThinking.session?.threadThinkingStartedAt, { 'call-codex-1': 420 });
+
+  const afterFailed = foldObservation(withThinking, {
+    _tag: 'SpawnUpserted',
+    spawn: {
+      id: 'codex:thread-1:turn-1:0',
+      kind: 'subagent',
+      title: 'Sub-agent',
+      subtitle: 'gpt-6.2-sol',
+      status: 'failed',
+      parentToolUseId: null,
+      startedAt: 100,
+      endedAt: 500,
+      canReply: false,
+      canStop: false,
+    },
+  });
+  assert.deepEqual(afterFailed.session?.threadThinkingStartedAt, {});
+});

@@ -1,7 +1,7 @@
-import type { SpawnRecordWire } from '@isagi/shared/contracts';
+import type { ModelCapabilityWire, SpawnRecordWire } from '@isagi/shared/contracts';
 
 import { activityCopy as copy } from '../../copy/index.js';
-import { spawnKindClass, spawnStatusLine } from './spawn-presentation.js';
+import { spawnKindClass, spawnStatusDotClass, spawnStatusLine } from './spawn-presentation.js';
 
 /**
  * An intercepted spawn in the transcript (sub-agent, dynamic workflow, background shell or named
@@ -12,19 +12,25 @@ export function SpawnRow({
   spawn,
   selected,
   onOpen,
+  models,
 }: {
   readonly spawn: SpawnRecordWire | undefined;
   readonly selected: boolean;
   readonly onOpen: (spawnId: string) => void;
+  readonly models?: readonly ModelCapabilityWire[] | undefined;
 }) {
   if (spawn === undefined) return null;
-  const running = spawn.status === 'running';
-  const status = spawnStatusLine(spawn);
+  const dotClass = spawnStatusDotClass(spawn.status);
+  const statusLabel = copy.status[spawn.status];
+  const status = spawnStatusLine(spawn, models);
   return (
     <div className="spawn-list">
-      <div className="spawn-row" data-spawn-kind={spawn.kind}>
+      <div className="spawn-row" data-spawn-kind={spawn.kind} data-status={spawn.status}>
         <span
-          className={`g-dot ${running ? 'run' : spawn.status === 'failed' ? 'note-warn' : 'ok'}`}
+          className={dotClass === '' ? 'g-dot' : `g-dot ${dotClass}`}
+          role="img"
+          aria-label={statusLabel}
+          title={statusLabel}
         >
           ⏺
         </span>

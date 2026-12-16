@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -1619,4 +1619,430 @@ test('driver-owned supportsResume is present before handshake and preserved acro
       }),
     ),
   );
+});
+
+test('rewind trims history, broadcasts a fresh Snapshot, and refuses unsupported or busy sessions', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const initialHistory = [
+          {
+            _tag: 'prompt' as const,
+            parentToolUseId: null,
+            id: 'p-1',
+            text: 'first',
+            isMeta: false,
+          },
+          { _tag: 'text' as const, parentToolUseId: null, text: 'reply 1' },
+          {
+            _tag: 'prompt' as const,
+            parentToolUseId: null,
+            id: 'p-2',
+            text: 'second',
+            isMeta: false,
+          },
+          { _tag: 'text' as const, parentToolUseId: null, text: 'reply 2' },
+        ];
+        const source = stubSource({
+          initialSessionId: 'native-rewind',
+          initialHistory,
+          handshake: Effect.succeed({
+            capabilities: { ...baseCaps(), rewind: { conversation: true, files: true } },
+            settings: baseSettings(),
+            context: null,
+          }),
+          connect: () => Stream.fromQueue(eventQueue),
+          previewRewind: (targetPromptId) =>
+            Effect.succeed({
+              canRewind: targetPromptId === 'p-2',
+              filesStatus: 'checked' as const,
+              files: { count: 2, insertions: 10, deletions: 3 },
+            }),
+          rewind: ({ targetPromptId, revertFiles }) =>
+            Effect.succeed({
+              sessionId: targetPromptId === 'p-1' ? null : 'native-rewind',
+              history: targetPromptId === 'p-2' ? initialHistory.slice(0, 2) : [],
+              spawns: [],
+              filesReverted: revertFiles ? 2 : 0,
+            }),
+        });
+
+        let resetCount = 0;
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-rewind-1',
+          harness: 'claude',
+          source,
+          onConversationReset: () =>
+            Effect.sync(() => {
+              resetCount += 1;
+            }),
+        });
+
+        // Wait for handshake capabilities to load.
+        yield* Effect.sleep('20 millis');
+
+        // Busy / background tasks refuse rewind with `busy` (R1).
+        yield* Queue.offer(eventQueue, { _tag: 'BackgroundTasks', count: 1 });
+        yield* Effect.sleep('15 millis');
+        const busyRefusal = yield* session
+          .rewind({ targetPromptId: 'p-2', revertFiles: false })
+          .pipe(Effect.flip);
+        assert.equal(busyRefusal._tag, 'RewindRefused');
+        if (busyRefusal._tag === 'RewindRefused') assert.equal(busyRefusal.reason, 'busy');
+        yield* Queue.offer(eventQueue, { _tag: 'BackgroundTasks', count: 0 });
+        yield* Effect.sleep('15 millis');
+
+        const preview = yield* session.previewRewind('p-2');
+        assert.equal(preview.canRewind, true);
+        assert.equal(preview.filesStatus, 'checked');
+        assert.deepEqual(preview.files, { count: 2, insertions: 10, deletions: 3 });
+
+        const observed: LiveSdkObservation[] = [];
+        const collector = yield* session.observe.pipe(
+          Stream.take(2),
+          Stream.runForEach((obs) =>
+            Effect.sync(() => {
+              observed.push(obs);
+            }),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.sleep('15 millis');
+
+        const result = yield* session.rewind({ targetPromptId: 'p-2', revertFiles: true });
+        assert.equal(result.filesReverted, 2);
+        assert.equal(resetCount, 0);
+
+        yield* Fiber.join(collector);
+        assert.equal(observed.length, 2);
+        assert.equal(observed[0]?._tag, 'Snapshot');
+        assert.equal(observed[1]?._tag, 'Snapshot');
+        if (observed[1]?._tag === 'Snapshot') {
+          assert.equal(observed[1].history.length, 2);
+        }
+
+        // Rewinding turn 1 (sessionId === null) invokes onConversationReset.
+        yield* session.rewind({ targetPromptId: 'p-1', revertFiles: false });
+        assert.equal(resetCount, 1);
+
+        // Unsupported file rewind refuses cleanly on conversation-only harness.
+        const codexSource = stubSource({
+          initialSessionId: 'codex-1',
+          handshake: Effect.succeed({
+            capabilities: { ...baseCaps(), rewind: { conversation: true, files: false } },
+            settings: baseSettings(),
+            context: null,
+          }),
+          connect: () => Stream.never,
+          rewind: () => Effect.fail(new ToolFault({ reason: 'CodexRewindResyncFailed' })),
+        });
+        const codexSession = yield* makeLiveSdkSession({
+          executionId: 'sdk-rewind-2',
+          harness: 'codex',
+          source: codexSource,
+        });
+        yield* Effect.sleep('20 millis');
+        const refusal = yield* codexSession
+          .rewind({ targetPromptId: 't-1', revertFiles: true })
+          .pipe(Effect.flip);
+        assert.equal(refusal._tag, 'RewindRefused');
+        if (refusal._tag === 'RewindRefused') {
+          assert.equal(refusal.reason, 'files_unsupported');
+        }
+
+        // A post-commit ToolFault from source.rewind faults the session honestly (B3/B4).
+        const faulted = yield* codexSession
+          .rewind({ targetPromptId: 't-1', revertFiles: false })
+          .pipe(Effect.flip);
+        assert.equal(faulted._tag, 'ToolFault');
+        const sessionFault = yield* codexSession.fault;
+        assert.equal(sessionFault.reason, 'CodexRewindResyncFailed');
+
+        // A failing onConversationReset on turn-1 reset faults the session instead of swallowing.
+        const resetFailSource = stubSource({
+          initialSessionId: 'reset-1',
+          handshake: Effect.succeed({
+            capabilities: { ...baseCaps(), rewind: { conversation: true, files: false } },
+            settings: baseSettings(),
+            context: null,
+          }),
+          connect: () => Stream.never,
+          rewind: () =>
+            Effect.succeed({ sessionId: null, history: [], spawns: [], filesReverted: 0 }),
+        });
+        const resetFailSession = yield* makeLiveSdkSession({
+          executionId: 'sdk-rewind-reset-fail',
+          harness: 'claude',
+          source: resetFailSource,
+          onConversationReset: () =>
+            Effect.fail(new ToolFault({ reason: 'RewindResetRecordFailed' })),
+        });
+        yield* Effect.sleep('20 millis');
+        const resetErr = yield* resetFailSession
+          .rewind({ targetPromptId: 'p-1', revertFiles: false })
+          .pipe(Effect.flip);
+        assert.equal(resetErr._tag, 'ToolFault');
+        assert.equal((yield* resetFailSession.fault).reason, 'RewindResetRecordFailed');
+      }),
+    ),
+  );
+});
+
+test('threadThinkingStartedAt clears by linked toolCall.toolUseId, spawn.toolUseId, and child TextDelta', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const source = stubSource({
+          initialSessionId: 'native-think',
+          connect: () => Stream.fromQueue(eventQueue),
+        });
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-thread-thinking',
+          harness: 'codex',
+          source,
+        });
+
+        // 1. Linked toolCall.toolUseId differs from spawn.id (Codex)
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'toolCall',
+            parentToolUseId: null,
+            toolUseId: 'call-codex-1',
+            name: 'collabAgentToolCall',
+            input: '{}',
+            truncated: false,
+            spawnId: 'codex:t1:turn1:0',
+          },
+        });
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'thinking',
+            parentToolUseId: 'call-codex-1',
+            summary: 'Inspecting',
+            startedAt: 100,
+          },
+        });
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'thinking',
+            parentToolUseId: 'call-promoted-1',
+            summary: 'Running',
+            startedAt: 200,
+          },
+        });
+        yield* Effect.sleep('20 millis');
+        assert.deepEqual((yield* session.snapshot).threadThinkingStartedAt, {
+          'call-codex-1': 100,
+          'call-promoted-1': 200,
+        });
+
+        // Settling Codex spawn clears call-codex-1 via history toolCall.spawnId
+        yield* Queue.offer(eventQueue, {
+          _tag: 'SpawnUpserted',
+          spawn: {
+            id: 'codex:t1:turn1:0',
+            kind: 'subagent',
+            title: 'Sub-agent',
+            subtitle: null,
+            status: 'failed',
+            parentToolUseId: null,
+            startedAt: 50,
+            endedAt: 150,
+            canReply: false,
+            canStop: false,
+          },
+        });
+        // Settling spawn with toolUseId clears call-promoted-1 via spawn.toolUseId
+        yield* Queue.offer(eventQueue, {
+          _tag: 'SpawnUpserted',
+          spawn: {
+            id: 'promoted-spawn',
+            toolUseId: 'call-promoted-1',
+            kind: 'subagent',
+            title: 'Promoted',
+            subtitle: null,
+            status: 'completed',
+            parentToolUseId: null,
+            startedAt: 50,
+            endedAt: 250,
+            canReply: false,
+            canStop: false,
+          },
+        });
+        yield* Effect.sleep('20 millis');
+        assert.deepEqual((yield* session.snapshot).threadThinkingStartedAt, {});
+
+        // TextDelta for a child thread clears only that thread's thinking stamp
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: {
+            _tag: 'thinking',
+            parentToolUseId: 'call-live-1',
+            summary: 'Thinking',
+            startedAt: 300,
+          },
+        });
+        yield* Effect.sleep('20 millis');
+        assert.deepEqual((yield* session.snapshot).threadThinkingStartedAt, { 'call-live-1': 300 });
+        yield* Queue.offer(eventQueue, {
+          _tag: 'TextDelta',
+          parentToolUseId: 'call-live-1',
+          delta: 'hello',
+        });
+        yield* Effect.sleep('20 millis');
+        assert.deepEqual((yield* session.snapshot).threadThinkingStartedAt, {});
+      }),
+    ),
+  );
+});
+
+test('rewind preserves surviving promptTag markers, re-anchors via restoreTranscriptMarks when live and projected histories differ, and syncs approved-plan.json (R6/R7/R12)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-rewind-persist-'));
+  const marksPath = join(dir, 'transcript-markers.jsonl');
+  const planPath = join(dir, 'approved-plan.json');
+  const plan1: ApprovedPlan = {
+    title: 'Plan v1',
+    markdown: '# v1',
+    version: 1,
+    nativeSessionId: 'native-p',
+    buildMode: 'ask',
+    approvedAt: 100,
+  };
+  const plan2: ApprovedPlan = {
+    title: 'Plan v2',
+    markdown: '# v2',
+    version: 2,
+    nativeSessionId: 'native-p',
+    buildMode: 'auto-edit',
+    approvedAt: 200,
+  };
+  const p1: LiveSdkEntry = {
+    _tag: 'prompt',
+    parentToolUseId: null,
+    id: 'p-1',
+    text: 'Turn 1',
+    isMeta: false,
+  };
+  const thinking1: LiveSdkEntry = {
+    _tag: 'thinking',
+    parentToolUseId: null,
+    summary: 'Thinking...',
+  };
+  const steer1Projected: LiveSdkEntry = {
+    _tag: 'prompt',
+    parentToolUseId: null,
+    // Leading/trailing whitespace and native prefix differ from typed prompt text (R12).
+    text: '  <ctx>ok</ctx>\nSteer during turn 1  ',
+    isMeta: false,
+  };
+  const r1: LiveSdkEntry = { _tag: 'text', parentToolUseId: null, text: 'Reply 1' };
+  const p2: LiveSdkEntry = {
+    _tag: 'prompt',
+    parentToolUseId: null,
+    id: 'p-2',
+    text: 'Turn 2',
+    isMeta: false,
+  };
+  const r2: LiveSdkEntry = { _tag: 'text', parentToolUseId: null, text: 'Reply 2' };
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+          const source = stubSource({
+            initialSessionId: 'native-p',
+            initialHistory: [p1],
+            handshake: Effect.succeed({
+              capabilities: { ...baseCaps(), rewind: { conversation: true, files: false } },
+              settings: baseSettings(),
+              context: null,
+            }),
+            connect: () => Stream.fromQueue(eventQueue),
+            rewind: ({ targetPromptId }) =>
+              Effect.succeed({
+                sessionId: targetPromptId === 'p-1' ? null : 'native-p',
+                // Projected history has an extra thinking entry so indexes differ from live history.
+                history: targetPromptId === 'p-2' ? [p1, thinking1, steer1Projected, r1] : [],
+                spawns: [],
+                filesReverted: 0,
+              }),
+          });
+          const session = yield* makeLiveSdkSession({
+            executionId: 'sdk-rewind-persist',
+            harness: 'claude',
+            source,
+            approvedPlanPath: planPath,
+            transcriptMarksPath: marksPath,
+          });
+          yield* Effect.sleep('20 millis');
+
+          // Record a pending approval, then a steer promptTag that skips it (with leading/trailing spaces),
+          // then Plan v1, then turn 2 + Plan v2.
+          yield* Queue.offer(eventQueue, approvalRequest('req-skip'));
+          yield* Effect.sleep('10 millis');
+          yield* session.send({
+            id: 's-1',
+            prompt: '  Steer during turn 1  ',
+            modifiers: [],
+            delivery: 'steer',
+            skipActivePrompt: true,
+          });
+          yield* Queue.offer(eventQueue, { _tag: 'Entry', entry: r1 });
+          yield* Queue.offer(eventQueue, { _tag: 'PlanApproved', plan: plan1 });
+          yield* Queue.offer(eventQueue, { _tag: 'Entry', entry: p2 });
+          yield* Queue.offer(eventQueue, { _tag: 'Entry', entry: r2 });
+          yield* Queue.offer(eventQueue, { _tag: 'PlanApproved', plan: plan2 });
+          yield* Queue.offer(eventQueue, { _tag: 'Settled' });
+          yield* Effect.sleep('25 millis');
+
+          assert.equal(
+            (JSON.parse(readFileSync(planPath, 'utf8')) as ApprovedPlan).title,
+            'Plan v2',
+          );
+
+          // Rewind to p-2: Plan v1 survives in memory & on disk, markers re-anchor to the new
+          // projected index (index 3, after steer1Projected at index 2), and the live snapshot
+          // immediately restores `delivery: 'steer'` + `skippedPrompt: true` on steer1Projected.
+          yield* session.rewind({ targetPromptId: 'p-2', revertFiles: false });
+          const afterRewind2 = yield* session.snapshot;
+          assert.equal(afterRewind2.approvedPlan?.title, 'Plan v1');
+          assert.equal(
+            (JSON.parse(readFileSync(planPath, 'utf8')) as ApprovedPlan).title,
+            'Plan v1',
+          );
+          const restoredSteer = afterRewind2.history[2];
+          assert.equal(restoredSteer?._tag, 'prompt');
+          if (restoredSteer?._tag === 'prompt') {
+            assert.equal(restoredSteer.delivery, 'steer');
+            assert.equal(restoredSteer.skippedPrompt, true);
+          }
+          assert.deepEqual(
+            afterRewind2.markers.map((m) => [m.kind, m.anchor]),
+            [
+              ['interactionResolved', 1],
+              ['planApproved', 3],
+            ],
+          );
+          const marksAfter2 = readFileSync(marksPath, 'utf8');
+          assert.ok(marksAfter2.includes('"kind":"promptTag"'));
+          assert.ok(marksAfter2.includes('"delivery":"steer"'));
+          assert.ok(marksAfter2.includes('Plan v1'));
+          assert.equal(marksAfter2.includes('Plan v2'), false);
+
+          // Rewind to p-1 (turn 1): approved-plan.json is removed from disk.
+          yield* session.rewind({ targetPromptId: 'p-1', revertFiles: false });
+          const afterRewind1 = yield* session.snapshot;
+          assert.equal(afterRewind1.approvedPlan, null);
+          assert.equal(existsSync(planPath), false);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -1,6 +1,10 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo, type MouseEvent } from 'react';
 
-import { renderInlineMarkdown, renderMarkdown } from '../../lib/chat/markdown.js';
+import {
+  handleMarkdownCodeCopyClick,
+  renderInlineMarkdown,
+  renderMarkdown,
+} from '../../lib/chat/markdown.js';
 
 /** Markdown rendered by `markdown.ts`, which escapes raw HTML and highlights fenced code. */
 export function Markdown({
@@ -11,7 +15,10 @@ export function Markdown({
   readonly className?: string;
 }) {
   const html = useMemo(() => renderMarkdown(source), [source]);
-  return <div className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+  const onClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    handleMarkdownCodeCopyClick(event);
+  }, []);
+  return <div className={className} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /**

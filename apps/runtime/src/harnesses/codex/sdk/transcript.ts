@@ -13,9 +13,11 @@ import {
   oneThinkingPerStretch,
   summarizeToolCall,
   type ChecklistStep,
+  type ClassifyToolCallInput,
   type LiveSdkEntry,
   type LiveSdkTurnOutcome,
   type SpawnRecord,
+  type ToolCategory,
 } from '../../drivers/sdk/index.js';
 import { errorInfoName, type Item } from './protocol.js';
 
@@ -105,7 +107,13 @@ const callOf = (item: Item): { readonly name: string; readonly input: Record<str
     case 'subAgentActivity':
       return {
         name,
-        input: { kind: item.kind, agentThreadId: item.agentThreadId, agentPath: item.agentPath },
+        input: {
+          kind: item.kind,
+          agentThreadId: item.agentThreadId,
+          agentPath: item.agentPath,
+          ...(item.model ? { model: item.model } : {}),
+          ...(item.reasoningEffort ? { reasoningEffort: item.reasoningEffort } : {}),
+        },
       };
     default:
       return {
@@ -211,6 +219,52 @@ const resultOf = (item: Item): { readonly content: string; readonly isError: boo
   }
 };
 
+/** Command actions that represent read-only codebase exploration. */
+const EXPLORE_COMMAND_ACTIONS: ReadonlySet<string> = new Set(['read', 'search', 'listFiles']);
+
+const categoryHintOf = (item: Item): ToolCategory | undefined => {
+  if (item.type === 'commandExecution') {
+    const actions = item.commandActions;
+    if (
+      actions &&
+      actions.length > 0 &&
+      actions.every((action) => EXPLORE_COMMAND_ACTIONS.has(action.type))
+    ) {
+      return 'explore';
+    }
+    return undefined;
+  }
+  if (item.type === 'mcpToolCall' && item.readOnlyHint === true) {
+    return 'explore';
+  }
+  return undefined;
+};
+
+const subagentMetaOf = (item: Item): ClassifyToolCallInput['subagentMeta'] => {
+  if (item.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') {
+    return {
+      subtitle: item.model ?? null,
+      model: item.model ?? null,
+      effort: item.reasoningEffort ?? null,
+      prompt: item.prompt ?? null,
+      canReply: false,
+      canStop: false,
+    };
+  }
+  if (isSubagentStart(item)) {
+    const label = item.agentPath ? basename(item.agentPath) || item.agentPath : undefined;
+    return {
+      ...(label ? { title: label } : {}),
+      subtitle: item.agentPath ?? item.model ?? null,
+      model: item.model ?? null,
+      effort: item.reasoningEffort ?? null,
+      canReply: false,
+      canStop: false,
+    };
+  }
+  return undefined;
+};
+
 /** Synthesizes deterministic `(threadId, turnId, ordinal)` spawn key for Codex subagents. */
 export function codexSubagentSpawnKey(threadId: string, turnId: string, ordinal: number): string {
   return `codex:${threadId}:${turnId}:${ordinal}`;
@@ -228,11 +282,15 @@ export const toolCall = (
 ): { readonly entry: NonPromptEntry; readonly spawn: SpawnRecord | null } => {
   const { name, input } = callOf(item);
   const inputText = JSON.stringify(input ?? {});
+  const categoryHint = categoryHintOf(item);
+  const subagentMeta = subagentMetaOf(item);
   const classified = classifyToolCall({
     toolUseId: item.id,
     name,
     rawInput: input,
     inputText,
+    ...(categoryHint !== undefined ? { categoryHint } : {}),
+    ...(subagentMeta !== undefined ? { subagentMeta } : {}),
     parentToolUseId,
     startedAt: nowMs,
   });
@@ -273,10 +331,12 @@ export const toolResult = (
 ): NonPromptEntry => {
   const { name, input } = callOf(item);
   const { content, isError } = resultOf(item);
+  const categoryHint = categoryHintOf(item);
   const classified = classifyToolCall({
     toolUseId: item.id,
     name,
     rawInput: input,
+    ...(categoryHint !== undefined ? { categoryHint } : {}),
     parentToolUseId,
     startedAt: nowMs,
   });
@@ -299,7 +359,7 @@ export const toolResult = (
   };
 };
 
-const promptText = (item: Item): string =>
+export const promptText = (item: Item): string =>
   (item.content ?? [])
     .flatMap((part) =>
       isRecord(part) && part['type'] === 'text' && typeof part['text'] === 'string'
@@ -308,14 +368,39 @@ const promptText = (item: Item): string =>
     )
     .join('\n\n');
 
+export const reasoningSummary = (item: Item): string => {
+  const fromSummary = (item.summary ?? [])
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+    .join('\n')
+    .trim();
+  if (fromSummary.length > 0) return fromSummary;
+  return (item.content ?? [])
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+    .join('\n')
+    .trim();
+};
+
+export const thinkingEntry = (
+  item: Item,
+  parentToolUseId: string | null,
+  startedAtMs?: number,
+): NonPromptEntry => ({
+  _tag: 'thinking',
+  parentToolUseId,
+  summary: reasoningSummary(item),
+  ...(startedAtMs !== undefined ? { startedAt: startedAtMs } : {}),
+});
+
 export function completedEntries(
   item: Item,
   parentToolUseId: string | null,
   history: boolean,
+  startedAtMs?: number,
+  turnId?: string | undefined,
 ): ReadonlyArray<LiveSdkEntry> {
   switch (item.type) {
     case 'reasoning':
-      return history ? [{ _tag: 'thinking', parentToolUseId, summary: '' }] : [];
+      return history ? [thinkingEntry(item, parentToolUseId, startedAtMs)] : [];
     case 'agentMessage':
       return item.text ? [{ _tag: 'text', parentToolUseId, text: item.text }] : [];
     case 'plan':
@@ -325,7 +410,15 @@ export function completedEntries(
     case 'userMessage': {
       const text = promptText(item);
       return history && text !== ''
-        ? [{ _tag: 'prompt', parentToolUseId, text, isMeta: false }]
+        ? [
+            {
+              _tag: 'prompt',
+              parentToolUseId,
+              text,
+              isMeta: false,
+              ...(turnId !== undefined && turnId.length > 0 ? { id: turnId } : {}),
+            },
+          ]
         : [];
     }
     default:
@@ -388,15 +481,38 @@ export const historyWithSpawns = (
   const rendered = new Set<string>();
   const spawns: SpawnRecord[] = [];
   const ordinalByTurn = new Map<string, number>();
+  const seenTurnOpener = new Set<string>();
 
   const render = (
     threadId: string,
     parentToolUseId: string | null,
+    initialPrompt?: string | null,
   ): ReadonlyArray<LiveSdkEntry> => {
     if (rendered.has(threadId)) return [];
     rendered.add(threadId);
+    let skippedInitialPrompt = false;
     return (threads.get(threadId) ?? []).flatMap((item): ReadonlyArray<LiveSdkEntry> => {
-      if (!isToolItem(item)) return completedEntries(item, parentToolUseId, true);
+      if (!isToolItem(item)) {
+        if (
+          !skippedInitialPrompt &&
+          parentToolUseId !== null &&
+          initialPrompt &&
+          item.type === 'userMessage' &&
+          promptText(item).trim() === initialPrompt.trim()
+        ) {
+          skippedInitialPrompt = true;
+          return [];
+        }
+        let promptTurnId: string | undefined;
+        if (item.type === 'userMessage' && parentToolUseId === null) {
+          const turnId = turnIdsByItemId?.get(item.id);
+          if (turnId !== undefined && !seenTurnOpener.has(turnId)) {
+            seenTurnOpener.add(turnId);
+            promptTurnId = turnId;
+          }
+        }
+        return completedEntries(item, parentToolUseId, true, undefined, promptTurnId);
+      }
       let key: string | undefined;
       if (isSubagentSpawnItem(item)) {
         const turnId = turnIdsByItemId?.get(item.id) ?? 'history';
@@ -412,7 +528,7 @@ export const historyWithSpawns = (
       }
       return [
         mapped.entry,
-        ...spawnedThreads(item).flatMap((child) => render(child, item.id)),
+        ...spawnedThreads(item).flatMap((child) => render(child, item.id, mapped.spawn?.prompt)),
         toolResult(item, parentToolUseId),
       ];
     });

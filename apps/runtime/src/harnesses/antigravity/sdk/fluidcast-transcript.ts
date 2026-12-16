@@ -13,9 +13,11 @@ import {
   type ChecklistStep,
   type LiveSdkEntry,
   type SpawnRecord,
+  type ToolCategory,
 } from '../../drivers/sdk/index.js';
-import type { AgyTranscriptStep } from '../transcript.js';
+import { splitAgyModelEffort, unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
+import { subagentKilledState } from './brain-records.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 
 export const thinkingMarker = (parentToolUseId: string | null): LiveSdkEntry => ({
@@ -34,6 +36,65 @@ export const unplacedSubagent =
 
 /** agy's plan tool: shown as a `status` line, not as a call. */
 const stepsToolName = 'update_steps';
+const subagentToolNames = new Set(['invoke_subagent', 'swarm']);
+
+export interface ParentModelSettings {
+  readonly model: string | null;
+  readonly effort: string | null;
+}
+
+export const isSubagentSpawnCall = (call: AcpToolCallFields): boolean =>
+  subagentToolNames.has(toolName(call));
+
+/** Latest non-empty `PLANNER_RESPONSE.model` in a subagent's transcript steps, or null. */
+export function latestTranscriptModel(steps: readonly AgyTranscriptStep[]): string | null {
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i]!;
+    if (step.type === 'PLANNER_RESPONSE' && step.model && step.model.trim() !== '') {
+      return step.model.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a subagent spawn's `model` and `effort` in priority order:
+ * 1. Authoritative `PLANNER_RESPONSE.model` from the child's transcript (split via `splitAgyModelEffort`).
+ * 2. Explicit `Model` / `model` in the spawning call's input (unless `'inherit'` or omitted).
+ * 3. Inherited from the parent's current `settings.model` / `settings.effort`.
+ */
+export function resolveSubagentModelEffort(input: {
+  readonly transcriptModel?: string | null | undefined;
+  readonly callRawInput?: unknown;
+  readonly parentSettings?: ParentModelSettings | undefined;
+}): { readonly model: string | null; readonly effort: string | null } {
+  if (typeof input.transcriptModel === 'string' && input.transcriptModel.trim() !== '') {
+    return splitAgyModelEffort(input.transcriptModel);
+  }
+  const raw = recordOf(input.callRawInput);
+  const rawModel =
+    typeof raw.Model === 'string'
+      ? raw.Model.trim()
+      : typeof raw.model === 'string'
+        ? raw.model.trim()
+        : '';
+  const explicitEffort =
+    typeof raw.effort === 'string' && raw.effort.trim() !== ''
+      ? raw.effort.trim()
+      : typeof raw.reasoningEffort === 'string' && raw.reasoningEffort.trim() !== ''
+        ? raw.reasoningEffort.trim()
+        : null;
+  if (rawModel !== '' && rawModel !== 'inherit') {
+    const split = splitAgyModelEffort(rawModel);
+    return { model: split.model, effort: split.effort ?? explicitEffort };
+  }
+  const parent = input.parentSettings;
+  if (parent?.model && parent.model.trim() !== '') {
+    const split = splitAgyModelEffort(parent.model);
+    return { model: split.model, effort: parent.effort ?? split.effort ?? explicitEffort };
+  }
+  return { model: null, effort: parent?.effort ?? explicitEffort };
+}
 
 const isNonEmptyPlainObject = (value: unknown): boolean =>
   typeof value === 'object' &&
@@ -87,14 +148,26 @@ export const toolCallSpawn = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
   nowMs = Date.now(),
+  parentSettings?: ParentModelSettings,
 ): SpawnRecord | null => {
   const name = toolName(call);
   const rawInput = recordOf(call.rawInput);
+  const resolved = isSubagentSpawnCall(call)
+    ? resolveSubagentModelEffort({ callRawInput: rawInput, parentSettings })
+    : null;
   const classified = classifyToolCall({
     toolUseId: call.toolCallId,
     name,
     rawInput: { ...rawInput },
     kindHint: call.kind ?? null,
+    ...(resolved !== null
+      ? {
+          subagentMeta: {
+            ...(resolved.model !== null ? { model: resolved.model } : {}),
+            ...(resolved.effort !== null ? { effort: resolved.effort } : {}),
+          },
+        }
+      : {}),
     parentToolUseId,
     startedAt: nowMs,
   });
@@ -237,25 +310,37 @@ export const stepsStatus = (
 // Subagent transcript steps
 // ---------------------------------------------------------------------------------------------------------------
 
+/** Metadata kept for each pending child tool call so its paired `GENERIC` result can extract typed `detail`. */
+export interface WaitingChildCall {
+  readonly toolUseId: string;
+  readonly name: string;
+  readonly category: ToolCategory;
+  readonly rawInput: Readonly<Record<string, unknown>>;
+  /** True for `update_steps` calls rendered as `checklist`; their `GENERIC` result is consumed silently. */
+  readonly skipResult?: boolean;
+}
+
 /**
  * The calls a subagent made that still wait for a result, oldest first. agy's transcript records no call IDs: each
  * call gets `<childId>:<stepIndex>:<n>`, and each `GENERIC` result step answers the oldest waiting call.
  */
 export interface ChildStepsState {
-  readonly waiting: readonly string[];
+  readonly waiting: readonly WaitingChildCall[];
 }
 
 export const initialChildSteps: ChildStepsState = { waiting: [] };
 
 /**
- * One subagent's transcript steps as entries under `parentToolUseId`: a thinking marker, text and tool calls for a
- * planner response, a tool result for a `GENERIC` step, and a `status` for a failure. Prompts, system messages and
- * checkpoints are left out. Never `null` as the parent: a subagent's text must never be read as the main agent's.
+ * One subagent's transcript steps as entries under `parentToolUseId`: a thinking entry, text and classified tool
+ * calls for a planner response, a typed tool result for a `GENERIC` step, and a `status` for a failure. Prompts,
+ * system messages and checkpoints are left out. Never `null` as the parent: a subagent's text must never be read
+ * as the main agent's.
  */
 export function childStepsToEntries(
   state: ChildStepsState,
   steps: readonly AgyTranscriptStep[],
   child: { readonly conversationId: string; readonly parentToolUseId: string },
+  nowMs = Date.now(),
 ): readonly [ChildStepsState, readonly LiveSdkEntry[]] {
   const parentToolUseId = child.parentToolUseId;
   const waiting = [...state.waiting];
@@ -263,13 +348,51 @@ export function childStepsToEntries(
   for (const step of steps) {
     switch (step.type) {
       case 'PLANNER_RESPONSE': {
-        if (step.thinking) entries.push(thinkingMarker(parentToolUseId));
-        if (step.content?.trim())
+        if (step.thinking) {
+          entries.push({
+            _tag: 'thinking',
+            parentToolUseId,
+            summary: step.thinking.trim(),
+            ...(step.createdAt !== null ? { startedAt: step.createdAt } : {}),
+          });
+        }
+        if (step.content?.trim()) {
           entries.push({ _tag: 'text', parentToolUseId, text: step.content });
+        }
+        const startedAt = step.createdAt ?? nowMs;
         step.toolCalls.forEach((call, index) => {
           const toolUseId = `${child.conversationId}:${step.stepIndex ?? 'x'}:${index}`;
-          const input = stringify(call.args ?? {});
-          waiting.push(toolUseId);
+          const rawInput = unwrapAgyToolArgs(call.args);
+          if (call.name === stepsToolName) {
+            const status = stepsStatus(
+              { toolCallId: toolUseId, name: call.name, rawInput },
+              parentToolUseId,
+            );
+            if (status !== null) entries.push(status);
+            waiting.push({
+              toolUseId,
+              name: call.name,
+              category: 'explore',
+              rawInput,
+              skipResult: true,
+            });
+            return;
+          }
+          const input = stringify(rawInput);
+          const classified = classifyToolCall({
+            toolUseId,
+            name: call.name,
+            rawInput,
+            inputText: input,
+            parentToolUseId,
+            startedAt,
+          });
+          waiting.push({
+            toolUseId,
+            name: call.name,
+            category: classified.category,
+            rawInput,
+          });
           entries.push({
             _tag: 'toolCall',
             parentToolUseId,
@@ -277,6 +400,10 @@ export function childStepsToEntries(
             name: call.name,
             input,
             truncated: false,
+            category: classified.category,
+            summary: classified.summary,
+            startedAt,
+            ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
           });
         });
         if (step.status === 'ERROR' && step.error) {
@@ -285,16 +412,26 @@ export function childStepsToEntries(
         break;
       }
       case 'GENERIC': {
-        const toolUseId = waiting.shift();
-        if (toolUseId === undefined) break;
+        const pending = waiting.shift();
+        if (pending === undefined || pending.skipResult) break;
         const content = step.content ?? step.error ?? '';
+        const isError = step.status === 'ERROR' || step.error !== null;
+        const detail = extractToolResultDetail({
+          toolName: pending.name,
+          category: pending.category,
+          rawInput: { ...pending.rawInput },
+          content,
+          exitCode: null,
+        });
         entries.push({
           _tag: 'toolResult',
           parentToolUseId,
-          toolUseId,
+          toolUseId: pending.toolUseId,
           content,
           truncated: false,
-          isError: step.status === 'ERROR' || step.error !== null,
+          isError,
+          detail,
+          ...(step.createdAt !== null ? { finishedAt: step.createdAt } : {}),
         });
         break;
       }
@@ -385,8 +522,9 @@ export const settledSpawn = (
   call: AcpToolCallFields,
   status: Exclude<SpawnRecord['status'], 'running'>,
   nowMs = Date.now(),
+  parentSettings?: ParentModelSettings,
 ): SpawnRecord | null => {
-  const spawn = toolCallSpawn(call, null, nowMs);
+  const spawn = toolCallSpawn(call, null, nowMs, parentSettings);
   if (spawn === null) return null;
   return {
     ...spawn,
@@ -477,19 +615,72 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
   return entries;
 }
 
+export interface ReplaySpawnsOptions {
+  readonly rootSessionId?: string | undefined;
+  readonly subagents?: readonly AgySubagentWithSteps[] | undefined;
+  readonly parentSettings?: ParentModelSettings | undefined;
+}
+
 /**
  * The spawns a stored session's main-agent calls started (a `run_workflow` run, a subagent), as the
- * live turn records them: a call that finished is `completed` or `failed`; one without a result was
- * cut off with its process and is `stopped`. Without these a restored call's `spawnId` names no spawn
- * and its row is dropped.
+ * live turn records them: subagent spawns reflect authoritative `brain/` state (`running`,
+ * `completed`, `stopped`) and resolved `model`/`effort`/`prompt`; other calls that finished are
+ * `completed` or `failed`, and ones without a result are `stopped`.
  */
 export function replayToSpawns(
   updates: readonly AcpSessionUpdate[],
   nowMs = Date.now(),
+  options?: ReplaySpawnsOptions,
 ): readonly SpawnRecord[] {
   const calls = mergedToolCalls(updates);
+  const subagentByCallId = new Map<string, AgySubagentWithSteps>();
+  for (const sub of options?.subagents ?? []) {
+    if (
+      sub.parentToolCallId !== null &&
+      (options?.rootSessionId === undefined || sub.parentConversationId === options.rootSessionId)
+    ) {
+      subagentByCallId.set(sub.parentToolCallId, sub);
+    }
+  }
   return [...calls.values()].flatMap((call): SpawnRecord[] => {
     if (isStepsCall(call)) return [];
+    if (isSubagentSpawnCall(call)) {
+      const sub = subagentByCallId.get(call.toolCallId);
+      const status: SpawnRecord['status'] =
+        call.status === 'failed'
+          ? 'failed'
+          : sub !== undefined
+            ? sub.state === subagentKilledState
+              ? 'stopped'
+              : sub.finished
+                ? 'completed'
+                : 'running'
+            : options?.subagents === undefined
+              ? call.status === 'completed'
+                ? 'running'
+                : 'stopped'
+              : call.status === 'completed'
+                ? 'completed'
+                : 'stopped';
+      const base = toolCallSpawn(call, null, nowMs, options?.parentSettings);
+      if (base === null) return [];
+      const resolved = resolveSubagentModelEffort({
+        transcriptModel: sub ? latestTranscriptModel(sub.steps) : null,
+        callRawInput: call.rawInput,
+        parentSettings: options?.parentSettings,
+      });
+      return [
+        {
+          ...base,
+          status,
+          endedAt: status === 'running' ? null : nowMs,
+          ...(base.title === 'Sub-agent' && sub?.role ? { title: sub.role } : {}),
+          ...(base.subtitle === null && sub?.typeName ? { subtitle: sub.typeName } : {}),
+          ...(resolved.model !== null ? { model: resolved.model } : {}),
+          ...(resolved.effort !== null ? { effort: resolved.effort } : {}),
+        },
+      ];
+    }
     const status =
       call.status === 'failed' ? 'failed' : call.status === 'completed' ? 'completed' : 'stopped';
     const spawn =

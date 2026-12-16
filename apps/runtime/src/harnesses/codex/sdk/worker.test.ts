@@ -153,6 +153,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
                 return { result: { data: [] } };
               case 'configRequirements/read':
                 return { result: {} };
+              case 'config/read':
+                return { result: {} };
               case 'thread/start':
                 return {
                   result: {
@@ -171,6 +173,7 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           const source = yield* codexWorkerSource({
             cwd: '/repo',
             openTransport: server.open,
+            readNativeLastUsed: () => ({}),
           });
 
           // Phase 1 handshake: zero thread/start
@@ -345,7 +348,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             }
           });
 
-          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            openTransport: server.open,
+            readNativeLastUsed: () => ({}),
+          });
           const hs = yield* source.handshake;
           assert.equal(
             hs.capabilities.approvalModes.find((m) => m.id === 'bypass')?.available,
@@ -546,6 +553,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
                 return { result: { data: [] } };
               case 'configRequirements/read':
                 return { result: {} };
+              case 'config/read':
+                return { result: {} };
               case 'thread/start':
                 return { result: { thread: { id: main } } };
               case 'turn/start':
@@ -557,7 +566,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             }
           });
 
-          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            openTransport: server.open,
+            readNativeLastUsed: () => ({}),
+          });
           const hs = yield* source.handshake;
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
           const events: LiveSdkSourceEvent[] = [];
@@ -621,6 +634,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
                 return { result: { data: [] } };
               case 'configRequirements/read':
                 return { result: {} };
+              case 'config/read':
+                return { result: {} };
               case 'thread/start':
                 return { result: { thread: { id: main } } };
               case 'turn/start': {
@@ -635,7 +650,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             }
           });
 
-          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            openTransport: server.open,
+            readNativeLastUsed: () => ({}),
+          });
           const hs = yield* source.handshake;
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
           const fiber = yield* source
@@ -719,6 +738,8 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
                 return { result: { data: [] } };
               case 'configRequirements/read':
                 return { result: {} };
+              case 'config/read':
+                return { result: {} };
               case 'skills/list':
                 return failSkills
                   ? { error: { code: -32600, message: 'skills failed' } }
@@ -754,7 +775,11 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             }
           });
 
-          const source = yield* codexWorkerSource({ cwd: '/repo', openTransport: server.open });
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            openTransport: server.open,
+            readNativeLastUsed: () => ({}),
+          });
           const skills = yield* source.discoverSkills;
           assert.deepEqual(skills, [{ name: 'audit', description: 'Run audit' }]);
 
@@ -796,6 +821,182 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           const failure = yield* Effect.flip(source.discoverSkills);
           assert.equal(failure._tag, 'SkillsUnavailable');
           assert.equal(failure.reason, 'Failed');
+
+          yield* Fiber.interrupt(fiber);
+        }),
+      ),
+    );
+  });
+
+  it('rewinds via thread/revert, rejects unmapped ids, maps -32600/-32602, and faults on transport drop or resync failure', async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          let revertMode: 'ok' | 'legacy' | 'invalid_params' | 'resync_fail' | 'drop' = 'ok';
+          let turnsAfterRevert = [
+            {
+              id: 'turn-1',
+              items: [
+                { type: 'userMessage', id: 'u-1', content: [{ type: 'text', text: 'First' }] },
+                { type: 'agentMessage', id: 'a-1', text: 'Reply 1' },
+              ],
+            },
+          ];
+          let reverted = false;
+
+          const server = yield* fakeServer((request) => {
+            switch (request.method) {
+              case 'initialize':
+                return { result: { userAgent: 'codex-test' } };
+              case 'model/list':
+                return { result: { data: [] } };
+              case 'configRequirements/read':
+                return { result: { requirements: null } };
+              case 'skills/list':
+                return { result: { data: [] } };
+              case 'thread/read':
+                return { result: { thread: { id: 'thread-rw', cwd: '/repo' } } };
+              case 'thread/resume':
+                return { result: { thread: { id: 'thread-rw', cwd: '/repo' } } };
+              case 'thread/turns/list':
+                if (reverted && revertMode === 'resync_fail') {
+                  return { error: { code: -32000, message: 'storage failure' } };
+                }
+                return {
+                  result: {
+                    data: reverted
+                      ? turnsAfterRevert
+                      : [
+                          ...turnsAfterRevert,
+                          {
+                            id: 'turn-2',
+                            items: [
+                              {
+                                type: 'userMessage',
+                                id: 'u-2',
+                                content: [{ type: 'text', text: 'Second' }],
+                              },
+                              {
+                                type: 'userMessage',
+                                id: 'u-2-steer',
+                                content: [{ type: 'text', text: 'Steer' }],
+                              },
+                              { type: 'agentMessage', id: 'a-2', text: 'Reply 2' },
+                            ],
+                          },
+                        ],
+                    nextCursor: null,
+                  },
+                };
+              case 'thread/revert':
+                if (revertMode === 'legacy') {
+                  return {
+                    error: {
+                      code: -32600,
+                      message: 'thread/revert only supports paginated threads',
+                    },
+                  };
+                }
+                if (revertMode === 'invalid_params') {
+                  return {
+                    error: {
+                      code: -32602,
+                      message: 'invalid beforeTurnId',
+                    },
+                  };
+                }
+                if (revertMode === 'drop') {
+                  return undefined;
+                }
+                reverted = true;
+                return { result: { thread: { id: 'thread-rw' } } };
+              default:
+                return { result: {} };
+            }
+          });
+
+          const source = yield* codexWorkerSource({
+            cwd: '/repo',
+            sessionId: 'thread-rw',
+            openTransport: server.open,
+          });
+
+          // Steer prompt in turn-2 must NOT receive an addressable prompt id (only the turn opener).
+          const promptIds = source.initialHistory
+            .filter((e) => e._tag === 'prompt')
+            .map((e) => (e._tag === 'prompt' ? e.id : undefined));
+          assert.deepEqual(promptIds, ['turn-1', 'turn-2', undefined]);
+
+          const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+          const fiber = yield* source
+            .connect(Stream.fromQueue(inbox), {
+              model: null,
+              effort: null,
+              approvalMode: null,
+              effectiveApprovalMode: null,
+              pendingApprovalMode: null,
+              plan: false,
+              pendingPlan: null,
+            })
+            .pipe(Stream.runDrain, Effect.forkScoped);
+          yield* Effect.sleep('25 millis');
+
+          // Unmapped id is refused honestly as invalid_target without calling thread/revert.
+          const badTarget = yield* Effect.flip(
+            source.rewind!({ targetPromptId: 'unknown-id', revertFiles: false }),
+          );
+          assert.equal(badTarget._tag, 'RewindRefused');
+          if (badTarget._tag === 'RewindRefused') assert.equal(badTarget.reason, 'invalid_target');
+          assert.equal(server.requests('thread/revert').length, 0);
+
+          // Legacy thread refusal (-32600) maps cleanly to legacy_history.
+          revertMode = 'legacy';
+          const legacyRefusal = yield* Effect.flip(
+            source.rewind!({ targetPromptId: 'turn-2', revertFiles: false }),
+          );
+          assert.equal(legacyRefusal._tag, 'RewindRefused');
+          if (legacyRefusal._tag === 'RewindRefused') {
+            assert.equal(legacyRefusal.reason, 'legacy_history');
+          }
+
+          // Invalid params (-32602) maps cleanly to invalid_target.
+          revertMode = 'invalid_params';
+          const invalidParams = yield* Effect.flip(
+            source.rewind!({ targetPromptId: 'turn-2', revertFiles: false }),
+          );
+          assert.equal(invalidParams._tag, 'RewindRefused');
+          if (invalidParams._tag === 'RewindRefused') {
+            assert.equal(invalidParams.reason, 'invalid_target');
+          }
+
+          // Successful thread/revert returns trimmed history.
+          revertMode = 'ok';
+          const ok = yield* source.rewind!({ targetPromptId: 'turn-2', revertFiles: false });
+          assert.equal(ok.history.length, 2);
+
+          // Post-revert resync failure must fault with ToolFault (B4), never return RewindRefused.
+          revertMode = 'resync_fail';
+          turnsAfterRevert = [];
+          const resyncFault = yield* Effect.flip(
+            source.rewind!({ targetPromptId: 'turn-1', revertFiles: false }),
+          );
+          assert.equal(resyncFault._tag, 'ToolFault');
+          if (resyncFault._tag === 'ToolFault') {
+            assert.equal(resyncFault.reason, 'CodexRewindResyncFailed');
+          }
+
+          // Transport drop mid-revert must fault with CodexRewindOutcomeUnknown (R8), never RewindRefused.
+          revertMode = 'drop';
+          const dropFiber = yield* Effect.forkScoped(
+            Effect.flip(source.rewind!({ targetPromptId: 'turn-1', revertFiles: false })),
+          );
+          yield* Effect.sleep('15 millis');
+          yield* server.end;
+          const dropFault = yield* Fiber.join(dropFiber);
+          assert.equal(dropFault._tag, 'ToolFault');
+          if (dropFault._tag === 'ToolFault') {
+            assert.equal(dropFault.reason, 'CodexRewindOutcomeUnknown');
+          }
 
           yield* Fiber.interrupt(fiber);
         }),

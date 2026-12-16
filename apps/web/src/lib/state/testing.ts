@@ -98,6 +98,8 @@ const runtimeApiMembers = {
   resetGuiSession: true,
   sendGuiMessage: true,
   interruptGuiSession: true,
+  previewGuiRewind: true,
+  rewindGuiSession: true,
   respondGuiInteraction: true,
   updateGuiSettings: true,
   messageGuiSubagent: true,
