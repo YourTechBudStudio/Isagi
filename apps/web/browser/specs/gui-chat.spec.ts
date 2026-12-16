@@ -1602,13 +1602,34 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
     const chipTopAfterScroll = (await chip.boundingBox())!.y;
     expect(chipTopAfterScroll).toBeLessThan(chipTopBeforeScroll - 20);
 
-    // Removing the skill resets the first-line indent back to zero.
-    await chip.locator('button').click({ force: true });
+    // Removing the skill with Backspace at index 0 resets the first-line indent back to zero.
+    await textarea.focus();
+    await textarea.evaluate((node) => {
+      (node as HTMLTextAreaElement).setSelectionRange(0, 0);
+    });
+    await textarea.press('Backspace');
     await expect(chip).toHaveCount(0);
     const resetIndent = await textarea.evaluate((node) =>
       Number.parseFloat(getComputedStyle(node).textIndent),
     );
     expect(resetIndent).toBe(0);
+
+    // Typing a leading slash at caret 0 before existing text opens the switcher, activates the
+    // chosen skill chip, preserves the existing text, and restores the caret to 0.
+    await textarea.fill('fix this bug');
+    await textarea.evaluate((node) => {
+      (node as HTMLTextAreaElement).setSelectionRange(0, 0);
+    });
+    await textarea.pressSequentially('/rev');
+    await expect(pane(page).locator('.slash-pop.open')).toBeVisible();
+    await textarea.press('Enter');
+    await expect(chip).toHaveText('/review');
+    await expect(textarea).toHaveValue('fix this bug');
+    const caretAfterSelect = await textarea.evaluate((node) => ({
+      start: (node as HTMLTextAreaElement).selectionStart,
+      end: (node as HTMLTextAreaElement).selectionEnd,
+    }));
+    expect(caretAfterSelect).toEqual({ start: 0, end: 0 });
   });
 
   test('hover message metadata sits out of flow without inflating inter-message gaps', async ({

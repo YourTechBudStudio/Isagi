@@ -33,12 +33,14 @@ import {
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 import {
   buildSlashOptions,
+  findSlashToken,
   highlightIndices,
+  matchLeadingLocalCommand,
+  removeSlashToken,
   resolveComposerKeyAction,
-  slashToken,
-  withoutSlashToken,
   type LocalCommand,
   type SlashOption,
+  type SlashTokenMatch,
 } from './slash-menu.js';
 
 export type { LocalCommand };
@@ -116,8 +118,9 @@ function useModifierHeld(): boolean {
 /**
  * The Glowing Deck: the composer inside the exterior Fluidcast glow. It edits the pane's draft (the
  * pane owns it, so a pane screen never loses it), keeps `/skill` tokens inline in the composer
- * input, runs the local `/usage`, `/context` and `/plan` commands, and sends everything else
- * verbatim, so a `/command` the client does not know still reaches the agent.
+ * input, runs enabled local commands (`/new`, `/clear`, `/usage`, `/context`, `/plan`, `/resume`)
+ * from either the slash menu or a leading command token while preserving any remaining draft text,
+ * and sends everything else verbatim so unknown `/command`s still reach the agent.
  */
 export function GlowingDeck(props: GlowingDeckProps) {
   const { draft, onDraft, harnessName } = props;
@@ -127,8 +130,13 @@ export function GlowingDeck(props: GlowingDeckProps) {
   const chipsRef = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const pendingCaretRef = useRef<number | null>(null);
+  const [selection, setSelection] = useState<{
+    readonly start: number;
+    readonly end: number;
+  } | null>(null);
   const [menuNav, setMenuNav] = useState<{
-    readonly token: string;
+    readonly tokenKey: string;
     readonly index: number;
     readonly explicit: boolean;
   } | null>(null);
@@ -195,10 +203,20 @@ export function GlowingDeck(props: GlowingDeckProps) {
               ? composerCopy.placeholder.plan(harnessName)
               : composerCopy.placeholder.idle(harnessName);
 
-  const token = slashToken(draft.text);
-  const query = token?.slice(1) ?? '';
+  const activeSelection =
+    selection !== null && selection.start <= draft.text.length && selection.end <= draft.text.length
+      ? selection
+      : null;
+  const tokenMatch =
+    activeSelection === null
+      ? findSlashToken(draft.text)
+      : activeSelection.start === activeSelection.end
+        ? findSlashToken(draft.text, activeSelection.start)
+        : null;
+  const tokenKey = tokenMatch === null ? null : `${tokenMatch.start}:${tokenMatch.token}`;
+  const query = tokenMatch?.token.slice(1) ?? '';
   const options: readonly SlashOption[] =
-    token === null
+    tokenMatch === null
       ? []
       : buildSlashOptions({
           query,
@@ -208,8 +226,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
           localCommands: composerCopy.slash,
         });
   const slashOpen =
-    props.popover == null && token !== null && token !== dismissedToken && options.length > 0;
-  const navMatchesToken = token !== null && menuNav !== null && menuNav.token === token;
+    props.popover == null && tokenKey !== null && tokenKey !== dismissedToken && options.length > 0;
+  const navMatchesToken = tokenKey !== null && menuNav !== null && menuNav.tokenKey === tokenKey;
   const resolvedActiveIndex = slashOpen
     ? Math.min(navMatchesToken ? menuNav.index : 0, options.length - 1)
     : null;
@@ -246,6 +264,12 @@ export function GlowingDeck(props: GlowingDeckProps) {
 
   useLayoutEffect(() => {
     syncPromptLayout();
+    const pendingCaret = pendingCaretRef.current;
+    if (pendingCaret !== null && textarea.current) {
+      pendingCaretRef.current = null;
+      const clamped = Math.max(0, Math.min(pendingCaret, draft.text.length));
+      textarea.current.setSelectionRange(clamped, clamped);
+    }
   }, [draft.text, draft.skills, syncPromptLayout]);
 
   useEffect(() => {
@@ -264,10 +288,27 @@ export function GlowingDeck(props: GlowingDeckProps) {
     };
   }, [syncPromptLayout]);
 
-  const runLocal = (command: LocalCommand) => {
+  const syncSelection = (element: HTMLTextAreaElement) => {
+    const start = element.selectionStart;
+    const end = element.selectionEnd;
+    setSelection((current) =>
+      current !== null && current.start === start && current.end === end ? current : { start, end },
+    );
+  };
+
+  const stripTokenFromDraft = (match: SlashTokenMatch | null, chosenName: string) => {
+    const target = match ?? findSlashToken(draft.text);
+    if (target === null) return null;
+    return removeSlashToken(draft.text, target, chosenName);
+  };
+
+  const runLocal = (command: LocalCommand, match: SlashTokenMatch | null = tokenMatch) => {
     if (props.replacing) return;
-    if (command !== 'new' && command !== 'clear') {
-      onDraft((current) => ({ ...current, text: withoutSlashToken(current.text) }));
+    const stripped = stripTokenFromDraft(match, composerCopy.slash[command].name);
+    if (stripped !== null) {
+      pendingCaretRef.current = stripped.caret;
+      setSelection({ start: stripped.caret, end: stripped.caret });
+      onDraft((current) => ({ ...current, text: stripped.text }));
     }
     props.onLocalCommand(command);
     setMenuNav(null);
@@ -275,9 +316,14 @@ export function GlowingDeck(props: GlowingDeckProps) {
     if (command !== 'resume') textarea.current?.focus();
   };
   const addSkill = (skill: string) => {
+    const stripped = stripTokenFromDraft(tokenMatch, skill);
+    if (stripped !== null) {
+      pendingCaretRef.current = stripped.caret;
+      setSelection({ start: stripped.caret, end: stripped.caret });
+    }
     onDraft((current) => ({
       ...current,
-      text: withoutSlashToken(current.text),
+      text: stripped === null ? current.text : stripped.text,
       skills: current.skills.includes(skill) ? current.skills : [...current.skills, skill],
     }));
     setMenuNav(null);
@@ -290,19 +336,17 @@ export function GlowingDeck(props: GlowingDeckProps) {
   };
   const send = (queue: boolean) => {
     if (blockedReason !== null || isDraftEmpty(draft)) return;
-    const trimmed = draft.text.trim();
-    const local = [
-      [composerCopy.slash.new.name, 'new'],
-      [composerCopy.slash.clear.name, 'clear'],
-      [composerCopy.slash.usage.name, 'usage'],
-      [composerCopy.slash.context.name, 'context'],
-      ...(props.planSupported ? [[composerCopy.slash.plan.name, 'plan']] : []),
-      ...(props.resumeSupported ? [[composerCopy.slash.resume.name, 'resume']] : []),
-    ].find(([name]) => name === trimmed)?.[1] as LocalCommand | undefined;
-    if (local !== undefined && draft.skills.length === 0 && draft.attachments.length === 0) {
-      runLocal(local);
+    const leadingLocal = matchLeadingLocalCommand({
+      text: draft.text,
+      planSupported: props.planSupported,
+      resumeSupported: props.resumeSupported,
+      localCommands: composerCopy.slash,
+    });
+    if (leadingLocal !== null) {
+      runLocal(leadingLocal.command, leadingLocal.match);
       return;
     }
+    const trimmed = draft.text.trim();
     const chosen = sendMode({
       waiting: props.waiting,
       busy: props.busy,
@@ -314,6 +358,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
       skills: draft.skills,
       ...deliveryFor(chosen, props.supportsSteer),
     });
+    setSelection(null);
     setMenuNav(null);
     setDismissedToken(null);
   };
@@ -356,7 +401,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
                     data-active={isActive ? 'true' : undefined}
                     className={`slash-opt ${option.kind === 'command' ? 'is-cmd' : 'is-skill'}`}
                     onMouseEnter={() => {
-                      if (token !== null) setMenuNav({ token, index, explicit: false });
+                      if (tokenKey !== null) setMenuNav({ tokenKey, index, explicit: false });
                     }}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => applySlashOption(option)}
@@ -429,21 +474,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
                 <div ref={chipsRef} className="skill-chips">
                   {draft.skills.map((skill) => (
                     <span key={skill} className="skill-chip">
-                      {skill}{' '}
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={composerCopy.removeSkill(skill)}
-                        onClick={() => {
-                          onDraft((current) => ({
-                            ...current,
-                            skills: current.skills.filter((value) => value !== skill),
-                          }));
-                          textarea.current?.focus();
-                        }}
-                      >
-                        ×
-                      </button>
+                      {skill}
                     </span>
                   ))}
                 </div>
@@ -464,11 +495,19 @@ export function GlowingDeck(props: GlowingDeckProps) {
                 placeholder={placeholder}
                 onChange={(event) => {
                   const text = event.target.value;
-                  if (dismissedToken !== null && slashToken(text) !== dismissedToken) {
+                  const start = event.target.selectionStart;
+                  const end = event.target.selectionEnd;
+                  setSelection({ start, end });
+                  const nextMatch = start === end ? findSlashToken(text, start) : null;
+                  const nextKey =
+                    nextMatch === null ? null : `${nextMatch.start}:${nextMatch.token}`;
+                  if (dismissedToken !== null && nextKey !== dismissedToken) {
                     setDismissedToken(null);
                   }
                   onDraft((current) => ({ ...current, text }));
                 }}
+                onSelect={(event) => syncSelection(event.currentTarget)}
+                onFocus={(event) => syncSelection(event.currentTarget)}
                 onPaste={(event) => {
                   if (addFiles([...event.clipboardData.files])) event.preventDefault();
                 }}
@@ -491,15 +530,15 @@ export function GlowingDeck(props: GlowingDeckProps) {
                   switch (action.type) {
                     case 'move':
                       event.preventDefault();
-                      if (token !== null) {
+                      if (tokenKey !== null) {
                         const next = moveIndex(resolvedActiveIndex, action.delta, options.length);
-                        setMenuNav({ token, index: next ?? 0, explicit: true });
+                        setMenuNav({ tokenKey, index: next ?? 0, explicit: true });
                       }
                       return;
                     case 'dismiss':
                       event.preventDefault();
                       event.stopPropagation();
-                      setDismissedToken(token);
+                      setDismissedToken(tokenKey);
                       return;
                     case 'select':
                       event.preventDefault();

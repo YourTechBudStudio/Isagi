@@ -155,7 +155,7 @@ describe('GlowingDeck', () => {
     assert.doesNotMatch(withPopover, /\/usage/);
   });
 
-  test('selected skills render inline inside the input field rather than in a separate chip-row', () => {
+  test('selected skills render inline inside the input field without a remove button', () => {
     const html = render({
       skills: [{ name: 'review', description: 'Review the diff' }],
       draft: { ...emptyDraft, text: 'check this', skills: ['/review'] },
@@ -163,8 +163,9 @@ describe('GlowingDeck', () => {
     assert.doesNotMatch(html, /class="chip-row"/);
     assert.match(
       html,
-      /class="prompt-field"[\s\S]*class="skill-chip"[\s\S]*\/review[\s\S]*<textarea/,
+      /class="prompt-field"[\s\S]*class="skill-chip">\/review<\/span>[\s\S]*<textarea/,
     );
+    assert.doesNotMatch(html, /Remove \/review/);
   });
 
   test('a failed upload blocks sending until removed', () => {
