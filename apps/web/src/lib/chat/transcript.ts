@@ -96,11 +96,17 @@ export type TranscriptItem =
       readonly streaming: boolean;
       readonly createdAt: number | null;
     }
-  | { readonly kind: 'status'; readonly key: string; readonly text: string }
+  | {
+      readonly kind: 'status';
+      readonly key: string;
+      readonly text: string;
+      readonly createdAt: number | null;
+    }
   | {
       readonly kind: 'checklist';
       readonly key: string;
       readonly steps: readonly ChecklistStepWire[];
+      readonly createdAt: number | null;
     }
   /** A plan the agent wrote into its transcript (Codex's plan item), drawn as a folded card. */
   | {
@@ -109,6 +115,7 @@ export type TranscriptItem =
       readonly title: string;
       /** The plan below its title heading. */
       readonly markdown: string;
+      readonly createdAt: number | null;
     }
   | {
       readonly kind: 'turnEnd';
@@ -116,6 +123,7 @@ export type TranscriptItem =
       readonly outcome: Exclude<LiveSdkTurnOutcomeWire, 'success'>;
       readonly message: string | null;
       readonly resetsAt: number | null;
+      readonly createdAt: number | null;
     }
   | { readonly kind: 'extra'; readonly key: string; readonly extra: TranscriptExtra };
 
@@ -329,16 +337,24 @@ function buildItems({
         // inline in the transcript; keep them out of the stream and don't split a tool run.
         if (parent === null) return;
         closeGroup(true);
-        if (entry.steps.length > 0) items.push({ kind: 'checklist', key, steps: entry.steps });
+        if (entry.steps.length > 0) {
+          items.push({
+            kind: 'checklist',
+            key,
+            steps: entry.steps,
+            createdAt: entry.createdAt ?? null,
+          });
+        }
         return;
       case 'status': {
         closeGroup(true);
         // Codex records its plan as a status entry holding the whole markdown document.
         const plan = planDocumentHeading(entry.text);
+        const createdAt = entry.createdAt ?? null;
         items.push(
           plan === null
-            ? { kind: 'status', key, text: entry.text }
-            : { kind: 'plan', key, title: plan.title, markdown: plan.body },
+            ? { kind: 'status', key, text: entry.text, createdAt }
+            : { kind: 'plan', key, title: plan.title, markdown: plan.body, createdAt },
         );
         return;
       }
@@ -351,6 +367,7 @@ function buildItems({
             outcome: entry.outcome,
             message: entry.message ?? null,
             resetsAt: entry.resetsAt ?? null,
+            createdAt: entry.createdAt ?? null,
           });
         }
         return;
@@ -436,14 +453,50 @@ function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupIte
 export type { BackgroundActivityCounts };
 
 export type TranscriptActivity =
-  | { readonly kind: 'thinking'; readonly since: number | null }
+  | { readonly kind: 'thinking'; readonly since: number | null; readonly inferred: boolean }
   | {
       readonly kind: 'background';
       readonly title: string | null;
       readonly count: number;
       readonly byKind: BackgroundActivityCounts;
+      readonly since: number | null;
     }
-  | { readonly kind: 'tool'; readonly summary: string };
+  | { readonly kind: 'tool'; readonly summary: string; readonly since: number | null };
+
+function entryTimestamp(entry: LiveSdkEntryWire): number | null {
+  switch (entry._tag) {
+    case 'prompt':
+    case 'text':
+    case 'status':
+    case 'checklist':
+    case 'turnEnd':
+      return entry.createdAt ?? null;
+    case 'toolCall':
+    case 'thinking':
+      return entry.startedAt ?? null;
+    case 'toolResult':
+      return entry.finishedAt ?? null;
+  }
+}
+
+function lastThreadEventAt(
+  history: readonly LiveSdkEntryWire[],
+  parentToolUseId: string | null,
+): number | null {
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i]!;
+    if (entry.parentToolUseId !== parentToolUseId) continue;
+    // Steered or queued follow-ups do not mark a new agent step; skip them so thinking elapsed time stays anchored.
+    if (entry._tag === 'prompt' && entry.delivery !== undefined && entry.delivery !== 'send') {
+      continue;
+    }
+    const at = entryTimestamp(entry);
+    if (at !== null) return at;
+    // Never leak a timestamp from an earlier turn if the current turn's boundary has no timestamp.
+    if (entry._tag === 'prompt' || entry._tag === 'turnEnd') return null;
+  }
+  return null;
+}
 
 /**
  * What the bottom status line of a busy thread (main transcript or sub-agent sidebar) should
@@ -456,6 +509,7 @@ export function threadActivity(
   parentToolUseId: string | null,
   items: readonly TranscriptItem[],
   running: boolean,
+  fallbackSince: number | null = null,
 ): TranscriptActivity | null {
   if (!running) return null;
   if (parentToolUseId === null && session.activeInteraction !== null) return null;
@@ -464,7 +518,7 @@ export function threadActivity(
       ? session.thinkingStartedAt
       : (session.threadThinkingStartedAt[parentToolUseId] ?? null);
   if (thinkingStartedAt !== null) {
-    return { kind: 'thinking', since: thinkingStartedAt };
+    return { kind: 'thinking', since: thinkingStartedAt, inferred: false };
   }
   const last = items.at(-1);
   if (last?.kind === 'reply' && last.streaming) return null;
@@ -495,11 +549,18 @@ export function threadActivity(
           : onlySpawn.kind === 'shell' && onlySpawn.subtitle
             ? onlySpawn.subtitle
             : onlySpawn.title;
+      const since =
+        onlySpawn !== null
+          ? onlySpawn.startedAt
+          : backgroundCount === 1 && runningSpawns.length === 0
+            ? session.backgroundTasksStartedAt
+            : null;
       return {
         kind: 'background',
         title: singleTitle,
         count: backgroundCount,
         byKind: { shell, subagent, workflow, other },
+        since,
       };
     }
   }
@@ -514,7 +575,11 @@ export function threadActivity(
   for (let i = items.length - 2; i > lastUserIndex; i -= 1) {
     const item = items[i];
     if (item?.kind === 'tools' && item.runningRow !== null) {
-      return { kind: 'tool', summary: item.runningRow.summary };
+      return {
+        kind: 'tool',
+        summary: item.runningRow.summary,
+        since: item.runningRow.startedAt,
+      };
     }
   }
   // If the bottom-most item is a tool group with an actively executing or streaming tool, that
@@ -522,7 +587,11 @@ export function threadActivity(
   if (last?.kind === 'tools' && (last.runningRow !== null || last.streamingRow !== null)) {
     return null;
   }
-  return { kind: 'thinking', since: null };
+  return {
+    kind: 'thinking',
+    since: lastThreadEventAt(session.history, parentToolUseId) ?? fallbackSince,
+    inferred: true,
+  };
 }
 
 /**

@@ -135,6 +135,7 @@ interface LiveSessionState {
   busy: boolean;
   backgroundTasks: number;
   backgroundTasksByKind: BackgroundTaskBreakdown | undefined;
+  backgroundTasksStartedAt: number | null;
   history: LiveSdkEntry[];
   driverCapabilities: DriverCapabilities;
   skills: readonly Skill[];
@@ -280,6 +281,27 @@ function boundEntry(entry: LiveSdkEntry): LiveSdkEntry {
   }
 }
 
+function stampEntry(entry: LiveSdkEntry, now: number): LiveSdkEntry {
+  switch (entry._tag) {
+    case 'prompt':
+      return entry.createdAt === undefined ? { ...entry, createdAt: now } : entry;
+    case 'text':
+      return entry.createdAt === undefined ? { ...entry, createdAt: now } : entry;
+    case 'toolCall':
+      return entry.startedAt === undefined ? { ...entry, startedAt: now } : entry;
+    case 'toolResult':
+      return entry.finishedAt === undefined ? { ...entry, finishedAt: now } : entry;
+    case 'thinking':
+      return entry.startedAt === undefined ? { ...entry, startedAt: now } : entry;
+    case 'status':
+      return entry.createdAt === undefined ? { ...entry, createdAt: now } : entry;
+    case 'checklist':
+      return entry.createdAt === undefined ? { ...entry, createdAt: now } : entry;
+    case 'turnEnd':
+      return entry.createdAt === undefined ? { ...entry, createdAt: now } : entry;
+  }
+}
+
 function boundSpawn(spawn: SpawnRecord): SpawnRecord {
   return {
     ...spawn,
@@ -345,6 +367,7 @@ export const makeLiveSdkSession = (
       busy: false,
       backgroundTasks: 0,
       backgroundTasksByKind: undefined,
+      backgroundTasksStartedAt: null,
       history: restoredMarks.history.map(boundEntry),
       driverCapabilities: emptyDriverCapabilities(input.harness),
       skills: [],
@@ -403,6 +426,7 @@ export const makeLiveSdkSession = (
       ...(state.backgroundTasksByKind !== undefined
         ? { backgroundTasksByKind: state.backgroundTasksByKind }
         : {}),
+      backgroundTasksStartedAt: state.backgroundTasksStartedAt,
       history: [...state.history],
       capabilities: currentCapabilities(),
       settings: state.settings,
@@ -845,25 +869,42 @@ export const makeLiveSdkSession = (
                 }
                 state.sessionId = event.sessionId;
                 break;
-              case 'BackgroundTasks':
+              case 'BackgroundTasks': {
+                const prevCount = state.backgroundTasks;
                 state.backgroundTasks = event.count;
                 state.backgroundTasksByKind = event.byKind;
+                if (event.count !== 1) {
+                  state.backgroundTasksStartedAt = null;
+                } else if (prevCount === 0) {
+                  state.backgroundTasksStartedAt = event.startedAt ?? Date.now();
+                }
+                broadcastEvent =
+                  state.backgroundTasksStartedAt !== null
+                    ? { ...event, startedAt: state.backgroundTasksStartedAt }
+                    : event.startedAt !== undefined
+                      ? {
+                          _tag: 'BackgroundTasks',
+                          count: event.count,
+                          ...(event.byKind !== undefined ? { byKind: event.byKind } : {}),
+                        }
+                      : event;
                 break;
+              }
               case 'Entry': {
-                const entry =
-                  event.entry._tag === 'text' && event.entry.createdAt === undefined
-                    ? { ...event.entry, createdAt: Date.now() }
-                    : event.entry;
+                const now = Date.now();
+                const entry = stampEntry(event.entry, now);
+                broadcastEvent = { _tag: 'Entry', entry };
                 state.busy = true;
                 if (entry._tag === 'thinking') {
+                  const startedAt = entry.startedAt ?? now;
                   if (entry.parentToolUseId === null) {
                     if (state.thinkingStartedAt === null) {
-                      state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                      state.thinkingStartedAt = startedAt;
                     }
                   } else if (state.threadThinkingStartedAt[entry.parentToolUseId] === undefined) {
                     state.threadThinkingStartedAt = {
                       ...state.threadThinkingStartedAt,
-                      [entry.parentToolUseId]: entry.startedAt ?? Date.now(),
+                      [entry.parentToolUseId]: startedAt,
                     };
                   }
                 } else if (
@@ -892,6 +933,9 @@ export const makeLiveSdkSession = (
               }
               case 'TextDelta':
               case 'ToolCallDelta':
+                if (event._tag === 'ToolCallDelta' && event.startedAt === undefined) {
+                  broadcastEvent = { ...event, startedAt: Date.now() };
+                }
                 if (event.parentToolUseId === null) {
                   state.thinkingStartedAt = null;
                 } else if (state.threadThinkingStartedAt[event.parentToolUseId] !== undefined) {

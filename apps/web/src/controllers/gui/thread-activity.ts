@@ -13,36 +13,37 @@ export function activityLabel(activity: TranscriptActivity | null): string {
 }
 
 /**
- * Returns the timestamp to show on `ThinkingLine`: the runtime's explicit `since` when present,
- * else a local timestamp captured while `activity` is active, and `null` once idle.
+ * Presentation state for `ThinkingLine`: debounced visibility plus the runtime-owned start
+ * timestamp (`since`), or `null` when no authoritative timestamp exists. Never fabricates a
+ * mount-local `Date.now()` timestamp, so refreshing or revisiting a pane never resets elapsed time.
  *
  * When transitioning from inactive (`null`, e.g. a tool just finished) to an inferred busy-gap
- * thinking state (`kind === 'thinking' && since === null`), waits briefly before opening so
- * sub-250ms gaps between consecutive tools do not flash the slot or shift layout.
+ * thinking state (`kind === 'thinking' && inferred`), waits briefly before opening so sub-250ms
+ * gaps between consecutive tools do not flash the slot or shift layout.
  */
-export function useActivitySince(activity: TranscriptActivity | null): number | null {
-  const explicit = activity?.kind === 'thinking' ? activity.since : null;
+export function useThreadActivity(activity: TranscriptActivity | null): {
+  readonly visible: boolean;
+  readonly since: number | null;
+  readonly label: string;
+} {
   const active = activity !== null;
-  const isInferredThinking = activity?.kind === 'thinking' && activity.since === null;
-  const [inferredSince, setInferredSince] = useState<number | null>(() =>
-    active ? (explicit ?? Date.now()) : null,
-  );
-  if (!active && inferredSince !== null) {
-    setInferredSince(null);
-  } else if (explicit !== null && inferredSince !== explicit) {
-    setInferredSince(explicit);
+  const isInferredThinking = activity?.kind === 'thinking' && activity.inferred;
+  const [visible, setVisible] = useState<boolean>(() => active);
+  if (!active && visible) {
+    setVisible(false);
+  } else if (active && !isInferredThinking && !visible) {
+    setVisible(true);
   }
   useEffect(() => {
-    if (!active || explicit !== null) return undefined;
-    if (inferredSince !== null) return undefined;
-    if (!isInferredThinking) {
-      setInferredSince(Date.now());
-      return undefined;
-    }
+    if (!active || visible || !isInferredThinking) return undefined;
     const timer = window.setTimeout(() => {
-      setInferredSince(Date.now());
+      setVisible(true);
     }, INFERRED_THINKING_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [active, explicit, inferredSince, isInferredThinking]);
-  return explicit ?? inferredSince;
+  }, [active, visible, isInferredThinking]);
+  return {
+    visible,
+    since: visible ? (activity?.since ?? null) : null,
+    label: activityLabel(activity),
+  };
 }

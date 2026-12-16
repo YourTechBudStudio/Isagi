@@ -67,6 +67,7 @@ export interface ChatSession {
   readonly busy: boolean;
   readonly backgroundTasks: number;
   readonly backgroundTasksByKind: BackgroundTaskBreakdownWire | null;
+  readonly backgroundTasksStartedAt: number | null;
   readonly history: readonly LiveSdkEntryWire[];
   readonly capabilities: HarnessCapabilitiesWire;
   readonly settings: SessionSettingsWire;
@@ -195,6 +196,7 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     busy: snapshot.busy,
     backgroundTasks: snapshot.backgroundTasks,
     backgroundTasksByKind: snapshot.backgroundTasksByKind ?? null,
+    backgroundTasksStartedAt: snapshot.backgroundTasksStartedAt ?? null,
     history: snapshot.history,
     capabilities: snapshot.capabilities,
     settings: snapshot.settings,
@@ -258,13 +260,15 @@ function foldEntry(state: ChatState, session: ChatSession, entry: LiveSdkEntryWi
   let thinkingStartedAt = session.thinkingStartedAt;
   let threadThinkingStartedAt = session.threadThinkingStartedAt;
   if (entry._tag === 'thinking') {
-    if (main) {
-      thinkingStartedAt ??= entry.startedAt ?? Date.now();
-    } else if (threadThinkingStartedAt[entry.parentToolUseId] === undefined) {
-      threadThinkingStartedAt = {
-        ...threadThinkingStartedAt,
-        [entry.parentToolUseId]: entry.startedAt ?? Date.now(),
-      };
+    if (entry.startedAt !== undefined) {
+      if (main) {
+        thinkingStartedAt ??= entry.startedAt;
+      } else if (threadThinkingStartedAt[entry.parentToolUseId] === undefined) {
+        threadThinkingStartedAt = {
+          ...threadThinkingStartedAt,
+          [entry.parentToolUseId]: entry.startedAt,
+        };
+      }
     }
   } else if (
     entry._tag === 'text' ||
@@ -386,6 +390,7 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
       return withSession({
         backgroundTasks: event.count,
         backgroundTasksByKind: event.byKind ?? null,
+        backgroundTasksStartedAt: event.count === 1 ? (event.startedAt ?? null) : null,
       });
     case 'SessionStarted':
       return withSession({

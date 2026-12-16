@@ -482,3 +482,15 @@ test('SpawnUpserted clears threadThinkingStartedAt by linked toolCall.toolUseId 
   });
   assert.deepEqual(afterFailed.session?.threadThinkingStartedAt, {});
 });
+
+test('BackgroundTasks fold trusts the runtime startedAt across 0 -> 1 -> 2 -> 1 -> 0', () => {
+  const s0 = foldObservation(initialChatState, snapshot());
+  const s1 = foldObservation(s0, { _tag: 'BackgroundTasks', count: 1, startedAt: 1000 });
+  assert.equal(s1.session?.backgroundTasksStartedAt, 1000);
+  const s2 = foldObservation(s1, { _tag: 'BackgroundTasks', count: 2 });
+  assert.equal(s2.session?.backgroundTasksStartedAt, null);
+  const s3 = foldObservation(s2, { _tag: 'BackgroundTasks', count: 1 });
+  assert.equal(s3.session?.backgroundTasksStartedAt, null);
+  const s4 = foldObservation(s3, { _tag: 'BackgroundTasks', count: 0 });
+  assert.equal(s4.session?.backgroundTasksStartedAt, null);
+});

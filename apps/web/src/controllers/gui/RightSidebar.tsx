@@ -15,7 +15,7 @@ import {
 import { Markdown } from './Markdown.js';
 import type { SidebarResizeHandlers } from './sidebar-resize.js';
 import { spawnMetaLine, spawnStatusDotClass } from './spawn-presentation.js';
-import { activityLabel, useActivitySince } from './thread-activity.js';
+import { useThreadActivity } from './thread-activity.js';
 import { ThinkingLine, TranscriptRow } from './TranscriptStream.js';
 import { WorkflowVisualizer } from './WorkflowVisualizer.js';
 
@@ -280,12 +280,8 @@ function SubagentThread({
     items[0]?.kind !== 'user'
       ? spawn.prompt.trim()
       : null;
-  const rawActivity = threadActivity(session, parent, items, running);
-  const activity =
-    rawActivity?.kind === 'thinking' && rawActivity.since === null && items.length === 0
-      ? { kind: 'thinking' as const, since: spawn.startedAt }
-      : rawActivity;
-  const since = useActivitySince(activity);
+  const activity = threadActivity(session, parent, items, running, spawn.startedAt);
+  const status = useThreadActivity(activity);
   return (
     <>
       {initialPrompt !== null ? <SubagentPromptBand prompt={initialPrompt} /> : null}
@@ -293,7 +289,7 @@ function SubagentThread({
         <div className="side-empty">{copy.emptyThread}</div>
       ) : null}
       {items.length > 0 ? render(items) : null}
-      <ThinkingLine since={since} label={activityLabel(activity)} />
+      <ThinkingLine visible={status.visible} since={status.since} label={status.label} />
     </>
   );
 }
