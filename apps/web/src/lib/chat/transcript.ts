@@ -22,6 +22,7 @@ import {
   mainStreamingText,
   type ChatSession,
   type ChatState,
+  type StreamingToolCall,
   type TranscriptExtra,
 } from './reducer.js';
 
@@ -41,7 +42,7 @@ export interface ToolRowItem {
   readonly inputTruncated: boolean;
   readonly startedAt: number | null;
   readonly finishedAt: number | null;
-  readonly status: 'running' | 'ok' | 'error' | 'unfinished';
+  readonly status: 'streaming' | 'running' | 'ok' | 'error' | 'unfinished';
   readonly result: {
     readonly content: string;
     readonly truncated: boolean;
@@ -56,14 +57,16 @@ export interface ToolRunGroupItem {
   readonly key: string;
   readonly rows: readonly ToolRowItem[];
   readonly counts: Readonly<Record<ToolCategoryWire, number>>;
-  /** The category of the newest running row; `null` once the group settled. */
+  /** The category of the newest actively executing row; `null` when nothing is executing. */
   readonly activeCategory: ToolCategoryWire | null;
   readonly settled: boolean;
   readonly errorCount: number;
   readonly startedAt: number | null;
   readonly finishedAt: number | null;
-  /** The newest row still running in this group, propagated upward so callers never re-scan `rows`. */
+  /** The newest row still executing in this group, derived bottom-up from `rows`. */
   readonly runningRow: ToolRowItem | null;
+  /** The newest row still streaming arguments in this group, derived bottom-up from `rows`. */
+  readonly streamingRow: ToolRowItem | null;
 }
 
 export type TranscriptItem =
@@ -141,6 +144,7 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
     parent: null,
     extras: state.extras,
     streaming: mainStreamingText(state),
+    streamingTools: state.streamingTools[''] ?? [],
     toolOutput: state.toolOutput,
     busy: session.busy,
     spawnByToolUseId,
@@ -164,6 +168,7 @@ export function threadItems(
     parent: parentToolUseId,
     extras: [],
     streaming: streaming === undefined || streaming.length === 0 ? null : streaming,
+    streamingTools: state.streamingTools[parentToolUseId] ?? [],
     toolOutput: state.toolOutput,
     busy: running,
   });
@@ -182,6 +187,7 @@ export function entryItems(
     parent: 'any',
     extras: [],
     streaming: null,
+    streamingTools: [],
     toolOutput: {},
     busy: running,
   });
@@ -192,6 +198,7 @@ function buildItems({
   parent,
   extras,
   streaming,
+  streamingTools,
   toolOutput,
   busy,
   spawnByToolUseId,
@@ -201,6 +208,7 @@ function buildItems({
   readonly parent: string | null | 'any';
   readonly extras: ChatState['extras'];
   readonly streaming: string | null;
+  readonly streamingTools: readonly StreamingToolCall[];
   readonly toolOutput: ChatState['toolOutput'];
   readonly busy: boolean;
   /** Explicit `toolUseId -> spawn.id` map for tool calls promoted dynamically (e.g. background shells). */
@@ -223,6 +231,7 @@ function buildItems({
     }
   });
 
+  const seenToolUseIds = new Set<string>();
   let group: OpenGroup | null = null;
   const closeGroup = (settled: boolean) => {
     if (group === null) return;
@@ -257,6 +266,7 @@ function buildItems({
         });
         return;
       case 'toolCall': {
+        seenToolUseIds.add(entry.toolUseId);
         const spawnId = entry.spawnId ?? spawnByToolUseId?.get(entry.toolUseId);
         if (spawnId !== undefined) {
           closeGroup(true);
@@ -294,7 +304,7 @@ function buildItems({
                 },
           liveOutput: stillRunning ? (toolOutput[entry.toolUseId] ?? null) : null,
         };
-        group ??= { key, rows: [] };
+        group ??= { key: `tool-${entry.toolUseId}`, rows: [] };
         group.rows.push(row);
         return;
       }
@@ -346,7 +356,29 @@ function buildItems({
     }
   });
 
-  // The open group is still running while the turn is, unless a reply has started streaming.
+  // Append any tool calls still streaming arguments into the open group (before finalizing).
+  if (busy && streaming === null && streamingTools.length > 0) {
+    for (const st of streamingTools) {
+      if (seenToolUseIds.has(st.toolUseId)) continue;
+      const row: ToolRowItem = {
+        toolUseId: st.toolUseId,
+        name: st.name,
+        category: st.category,
+        summary: st.summary,
+        input: st.input,
+        inputTruncated: false,
+        startedAt: st.startedAt,
+        finishedAt: null,
+        status: 'streaming',
+        result: null,
+        liveOutput: null,
+      };
+      group ??= { key: `tool-${st.toolUseId}`, rows: [] };
+      group.rows.push(row);
+    }
+  }
+
+  // The open group stays unfolded while the turn is busy, unless a reply has started streaming.
   closeGroup(!busy || streaming !== null);
   pushExtras(history.length);
   if (streaming !== null) {
@@ -372,27 +404,31 @@ function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupIte
   let startedAt: number | null = null;
   let finishedAt: number | null = null;
   let running: ToolRowItem | null = null;
+  let streaming: ToolRowItem | null = null;
   for (const row of group.rows) {
     counts[row.category] += 1;
     if (row.status === 'error') errorCount += 1;
     if (row.status === 'running') running = row;
+    if (row.status === 'streaming') streaming = row;
     if (row.startedAt !== null) startedAt = Math.min(startedAt ?? row.startedAt, row.startedAt);
     if (row.finishedAt !== null)
       finishedAt = Math.max(finishedAt ?? row.finishedAt, row.finishedAt);
   }
   const settled = settledByContext;
-  const newest = group.rows.at(-1) ?? null;
   return {
     kind: 'tools',
     key: group.key,
     rows: group.rows,
     counts,
-    activeCategory: settled ? null : ((running ?? newest)?.category ?? null),
+    // Derived strictly bottom-up from individual tool call states: only an actively executing row
+    // highlights its category (never a finished row or one that is still streaming arguments).
+    activeCategory: running?.category ?? null,
     settled,
     errorCount,
     startedAt,
     finishedAt,
     runningRow: running,
+    streamingRow: streaming,
   };
 }
 
@@ -450,7 +486,12 @@ export function threadActivity(
       return { kind: 'tool', summary: item.runningRow.summary };
     }
   }
-  return null;
+  // If the bottom-most item is a tool group with an actively executing or streaming tool, that
+  // row already communicates live progress; otherwise the thread is busy between steps.
+  if (last?.kind === 'tools' && (last.runningRow !== null || last.streamingRow !== null)) {
+    return null;
+  }
+  return { kind: 'thinking', since: null };
 }
 
 /**

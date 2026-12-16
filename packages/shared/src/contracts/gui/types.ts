@@ -445,6 +445,23 @@ export const liveSdkEventSchema = Schema.Union([
     parentToolUseId: Schema.NullOr(Schema.String),
     delta: Schema.String,
   }),
+  /**
+   * Ephemeral in-flight tool-call preview emitted while arguments stream before execution starts.
+   * `input` and `inputDelta` are mutually exclusive alternatives: harnesses that receive full
+   * progressive snapshots send `input` (replaces the buffered input), whereas harnesses that
+   * receive raw chunks (e.g. Claude `input_json_delta`) send `inputDelta` (appends to it).
+   */
+  Schema.Struct({
+    _tag: Schema.Literal('ToolCallDelta'),
+    parentToolUseId: Schema.NullOr(Schema.String),
+    toolUseId: Schema.String,
+    name: Schema.String,
+    category: Schema.optional(toolCategorySchema),
+    summary: Schema.optional(Schema.String),
+    inputDelta: Schema.optional(Schema.String),
+    input: Schema.optional(Schema.String),
+    startedAt: Schema.optional(Schema.Number),
+  }),
   Schema.Struct({
     _tag: Schema.Literal('ToolOutputDelta'),
     toolUseId: Schema.String,

@@ -14,11 +14,12 @@ import {
 const DIGITS = Array.from({ length: 10 }, (_, digit) => digit);
 /** One odometer digit's height in the strip, matching `.odo-win`. */
 const ODOMETER_ROW_PX = 19;
-/** How long a conveyor row takes to leave, matching `.conv-row.leaving`. */
+/** How long a conveyor row takes to leave, matching `.t-item.leaving`. */
 const CONVEYOR_EXIT_MS = 290;
 
 function StepGlyph({ status }: { readonly status: ToolRowItem['status'] }) {
   if (status === 'running') return <span className="g-dot run step-glyph">⏺</span>;
+  if (status === 'streaming') return <span className="g-dot streaming step-glyph">○</span>;
   if (status === 'unfinished') {
     return (
       <span className="step-glyph" style={{ color: 'var(--color-fg-subtle)', fontSize: 10 }}>
@@ -128,21 +129,23 @@ function ToolRow({
   row,
   open,
   onToggle,
+  className = '',
 }: {
   readonly row: ToolRowItem;
   readonly open: boolean;
   readonly onToggle: () => void;
+  readonly className?: string;
 }) {
   const { verb, arg } = rowLabel(row);
+  const duration = rowDuration(row);
   return (
-    <div className="t-item" data-open={open}>
+    <div className={`t-item ${className}`.trim()} data-open={open}>
       <button
         type="button"
-        className={`t-row ${row.status === 'error' ? 'is-err' : ''}`}
+        className={`t-row ${row.status === 'error' ? 'is-err' : ''} ${row.status === 'streaming' ? 'is-streaming' : ''}`.trim()}
         aria-expanded={open}
         onClick={onToggle}
       >
-        <span className="t-caret">▸</span>
         <StepGlyph status={row.status} />
         <strong style={{ fontWeight: 500 }}>{verb}</strong>
         <span
@@ -150,7 +153,7 @@ function ToolRow({
         >
           {arg}
         </span>
-        <span style={{ fontSize: 10.5, opacity: 0.7 }}>{rowDuration(row)}</span>
+        {duration ? <span className="t-dur">{duration}</span> : null}
       </button>
       <div className="t-detail-wrap">
         <div className="t-detail-inner">{open ? <ToolDetail row={row} /> : null}</div>
@@ -159,30 +162,13 @@ function ToolRow({
   );
 }
 
-function ConveyorRow({
-  row,
-  className,
-}: {
-  readonly row: ToolRowItem;
-  readonly className: string;
-}) {
-  const { verb, arg } = rowLabel(row);
-  return (
-    <div className={`conv-row ${row.status === 'error' ? 'is-err' : ''} ${className}`}>
-      <StepGlyph status={row.status} />
-      <strong style={{ fontWeight: 500 }}>{verb}</strong>
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {arg}
-      </span>
-    </div>
-  );
-}
-
 /**
  * One accordion per consecutive tool burst. Medium verbosity shows the odometer (categories in fixed
- * `Explored · Writes · Commands` order, the running one shimmering) over a 3-line upward conveyor that
- * folds once the group settles; high verbosity shows every row. Both render, and the pane root's
- * `data-verbosity` picks one, so switching verbosity never remounts the transcript.
+ * `Explored · Writes · Commands` order, shimmering only when a row in that category is actively
+ * executing) over a single cohesive list: while collapsed and live it shows the newest 3 rows, and
+ * expanding reveals the hidden earlier rows directly above them so the last 3 push down in place.
+ * High verbosity shows every row. Both render, and the pane root's `data-verbosity` picks one, so
+ * switching verbosity never remounts the transcript.
  */
 export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
   const [open, setOpen] = useState(false);
@@ -193,7 +179,8 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
   // Keyed on the count, not the rows array: the transcript rebuilds that array on every
   // observation, and a streaming token must not cancel a row's exit.
   const count = group.rows.length;
-  const pushedOut = count > conveyorRows ? group.rows[count - conveyorRows - 1] : undefined;
+  const splitIndex = Math.max(0, count - conveyorRows);
+  const pushedOut = count > conveyorRows ? group.rows[splitIndex - 1] : undefined;
   const pushedOutRef = useRef(pushedOut);
   pushedOutRef.current = pushedOut;
   useEffect(() => {
@@ -215,19 +202,32 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
       else next.add(id);
       return next;
     });
-  const visible = conveyorWindow(group);
+  const hiddenRows = group.rows.slice(0, splitIndex);
+  const tailRows = conveyorWindow(group);
   const duration =
     group.startedAt !== null && group.finishedAt !== null
       ? formatDuration(Math.max(0, group.finishedAt - group.startedAt))
       : null;
-  const live = !group.settled || group.runningRow !== null;
+  // Derive all group-level live indicators strictly bottom-up from the individual rows.
+  const isExecuting = group.rows.some((row) => row.status === 'running');
+  const isStreaming = group.rows.some((row) => row.status === 'streaming');
+  const isActive = isExecuting || isStreaming;
   const hasUnfinished = group.rows.some((row) => row.status === 'unfinished');
-  const dot = live ? 'run' : group.errorCount > 0 ? 'err' : hasUnfinished ? '' : 'ok';
+  const dot = isExecuting
+    ? 'run'
+    : isStreaming
+      ? 'streaming'
+      : group.errorCount > 0
+        ? 'err'
+        : hasUnfinished
+          ? ''
+          : 'ok';
+  const listFolded = !open && group.settled;
 
   return (
     <div className="gutter" data-open={open}>
-      <span className={`g-dot ${dot}`} style={{ lineHeight: '34px' }}>
-        ⏺
+      <span className={`g-dot ${dot}`} style={{ lineHeight: '30px' }}>
+        {dot === 'streaming' ? '○' : '⏺'}
       </span>
       <div>
         <div className="medium-only">
@@ -237,7 +237,6 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
             aria-expanded={open}
             onClick={() => setOpen((value) => !value)}
           >
-            <span className="acc-caret">▸</span>
             <span
               style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 7 }}
             >
@@ -279,7 +278,7 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
               })}
             </span>
             <span style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--color-fg-subtle)' }}>
-              {live ? (
+              {isActive ? (
                 chatTranscriptCopy.live
               ) : (
                 <>
@@ -294,50 +293,57 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
               )}
             </span>
           </button>
-          <div className={`conv-wrap ${group.settled ? 'folded' : ''}`}>
-            <div className="conv-inner">
-              <div className="conv-list">
-                {leaving !== null ? (
-                  <ConveyorRow
+          <div className={`tool-list-wrap ${listFolded ? 'folded' : ''}`.trim()}>
+            <div className="tool-list-inner">
+              <div className="tool-list">
+                {hiddenRows.length > 0 ? (
+                  <div className="tool-hidden-wrap">
+                    <div className="tool-hidden-inner">
+                      {hiddenRows.map((row) => (
+                        <ToolRow
+                          key={row.toolUseId}
+                          row={row}
+                          open={openRows.has(row.toolUseId)}
+                          onToggle={() => toggleRow(row.toolUseId)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {!open && leaving !== null ? (
+                  <ToolRow
                     key={`leaving-${leaving.toolUseId}`}
                     row={leaving}
+                    open={false}
+                    onToggle={() => undefined}
                     className="leaving"
                   />
                 ) : null}
-                {visible.map((row, index) => (
-                  <ConveyorRow
-                    key={row.toolUseId}
-                    row={row}
-                    className={
-                      visible.length === conveyorRows
-                        ? index === 0
-                          ? 'age-2'
-                          : index === 1
-                            ? 'age-1'
-                            : ''
-                        : ''
-                    }
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-          <div className="exp-wrap">
-            <div className="exp-inner">
-              <div className="exp-list">
-                {group.rows.map((row) => (
-                  <ToolRow
-                    key={row.toolUseId}
-                    row={row}
-                    open={openRows.has(row.toolUseId)}
-                    onToggle={() => toggleRow(row.toolUseId)}
-                  />
-                ))}
+                {tailRows.map((row, index) => {
+                  const ageClass =
+                    !open && !group.settled && tailRows.length === conveyorRows
+                      ? index === 0
+                        ? 'age-2'
+                        : index === 1
+                          ? 'age-1'
+                          : ''
+                      : '';
+                  const enterClass = !open && !group.settled ? 'conveyor-in' : '';
+                  return (
+                    <ToolRow
+                      key={row.toolUseId}
+                      row={row}
+                      open={openRows.has(row.toolUseId)}
+                      onToggle={() => toggleRow(row.toolUseId)}
+                      className={[enterClass, ageClass].filter(Boolean).join(' ')}
+                    />
+                  );
+                })}
               </div>
             </div>
           </div>
         </div>
-        <div className="high-only" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <div className="high-only" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {group.rows.map((row) => (
             <ToolRow
               key={row.toolUseId}

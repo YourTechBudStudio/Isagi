@@ -222,10 +222,14 @@ describe('transcriptItems', () => {
     assert.equal(staleGroup.settled, true);
     assert.equal(staleGroup.runningRow, null);
     assert.equal(staleGroup.rows[0]?.status, 'unfinished');
-    assert.equal(transcriptActivity(state.session!, items), null);
+    // Stale tool from an earlier turn never hijacks activity as `kind: 'tool'`; busy turn shows thinking.
+    assert.deepEqual(transcriptActivity(state.session!, items), {
+      kind: 'thinking',
+      since: null,
+    });
   });
 
-  test('transcriptActivity only reports thinking when an explicit thinking event is active', () => {
+  test('transcriptActivity reports explicit thinking and busy in-between gaps, and hides when idle or a bottom tool is active', () => {
     const thinking = fold(
       snapshot({ busy: true, thinkingStartedAt: 42, history: [prompt('Think')] }),
     );
@@ -245,9 +249,68 @@ describe('transcriptItems', () => {
     const busyWithoutThinking = fold(
       snapshot({ busy: true, thinkingStartedAt: null, history: [prompt('Work')] }),
     );
-    assert.equal(
+    assert.deepEqual(
       transcriptActivity(busyWithoutThinking.session!, transcriptItems(busyWithoutThinking)),
+      { kind: 'thinking', since: null },
+    );
+
+    // When a tool at the bottom of the transcript is actively running or streaming, no redundant thinking line.
+    const busyRunningTool = fold(
+      snapshot({
+        busy: true,
+        thinkingStartedAt: null,
+        history: [prompt('Work'), toolCall('t1', 'cmd')],
+      }),
+    );
+    assert.equal(
+      transcriptActivity(busyRunningTool.session!, transcriptItems(busyRunningTool)),
       null,
+    );
+
+    const busyStreamingTool = fold(
+      snapshot({ busy: true, thinkingStartedAt: null, history: [prompt('Work')] }),
+      {
+        _tag: 'ToolCallDelta',
+        parentToolUseId: null,
+        toolUseId: 'ts1',
+        name: 'Bash',
+        category: 'cmd',
+        summary: 'pnpm test',
+      },
+    );
+    const streamingItems = transcriptItems(busyStreamingTool);
+    assert.equal(transcriptActivity(busyStreamingTool.session!, streamingItems), null);
+    const streamingGroup = streamingItems.find(
+      (item): item is ToolRunGroupItem => item.kind === 'tools',
+    );
+    assert.equal(streamingGroup?.key, 'tool-ts1');
+    assert.equal(streamingGroup?.rows[0]?.status, 'streaming');
+    assert.equal(streamingGroup?.activeCategory, null);
+    assert.equal(streamingGroup?.runningRow, null);
+    assert.equal(streamingGroup?.streamingRow?.toolUseId, 'ts1');
+
+    // Promoting the streaming call to a finalized toolCall keeps the exact same group key (no remount).
+    const finalized = foldObservation(busyStreamingTool, {
+      _tag: 'Entry',
+      entry: toolCall('ts1', 'cmd'),
+    });
+    const finalizedGroup = transcriptItems(finalized).find(
+      (item): item is ToolRunGroupItem => item.kind === 'tools',
+    );
+    assert.equal(finalizedGroup?.key, streamingGroup?.key);
+    assert.equal(finalizedGroup?.rows[0]?.status, 'running');
+    assert.equal(finalizedGroup?.activeCategory, 'cmd');
+
+    // Streaming tool rows are omitted once a reply starts streaming.
+    const withStreamingReply = foldObservation(busyStreamingTool, {
+      _tag: 'TextDelta',
+      parentToolUseId: null,
+      delta: 'Answering...',
+    });
+    const replyItems = transcriptItems(withStreamingReply);
+    assert.equal(
+      replyItems.some((item) => item.kind === 'tools'),
+      false,
     );
   });
 
@@ -369,7 +432,10 @@ test('threadActivity derives sub-agent thinking and running tools identically to
     since: 420,
   });
   assert.equal(threadActivity(state.session, 'sub-1', items, false), null);
-  assert.equal(transcriptActivity(state.session, transcriptItems(state)), null);
+  assert.deepEqual(transcriptActivity(state.session, transcriptItems(state)), {
+    kind: 'thinking',
+    since: null,
+  });
 
   // Sub-thread running tool followed by a reply (non-last tool group) surfaces tool activity,
   // and sub-threads never surface the main-thread backgroundTasks banner.
@@ -400,5 +466,9 @@ test('threadActivity derives sub-agent thinking and running tools identically to
   });
   const idleSub = fold(snapshot({ busy: true, backgroundTasks: 2 }));
   assert.ok(idleSub.session);
-  assert.equal(threadActivity(idleSub.session, 'sub-1', [], true), null);
+  assert.deepEqual(threadActivity(idleSub.session, 'sub-1', [], true), {
+    kind: 'thinking',
+    since: null,
+  });
+  assert.equal(threadActivity(idleSub.session, 'sub-1', [], false), null);
 });
