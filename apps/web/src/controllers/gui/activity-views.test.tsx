@@ -459,6 +459,30 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
       /class="ov-state-dot " data-state="stopped" role="img" aria-label="stopped"/,
     );
 
+    const allGroupsOpen = renderToStaticMarkup(
+      <OverviewPopover
+        open
+        spawns={[
+          spawn({ id: 'sub-1', kind: 'subagent', title: 'Agent' }),
+          spawn({
+            id: 'wf-1',
+            kind: 'workflow',
+            title: 'Workflow',
+            workflow: workflow(['script']),
+          }),
+          spawn({ id: 'sh-1', kind: 'shell', title: 'Dev server' }),
+          spawn({ id: 'art-1', kind: 'artifact', title: 'Plan', status: 'completed' }),
+        ]}
+        models={models}
+        activeId={null}
+        onToggle={() => undefined}
+        onOpenSpawn={() => undefined}
+      />,
+    );
+    assert.equal(allGroupsOpen.match(/class="ov-group" data-open="true"/g)?.length, 4);
+    assert.equal(allGroupsOpen.match(/class="ov-sec" aria-expanded="true"/g)?.length, 4);
+    assert.doesNotMatch(allGroupsOpen, /data-open="false"|aria-expanded="false"|tabindex="-1"/);
+
     const recentOverview = renderToStaticMarkup(
       <OverviewPopover
         open

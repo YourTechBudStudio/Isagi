@@ -27,8 +27,8 @@ export function OverviewPopover({
   readonly onToggle: (open: boolean) => void;
   readonly onOpenSpawn: (spawnId: string) => void;
 }) {
-  const [openGroups, setOpenGroups] = useState<ReadonlySet<SpawnKindWire>>(
-    () => new Set(['subagent', 'workflow']),
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<SpawnKindWire>>(
+    () => new Set(),
   );
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -40,7 +40,7 @@ export function OverviewPopover({
   const active = runningCount(spawns);
   const groups = spawnGroups(spawns);
   const toggleGroup = (kind: SpawnKindWire) =>
-    setOpenGroups((current) => {
+    setCollapsedGroups((current) => {
       const next = new Set(current);
       if (next.has(kind)) next.delete(kind);
       else next.add(kind);
@@ -79,55 +79,58 @@ export function OverviewPopover({
           {groups.length === 0 ? (
             <div className="ov-empty">{copy.overview.empty}</div>
           ) : (
-            groups.map((group) => (
-              <div key={group.kind} className="ov-group" data-open={openGroups.has(group.kind)}>
-                <button
-                  type="button"
-                  className="ov-sec"
-                  aria-expanded={openGroups.has(group.kind)}
-                  onClick={() => toggleGroup(group.kind)}
-                >
-                  <span className="ov-sec-title">{copy.overview.groups[group.kind]}</span>
-                  <span className="ov-sec-count">{group.spawns.length}</span>
-                  <span className="ov-sec-caret">▸</span>
-                </button>
-                <div className="ov-group-wrap">
-                  <div className="ov-group-inner">
-                    {group.spawns.map((spawn) => {
-                      const age =
-                        spawn.status === 'running'
-                          ? ''
-                          : formatRelativeAge(spawnLastActivityAt(spawn), nowMs);
-                      return (
-                        <button
-                          key={spawn.id}
-                          type="button"
-                          className={`ov-row ${activeId === spawn.id ? 'active' : ''}`}
-                          tabIndex={openGroups.has(group.kind) ? undefined : -1}
-                          onClick={() => onOpenSpawn(spawn.id)}
-                        >
-                          <span className="ov-row-ic">{spawnKindIcon[spawn.kind]}</span>
-                          <span className="ov-row-meta">
-                            <span className="ov-row-head">
-                              <span className="ov-row-title">{spawn.title}</span>
-                              {age !== '' ? <span className="ov-row-age">{age}</span> : null}
+            groups.map((group) => {
+              const isOpen = !collapsedGroups.has(group.kind);
+              return (
+                <div key={group.kind} className="ov-group" data-open={isOpen}>
+                  <button
+                    type="button"
+                    className="ov-sec"
+                    aria-expanded={isOpen}
+                    onClick={() => toggleGroup(group.kind)}
+                  >
+                    <span className="ov-sec-title">{copy.overview.groups[group.kind]}</span>
+                    <span className="ov-sec-count">{group.spawns.length}</span>
+                    <span className="ov-sec-caret">▸</span>
+                  </button>
+                  <div className="ov-group-wrap">
+                    <div className="ov-group-inner">
+                      {group.spawns.map((spawn) => {
+                        const age =
+                          spawn.status === 'running'
+                            ? ''
+                            : formatRelativeAge(spawnLastActivityAt(spawn), nowMs);
+                        return (
+                          <button
+                            key={spawn.id}
+                            type="button"
+                            className={`ov-row ${activeId === spawn.id ? 'active' : ''}`}
+                            tabIndex={isOpen ? undefined : -1}
+                            onClick={() => onOpenSpawn(spawn.id)}
+                          >
+                            <span className="ov-row-ic">{spawnKindIcon[spawn.kind]}</span>
+                            <span className="ov-row-meta">
+                              <span className="ov-row-head">
+                                <span className="ov-row-title">{spawn.title}</span>
+                                {age !== '' ? <span className="ov-row-age">{age}</span> : null}
+                              </span>
+                              <span className="ov-row-sub">{spawnStatusLine(spawn, models)}</span>
                             </span>
-                            <span className="ov-row-sub">{spawnStatusLine(spawn, models)}</span>
-                          </span>
-                          <span
-                            className={`ov-state-dot ${spawn.status === 'running' ? 'run' : ''}`}
-                            data-state={spawn.status}
-                            role="img"
-                            aria-label={copy.status[spawn.status]}
-                            title={copy.status[spawn.status]}
-                          />
-                        </button>
-                      );
-                    })}
+                            <span
+                              className={`ov-state-dot ${spawn.status === 'running' ? 'run' : ''}`}
+                              data-state={spawn.status}
+                              role="img"
+                              aria-label={copy.status[spawn.status]}
+                              title={copy.status[spawn.status]}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       ) : null}
