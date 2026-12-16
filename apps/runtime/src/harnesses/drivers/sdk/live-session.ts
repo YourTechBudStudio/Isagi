@@ -8,7 +8,7 @@
  * the person's chosen model/effort/approval mode kept for the next launch (`chosen-settings.ts`),
  * unified `onEvent` recording sink, and in-session `fault` reporting.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
@@ -37,29 +37,33 @@ import {
   type ChosenSettings,
   writeChosenSettings,
 } from './chosen-settings.js';
-import type {
-  ApprovedPlan,
-  AttachmentRef,
-  DriverCapabilities,
-  HarnessCapabilities,
-  LiveSdkEntry,
-  LiveSdkEvent,
-  LiveSdkObservation,
-  LiveSdkSession,
-  LiveSdkSessionSource,
-  LiveSdkSettingsUpdate,
-  LiveSdkSnapshot,
-  LiveSdkSourceCommand,
-  LiveSdkSourceEvent,
-  LiveSdkTurnOutcome,
-  PendingInteraction,
-  ResolvedAttachment,
-  SendSdkPromptInput,
-  SendSdkPromptReceipt,
-  SessionContextUsage,
-  SessionSettings,
-  SpawnRecord,
-  ToolResultDetail,
+import {
+  RewindRefusedError,
+  type ApprovedPlan,
+  type AttachmentRef,
+  type DriverCapabilities,
+  type HarnessCapabilities,
+  type LiveSdkEntry,
+  type LiveSdkEvent,
+  type LiveSdkObservation,
+  type LiveSdkSession,
+  type LiveSdkSessionSource,
+  type LiveSdkSettingsUpdate,
+  type LiveSdkSnapshot,
+  type LiveSdkSourceCommand,
+  type LiveSdkSourceEvent,
+  type LiveSdkTurnOutcome,
+  type PendingInteraction,
+  type ResolvedAttachment,
+  type RewindPreview,
+  type RewindSessionInput,
+  type RewindSessionResult,
+  type SendSdkPromptInput,
+  type SendSdkPromptReceipt,
+  type SessionContextUsage,
+  type SessionSettings,
+  type SpawnRecord,
+  type ToolResultDetail,
 } from './contract.js';
 import {
   boundStart,
@@ -76,6 +80,7 @@ import {
   maxTranscriptMarkers,
   readTranscriptMarks,
   restoreTranscriptMarks,
+  rewriteTranscriptMarksAfterRewind,
   type TranscriptMark,
   type TranscriptMarker,
 } from './transcript-markers.js';
@@ -108,6 +113,8 @@ export interface MakeLiveSdkSessionInput {
     | ((field: ChosenSettingField, value: string | null) => Effect.Effect<void>)
     | undefined;
   readonly onEvent?: ((event: LiveSdkEvent) => Effect.Effect<void>) | undefined;
+  /** Called when an in-place rewind resets to a fresh conversation (`sessionId === null`, e.g. turn 1). */
+  readonly onConversationReset?: (() => Effect.Effect<void, ToolFault>) | undefined;
 }
 
 type Subscriber = Queue.Queue<LiveSdkObservation, ToolFault | Cause.Done>;
@@ -170,6 +177,7 @@ function emptyDriverCapabilities(harness: AgentHarness): DriverCapabilities {
     models: [],
     approvalModes: [],
     plan: { supported: false, applies: 'now' },
+    rewind: { conversation: false, files: false },
     supportsSteer: false,
     supportsInterrupt: true,
     supportsImages: false,
@@ -835,7 +843,10 @@ export const makeLiveSdkSession = (
                 state.backgroundTasks = event.count;
                 break;
               case 'Entry': {
-                const entry = event.entry;
+                const entry =
+                  event.entry._tag === 'text' && event.entry.createdAt === undefined
+                    ? { ...event.entry, createdAt: Date.now() }
+                    : event.entry;
                 state.busy = true;
                 if (entry._tag === 'thinking') {
                   if (entry.parentToolUseId === null) {
@@ -1011,33 +1022,38 @@ export const makeLiveSdkSession = (
         }
       });
 
-    const handleFault = (fault: ToolFault) =>
-      lock.withPermits(1)(
-        Effect.gen(function* () {
-          // Graceful scope teardown must never report a fault.
-          if (state.closing || state.fault !== undefined) return;
-          state.fault = fault;
-          state.busy = false;
-          state.backgroundTasks = 0;
-          state.thinkingStartedAt = null;
-          state.threadThinkingStartedAt = {};
-          state.lastError = { code: fault.reason, diagnostic: fault.reason };
-          const faultFrame: LiveSdkEvent = {
-            _tag: 'SessionFaulted',
-            code: fault.reason,
-            diagnostic: fault.reason,
-          };
-          const subscribers = [...state.subscribers];
-          state.subscribers.clear();
-          yield* Effect.forEach(
-            subscribers,
-            (queue) =>
-              Queue.offer(queue, faultFrame).pipe(Effect.andThen(Queue.fail(queue, fault))),
-            { discard: true },
-          );
-          yield* Deferred.succeed(faultDeferred, fault);
-        }),
-      );
+    const applyFaultLocked = (fault: ToolFault) =>
+      Effect.gen(function* () {
+        // Graceful scope teardown must never report a fault.
+        if (state.closing || state.fault !== undefined) return;
+        state.fault = fault;
+        state.busy = false;
+        state.backgroundTasks = 0;
+        state.thinkingStartedAt = null;
+        state.threadThinkingStartedAt = {};
+        state.lastError = { code: fault.reason, diagnostic: fault.reason };
+        const faultFrame: LiveSdkEvent = {
+          _tag: 'SessionFaulted',
+          code: fault.reason,
+          diagnostic: fault.reason,
+        };
+        const subscribers = [...state.subscribers];
+        state.subscribers.clear();
+        yield* Effect.forEach(
+          subscribers,
+          (queue) => Queue.offer(queue, faultFrame).pipe(Effect.andThen(Queue.fail(queue, fault))),
+          { discard: true },
+        );
+        yield* Deferred.succeed(faultDeferred, fault);
+      });
+
+    const handleFault = (fault: ToolFault) => lock.withPermits(1)(applyFaultLocked(fault));
+
+    const isBusyForRewind = (): boolean =>
+      state.busy ||
+      state.activeInteraction !== null ||
+      state.backgroundTasks > 0 ||
+      state.spawns.some((spawn) => spawn.status === 'running');
 
     const ensureConnected = Effect.gen(function* () {
       if (state.connected) return;
@@ -1360,6 +1376,127 @@ export const makeLiveSdkSession = (
       stopSpawn: (spawnId) => input.source.stopSpawn(spawnId),
       readWorkflowAgentTranscript: (spawnId, agentId) =>
         input.source.readWorkflowAgentTranscript(spawnId, agentId),
+      previewRewind: (
+        targetPromptId,
+      ): Effect.Effect<RewindPreview, RewindRefusedError | ToolFault> =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const rewindCap = currentCapabilities().rewind;
+            if (!rewindCap?.conversation || !input.source.previewRewind) {
+              return yield* new RewindRefusedError({
+                reason: 'unsupported',
+                diagnostic: `Harness ${input.harness} does not support rewind.`,
+              });
+            }
+            if (isBusyForRewind()) {
+              return yield* new RewindRefusedError({
+                reason: 'busy',
+                diagnostic: 'Session is busy.',
+              });
+            }
+            return yield* input.source.previewRewind(targetPromptId);
+          }),
+        ),
+      rewind: (
+        rewindInput: RewindSessionInput,
+      ): Effect.Effect<RewindSessionResult, RewindRefusedError | ToolFault> =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const rewindCap = currentCapabilities().rewind;
+            if (!rewindCap?.conversation || !input.source.rewind) {
+              return yield* new RewindRefusedError({
+                reason: 'unsupported',
+                diagnostic: `Harness ${input.harness} does not support rewind.`,
+              });
+            }
+            if (rewindInput.revertFiles && !rewindCap.files) {
+              return yield* new RewindRefusedError({
+                reason: 'files_unsupported',
+                diagnostic: `Harness ${input.harness} does not support file rewind.`,
+              });
+            }
+            if (isBusyForRewind()) {
+              return yield* new RewindRefusedError({
+                reason: 'busy',
+                diagnostic: 'Session is busy.',
+              });
+            }
+            const result = yield* input.source
+              .rewind(rewindInput)
+              .pipe(
+                Effect.tapError((error) =>
+                  error._tag === 'ToolFault' ? applyFaultLocked(error) : Effect.void,
+                ),
+              );
+            const prevSessionId = state.sessionId;
+            const boundedHistory = result.history.map(boundEntry);
+            state.sessionId = result.sessionId;
+            state.spawns = [...result.spawns];
+            // Rewrite `transcript-markers.jsonl` using key-based survival, then rebuild live
+            // history promptTags and markers through `restoreTranscriptMarks` so live state and
+            // relaunch state agree identically (R12).
+            if (input.transcriptMarksPath && prevSessionId !== null) {
+              const marksPath = input.transcriptMarksPath;
+              yield* bestEffort('Failed to rewrite transcript-markers.jsonl after rewind', () =>
+                rewriteTranscriptMarksAfterRewind(
+                  marksPath,
+                  prevSessionId,
+                  boundedHistory,
+                  result.sessionId === null,
+                ),
+              );
+            }
+            if (result.sessionId === null) {
+              state.history = boundedHistory;
+              state.markers = [];
+            } else if (input.transcriptMarksPath) {
+              const restored = restoreTranscriptMarks(
+                boundedHistory,
+                readTranscriptMarks(input.transcriptMarksPath, result.sessionId),
+              );
+              state.history = [...restored.history];
+              state.markers = [...restored.markers];
+            } else {
+              state.history = boundedHistory;
+              state.markers = state.markers.filter((m) => m.anchor <= boundedHistory.length);
+            }
+            // Sync `approvedPlan` both in memory and on disk from the freshly restored markers (R6).
+            const survivingPlanMarker = [...state.markers]
+              .reverse()
+              .find((m) => m.kind === 'planApproved');
+            if (result.sessionId === null || survivingPlanMarker === undefined) {
+              state.approvedPlan = null;
+              if (input.approvedPlanPath) {
+                const planPath = input.approvedPlanPath;
+                yield* bestEffort('Failed to remove approved-plan.json after rewind', () =>
+                  rmSync(planPath, { force: true }),
+                );
+              }
+            } else {
+              state.approvedPlan = survivingPlanMarker.plan;
+              yield* persistApprovedPlan(survivingPlanMarker.plan);
+            }
+            state.activeInteraction = null;
+            state.lastOutcome = null;
+            state.lastError = null;
+            state.thinkingStartedAt = null;
+            state.threadThinkingStartedAt = {};
+            state.busy = false;
+            state.backgroundTasks = 0;
+            if (result.sessionId === null && input.onConversationReset !== undefined) {
+              yield* input
+                .onConversationReset()
+                .pipe(Effect.tapError((fault) => applyFaultLocked(fault)));
+            }
+            const snapshot = currentSnapshot();
+            yield* Effect.forEach([...state.subscribers], (queue) => Queue.offer(queue, snapshot), {
+              discard: true,
+            });
+            return { filesReverted: result.filesReverted };
+          }),
+        ),
       capabilities: lock.withPermits(1)(Effect.sync(() => currentCapabilities())),
       skills: lock
         .withPermits(1)(

@@ -70,11 +70,13 @@ export type TranscriptItem =
   | {
       readonly kind: 'user';
       readonly key: string;
+      readonly promptId: string | null;
       readonly text: string;
       readonly skills: readonly string[];
       readonly attachments: readonly AttachmentRefWire[];
       readonly delivery: PromptDeliveryModeWire | null;
       readonly skippedPrompt: boolean;
+      readonly createdAt: number | null;
     }
   | ToolRunGroupItem
   | {
@@ -88,6 +90,7 @@ export type TranscriptItem =
       readonly key: string;
       readonly text: string;
       readonly streaming: boolean;
+      readonly createdAt: number | null;
     }
   | { readonly kind: 'status'; readonly key: string; readonly text: string }
   | {
@@ -244,11 +247,13 @@ function buildItems({
         items.push({
           kind: 'user',
           key: entry.id ?? key,
+          promptId: entry.id ?? null,
           text: entry.text,
           skills: skillNames(entry.modifiers),
           attachments: entry.attachments ?? [],
           delivery: entry.delivery ?? null,
           skippedPrompt: entry.skippedPrompt === true,
+          createdAt: entry.createdAt ?? null,
         });
         return;
       case 'toolCall': {
@@ -300,7 +305,13 @@ function buildItems({
       case 'text':
         if (entry.text.trim().length === 0) return;
         closeGroup(true);
-        items.push({ kind: 'reply', key, text: entry.text, streaming: false });
+        items.push({
+          kind: 'reply',
+          key,
+          text: entry.text,
+          streaming: false,
+          createdAt: entry.createdAt ?? null,
+        });
         return;
       case 'checklist':
         // Main-thread checklists dock onto the composer (`activeChecklist`) instead of repeating
@@ -339,7 +350,13 @@ function buildItems({
   closeGroup(!busy || streaming !== null);
   pushExtras(history.length);
   if (streaming !== null) {
-    items.push({ kind: 'reply', key: 'streaming', text: streaming, streaming: true });
+    items.push({
+      kind: 'reply',
+      key: 'streaming',
+      text: streaming,
+      streaming: true,
+      createdAt: null,
+    });
   }
   // Extras anchored past the end (never, once clamped) still render rather than vanish.
   for (const [anchor, anchored] of extrasByAnchor) {

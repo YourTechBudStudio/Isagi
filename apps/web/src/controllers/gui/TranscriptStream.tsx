@@ -1,18 +1,34 @@
 import { useAtomValue } from '@effect/atom-react';
 import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 
 import type { AgentHarness, AttachmentRefWire } from '@isagi/shared/contracts';
 
 import {
+  chatMessageActionsCopy,
+  chatRewindCopy,
   chatTranscriptCopy,
   composerControlsCopy,
   noticeCopy,
   quotasCopy,
 } from '../../copy/index.js';
-import { formatClock, formatCost, formatTokens } from '../../lib/chat/format.js';
-import { renderMarkdown, splitMarkdownBlocks } from '../../lib/chat/markdown.js';
+import { formatClock, formatCost, formatMessageTime, formatTokens } from '../../lib/chat/format.js';
+import {
+  handleMarkdownCodeCopyClick,
+  renderMarkdown,
+  splitMarkdownBlocks,
+} from '../../lib/chat/markdown.js';
 import type { OutboxItem } from '../../lib/chat/outbox.js';
 import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/reducer.js';
 import {
@@ -29,6 +45,7 @@ import { StepRow } from './StepRow.js';
 import { activityLabel, useActivitySince } from './thread-activity.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
+import { isRewindEligibleUserItem } from './useGuiRewind.js';
 
 export interface TranscriptStreamProps {
   readonly state: ChatState;
@@ -41,6 +58,11 @@ export interface TranscriptStreamProps {
   readonly onKeepAsDraft: (id: string) => void;
   /** An intercepted spawn row (sub-agent, workflow, background shell, named artifact). */
   readonly renderSpawn?: ((spawnId: string, toolUseId: string) => ReactNode) | undefined;
+  /** Whether the active harness supports conversation rewind. */
+  readonly canRewind?: boolean | undefined;
+  /** The prompt currently selected for rewind preview (stays bright; later rows dim). */
+  readonly rewindTargetPromptId?: string | null | undefined;
+  readonly onRewindSelect?: ((promptId: string) => void) | undefined;
 }
 
 /**
@@ -57,26 +79,48 @@ export function TranscriptStream({
   outbox,
   onKeepAsDraft,
   renderSpawn,
+  canRewind = false,
+  rewindTargetPromptId = null,
+  onRewindSelect,
 }: TranscriptStreamProps) {
   // Local cards made after this mount were just typed; older ones are only being redrawn.
   const [mountedAt] = useState(() => Date.now());
   const session = state.session;
   const activity = session === null ? null : transcriptActivity(session, items);
   const since = useActivitySince(activity);
+  const rewindCutIndex = useMemo(() => {
+    if (rewindTargetPromptId === null) return -1;
+    return items.findIndex(
+      (item) => item.kind === 'user' && item.promptId === rewindTargetPromptId,
+    );
+  }, [items, rewindTargetPromptId]);
   if (session === null) return null;
   return (
     <>
-      {items.map((item) => (
-        <TranscriptRow
-          key={item.key}
-          item={item}
-          session={session}
-          harness={harness}
-          harnessName={harnessName}
-          renderSpawn={renderSpawn}
-          revealLocalSince={mountedAt}
-        />
-      ))}
+      {items.map((item, index) => {
+        const isRewindTarget = rewindCutIndex !== -1 && index === rewindCutIndex;
+        const willDiscard = rewindCutIndex !== -1 && index > rewindCutIndex;
+        return (
+          <div
+            key={item.key}
+            className={
+              willDiscard ? 'transcript-row-slot transcript-discard-preview' : 'transcript-row-slot'
+            }
+          >
+            <TranscriptRow
+              item={item}
+              session={session}
+              harness={harness}
+              harnessName={harnessName}
+              renderSpawn={renderSpawn}
+              revealLocalSince={mountedAt}
+              canRewind={canRewind}
+              isRewindTarget={isRewindTarget}
+              onRewindSelect={onRewindSelect}
+            />
+          </div>
+        );
+      })}
       <ThinkingLine since={since} label={activityLabel(activity)} />
       {outbox.map((item) => (
         <PendingBand key={item.id} item={item} onKeepAsDraft={onKeepAsDraft} />
@@ -92,6 +136,9 @@ export function TranscriptRow({
   harnessName,
   renderSpawn,
   revealLocalSince,
+  canRewind = false,
+  isRewindTarget = false,
+  onRewindSelect,
 }: {
   readonly item: TranscriptItem;
   readonly session: ChatSession;
@@ -100,9 +147,19 @@ export function TranscriptRow({
   readonly renderSpawn: TranscriptStreamProps['renderSpawn'];
   /** A `/usage` or `/context` card made at or after this time scrolls itself into view. */
   readonly revealLocalSince?: number | undefined;
+  readonly canRewind?: boolean | undefined;
+  readonly isRewindTarget?: boolean | undefined;
+  readonly onRewindSelect?: ((promptId: string) => void) | undefined;
 }) {
   switch (item.kind) {
-    case 'user':
+    case 'user': {
+      const eligibleForRewind =
+        canRewind && isRewindEligibleUserItem(item) && onRewindSelect !== undefined;
+      const busy =
+        session.busy ||
+        session.activeInteraction !== null ||
+        session.backgroundTasks > 0 ||
+        session.spawns.some((spawn) => spawn.status === 'running');
       return (
         <UserBand
           skills={item.skills}
@@ -113,16 +170,27 @@ export function TranscriptRow({
               : null
           }
           skipped={item.skippedPrompt}
+          createdAt={item.createdAt}
+          showMeta
+          rewindTarget={isRewindTarget}
+          canRewind={eligibleForRewind}
+          rewindDisabled={busy}
+          onRewind={
+            eligibleForRewind && item.promptId !== null
+              ? () => onRewindSelect(item.promptId!)
+              : undefined
+          }
         >
           {item.text}
         </UserBand>
       );
+    }
     case 'tools':
       return <ToolRunBlock group={item} />;
     case 'spawn':
       return renderSpawn ? <>{renderSpawn(item.spawnId, item.toolUseId)}</> : null;
     case 'reply':
-      return <Reply text={item.text} streaming={item.streaming} />;
+      return <Reply text={item.text} streaming={item.streaming} createdAt={item.createdAt} />;
     case 'status':
       return <Note tone="info" text={item.text} />;
     case 'checklist':
@@ -165,22 +233,107 @@ function turnEndText(item: Extract<TranscriptItem, { kind: 'turnEnd' }>): string
     : base;
 }
 
+function CopyGhostButton({ text, label }: { readonly text: string; readonly label: string }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+  const onCopy = () => {
+    const write = navigator.clipboard?.writeText(text);
+    if (!write) return;
+    void write
+      .then(() => {
+        setCopied(true);
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null;
+          setCopied(false);
+        }, 1200);
+      })
+      .catch(() => undefined);
+  };
+  return (
+    <button
+      type="button"
+      className={copied ? 'ghost-icon-btn copied' : 'ghost-icon-btn'}
+      onClick={onCopy}
+      title={copied ? chatMessageActionsCopy.copied : label}
+      aria-label={copied ? chatMessageActionsCopy.copied : label}
+    >
+      {copied ? (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3.5 8.5l3 3 6-6.5" />
+        </svg>
+      ) : (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+          <path d="M3.5 10.5h-.5a1.5 1.5 0 0 1-1.5-1.5V3a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 10.5 3v.5" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 export function UserBand({
   tag = null,
   skipped = false,
   skills,
   attachments = [],
+  createdAt = null,
+  showMeta = false,
+  rewindTarget = false,
+  canRewind = false,
+  rewindDisabled = false,
+  onRewind,
   children,
 }: {
   readonly tag?: string | null;
   readonly skipped?: boolean;
   readonly skills: readonly string[];
   readonly attachments?: readonly AttachmentRefWire[];
+  readonly createdAt?: number | null;
+  readonly showMeta?: boolean;
+  readonly rewindTarget?: boolean;
+  readonly canRewind?: boolean;
+  readonly rewindDisabled?: boolean;
+  readonly onRewind?: (() => void) | undefined;
   readonly children: string;
 }) {
   const assetUrl = useRuntimeAssetUrl();
-  return (
-    <div className="user-band">
+  const wrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!rewindTarget) return;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    wrapRef.current?.scrollIntoView({
+      block: 'nearest',
+      behavior: reducedMotion ? 'auto' : 'smooth',
+    });
+  }, [rewindTarget]);
+
+  const band = (
+    <div className={rewindTarget ? 'user-band user-band-rewind-target' : 'user-band'}>
       <span className="chev">❯</span>
       <div className="text">
         {attachments.length > 0 ? (
@@ -205,6 +358,52 @@ export function UserBand({
           </span>
         ))}
         {children}
+      </div>
+    </div>
+  );
+
+  if (!showMeta) return band;
+
+  return (
+    <div
+      ref={wrapRef}
+      className={rewindTarget ? 'user-band-wrap is-rewind-target' : 'user-band-wrap'}
+    >
+      {rewindTarget ? <div className="rewind-cut-line">{chatRewindCopy.cutLine}</div> : null}
+      {band}
+      <div className="msg-meta">
+        {createdAt !== null ? (
+          <span className="msg-time">{formatMessageTime(createdAt)}</span>
+        ) : null}
+        <span className="msg-meta-icons">
+          {canRewind && onRewind !== undefined ? (
+            <button
+              type="button"
+              className="ghost-icon-btn"
+              disabled={rewindDisabled}
+              onClick={onRewind}
+              title={
+                rewindDisabled
+                  ? chatMessageActionsCopy.editUnavailableWhileBusy
+                  : chatMessageActionsCopy.editFromHere
+              }
+              aria-label={chatMessageActionsCopy.editFromHere}
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M11.2 2.6a1.5 1.5 0 0 1 2.12 2.12L5.6 12.44l-2.9.76.76-2.9L11.2 2.6Z" />
+              </svg>
+            </button>
+          ) : null}
+          <CopyGhostButton text={children} label={chatMessageActionsCopy.copyMessage} />
+        </span>
       </div>
     </div>
   );
@@ -297,16 +496,39 @@ const MarkdownBlock = memo(function MarkdownBlock({
  * An agent reply. While it streams, each top-level block mounts once and sweeps in; only the last
  * block keeps re-rendering as text arrives. A finalized reply renders still.
  */
-function Reply({ text, streaming }: { readonly text: string; readonly streaming: boolean }) {
+function Reply({
+  text,
+  streaming,
+  createdAt = null,
+}: {
+  readonly text: string;
+  readonly streaming: boolean;
+  readonly createdAt?: number | null;
+}) {
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
+  const onClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    handleMarkdownCodeCopyClick(event);
+  }, []);
   return (
-    <div className="gutter">
-      <span className={`g-dot ${streaming ? 'run' : ''}`}>⏺</span>
-      <div className="md">
-        {blocks.map((block, index) => (
-          <MarkdownBlock key={index} source={block} sweep={streaming} />
-        ))}
+    <div className="reply-wrap" onClick={onClick}>
+      <div className="gutter">
+        <span className={`g-dot ${streaming ? 'run' : ''}`}>⏺</span>
+        <div className="md">
+          {blocks.map((block, index) => (
+            <MarkdownBlock key={index} source={block} sweep={streaming} />
+          ))}
+        </div>
       </div>
+      {!streaming ? (
+        <div className="msg-meta">
+          {createdAt !== null ? (
+            <span className="msg-time">{formatMessageTime(createdAt)}</span>
+          ) : null}
+          <span className="msg-meta-icons">
+            <CopyGhostButton text={text} label={chatMessageActionsCopy.copyResponse} />
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }

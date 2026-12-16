@@ -55,11 +55,15 @@ const prompt = (
   value: string,
   parentToolUseId: string | null = null,
   isMeta = false,
+  id = 'u',
+  createdAt?: number,
 ): WorkerEntry => ({
   _tag: 'prompt',
   parentToolUseId,
   text: value,
   isMeta,
+  ...(parentToolUseId === null && !isMeta ? { id } : {}),
+  ...(createdAt !== undefined ? { createdAt } : {}),
 });
 
 const thinking = (parentToolUseId: string | null = null, summary = ''): TranscriptEntry => ({
@@ -427,9 +431,9 @@ describe('history entries', () => {
       ],
     };
     const expected = [
-      prompt('Start again.'),
+      prompt('Start again.', null, false, 'u', 1795169400000),
       call('call_retry', 'Agent', '{"prompt":"Explore."}'),
-      prompt('Explore.', 'call_retry'),
+      prompt('Explore.', 'call_retry', false, 'u', 1795169460000),
       line('New.', 'call_retry'),
     ];
     // The SDK's listing order decides nothing.
@@ -541,7 +545,7 @@ describe('history entries', () => {
     );
     assert.deepEqual(entries, [
       call('call_a', 'Agent', '{"prompt":"Explore."}'),
-      prompt('Explore.', 'call_a'),
+      prompt('Explore.', 'call_a', false, 'u', 1795169400000),
       answer('call_a', 'agentId: kept'),
     ]);
   });

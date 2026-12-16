@@ -5,6 +5,7 @@
  * live executions through its targets port, so that dependency would be a layer cycle. SDK capture
  * losses therefore travel as internal events.
  */
+import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { Clock, Context, Effect, Layer, type Scope } from 'effect';
 
 import type {
@@ -37,7 +38,7 @@ import { harnessEnvForProcess } from './env.js';
 import { LastUsedHarnessSettings } from './last-used-settings.js';
 import { AgentSessionArtifacts } from './ledger.js';
 import { nativeValue } from './native-ref.js';
-import { createSdkEventRecorder } from './observation/sdk-recorder.js';
+import { createSdkEventRecorder, recordSdkConversationReset } from './observation/sdk-recorder.js';
 import {
   listResumableSessionsWithDriver,
   prepareResumeWithDriver,
@@ -93,6 +94,7 @@ const make = Effect.gen(function* () {
       const source = yield* sdk.openSession(input.session, {
         resume: input.resume,
         environment: input.environment,
+        rewindStatePath: paths.rewindStatePath,
         initialSettings,
         lastUsedSettings,
         onQuotaObserved: (ev) =>
@@ -138,6 +140,14 @@ const make = Effect.gen(function* () {
         transcriptMarksPath: folder.transcriptMarksPath,
         onChosenSetting: (field, value) => lastUsed.record(input.session.harness, field, value),
         onEvent: recorder.record,
+        onConversationReset: () =>
+          recordSdkConversationReset({
+            agentSessionId: input.session.id,
+            sdkExecutionId: input.executionId,
+            recordPath: folder.sdkEventsPath,
+            now,
+            publish: events.publish,
+          }).pipe(Effect.mapError(() => new ToolFault({ reason: 'RewindResetRecordFailed' }))),
       });
       if (input.resume._tag === 'Resume' && input.resume.origin === 'user_switch') {
         yield* recorder.recordResumedSession(nativeValue(input.resume.native));

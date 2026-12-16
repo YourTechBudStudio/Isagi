@@ -361,6 +361,7 @@ export const antigravityWorkerSource = (
       models: [],
       approvalModes: buildAntigravityApprovalModes(),
       plan: { supported: true, applies: 'now' },
+      rewind: { conversation: false, files: false },
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,

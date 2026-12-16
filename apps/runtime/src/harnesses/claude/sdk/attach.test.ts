@@ -71,7 +71,7 @@ describe('attach', () => {
     });
     const attached = await Effect.runPromise(attachWith(fake.sessions, '/configured')('session'));
     assert.deepEqual(attached.history, [
-      { _tag: 'prompt', parentToolUseId: null, text: 'Start.', isMeta: false },
+      { _tag: 'prompt', parentToolUseId: null, text: 'Start.', isMeta: false, id: 'u' },
       { _tag: 'text', parentToolUseId: null, text: 'Main answer.' },
     ]);
   });

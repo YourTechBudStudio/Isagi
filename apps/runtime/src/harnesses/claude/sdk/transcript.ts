@@ -141,7 +141,7 @@ const toolResultEntries = (
   });
 };
 
-const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
+export const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
   const raw = message as unknown as UnknownRecord;
   if (raw['isMeta'] === true || raw['is_meta'] === true || raw['isCompactSummary'] === true) {
     return true;
@@ -151,19 +151,37 @@ const isMetaUserMessage = (message: SessionMessage, text: string): boolean => {
   return text.trimStart().startsWith('<task-notification>');
 };
 
+const storedTimestampMs = (message: SessionMessage): number | undefined => {
+  const raw = message as unknown as UnknownRecord;
+  const ts = raw['timestamp'];
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'string' && ts.length > 0) {
+    const parsed = Date.parse(ts);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+};
+
 const storedUserEntries = (
   message: SessionMessage,
   content: unknown,
   parentToolUseId: string | null,
   ctx?: ProjectionContext,
 ): ReadonlyArray<LiveSdkEntry> => {
+  const rawId =
+    typeof message.uuid === 'string' && message.uuid.length > 0 ? message.uuid : undefined;
+  const createdAt = storedTimestampMs(message);
   if (typeof content === 'string') {
+    const isMeta = isMetaUserMessage(message, content);
+    const id = parentToolUseId === null && !isMeta ? rawId : undefined;
     return [
       {
         _tag: 'prompt',
         parentToolUseId,
         text: content,
-        isMeta: isMetaUserMessage(message, content),
+        isMeta,
+        ...(id !== undefined ? { id } : {}),
+        ...(createdAt !== undefined ? { createdAt } : {}),
       },
     ];
   }
@@ -174,6 +192,8 @@ const storedUserEntries = (
       return value === undefined ? [] : [value];
     })
     .join('\n\n');
+  const isMeta = text !== '' ? isMetaUserMessage(message, text) : false;
+  const id = parentToolUseId === null && !isMeta ? rawId : undefined;
   const prompt: ReadonlyArray<LiveSdkEntry> =
     text !== ''
       ? [
@@ -181,7 +201,9 @@ const storedUserEntries = (
             _tag: 'prompt',
             parentToolUseId,
             text,
-            isMeta: isMetaUserMessage(message, text),
+            isMeta,
+            ...(id !== undefined ? { id } : {}),
+            ...(createdAt !== undefined ? { createdAt } : {}),
           },
         ]
       : [];

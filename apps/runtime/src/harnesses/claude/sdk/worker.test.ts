@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import type {
@@ -6,6 +9,7 @@ import type {
   PermissionMode,
   PermissionUpdate,
   SDKMessage,
+  SessionMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import { Deferred, Effect, Fiber, Queue, Stream } from 'effect';
 
@@ -17,6 +21,7 @@ import {
   spawnDetachedClaudeProcess,
   type QueryFunction,
 } from './connect.js';
+import { readClaudeRewindPoint } from './rewind-state.js';
 import { claudeWorkerSource, composeClaudeMessage } from './worker.js';
 
 describe('composeClaudeMessage', () => {
@@ -441,6 +446,262 @@ describe('Claude Agent SDK', () => {
       'forkSession',
     ] as const) {
       assert.equal(typeof sdk[name], 'function', name);
+    }
+  });
+});
+
+describe('Claude worker rewind hand-off, sidecar durability, and natural exit (R-N1, R-B1, B2, B3)', () => {
+  const storedMsg = (type: 'user' | 'assistant', uuid: string, content: unknown): SessionMessage =>
+    ({
+      type,
+      uuid,
+      session_id: 'sess-rw',
+      parent_tool_use_id: null,
+      message: { role: type, content },
+    }) as unknown as SessionMessage;
+
+  it('hands off cleanly to replacement handle on rewind, clears sidecar on first live frame, and faults on natural exit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'isagi-claude-worker-rw-'));
+    const rewindStatePath = join(dir, 'rewind-point.json');
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            let queryCalls = 0;
+            const seenOptions: Options[] = [];
+            let closeFirst: (() => void) | null = null;
+            let pushSecond: ((frame: SDKMessage | null) => void) | null = null;
+
+            const queryFn: QueryFunction = ({ options }) => {
+              queryCalls += 1;
+              seenOptions.push(options);
+              if (queryCalls === 1) {
+                const closed = new Promise<void>((resolve) => {
+                  closeFirst = resolve;
+                });
+                async function* iter(): AsyncIterable<SDKMessage> {
+                  yield {
+                    type: 'system',
+                    subtype: 'init',
+                    session_id: 'sess-rw',
+                  } as unknown as SDKMessage;
+                  await closed;
+                }
+                return Object.assign(iter(), {
+                  close: () => {
+                    closeFirst?.();
+                  },
+                  rewindFiles: async () => ({
+                    canRewind: true,
+                    filesChanged: ['a.ts'],
+                    insertions: 3,
+                    deletions: 1,
+                  }),
+                });
+              }
+
+              const buffer: Array<SDKMessage | null> = [];
+              let waiter: (() => void) | null = null;
+              pushSecond = (frame) => {
+                buffer.push(frame);
+                waiter?.();
+                waiter = null;
+              };
+              async function* iter2(): AsyncIterable<SDKMessage> {
+                while (true) {
+                  if (buffer.length === 0) {
+                    await new Promise<void>((r) => {
+                      waiter = r;
+                    });
+                  }
+                  const next = buffer.shift();
+                  if (next === null || next === undefined) return;
+                  yield next;
+                }
+              }
+              return Object.assign(iter2(), {
+                close: () => {
+                  pushSecond?.(null);
+                },
+              });
+            };
+
+            const stored = [
+              storedMsg('user', 'u1', 'First'),
+              storedMsg('assistant', 'a1', [{ type: 'text', text: 'Reply 1' }]),
+              storedMsg('user', 'u2', 'Second'),
+              storedMsg('assistant', 'a2', [{ type: 'text', text: 'Reply 2' }]),
+            ];
+
+            const source = yield* claudeWorkerSource({
+              cwd: dir,
+              executable: '/usr/local/bin/claude',
+              sessionId: 'sess-rw',
+              rewindStatePath,
+              queryFn,
+              sessionStore: {
+                getSessionInfo: async () => ({
+                  sessionId: 'sess-rw',
+                  summary: 'test',
+                  lastModified: 0,
+                  cwd: dir,
+                }),
+                getSessionMessages: async () => stored,
+                listSubagents: async () => [],
+                getSubagentMessages: async () => [],
+              },
+            });
+
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const seenEvents: LiveSdkSourceEvent[] = [];
+            const streamExit = yield* Deferred.make<string>();
+
+            yield* source
+              .connect(Stream.fromQueue(inbox), {
+                model: null,
+                effort: null,
+                approvalMode: null,
+                effectiveApprovalMode: 'ask',
+                pendingApprovalMode: null,
+                plan: false,
+                pendingPlan: null,
+              })
+              .pipe(
+                Stream.runForEach((ev) =>
+                  Effect.sync(() => {
+                    seenEvents.push(ev);
+                  }),
+                ),
+                Effect.matchEffect({
+                  onFailure: (fault) =>
+                    Deferred.succeed(streamExit, fault.reason).pipe(Effect.asVoid),
+                  onSuccess: () => Deferred.succeed(streamExit, 'completed').pipe(Effect.asVoid),
+                }),
+                Effect.forkScoped,
+              );
+
+            yield* Effect.sleep('25 millis');
+
+            const res = yield* source.rewind!({ targetPromptId: 'u2', revertFiles: true });
+            assert.equal(res.filesReverted, 1);
+            assert.equal(res.history.length, 2);
+            assert.equal(seenOptions[1]?.resumeSessionAt, 'a1');
+            // Sidecar persisted durably until the first live frame of the next turn arrives.
+            assert.equal(readClaudeRewindPoint(rewindStatePath, 'sess-rw'), 'a1');
+
+            // Emit a live assistant frame on the replacement handle -> verifies hand-off works
+            // (R-N1) and clears the durable sidecar (R-B1).
+            pushSecond!({
+              type: 'assistant',
+              parent_tool_use_id: null,
+              message: { role: 'assistant', content: [{ type: 'text', text: 'After rewind' }] },
+            } as unknown as SDKMessage);
+            yield* Effect.sleep('30 millis');
+
+            assert.ok(
+              seenEvents.some(
+                (e) =>
+                  e._tag === 'Entry' && e.entry._tag === 'text' && e.entry.text === 'After rewind',
+              ),
+            );
+            assert.equal(readClaudeRewindPoint(rewindStatePath, 'sess-rw'), undefined);
+
+            // Natural exit of the active (non-replaced) handle must still fault with ClaudeExited.
+            pushSecond!(null);
+            const reason = yield* Deferred.await(streamExit);
+            assert.equal(reason, 'ClaudeExited');
+          }),
+        ),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back sidecar when rewindFiles refuses and passes held permissionMode to replacement startQuery', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'isagi-claude-worker-rb-'));
+    const rewindStatePath = join(dir, 'rewind-point.json');
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const seenOptions: Options[] = [];
+            let rejectFiles = true;
+            const queryFn: QueryFunction = ({ options }) => {
+              seenOptions.push(options);
+              async function* iter(): AsyncIterable<SDKMessage> {
+                yield {
+                  type: 'system',
+                  subtype: 'init',
+                  session_id: 'sess-rw',
+                } as unknown as SDKMessage;
+                await new Promise<never>(() => {});
+              }
+              return Object.assign(iter(), {
+                close: () => {},
+                setPermissionMode: async () => {},
+                rewindFiles: async () =>
+                  rejectFiles
+                    ? { canRewind: false, error: 'no snapshot' }
+                    : { canRewind: true, filesChanged: [], insertions: 0, deletions: 0 },
+              });
+            };
+            const stored = [
+              storedMsg('user', 'u1', 'First'),
+              storedMsg('assistant', 'a1', [{ type: 'text', text: 'Reply 1' }]),
+              storedMsg('user', 'u2', 'Second'),
+            ];
+            const source = yield* claudeWorkerSource({
+              cwd: dir,
+              executable: '/usr/local/bin/claude',
+              sessionId: 'sess-rw',
+              rewindStatePath,
+              initialSettings: { approvalMode: 'auto' },
+              queryFn,
+              sessionStore: {
+                getSessionInfo: async () => ({
+                  sessionId: 'sess-rw',
+                  summary: 'test',
+                  lastModified: 0,
+                  cwd: dir,
+                }),
+                getSessionMessages: async () => stored,
+                listSubagents: async () => [],
+                getSubagentMessages: async () => [],
+              },
+            });
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            yield* source
+              .connect(Stream.fromQueue(inbox), {
+                model: null,
+                effort: null,
+                approvalMode: 'auto',
+                effectiveApprovalMode: 'auto',
+                pendingApprovalMode: null,
+                plan: false,
+                pendingPlan: null,
+              })
+              .pipe(Stream.runDrain, Effect.forkScoped);
+            yield* Effect.sleep('25 millis');
+
+            // Refused rewindFiles must roll back the pre-written sidecar.
+            const refused = yield* Effect.flip(
+              source.rewind!({ targetPromptId: 'u2', revertFiles: true }),
+            );
+            assert.equal(refused._tag, 'RewindRefused');
+            if (refused._tag === 'RewindRefused') assert.equal(refused.reason, 'files_failed');
+            assert.equal(readClaudeRewindPoint(rewindStatePath, 'sess-rw'), undefined);
+
+            // Successful rewind passes held approvalMode directly into replacement startQuery (R5).
+            rejectFiles = false;
+            yield* source.rewind!({ targetPromptId: 'u2', revertFiles: false });
+            assert.equal(seenOptions[1]?.permissionMode, 'auto');
+            assert.equal(readClaudeRewindPoint(rewindStatePath, 'sess-rw'), 'a1');
+          }),
+        ),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

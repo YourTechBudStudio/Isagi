@@ -46,6 +46,7 @@ import { clampInlineSidebarWidth, guiPaneLayout } from './gui/pane-layout.js';
 import { PlanReader } from './gui/PlanReader.js';
 import { PlanStrip } from './gui/PlanStrip.js';
 import { ResumeSessionPopover } from './gui/ResumeSessionPopover.js';
+import { RewindStrip } from './gui/RewindStrip.js';
 import { RightSidebar } from './gui/RightSidebar.js';
 import { buildModeOption, focusPaneKeyboardHome } from './gui/shelf-model.js';
 import { useSidebarResize } from './gui/sidebar-resize.js';
@@ -54,6 +55,7 @@ import { TodoStrip } from './gui/TodoStrip.js';
 import { TranscriptStream } from './gui/TranscriptStream.js';
 import { useEmptyStageMotion } from './gui/useEmptyStageMotion.js';
 import { useGuiActivity } from './gui/useGuiActivity.js';
+import { useGuiRewind } from './gui/useGuiRewind.js';
 import { useGuiSession } from './gui/useGuiSession.js';
 import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
 
@@ -265,6 +267,21 @@ export function GuiController({
     paneRef: shellRef,
     onInterrupt: session.interrupt,
   });
+  const rewind = useGuiRewind({
+    agentSessionId: agentSession.id,
+    executionId: interaction.executionId,
+    chatSession,
+    transcript,
+    focused,
+    paneRef: shellRef,
+    blockedByOverlay:
+      resumeOpen ||
+      activity.overviewOpen ||
+      activity.reader.open ||
+      chatSession?.activeInteraction !== null,
+    onRestoreDraft: session.updateDraft,
+    onFocusComposer: activity.focusComposer,
+  });
   const focusShell = usePaneClickFocus(shellRef, { skip: activity.reader.open });
   usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
   const sidebar = useSidebarResize(splitRef);
@@ -325,7 +342,7 @@ export function GuiController({
       ? chatSession.approvedPlan
       : null;
   const deckStrip =
-    chatSession !== null && (approvedPlan !== null || shownChecklist !== null) ? (
+    chatSession !== null && (approvedPlan !== null || shownChecklist !== null || rewind.active) ? (
       <div className="deck-strip-stack">
         {approvedPlan !== null ? (
           <PlanStrip
@@ -335,11 +352,28 @@ export function GuiController({
             modeLabel={buildModeOption(chatSession.capabilities, approvedPlan.buildMode).label}
             version={approvedPlan.version}
             session={chatSession}
-            tiered={shownChecklist !== null}
+            tiered={shownChecklist !== null || rewind.active}
             onOpen={activity.openApprovedPlan}
           />
         ) : null}
         {shownChecklist !== null ? <TodoStrip steps={shownChecklist} /> : null}
+        {rewind.active ? (
+          <RewindStrip
+            harnessName={harnessName}
+            supportsFiles={rewind.supportsFiles}
+            turnIndex={rewind.targetIndex}
+            totalTurns={rewind.totalTargets}
+            discardedTurns={rewind.discardedTurns}
+            previewLoading={rewind.previewLoading}
+            filesStatus={rewind.filesStatus}
+            filesPreview={rewind.filesPreview}
+            pending={rewind.pending}
+            error={rewind.error}
+            onCancel={rewind.cancel}
+            onRewindConversation={() => rewind.confirm(false)}
+            onRewindWithCode={() => rewind.confirm(true)}
+          />
+        ) : null}
       </div>
     ) : null;
 
@@ -443,6 +477,9 @@ export function GuiController({
                       harnessName={harnessName}
                       outbox={session.outbox}
                       onKeepAsDraft={session.keepAsDraft}
+                      canRewind={rewind.supported}
+                      rewindTargetPromptId={rewind.targetPromptId}
+                      onRewindSelect={rewind.openAt}
                       renderSpawn={(spawnId) => (
                         <SpawnRow
                           spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}

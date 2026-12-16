@@ -550,4 +550,47 @@ export const guiErrorCodeCopy = {
   invalid_gui_setting: { summary: "That setting isn't one this agent offers." },
   approval_mode_unavailable: { summary: "That approval mode isn't available for this agent." },
   plan_unsupported: { summary: "This agent doesn't support Plan." },
+  gui_rewind_refused: { summary: "Couldn't rewind this conversation." },
+} as const;
+
+export const chatMessageActionsCopy = {
+  copyMessage: 'Copy message',
+  copyResponse: 'Copy response',
+  copyCode: 'Copy code',
+  copied: 'Copied',
+  editFromHere: 'Edit from here',
+  editUnavailableWhileBusy: 'Available when chat is idle',
+  time: {
+    todayAt: (time: string) => `today at ${time}`,
+    yesterdayAt: (time: string) => `yesterday at ${time}`,
+    dateAt: (date: string, time: string) => `${date} at ${time}`,
+  },
+} as const;
+
+export const chatRewindCopy = {
+  cutLine: 'returns to composer',
+  tag: (index: number, total: number) => `REWIND · ${index}/${total}`,
+  headline: (turns: number) =>
+    `Discard ${turns} ${turns === 1 ? 'turn' : 'turns'} and return this prompt to the composer.`,
+  kbdHint: '↑↓←→ step · enter rewind · esc cancel',
+  checkingFiles: 'Checking file changes…',
+  filesEdited: (harnessName: string, count: number) =>
+    `${count} ${count === 1 ? 'file' : 'files'} edited by ${harnessName} tools`,
+  noFilesEdited: (harnessName: string) => `No tool-edited files from ${harnessName} in this range`,
+  filesUnknown: 'File checkpoint diff unavailable for this turn',
+  filesKept: 'Files on disk stay untouched',
+  cancel: 'Cancel',
+  rewindConversation: 'Rewind conversation',
+  rewindWithCode: 'Rewind with code',
+  rewinding: 'Rewinding…',
+  refused: {
+    unsupported: "This agent doesn't support rewinding.",
+    files_unsupported: "This agent doesn't support reverting files.",
+    busy: 'Wait for the current turn, prompts, and background tasks to finish before rewinding.',
+    invalid_target: "Couldn't find that message in the session history.",
+    legacy_history: "This older thread can't be rewound.",
+    ephemeral_session: "Ephemeral threads can't be rewound.",
+    files_failed: "Couldn't revert files to that turn. Conversation was left unchanged.",
+    provider_failed: 'The agent refused the rewind request.',
+  } as const,
 } as const;

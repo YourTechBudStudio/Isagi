@@ -30,6 +30,7 @@ import {
   guiSpawnRouteParamsSchema,
   guiUploadAttachmentQuerySchema,
   guiWorkflowAgentRouteParamsSchema,
+  guiRewindRefusalReasonSchema,
   interactionResponseSchema,
   interruptGuiSessionOutputSchema,
   listResumableGuiSessionsOutputSchema,
@@ -37,10 +38,14 @@ import {
   messageGuiSubagentOutputSchema,
   openGuiSessionInputSchema,
   openGuiSessionOutputSchema,
+  previewGuiRewindInputSchema,
+  previewGuiRewindOutputSchema,
   resetGuiSessionInputSchema,
   respondGuiInteractionOutputSchema,
   resumeGuiSessionInputSchema,
   resumeGuiSessionOutputSchema,
+  rewindGuiSessionInputSchema,
+  rewindGuiSessionOutputSchema,
   sendGuiMessageInputSchema,
   sendGuiMessageOutputSchema,
   stopGuiSpawnOutputSchema,
@@ -194,6 +199,15 @@ export const guiResumeListingUnavailableErrorSchema = Schema.Struct({
   }),
 });
 
+export const guiRewindRefusedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_rewind_refused'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: guiRewindRefusalReasonSchema,
+  }),
+});
+
 export const openGuiSessionApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   runtimeDatabaseFailedErrorSchema,
@@ -246,6 +260,27 @@ export const interruptGuiSessionApiErrorSchema = Schema.Union([
   guiModeRequiredErrorSchema,
   guiSessionNotLiveErrorSchema,
   guiSessionFaultedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const previewGuiRewindApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  guiRewindRefusedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const rewindGuiSessionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  agentInteractionChangedErrorSchema,
+  guiRewindRefusedErrorSchema,
   guiActionFailedErrorSchema,
 ]);
 
@@ -442,6 +477,24 @@ export const guiEndpoints = {
     output: resumeGuiSessionOutputSchema,
     errors: resumeGuiSessionApiErrorSchema,
   },
+  previewRewind: {
+    id: 'gui.rewind.preview',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/rewind/preview',
+    params: agentSessionRouteParamsSchema,
+    body: previewGuiRewindInputSchema,
+    output: previewGuiRewindOutputSchema,
+    errors: previewGuiRewindApiErrorSchema,
+  },
+  rewind: {
+    id: 'gui.rewind',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/rewind',
+    params: agentSessionRouteParamsSchema,
+    body: rewindGuiSessionInputSchema,
+    output: rewindGuiSessionOutputSchema,
+    errors: rewindGuiSessionApiErrorSchema,
+  },
 } as const satisfies {
   readonly open: ApiEndpoint<
     typeof openGuiSessionInputSchema,
@@ -507,6 +560,18 @@ export const guiEndpoints = {
     typeof resumeGuiSessionInputSchema,
     typeof resumeGuiSessionOutputSchema,
     typeof resumeGuiSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly previewRewind: ApiEndpoint<
+    typeof previewGuiRewindInputSchema,
+    typeof previewGuiRewindOutputSchema,
+    typeof previewGuiRewindApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly rewind: ApiEndpoint<
+    typeof rewindGuiSessionInputSchema,
+    typeof rewindGuiSessionOutputSchema,
+    typeof rewindGuiSessionApiErrorSchema,
     typeof agentSessionRouteParamsSchema
   >;
 };

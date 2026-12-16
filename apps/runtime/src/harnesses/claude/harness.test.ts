@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 import { Effect } from 'effect';
@@ -18,6 +18,7 @@ import { replyWindow } from '../observation/reply-window.js';
 import { claudeSettings } from './artifacts.js';
 import { nativeClaudeTranscriptPath, readClaudeTurnReply } from './conversation.js';
 import { claudeHarness } from './harness.js';
+import { readClaudeRewindPoint, writeClaudeRewindPoint } from './rewind-point.js';
 
 const session = { id: 7, harness: 'claude' as const, cwd: '/work/repo' };
 const launch = (resume: LaunchablePlan, options: { model?: string; effort?: string } = {}) =>
@@ -51,6 +52,102 @@ test('terminal launch: fresh omits --resume; resume passes the native ID; option
     '--settings',
     '/data/harness-integrations/claude/settings.json',
   ]);
+
+  const directory = temporarySessionFolder();
+  const prevClaudeDir = process.env['CLAUDE_CONFIG_DIR'];
+  try {
+    const claudeDir = join(directory.folder.directory, 'claude-home');
+    process.env['CLAUDE_CONFIG_DIR'] = claudeDir;
+    const transcriptPath = nativeClaudeTranscriptPath({
+      claudeDirectory: claudeDir,
+      cwd: session.cwd,
+      harnessSessionId: 'c-1',
+    });
+    mkdirSync(dirname(transcriptPath), { recursive: true });
+    const initialLines = [
+      JSON.stringify({ type: 'user', uuid: 'uuid-u1', message: { role: 'user', content: 'Hi' } }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'uuid-a1',
+        parentUuid: 'uuid-u1',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Hello' }] },
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'uuid-u2',
+        parentUuid: 'uuid-a1',
+        message: { role: 'user', content: 'Second' },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'uuid-a2',
+        parentUuid: 'uuid-u2',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Reply 2' }] },
+      }),
+    ];
+    writeFileSync(transcriptPath, `${initialLines.join('\n')}\n`, 'utf8');
+
+    writeClaudeRewindPoint(directory.folder.rewindStatePath, {
+      sessionId: 'c-1',
+      resumeSessionAt: 'uuid-a1',
+      tailUuid: 'uuid-a2',
+    });
+    const rewoundResume = await Effect.runPromise(
+      claudeHarness.drivers.terminal.launch(session, {
+        resume: { _tag: 'Resume', native: nativeRef('c-1') },
+        folder: directory.folder,
+        dataRoot: '/data',
+        envForProcess: () => Effect.succeed({}),
+      }),
+    );
+    assert.deepEqual(rewoundResume.args, [
+      '--resume',
+      'c-1',
+      '--resume-session-at',
+      'uuid-a1',
+      '--settings',
+      '/data/harness-integrations/claude/settings.json',
+    ]);
+    // Sidecar remains intact at launch so an aborted TUI exit cannot lose the rewind point.
+    assert.equal(readClaudeRewindPoint(directory.folder.rewindStatePath, 'c-1'), 'uuid-a1');
+
+    // Once the TUI appends a new turn past tailUuid, the next launch self-invalidates and clears it (R13).
+    const afterTuiLines = [
+      ...initialLines,
+      JSON.stringify({
+        type: 'user',
+        uuid: 'uuid-u3',
+        parentUuid: 'uuid-a1',
+        message: { role: 'user', content: 'From TUI' },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'uuid-a3',
+        parentUuid: 'uuid-u3',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'TUI reply' }] },
+      }),
+    ];
+    writeFileSync(transcriptPath, `${afterTuiLines.join('\n')}\n`, 'utf8');
+    const postTuiResume = await Effect.runPromise(
+      claudeHarness.drivers.terminal.launch(session, {
+        resume: { _tag: 'Resume', native: nativeRef('c-1') },
+        folder: directory.folder,
+        dataRoot: '/data',
+        envForProcess: () => Effect.succeed({}),
+      }),
+    );
+    assert.deepEqual(postTuiResume.args, [
+      '--resume',
+      'c-1',
+      '--settings',
+      '/data/harness-integrations/claude/settings.json',
+    ]);
+    assert.equal(readClaudeRewindPoint(directory.folder.rewindStatePath, 'c-1'), undefined);
+  } finally {
+    if (prevClaudeDir === undefined) delete process.env['CLAUDE_CONFIG_DIR'];
+    else process.env['CLAUDE_CONFIG_DIR'] = prevClaudeDir;
+    directory.cleanup();
+  }
 });
 
 test('every Claude launch removes CLAUDE_CODE_CHILD_SESSION: terminal, headless and SDK worker', async () => {

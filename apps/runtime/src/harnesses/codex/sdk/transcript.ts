@@ -396,6 +396,7 @@ export function completedEntries(
   parentToolUseId: string | null,
   history: boolean,
   startedAtMs?: number,
+  turnId?: string | undefined,
 ): ReadonlyArray<LiveSdkEntry> {
   switch (item.type) {
     case 'reasoning':
@@ -409,7 +410,15 @@ export function completedEntries(
     case 'userMessage': {
       const text = promptText(item);
       return history && text !== ''
-        ? [{ _tag: 'prompt', parentToolUseId, text, isMeta: false }]
+        ? [
+            {
+              _tag: 'prompt',
+              parentToolUseId,
+              text,
+              isMeta: false,
+              ...(turnId !== undefined && turnId.length > 0 ? { id: turnId } : {}),
+            },
+          ]
         : [];
     }
     default:
@@ -472,6 +481,7 @@ export const historyWithSpawns = (
   const rendered = new Set<string>();
   const spawns: SpawnRecord[] = [];
   const ordinalByTurn = new Map<string, number>();
+  const seenTurnOpener = new Set<string>();
 
   const render = (
     threadId: string,
@@ -493,7 +503,15 @@ export const historyWithSpawns = (
           skippedInitialPrompt = true;
           return [];
         }
-        return completedEntries(item, parentToolUseId, true);
+        let promptTurnId: string | undefined;
+        if (item.type === 'userMessage' && parentToolUseId === null) {
+          const turnId = turnIdsByItemId?.get(item.id);
+          if (turnId !== undefined && !seenTurnOpener.has(turnId)) {
+            seenTurnOpener.add(turnId);
+            promptTurnId = turnId;
+          }
+        }
+        return completedEntries(item, parentToolUseId, true, undefined, promptTurnId);
       }
       let key: string | undefined;
       if (isSubagentSpawnItem(item)) {
