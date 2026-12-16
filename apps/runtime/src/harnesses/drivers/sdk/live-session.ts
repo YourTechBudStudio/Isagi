@@ -884,6 +884,7 @@ export const makeLiveSdkSession = (
                 break;
               }
               case 'TextDelta':
+              case 'ToolCallDelta':
                 if (event.parentToolUseId === null) {
                   state.thinkingStartedAt = null;
                 } else if (state.threadThinkingStartedAt[event.parentToolUseId] !== undefined) {
