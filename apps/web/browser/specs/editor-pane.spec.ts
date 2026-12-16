@@ -7,11 +7,11 @@ import { clientPlatforms, emulateClientPlatform } from './support/client-platfor
  * runtime.
  *
  * Two kinds of thing live here, and nothing else does. First, the four
- * behaviours no markup can establish: the frame actually loading, the header
- * receding at a real computed height, activation across the iframe's own
- * document, and the focus router landing back inside the workbench. Second, the
- * container's lifecycle rules — which need effects, a client renderer, and a real
- * query cache, none of which the Node suite has (it is `node:test` plus
+ * behaviours no markup can establish: the frame actually loading, the docked
+ * header staying visible with its action cluster, activation across the iframe's
+ * own document, and the focus router landing back inside the workbench. Second,
+ * the container's lifecycle rules — which need effects, a client renderer, and a
+ * real query cache, none of which the Node suite has (it is `node:test` plus
  * `renderToStaticMarkup`).
  *
  * Everything that markup *can* answer stays in `EditorPane.test.tsx`.
@@ -238,61 +238,44 @@ test('a replaced incarnation at the same path remounts the frame behind a fresh 
   await expect(pane(page).getByText('Loading the workbench…')).toHaveCount(0);
 });
 
-test('the header is gone once the workbench has painted', async ({ page }) => {
+test('the slim header stays visible once the workbench has painted, without routine Ready text', async ({
+  page,
+}) => {
   await expect(workbench(page).locator('.status')).toBeVisible();
 
-  // Not collapsed pending a gesture — absent. The pane is the workbench.
-  await expect(header(page)).toHaveCount(0);
+  await expect(header(page)).toBeVisible();
+  await expect(section(page).getByText('Ready', { exact: true })).toHaveCount(0);
+
+  // Confirm the `@[220px]:` container query widens padding and gap on a wide pane header.
+  const headerRow = header(page).locator('..');
+  await expect(headerRow).toHaveCSS('padding-left', '12px');
+  await expect(headerRow).toHaveCSS('column-gap', '8px');
 });
 
-/**
- * The header has no reveal trigger, and that is the point rather than an
- * omission. Hover and focus both made it flicker in and out while the user was
- * working; focus was worse, because the only focusable thing in this pane is
- * the workbench, so it fired at exactly the wrong moment.
- *
- * Markup cannot answer this: whether a pointer or a focus event resurrects an
- * element is a property of a live layout, not of a rendered string.
- */
-test('neither the pointer nor the workbench brings the header back', async ({ page }) => {
+test('split and delete stay docked in the header, quiet at rest and full opacity on hover', async ({
+  page,
+}) => {
   await expect(workbench(page).locator('.status')).toBeVisible();
-  await expect(header(page)).toHaveCount(0);
-
-  await section(page).hover();
-  await expect(header(page)).toHaveCount(0);
-
-  await section(page).locator('iframe').focus();
-  await expect(header(page)).toHaveCount(0);
-});
-
-/**
- * The actions the removed header used to carry a right-click menu for. They
- * live on `PaneActionCluster`, a sibling of the header, so removing the header
- * cost the context menu and nothing else.
- */
-test('split and delete stay reachable with no header', async ({ page }) => {
-  await expect(workbench(page).locator('.status')).toBeVisible();
-  await expect(header(page)).toHaveCount(0);
+  await expect(header(page)).toBeVisible();
 
   for (const name of ['Split pane right', 'Split pane down', 'Delete pane'])
     await expect(section(page).getByRole('button', { name })).toBeEnabled();
 
-  // The cluster reveals by opacity, which `toBeVisible` does not read — an
-  // assertion on visibility alone would pass without ever hovering. Its own
-  // computed opacity is the only honest signal that the pointer summons it.
-  const clusterOpacity = () =>
-    section(page)
-      .getByRole('button', { name: 'Delete pane' })
-      .evaluate((el) => getComputedStyle(el.parentElement as HTMLElement).opacity);
+  const cluster = section(page).locator('[data-pane-action-cluster]');
+  await expect(cluster).toHaveCSS('position', 'relative');
+
+  const clusterOpacity = () => cluster.evaluate((el) => getComputedStyle(el).opacity);
 
   await page.mouse.move(0, 0);
-  expect(await clusterOpacity()).toBe('0');
+  await expect.poll(clusterOpacity).toBe('0.7');
 
   await section(page).hover();
   await expect.poll(clusterOpacity).toBe('1');
 });
 
-test('a request-local failure pins the header open over a working workbench', async ({ page }) => {
+test('a request-local failure renders its notice below the header over a working workbench', async ({
+  page,
+}) => {
   // The pane mounts against an editor that is already serving, and its
   // confirming `reuse` fails transiently. A ready pane offers no action of its
   // own, so this — not a button — is how the two facts come to coexist.
@@ -300,10 +283,6 @@ test('a request-local failure pins the header open over a working workbench', as
   await expect(workbench(page).locator('.status')).toBeVisible();
 
   await expect(pane(page).getByText(/local database didn't cooperate/i)).toBeVisible();
-  // The workbench has painted, so the header would otherwise be gone. A fact the
-  // user must not have to go looking for pins it there instead — with the
-  // pointer parked well away from the pane, so nothing but the failure is
-  // holding it.
   await page.mouse.move(0, 0);
   await expect(header(page)).toBeVisible();
 });

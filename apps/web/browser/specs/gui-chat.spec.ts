@@ -552,13 +552,20 @@ test.describe('plan flow', () => {
 });
 
 test.describe('overview and sidebar', () => {
-  test('wide: inline, resizable within 300–640px, the Overview steps aside, Reply and Stop by capability', async ({
+  test('wide: Overview is visible by default clear of text, inline sidebar is resizable within 300–640px, Reply and Stop by capability', async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1600, height: 860 });
     await open(page);
-    await play(page, 'spawns');
     const overview = page.getByRole('region', { name: 'Pane activity overview' });
     await expect(overview).toBeVisible();
+    await expect(overview).toContainText('No background activity yet…');
+    // Overview sits in the right gutter without overlapping the transcript measure.
+    const measureBox = (await page.locator('.measure').boundingBox())!;
+    const overviewBox = (await overview.boundingBox())!;
+    expect(overviewBox.x).toBeGreaterThanOrEqual(measureBox.x + measureBox.width);
+
+    await play(page, 'spawns');
     await expect(overview.locator('.ov-sec-title')).toHaveText([
       'Sub-agents',
       'Dynamic Workflow',
@@ -570,8 +577,7 @@ test.describe('overview and sidebar', () => {
     const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
     await expect(panel).toContainText('Sub-agent: the registry rebinds in place.');
     await expect(panel).not.toContainText('The registry keeps one live SDK session');
-    // The inline sidebar takes the right edge, so the floating Overview closes instead of covering
-    // the transcript.
+    // The inline sidebar takes the right edge, so the Overview steps aside.
     await expect(overview).toBeHidden();
     await expect(page.locator('.side-scrim')).toBeHidden();
 
@@ -588,7 +594,7 @@ test.describe('overview and sidebar', () => {
     const moved = (await resizer.boundingBox())!;
     await page.mouse.move(moved.x + 2, moved.y + 200);
     await page.mouse.down();
-    await page.mouse.move(1270, moved.y + 200, { steps: 4 });
+    await page.mouse.move(1580, moved.y + 200, { steps: 4 });
     await page.mouse.up();
     await expect.poll(panelWidth).toBe(300);
 
@@ -613,7 +619,75 @@ test.describe('overview and sidebar', () => {
     await expect(overview).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+    // The session is still busy from `spawns`, so the next Escape interrupts instead of hiding the
+    // gutter Overview; once idle, Escape hides Overview.
     await page.keyboard.press('Escape');
+    await expect(overview).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(overview).toBeHidden();
+  });
+
+  test('split-screen width: Overview stays hidden by default and sidebar opens as an overlay without crushing the chat', async ({
+    page,
+  }) => {
+    await open(page, '?width=760');
+    await expect(pane(page)).toHaveAttribute('data-narrow', 'false');
+    await expect(pane(page)).toHaveAttribute('data-side-overlay', 'true');
+    const overview = page.getByRole('region', { name: 'Pane activity overview' });
+    await expect(overview).toBeHidden();
+
+    await play(page, 'spawns');
+    await expect(overview).toBeHidden();
+
+    const chatBody = page.locator('.chat-body');
+    const chatWidthBefore = Math.round((await chatBody.boundingBox())!.width);
+    await page.locator('.spawn-btn', { hasText: 'Audit driver handoff' }).click();
+    const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expect(panel).toContainText('Sub-agent: the registry rebinds in place.');
+    await expect(page.locator('.split-resizer')).toBeHidden();
+    await expect(page.locator('.side-scrim')).toBeVisible();
+    // Overlay sheet sits over the chat instead of pushing and shrinking it.
+    expect(Math.round((await chatBody.boundingBox())!.width)).toBe(chatWidthBefore);
+    await page.locator('.side-scrim').click({ position: { x: 10, y: 200 } });
+    await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+  });
+
+  test('Overview adapts across resize breakpoints, respects manual dismiss, and never blocks Escape-to-interrupt when docked in the gutter', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 860 });
+    await open(page);
+    const overview = page.getByRole('region', { name: 'Pane activity overview' });
+    await expect(overview).toBeVisible();
+
+    // Busy turn with default-open gutter Overview: Escape interrupts directly without hiding Overview.
+    await play(page, 'busy');
+    await page.keyboard.press('Escape');
+    await expect.poll(() => bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(1);
+    await expect(overview).toBeVisible();
+
+    // Shrinking below the clear-gutter width hides Overview so it doesn't cover text.
+    await page.setViewportSize({ width: 1200, height: 860 });
+    await expect(overview).toBeHidden();
+
+    // Manually opening Overview on a smaller pane makes it a floating overlay: Escape dismisses it
+    // without interrupting the busy turn.
+    await play(page, 'busy');
+    await page.locator('.ov-trigger').click();
+    await expect(overview).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(overview).toBeHidden();
+    expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(1);
+
+    // Expanding back to wide restores the default-open Overview.
+    await page.setViewportSize({ width: 1600, height: 860 });
+    await expect(overview).toBeVisible();
+
+    // Manually dismissing Overview keeps it hidden even after shrinking and expanding again.
+    await overview.getByRole('button', { name: 'Hide overview' }).click();
+    await expect(overview).toBeHidden();
+    await page.setViewportSize({ width: 1200, height: 860 });
+    await page.setViewportSize({ width: 1600, height: 860 });
     await expect(overview).toBeHidden();
   });
 
@@ -1031,18 +1105,12 @@ test.describe('themes', () => {
 });
 
 test.describe('acceptance regressions: strip, spawn status, Overview, rows, local cards', () => {
-  test('the Overview opens by itself once per session, not again after a reload', async ({
+  test('the Overview stays hidden when spawns arrive on a pane too narrow for the right gutter', async ({
     page,
   }) => {
     await open(page);
-    await play(page, 'spawns');
     const overview = page.getByRole('region', { name: 'Pane activity overview' });
-    await expect(overview).toBeVisible();
-    await overview.getByRole('button', { name: 'Hide overview' }).click();
     await expect(overview).toBeHidden();
-
-    await page.reload();
-    await expect(page.getByText('The registry keeps one live SDK session')).toBeVisible();
     await play(page, 'spawns');
     await expect(page.locator('.spawn-btn', { hasText: 'Audit driver handoff' })).toBeVisible();
     await expect(overview).toBeHidden();
@@ -1099,7 +1167,8 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
   test('with the sidebar open, a spawn row keeps its title and truncates the status', async ({
     page,
   }) => {
-    await open(page, '?width=900');
+    await open(page, '?width=960');
+    await expect(pane(page)).toHaveAttribute('data-side-overlay', 'false');
     await play(page, 'spawns');
     await page.evaluate(() => {
       const now = Date.now();
@@ -1110,7 +1179,7 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
           kind: 'artifact',
           title: 'HANDOFF.md',
           subtitle:
-            '/private/tmp/isagi-acceptance/worktrees/one/two/three/docs/overview/HANDOFF.md',
+            '/private/tmp/isagi-acceptance/worktrees/one/two/three/four/five/six/docs/overview/HANDOFF.md',
           status: 'completed',
           parentToolUseId: null,
           startedAt: now,
@@ -1132,7 +1201,9 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
       .toBe(true);
     expect((await title.boundingBox())!.width).toBeGreaterThan(40);
     const status = row.locator('.spawn-status');
-    expect(await status.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+    await expect
+      .poll(() => status.evaluate((node) => node.scrollWidth > node.clientWidth))
+      .toBe(true);
   });
 
   test('a /usage card typed below the fold scrolls into view', async ({ page }) => {

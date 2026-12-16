@@ -1920,15 +1920,6 @@
   margin-top: 2px;
 }
 
-/* The real PaneActionCluster sits bottom-right; in a narrow chat pane it lifts clear of the composer deck. */
-.gui-pane[data-narrow='true'] [data-pane-action-cluster] {
-  bottom: 122px;
-  right: 12px;
-}
-/* With the inline sidebar open, the cluster lifts clear of the sub-agent reply field. */
-.gui-pane[data-narrow='false']:has(.pane-split[data-side='open']) [data-pane-action-cluster] {
-  bottom: 64px;
-}
 .gui-pane .pa-toast {
   bottom: 44px;
   right: 10px;
@@ -3301,6 +3292,7 @@
   gap: 2px;
   position: absolute;
   top: 12px;
+  /* Width and right inset are mirrored by `overviewFitWidth` in pane-layout.ts. */
   right: 14px;
   z-index: 22;
   width: 236px;
@@ -3652,20 +3644,20 @@
 .gui-pane .pane-split.resizing .side-panel {
   transition: none;
 }
-.gui-pane[data-narrow='true'] .pane-split .split-resizer {
+.gui-pane[data-side-overlay='true'] .pane-split .split-resizer {
   display: none;
 }
 
-.gui-pane[data-narrow='true'] .pane-split .side-scrim {
+.gui-pane[data-side-overlay='true'] .pane-split .side-scrim {
   display: block;
 }
 
-.gui-pane[data-narrow='true'] .pane-split[data-side='open'] .side-scrim {
+.gui-pane[data-side-overlay='true'] .pane-split[data-side='open'] .side-scrim {
   opacity: 1;
   pointer-events: auto;
 }
 
-.gui-pane[data-narrow='true'] .pane-split .side-panel {
+.gui-pane[data-side-overlay='true'] .pane-split .side-panel {
   position: absolute;
   top: 0;
   right: 0;
@@ -3678,7 +3670,7 @@
   transition: transform var(--duration-surface) var(--ease-expo);
 }
 
-.gui-pane[data-narrow='true'] .pane-split[data-side='open'] .side-panel {
+.gui-pane[data-side-overlay='true'] .pane-split[data-side='open'] .side-panel {
   transform: translateX(0);
 }
 .gui-pane .side-main {

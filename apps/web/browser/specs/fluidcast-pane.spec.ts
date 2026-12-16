@@ -6,8 +6,7 @@ import { silentWav } from '../fixture/test-support/fluidcast/silent-wav.js';
  * Fluidcast panes over real in-page Harness sessions: what only a browser can show. Visibility
  * pauses (blur sends nothing, a surface switch pauses exactly the hidden sessions and a returning
  * player subscribes only after those pauses land), per-player keys, Escape inside zen, the toggle's
- * place in the floating cluster, and screenshots of that cluster over the player (an overlap with
- * the dock the user accepted for one consistent location).
+ * place in the docked header cluster, and verifying that the cluster never overlaps the player.
  *
  * "Nothing plays" is judged from the player's own paused presentation and from the commands the
  * runtime saw: a `PlaybackFinished` only follows audio that actually played. Speech requests are
@@ -99,15 +98,40 @@ const showSurface = (page: Page, surfaceId: number) =>
 
 const clusterOf = (page: Page) => paneA(page).locator('[data-pane-action-cluster]');
 
-test('the toggle is the leftmost button of the floating cluster, lit while the pane is in Fluidcast mode', async ({
+test('the toggle is the leftmost button of the docked header cluster, lit while the pane is in Fluidcast mode', async ({
   page,
 }) => {
   await open(page);
-  await paneA(page).hover();
+  await page.mouse.move(0, 0);
 
-  // Where every other pane keeps it: floating lower-right, revealed on hover.
+  // Docked in the pane header: unfocused pane rests at 0.7 opacity and brightens on hover;
+  // focused paneA is already at full opacity.
+  const clusterB = paneB(page).locator('[data-pane-action-cluster]');
+  await expect(clusterB).toHaveCSS('position', 'relative');
+  await expect(clusterB).toHaveCSS('opacity', '0.7');
+  await paneB(page).hover();
+  await expect(clusterB).toHaveCSS('opacity', '1');
+
+  await expect(clusterOf(page)).toHaveCSS('position', 'relative');
   await expect(clusterOf(page)).toHaveCSS('opacity', '1');
-  await expect(clusterOf(page)).toHaveCSS('position', 'absolute');
+  const headerRow = clusterOf(page).locator('..');
+  await expect(headerRow).toHaveCSS('padding-left', '12px');
+  await expect(headerRow).toHaveCSS('column-gap', '8px');
+
+  // Verify the narrow (160px) container query keeps the Delete button unclipped inside the pane.
+  await paneA(page).evaluate((el) => {
+    (el as HTMLElement).style.width = '160px';
+    (el as HTMLElement).style.flex = 'none';
+  });
+  await expect(headerRow).toHaveCSS('padding-left', '6px');
+  const fitsAtMinWidth = await paneA(page).evaluate((el) => {
+    const paneRect = el.getBoundingClientRect();
+    const del = el.querySelector('button[aria-label="Delete pane"]');
+    if (!del) return false;
+    return del.getBoundingClientRect().right <= paneRect.right;
+  });
+  expect(fitsAtMinWidth).toBe(true);
+
   const labels = await clusterOf(page)
     .locator('button')
     .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
@@ -285,28 +309,16 @@ for (const [frame, width] of [
   ['100', '50'],
   ['50', '25'],
 ] as const) {
-  test(`cluster over the player at about ${width}% pane width (recorded, accepted)`, async ({
+  test(`docked cluster never overlaps the player at about ${width}% pane width`, async ({
     page,
-  }, testInfo) => {
+  }) => {
     await open(page, `?frame=${frame}`);
-    // At rest (the preloaded start), then mid-line, when the dock shows Interrupt. The overlap with
-    // the player's dock is accepted for one consistent cluster location; this records it.
     for (const state of ['ready', 'speaking'] as const) {
       if (state === 'speaking') await startA(page);
       await paneA(page).hover();
       await expect(clusterOf(page)).toHaveCSS('opacity', '1');
       const covered = await controlsUnder(paneA(page), clusterOf(page));
-      testInfo.annotations.push({
-        type: `cluster-vs-dock ${width}% ${state}`,
-        description:
-          covered.length === 0
-            ? 'no player control under the cluster'
-            : `covers: ${covered.join(', ')}`,
-      });
-      const shot = await paneA(page).screenshot({
-        path: `test-results/fluidcast-cluster-${width}-${state}.png`,
-      });
-      await testInfo.attach(`cluster-${width}-${state}`, { body: shot, contentType: 'image/png' });
+      expect(covered).toEqual([]);
     }
   });
 }

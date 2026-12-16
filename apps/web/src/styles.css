@@ -228,9 +228,8 @@
 }
 
 /* Same pin, opposite edge. A terminal rebuilding itself carries the bar along
-   the top of the terminal region, directly under the pane header, which leaves
-   the bottom edge to the action cluster's delete sweep — the two never collide
-   and never have to be told apart by colour alone. Unlayered for the same
+   the top of the terminal region, directly under the pane header, keeping it
+   separate from the header's own delete/switch sweep. Unlayered for the same
    reason as the rule above. */
 .command-sweep-pinned-top {
   position: absolute;
@@ -466,7 +465,7 @@ body::after {
   --fc-activity: transparent;
   --fc-glow-tint: 55%;
   --fc-glow-core: 70%;
-  /* The transcript's reading column and the deck share one measure. */
+  /* The transcript's reading column and the deck share one measure (mirrored by `overviewFitWidth` in controllers/gui/pane-layout.ts). */
   --chat-measure: 960px;
   --chat-deck-measure: 924px;
 }

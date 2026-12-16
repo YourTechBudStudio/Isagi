@@ -254,7 +254,7 @@ export function WorkflowInspector({
         exit={{ opacity: 0, scale: 0.985, y: 6 }}
         transition={surfaceTransition}
         style={{ bottom: bottomInset + 8 }}
-        className="absolute inset-x-4 top-4 z-30 flex flex-col overflow-hidden rounded-md border border-line/42 bg-elevated/97 shadow-lift backdrop-blur-xl"
+        className="absolute inset-x-4 top-4 z-30 flex flex-col overflow-hidden rounded-md border border-line/42 bg-elevated/97 shadow-lift backdrop-blur-xl [-webkit-app-region:no-drag]"
       >
         <WorkflowInspectorHeader
           summary={runSummary}
