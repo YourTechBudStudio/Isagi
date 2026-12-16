@@ -109,12 +109,80 @@ describe('foldObservation', () => {
     const state = fold(
       snapshot({ busy: true }),
       { _tag: 'TextDelta', parentToolUseId: null, delta: 'partial' },
+      {
+        _tag: 'ToolCallDelta',
+        parentToolUseId: null,
+        toolUseId: 'ts1',
+        name: 'Bash',
+        category: 'cmd',
+        summary: 'pnpm test',
+      },
       { _tag: 'ToolOutputDelta', toolUseId: 't1', stream: 'stdout', delta: 'line' },
       { _tag: 'Settled' },
     );
     assert.equal(state.session?.busy, false);
     assert.deepEqual(state.streaming, {});
+    assert.deepEqual(state.streamingTools, {});
     assert.deepEqual(state.toolOutput, {});
+  });
+
+  test('streams tool calls per parent and clears each when its finalized toolCall lands', () => {
+    const state = fold(
+      snapshot({ busy: true, thinkingStartedAt: 100 }),
+      {
+        _tag: 'ToolCallDelta',
+        parentToolUseId: null,
+        toolUseId: 't1',
+        name: 'Bash',
+        category: 'cmd',
+        summary: 'Bash',
+        inputDelta: '{"command":"pnpm ',
+        startedAt: 120,
+      },
+      {
+        _tag: 'ToolCallDelta',
+        parentToolUseId: null,
+        toolUseId: 't1',
+        name: 'Bash',
+        category: 'cmd',
+        summary: 'pnpm test',
+        inputDelta: 'test"}',
+      },
+      {
+        _tag: 'ToolCallDelta',
+        parentToolUseId: 'sub-1',
+        toolUseId: 't-sub',
+        name: 'Read',
+        category: 'explore',
+        summary: 'a.ts',
+      },
+    );
+    assert.equal(state.session?.thinkingStartedAt, null);
+    assert.equal(state.streamingTools['']?.[0]?.summary, 'pnpm test');
+    assert.equal(state.streamingTools['']?.[0]?.input, '{"command":"pnpm test"}');
+    assert.equal(state.streamingTools['sub-1']?.[0]?.toolUseId, 't-sub');
+
+    const promoted = foldObservation(state, { _tag: 'Entry', entry: toolCall('t1') });
+    assert.equal(promoted.streamingTools[''], undefined);
+    assert.equal(promoted.streamingTools['sub-1']?.[0]?.toolUseId, 't-sub');
+
+    // turnEnd clears only that parent's streaming tools.
+    const afterSubTurnEnd = foldObservation(promoted, {
+      _tag: 'Entry',
+      entry: { _tag: 'turnEnd', parentToolUseId: 'sub-1', outcome: 'success' },
+    });
+    assert.equal(afterSubTurnEnd.streamingTools['sub-1'], undefined);
+
+    // SessionFaulted and Snapshot clear all streamingTools.
+    const faulted = foldObservation(state, {
+      _tag: 'SessionFaulted',
+      code: 'fault',
+      diagnostic: 'boom',
+    });
+    assert.deepEqual(faulted.streamingTools, {});
+
+    const resnapped = foldObservation(state, snapshot());
+    assert.deepEqual(resnapped.streamingTools, {});
   });
 
   test('live tool output is dropped once the result arrives', () => {

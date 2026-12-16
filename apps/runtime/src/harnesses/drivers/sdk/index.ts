@@ -1,7 +1,10 @@
 export {
+  classifyStreamingToolCall,
   classifyToolCall,
   classifyToolCategory,
   extractToolResultDetail,
+  isSpawnToolName,
+  parsePartialToolInput,
   summarizeToolCall,
   type ClassifiedToolCall,
   type ClassifyToolCallInput,

@@ -376,4 +376,74 @@ describe('turn tracker', () => {
       { _tag: 'BackgroundTasks', count: 0 },
     ]);
   });
+
+  it('emits ToolCallDelta for streaming tool_use blocks and skips main-thread task tools', () => {
+    const stream = (event: Record<string, unknown>, parent: string | null = null): SDKMessage =>
+      ({
+        type: 'stream_event',
+        parent_tool_use_id: parent,
+        event,
+        uuid: 'u-stream',
+        session_id: 's1',
+      }) as unknown as SDKMessage;
+    const { outputs } = track([
+      state('running'),
+      stream({
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id: 'toolu_bash', name: 'Bash', input: {} },
+      }),
+      stream({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'input_json_delta', partial_json: '{"command":"pnpm ' },
+      }),
+      stream({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'input_json_delta', partial_json: 'check"}' },
+      }),
+      stream({ type: 'content_block_stop', index: 0 }),
+      // Main-thread Claude task tools and spawn tools are suppressed from streaming previews.
+      stream({
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'tool_use', id: 'toolu_todo', name: 'TodoWrite', input: {} },
+      }),
+      stream({
+        type: 'content_block_start',
+        index: 2,
+        content_block: { type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: {} },
+      }),
+    ]);
+    const deltas = outputs.filter((output) => output._tag === 'ToolCallDelta');
+    assert.equal(deltas.length, 3);
+    assert.equal(deltas[0]?.toolUseId, 'toolu_bash');
+    assert.equal(deltas[0]?.category, 'cmd');
+    assert.equal(deltas[1]?.summary, 'pnpm ');
+    assert.equal(deltas[2]?.summary, 'pnpm check');
+  });
+
+  it('does not double-emit thinking markers when stream_event arrives before the assistant frame', () => {
+    const stream = (event: Record<string, unknown>): SDKMessage =>
+      ({
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event,
+        uuid: 'u-stream',
+        session_id: 's1',
+      }) as unknown as SDKMessage;
+    const { outputs } = track([
+      state('running'),
+      thinkingTokens(50),
+      stream({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'Hi' },
+      }),
+      thinkingTokens(100),
+      say('Hi'),
+    ]);
+    assert.deepEqual(entryTags(outputs), ['thinking', 'text']);
+  });
 });

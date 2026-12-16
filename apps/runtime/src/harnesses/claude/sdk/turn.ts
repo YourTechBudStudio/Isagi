@@ -10,14 +10,26 @@ import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import {
   backgroundBreakdownEqual,
   buildBackgroundBreakdown,
+  classifyStreamingToolCall,
+  isSpawnToolName,
   type BackgroundTaskBreakdown,
   type LiveSdkEvent,
   type SpawnRecord,
 } from '../../drivers/sdk/index.js';
 import { claudeTaskKind } from './background-work.js';
 import { faultOf, type RateLimit } from './failure.js';
-import type { ClaudeTaskTracker } from './tasks.js';
+import { isClaudeTaskTool, type ClaudeTaskTracker } from './tasks.js';
 import { frameEntries, type TrackedToolCallMeta } from './transcript.js';
+
+const MAX_STREAMING_TOOL_JSON_CHARS = 8192;
+
+export interface StreamingToolBlock {
+  readonly toolUseId: string;
+  readonly name: string;
+  readonly parentToolUseId: string | null;
+  readonly partialJson: string;
+  readonly startedAt: number;
+}
 
 export interface TurnState {
   readonly session: 'idle' | 'running' | 'requires_action';
@@ -37,6 +49,8 @@ export interface TurnState {
   readonly rateLimit: RateLimit | undefined;
   /** A new session whose ID is not reported yet: the first `init` frame reports it. */
   readonly reportSession: boolean;
+  /** In-flight `tool_use` content blocks being streamed, keyed by Anthropic block index. */
+  readonly streamingBlocks: ReadonlyMap<number, StreamingToolBlock>;
 }
 
 /** The state of a connection; `newSession`: it reports the ID Claude Code chooses. */
@@ -50,6 +64,7 @@ export const initialTurnState = (newSession: boolean): TurnState => ({
   graces: 0,
   rateLimit: undefined,
   reportSession: newSession,
+  streamingBlocks: new Map(),
 });
 
 export type TrackerInput =
@@ -87,7 +102,11 @@ const evaluate = (state: TurnState): Step => {
   if (!state.resultSeen || state.background.size > 0 || state.session !== 'idle') {
     return [state, []];
   }
-  const [next, outputs] = cancelGrace({ ...state, resultSeen: false });
+  const [next, outputs] = cancelGrace({
+    ...state,
+    resultSeen: false,
+    streamingBlocks: new Map(),
+  });
   return [next, [...outputs, { _tag: 'Settled' }]];
 };
 
@@ -97,18 +116,112 @@ const consumedIds = (frame: SDKMessage): ReadonlyArray<string> => {
   return frame.user_message_uuid === undefined ? [] : [frame.user_message_uuid];
 };
 
-/** Extracts a `TextDelta` from a Claude `stream_event` (`content_block_delta` / `text_delta`). */
-const streamTextDelta = (frame: SDKMessage): LiveSdkEvent | null => {
+/** Handles Claude `stream_event` frames (`text_delta` and `tool_use` streaming blocks). */
+const handleStreamEvent = (state: TurnState, frame: SDKMessage, nowMs: number): Step | null => {
   if (frame.type !== 'stream_event') return null;
   const ev = frame.event as unknown as Readonly<Record<string, unknown>> | undefined;
-  if (!ev || ev['type'] !== 'content_block_delta') return null;
-  const delta = ev['delta'] as Readonly<Record<string, unknown>> | undefined;
-  if (!delta || delta['type'] !== 'text_delta' || typeof delta['text'] !== 'string') return null;
-  return {
-    _tag: 'TextDelta',
-    parentToolUseId: frame.parent_tool_use_id ?? null,
-    delta: delta['text'],
-  };
+  if (!ev || typeof ev['type'] !== 'string') return [state, []];
+  const parentToolUseId = frame.parent_tool_use_id ?? null;
+
+  if (ev['type'] === 'content_block_start') {
+    const index = ev['index'];
+    const block = ev['content_block'] as Readonly<Record<string, unknown>> | undefined;
+    if (
+      typeof index !== 'number' ||
+      !block ||
+      block['type'] !== 'tool_use' ||
+      typeof block['id'] !== 'string' ||
+      typeof block['name'] !== 'string'
+    ) {
+      return [state, []];
+    }
+    const name = block['name'];
+    if ((parentToolUseId === null && isClaudeTaskTool(name)) || isSpawnToolName(name)) {
+      return [state, []];
+    }
+    const toolUseId = block['id'];
+    const streamingBlocks = new Map(state.streamingBlocks);
+    streamingBlocks.set(index, {
+      toolUseId,
+      name,
+      parentToolUseId,
+      partialJson: '',
+      startedAt: nowMs,
+    });
+    const { category, summary } = classifyStreamingToolCall(name, '');
+    return [
+      { ...state, streamingBlocks },
+      [
+        {
+          _tag: 'ToolCallDelta',
+          parentToolUseId,
+          toolUseId,
+          name,
+          category,
+          summary,
+          startedAt: nowMs,
+        },
+      ],
+    ];
+  }
+
+  if (ev['type'] === 'content_block_delta') {
+    const delta = ev['delta'] as Readonly<Record<string, unknown>> | undefined;
+    if (!delta || typeof delta['type'] !== 'string') return [state, []];
+    if (delta['type'] === 'text_delta' && typeof delta['text'] === 'string') {
+      return [
+        state,
+        [
+          {
+            _tag: 'TextDelta',
+            parentToolUseId,
+            delta: delta['text'],
+          },
+        ],
+      ];
+    }
+    if (delta['type'] === 'input_json_delta' && typeof delta['partial_json'] === 'string') {
+      const index = ev['index'];
+      if (typeof index !== 'number') return [state, []];
+      const existing = state.streamingBlocks.get(index);
+      if (existing === undefined) return [state, []];
+      const chunk = delta['partial_json'];
+      const combined = `${existing.partialJson}${chunk}`;
+      const partialJson =
+        combined.length <= MAX_STREAMING_TOOL_JSON_CHARS
+          ? combined
+          : combined.slice(0, MAX_STREAMING_TOOL_JSON_CHARS);
+      const updated: StreamingToolBlock = { ...existing, partialJson };
+      const streamingBlocks = new Map(state.streamingBlocks);
+      streamingBlocks.set(index, updated);
+      const { category, summary } = classifyStreamingToolCall(updated.name, partialJson);
+      return [
+        { ...state, streamingBlocks },
+        [
+          {
+            _tag: 'ToolCallDelta',
+            parentToolUseId: updated.parentToolUseId,
+            toolUseId: updated.toolUseId,
+            name: updated.name,
+            category,
+            summary,
+            inputDelta: chunk,
+          },
+        ],
+      ];
+    }
+    return [state, []];
+  }
+
+  if (ev['type'] === 'content_block_stop') {
+    const index = ev['index'];
+    if (typeof index !== 'number' || !state.streamingBlocks.has(index)) return [state, []];
+    const streamingBlocks = new Map(state.streamingBlocks);
+    streamingBlocks.delete(index);
+    return [{ ...state, streamingBlocks }, []];
+  }
+
+  return [state, []];
 };
 
 const onFrame = (state: TurnState, frame: SDKMessage): Step => {
@@ -202,9 +315,9 @@ export const step = (state: TurnState, input: TrackerInput, options?: StepOption
       : evaluate({ ...state, grace: 0 });
   }
   const { frame } = input;
-  const delta = streamTextDelta(frame);
-  if (delta !== null) {
-    return [state, [delta]];
+  const streamStep = handleStreamEvent(state, frame, options?.nowMs ?? Date.now());
+  if (streamStep !== null) {
+    return streamStep;
   }
   const spawns: SpawnRecord[] = [];
   const found = frameEntries(frame, state.rateLimit, {
@@ -225,6 +338,16 @@ export const step = (state: TurnState, input: TrackerInput, options?: StepOption
   const consumed: ReadonlyArray<TrackerOutput> =
     ids.length === 0 ? [] : [{ _tag: 'Consumed', ids }];
   const ended = found.some((entry) => entry.parentToolUseId === null);
-  const [next, outputs] = onFrame(ended ? { ...state, thinking: false } : state, frame);
+  const clearStreams =
+    (frame.type === 'assistant' || frame.type === 'result') && state.streamingBlocks.size > 0;
+  const preFrameState: TurnState =
+    ended || clearStreams
+      ? {
+          ...state,
+          ...(ended ? { thinking: false } : {}),
+          ...(clearStreams ? { streamingBlocks: new Map() } : {}),
+        }
+      : state;
+  const [next, outputs] = onFrame(preFrameState, frame);
   return [next, [...entries, ...spawnOutputs, ...consumed, ...outputs]];
 };

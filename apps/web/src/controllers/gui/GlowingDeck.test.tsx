@@ -4,7 +4,7 @@ import { describe, test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { emptyDraft, readyAttachment, type ChatDraft } from '../../lib/chat/draft-store.js';
-import { deliveryFor, sendMode } from './composer-logic.js';
+import { computeSkillTextOffset, deliveryFor, sendMode } from './composer-logic.js';
 import { GlowingDeck, type GlowingDeckProps } from './GlowingDeck.js';
 
 const noop = () => undefined;
@@ -51,6 +51,43 @@ describe('sendMode', () => {
     assert.deepEqual(deliveryFor('skip', true), { delivery: 'steer', skipActivePrompt: true });
     assert.deepEqual(deliveryFor('skip', false), { delivery: 'queue', skipActivePrompt: true });
     assert.deepEqual(deliveryFor('send', true), { delivery: 'send', skipActivePrompt: false });
+  });
+});
+
+describe('computeSkillTextOffset', () => {
+  test('indents the first line past a chip on row 1, wraps with multi-row chips, and drops to the next row when tight', () => {
+    // Single chip on row 1 with room to its right.
+    assert.deepEqual(
+      computeSkillTextOffset({
+        fieldWidth: 400,
+        lastChipLeft: 0,
+        lastChipTop: 1,
+        lastChipWidth: 74,
+      }),
+      { textIndent: 80, paddingTop: 0 },
+    );
+
+    // Multiple chips wrapped onto row 2 (offsetTop = 25px -> rowTop = 24px).
+    assert.deepEqual(
+      computeSkillTextOffset({
+        fieldWidth: 400,
+        lastChipLeft: 0,
+        lastChipTop: 25,
+        lastChipWidth: 60,
+      }),
+      { textIndent: 66, paddingTop: 24 },
+    );
+
+    // Remaining space < MIN_INLINE_TEXT_WIDTH (48px) pushes text onto the next full-width row.
+    assert.deepEqual(
+      computeSkillTextOffset({
+        fieldWidth: 200,
+        lastChipLeft: 100,
+        lastChipTop: 1,
+        lastChipWidth: 60,
+      }),
+      { textIndent: 0, paddingTop: 24 },
+    );
   });
 });
 
