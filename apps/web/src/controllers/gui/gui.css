@@ -4130,6 +4130,32 @@
 .gui-pane .wf-back:hover {
   text-decoration: underline;
 }
+.gui-pane .shell-cmd {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 36%, var(--color-canvas));
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--color-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gui-pane .shell-cmd-prompt {
+  color: var(--color-fg-subtle);
+  user-select: none;
+}
+
+.gui-pane .shell-empty {
+  padding: 4px 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+}
+
 .gui-pane .shell-log {
   margin: 0;
   padding: 12px;
@@ -4143,6 +4169,7 @@
   white-space: pre-wrap;
 }
 
+:root[data-theme='light'] .gui-pane .shell-cmd,
 :root[data-theme='light'] .gui-pane .shell-log {
   background: color-mix(in srgb, var(--color-canvas) 62%, var(--color-elevated));
 }

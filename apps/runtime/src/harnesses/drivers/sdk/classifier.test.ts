@@ -38,13 +38,27 @@ test('Stage 1 intercepts workflows, subagents, background shells, and named mark
   const bgShell = classifyToolCall({
     toolUseId: 'sh-1',
     name: 'Bash',
-    rawInput: { command: 'pnpm dev', run_in_background: true },
+    rawInput: { command: 'pnpm dev', description: 'Dev server', run_in_background: true },
     parentToolUseId: null,
     startedAt: 1000,
   });
   assert.equal(bgShell.interceptedOnly, true);
   assert.equal(bgShell.spawn?.kind, 'shell');
+  assert.equal(bgShell.spawn?.title, 'Dev server');
+  assert.equal(bgShell.spawn?.command, 'pnpm dev');
+  assert.equal(bgShell.spawn?.subtitle, 'pnpm dev');
   assert.equal(bgShell.spawn?.canStop, true);
+
+  const bgShellWithoutCmd = classifyToolCall({
+    toolUseId: 'sh-2',
+    name: 'Bash',
+    rawInput: { run_in_background: true },
+    parentToolUseId: null,
+    startedAt: 1000,
+  });
+  assert.equal(bgShellWithoutCmd.spawn?.title, 'Background shell');
+  assert.equal(bgShellWithoutCmd.spawn?.command, undefined);
+  assert.equal(bgShellWithoutCmd.spawn?.subtitle, null);
 
   const artifact = classifyToolCall({
     toolUseId: 'art-1',

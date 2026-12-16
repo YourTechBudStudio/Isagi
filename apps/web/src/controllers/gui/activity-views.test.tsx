@@ -103,8 +103,16 @@ describe('RightSidebar', () => {
 
   test('a shell without stop says so; an artifact renders its markdown', () => {
     const shell = renderSidebar({
-      spawn: spawn({ kind: 'shell', id: 'sh', outputTail: 'watching…', canStop: false }),
+      spawn: spawn({
+        kind: 'shell',
+        id: 'sh',
+        command: 'pnpm dev',
+        outputTail: 'watching…',
+        canStop: false,
+      }),
     });
+    assert.match(shell, /class="shell-cmd"/);
+    assert.match(shell, /pnpm dev/);
     assert.match(shell, /watching…/);
     assert.match(shell, /no stop/);
     const artifact = renderSidebar({
@@ -118,6 +126,51 @@ describe('RightSidebar', () => {
     });
     assert.match(artifact, /<h1>Handoff<\/h1>/);
     assert.match(artifact, /docs\/PLAN.md/);
+  });
+
+  test('a shell with no output still shows its command and an empty-output notice', () => {
+    const running = renderSidebar({
+      spawn: spawn({
+        kind: 'shell',
+        id: 'sh-empty',
+        title: 'Start dev server',
+        command: 'pnpm --filter @isagi/web dev --port 5173',
+        outputTail: '',
+        status: 'running',
+      }),
+    });
+    assert.match(running, /class="shell-cmd"/);
+    assert.match(running, /pnpm --filter @isagi\/web dev --port 5173/);
+    assert.match(running, /class="shell-empty">No output yet\.</);
+    assert.doesNotMatch(running, /class="shell-log"/);
+
+    const done = renderSidebar({
+      spawn: spawn({
+        kind: 'shell',
+        id: 'sh-done',
+        title: 'Run quiet script',
+        command: './scripts/check.sh',
+        outputTail: '',
+        status: 'completed',
+      }),
+    });
+    assert.match(done, /class="shell-cmd"/);
+    assert.match(done, /\.\/scripts\/check\.sh/);
+    assert.match(done, /class="shell-empty">No output\.</);
+    assert.doesNotMatch(done, /class="shell-log"/);
+
+    const labelOnly = renderSidebar({
+      spawn: spawn({
+        kind: 'shell',
+        id: 'sh-label-only',
+        title: 'Run command',
+        subtitle: 'Run command',
+        outputTail: '',
+        status: 'running',
+      }),
+    });
+    assert.doesNotMatch(labelOnly, /class="shell-cmd"/);
+    assert.match(labelOnly, /class="shell-empty">No output yet\.</);
   });
 
   test('closed, the panel is empty and inert', () => {
