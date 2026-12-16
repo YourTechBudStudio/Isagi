@@ -3381,6 +3381,17 @@
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--color-fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.gui-pane .ov-sec-live {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--color-working);
+  background: color-mix(in srgb, var(--color-working) 12%, transparent);
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
 }
 
 .gui-pane .ov-sec-caret {
@@ -3411,6 +3422,79 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.gui-pane .ov-subgroup {
+  display: flex;
+  flex-direction: column;
+  margin-top: 2px;
+}
+
+.gui-pane .ov-subsec {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  text-align: left;
+  transition:
+    color var(--duration-micro) var(--ease-expo),
+    background var(--duration-micro) var(--ease-expo);
+}
+
+.gui-pane .ov-subsec:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 5%, transparent);
+}
+
+.gui-pane .ov-subsec-caret {
+  font-size: 8.5px;
+  opacity: 0.7;
+  transition: transform var(--duration-ui) var(--ease-expo);
+}
+
+.gui-pane .ov-subgroup[data-open='true'] .ov-subsec-caret {
+  transform: rotate(90deg);
+}
+
+.gui-pane .ov-subsec-failed {
+  font-size: 9.5px;
+  color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 12%, transparent);
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gui-pane .ov-subsec-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.gui-pane .ov-subgroup-wrap {
+  overflow: hidden;
+}
+
+.gui-pane .ov-subgroup-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 6px;
+  margin-left: 10px;
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+
+.gui-pane .ov-subgroup-inner .ov-row {
+  padding-left: 8px;
 }
 
 .gui-pane .ov-row {

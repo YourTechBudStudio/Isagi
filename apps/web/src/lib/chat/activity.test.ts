@@ -92,6 +92,57 @@ describe('spawnGroups', () => {
       ['subagent', 'shell', 'artifact'],
     );
   });
+
+  test('orders running spawns newest-started first, then finished spawns most-recently-active first', () => {
+    const [group] = spawnGroups([
+      { ...spawn('done-old', 'shell', 'completed'), startedAt: 100, endedAt: 200 },
+      { ...spawn('run-old', 'shell', 'running'), startedAt: 300, endedAt: null },
+      { ...spawn('done-new', 'shell', 'failed'), startedAt: 150, endedAt: 500 },
+      { ...spawn('run-new', 'shell', 'running'), startedAt: 400, endedAt: null },
+    ]);
+    assert.ok(group);
+    assert.deepEqual(
+      group.running.map((item) => item.id),
+      ['run-new', 'run-old'],
+    );
+    assert.deepEqual(
+      group.finished.map((item) => item.id),
+      ['done-new', 'done-old'],
+    );
+    assert.equal(group.splitFinished, false);
+  });
+
+  test('splits finished items into Finished only past five items when finished items exist', () => {
+    const fiveMixed = spawnGroups([
+      { ...spawn('r1', 'subagent', 'running'), startedAt: 500 },
+      { ...spawn('d1', 'subagent', 'completed'), startedAt: 100, endedAt: 150 },
+      { ...spawn('d2', 'subagent', 'completed'), startedAt: 200, endedAt: 250 },
+      { ...spawn('d3', 'subagent', 'failed'), startedAt: 300, endedAt: 350 },
+      { ...spawn('d4', 'subagent', 'stopped'), startedAt: 400, endedAt: 450 },
+    ]);
+    assert.equal(fiveMixed[0]?.splitFinished, false);
+
+    const sixAllRunning = spawnGroups(
+      Array.from({ length: 6 }, (_, index) => ({
+        ...spawn(`r${index}`, 'subagent', 'running'),
+        startedAt: index * 100,
+      })),
+    );
+    assert.equal(sixAllRunning[0]?.splitFinished, false);
+    assert.equal(sixAllRunning[0]?.running.length, 6);
+
+    const sixMixed = spawnGroups([
+      { ...spawn('r1', 'subagent', 'running'), startedAt: 600 },
+      ...Array.from({ length: 5 }, (_, index) => ({
+        ...spawn(`d${index}`, 'subagent', 'completed'),
+        startedAt: index * 100,
+        endedAt: index * 100 + 50,
+      })),
+    ]);
+    assert.equal(sixMixed[0]?.splitFinished, true);
+    assert.equal(sixMixed[0]?.running.length, 1);
+    assert.equal(sixMixed[0]?.finished.length, 5);
+  });
 });
 
 describe('spawnLastActivityAt and formatRelativeAge', () => {

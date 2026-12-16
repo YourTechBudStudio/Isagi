@@ -14,16 +14,43 @@ export type WorkflowAgent = DynamicWorkflow['agents'][number];
 /** The Overview's sections, in order. */
 const spawnGroupOrder: readonly SpawnKindWire[] = ['subagent', 'workflow', 'shell', 'artifact'];
 
-interface SpawnGroup {
+/** Maximum items a section shows in one flat list before finished items tuck into `Finished`. */
+const OVERVIEW_FLAT_LIMIT = 5;
+
+export interface SpawnGroup {
   readonly kind: SpawnKindWire;
-  readonly spawns: readonly SpawnRecordWire[];
+  /** Running spawns, most recently started first. */
+  readonly running: readonly SpawnRecordWire[];
+  /** Finished spawns (completed, failed, stopped), most recently active first. */
+  readonly finished: readonly SpawnRecordWire[];
+  /** True when the section exceeds `OVERVIEW_FLAT_LIMIT` and has finished items to tuck away. */
+  readonly splitFinished: boolean;
 }
 
-/** The non-empty Overview sections, newest spawn last within each. */
+/**
+ * The non-empty Overview sections. Within each section, running spawns lead (most recently started
+ * first) followed by finished spawns (most recently active first). Once a section exceeds
+ * `OVERVIEW_FLAT_LIMIT`, finished items split into a collapsible `Finished` sub-group while all
+ * running items remain visible.
+ */
 export function spawnGroups(spawns: readonly SpawnRecordWire[]): readonly SpawnGroup[] {
   return spawnGroupOrder.flatMap((kind) => {
     const list = spawns.filter((spawn) => spawn.kind === kind);
-    return list.length === 0 ? [] : [{ kind, spawns: list }];
+    if (list.length === 0) return [];
+    const running = list
+      .filter((spawn) => spawn.status === 'running')
+      .sort((left, right) => right.startedAt - left.startedAt);
+    const finished = list
+      .filter((spawn) => spawn.status !== 'running')
+      .sort((left, right) => spawnLastActivityAt(right) - spawnLastActivityAt(left));
+    return [
+      {
+        kind,
+        running,
+        finished,
+        splitFinished: list.length > OVERVIEW_FLAT_LIMIT && finished.length > 0,
+      },
+    ];
   });
 }
 

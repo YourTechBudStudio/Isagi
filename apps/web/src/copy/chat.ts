@@ -512,6 +512,9 @@ export const activityCopy = {
           ? `Open Overview (${active} active · ${total} total)`
           : `Open Overview (${plural(total, 'item')})`,
     empty: 'No background activity yet…',
+    finished: 'Finished',
+    live: (count: number) => `${count} live`,
+    failed: (count: number) => `${count} failed`,
     groups: {
       subagent: 'Sub-agents',
       workflow: 'Dynamic Workflow',

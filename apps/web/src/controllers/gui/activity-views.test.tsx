@@ -510,6 +510,56 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
     );
     assert.match(recentOverview, /class="ov-row-age">3m ago<\/span>/);
     assert.doesNotMatch(recentOverview, /class="ov-row-age">4m ago<\/span>/);
+    assert.match(recentOverview, /class="ov-sec-live">1 live<\/span>/);
+    assert.ok(
+      recentOverview.indexOf('Active worker') < recentOverview.indexOf('Researcher'),
+      'running spawns render above completed spawns',
+    );
+    assert.doesNotMatch(recentOverview, /ov-subgroup/);
+
+    const busyShells = renderToStaticMarkup(
+      <OverviewPopover
+        open
+        spawns={[
+          spawn({
+            id: 'sh-live-old',
+            kind: 'shell',
+            title: 'pnpm dev',
+            status: 'running',
+            startedAt: 1_000,
+          }),
+          spawn({
+            id: 'sh-live-new',
+            kind: 'shell',
+            title: 'vitest --watch',
+            status: 'running',
+            startedAt: 2_000,
+          }),
+          ...Array.from({ length: 5 }, (_, index) =>
+            spawn({
+              id: `sh-done-${index}`,
+              kind: 'shell',
+              title: `Finished shell ${index}`,
+              status: index === 0 ? 'failed' : 'completed',
+              startedAt: 100 * index,
+              endedAt: 100 * index + 50,
+            }),
+          ),
+        ]}
+        models={models}
+        activeId={null}
+        onToggle={() => undefined}
+        onOpenSpawn={() => undefined}
+      />,
+    );
+    assert.match(busyShells, /class="ov-sec-live">2 live<\/span>/);
+    assert.ok(busyShells.indexOf('vitest --watch') < busyShells.indexOf('pnpm dev'));
+    assert.match(busyShells, /class="ov-subgroup" data-open="false"/);
+    assert.match(
+      busyShells,
+      />Finished<\/span><span class="ov-subsec-failed">1 failed<\/span><span class="ov-subsec-count">5<\/span>/,
+    );
+    assert.doesNotMatch(busyShells, /Finished shell 0/);
 
     const emptyChat = foldObservation(initialChatState, snapshot({ history: [] }));
     const runningEmptySidebar = renderSidebar({
