@@ -163,6 +163,16 @@ export const claudeWorkerSource = (
           }
         : yield* attachWith(store, options.cwd, env)(options.sessionId);
 
+    let settings: SessionSettings = {
+      model: options.initialSettings?.model ?? null,
+      effort: options.initialSettings?.effort ?? null,
+      approvalMode: options.initialSettings?.approvalMode ?? null,
+      effectiveApprovalMode: options.initialSettings?.approvalMode ?? 'ask',
+      pendingApprovalMode: null,
+      plan: false,
+      pendingPlan: null,
+    };
+
     const workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
     const backgroundWork = new ClaudeBackgroundWork();
     for (const spawn of attached.spawns) backgroundWork.register(spawn);
@@ -210,16 +220,6 @@ export const claudeWorkerSource = (
       supportsInterrupt: true,
       supportsImages: true,
       updatedAt: new Date().toISOString(),
-    };
-
-    let settings: SessionSettings = {
-      model: options.initialSettings?.model ?? null,
-      effort: options.initialSettings?.effort ?? null,
-      approvalMode: options.initialSettings?.approvalMode ?? null,
-      effectiveApprovalMode: options.initialSettings?.approvalMode ?? 'ask',
-      pendingApprovalMode: null,
-      plan: false,
-      pendingPlan: null,
     };
 
     const emitSideEvent = (event: LiveSdkSourceEvent): Effect.Effect<void> =>
@@ -666,6 +666,9 @@ export const claudeWorkerSource = (
               toolMeta,
               tasks,
               wasInterrupted: () => interruptedCurrentTurn,
+              onSpawn: (spawn) => {
+                if (spawn.kind !== 'workflow') backgroundWork.register(spawn);
+              },
               onFrame: (frame) =>
                 Effect.gen(function* () {
                   const extra: LiveSdkSourceEvent[] = [];
@@ -819,9 +822,6 @@ export const claudeWorkerSource = (
                 Effect.sync(() => {
                   if (ev._tag === 'Settled') {
                     turnBusy = false;
-                  }
-                  if (ev._tag === 'SpawnUpserted' && ev.spawn.kind !== 'workflow') {
-                    backgroundWork.register(ev.spawn);
                   }
                 }),
               ),

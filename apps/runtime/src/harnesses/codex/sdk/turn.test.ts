@@ -66,7 +66,10 @@ describe('step', () => {
       itemCompleted(agentMessage('Done.')),
     ]);
     assert.deepEqual(outputs, [
-      { _tag: 'Entry', entry: { _tag: 'thinking', parentToolUseId: null, summary: '' } },
+      {
+        _tag: 'Entry',
+        entry: { _tag: 'thinking', parentToolUseId: null, summary: 'Invented summary.' },
+      },
       { _tag: 'Entry', entry: { _tag: 'text', parentToolUseId: null, text: 'Done.' } },
     ]);
   });
@@ -472,5 +475,150 @@ describe('step', () => {
       `codex:${main}:turn-0:1`,
       `codex:${main}:turn-1:0`,
     ]);
+  });
+
+  it('keeps multi-child collabAgentToolCall running until the last child finishes and propagates child failure', () => {
+    const multi = spawn('call-multi', ['thread-c1', 'thread-c2'], 'inProgress');
+    const mid = run([
+      turnStarted(),
+      itemStarted(multi),
+      itemCompleted({ ...multi, status: 'completed' }),
+      turnStarted('thread-c1'),
+      turnStarted('thread-c2'),
+      turnCompleted('thread-c1', 'failed'),
+    ]);
+    const midSpawns = mid.outputs.filter((o) => o._tag === 'SpawnUpserted').map((o) => o.spawn);
+    assert.equal(midSpawns.length, 1);
+    assert.equal(midSpawns[0]?.status, 'running');
+    assert.equal(mid.state.subagents.get('thread-c2'), true);
+
+    const [, afterSecond] = step(mid.state, turnCompleted('thread-c2', 'completed'));
+    const finalSpawn = afterSecond.find((o) => o._tag === 'SpawnUpserted');
+    assert.equal(finalSpawn?._tag, 'SpawnUpserted');
+    assert.equal(finalSpawn?._tag === 'SpawnUpserted' && finalSpawn.spawn.status, 'failed');
+  });
+
+  it('binds late receiverThreadIds and re-emits SpawnUpserted on metadata update at item/completed', () => {
+    const started = {
+      type: 'collabAgentToolCall',
+      id: 'call-late',
+      tool: 'spawnAgent',
+      status: 'inProgress',
+      senderThreadId: main,
+      receiverThreadIds: [],
+      prompt: null,
+      model: null,
+      reasoningEffort: null,
+      agentsStates: {},
+    };
+    const completed = {
+      ...started,
+      status: 'completed',
+      receiverThreadIds: ['thread-late-1', 'thread-late-2'],
+      prompt: 'Audit auth.',
+      model: 'gpt-5-codex',
+      reasoningEffort: 'high',
+    };
+    const { state, outputs } = run([
+      turnStarted(),
+      itemStarted(started),
+      itemCompleted(completed),
+      turnStarted('thread-late-1'),
+      itemCompleted(agentMessage('From child 1.', 'm-c1'), 'thread-late-1'),
+    ]);
+    const spawns = outputs.filter((o) => o._tag === 'SpawnUpserted').map((o) => o.spawn);
+    assert.equal(spawns.length, 2);
+    assert.equal(spawns[0]?.status, 'running');
+    assert.equal(spawns[1]?.status, 'running');
+    assert.equal(spawns[1]?.model, 'gpt-5-codex');
+    assert.equal(spawns[1]?.effort, 'high');
+    assert.equal(spawns[1]?.prompt, 'Audit auth.');
+    assert.equal(state.spawnedBy.get('thread-late-1'), 'call-late');
+    assert.equal(state.spawnedBy.get('thread-late-2'), 'call-late');
+    const childMsg = outputs.find((o) => o._tag === 'Entry' && o.entry._tag === 'text');
+    assert.equal(childMsg?._tag === 'Entry' && childMsg.entry.parentToolUseId, 'call-late');
+  });
+
+  it('handles subAgentActivity interrupted and preserves model/effort metadata', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted({
+        type: 'subAgentActivity',
+        id: 'call-sa',
+        kind: 'started',
+        agentThreadId: 'thread-sa',
+        agentPath: '/root/reviewer',
+        model: 'gpt-5-codex',
+        reasoningEffort: 'high',
+      }),
+      itemCompleted({
+        type: 'subAgentActivity',
+        id: 'call-sa-stop',
+        kind: 'interrupted',
+        agentThreadId: 'thread-sa',
+        agentPath: '/root/reviewer',
+      }),
+    ]);
+    const spawns = outputs.filter((o) => o._tag === 'SpawnUpserted').map((o) => o.spawn);
+    assert.equal(spawns.length, 2);
+    assert.equal(spawns[0]?.title, 'reviewer');
+    assert.equal(spawns[0]?.model, 'gpt-5-codex');
+    assert.equal(spawns[0]?.effort, 'high');
+    assert.equal(spawns[0]?.status, 'running');
+    assert.equal(spawns[1]?.status, 'failed');
+  });
+
+  it('deduplicates initial child prompt against spawn.prompt while preserving follow-up prompts', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted(spawn('call-prompt', ['thread-child'], 'inProgress')),
+      itemCompleted(spawn('call-prompt', ['thread-child'], 'completed')),
+      turnStarted('thread-child'),
+      itemCompleted(userMessage(null, 'Explore.', 'u-initial'), 'thread-child'),
+      itemCompleted(userMessage(null, 'Now check edge cases.', 'u-followup'), 'thread-child'),
+    ]);
+    const prompts = outputs.flatMap((o) =>
+      o._tag === 'Entry' && o.entry._tag === 'prompt' ? [o.entry] : [],
+    );
+    assert.deepEqual(prompts, [
+      {
+        _tag: 'prompt',
+        parentToolUseId: 'call-prompt',
+        text: 'Now check edge cases.',
+        isMeta: false,
+      },
+    ]);
+  });
+
+  it('emits reasoning summary from item/completed when item/started had an empty summary', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted({ type: 'reasoning', id: 'r-late', summary: [], content: [] }),
+      itemCompleted({
+        type: 'reasoning',
+        id: 'r-late',
+        summary: ['Checking auth handlers.'],
+        content: [],
+      }),
+    ]);
+    const thinking = outputs.flatMap((o) =>
+      o._tag === 'Entry' && o.entry._tag === 'thinking' ? [o.entry] : [],
+    );
+    assert.deepEqual(thinking, [
+      { _tag: 'thinking', parentToolUseId: null, summary: '' },
+      { _tag: 'thinking', parentToolUseId: null, summary: 'Checking auth handlers.' },
+    ]);
+  });
+
+  it('does not overwrite a failed child status when spawnAgent item/completed arrives after child turn/completed', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted(spawn('call-late', ['thread-child'], 'inProgress')),
+      turnStarted('thread-child'),
+      turnCompleted('thread-child', 'failed'),
+      itemCompleted(spawn('call-late', ['thread-child'], 'completed')),
+    ]);
+    const statuses = outputs.flatMap((o) => (o._tag === 'SpawnUpserted' ? [o.spawn.status] : []));
+    assert.deepEqual(statuses, ['running', 'failed']);
   });
 });

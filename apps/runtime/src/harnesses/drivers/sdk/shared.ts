@@ -107,18 +107,39 @@ export function normalizeSkills<T extends Skill>(skills: readonly T[]): readonly
 }
 
 /**
- * Stored history without repeated thinking markers: drops a `thinking` entry when the previous
- * entry with the same `parentToolUseId` (entries of other parents are skipped) is also `thinking`.
+ * Stored history without repeated thinking markers: keeps one `thinking` entry per stretch of the
+ * same `parentToolUseId` (entries of other parents are skipped). When a later `thinking` entry in
+ * the same stretch carries a non-empty `summary` after an empty one (e.g. `redacted_thinking`
+ * followed by summarized thinking), its summary replaces the empty one.
  */
 export const oneThinkingPerStretch = <Entry extends Pick<LiveSdkEntry, '_tag' | 'parentToolUseId'>>(
   entries: ReadonlyArray<Entry>,
 ): ReadonlyArray<Entry> => {
-  const last = new Map<string | null, LiveSdkEntry['_tag']>();
-  return entries.filter((entry) => {
-    const repeated = entry._tag === 'thinking' && last.get(entry.parentToolUseId) === 'thinking';
-    last.set(entry.parentToolUseId, entry._tag);
-    return !repeated;
-  });
+  const last = new Map<
+    string | null,
+    { readonly tag: LiveSdkEntry['_tag']; readonly index: number }
+  >();
+  const out: Entry[] = [];
+  for (const entry of entries) {
+    const prev = last.get(entry.parentToolUseId);
+    if (entry._tag === 'thinking' && prev?.tag === 'thinking') {
+      const kept = out[prev.index];
+      const keptSummary =
+        kept !== undefined && 'summary' in kept && typeof kept.summary === 'string'
+          ? kept.summary
+          : '';
+      const nextSummary =
+        'summary' in entry && typeof entry.summary === 'string' ? entry.summary : '';
+      if (kept !== undefined && keptSummary.trim().length === 0 && nextSummary.trim().length > 0) {
+        out[prev.index] = { ...kept, summary: nextSummary };
+      }
+      continue;
+    }
+    const index = out.length;
+    out.push(entry);
+    last.set(entry.parentToolUseId, { tag: entry._tag, index });
+  }
+  return out;
 };
 
 /** One composed message delivered to an agent connection. `id` is echoed back in `Consumed`. */

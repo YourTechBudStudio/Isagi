@@ -60,9 +60,10 @@ export const chatScreenCopy = {
   },
 } as const;
 
-/** `Explored · Writes · Commands`: [while running, once settled]. */
+/** `Explored · Skills · Writes · Commands`: [while running, once settled]. */
 export const toolCategoryLabels: Readonly<Record<ToolCategoryWire, readonly [string, string]>> = {
   explore: ['Exploring', 'Explored'],
+  skill: ['Loading skill', 'Skills'],
   write: ['Writing', 'Writes'],
   cmd: ['Running', 'Commands'],
 };
@@ -481,6 +482,8 @@ export const activityCopy = {
     running: (elapsed: string) => `running · ${elapsed}`,
     actionFailed: (message: string) => `That didn't go through: ${message}`,
     emptyThread: 'Nothing yet.',
+    showFullPrompt: 'show full prompt',
+    collapsePrompt: 'show less',
   },
   workflow: {
     agents: (count: number) => plural(count, 'agent'),

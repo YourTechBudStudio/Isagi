@@ -13,33 +13,6 @@ import type { InteractionAnswer } from './useInteractionAnswer.js';
 
 type PlanReaderOpen = { readonly source: 'review' | 'approved'; readonly at: string | null };
 
-/**
- * Which agent sessions' Overview has opened by itself, in `sessionStorage`: pane view state, kept
- * for the page's lifetime across reloads but not written anywhere the runtime owns. A missing or
- * blocked storage degrades to this page's memory.
- */
-const autoOpenedMemory = new Set<number>();
-const autoOpenedKey = (agentSessionId: number) =>
-  `isagi.gui.overview-auto-opened.${agentSessionId}`;
-
-function overviewAutoOpened(agentSessionId: number): boolean {
-  if (autoOpenedMemory.has(agentSessionId)) return true;
-  try {
-    return globalThis.sessionStorage?.getItem(autoOpenedKey(agentSessionId)) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function markOverviewAutoOpened(agentSessionId: number): void {
-  autoOpenedMemory.add(agentSessionId);
-  try {
-    globalThis.sessionStorage?.setItem(autoOpenedKey(agentSessionId), '1');
-  } catch {
-    // Memory keeps it for this page.
-  }
-}
-
 export interface GuiActivity {
   readonly overviewOpen: boolean;
   readonly setOverviewOpen: (open: boolean) => void;
@@ -65,57 +38,66 @@ export interface GuiActivity {
  * session only decides what is there to show.
  */
 export function useGuiActivity({
-  agentSessionId,
   answer,
   chatSession,
   narrow,
+  overviewFits,
   focused,
   paneRef,
   onInterrupt,
 }: {
-  readonly agentSessionId: number;
   /** The active interaction's one answer state, shared with the shelf. */
   readonly answer: InteractionAnswer;
   readonly chatSession: ChatSession | null;
   readonly narrow: boolean;
+  /** True when the pane is wide enough for Overview to sit in the right gutter clear of chat text. */
+  readonly overviewFits: boolean;
   readonly focused: boolean;
   readonly paneRef: RefObject<HTMLElement | null>;
   readonly onInterrupt: () => void;
 }): GuiActivity {
   const spawns = chatSession?.spawns ?? [];
-  const [overviewOpen, setOverviewOpen] = useState(false);
+  // 'auto': open by default whenever the pane has a clear right gutter (`overviewFits`) and the
+  // sidebar is closed; hidden on smaller/split panes so Overview never floats over the text.
+  const [overviewPreference, setOverviewPreference] = useState<'auto' | 'open' | 'closed'>('auto');
   const [activeId, setActiveId] = useState<string | null>(null);
   const activeSpawn = spawns.find((spawn) => spawn.id === activeId) ?? null;
 
-  // The Overview opens by itself once per agent session: the first time spawns appear live, while
-  // there is room and the sidebar is shut. Spawns already there when the first snapshot lands
-  // (a reload, a remount, an app restart) are not appearing, and the page remembers an auto-open
-  // so a reload mid-session never repeats it.
-  const sessionLoaded = chatSession !== null;
-  const hadSpawns = useRef<boolean | null>(null);
-  useEffect(() => {
-    if (!sessionLoaded) return;
-    const has = spawns.length > 0;
-    if (hadSpawns.current === null) {
-      hadSpawns.current = has;
-      if (has) markOverviewAutoOpened(agentSessionId);
-      return;
-    }
-    if (!has || hadSpawns.current) return;
-    hadSpawns.current = true;
-    if (overviewAutoOpened(agentSessionId)) return;
-    markOverviewAutoOpened(agentSessionId);
-    if (!narrow && activeId === null) setOverviewOpen(true);
-  }, [sessionLoaded, spawns.length, narrow, activeId, agentSessionId]);
-  useEffect(() => {
-    if (narrow) setOverviewOpen(false);
-  }, [narrow]);
+  const overviewOpen =
+    overviewPreference === 'open'
+      ? true
+      : overviewPreference === 'closed'
+        ? false
+        : overviewFits && activeId === null;
 
-  // Opening a spawn closes the Overview: narrow, the sheet covers it; wide, the inline sidebar
-  // takes the right edge the popover floats over, where it would cover the transcript.
+  // Store an override only when the requested state differs from what `'auto'` shows here.
+  const setOverviewOpen = useCallback(
+    (open: boolean) => {
+      if (open) {
+        setOverviewPreference(overviewFits && activeId === null ? 'auto' : 'open');
+      } else {
+        setOverviewPreference(overviewFits && activeId === null ? 'closed' : 'auto');
+      }
+    },
+    [overviewFits, activeId],
+  );
+
+  // Shrinking out of the clear-gutter breakpoint (e.g. entering split-screen) or into narrow mode
+  // collapses a manually opened Overview so it never lands on top of the transcript.
+  const prevOverviewFits = useRef(overviewFits);
+  useEffect(() => {
+    const shrunkOutOfGutter = prevOverviewFits.current && !overviewFits;
+    prevOverviewFits.current = overviewFits;
+    if (shrunkOutOfGutter || narrow) {
+      setOverviewPreference((current) => (current === 'open' ? 'auto' : current));
+    }
+  }, [overviewFits, narrow]);
+
+  // Opening a spawn closes the Overview: in overlay mode the sheet covers it; in inline mode the
+  // sidebar takes the right edge the popover sits on.
   const openSpawn = useCallback((spawnId: string) => {
     setActiveId(spawnId);
-    setOverviewOpen(false);
+    setOverviewPreference((current) => (current === 'open' ? 'auto' : current));
   }, []);
   const closeSpawn = useCallback(() => setActiveId(null), []);
 
@@ -171,8 +153,17 @@ export function useGuiActivity({
         : null;
   const plan = reviewing ? planInteraction.plan : readingApproved ? approvedPlan : null;
 
+  const canInterrupt =
+    chatSession !== null &&
+    chatSession.busy &&
+    chatSession.capabilities.supportsInterrupt &&
+    chatSession.activeInteraction === null;
+  const overviewBlocksInterrupt = overviewOpen && !overviewFits;
+
   // Escape-to-dismiss for local overlays (sidebar, then Overview) belongs to this component
-  // (ADR 0003); interrupting a busy turn is an app shortcut in `lib/shortcuts/keymap.ts`.
+  // (ADR 0003); interrupting a busy turn is an app shortcut in `lib/shortcuts/keymap.ts`. When
+  // Overview sits open by default in the right gutter (`overviewFits`), Escape interrupts a busy
+  // turn directly instead of hiding the margin panel first.
   useEffect(() => {
     if (!focused || (activeId === null && !overviewOpen)) return;
     const onKey = (event: KeyboardEvent) => {
@@ -180,26 +171,21 @@ export function useGuiActivity({
       if (activeId !== null) {
         setActiveId(null);
         event.preventDefault();
-      } else if (overviewOpen) {
+      } else if (overviewOpen && (!overviewFits || !canInterrupt)) {
         setOverviewOpen(false);
         event.preventDefault();
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [focused, activeId, overviewOpen, registry]);
+  }, [focused, activeId, overviewOpen, overviewFits, canInterrupt, setOverviewOpen, registry]);
 
-  const canInterrupt =
-    chatSession !== null &&
-    chatSession.busy &&
-    chatSession.capabilities.supportsInterrupt &&
-    chatSession.activeInteraction === null;
   useShortcut('interrupt-active-chat', {
     enabled: (event) =>
       focused &&
       canInterrupt &&
       activeId === null &&
-      !overviewOpen &&
+      !overviewBlocksInterrupt &&
       paneFocusAllowed(registry) &&
       (!isEditableEventTarget(event.target) || event.target === composerIn(paneRef.current)),
     run: () => onInterrupt(),

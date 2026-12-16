@@ -36,6 +36,7 @@ import {
   recommendedOptionLabel,
   type ResolvedAttachment,
   type SessionContextUsage,
+  type SpawnRecord,
 } from '../../drivers/sdk/index.js';
 import type { ClaudeTaskTracker } from './tasks.js';
 import type { TrackedToolCallMeta } from './transcript.js';
@@ -403,6 +404,7 @@ const graceDelay = '1 second';
 
 export interface RunTrackerHooks {
   readonly onFrame?: (frame: SDKMessage) => Effect.Effect<readonly LiveSdkSourceEvent[]>;
+  readonly onSpawn?: (spawn: SpawnRecord) => void;
   readonly toolMeta?: Map<string, TrackedToolCallMeta>;
   readonly tasks?: ClaudeTaskTracker;
   readonly wasInterrupted?: () => boolean;
@@ -456,6 +458,9 @@ export const runTracker = (
               case 'Fault':
                 return yield* Queue.fail(events, output.fault);
               default:
+                if (output._tag === 'SpawnUpserted' && hooks?.onSpawn) {
+                  hooks.onSpawn(output.spawn);
+                }
                 yield* Queue.offer(events, output);
             }
           }

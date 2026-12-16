@@ -42,6 +42,7 @@ import {
   type SweepTracker,
 } from './gui/live-sweep.js';
 import { OverviewPopover } from './gui/OverviewPopover.js';
+import { clampInlineSidebarWidth, guiPaneLayout } from './gui/pane-layout.js';
 import { PlanReader } from './gui/PlanReader.js';
 import { PlanStrip } from './gui/PlanStrip.js';
 import { ResumeSessionPopover } from './gui/ResumeSessionPopover.js';
@@ -60,9 +61,6 @@ export type GuiAgentSession = AgentSessionMetadata & {
   readonly interaction: Extract<AgentSessionMetadata['interaction'], { readonly mode: 'gui' }>;
 };
 
-/** At or below this width the pane takes its narrow layout (stacked composer and sidebar sheet). */
-const narrowPaneWidth = 540;
-
 function useLiveSweep(agentSessionId: number, chat: ChatState): number {
   const session = chat.session;
   const count = useMemo(() => toolStarts(chat), [chat]);
@@ -79,18 +77,24 @@ function useLiveSweep(agentSessionId: number, chat: ChatState): number {
   return next.sweep;
 }
 
-function useNarrow(element: React.RefObject<HTMLElement | null>): boolean {
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
+function usePaneWidth(element: React.RefObject<HTMLElement | null>): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
     const node = element.current;
-    if (!node || typeof ResizeObserver === 'undefined') return;
+    if (!node) return;
+    const update = (next: number) => {
+      const rounded = Math.round(next);
+      setWidth((current) => (current === rounded ? current : rounded));
+    };
+    update(node.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setNarrow(entry.contentRect.width <= narrowPaneWidth);
+      if (entry) update(entry.contentRect.width);
     });
     observer.observe(node);
     return () => observer.disconnect();
   }, [element]);
-  return narrow;
+  return width;
 }
 
 /** Keeps the transcript pinned to the bottom while new content arrives, unless the user scrolled up. */
@@ -222,7 +226,8 @@ export function GuiController({
     fault: interaction.fault,
   });
   const splitRef = useRef<HTMLDivElement>(null);
-  const narrow = useNarrow(splitRef);
+  const paneWidth = usePaneWidth(splitRef);
+  const layout = guiPaneLayout(paneWidth);
   const { scroll, onScroll } = useStickToBottom(session.chat.revision, session.outbox.length);
   const sweep = useLiveSweep(agentSession.id, session.chat);
   const [screenError, setScreenError] = useState<string | null>(null);
@@ -252,10 +257,10 @@ export function GuiController({
     session.respond,
   );
   const activity = useGuiActivity({
-    agentSessionId: agentSession.id,
     answer,
     chatSession,
-    narrow,
+    narrow: layout.narrow,
+    overviewFits: layout.overviewFits,
     focused,
     paneRef: shellRef,
     onInterrupt: session.interrupt,
@@ -263,6 +268,7 @@ export function GuiController({
   const focusShell = usePaneClickFocus(shellRef, { skip: activity.reader.open });
   usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
   const sidebar = useSidebarResize(splitRef);
+  const sidebarWidth = clampInlineSidebarWidth(sidebar.width, paneWidth);
   // A snapshot must land before the chat draws; until then, a quiet screen of the right kind.
   const shown: GuiPaneScreenKind | 'blank' | null =
     screen === null && chatSession === null ? 'blank' : screen;
@@ -339,7 +345,8 @@ export function GuiController({
 
   const rootData = {
     'data-verbosity': verbosity,
-    'data-narrow': narrow ? 'true' : 'false',
+    'data-narrow': layout.narrow ? 'true' : 'false',
+    'data-side-overlay': layout.sidebarOverlay ? 'true' : 'false',
     'data-state': attention === 'working' || attention === 'waiting' ? attention : 'idle',
   } as const;
 
@@ -415,6 +422,7 @@ export function GuiController({
                   open={activity.overviewOpen}
                   spawns={chatSession.spawns}
                   activeId={activity.activeSpawn?.id ?? null}
+                  models={chatSession.capabilities.models}
                   onToggle={activity.setOverviewOpen}
                   onOpenSpawn={activity.openSpawn}
                 />
@@ -439,6 +447,7 @@ export function GuiController({
                         <SpawnRow
                           spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}
                           selected={activity.activeSpawn?.id === spawnId}
+                          models={chatSession.capabilities.models}
                           onOpen={activity.openSpawn}
                         />
                       )}
@@ -560,7 +569,7 @@ export function GuiController({
               session={chatSession}
               harness={agentSession.harness}
               harnessName={harnessName}
-              width={sidebar.width}
+              width={sidebarWidth}
               resize={sidebar.handlers}
               onClose={activity.closeSpawn}
               messageSpawn={session.messageSpawn}

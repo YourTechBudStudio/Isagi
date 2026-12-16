@@ -95,7 +95,7 @@ export const attachmentRefSchema = Schema.Struct({
 });
 
 export const promptDeliveryModeSchema = Schema.Literals(['send', 'steer', 'queue']);
-export const toolCategorySchema = Schema.Literals(['explore', 'write', 'cmd']);
+export const toolCategorySchema = Schema.Literals(['explore', 'skill', 'write', 'cmd']);
 
 export const toolResultDetailSchema = Schema.Union([
   Schema.Struct({
@@ -274,6 +274,9 @@ export const spawnRecordSchema = Schema.Struct({
   canStop: Schema.Boolean,
   outputTail: Schema.optional(Schema.String),
   artifactPath: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.NullOr(Schema.String)),
+  effort: Schema.optional(Schema.NullOr(Schema.String)),
+  prompt: Schema.optional(Schema.NullOr(Schema.String)),
   entries: Schema.optional(Schema.Array(liveSdkEntrySchema)),
   workflow: Schema.optional(dynamicWorkflowStateSchema),
 });
@@ -420,6 +423,7 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   sessionCostUsd: Schema.NullOr(Schema.Number),
   cacheHitRate: Schema.NullOr(Schema.Number),
   thinkingStartedAt: Schema.NullOr(Schema.Number),
+  threadThinkingStartedAt: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   approvedPlan: Schema.NullOr(approvedPlanSchema),
   markers: Schema.Array(transcriptMarkerSchema),
 });

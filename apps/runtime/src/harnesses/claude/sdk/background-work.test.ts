@@ -245,3 +245,159 @@ describe('Claude background shells', () => {
     assert.equal(h.spawns.get('toolu_sub_1')?.status, 'completed');
   });
 });
+
+describe('Claude sub-agent metadata enrichment and lifecycle', () => {
+  test('task_started preserves classified metadata and fills missing subtitle/prompt', () => {
+    const work = new ClaudeBackgroundWork();
+    work.register({
+      id: 'toolu_agent_1',
+      kind: 'subagent',
+      title: 'Audit auth',
+      subtitle: 'Explore',
+      model: 'haiku',
+      prompt: 'Inspect auth handlers',
+      status: 'running',
+      parentToolUseId: null,
+      startedAt: 100,
+      endedAt: null,
+      canReply: false,
+      canStop: true,
+      entries: [],
+    });
+
+    const events = work.onFrame(
+      frame({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'task_1',
+        tool_use_id: 'toolu_agent_1',
+        task_type: 'local_agent',
+        subagent_type: 'Other',
+        description: 'Overwritten description',
+        prompt: 'Overwritten prompt',
+        is_backgrounded: true,
+      }),
+      () => null,
+      200,
+    );
+
+    assert.deepEqual(events, []);
+    assert.equal(work.taskIdForSpawn('toolu_agent_1'), 'task_1');
+  });
+
+  test('task_started arriving before register merges cleanly without losing taskId or classified fields', () => {
+    const work = new ClaudeBackgroundWork();
+    const started = work.onFrame(
+      frame({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'task_early',
+        tool_use_id: 'toolu_early',
+        task_type: 'local_agent',
+        subagent_type: 'Explore',
+        description: 'Early task',
+        prompt: 'Find routes',
+        is_backgrounded: true,
+      }),
+      () => null,
+      100,
+    );
+    assert.equal(started.length, 1);
+    const earlySpawn = started[0]?._tag === 'SpawnUpserted' ? started[0].spawn : undefined;
+    assert.equal(earlySpawn?.subtitle, 'Explore');
+    assert.equal(earlySpawn?.prompt, 'Find routes');
+    assert.equal(earlySpawn?.effort, undefined);
+
+    work.register({
+      id: 'toolu_early',
+      kind: 'subagent',
+      title: 'Classified title',
+      subtitle: null,
+      model: 'haiku',
+      status: 'running',
+      parentToolUseId: null,
+      startedAt: 90,
+      endedAt: null,
+      canReply: false,
+      canStop: true,
+      entries: [],
+    });
+
+    assert.equal(work.taskIdForSpawn('toolu_early'), 'task_early');
+    const completed = work.onFrame(
+      notification('task_early', { status: 'completed' }),
+      () => null,
+      500,
+    );
+    assert.equal(completed.length, 1);
+    const finalSpawn = completed[0]?._tag === 'SpawnUpserted' ? completed[0].spawn : undefined;
+    assert.equal(finalSpawn?.title, 'Classified title');
+    assert.equal(finalSpawn?.subtitle, 'Explore');
+    assert.equal(finalSpawn?.prompt, 'Find routes');
+    assert.equal(finalSpawn?.model, 'haiku');
+    assert.equal(finalSpawn?.effort, undefined);
+    assert.equal(finalSpawn?.status, 'completed');
+  });
+
+  test('upgrades subagent model from tool_use_result.resolvedModel and child assistant message.model', () => {
+    const h = harness();
+    h.intercepted({
+      ...spawnOf('agent_m', 'subagent'),
+      model: 'haiku',
+    });
+
+    const asyncEvents = h.frame(
+      userResult([toolResult('agent_m', 'Async agent launched successfully.\nagentId: sub_m')], {
+        status: 'async_launched',
+        isAsync: true,
+        resolvedModel: 'claude-haiku-4-5-20251001',
+        prompt: 'Check tests',
+      }),
+    );
+    assert.equal(asyncEvents.length, 1);
+    assert.equal(h.spawns.get('agent_m')?.status, 'running');
+    assert.equal(h.spawns.get('agent_m')?.model, 'claude-haiku-4-5-20251001');
+    assert.equal(h.spawns.get('agent_m')?.prompt, 'Check tests');
+
+    // Child assistant frame with a different model updates the spawn model too.
+    const childEvents = h.frame(
+      frame({
+        type: 'assistant',
+        parent_tool_use_id: 'agent_m',
+        message: {
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: 'Working...' }],
+        },
+      }),
+    );
+    assert.equal(childEvents.length, 1);
+    assert.equal(h.spawns.get('agent_m')?.model, 'claude-sonnet-4-6');
+  });
+
+  test('foreground Agent settles to completed or failed on non-async tool_result', () => {
+    const h = harness();
+    h.intercepted(spawnOf('fg_ok', 'subagent'));
+    h.intercepted(spawnOf('fg_err', 'subagent'));
+
+    const okEvents = h.frame(
+      userResult([toolResult('fg_ok', 'Done reading.')], {
+        status: 'completed',
+        resolvedModel: 'claude-sonnet-4-6',
+      }),
+    );
+    assert.equal(okEvents.length, 1);
+    assert.equal(h.spawns.get('fg_ok')?.status, 'completed');
+    assert.equal(h.spawns.get('fg_ok')?.endedAt, 1_000);
+    assert.equal(h.spawns.get('fg_ok')?.model, 'claude-sonnet-4-6');
+
+    const errEvents = h.frame(
+      userResult([toolResult('fg_err', 'Subagent crashed', true)], {
+        status: 'error',
+      }),
+    );
+    assert.equal(errEvents.length, 1);
+    assert.equal(h.spawns.get('fg_err')?.status, 'failed');
+    assert.equal(h.spawns.get('fg_err')?.endedAt, 1_000);
+  });
+});

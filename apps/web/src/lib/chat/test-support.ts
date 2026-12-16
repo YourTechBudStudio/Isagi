@@ -3,6 +3,7 @@ import type {
   HarnessCapabilitiesWire,
   LiveSdkEntryWire,
   LiveSdkSnapshotWire,
+  ToolCategoryWire,
 } from '@isagi/shared/contracts';
 
 import type { KeptStorage } from './persisted.js';
@@ -89,7 +90,7 @@ export const text = (value: string, parentToolUseId: string | null = null): Live
 
 export const toolCall = (
   toolUseId: string,
-  category: 'explore' | 'write' | 'cmd' = 'explore',
+  category: ToolCategoryWire = 'explore',
   startedAt = 1_000,
 ): LiveSdkEntryWire => ({
   _tag: 'toolCall',

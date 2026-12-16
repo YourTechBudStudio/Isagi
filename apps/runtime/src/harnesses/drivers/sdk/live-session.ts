@@ -144,6 +144,7 @@ interface LiveSessionState {
   sessionCostUsd: number | null;
   cacheHitRate: number | null;
   thinkingStartedAt: number | null;
+  threadThinkingStartedAt: Record<string, number>;
   approvedPlan: ApprovedPlan | null;
   markers: TranscriptMarker[];
   nextMarkerSeq: number;
@@ -359,6 +360,7 @@ export const makeLiveSdkSession = (
       sessionCostUsd: null,
       cacheHitRate: null,
       thinkingStartedAt: null,
+      threadThinkingStartedAt: {},
       approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
       markers: [...restoredMarks.markers],
       nextMarkerSeq: restoredMarks.markers.length,
@@ -399,6 +401,7 @@ export const makeLiveSdkSession = (
       sessionCostUsd: state.sessionCostUsd,
       cacheHitRate: state.cacheHitRate,
       thinkingStartedAt: state.thinkingStartedAt,
+      threadThinkingStartedAt: { ...state.threadThinkingStartedAt },
       approvedPlan: state.approvedPlan,
       markers: [...state.markers],
     });
@@ -834,19 +837,31 @@ export const makeLiveSdkSession = (
               case 'Entry': {
                 const entry = event.entry;
                 state.busy = true;
-                if (entry._tag === 'thinking' && entry.parentToolUseId === null) {
-                  if (state.thinkingStartedAt === null) {
-                    state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                if (entry._tag === 'thinking') {
+                  if (entry.parentToolUseId === null) {
+                    if (state.thinkingStartedAt === null) {
+                      state.thinkingStartedAt = entry.startedAt ?? Date.now();
+                    }
+                  } else if (state.threadThinkingStartedAt[entry.parentToolUseId] === undefined) {
+                    state.threadThinkingStartedAt = {
+                      ...state.threadThinkingStartedAt,
+                      [entry.parentToolUseId]: entry.startedAt ?? Date.now(),
+                    };
                   }
                 } else if (
-                  entry.parentToolUseId === null &&
-                  (entry._tag === 'text' ||
-                    entry._tag === 'toolCall' ||
-                    entry._tag === 'toolResult' ||
-                    entry._tag === 'checklist' ||
-                    entry._tag === 'turnEnd')
+                  entry._tag === 'text' ||
+                  entry._tag === 'toolCall' ||
+                  entry._tag === 'toolResult' ||
+                  entry._tag === 'checklist' ||
+                  entry._tag === 'turnEnd'
                 ) {
-                  state.thinkingStartedAt = null;
+                  if (entry.parentToolUseId === null) {
+                    state.thinkingStartedAt = null;
+                  } else if (state.threadThinkingStartedAt[entry.parentToolUseId] !== undefined) {
+                    const next = { ...state.threadThinkingStartedAt };
+                    delete next[entry.parentToolUseId];
+                    state.threadThinkingStartedAt = next;
+                  }
                 }
                 if (entry._tag === 'turnEnd' && entry.parentToolUseId === null) {
                   state.lastOutcome = entry.outcome;
@@ -860,6 +875,10 @@ export const makeLiveSdkSession = (
               case 'TextDelta':
                 if (event.parentToolUseId === null) {
                   state.thinkingStartedAt = null;
+                } else if (state.threadThinkingStartedAt[event.parentToolUseId] !== undefined) {
+                  const next = { ...state.threadThinkingStartedAt };
+                  delete next[event.parentToolUseId];
+                  state.threadThinkingStartedAt = next;
                 }
                 break;
               case 'Consumed':
@@ -881,6 +900,24 @@ export const makeLiveSdkSession = (
                   ];
                 } else {
                   state.spawns = [...state.spawns, event.spawn];
+                }
+                if (event.spawn.status !== 'running') {
+                  const keysToClear = new Set<string>([event.spawn.id]);
+                  if (event.spawn.toolUseId !== undefined) keysToClear.add(event.spawn.toolUseId);
+                  for (const entry of state.history) {
+                    if (entry._tag === 'toolCall' && entry.spawnId === event.spawn.id) {
+                      keysToClear.add(entry.toolUseId);
+                    }
+                  }
+                  let changed = false;
+                  const next = { ...state.threadThinkingStartedAt };
+                  for (const key of keysToClear) {
+                    if (next[key] !== undefined) {
+                      delete next[key];
+                      changed = true;
+                    }
+                  }
+                  if (changed) state.threadThinkingStartedAt = next;
                 }
                 break;
               }
@@ -983,6 +1020,7 @@ export const makeLiveSdkSession = (
           state.busy = false;
           state.backgroundTasks = 0;
           state.thinkingStartedAt = null;
+          state.threadThinkingStartedAt = {};
           state.lastError = { code: fault.reason, diagnostic: fault.reason };
           const faultFrame: LiveSdkEvent = {
             _tag: 'SessionFaulted',

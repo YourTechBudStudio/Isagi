@@ -640,7 +640,21 @@ test('resume: seeded childSteps pairs a late GENERIC result with a tool call lef
   const resumed = initialTurnState({
     rootSessionId: root,
     announced: new Set([childA]),
-    childSteps: new Map([[childA, { waiting: [`${childA}:5:0`] }]]),
+    childSteps: new Map([
+      [
+        childA,
+        {
+          waiting: [
+            {
+              toolUseId: `${childA}:5:0`,
+              name: 'run_command',
+              category: 'cmd',
+              rawInput: { CommandLine: 'pnpm test' },
+            },
+          ],
+        },
+      ],
+    ]),
     settled: true,
   });
   const late = drive(
@@ -775,4 +789,123 @@ test('a backgrounded execute command promotes to a shell spawn and settles with 
   assert.equal(stoppedUpsert?._tag, 'SpawnUpserted');
   assert.equal(stoppedUpsert.spawn.status, 'stopped');
   assert.notEqual(stoppedUpsert.spawn.endedAt, null);
+});
+
+test('async invoke_subagent stays running after ACP completed, enriches model/effort from transcript, and settles from brain/', () => {
+  const childStepWithModel = parseAgyTranscriptLine(
+    JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      model: 'gemini-4-neon-medium',
+      content: 'Working on it.',
+    }),
+  )!;
+  const initial = initialTurnState({
+    rootSessionId: root,
+    parentSettings: { model: 'gemini-4-neon', effort: 'high' },
+  });
+  const { outputs } = drive(
+    [
+      sent('m'),
+      call('call_A', {
+        name: 'invoke_subagent',
+        rawInput: {
+          TypeName: 'research',
+          Role: 'Codebase Researcher',
+          Model: 'inherit',
+          Prompt: 'Inspect files',
+        },
+      }),
+      // ACP completes invoke_subagent immediately when the async subagent launches: must NOT settle the spawn.
+      callDone('call_A', { rawOutput: { conversationId: childA } }),
+      // Brain watcher sees it still running.
+      subagents([subagent({ finished: false })]),
+      // Child writes a PLANNER_RESPONSE with authoritative model+effort.
+      {
+        _tag: 'Brain',
+        event: {
+          _tag: 'SubagentSteps',
+          subagent: subagent({ finished: false }),
+          steps: [childStepWithModel],
+          rebased: false,
+        },
+      },
+      // Brain watcher reports child finished.
+      subagents([subagent({ finished: true })]),
+      // Parent wakes child with follow-up send_message -> transitions back to running.
+      subagents([subagent({ finished: false })]),
+      // Child killed -> transitions to stopped.
+      subagents([subagent({ state: 'SUBAGENT_STATE_KILLED', finished: true })]),
+    ],
+    initial,
+  );
+  const upserts = outputs
+    .filter(
+      (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> =>
+        ev._tag === 'SpawnUpserted' && ev.spawn.id === 'call_A',
+    )
+    .map((ev) => ({
+      status: ev.spawn.status,
+      model: ev.spawn.model,
+      effort: ev.spawn.effort ?? null,
+      prompt: ev.spawn.prompt,
+      ended: ev.spawn.endedAt !== null,
+    }));
+  assert.deepEqual(upserts, [
+    // Initial spawn inherits parent model/effort.
+    {
+      status: 'running',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      prompt: 'Inspect files',
+      ended: false,
+    },
+    // Enriched from PLANNER_RESPONSE.model.
+    {
+      status: 'running',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      prompt: 'Inspect files',
+      ended: false,
+    },
+    // Completed via brain/.
+    {
+      status: 'completed',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      prompt: 'Inspect files',
+      ended: true,
+    },
+    // Re-woken by follow-up send_message.
+    {
+      status: 'running',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      prompt: 'Inspect files',
+      ended: false,
+    },
+    // Killed -> stopped.
+    {
+      status: 'stopped',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      prompt: 'Inspect files',
+      ended: true,
+    },
+  ]);
+
+  // ACP status === 'failed' still settles immediately.
+  const failed = drive([
+    sent('m2'),
+    call('call_fail', { name: 'invoke_subagent', rawInput: { Role: 'Bad' } }),
+    callDone('call_fail', { status: 'failed' }),
+  ]);
+  const failUpserts = failed.outputs
+    .filter(
+      (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> =>
+        ev._tag === 'SpawnUpserted' && ev.spawn.id === 'call_fail',
+    )
+    .map((ev) => ev.spawn.status);
+  assert.deepEqual(failUpserts, ['running', 'failed']);
 });

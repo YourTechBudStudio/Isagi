@@ -41,6 +41,8 @@ export interface AgyAgentMessage {
   readonly sender: string | null;
   readonly recipient: string | null;
   readonly priority: string | null;
+  /** Epoch ms of the message's `timestamp`, or null when absent or unparseable. */
+  readonly timestamp: number | null;
   /** The tool call that sent the message, when a tool did. */
   readonly toolCall: { readonly id: string; readonly name: string | null } | null;
 }
@@ -50,11 +52,14 @@ export function parseAgentMessage(raw: string): AgyAgentMessage | null {
   const record = parseJsonObject(raw);
   if (record === null || typeof record.id !== 'string') return null;
   const call = objectOf(objectOf(objectOf(record.sourceMetadata).tool).toolCall);
+  const parsedTimestamp =
+    typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : Number.NaN;
   return {
     id: record.id,
     sender: stringOrNull(record.sender),
     recipient: stringOrNull(record.recipient),
     priority: stringOrNull(record.priority),
+    timestamp: Number.isNaN(parsedTimestamp) ? null : parsedTimestamp,
     toolCall: typeof call.id === 'string' ? { id: call.id, name: stringOrNull(call.name) } : null,
   };
 }
@@ -77,6 +82,46 @@ export function spawningToolCallId(
   const spawn =
     fromParent.find((message) => spawningTools.has(message.toolCall?.name ?? '')) ?? fromParent[0];
   return spawn?.toolCall?.id ?? null;
+}
+
+function latestMessageTimestamp(messages: readonly AgyAgentMessage[]): number | null {
+  let latest: number | null = null;
+  for (const message of messages) {
+    if (message.timestamp !== null && (latest === null || message.timestamp > latest)) {
+      latest = message.timestamp;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Whether `childConversationId` has answered its parent's latest message.
+ * - Never reported back (`replies.length === 0`): unfinished (`false`).
+ * - Reported back, and a newer parent dispatch arrived (`latestDispatch > latestReply`):
+ *   unfinished (`false`) UNLESS the child already produced a terminal step (`latestChildTerminalStepAt >= latestDispatch`,
+ *   e.g. after a closing ack that needs no reply).
+ * - Otherwise (including when timestamps are absent after at least one reply): finished (`true`).
+ */
+export function hasSubagentReportedBack(
+  parentInbox: readonly AgyAgentMessage[],
+  childInbox: readonly AgyAgentMessage[],
+  parentConversationId: string,
+  childConversationId: string,
+  latestChildTerminalStepAt: number | null = null,
+): boolean {
+  const replies = parentInbox.filter((message) => message.sender === childConversationId);
+  if (replies.length === 0) return false;
+  const dispatches = childInbox.filter((message) => message.sender === parentConversationId);
+  if (dispatches.length === 0) return true;
+  const latestReply = latestMessageTimestamp(replies);
+  const latestDispatch = latestMessageTimestamp(dispatches);
+  if (latestReply !== null && latestDispatch !== null && latestDispatch > latestReply) {
+    if (latestChildTerminalStepAt !== null && latestChildTerminalStepAt >= latestDispatch) {
+      return true;
+    }
+    return false;
+  }
+  return true;
 }
 
 /** `priority=MESSAGE_PRIORITY_*` markers in a `SYSTEM_MESSAGE` step's `[Message]` headers. */
