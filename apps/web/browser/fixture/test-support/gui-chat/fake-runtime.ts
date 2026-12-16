@@ -61,6 +61,9 @@ export interface GuiChatControls {
   /** Holds interaction answers unanswered (still recorded) until `releaseResponds`. */
   readonly holdResponds: () => void;
   readonly releaseResponds: () => void;
+  /** Holds `PATCH .../gui/settings` unanswered (still recorded) until `releaseSettings`. */
+  readonly holdSettings: () => void;
+  readonly releaseSettings: () => void;
   readonly requests: () => readonly RecordedRequest[];
   readonly unmatched: () => readonly string[];
 }
@@ -96,6 +99,7 @@ export function installFakeRuntime(): GuiChatControls {
   };
   if (params.get('quotas') === 'hold') holdQuotas();
   let respondGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+  let settingsGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
   const streams = new Set<Stream>();
   const requests: RecordedRequest[] = [];
   const unmatched: string[] = [];
@@ -134,6 +138,19 @@ export function installFakeRuntime(): GuiChatControls {
     releaseResponds: () => {
       const gate = respondGate;
       respondGate = null;
+      gate?.release();
+    },
+    holdSettings: () => {
+      if (settingsGate !== null) return;
+      let release = () => undefined as void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      settingsGate = { promise, release };
+    },
+    releaseSettings: () => {
+      const gate = settingsGate;
+      settingsGate = null;
       gate?.release();
     },
     releaseQuotas: () => {
@@ -293,6 +310,7 @@ export function installFakeRuntime(): GuiChatControls {
       return answer(decodeURIComponent(respond[1]!), body as InteractionResponseWire);
     }
     if (method === 'PATCH' && path === `${gui}/settings`) {
+      await settingsGate?.promise;
       const settings = { ...snapshot.settings, ...(body as object) };
       push({ _tag: 'SettingsChanged', settings });
       return success({ settings });

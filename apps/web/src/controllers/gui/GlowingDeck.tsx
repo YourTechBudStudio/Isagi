@@ -71,6 +71,8 @@ export interface GlowingDeckProps {
   readonly onSend: (send: ComposerSend) => void;
   readonly onInterrupt: () => void;
   readonly onLocalCommand: (command: LocalCommand) => void;
+  /** Cycles reasoning effort higher (`1`) or lower (`-1`) when the model supports multiple levels. */
+  readonly onCycleEffort?: ((delta: 1 | -1) => void) | undefined;
   readonly onAddFiles: (files: readonly File[]) => void;
   readonly onRemoveAttachment: (localId: string) => void;
   /** Bumps once per tool call the agent starts; each bump fires one sweep around the deck. */
@@ -521,6 +523,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
                     shiftKey: event.shiftKey,
                     metaKey: event.metaKey,
                     ctrlKey: event.ctrlKey,
+                    altKey: event.altKey,
+                    repeat: event.repeat,
                     isComposing: event.nativeEvent.isComposing,
                     slashOpen,
                     options,
@@ -533,6 +537,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
                     skillCount: draft.skills.length,
                     selectionStart: event.currentTarget.selectionStart,
                     selectionEnd: event.currentTarget.selectionEnd,
+                    canCycleEffort: props.onCycleEffort !== undefined && !props.replacing,
                   });
                   switch (action.type) {
                     case 'move':
@@ -557,6 +562,13 @@ export function GlowingDeck(props: GlowingDeckProps) {
                         ...current,
                         skills: current.skills.slice(0, -1),
                       }));
+                      return;
+                    case 'cycleEffort':
+                      event.preventDefault();
+                      props.onCycleEffort?.(action.delta);
+                      return;
+                    case 'consume':
+                      event.preventDefault();
                       return;
                     case 'send':
                       event.preventDefault();

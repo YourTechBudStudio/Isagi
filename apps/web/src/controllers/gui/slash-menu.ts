@@ -78,6 +78,8 @@ export type ComposerKeyAction =
   | { readonly type: 'dismiss' }
   | { readonly type: 'select'; readonly option: SlashOption }
   | { readonly type: 'removeLastSkill' }
+  | { readonly type: 'cycleEffort'; readonly delta: 1 | -1 }
+  | { readonly type: 'consume' }
   | { readonly type: 'send'; readonly queue: boolean }
   | { readonly type: 'noop' };
 
@@ -301,6 +303,8 @@ export function resolveComposerKeyAction(input: {
   readonly shiftKey: boolean;
   readonly metaKey: boolean;
   readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly repeat: boolean;
   readonly isComposing: boolean;
   readonly slashOpen: boolean;
   readonly options: readonly SlashOption[];
@@ -310,6 +314,7 @@ export function resolveComposerKeyAction(input: {
   readonly skillCount: number;
   readonly selectionStart: number | null;
   readonly selectionEnd: number | null;
+  readonly canCycleEffort: boolean;
 }): ComposerKeyAction {
   if (input.isComposing) return { type: 'noop' };
 
@@ -332,6 +337,18 @@ export function resolveComposerKeyAction(input: {
         return { type: 'select', option: chosen };
       }
     }
+  }
+
+  if (
+    input.canCycleEffort &&
+    input.shiftKey &&
+    !input.metaKey &&
+    !input.ctrlKey &&
+    !input.altKey &&
+    (input.key === 'ArrowUp' || input.key === 'ArrowDown')
+  ) {
+    if (input.repeat) return { type: 'consume' };
+    return { type: 'cycleEffort', delta: input.key === 'ArrowUp' ? 1 : -1 };
   }
 
   if (

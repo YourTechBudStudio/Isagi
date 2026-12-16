@@ -4,7 +4,7 @@ import { describe, test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { capabilities, snapshot } from '../../lib/chat/test-support.js';
-import { effortBars } from './composer-logic.js';
+import { cycleEffort, effortBars, effortScale } from './composer-logic.js';
 import { ComposerControls, type ComposerControlsProps } from './ComposerControls.js';
 
 const noop = () => undefined;
@@ -115,6 +115,40 @@ describe('ComposerControls', () => {
     assert.match(markup, /role="dialog" aria-label="Model and reasoning selector"/);
     assert.match(markup, /aria-expanded="true"/);
   });
+
+  test('model pill advertises the effort shortcut only when multiple efforts exist', () => {
+    assert.match(render(), /title="Shift\+↑ \/ Shift\+↓ in composer to cycle effort"/);
+    const singleEffort = render({
+      capabilities: capabilities({
+        models: [
+          {
+            id: 'opus',
+            displayName: 'Opus',
+            supportedEfforts: ['medium'],
+            defaultEffort: 'medium',
+            supportsImages: true,
+          },
+        ],
+      }),
+    });
+    assert.doesNotMatch(singleEffort, /Shift\+↑/);
+  });
+});
+
+test('effortScale resolves the active model, its supported efforts, and effective effort', () => {
+  const base = snapshot();
+  const resolved = effortScale(base.capabilities, base.settings);
+  assert.equal(resolved.model?.id, 'opus');
+  assert.deepEqual(resolved.efforts, ['low', 'medium', 'high']);
+  assert.equal(resolved.effort, 'medium');
+
+  const fallback = effortScale(base.capabilities, { ...base.settings, effort: null });
+  assert.equal(fallback.effort, 'medium');
+
+  const missing = effortScale(base.capabilities, { ...base.settings, model: 'unknown' });
+  assert.equal(missing.model, null);
+  assert.deepEqual(missing.efforts, []);
+  assert.equal(missing.effort, 'medium');
 });
 
 test('effortBars places an effort on the model’s own scale', () => {
@@ -136,4 +170,28 @@ test('effortBars places an effort on the model’s own scale', () => {
   assert.equal(effortBars('xhigh', fiveLevel), 'max');
 
   assert.equal(effortBars(null, []), 'medium');
+});
+
+test('cycleEffort steps higher and lower with wraparound', () => {
+  const levels = ['low', 'medium', 'high'];
+  assert.equal(cycleEffort('low', levels, 1), 'medium');
+  assert.equal(cycleEffort('medium', levels, 1), 'high');
+  assert.equal(cycleEffort('high', levels, 1), 'low');
+
+  assert.equal(cycleEffort('high', levels, -1), 'medium');
+  assert.equal(cycleEffort('medium', levels, -1), 'low');
+  assert.equal(cycleEffort('low', levels, -1), 'high');
+
+  const fourLevels = ['low', 'medium', 'high', 'max'];
+  assert.equal(cycleEffort('high', fourLevels, 1), 'max');
+  assert.equal(cycleEffort('max', fourLevels, 1), 'low');
+  assert.equal(cycleEffort('low', fourLevels, -1), 'max');
+
+  assert.equal(cycleEffort(null, levels, 1), 'low');
+  assert.equal(cycleEffort(null, levels, -1), 'high');
+  assert.equal(cycleEffort('unknown', levels, 1), 'low');
+  assert.equal(cycleEffort('unknown', levels, -1), 'high');
+
+  assert.equal(cycleEffort('medium', ['medium'], 1), null);
+  assert.equal(cycleEffort(null, [], 1), null);
 });
