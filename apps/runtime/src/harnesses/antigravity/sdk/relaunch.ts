@@ -25,7 +25,7 @@ import type {
 import type { AcpLineTransport, AcpSpawnFailed } from './acp-process.js';
 import type { AcpServerReply, AcpServerRequest } from './acp-rpc.js';
 import { makeAcpConnection, type AcpConnection } from './acp-session.js';
-import type { AcpOpenedSession } from './acp-updates.js';
+import type { AcpInitializeResult, AcpOpenedSession } from './acp-updates.js';
 import { antigravityNativeMode } from './approval-modes.js';
 
 export interface AntigravityConnectionManagerDeps {
@@ -49,6 +49,7 @@ export interface AntigravityConnectionManagerDeps {
     readonly heldApprovalMode: ApprovalModeId;
     readonly settings: SessionSettings;
   }) => void;
+  readonly onInitialized?: ((result: AcpInitializeResult) => Effect.Effect<void>) | undefined;
   readonly onConnectionAttached: (conn: AcpConnection) => Effect.Effect<void>;
   readonly onFatalDisconnect: (fault: ToolFault) => Effect.Effect<void>;
 }
@@ -116,8 +117,8 @@ export const makeAntigravityConnectionManager = (
               const conn = yield* makeAcpConnection(transport, {
                 onServerRequest: deps.onServerRequest,
               });
-              yield* conn.initialize();
-              return conn;
+              const init = yield* conn.initialize();
+              return { conn, init };
             }).pipe(
               Scope.provide(scope),
               Effect.mapError(() => new ToolFault({ reason: 'AntigravityStartup' })),
@@ -134,11 +135,14 @@ export const makeAntigravityConnectionManager = (
 
           connScope = scope;
           bypassLaunched = bypass;
-          if (publishImmediately) {
-            connection = result.success;
-            yield* deps.onConnectionAttached(result.success);
+          if (deps.onInitialized !== undefined) {
+            yield* deps.onInitialized(result.success.init);
           }
-          return { conn: result.success, scope };
+          if (publishImmediately) {
+            connection = result.success.conn;
+            yield* deps.onConnectionAttached(result.success.conn);
+          }
+          return { conn: result.success.conn, scope };
         }),
       );
 

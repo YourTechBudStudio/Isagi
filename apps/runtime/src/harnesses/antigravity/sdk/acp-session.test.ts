@@ -77,7 +77,7 @@ test('initialize sends protocol version 1 without client fs or terminal and read
         agentName: 'Antigravity ACP Server',
         agentVersion: '1.5.24',
         loadSession: true,
-        sessionCapabilities: { list: true, resume: true, close: true },
+        sessionCapabilities: { list: true, resume: true, close: true, fork: false },
         authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
       });
       assert.deepEqual(peer.requests()[0]?.params, {
@@ -105,7 +105,12 @@ test('initialize tolerates a v2 version with snake-case-only capabilities and mi
       const result = yield* (yield* connect(peer)).initialize();
       assert.equal(result.protocolVersion, 2);
       assert.equal(result.loadSession, true);
-      assert.deepEqual(result.sessionCapabilities, { list: true, resume: false, close: false });
+      assert.deepEqual(result.sessionCapabilities, {
+        list: true,
+        resume: false,
+        close: false,
+        fork: false,
+      });
       assert.equal(result.agentName, null);
       assert.deepEqual(result.authMethods, []);
     }),

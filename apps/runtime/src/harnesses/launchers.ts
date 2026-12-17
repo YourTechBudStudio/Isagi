@@ -38,7 +38,11 @@ import { harnessEnvForProcess } from './env.js';
 import { LastUsedHarnessSettings } from './last-used-settings.js';
 import { AgentSessionArtifacts } from './ledger.js';
 import { nativeValue } from './native-ref.js';
-import { createSdkEventRecorder, recordSdkConversationReset } from './observation/sdk-recorder.js';
+import {
+  createSdkEventRecorder,
+  recordSdkConversationReset,
+  recordSdkSessionReplaced,
+} from './observation/sdk-recorder.js';
 import {
   listResumableSessionsWithDriver,
   prepareResumeWithDriver,
@@ -148,6 +152,15 @@ const make = Effect.gen(function* () {
             now,
             publish: events.publish,
           }).pipe(Effect.mapError(() => new ToolFault({ reason: 'RewindResetRecordFailed' }))),
+        onSessionReplaced: (sessionId) =>
+          recordSdkSessionReplaced({
+            agentSessionId: input.session.id,
+            sdkExecutionId: input.executionId,
+            recordPath: folder.sdkEventsPath,
+            now,
+            publish: events.publish,
+            sessionId,
+          }).pipe(Effect.mapError(() => new ToolFault({ reason: 'RewindSessionRecordFailed' }))),
       });
       if (input.resume._tag === 'Resume' && input.resume.origin === 'user_switch') {
         yield* recorder.recordResumedSession(nativeValue(input.resume.native));

@@ -103,6 +103,12 @@ export interface AcpConnection {
     readonly sessionId: string;
     readonly cwd: string;
   }) => Effect.Effect<AcpOpenedSession, AcpSessionNotFound | AcpRpcError>;
+  /** Branches a session after the turn containing `messageId` into a new active session. */
+  readonly forkSession: (input: {
+    readonly sessionId: string;
+    readonly cwd: string;
+    readonly messageId: string;
+  }) => Effect.Effect<AcpOpenedSession, AcpSessionNotFound | AcpUnexpectedResponse | AcpRpcError>;
   readonly setMode: (
     session: AcpOpenedSession,
     modeId: string,
@@ -287,6 +293,26 @@ export const makeAcpConnection = (
               const decoded = decodeOpenedSession(value, input.sessionId);
               return decoded ?? { sessionId: input.sessionId, modes: decodeModes(value) };
             }),
+          ),
+      forkSession: (input) =>
+        rpc
+          .request('session/fork', {
+            sessionId: input.sessionId,
+            cwd: input.cwd,
+            mcpServers: [],
+            _meta: {
+              jetbrains: {
+                air: {
+                  fork: {
+                    messageId: input.messageId,
+                  },
+                },
+              },
+            },
+          })
+          .pipe(
+            notFound(input.sessionId),
+            Effect.flatMap((value) => opened('session/fork', value, null)),
           ),
       setMode: (session, modeId) => {
         const { route, available } = session.modes;

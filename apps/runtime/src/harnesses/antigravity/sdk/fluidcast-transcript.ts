@@ -620,21 +620,45 @@ function mergedToolCalls(updates: readonly AcpSessionUpdate[]): Map<string, AcpT
   return calls;
 }
 
-/** The main agent's stored transcript, as `session/load` replays it, before subagents are nested into it. */
-function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
+export interface ReplayTurnAnchor {
+  readonly promptId: string;
+  readonly lastAgentMessageId: string | null;
+}
+
+/**
+ * Single-pass replay projection producing both the main agent's stored entries and per-turn
+ * rewind anchors (`agy-replay-<n>` + last agent `messageId`) under one grouping rule.
+ */
+function replayEntriesWithAnchors(updates: readonly AcpSessionUpdate[]): {
+  readonly entries: LiveSdkEntry[];
+  readonly anchors: readonly ReplayTurnAnchor[];
+} {
   const calls = mergedToolCalls(updates);
   const entries: LiveSdkEntry[] = [];
+  const anchors: Array<{ readonly promptId: string; lastAgentMessageId: string | null }> = [];
   const shown = new Set<string>();
   const answered = new Set<string>();
+  let promptSeq = 0;
   /** The message being read: consecutive chunks of one kind are one prompt or one text. */
   const text: { kind: 'prompt' | 'text' | null; value: string } = { kind: null, value: '' };
+  /** Agent messageId observed on a non-text chunk while a prompt is still being accumulated. */
+  let pendingPromptAgentMessageId: string | null = null;
   const flush = () => {
     if (text.kind !== null && text.value.trim() !== '') {
-      entries.push(
-        text.kind === 'prompt'
-          ? { _tag: 'prompt', parentToolUseId: null, isMeta: false, text: text.value }
-          : { _tag: 'text', parentToolUseId: null, text: text.value },
-      );
+      if (text.kind === 'prompt') {
+        const promptId = `agy-replay-${++promptSeq}`;
+        entries.push({
+          _tag: 'prompt',
+          id: promptId,
+          parentToolUseId: null,
+          isMeta: false,
+          text: text.value,
+        });
+        anchors.push({ promptId, lastAgentMessageId: pendingPromptAgentMessageId });
+        pendingPromptAgentMessageId = null;
+      } else {
+        entries.push({ _tag: 'text', parentToolUseId: null, text: text.value });
+      }
     }
     text.kind = null;
     text.value = '';
@@ -643,16 +667,35 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
     switch (update.kind) {
       case 'user_message_chunk':
       case 'agent_message_chunk': {
-        if (update.text === null) break;
+        if (update.text === null) {
+          if (update.kind === 'agent_message_chunk' && update.messageId !== undefined) {
+            if (text.kind === 'prompt') {
+              pendingPromptAgentMessageId = update.messageId;
+            } else if (anchors.length > 0) {
+              anchors[anchors.length - 1]!.lastAgentMessageId = update.messageId;
+            }
+          }
+          break;
+        }
         const kind = update.kind === 'user_message_chunk' ? 'prompt' : 'text';
         if (text.kind !== kind) flush();
         text.kind = kind;
         text.value += update.text;
+        if (
+          update.kind === 'agent_message_chunk' &&
+          update.messageId !== undefined &&
+          anchors.length > 0
+        ) {
+          anchors[anchors.length - 1]!.lastAgentMessageId = update.messageId;
+        }
         break;
       }
       case 'agent_thought_chunk':
         flush();
         entries.push(thinkingMarker(null));
+        if (update.messageId !== undefined && anchors.length > 0) {
+          anchors[anchors.length - 1]!.lastAgentMessageId = update.messageId;
+        }
         break;
       case 'tool_call':
       case 'tool_call_update': {
@@ -681,7 +724,22 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
     }
   }
   flush();
-  return entries;
+  return { entries, anchors };
+}
+
+/**
+ * Extracts per-turn rewind anchors from `session/load` replay updates, sharing `replayEntries`'
+ * exact single-pass prompt grouping and stable `agy-replay-<n>` IDs.
+ */
+export function extractReplayTurnAnchors(
+  updates: readonly AcpSessionUpdate[],
+): readonly ReplayTurnAnchor[] {
+  return replayEntriesWithAnchors(updates).anchors;
+}
+
+/** The main agent's stored transcript, as `session/load` replays it, before subagents are nested into it. */
+function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
+  return replayEntriesWithAnchors(updates).entries;
 }
 
 export interface ReplaySpawnsOptions {

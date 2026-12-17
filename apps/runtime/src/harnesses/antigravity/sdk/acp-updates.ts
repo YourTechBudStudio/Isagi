@@ -16,6 +16,7 @@ export interface AcpInitializeResult {
     readonly list: boolean;
     readonly resume: boolean;
     readonly close: boolean;
+    readonly fork: boolean;
   };
   readonly authMethods: readonly { readonly id: string; readonly name: string | null }[];
 }
@@ -90,6 +91,8 @@ export type AcpSessionUpdate =
       /** The block's text when it is a text block, else null (images, resources). */
       readonly text: string | null;
       readonly content: unknown;
+      /** Step-keyed message ID attached by `agy acp` for per-turn `session/fork` anchors. */
+      readonly messageId?: string | undefined;
     }
   | { readonly kind: 'tool_call' | 'tool_call_update'; readonly toolCall: AcpToolCallFields }
   | { readonly kind: 'available_commands_update'; readonly commands: readonly AcpCommand[] }
@@ -125,6 +128,7 @@ export function decodeInitializeResult(value: unknown): AcpInitializeResult {
       list: isPresent(session.list),
       resume: isPresent(session.resume),
       close: isPresent(session.close),
+      fork: isPresent(session.fork),
     },
     authMethods,
   };
@@ -245,10 +249,14 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate {
     case 'agent_message_chunk':
     case 'agent_thought_chunk': {
       const content = recordOf(update.content);
+      const rawMessageId = update.messageId ?? update.message_id;
+      const messageId =
+        typeof rawMessageId === 'string' && rawMessageId.length > 0 ? rawMessageId : undefined;
       return {
         kind,
         text: content.type === 'text' && typeof content.text === 'string' ? content.text : null,
         content: update.content,
+        ...(messageId !== undefined ? { messageId } : {}),
       };
     }
     case 'tool_call':

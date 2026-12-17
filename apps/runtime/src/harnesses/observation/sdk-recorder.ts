@@ -158,6 +158,49 @@ export class AgentConversationResetError
   }
 }
 
+export class AgentSessionReplacedError
+  extends Data.TaggedError('AgentSessionReplacedError')<{
+    readonly agentSessionId: number;
+    readonly message: string;
+    readonly cause: unknown;
+  }>
+  implements SafeDiagnostic
+{
+  [describeSafely]() {
+    return {
+      label: `Forked session identity record failed for agent session ${this.agentSessionId}`,
+      cause: this.cause,
+    };
+  }
+}
+
+function appendSdkIdentityEvent<E>(
+  input: SdkRecorderInput,
+  event:
+    | { readonly _tag: 'ConversationReset' }
+    | { readonly _tag: 'SessionResumed'; readonly sessionId: string },
+  mapError: (cause: unknown) => E,
+): Effect.Effect<void, E> {
+  const append = input.append ?? defaultAppend;
+  return Effect.gen(function* () {
+    const receivedAt = yield* input.now;
+    const line = `${JSON.stringify({
+      schemaVersion: 1,
+      receivedAt,
+      event,
+      sdkExecutionId: input.sdkExecutionId,
+    })}\n`;
+    yield* Effect.try({
+      try: () => append(input.recordPath, line),
+      catch: mapError,
+    });
+    yield* input.publish({
+      type: 'agent_session_sdk_event_recorded',
+      agentSessionId: input.agentSessionId,
+    });
+  });
+}
+
 /**
  * Appends an explicit GUI conversation reset (`/new`, `/clear`) to `sdk-events.jsonl` and notifies
  * observation so `decideResumePlan` immediately resolves to `Fresh` and attention returns to `idle`.
@@ -165,27 +208,34 @@ export class AgentConversationResetError
 export function recordSdkConversationReset(
   input: SdkRecorderInput,
 ): Effect.Effect<void, AgentConversationResetError> {
-  const append = input.append ?? defaultAppend;
-  return Effect.gen(function* () {
-    const receivedAt = yield* input.now;
-    const line = `${JSON.stringify({
-      schemaVersion: 1,
-      receivedAt,
-      event: { _tag: 'ConversationReset' },
-      sdkExecutionId: input.sdkExecutionId,
-    })}\n`;
-    yield* Effect.try({
-      try: () => append(input.recordPath, line),
-      catch: (cause) =>
-        new AgentConversationResetError({
-          agentSessionId: input.agentSessionId,
-          message: `Could not record GUI conversation reset: ${describeOperationalCause(cause)}`,
-          cause,
-        }),
-    });
-    yield* input.publish({
-      type: 'agent_session_sdk_event_recorded',
-      agentSessionId: input.agentSessionId,
-    });
-  });
+  return appendSdkIdentityEvent(
+    input,
+    { _tag: 'ConversationReset' },
+    (cause) =>
+      new AgentConversationResetError({
+        agentSessionId: input.agentSessionId,
+        message: `Could not record GUI conversation reset: ${describeOperationalCause(cause)}`,
+        cause,
+      }),
+  );
+}
+
+/**
+ * Appends a `SessionResumed` identity event to `sdk-events.jsonl` after a fork-based rewind
+ * replaces the active native session ID, so a subsequent relaunch or restart resumes the forked
+ * conversation even before the user sends a new prompt.
+ */
+export function recordSdkSessionReplaced(
+  input: SdkRecorderInput & { readonly sessionId: string },
+): Effect.Effect<void, AgentSessionReplacedError> {
+  return appendSdkIdentityEvent(
+    input,
+    { _tag: 'SessionResumed', sessionId: input.sessionId },
+    (cause) =>
+      new AgentSessionReplacedError({
+        agentSessionId: input.agentSessionId,
+        message: `Could not record forked session identity: ${describeOperationalCause(cause)}`,
+        cause,
+      }),
+  );
 }
