@@ -7,6 +7,8 @@ import { foldObservation, initialChatState, type ChatState } from './reducer.js'
 import { prompt, snapshot, text, toolCall, toolResult } from './test-support.js';
 import {
   activeChecklist,
+  activeTurnStartedAt,
+  composerStatus,
   conveyorWindow,
   dockedChecklist,
   entryItems,
@@ -15,7 +17,6 @@ import {
   presentCategories,
   threadActivity,
   threadItems,
-  transcriptActivity,
   transcriptItems,
   type ToolRunGroupItem,
 } from './transcript.js';
@@ -106,6 +107,7 @@ describe('transcriptItems', () => {
       text: 'Here',
       streaming: true,
       createdAt: null,
+      turnDurationMs: null,
     });
     const finalized = foldObservation(streaming, {
       _tag: 'Entry',
@@ -117,6 +119,7 @@ describe('transcriptItems', () => {
       text: 'Here is the answer',
       streaming: false,
       createdAt: null,
+      turnDurationMs: null,
     });
   });
 
@@ -216,7 +219,7 @@ describe('transcriptItems', () => {
     );
   });
 
-  test('dropped tool calls from an earlier turn never stay running or hijack transcriptActivity', () => {
+  test('dropped tool calls from an earlier turn never stay running or hijack composerStatus', () => {
     const state = fold(
       snapshot({
         busy: true,
@@ -235,28 +238,26 @@ describe('transcriptItems', () => {
     assert.equal(staleGroup.runningRow, null);
     assert.equal(staleGroup.rows[0]?.status, 'unfinished');
     // Stale tool from an earlier turn never hijacks activity as `kind: 'tool'`; busy turn shows thinking.
-    assert.deepEqual(transcriptActivity(state.session!, items), {
+    assert.deepEqual(composerStatus(state.session!, items), {
       kind: 'thinking',
       since: null,
-      inferred: true,
     });
   });
 
-  test('transcriptActivity reports explicit thinking and busy in-between gaps, and hides when idle or a bottom tool is active', () => {
+  test('composerStatus reports explicit thinking, active tools, and streaming tools, and hides when idle', () => {
     const thinking = fold(
       snapshot({ busy: true, thinkingStartedAt: 42, history: [prompt('Think')] }),
     );
-    assert.deepEqual(transcriptActivity(thinking.session!, transcriptItems(thinking)), {
+    assert.deepEqual(composerStatus(thinking.session!, transcriptItems(thinking)), {
       kind: 'thinking',
       since: 42,
-      inferred: false,
     });
 
     const idleWithStaleThinking = fold(
       snapshot({ busy: false, thinkingStartedAt: 42, history: [prompt('Done')] }),
     );
     assert.equal(
-      transcriptActivity(idleWithStaleThinking.session!, transcriptItems(idleWithStaleThinking)),
+      composerStatus(idleWithStaleThinking.session!, transcriptItems(idleWithStaleThinking)),
       null,
     );
 
@@ -264,11 +265,11 @@ describe('transcriptItems', () => {
       snapshot({ busy: true, thinkingStartedAt: null, history: [prompt('Work')] }),
     );
     assert.deepEqual(
-      transcriptActivity(busyWithoutThinking.session!, transcriptItems(busyWithoutThinking)),
-      { kind: 'thinking', since: null, inferred: true },
+      composerStatus(busyWithoutThinking.session!, transcriptItems(busyWithoutThinking)),
+      { kind: 'thinking', since: null },
     );
 
-    // When a tool at the bottom of the transcript is actively running or streaming, no redundant thinking line.
+    // When a tool at the bottom of the transcript is actively running or streaming, composerStatus reports it.
     const busyRunningTool = fold(
       snapshot({
         busy: true,
@@ -276,10 +277,12 @@ describe('transcriptItems', () => {
         history: [prompt('Work'), toolCall('t1', 'cmd')],
       }),
     );
-    assert.equal(
-      transcriptActivity(busyRunningTool.session!, transcriptItems(busyRunningTool)),
-      null,
-    );
+    assert.deepEqual(composerStatus(busyRunningTool.session!, transcriptItems(busyRunningTool)), {
+      kind: 'tool',
+      summary: 'Read t1',
+      category: 'cmd',
+      since: 1000,
+    });
 
     const busyStreamingTool = fold(
       snapshot({ busy: true, thinkingStartedAt: null, history: [prompt('Work')] }),
@@ -293,7 +296,12 @@ describe('transcriptItems', () => {
       },
     );
     const streamingItems = transcriptItems(busyStreamingTool);
-    assert.equal(transcriptActivity(busyStreamingTool.session!, streamingItems), null);
+    assert.deepEqual(composerStatus(busyStreamingTool.session!, streamingItems), {
+      kind: 'tool',
+      summary: 'pnpm test',
+      category: 'cmd',
+      since: null,
+    });
     const streamingGroup = streamingItems.find(
       (item): item is ToolRunGroupItem => item.kind === 'tools',
     );
@@ -510,10 +518,9 @@ test('threadActivity derives sub-agent thinking and running tools identically to
     inferred: false,
   });
   assert.equal(threadActivity(state.session, 'sub-1', items, false), null);
-  assert.deepEqual(transcriptActivity(state.session, transcriptItems(state)), {
+  assert.deepEqual(composerStatus(state.session, transcriptItems(state)), {
     kind: 'thinking',
     since: null,
-    inferred: true,
   });
 
   // Sub-thread running tool followed by a reply (non-last tool group) surfaces tool activity,
@@ -560,7 +567,7 @@ test('threadActivity derives sub-agent thinking and running tools identically to
   assert.equal(threadActivity(idleSub.session, 'sub-1', [], false), null);
 });
 
-test('threadActivity anchors background and inferred thinking to runtime timestamps, omitting when ambiguous', () => {
+test('composerStatus anchors background and inferred thinking to runtime timestamps, ignoring queued/steered follow-ups', () => {
   const singleSpawn = fold(
     snapshot({
       busy: true,
@@ -580,40 +587,7 @@ test('threadActivity anchors background and inferred thinking to runtime timesta
       ],
     }),
   );
-  assert.equal(transcriptActivity(singleSpawn.session!, transcriptItems(singleSpawn))?.since, 2500);
-
-  const multiSpawns = fold(
-    snapshot({
-      busy: true,
-      spawns: [
-        {
-          id: 'bg-1',
-          kind: 'subagent',
-          title: 'Worker 1',
-          subtitle: null,
-          status: 'running',
-          parentToolUseId: null,
-          startedAt: 2500,
-          endedAt: null,
-          canReply: false,
-          canStop: false,
-        },
-        {
-          id: 'bg-2',
-          kind: 'shell',
-          title: 'dev',
-          subtitle: 'pnpm dev',
-          status: 'running',
-          parentToolUseId: null,
-          startedAt: 3000,
-          endedAt: null,
-          canReply: false,
-          canStop: false,
-        },
-      ],
-    }),
-  );
-  assert.equal(transcriptActivity(multiSpawns.session!, transcriptItems(multiSpawns))?.since, null);
+  assert.equal(composerStatus(singleSpawn.session!, transcriptItems(singleSpawn))?.since, 2500);
 
   const countOnlySingle = fold(
     snapshot({
@@ -623,7 +597,7 @@ test('threadActivity anchors background and inferred thinking to runtime timesta
     }),
   );
   assert.equal(
-    transcriptActivity(countOnlySingle.session!, transcriptItems(countOnlySingle))?.since,
+    composerStatus(countOnlySingle.session!, transcriptItems(countOnlySingle))?.since,
     4100,
   );
 
@@ -645,13 +619,12 @@ test('threadActivity anchors background and inferred thinking to runtime timesta
       ],
     }),
   );
-  assert.deepEqual(transcriptActivity(afterToolResult.session!, transcriptItems(afterToolResult)), {
+  assert.deepEqual(composerStatus(afterToolResult.session!, transcriptItems(afterToolResult)), {
     kind: 'thinking',
-    since: 9100,
-    inferred: true,
+    since: 1000,
   });
 
-  // Steered or queued follow-up prompts do not restart inferred thinking's elapsed anchor.
+  // Steered or queued follow-up prompts do not hijack the active turn's start timestamp.
   const withQueuedFollowUp = fold(
     snapshot({
       busy: true,
@@ -687,7 +660,132 @@ test('threadActivity anchors background and inferred thinking to runtime timesta
     }),
   );
   assert.deepEqual(
-    transcriptActivity(withQueuedFollowUp.session!, transcriptItems(withQueuedFollowUp)),
-    { kind: 'thinking', since: 9100, inferred: true },
+    composerStatus(withQueuedFollowUp.session!, transcriptItems(withQueuedFollowUp)),
+    { kind: 'thinking', since: 1000 },
   );
+});
+
+describe('composerStatus, activeTurnStartedAt, and settled turnDurationMs', () => {
+  test('activeTurnStartedAt anchors to the current turn prompt timestamp and survives refresh', () => {
+    const state = fold(
+      snapshot({
+        busy: true,
+        history: [
+          {
+            _tag: 'prompt',
+            parentToolUseId: null,
+            text: 'Earlier turn',
+            isMeta: false,
+            createdAt: 1000,
+          },
+          { _tag: 'turnEnd', parentToolUseId: null, outcome: 'success', createdAt: 2000 },
+          {
+            _tag: 'prompt',
+            parentToolUseId: null,
+            text: 'Current turn',
+            isMeta: false,
+            createdAt: 5000,
+          },
+          {
+            _tag: 'toolCall',
+            parentToolUseId: null,
+            toolUseId: 't1',
+            name: 'Read',
+            input: '{}',
+            truncated: false,
+            category: 'explore',
+            summary: 'Read a.ts',
+            startedAt: 5500,
+          },
+        ],
+      }),
+    );
+    assert.equal(activeTurnStartedAt(state.session!), 5000);
+    const items = transcriptItems(state);
+    assert.deepEqual(composerStatus(state.session!, items), {
+      kind: 'tool',
+      summary: 'Read a.ts',
+      category: 'explore',
+      since: 5000,
+    });
+  });
+
+  test('composerStatus reports background waiting, streaming reply, and hides when idle', () => {
+    const waitingBg = fold(
+      snapshot({
+        busy: true,
+        backgroundTasks: 1,
+        backgroundTasksByKind: { shell: 1 },
+        backgroundTasksStartedAt: 3000,
+        history: [
+          {
+            _tag: 'prompt',
+            parentToolUseId: null,
+            text: 'Watch build',
+            isMeta: false,
+            createdAt: 2800,
+          },
+        ],
+      }),
+    );
+    assert.deepEqual(composerStatus(waitingBg.session!, transcriptItems(waitingBg)), {
+      kind: 'background',
+      title: null,
+      count: 1,
+      byKind: { shell: 1, subagent: 0, workflow: 0, other: 0 },
+      since: 2800,
+    });
+
+    const streaming = foldObservation(waitingBg, {
+      _tag: 'TextDelta',
+      parentToolUseId: null,
+      delta: 'Done',
+    });
+    assert.deepEqual(composerStatus(streaming.session!, transcriptItems(streaming)), {
+      kind: 'reply',
+      since: 2800,
+    });
+
+    const idle = fold(snapshot({ busy: false }));
+    assert.equal(composerStatus(idle.session!, transcriptItems(idle)), null);
+  });
+
+  test('attaches settled turnDurationMs only to the final reply of each settled turn', () => {
+    const state = fold(
+      snapshot({
+        busy: false,
+        history: [
+          {
+            _tag: 'prompt',
+            parentToolUseId: null,
+            text: 'Fix bug',
+            isMeta: false,
+            createdAt: 10_000,
+          },
+          {
+            _tag: 'text',
+            parentToolUseId: null,
+            text: 'Checking files first.',
+            createdAt: 12_000,
+          },
+          {
+            _tag: 'text',
+            parentToolUseId: null,
+            text: 'Fixed.',
+            createdAt: 18_500,
+          },
+          {
+            _tag: 'turnEnd',
+            parentToolUseId: null,
+            outcome: 'success',
+            createdAt: 19_200,
+          },
+        ],
+      }),
+    );
+    const replies = transcriptItems(state).filter((item) => item.kind === 'reply');
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0]?.turnDurationMs, null);
+    assert.equal(replies[1]?.turnDurationMs, 9_200);
+  });
 });

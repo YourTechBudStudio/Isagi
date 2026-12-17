@@ -526,6 +526,200 @@
   color: var(--color-fg-subtle);
 }
 
+/* Unified live status bar above GlowingDeck & docked strips (outside .chat-scroll) */
+.gui-pane .live-bar-wrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 260ms var(--ease-expo),
+    opacity 220ms var(--ease-expo);
+}
+
+.gui-pane .live-bar-wrap.is-idle {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gui-pane .live-bar-inner {
+  overflow: hidden;
+}
+
+/*
+ * Shared horizontal geometry tokens for the composer deck, docked strips, and live status bar so
+ * the status prism stays aligned with the leading glyph directly beneath it if any inset changes.
+ */
+.gui-pane .deck-wrap {
+  --deck-box-pad-x: 14px;
+  --deck-strip-tier1-inset: 14px;
+  --deck-strip-tier2-inset: 22px;
+  --deck-strip-pad-x: 10px;
+  --deck-border-w: 1px;
+  --deck-prism-optical-offset: 2px;
+}
+
+.gui-pane .live-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding-top: 4px;
+  padding-bottom: 7px;
+  padding-left: calc(
+    var(--deck-box-pad-x) + var(--deck-border-w) - var(--deck-prism-optical-offset)
+  );
+  padding-right: calc(var(--deck-box-pad-x) + var(--deck-border-w));
+  font-family: var(--font-mono);
+  font-size: 12px;
+  transition:
+    padding-left var(--duration-surface) var(--ease-expo),
+    padding-right var(--duration-surface) var(--ease-expo);
+}
+
+.gui-pane .live-status-bar[data-dock-tier='1'] {
+  padding-left: calc(
+    var(--deck-strip-tier1-inset) + var(--deck-border-w) + var(--deck-strip-pad-x) -
+      var(--deck-prism-optical-offset)
+  );
+  padding-right: calc(
+    var(--deck-strip-tier1-inset) + var(--deck-border-w) + var(--deck-strip-pad-x)
+  );
+}
+
+.gui-pane .live-status-bar[data-dock-tier='2'] {
+  padding-left: calc(
+    var(--deck-strip-tier2-inset) + var(--deck-border-w) + var(--deck-strip-pad-x) -
+      var(--deck-prism-optical-offset)
+  );
+  padding-right: calc(
+    var(--deck-strip-tier2-inset) + var(--deck-border-w) + var(--deck-strip-pad-x)
+  );
+}
+
+.gui-pane .live-status-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gui-pane .live-verb {
+  display: inline-block;
+  font-weight: 500;
+  animation: chat-live-verb-in 220ms var(--ease-expo) both;
+}
+
+.gui-pane .live-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
+}
+
+.gui-pane .live-meta-sep {
+  opacity: 0.45;
+}
+
+/* GPU-accelerated smooth prism bloom (· ◇ ◈ ❖ ✦) in --color-working */
+.gui-pane .prism-bloom {
+  position: relative;
+  width: 12px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1;
+  color: var(--color-working);
+  contain: layout style;
+}
+
+.gui-pane .prism-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform, opacity;
+  transform: translate3d(0, 0, 0) scale(0.72);
+  opacity: 0;
+}
+
+.gui-pane .prism-layer.p1 {
+  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.gui-pane .prism-layer.p2 {
+  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) -1.92s infinite;
+}
+
+.gui-pane .prism-layer.p3 {
+  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) -1.44s infinite;
+}
+
+.gui-pane .prism-layer.p4 {
+  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) -0.96s infinite;
+}
+
+.gui-pane .prism-layer.p5 {
+  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) -0.48s infinite;
+}
+
+@keyframes chat-prism-crossfade {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.68) rotate(-14deg);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.04) rotate(4deg);
+  }
+  44% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1.14) rotate(14deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.68) rotate(-14deg);
+  }
+}
+
+@keyframes chat-live-verb-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .prism-layer {
+    animation: none;
+    opacity: 0;
+  }
+  .gui-pane .prism-layer.p3 {
+    opacity: 1;
+    transform: none;
+  }
+  .gui-pane .live-verb {
+    animation: none;
+  }
+}
+
 .gui-pane .odo {
   display: inline-flex;
   align-items: center;
@@ -856,7 +1050,7 @@
   border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
   background: color-mix(in srgb, var(--color-elevated) 82%, var(--color-canvas));
   box-shadow: var(--shadow-soft);
-  padding: 11px 14px 9px;
+  padding: 11px var(--deck-box-pad-x, 14px) 9px;
   transition:
     border-color var(--duration-surface) var(--ease-expo),
     box-shadow var(--duration-dock) var(--ease-expo);
@@ -4604,8 +4798,8 @@
 }
 .gui-pane .deck-strip {
   position: relative;
-  width: calc(100% - 28px);
-  margin: 0 14px -1px;
+  width: calc(100% - var(--deck-strip-tier1-inset, 14px) * 2);
+  margin: 0 var(--deck-strip-tier1-inset, 14px) -1px;
   border-radius: 9px 9px 0 0;
   border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
   border-bottom: 0;
@@ -4616,7 +4810,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 10px 6px;
+  padding: 5px var(--deck-strip-pad-x, 10px) 6px;
   text-align: left;
   background: color-mix(in srgb, var(--color-elevated) 70%, var(--color-terminal-surface));
   font-size: 12px;
@@ -4626,7 +4820,7 @@
     color var(--duration-micro);
 }
 .gui-pane .plan-strip[data-tier='2'] {
-  width: calc(100% - 44px);
+  width: calc(100% - var(--deck-strip-tier2-inset, 22px) * 2);
   margin: 0 auto -1px;
   background: color-mix(in srgb, var(--color-elevated) 56%, var(--color-terminal-surface));
 }
@@ -5159,6 +5353,16 @@
 .gui-pane .msg-time {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.005em;
+}
+
+.gui-pane .msg-dur {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gui-pane .msg-sep {
+  opacity: 0.45;
 }
 
 .gui-pane .msg-meta-icons {

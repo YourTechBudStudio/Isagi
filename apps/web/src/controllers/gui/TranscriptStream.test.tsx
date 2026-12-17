@@ -4,7 +4,8 @@ import { describe, test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { ChatSession, ChatState } from '../../lib/chat/reducer.js';
-import { activeChecklist, transcriptItems } from '../../lib/chat/transcript.js';
+import { activeChecklist, composerStatus, transcriptItems } from '../../lib/chat/transcript.js';
+import { LiveStatusBar } from './LiveStatusBar.js';
 import { TranscriptRow, TranscriptStream } from './TranscriptStream.js';
 
 const sessionStub = {
@@ -224,20 +225,26 @@ describe('TranscriptRow status and checklist rendering', () => {
 });
 
 describe('TranscriptStream thinking indicator', () => {
+  const makeState = (
+    overrides: Partial<ChatSession>,
+    streaming: ChatState['streaming'] = {},
+    streamingTools: ChatState['streamingTools'] = {},
+  ): ChatState => ({
+    session: { ...sessionStub, ...overrides },
+    streaming,
+    streamingTools,
+    extras: [],
+    toolOutput: {},
+    nextLocalId: 1,
+    revision: 1,
+  });
+
   const renderStream = (
     overrides: Partial<ChatSession>,
     streaming: ChatState['streaming'] = {},
     streamingTools: ChatState['streamingTools'] = {},
   ) => {
-    const state: ChatState = {
-      session: { ...sessionStub, ...overrides },
-      streaming,
-      streamingTools,
-      extras: [],
-      toolOutput: {},
-      nextLocalId: 1,
-      revision: 1,
-    };
+    const state = makeState(overrides, streaming, streamingTools);
     return renderToStaticMarkup(
       <TranscriptStream
         state={state}
@@ -250,16 +257,42 @@ describe('TranscriptStream thinking indicator', () => {
     );
   };
 
-  test('shows Thinking… during explicit thinking and busy in-between gaps, but hides while a tool is active', () => {
-    const explicitThinking = renderStream({
+  const renderLiveBar = (
+    overrides: Partial<ChatSession>,
+    streaming: ChatState['streaming'] = {},
+    streamingTools: ChatState['streamingTools'] = {},
+    dockTier: 0 | 1 | 2 = 0,
+    supportsInterrupt = true,
+  ) => {
+    const state = makeState(overrides, streaming, streamingTools);
+    const items = transcriptItems(state);
+    return renderToStaticMarkup(
+      <LiveStatusBar
+        status={composerStatus(state.session!, items)}
+        dockTier={dockTier}
+        supportsInterrupt={supportsInterrupt}
+      />,
+    );
+  };
+
+  test('main transcript never renders inline ThinkingLine; LiveStatusBar owns thinking, tools, replies, and idle collapse', () => {
+    const explicitThinkingStream = renderStream({
       busy: true,
       thinkingStartedAt: 1,
       history: [{ _tag: 'prompt', parentToolUseId: null, text: 'Check files', isMeta: false }],
     });
-    assert.doesNotMatch(explicitThinking, /think-slot collapsed/);
-    assert.match(explicitThinking, /Thinking…/);
+    assert.doesNotMatch(explicitThinkingStream, /think-slot/);
 
-    // Busy between finished tools and the next response/tool shows Thinking… so the UI never looks stuck.
+    const explicitBar = renderLiveBar({
+      busy: true,
+      thinkingStartedAt: 1,
+      history: [{ _tag: 'prompt', parentToolUseId: null, text: 'Check files', isMeta: false }],
+    });
+    assert.doesNotMatch(explicitBar, /live-bar-wrap is-idle/);
+    assert.match(explicitBar, /prism-bloom/);
+    assert.match(explicitBar, /esc to interrupt/);
+
+    // Busy between finished tools keeps the tool group settled-looking (not shimmering) while LiveStatusBar stays active.
     const busyAfterTools = renderStream({
       busy: true,
       history: [
@@ -286,63 +319,57 @@ describe('TranscriptStream thinking indicator', () => {
         },
       ],
     });
-    assert.doesNotMatch(busyAfterTools, /think-slot collapsed/);
+    assert.doesNotMatch(busyAfterTools, /think-slot/);
     assert.doesNotMatch(busyAfterTools, /class="shimmer"[^>]*>Exploring/);
     assert.doesNotMatch(busyAfterTools, /odo active/);
 
-    // While a tool is streaming arguments, it renders with a hollow purple outline and hides Thinking….
+    // While a tool is streaming arguments, it renders with a hollow purple outline and LiveStatusBar shows it.
+    const streamingToolsMap = {
+      '': [
+        {
+          toolUseId: 't-stream',
+          name: 'Bash',
+          category: 'cmd' as const,
+          summary: 'pnpm test',
+          input: '{"command":"pnpm test"}',
+          startedAt: 1,
+        },
+      ],
+    };
     const busyStreamingTool = renderStream(
       {
         busy: true,
         history: [{ _tag: 'prompt', parentToolUseId: null, text: 'Run tests', isMeta: false }],
       },
       {},
-      {
-        '': [
-          {
-            toolUseId: 't-stream',
-            name: 'Bash',
-            category: 'cmd',
-            summary: 'pnpm test',
-            input: '{"command":"pnpm test"}',
-            startedAt: 1,
-          },
-        ],
-      },
+      streamingToolsMap,
     );
-    assert.match(busyStreamingTool, /think-slot collapsed/);
+    assert.doesNotMatch(busyStreamingTool, /think-slot/);
     assert.match(busyStreamingTool, /g-dot streaming/);
     assert.match(busyStreamingTool, />○</);
     assert.doesNotMatch(busyStreamingTool, /odo active/);
 
-    // While a tool is still running, Thinking… stays collapsed.
-    const busyRunningTool = renderStream({
-      busy: true,
-      history: [
-        { _tag: 'prompt', parentToolUseId: null, text: 'Check files', isMeta: false },
-        {
-          _tag: 'toolCall',
-          parentToolUseId: null,
-          toolUseId: 't1',
-          name: 'Read',
-          input: '{}',
-          truncated: false,
-          category: 'explore',
-          summary: 'Read a.ts',
-          startedAt: 1,
-        },
-      ],
-    });
-    assert.match(busyRunningTool, /think-slot collapsed/);
+    const streamingToolBar = renderLiveBar(
+      {
+        busy: true,
+        history: [{ _tag: 'prompt', parentToolUseId: null, text: 'Run tests', isMeta: false }],
+      },
+      {},
+      streamingToolsMap,
+    );
+    assert.match(streamingToolBar, /Running · pnpm test/);
 
-    // While streaming a reply or idle, Thinking… stays collapsed.
-    const streamingReply = renderStream({ busy: true }, { '': 'Here is the answer' });
-    assert.match(streamingReply, /think-slot collapsed/);
-    assert.match(renderStream({ busy: false }), /think-slot collapsed/);
+    // While streaming a reply, LiveStatusBar shows Writing reply…; when idle, it collapses.
+    const replyBar = renderLiveBar({ busy: true }, { '': 'Here is the answer' });
+    assert.doesNotMatch(replyBar, /live-bar-wrap is-idle/);
+    assert.match(replyBar, /Writing reply…/);
+
+    const idleBar = renderLiveBar({ busy: false });
+    assert.match(idleBar, /live-bar-wrap is-idle/);
   });
 
-  test('shows background job status instead of Thinking… when a background job is running', () => {
-    const withShell = renderStream({
+  test('LiveStatusBar shows unified background job status (Waiting on …) instead of an inline transcript row', () => {
+    const withShell = renderLiveBar({
       busy: true,
       spawns: [
         {
@@ -359,27 +386,22 @@ describe('TranscriptStream thinking indicator', () => {
         },
       ],
     });
-    assert.doesNotMatch(withShell, /think-slot collapsed/);
+    assert.doesNotMatch(withShell, /live-bar-wrap is-idle/);
     assert.match(withShell, /Waiting on 1 command · pnpm dev…/);
-    assert.doesNotMatch(withShell, /Thinking…/);
 
-    const withCount = renderStream({ busy: true, backgroundTasks: 2 });
-    assert.doesNotMatch(withCount, /think-slot collapsed/);
+    const withCount = renderLiveBar({ busy: true, backgroundTasks: 2 });
     assert.match(withCount, /Waiting on 2 background jobs…/);
-    assert.doesNotMatch(withCount, /Thinking…/);
 
-    const withMixed = renderStream({
+    const withMixed = renderLiveBar({
       busy: true,
       backgroundTasks: 4,
       backgroundTasksByKind: { shell: 1, subagent: 3 },
     });
-    assert.doesNotMatch(withMixed, /think-slot collapsed/);
     assert.match(withMixed, /Waiting on 1 command and 3 agents…/);
-    assert.doesNotMatch(withMixed, /Thinking…/);
   });
 
-  test('keeps a command group purple/live and shows a bottom running line when a reply follows a still-running command', () => {
-    const markup = renderStream({
+  test('keeps a command group purple/live and reports the running command in LiveStatusBar when a reply follows', () => {
+    const overrides: Partial<ChatSession> = {
       busy: true,
       history: [
         { _tag: 'prompt', parentToolUseId: null, text: 'Run check', isMeta: false },
@@ -400,18 +422,19 @@ describe('TranscriptStream thinking indicator', () => {
           text: 'Running pnpm check across the workspace.',
         },
       ],
-    });
-    // The Commands group dot stays purple (`run`) and shows `live`, not green (`ok`).
+    };
+    const markup = renderStream(overrides);
     assert.match(markup, /class="g-dot run" style="line-height:30px"/);
     assert.doesNotMatch(markup, /class="g-dot ok" style="line-height:30px"/);
     assert.match(markup, />live<\/span>/);
-    // And the bottom status line shows the still-running command beneath the reply.
-    assert.doesNotMatch(markup, /think-slot collapsed/);
-    assert.match(markup, /Running · pnpm check/);
+
+    const bar = renderLiveBar(overrides);
+    assert.doesNotMatch(bar, /live-bar-wrap is-idle/);
+    assert.match(bar, /Running · pnpm check/);
   });
 
   test('does not keep a dropped call from an earlier turn live during a later busy turn', () => {
-    const markup = renderStream({
+    const overrides: Partial<ChatSession> = {
       busy: true,
       history: [
         { _tag: 'prompt', parentToolUseId: null, text: 'First turn', isMeta: false },
@@ -429,14 +452,16 @@ describe('TranscriptStream thinking indicator', () => {
         { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
         { _tag: 'prompt', parentToolUseId: null, text: 'Second turn', isMeta: false },
       ],
-    });
+    };
+    const markup = renderStream(overrides);
     assert.doesNotMatch(markup, />live<\/span>/);
     assert.doesNotMatch(markup, /class="g-dot ok"/);
     assert.doesNotMatch(markup, />✓<\/span>/);
     assert.match(markup, />–<\/span>/);
-    assert.doesNotMatch(markup, /Running · old cmd/);
-    assert.doesNotMatch(markup, /think-slot collapsed/);
-    assert.match(markup, /Thinking…/);
+
+    const bar = renderLiveBar(overrides);
+    assert.doesNotMatch(bar, /Running · old cmd/);
+    assert.doesNotMatch(bar, /live-bar-wrap is-idle/);
   });
 
   test('renders skill tool category with Skills label and violet odo.skill badge', () => {
@@ -543,50 +568,80 @@ describe('TranscriptStream thinking indicator', () => {
     assert.doesNotMatch(mediumHtml, /acc-caret|t-caret/);
   });
 
-  test('ThinkingLine anchors elapsed time to runtime timestamps across separate mounts and omits it when since is null', () => {
+  test('LiveStatusBar anchors total turn elapsed time to runtime timestamps across separate mounts and sets dockTier', () => {
     const now = Date.now();
-    const sessionInput = {
+    const sessionInput: Partial<ChatSession> = {
       busy: true,
       history: [
         {
-          _tag: 'prompt' as const,
+          _tag: 'prompt',
           parentToolUseId: null,
           text: 'Build',
           isMeta: false,
           createdAt: now - 41_000,
         },
         {
-          _tag: 'toolCall' as const,
+          _tag: 'toolCall',
           parentToolUseId: null,
           toolUseId: 't-build',
           name: 'Bash',
           input: '{"command":"pnpm build"}',
           truncated: false,
-          category: 'cmd' as const,
+          category: 'cmd',
           summary: 'pnpm build',
           startedAt: now - 40_000,
         },
         {
-          _tag: 'text' as const,
+          _tag: 'text',
           parentToolUseId: null,
           text: 'Building…',
           createdAt: now - 39_000,
         },
       ],
     };
-    const firstMount = renderStream(sessionInput);
-    const secondMount = renderStream(sessionInput);
-    const firstMatch = firstMount.match(/<span class="think-sec">([^<]*)<\/span>/);
-    const secondMatch = secondMount.match(/<span class="think-sec">([^<]*)<\/span>/);
-    assert.ok(firstMatch && Number.parseFloat(firstMatch[1]!) >= 39.5);
-    assert.ok(secondMatch && Number.parseFloat(secondMatch[1]!) >= 39.5);
+    const firstMount = renderLiveBar(sessionInput, {}, {}, 2, true);
+    const secondMount = renderLiveBar(sessionInput, {}, {}, 2, false);
+    assert.match(firstMount, /data-dock-tier="2"/);
+    assert.match(firstMount, /esc to interrupt/);
+    assert.doesNotMatch(secondMount, /esc to interrupt/);
+    const firstMatch = firstMount.match(/<span class="live-elapsed">([^<]*)<\/span>/);
+    const secondMatch = secondMount.match(/<span class="live-elapsed">([^<]*)<\/span>/);
+    assert.ok(firstMatch && Number.parseFloat(firstMatch[1]!) >= 40);
+    assert.ok(secondMatch && Number.parseFloat(secondMatch[1]!) >= 40);
 
-    const noTimestamp = renderStream({
+    const noTimestamp = renderLiveBar({
       busy: true,
       history: [{ _tag: 'prompt', parentToolUseId: null, text: 'Wait', isMeta: false }],
     });
-    assert.doesNotMatch(noTimestamp, /think-slot collapsed/);
-    assert.match(noTimestamp, /Thinking…/);
-    assert.match(noTimestamp, /<span class="think-sec"><\/span>/);
+    assert.doesNotMatch(noTimestamp, /live-bar-wrap is-idle/);
+    assert.doesNotMatch(noTimestamp, /live-elapsed/);
+  });
+
+  test('renders settled turn duration inside hover .msg-meta on the final reply', () => {
+    const markup = renderStream({
+      busy: false,
+      history: [
+        {
+          _tag: 'prompt',
+          parentToolUseId: null,
+          text: 'Fix bounce',
+          isMeta: false,
+          createdAt: 100_000,
+        },
+        {
+          _tag: 'text',
+          parentToolUseId: null,
+          text: 'Done.',
+          createdAt: 112_400,
+        },
+        {
+          _tag: 'turnEnd',
+          parentToolUseId: null,
+          outcome: 'success',
+          createdAt: 112_600,
+        },
+      ],
+    });
+    assert.match(markup, /class="msg-dur">Worked for 13s<\/span>/);
   });
 });

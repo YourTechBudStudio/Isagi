@@ -142,6 +142,28 @@ function joinActivityParts(parts: readonly string[]): string {
 
 export const chatTranscriptCopy = {
   thinking: 'Thinking…',
+  thinkingVerbs: [
+    'Rubber-ducking…',
+    'Yak shaving…',
+    'Bikeshedding…',
+    'Spelunking…',
+    'Reticulating splines…',
+    'Squinting at the diff…',
+    'Grepping the void…',
+    'Herding worktrees…',
+    'Cherry-picking thoughts…',
+    'Rebasing feelings…',
+    'Consulting the man pages…',
+    'Pretending to read the docs…',
+    'Overthinking it…',
+    'Marinating…',
+    'Noodling…',
+    'Percolating…',
+    'Untangling…',
+    'Mulling…',
+  ] as readonly [string, ...string[]],
+  writingReply: 'Writing reply…',
+  interruptHint: 'esc to interrupt',
   backgroundRunning: {
     label: (input: {
       readonly count: number;
@@ -620,6 +642,7 @@ export const chatMessageActionsCopy = {
   copied: 'Copied',
   editFromHere: 'Edit from here',
   editUnavailableWhileBusy: 'Available when chat is idle',
+  workedFor: (duration: string) => `Worked for ${duration}`,
   time: {
     todayAt: (time: string) => `today at ${time}`,
     yesterdayAt: (time: string) => `yesterday at ${time}`,
