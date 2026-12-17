@@ -62,7 +62,7 @@ Deadpan, self-aware, conversational—the way a sharp developer writes to anothe
 - **The self-aware aside.** Name the thing plainly, then acknowledge what it really is (`Billing & Usage — Plans, payments, the boring stuff.`).
 - **The conversational empty state.** Write a real sentence with small warmth rather than a stock label (`Nothing here yet. Start a session and Isagi will remember where you left off.`).
 - **Where humour lives:** 404 pages, empty states, onboarding moments, footers, palette tip bars, rare slow loading states, user-fixable error messages, marketing asides, `view source` comments, and easter eggs.
-- **Where humour stays out:** primary CTAs, constantly seen working chrome (sidebars, headers, action bars), agent status lines, destructive confirmations, form validation errors, and anything a power user sees repeatedly or screenshots for a team lead.
+- **Where humour stays out:** primary CTAs, constantly seen working chrome (sidebars, headers, action bars), agent status lines (except the rotating thinking verbs in the Chat UI live status bar, which may be playful and non-informative since thinking content already appears in the transcript; every other status line stays plain), destructive confirmations, form validation errors, and anything a power user sees repeatedly or screenshots for a team lead.
 
 ## Anti-patterns (hard bans)
 
@@ -74,8 +74,8 @@ Any of these on an in-scope surface is a drift from Isagi—replace with the hou
 - Spring-bouncy modals, theatrical scale animations, or any surface/panel that overshoots (bounded craft micro-springs apply only to small tactile objects).
 - Loading spinners on operations longer than ~2 seconds.
 - Sparkle emoji (`✨`) on AI surfaces, "AI is thinking" copy, emoji-decorated CTAs, or shouty all-caps buttons.
-- Congratulatory empty states ("Welcome to Isagi!") or cutesy loading text while the user waits.
-- Humour in primary CTAs, destructive confirmations, validation errors, status lines, or everyday chrome.
+- Congratulatory empty states ("Welcome to Isagi!") or cutesy loading text while the user waits (except the rotating thinking verbs in the Chat UI live status bar).
+- Humour in primary CTAs, destructive confirmations, validation errors, status lines (except the rotating thinking verbs in the Chat UI live status bar, where thinking content already appears in the transcript; every other status line stays plain), or everyday chrome.
 - Marketing buzzwords ("empower", "unlock", "supercharge", "seamless", "delightful") anywhere.
 - Six-accent rainbow palettes or rainbow tag chips.
 - Crisp default drop shadows (such as `0 2px 4px rgba(0, 0, 0, 0.1)`).

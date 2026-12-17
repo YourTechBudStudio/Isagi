@@ -12,7 +12,12 @@ import {
   type GuiPaneScreenKind,
 } from '../lib/chat/lifecycle.js';
 import type { ChatState } from '../lib/chat/reducer.js';
-import { dockedChecklist, isChatEmpty, transcriptItems } from '../lib/chat/transcript.js';
+import {
+  composerStatus,
+  dockedChecklist,
+  isChatEmpty,
+  transcriptItems,
+} from '../lib/chat/transcript.js';
 import { useChatVerbosity } from '../lib/client-settings/queries.js';
 import {
   interactionOrigin,
@@ -43,6 +48,7 @@ import {
   type SweepSample,
   type SweepTracker,
 } from './gui/live-sweep.js';
+import { LiveStatusBar } from './gui/LiveStatusBar.js';
 import { MarkdownLinkMenu, type MarkdownLinkMenuHandle } from './gui/MarkdownLinkMenu.js';
 import { OverviewPopover } from './gui/OverviewPopover.js';
 import { clampInlineSidebarWidth, guiPaneLayout } from './gui/pane-layout.js';
@@ -353,8 +359,12 @@ export function GuiController({
     chatSession.activeInteraction?.kind !== 'plan'
       ? chatSession.approvedPlan
       : null;
+  const hasBottomStrip = shownChecklist !== null || rewind.active;
+  const dockTier: 0 | 1 | 2 =
+    approvedPlan !== null && hasBottomStrip ? 2 : approvedPlan !== null || hasBottomStrip ? 1 : 0;
+  const liveTurnStatus = chatSession !== null ? composerStatus(chatSession, transcript) : null;
   const deckStrip =
-    chatSession !== null && (approvedPlan !== null || shownChecklist !== null || rewind.active) ? (
+    chatSession !== null && dockTier > 0 ? (
       <div className="deck-strip-stack">
         {approvedPlan !== null ? (
           <PlanStrip
@@ -599,6 +609,13 @@ export function GuiController({
                       answer={answer}
                       onOpenPlan={activity.openPlan}
                       onRequestChanges={activity.focusComposer}
+                    />
+                  }
+                  liveStatus={
+                    <LiveStatusBar
+                      status={liveTurnStatus}
+                      dockTier={dockTier}
+                      supportsInterrupt={chatSession.capabilities.supportsInterrupt}
                     />
                   }
                   strip={deckStrip}

@@ -95,6 +95,8 @@ export type TranscriptItem =
       readonly text: string;
       readonly streaming: boolean;
       readonly createdAt: number | null;
+      /** Total elapsed duration for the turn when this is the final reply of a settled turn. */
+      readonly turnDurationMs: number | null;
     }
   | {
       readonly kind: 'status';
@@ -202,6 +204,16 @@ export function entryItems(
   });
 }
 
+function isTurnStartPrompt(
+  entry: LiveSdkEntryWire,
+): entry is Extract<LiveSdkEntryWire, { readonly _tag: 'prompt' }> {
+  return (
+    entry._tag === 'prompt' &&
+    !entry.isMeta &&
+    (entry.delivery === undefined || entry.delivery === 'send')
+  );
+}
+
 function buildItems({
   history,
   parent,
@@ -243,6 +255,16 @@ function buildItems({
   const seenToolUseIds = new Set<string>();
   let replyOrdinal = 0;
   let group: OpenGroup | null = null;
+  let turnStartedAt: number | null = null;
+  let lastReplyIndex = -1;
+  const finalizeTurnDuration = (endedAt: number | null) => {
+    if (lastReplyIndex < 0 || turnStartedAt === null) return;
+    const target = items[lastReplyIndex];
+    if (target?.kind !== 'reply') return;
+    const resolvedEnd = endedAt ?? target.createdAt;
+    if (resolvedEnd === null || resolvedEnd < turnStartedAt) return;
+    items[lastReplyIndex] = { ...target, turnDurationMs: resolvedEnd - turnStartedAt };
+  };
   const closeGroup = (settled: boolean) => {
     if (group === null) return;
     items.push(groupItem(group, settled));
@@ -262,6 +284,11 @@ function buildItems({
     switch (entry._tag) {
       case 'prompt':
         if (entry.isMeta) return;
+        if (isTurnStartPrompt(entry)) {
+          finalizeTurnDuration(null);
+          turnStartedAt = entry.createdAt ?? null;
+          lastReplyIndex = -1;
+        }
         closeGroup(true);
         items.push({
           kind: 'user',
@@ -276,6 +303,7 @@ function buildItems({
         });
         return;
       case 'toolCall': {
+        turnStartedAt ??= entry.startedAt ?? null;
         seenToolUseIds.add(entry.toolUseId);
         const spawnId = entry.spawnId ?? spawnByToolUseId?.get(entry.toolUseId);
         if (spawnId !== undefined) {
@@ -320,10 +348,12 @@ function buildItems({
       }
       case 'toolResult':
       case 'thinking':
-        // Results fold into their call's row; thinking shows only as the live `Thinking…` line.
+        if (entry._tag === 'thinking') turnStartedAt ??= entry.startedAt ?? null;
+        // Results fold into their call's row; thinking is reported by the live status bar.
         return;
       case 'text':
         if (entry.text.trim().length === 0) return;
+        turnStartedAt ??= entry.createdAt ?? null;
         closeGroup(true);
         items.push({
           kind: 'reply',
@@ -331,7 +361,9 @@ function buildItems({
           text: entry.text,
           streaming: false,
           createdAt: entry.createdAt ?? null,
+          turnDurationMs: null,
         });
+        lastReplyIndex = items.length - 1;
         return;
       case 'checklist':
         // Main-thread checklists dock onto the composer (`activeChecklist`) instead of repeating
@@ -360,6 +392,9 @@ function buildItems({
         return;
       }
       case 'turnEnd':
+        finalizeTurnDuration(entry.createdAt ?? null);
+        turnStartedAt = null;
+        lastReplyIndex = -1;
         closeGroup(true);
         if (entry.outcome !== 'success') {
           items.push({
@@ -407,7 +442,10 @@ function buildItems({
       text: streaming,
       streaming: true,
       createdAt: null,
+      turnDurationMs: null,
     });
+  } else if (!busy) {
+    finalizeTurnDuration(null);
   }
   // Extras anchored past the end (never, once clamped) still render rather than vanish.
   for (const [anchor, anchored] of extrasByAnchor) {
@@ -499,73 +537,89 @@ function lastThreadEventAt(
   return null;
 }
 
+export type BackgroundActivity = Extract<TranscriptActivity, { readonly kind: 'background' }>;
+
+function backgroundActivity(session: ChatSession): BackgroundActivity | null {
+  const runningSpawns = session.spawns.filter((spawn) => spawn.status === 'running');
+  let spawnShell = 0;
+  let spawnSubagent = 0;
+  let spawnWorkflow = 0;
+  for (const spawn of runningSpawns) {
+    if (spawn.kind === 'shell') spawnShell += 1;
+    else if (spawn.kind === 'subagent') spawnSubagent += 1;
+    else if (spawn.kind === 'workflow') spawnWorkflow += 1;
+  }
+  const reported = session.backgroundTasksByKind;
+  const shell = Math.max(spawnShell, reported?.shell ?? 0);
+  const subagent = Math.max(spawnSubagent, reported?.subagent ?? 0);
+  const workflow = Math.max(spawnWorkflow, reported?.workflow ?? 0);
+  const categorized = shell + subagent + workflow;
+  const backgroundCount = Math.max(categorized, runningSpawns.length, session.backgroundTasks);
+  if (backgroundCount === 0) return null;
+  const other = Math.max(0, backgroundCount - categorized);
+  const onlySpawn = backgroundCount === 1 && runningSpawns.length === 1 ? runningSpawns[0]! : null;
+  const singleTitle =
+    onlySpawn === null
+      ? null
+      : onlySpawn.kind === 'shell' && onlySpawn.subtitle
+        ? onlySpawn.subtitle
+        : onlySpawn.title;
+  const since =
+    onlySpawn !== null
+      ? onlySpawn.startedAt
+      : backgroundCount === 1 && runningSpawns.length === 0
+        ? session.backgroundTasksStartedAt
+        : null;
+  return {
+    kind: 'background',
+    title: singleTitle,
+    count: backgroundCount,
+    byKind: { shell, subagent, workflow, other },
+    since,
+  };
+}
+
 /**
- * What the bottom status line of a busy thread (main transcript or sub-agent sidebar) should
- * report, derived once from session state and the rendered items: explicit thinking (only when a
- * thinking event arrived with nothing after it), running background work (main thread only), or a
- * still-running command sitting above a later reply.
+ * Authoritative start timestamp for the active main-thread turn, derived strictly from runtime
+ * history so refreshing mid-turn recomputes total elapsed time without resetting.
  */
-export function threadActivity(
-  session: ChatSession,
-  parentToolUseId: string | null,
+export function activeTurnStartedAt(session: ChatSession): number | null {
+  let earliestTurnEventAt: number | null = null;
+  for (let i = session.history.length - 1; i >= 0; i -= 1) {
+    const entry = session.history[i]!;
+    if (entry.parentToolUseId !== null) continue;
+    if (entry._tag === 'turnEnd') break;
+    if (isTurnStartPrompt(entry)) {
+      if (entry.createdAt !== undefined) return entry.createdAt;
+      break;
+    }
+    const at = entryTimestamp(entry);
+    if (at !== null) earliestTurnEventAt = at;
+  }
+  return (
+    earliestTurnEventAt ??
+    session.thinkingStartedAt ??
+    session.backgroundTasksStartedAt ??
+    session.spawns.find((spawn) => spawn.status === 'running')?.startedAt ??
+    null
+  );
+}
+
+export type ComposerStatus =
+  | { readonly kind: 'thinking'; readonly since: number | null }
+  | { readonly kind: 'reply'; readonly since: number | null }
+  | {
+      readonly kind: 'tool';
+      readonly summary: string;
+      readonly category: ToolCategoryWire;
+      readonly since: number | null;
+    }
+  | BackgroundActivity;
+
+function findActiveTurnTool(
   items: readonly TranscriptItem[],
-  running: boolean,
-  fallbackSince: number | null = null,
-): TranscriptActivity | null {
-  if (!running) return null;
-  if (parentToolUseId === null && session.activeInteraction !== null) return null;
-  const thinkingStartedAt =
-    parentToolUseId === null
-      ? session.thinkingStartedAt
-      : (session.threadThinkingStartedAt[parentToolUseId] ?? null);
-  if (thinkingStartedAt !== null) {
-    return { kind: 'thinking', since: thinkingStartedAt, inferred: false };
-  }
-  const last = items.at(-1);
-  if (last?.kind === 'reply' && last.streaming) return null;
-
-  if (parentToolUseId === null) {
-    const runningSpawns = session.spawns.filter((spawn) => spawn.status === 'running');
-    let spawnShell = 0;
-    let spawnSubagent = 0;
-    let spawnWorkflow = 0;
-    for (const spawn of runningSpawns) {
-      if (spawn.kind === 'shell') spawnShell += 1;
-      else if (spawn.kind === 'subagent') spawnSubagent += 1;
-      else if (spawn.kind === 'workflow') spawnWorkflow += 1;
-    }
-    const reported = session.backgroundTasksByKind;
-    const shell = Math.max(spawnShell, reported?.shell ?? 0);
-    const subagent = Math.max(spawnSubagent, reported?.subagent ?? 0);
-    const workflow = Math.max(spawnWorkflow, reported?.workflow ?? 0);
-    const categorized = shell + subagent + workflow;
-    const backgroundCount = Math.max(categorized, runningSpawns.length, session.backgroundTasks);
-    if (backgroundCount > 0) {
-      const other = Math.max(0, backgroundCount - categorized);
-      const onlySpawn =
-        backgroundCount === 1 && runningSpawns.length === 1 ? runningSpawns[0]! : null;
-      const singleTitle =
-        onlySpawn === null
-          ? null
-          : onlySpawn.kind === 'shell' && onlySpawn.subtitle
-            ? onlySpawn.subtitle
-            : onlySpawn.title;
-      const since =
-        onlySpawn !== null
-          ? onlySpawn.startedAt
-          : backgroundCount === 1 && runningSpawns.length === 0
-            ? session.backgroundTasksStartedAt
-            : null;
-      return {
-        kind: 'background',
-        title: singleTitle,
-        count: backgroundCount,
-        byKind: { shell, subagent, workflow, other },
-        since,
-      };
-    }
-  }
-
+  includeActiveSurface: boolean,
+): ToolRowItem | null {
   let lastUserIndex = -1;
   for (let i = items.length - 1; i >= 0; i -= 1) {
     if (items[i]?.kind === 'user') {
@@ -573,21 +627,87 @@ export function threadActivity(
       break;
     }
   }
-  for (let i = items.length - 2; i > lastUserIndex; i -= 1) {
+  const start = includeActiveSurface ? items.length - 1 : items.length - 2;
+  for (let i = start; i > lastUserIndex; i -= 1) {
     const item = items[i];
-    if (item?.kind === 'tools' && item.runningRow !== null) {
-      return {
-        kind: 'tool',
-        summary: item.runningRow.summary,
-        since: item.runningRow.startedAt,
-      };
-    }
+    if (item?.kind !== 'tools') continue;
+    const row = includeActiveSurface ? (item.runningRow ?? item.streamingRow) : item.runningRow;
+    if (row !== null) return row;
   }
-  // If the bottom-most item is a tool group with an actively executing or streaming tool, that
-  // row already communicates live progress; otherwise the thread is busy between steps.
-  if (last?.kind === 'tools' && (last.runningRow !== null || last.streamingRow !== null)) {
+  return null;
+}
+
+type ResolvedActivity =
+  | { readonly kind: 'thinking'; readonly since: number | null; readonly inferred: boolean }
+  | { readonly kind: 'reply'; readonly since: number | null }
+  | {
+      readonly kind: 'tool';
+      readonly summary: string;
+      readonly category: ToolCategoryWire;
+      readonly since: number | null;
+    }
+  | BackgroundActivity;
+
+/**
+ * Single source of truth for what a busy thread is currently doing: explicit thinking, streaming
+ * reply, active foreground tool, background work (main thread only), or inferred thinking gap.
+ * Callers pick only whether inline active rows hide the indicator and which `since` anchor to use.
+ */
+function resolveThreadActivity({
+  session,
+  parentToolUseId,
+  items,
+  running,
+  fallbackSince,
+  includeActiveSurface,
+}: {
+  readonly session: ChatSession;
+  readonly parentToolUseId: string | null;
+  readonly items: readonly TranscriptItem[];
+  readonly running: boolean;
+  readonly fallbackSince: number | null;
+  /** True for the docked composer bar (shows active tools & replies); false for inline ThinkingLine. */
+  readonly includeActiveSurface: boolean;
+}): ResolvedActivity | null {
+  if (!running) return null;
+  if (parentToolUseId === null && session.activeInteraction !== null) return null;
+
+  const thinkingStartedAt =
+    parentToolUseId === null
+      ? session.thinkingStartedAt
+      : (session.threadThinkingStartedAt[parentToolUseId] ?? null);
+  if (thinkingStartedAt !== null) {
+    return { kind: 'thinking', since: thinkingStartedAt, inferred: false };
+  }
+
+  const last = items.at(-1);
+  if (last?.kind === 'reply' && last.streaming) {
+    return includeActiveSurface ? { kind: 'reply', since: null } : null;
+  }
+
+  const activeTool = findActiveTurnTool(items, includeActiveSurface);
+  if (activeTool !== null) {
+    return {
+      kind: 'tool',
+      summary: activeTool.summary,
+      category: activeTool.category,
+      since: activeTool.startedAt,
+    };
+  }
+
+  if (parentToolUseId === null) {
+    const bg = backgroundActivity(session);
+    if (bg !== null) return bg;
+  }
+
+  if (
+    !includeActiveSurface &&
+    last?.kind === 'tools' &&
+    (last.runningRow !== null || last.streamingRow !== null)
+  ) {
     return null;
   }
+
   return {
     kind: 'thinking',
     since: lastThreadEventAt(session.history, parentToolUseId) ?? fallbackSince,
@@ -596,13 +716,63 @@ export function threadActivity(
 }
 
 /**
- * What the bottom status line of the main transcript should report.
+ * Unified live status for the bar above the main-pane composer: covers thinking, active tool
+ * execution, streaming replies, and background jobs (`Waiting on …`) with total turn elapsed time.
  */
-export function transcriptActivity(
+export function composerStatus(
   session: ChatSession,
   items: readonly TranscriptItem[],
+): ComposerStatus | null {
+  const resolved = resolveThreadActivity({
+    session,
+    parentToolUseId: null,
+    items,
+    running: session.busy,
+    fallbackSince: null,
+    includeActiveSurface: true,
+  });
+  if (resolved === null) return null;
+  const turnSince = activeTurnStartedAt(session);
+  switch (resolved.kind) {
+    case 'thinking':
+      return { kind: 'thinking', since: turnSince };
+    case 'reply':
+      return { kind: 'reply', since: turnSince };
+    case 'tool':
+      return {
+        kind: 'tool',
+        summary: resolved.summary,
+        category: resolved.category,
+        since: turnSince,
+      };
+    case 'background':
+      return { ...resolved, since: turnSince ?? resolved.since };
+  }
+}
+
+/**
+ * What the inline bottom status line of a busy sub-agent sidebar thread should report.
+ */
+export function threadActivity(
+  session: ChatSession,
+  parentToolUseId: string | null,
+  items: readonly TranscriptItem[],
+  running: boolean,
+  fallbackSince: number | null = null,
 ): TranscriptActivity | null {
-  return threadActivity(session, null, items, session.busy);
+  const resolved = resolveThreadActivity({
+    session,
+    parentToolUseId,
+    items,
+    running,
+    fallbackSince,
+    includeActiveSurface: false,
+  });
+  if (resolved === null || resolved.kind === 'reply') return null;
+  if (resolved.kind === 'tool') {
+    return { kind: 'tool', summary: resolved.summary, since: resolved.since };
+  }
+  return resolved;
 }
 
 /** The categories a group's odometer shows: those with calls, in workflow order. */

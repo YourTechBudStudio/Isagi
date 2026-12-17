@@ -33,8 +33,8 @@ import type { OutboxItem } from '../../lib/chat/outbox.js';
 import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/reducer.js';
 import {
   checklistGlyph,
+  formatDuration,
   isChecklistComplete,
-  transcriptActivity,
   type StatusStep,
   type TranscriptItem,
 } from '../../lib/chat/transcript.js';
@@ -42,7 +42,6 @@ import { quotasAtom } from '../../lib/quotas/queries.js';
 import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 import { StepRow } from './StepRow.js';
-import { useThreadActivity } from './thread-activity.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
 import { isRewindEligibleUserItem } from './useGuiRewind.js';
@@ -87,8 +86,6 @@ export function TranscriptStream({
   // Local cards made after this mount were just typed; older ones are only being redrawn.
   const [mountedAt] = useState(() => Date.now());
   const session = state.session;
-  const activity = session === null ? null : transcriptActivity(session, items);
-  const status = useThreadActivity(activity);
   const rewindCutIndex = useMemo(() => {
     if (rewindTargetPromptId === null) return -1;
     return items.findIndex(
@@ -122,7 +119,6 @@ export function TranscriptStream({
           </div>
         );
       })}
-      <ThinkingLine visible={status.visible} since={status.since} label={status.label} />
       {outbox.map((item) => (
         <PendingBand key={item.id} item={item} onKeepAsDraft={onKeepAsDraft} />
       ))}
@@ -191,7 +187,14 @@ export function TranscriptRow({
     case 'spawn':
       return renderSpawn ? <>{renderSpawn(item.spawnId, item.toolUseId)}</> : null;
     case 'reply':
-      return <Reply text={item.text} streaming={item.streaming} createdAt={item.createdAt} />;
+      return (
+        <Reply
+          text={item.text}
+          streaming={item.streaming}
+          createdAt={item.createdAt}
+          turnDurationMs={item.turnDurationMs}
+        />
+      );
     case 'status':
       return <Note tone="info" text={item.text} />;
     case 'checklist':
@@ -494,10 +497,12 @@ function Reply({
   text,
   streaming,
   createdAt = null,
+  turnDurationMs = null,
 }: {
   readonly text: string;
   readonly streaming: boolean;
   readonly createdAt?: number | null;
+  readonly turnDurationMs?: number | null;
 }) {
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
   const { clipRef, mdRef } = useStreamingReveal(blocks, streaming);
@@ -518,6 +523,16 @@ function Reply({
       </div>
       {!streaming ? (
         <div className="msg-meta">
+          {turnDurationMs !== null ? (
+            <span className="msg-dur">
+              {chatMessageActionsCopy.workedFor(formatDuration(turnDurationMs))}
+            </span>
+          ) : null}
+          {turnDurationMs !== null && createdAt !== null ? (
+            <span className="msg-sep" aria-hidden="true">
+              ·
+            </span>
+          ) : null}
           {createdAt !== null ? (
             <span className="msg-time">{formatMessageTime(createdAt)}</span>
           ) : null}

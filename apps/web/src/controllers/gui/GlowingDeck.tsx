@@ -81,6 +81,8 @@ export interface GlowingDeckProps {
   readonly shelf?: ReactNode | undefined;
   /** Phase 5 slot: the approved-plan strip docked on the deck's top edge. */
   readonly strip?: ReactNode | undefined;
+  /** Unified live turn status bar rendered above any docked strips, outside `.chat-scroll`. */
+  readonly liveStatus?: ReactNode | undefined;
   /** Optional overlay popover anchored above the deck (e.g. `/resume` session picker). */
   readonly popover?: ReactNode | undefined;
   /** The footer: Model · Reasoning, Approval Mode, Context Ring. */
@@ -437,6 +439,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
           </div>
         ) : null)}
 
+      {props.liveStatus}
       {props.strip}
       <div
         className="deck-outer"
