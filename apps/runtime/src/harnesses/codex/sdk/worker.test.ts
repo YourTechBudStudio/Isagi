@@ -686,13 +686,13 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           yield* Effect.sleep('20 millis');
 
           // Because completedTurnIds caught 'turn-fast', turnBusy must NOT be stuck true:
-          // a queued prompt dispatches immediately as turn/start #2!
+          // the next prompt dispatches immediately as turn/start #2!
           yield* Queue.offer(inbox, {
             id: 'after-fast',
             prompt: 'Next prompt',
             modifiers: [],
             attachments: [],
-            delivery: 'queue',
+            delivery: 'send',
           });
           yield* Effect.sleep('20 millis');
           assert.equal(turnStartCalls, 2);

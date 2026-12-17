@@ -205,7 +205,7 @@ describe('queryOptions and encodeClaudeUserMessage', () => {
     });
   });
 
-  it('encodes user messages with explicit priority next/later (never now) and their ids', () => {
+  it('encodes user messages with explicit priority next (never now) and their ids', () => {
     const first = encodeClaudeUserMessage({
       id: 'b0a1c2d3-0000-4000-8000-00000000000a',
       prompt: 'Go.',
@@ -222,17 +222,17 @@ describe('queryOptions and encodeClaudeUserMessage', () => {
     });
     const second = encodeClaudeUserMessage({
       id: 'b0a1c2d3-0000-4000-8000-00000000000b',
-      prompt: 'Later.',
+      prompt: 'Next.',
       modifiers: [],
       attachments: [],
-      delivery: 'queue',
+      delivery: 'send',
     });
     assert.deepEqual(second, {
       type: 'user',
-      message: { role: 'user', content: 'Later.' },
+      message: { role: 'user', content: 'Next.' },
       parent_tool_use_id: null,
       uuid: 'b0a1c2d3-0000-4000-8000-00000000000b',
-      priority: 'later',
+      priority: 'next',
     });
   });
 });

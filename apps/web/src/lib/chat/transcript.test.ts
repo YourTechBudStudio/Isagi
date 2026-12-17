@@ -279,9 +279,11 @@ describe('transcriptItems', () => {
     );
     assert.deepEqual(composerStatus(busyRunningTool.session!, transcriptItems(busyRunningTool)), {
       kind: 'tool',
+      toolUseId: 't1',
       summary: 'Read t1',
       category: 'cmd',
       since: 1000,
+      toolStartedAt: 1000,
     });
 
     const busyStreamingTool = fold(
@@ -298,9 +300,11 @@ describe('transcriptItems', () => {
     const streamingItems = transcriptItems(busyStreamingTool);
     assert.deepEqual(composerStatus(busyStreamingTool.session!, streamingItems), {
       kind: 'tool',
+      toolUseId: 'ts1',
       summary: 'pnpm test',
       category: 'cmd',
       since: null,
+      toolStartedAt: null,
     });
     const streamingGroup = streamingItems.find(
       (item): item is ToolRunGroupItem => item.kind === 'tools',
@@ -704,9 +708,11 @@ describe('composerStatus, activeTurnStartedAt, and settled turnDurationMs', () =
     const items = transcriptItems(state);
     assert.deepEqual(composerStatus(state.session!, items), {
       kind: 'tool',
+      toolUseId: 't1',
       summary: 'Read a.ts',
       category: 'explore',
       since: 5000,
+      toolStartedAt: 5500,
     });
   });
 

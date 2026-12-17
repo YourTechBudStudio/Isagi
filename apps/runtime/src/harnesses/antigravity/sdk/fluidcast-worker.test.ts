@@ -464,23 +464,21 @@ describe('Antigravity LiveSdkSessionSource', () => {
             assert.equal(deferred?.settings.pendingApprovalMode, 'bypass');
             assert.deepEqual(launchedBypassFlags, [false]);
 
-            // Queue a second prompt while busy
-            yield* Queue.offer(inbox, {
-              id: 'm2',
-              prompt: 'Queued after relaunch',
-              modifiers: [],
-              attachments: [],
-              delivery: 'queue',
-            });
-            yield* Effect.sleep('15 millis');
-            assert.equal(promptsSeen.length, 1);
-
-            // Finish turn 1 -> relaunches in Bypass AND drains m2 on the new connection!
+            // Finish turn 1 -> relaunches in Bypass, then subsequent prompt runs on the new connection!
             (resolveFirstPrompt as (() => void) | null)?.();
             yield* Effect.sleep('80 millis');
             assert.deepEqual(launchedBypassFlags, [false, true]);
+
+            yield* Queue.offer(inbox, {
+              id: 'm2',
+              prompt: 'After bypass relaunch',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* Effect.sleep('40 millis');
             assert.equal(promptsSeen.length, 2);
-            assert.match(promptsSeen[1] ?? '', /Queued after relaunch/);
+            assert.match(promptsSeen[1] ?? '', /After bypass relaunch/);
 
             // Unexpectedly closing the active peer must fault the stream with AntigravityExited
             yield* peers.at(-1)!.close;

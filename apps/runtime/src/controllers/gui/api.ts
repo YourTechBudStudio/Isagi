@@ -155,6 +155,80 @@ export function registerGuiRoutes(
     }),
   );
 
+  registerApiEndpoint(fastify, runtime, guiEndpoints.updateQueuedPrompt, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      if (request.body.prompt.trim().length === 0) {
+        return yield* request.reject({
+          code: 'invalid_prompt_input',
+          status: 400,
+          message: 'Queued prompt text cannot be empty.',
+          data: { reason: 'empty_input' },
+        });
+      }
+      return yield* hosted.updateQueuedPrompt(request.params.promptId, request.body.prompt).pipe(
+        Effect.catchTag('QueuedPromptNotFound', () =>
+          request.reject({
+            code: 'queued_prompt_not_found',
+            status: 404,
+            message: `Queued prompt ${request.params.promptId} is no longer queued.`,
+          }),
+        ),
+        Effect.catchTag('ToolFault', (fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Updating queued message failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.deleteQueuedPrompt, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      return yield* hosted.deleteQueuedPrompt(request.params.promptId).pipe(
+        Effect.catchTag('QueuedPromptNotFound', () =>
+          request.reject({
+            code: 'queued_prompt_not_found',
+            status: 404,
+            message: `Queued prompt ${request.params.promptId} is no longer queued.`,
+          }),
+        ),
+        Effect.catchTag('ToolFault', (fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Deleting queued message failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.sendNextQueuedPrompt, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      return yield* hosted.sendNextQueuedPrompt.pipe(
+        Effect.catchTag('QueuedPromptNotFound', () =>
+          request.reject({
+            code: 'queued_prompt_not_found',
+            status: 404,
+            message: 'No queued prompt is ready to send.',
+          }),
+        ),
+        Effect.catchTag('ToolFault', (fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Sending queued message failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+    }),
+  );
+
   registerApiEndpoint(fastify, runtime, guiEndpoints.interrupt, (request) =>
     Effect.gen(function* () {
       const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);

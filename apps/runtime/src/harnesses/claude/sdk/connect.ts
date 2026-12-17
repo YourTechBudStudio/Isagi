@@ -204,13 +204,13 @@ type AnthropicContentBlock =
     };
 
 /**
- * Encodes a `LiveSdkSourceCommand` into an `SDKUserMessage` with explicit `priority`
- * (`'next'` for `send`/`steer`, `'later'` for `queue` — never `'now'`) and optional base64
+ * Encodes a `LiveSdkSourceCommand` into an `SDKUserMessage` with explicit `priority: 'next'`
+ * (never `'now'`; `'queue'` is held by `makeLiveSdkSession`) and optional base64
  * `ImageBlockParam` attachments read from `diskPath`.
  */
 export function encodeClaudeUserMessage(cmd: LiveSdkSourceCommand): SDKUserMessage {
   const text = composeClaudeMessage(cmd.prompt, cmd.modifiers);
-  const priority: 'next' | 'later' = cmd.delivery === 'queue' ? 'later' : 'next';
+  const priority = 'next' as const;
 
   if (cmd.attachments.length === 0) {
     return {

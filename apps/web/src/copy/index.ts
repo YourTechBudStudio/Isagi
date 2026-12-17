@@ -53,6 +53,7 @@ export {
   markdownLinkMenuCopy,
   noticeCopy,
   planReaderCopy,
+  queueStripCopy,
   todoStripCopy,
   toolCategoryLabels,
   type BackgroundActivityCounts,

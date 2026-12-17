@@ -1,9 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { chatTranscriptCopy } from '../../copy/index.js';
 import { formatDuration, type ComposerStatus } from '../../lib/chat/transcript.js';
-
-const VERB_ROTATE_MS = 2200;
+import {
+  VERB_ROTATE_MS,
+  initialLiveStatusDisplay,
+  reconcileLiveStatusDisplay,
+  thinkingVerbIndex,
+  type LiveStatusDisplayState,
+} from './live-status-model.js';
 
 export interface LiveStatusBarProps {
   readonly status: ComposerStatus | null;
@@ -38,16 +43,30 @@ function composerStatusLabel(status: ComposerStatus, verbIndex: number): string 
  * tools, streaming replies, and background work (`Waiting on …`) anchored to `turnStartedAt`.
  */
 export function LiveStatusBar({ status, dockTier, supportsInterrupt }: LiveStatusBarProps) {
-  const active = status !== null;
-  const since = status?.since ?? null;
-  const isThinking = status?.kind === 'thinking';
-
   const [now, setNow] = useState(() => Date.now());
-  const [verbIndex, setVerbIndex] = useState(() =>
-    since === null
-      ? 0
-      : Math.floor(since / VERB_ROTATE_MS) % chatTranscriptCopy.thinkingVerbs.length,
+  const [fallbackStep, setFallbackStep] = useState(0);
+  const [display, setDisplay] = useState<LiveStatusDisplayState>(() =>
+    initialLiveStatusDisplay(status, Date.now()),
   );
+  const latestStatusRef = useRef(status);
+
+  useEffect(() => {
+    latestStatusRef.current = status;
+    setDisplay((prev) => reconcileLiveStatusDisplay(prev, status, Date.now()));
+  }, [status]);
+
+  useEffect(() => {
+    if (display.nextCheckAt === null) return undefined;
+    const delay = Math.max(0, display.nextCheckAt - Date.now());
+    const timer = window.setTimeout(() => {
+      setDisplay((prev) => reconcileLiveStatusDisplay(prev, latestStatusRef.current, Date.now()));
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [display.nextCheckAt]);
+
+  const shown = display.shown;
+  const active = shown !== null;
+  const since = shown?.since ?? null;
 
   useEffect(() => {
     if (!active || since === null) return undefined;
@@ -57,16 +76,20 @@ export function LiveStatusBar({ status, dockTier, supportsInterrupt }: LiveStatu
   }, [active, since]);
 
   useEffect(() => {
-    if (!isThinking) return undefined;
+    if (!active || since !== null) {
+      setFallbackStep(0);
+      return undefined;
+    }
     const timer = window.setInterval(() => {
-      setVerbIndex((current) => (current + 1) % chatTranscriptCopy.thinkingVerbs.length);
+      setFallbackStep((current) => (current + 1) % chatTranscriptCopy.thinkingVerbs.length);
     }, VERB_ROTATE_MS);
     return () => window.clearInterval(timer);
-  }, [isThinking]);
+  }, [active, since]);
 
   const elapsedMs = since === null ? 0 : Math.max(0, now - since);
   const showElapsed = active && since !== null && elapsedMs >= 400;
-  const label = status === null ? '' : composerStatusLabel(status, verbIndex);
+  const verbIndex = thinkingVerbIndex(since, elapsedMs, fallbackStep);
+  const label = shown === null ? '' : composerStatusLabel(shown, verbIndex);
 
   return (
     <div

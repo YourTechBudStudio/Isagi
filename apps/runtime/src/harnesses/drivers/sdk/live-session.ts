@@ -29,6 +29,7 @@ import {
   approvedPlanSchema,
   type AgentHarness,
   type ApprovalModeId,
+  type QueuedPromptWire,
 } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
@@ -38,6 +39,7 @@ import {
   writeChosenSettings,
 } from './chosen-settings.js';
 import {
+  QueuedPromptNotFoundError,
   RewindRefusedError,
   type ApprovedPlan,
   type AttachmentRef,
@@ -55,6 +57,7 @@ import {
   type LiveSdkSourceEvent,
   type LiveSdkTurnOutcome,
   type PendingInteraction,
+  type PromptDeliveryMode,
   type ResolvedAttachment,
   type RewindPreview,
   type RewindSessionInput,
@@ -132,6 +135,14 @@ type HandshakeState =
   | { readonly _tag: 'Loaded' }
   | { readonly _tag: 'Failed' };
 
+interface StoredQueuedPrompt {
+  readonly id: string;
+  readonly prompt: string;
+  readonly modifiers: SendSdkPromptInput['modifiers'];
+  readonly attachments: readonly ResolvedAttachment[];
+  readonly queuedAt: number;
+}
+
 interface LiveSessionState {
   sessionId: string | null;
   busy: boolean;
@@ -139,6 +150,7 @@ interface LiveSessionState {
   backgroundTasksByKind: BackgroundTaskBreakdown | undefined;
   backgroundTasksStartedAt: number | null;
   history: LiveSdkEntry[];
+  queuedPrompts: StoredQueuedPrompt[];
   driverCapabilities: DriverCapabilities;
   skills: readonly Skill[];
   skillsState: SkillsState;
@@ -371,6 +383,7 @@ export const makeLiveSdkSession = (
       backgroundTasksByKind: undefined,
       backgroundTasksStartedAt: null,
       history: restoredMarks.history.map(boundEntry),
+      queuedPrompts: [],
       driverCapabilities: emptyDriverCapabilities(input.harness),
       skills: [],
       skillsState: { _tag: 'Pending' },
@@ -420,6 +433,21 @@ export const makeLiveSdkSession = (
       skills: state.skills,
     });
 
+    const wireQueuedPrompts = (queued: readonly StoredQueuedPrompt[]): QueuedPromptWire[] =>
+      queued.map((item) => ({
+        id: item.id,
+        prompt: item.prompt,
+        modifiers: [...item.modifiers],
+        attachments: [...(stripDiskPaths(item.attachments) ?? [])],
+        queuedAt: item.queuedAt,
+      }));
+
+    const emitQueueChanged = () =>
+      emitEvent({
+        _tag: 'QueuedPromptsChanged',
+        queuedPrompts: wireQueuedPrompts(state.queuedPrompts),
+      });
+
     const currentSnapshot = (): LiveSdkSnapshot => ({
       _tag: 'Snapshot',
       sessionId: state.sessionId,
@@ -430,6 +458,7 @@ export const makeLiveSdkSession = (
         : {}),
       backgroundTasksStartedAt: state.backgroundTasksStartedAt,
       history: [...state.history],
+      queuedPrompts: wireQueuedPrompts(state.queuedPrompts),
       capabilities: currentCapabilities(),
       settings: state.settings,
       context: state.context,
@@ -1062,10 +1091,24 @@ export const makeLiveSdkSession = (
               }
               case 'Notice':
               case 'ToolOutputDelta':
+              case 'QueuedPromptsChanged':
               case 'SessionFaulted':
                 break;
             }
             yield* emitEvent(broadcastEvent);
+            if (
+              event._tag === 'Settled' &&
+              state.queuedPrompts.length > 0 &&
+              state.activeInteraction === null &&
+              (state.lastOutcome === null || state.lastOutcome === 'success')
+            ) {
+              const [nextQueued, ...restQueued] = state.queuedPrompts;
+              if (nextQueued !== undefined) {
+                state.queuedPrompts = restQueued;
+                yield* emitQueueChanged();
+                yield* dispatchPromptLocked(nextQueued, 'send', false, Date.now());
+              }
+            }
           }),
         );
         if (shouldPullRefreshSkills && !state.closing && state.fault === undefined) {
@@ -1197,6 +1240,48 @@ export const makeLiveSdkSession = (
       }),
     );
 
+    const dispatchPromptLocked = (
+      cmd: {
+        readonly id: string;
+        readonly prompt: string;
+        readonly modifiers: SendSdkPromptInput['modifiers'];
+        readonly attachments?: readonly ResolvedAttachment[] | undefined;
+      },
+      delivery: Exclude<PromptDeliveryMode, 'queue'>,
+      skippedPrompt: boolean,
+      nowMs: number,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const entry: LiveSdkEntry = {
+          _tag: 'prompt',
+          parentToolUseId: null,
+          text: cmd.prompt,
+          isMeta: false,
+          id: cmd.id,
+          ...(cmd.modifiers.length > 0 ? { modifiers: cmd.modifiers } : {}),
+          delivery,
+          ...(cmd.attachments && cmd.attachments.length > 0
+            ? { attachments: stripDiskPaths(cmd.attachments) }
+            : {}),
+          ...(skippedPrompt ? { skippedPrompt: true } : {}),
+          createdAt: nowMs,
+        };
+        state.busy = true;
+        state.lastOutcome = null;
+        state.history = [...state.history, entry];
+        if (delivery !== 'send' || skippedPrompt) {
+          yield* recordMark({ kind: 'promptTag', delivery, skippedPrompt });
+        }
+        yield* emitEvent({ _tag: 'Entry', entry });
+        yield* Queue.offer(inbox, {
+          id: cmd.id,
+          prompt: cmd.prompt,
+          modifiers: cmd.modifiers,
+          attachments: cmd.attachments ?? [],
+          delivery,
+        });
+      });
+
     const sendLocked = (
       cmd: SendSdkPromptInput,
       autoDelivery: boolean,
@@ -1269,35 +1354,25 @@ export const makeLiveSdkSession = (
           const acceptedAt = new Date(nowMs).toISOString();
           recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
 
-          yield* ensureConnected;
-
-          const entry: LiveSdkEntry = {
-            _tag: 'prompt',
-            parentToolUseId: null,
-            text: cmd.prompt,
-            isMeta: false,
-            id: cmd.id,
-            ...(cmd.modifiers.length > 0 ? { modifiers: cmd.modifiers } : {}),
-            delivery,
-            ...(cmd.attachments && cmd.attachments.length > 0
-              ? { attachments: stripDiskPaths(cmd.attachments) }
-              : {}),
-            ...(skippedPrompt ? { skippedPrompt: true } : {}),
-            createdAt: nowMs,
-          };
-          state.busy = true;
-          state.history = [...state.history, entry];
-          if (delivery !== 'send' || skippedPrompt) {
-            yield* recordMark({ kind: 'promptTag', delivery, skippedPrompt });
+          if (delivery === 'queue' && (state.busy || state.queuedPrompts.length > 0)) {
+            state.queuedPrompts = [
+              ...state.queuedPrompts,
+              {
+                id: cmd.id,
+                prompt: cmd.prompt,
+                modifiers: cmd.modifiers,
+                attachments: cmd.attachments ?? [],
+                queuedAt: nowMs,
+              },
+            ];
+            yield* emitQueueChanged();
+            return { id: cmd.id, acceptedAt };
           }
-          yield* emitEvent({ _tag: 'Entry', entry });
-          yield* Queue.offer(inbox, {
-            id: cmd.id,
-            prompt: cmd.prompt,
-            modifiers: cmd.modifiers,
-            attachments: cmd.attachments ?? [],
-            delivery,
-          });
+
+          const effectiveDelivery: Exclude<PromptDeliveryMode, 'queue'> =
+            delivery === 'queue' ? 'send' : delivery;
+          yield* ensureConnected;
+          yield* dispatchPromptLocked(cmd, effectiveDelivery, skippedPrompt, nowMs);
           return { id: cmd.id, acceptedAt };
         }),
       );
@@ -1329,6 +1404,54 @@ export const makeLiveSdkSession = (
       observe,
       send: (cmd) => sendLocked(cmd, false),
       sendAutoDelivery: (cmd) => sendLocked({ ...cmd, delivery: 'send' }, true),
+      updateQueuedPrompt: (promptId, prompt) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const index = state.queuedPrompts.findIndex((item) => item.id === promptId);
+            if (index < 0) return yield* new QueuedPromptNotFoundError({ promptId });
+            const existing = state.queuedPrompts[index]!;
+            state.queuedPrompts = [
+              ...state.queuedPrompts.slice(0, index),
+              { ...existing, prompt },
+              ...state.queuedPrompts.slice(index + 1),
+            ];
+            yield* emitQueueChanged();
+            return { id: promptId, updatedAt: new Date().toISOString() };
+          }),
+        ),
+      deleteQueuedPrompt: (promptId) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) return yield* state.fault;
+            const index = state.queuedPrompts.findIndex((item) => item.id === promptId);
+            if (index < 0) return yield* new QueuedPromptNotFoundError({ promptId });
+            state.queuedPrompts = [
+              ...state.queuedPrompts.slice(0, index),
+              ...state.queuedPrompts.slice(index + 1),
+            ];
+            yield* emitQueueChanged();
+            return { id: promptId, deletedAt: new Date().toISOString() };
+          }),
+        ),
+      sendNextQueuedPrompt: lock.withPermits(1)(
+        Effect.gen(function* () {
+          if (state.fault !== undefined) return yield* state.fault;
+          if (state.busy || state.activeInteraction !== null || state.queuedPrompts.length === 0) {
+            return yield* new QueuedPromptNotFoundError({ promptId: 'next' });
+          }
+          const [nextQueued, ...restQueued] = state.queuedPrompts;
+          if (nextQueued === undefined) {
+            return yield* new QueuedPromptNotFoundError({ promptId: 'next' });
+          }
+          yield* ensureConnected;
+          state.queuedPrompts = restQueued;
+          yield* emitQueueChanged();
+          const nowMs = Date.now();
+          yield* dispatchPromptLocked(nextQueued, 'send', false, nowMs);
+          return { id: nextQueued.id, dispatchedAt: new Date(nowMs).toISOString() };
+        }),
+      ),
       interrupt: lock.withPermits(1)(
         Effect.gen(function* () {
           if (state.fault !== undefined) return yield* state.fault;

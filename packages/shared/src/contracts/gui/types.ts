@@ -428,6 +428,14 @@ export const backgroundTaskBreakdownSchema = Schema.Struct({
 });
 export type BackgroundTaskBreakdownWire = typeof backgroundTaskBreakdownSchema.Type;
 
+export const queuedPromptSchema = Schema.Struct({
+  id: Schema.String,
+  prompt: Schema.String,
+  modifiers: Schema.Array(guiModifierSchema),
+  attachments: Schema.Array(attachmentRefSchema),
+  queuedAt: Schema.Number,
+});
+
 export const liveSdkSnapshotSchema = Schema.Struct({
   _tag: Schema.Literal('Snapshot'),
   sessionId: Schema.NullOr(Schema.String),
@@ -436,6 +444,7 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   backgroundTasksByKind: Schema.optional(backgroundTaskBreakdownSchema),
   backgroundTasksStartedAt: Schema.optional(Schema.NullOr(Schema.Number)),
   history: Schema.Array(liveSdkEntrySchema),
+  queuedPrompts: Schema.optional(Schema.Array(queuedPromptSchema)),
   capabilities: harnessCapabilitiesSchema,
   settings: sessionSettingsSchema,
   context: Schema.NullOr(sessionContextUsageSchema),
@@ -533,6 +542,10 @@ export const liveSdkEventSchema = Schema.Union([
     at: Schema.Number,
   }),
   Schema.Struct({
+    _tag: Schema.Literal('QueuedPromptsChanged'),
+    queuedPrompts: Schema.Array(queuedPromptSchema),
+  }),
+  Schema.Struct({
     _tag: Schema.Literal('SessionFaulted'),
     code: Schema.String,
     diagnostic: Schema.String,
@@ -564,6 +577,11 @@ export const guiAttachmentRouteParamsSchema = Schema.Struct({
   attachmentId: nonEmptyString,
 });
 
+export const guiQueuedPromptRouteParamsSchema = Schema.Struct({
+  agentSessionId: positiveInteger,
+  promptId: nonEmptyString,
+});
+
 export const guiUploadAttachmentQuerySchema = Schema.Struct({
   filename: Schema.optional(Schema.String),
 });
@@ -593,6 +611,25 @@ export const sendGuiMessageInputSchema = Schema.Struct({
 export const sendGuiMessageOutputSchema = Schema.Struct({
   id: Schema.String,
   acceptedAt: Schema.String,
+});
+
+export const updateQueuedPromptInputSchema = Schema.Struct({
+  prompt: Schema.String,
+});
+
+export const updateQueuedPromptOutputSchema = Schema.Struct({
+  id: Schema.String,
+  updatedAt: Schema.String,
+});
+
+export const deleteQueuedPromptOutputSchema = Schema.Struct({
+  id: Schema.String,
+  deletedAt: Schema.String,
+});
+
+export const sendNextQueuedPromptOutputSchema = Schema.Struct({
+  id: Schema.String,
+  dispatchedAt: Schema.String,
 });
 
 export const interruptGuiSessionOutputSchema = Schema.Struct({
@@ -729,6 +766,7 @@ export type InteractionResponseWire = typeof interactionResponseSchema.Type;
 export type InteractionKindWire = typeof interactionKindSchema.Type;
 export type InteractionOutcomeWire = typeof interactionOutcomeSchema.Type;
 export type TranscriptMarkerWire = typeof transcriptMarkerSchema.Type;
+export type QueuedPromptWire = typeof queuedPromptSchema.Type;
 export type LiveSdkSnapshotWire = typeof liveSdkSnapshotSchema.Type;
 export type LiveSdkEventWire = typeof liveSdkEventSchema.Type;
 export type LiveSdkObservationWire = typeof liveSdkObservationSchema.Type;
@@ -736,12 +774,17 @@ export type GuiInteractionRouteParams = typeof guiInteractionRouteParamsSchema.T
 export type GuiSpawnRouteParams = typeof guiSpawnRouteParamsSchema.Type;
 export type GuiWorkflowAgentRouteParams = typeof guiWorkflowAgentRouteParamsSchema.Type;
 export type GuiAttachmentRouteParams = typeof guiAttachmentRouteParamsSchema.Type;
+export type GuiQueuedPromptRouteParams = typeof guiQueuedPromptRouteParamsSchema.Type;
 export type GuiUploadAttachmentQuery = typeof guiUploadAttachmentQuerySchema.Type;
 export type OpenGuiSessionInput = typeof openGuiSessionInputSchema.Type;
 export type ResetGuiSessionInput = typeof resetGuiSessionInputSchema.Type;
 export type OpenGuiSessionOutput = typeof openGuiSessionOutputSchema.Type;
 export type SendGuiMessageInput = typeof sendGuiMessageInputSchema.Type;
 export type SendGuiMessageOutput = typeof sendGuiMessageOutputSchema.Type;
+export type UpdateQueuedPromptInput = typeof updateQueuedPromptInputSchema.Type;
+export type UpdateQueuedPromptOutput = typeof updateQueuedPromptOutputSchema.Type;
+export type DeleteQueuedPromptOutput = typeof deleteQueuedPromptOutputSchema.Type;
+export type SendNextQueuedPromptOutput = typeof sendNextQueuedPromptOutputSchema.Type;
 export type InterruptGuiSessionOutput = typeof interruptGuiSessionOutputSchema.Type;
 export type RespondGuiInteractionOutput = typeof respondGuiInteractionOutputSchema.Type;
 export type UpdateGuiSettingsInput = typeof updateGuiSettingsInputSchema.Type;

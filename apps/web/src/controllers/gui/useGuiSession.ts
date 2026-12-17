@@ -32,13 +32,16 @@ import {
 import type { ChatState } from '../../lib/chat/reducer.js';
 import {
   apiErrorCode,
+  deleteGuiQueuedPrompt,
   interruptGui,
   listResumableGuiSessions,
   messageGuiSubagent,
   readWorkflowAgentTranscript,
   respondGui,
+  sendNextGuiQueuedPrompt,
   skillModifiers,
   stopGuiSpawn,
+  updateGuiQueuedPrompt,
   updateGuiSettings,
   uploadGuiAttachment,
 } from '../../lib/chat/transport.js';
@@ -71,6 +74,9 @@ export interface GuiSession {
    * the shelf closes on `InteractionResolved`. Rejects with the formatted refusal.
    */
   readonly respond: (requestId: string, response: InteractionResponseWire) => Promise<void>;
+  readonly updateQueuedPrompt: (promptId: string, prompt: string) => Promise<void>;
+  readonly deleteQueuedPrompt: (promptId: string) => Promise<void>;
+  readonly sendNextQueuedPrompt: () => Promise<void>;
   readonly messageSpawn: (spawnId: string, text: string) => Promise<void>;
   readonly stopSpawn: (spawnId: string) => Promise<void>;
   readonly readAgentTranscript: (
@@ -271,6 +277,12 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     return {
       respond: (requestId: string, response: InteractionResponseWire) =>
         call(respondGui(agentSessionId, requestId, response)).then(() => undefined),
+      updateQueuedPrompt: (promptId: string, prompt: string) =>
+        call(updateGuiQueuedPrompt(agentSessionId, promptId, prompt)).then(() => undefined),
+      deleteQueuedPrompt: (promptId: string) =>
+        call(deleteGuiQueuedPrompt(agentSessionId, promptId)).then(() => undefined),
+      sendNextQueuedPrompt: () =>
+        call(sendNextGuiQueuedPrompt(agentSessionId)).then(() => undefined),
       messageSpawn: (spawnId: string, text: string) =>
         call(messageGuiSubagent(agentSessionId, spawnId, text)).then(() => undefined),
       stopSpawn: (spawnId: string) =>

@@ -356,11 +356,6 @@ export const codexWorkerSource = (
           }
         }
 
-        if (command.delivery === 'queue' && turnBusy) {
-          queuedCommands.push(command);
-          return;
-        }
-
         const params = turnStartParams({
           threadId,
           cwd: attached.cwd,

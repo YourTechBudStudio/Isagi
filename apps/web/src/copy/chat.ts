@@ -194,7 +194,6 @@ export const chatTranscriptCopy = {
   toolRunning: (summary: string) => `Running · ${summary}`,
   sending: 'sending…',
   keepAsDraft: 'Keep as draft',
-  delivery: { steer: 'steered', queue: 'queued' } as const,
   skippedPrompt: 'skipped',
   pastedImage: 'Pasted image',
   live: 'live',
@@ -484,6 +483,16 @@ export const todoStripCopy = {
   label: 'Tasks',
   allDone: 'All tasks complete',
   dismiss: 'Dismiss tasks',
+} as const;
+
+export const queueStripCopy = {
+  label: (count: number) => `${count} queued`,
+  paused: 'paused',
+  sendNext: 'Send next',
+  edit: 'Edit queued message',
+  remove: 'Remove from queue',
+  save: 'Save',
+  cancel: 'Cancel',
 } as const;
 
 /** The full-pane plan reader and the approved-plan strip. */

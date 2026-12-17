@@ -13,6 +13,7 @@ const sessionStub = {
   busy: false,
   backgroundTasks: 0,
   history: [],
+  queuedPrompts: [],
   capabilities: {
     harness: 'antigravity',
     protocolLabel: 'agy ACP',
@@ -182,7 +183,8 @@ describe('TranscriptRow status and checklist rendering', () => {
       />,
     );
     assert.match(markup, /class="user-band"/);
-    assert.match(markup, /delivery-steered/);
+    assert.doesNotMatch(markup, /delivery-steered/);
+    assert.doesNotMatch(markup, /delivery-queued/);
     assert.match(markup, /class="skill-inline">\/review<\/span>/);
     assert.doesNotMatch(markup, /<div class="md">/);
     assert.match(

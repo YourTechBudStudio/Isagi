@@ -23,10 +23,12 @@ import type {
 import { agentSessionRouteParamsSchema } from '../surfaces/types.js';
 import {
   attachmentRefSchema,
+  deleteQueuedPromptOutputSchema,
   guiAttachmentAllowedMediaTypes,
   guiAttachmentMaxBytes,
   guiAttachmentRouteParamsSchema,
   guiInteractionRouteParamsSchema,
+  guiQueuedPromptRouteParamsSchema,
   guiSpawnRouteParamsSchema,
   guiUploadAttachmentQuerySchema,
   guiWorkflowAgentRouteParamsSchema,
@@ -48,9 +50,12 @@ import {
   rewindGuiSessionOutputSchema,
   sendGuiMessageInputSchema,
   sendGuiMessageOutputSchema,
+  sendNextQueuedPromptOutputSchema,
   stopGuiSpawnOutputSchema,
   updateGuiSettingsInputSchema,
   updateGuiSettingsOutputSchema,
+  updateQueuedPromptInputSchema,
+  updateQueuedPromptOutputSchema,
   workflowAgentTranscriptOutputSchema,
 } from './types.js';
 
@@ -59,6 +64,12 @@ const errorEnvelopeFields = { message: Schema.String, requestId: Schema.String }
 export const guiModeRequiredErrorSchema = Schema.Struct({
   code: Schema.Literal('gui_mode_required'),
   status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const queuedPromptNotFoundErrorSchema = Schema.Struct({
+  code: Schema.Literal('queued_prompt_not_found'),
+  status: Schema.Literal(404),
   ...errorEnvelopeFields,
 });
 
@@ -251,6 +262,27 @@ export const sendGuiMessageApiErrorSchema = Schema.Union([
   guiSessionNotLiveErrorSchema,
   guiSessionFaultedErrorSchema,
   steerUnsupportedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const updateQueuedPromptApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  invalidPromptInputErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  queuedPromptNotFoundErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const deleteQueuedPromptApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  queuedPromptNotFoundErrorSchema,
   guiActionFailedErrorSchema,
 ]);
 
@@ -495,6 +527,31 @@ export const guiEndpoints = {
     output: rewindGuiSessionOutputSchema,
     errors: rewindGuiSessionApiErrorSchema,
   },
+  updateQueuedPrompt: {
+    id: 'gui.queue.update',
+    method: 'PATCH',
+    path: '/agent-sessions/:agentSessionId/gui/queue/:promptId',
+    params: guiQueuedPromptRouteParamsSchema,
+    body: updateQueuedPromptInputSchema,
+    output: updateQueuedPromptOutputSchema,
+    errors: updateQueuedPromptApiErrorSchema,
+  },
+  deleteQueuedPrompt: {
+    id: 'gui.queue.delete',
+    method: 'DELETE',
+    path: '/agent-sessions/:agentSessionId/gui/queue/:promptId',
+    params: guiQueuedPromptRouteParamsSchema,
+    output: deleteQueuedPromptOutputSchema,
+    errors: deleteQueuedPromptApiErrorSchema,
+  },
+  sendNextQueuedPrompt: {
+    id: 'gui.queue.send-next',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/queue/send-next',
+    params: agentSessionRouteParamsSchema,
+    output: sendNextQueuedPromptOutputSchema,
+    errors: deleteQueuedPromptApiErrorSchema,
+  },
 } as const satisfies {
   readonly open: ApiEndpoint<
     typeof openGuiSessionInputSchema,
@@ -572,6 +629,24 @@ export const guiEndpoints = {
     typeof rewindGuiSessionInputSchema,
     typeof rewindGuiSessionOutputSchema,
     typeof rewindGuiSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly updateQueuedPrompt: ApiEndpoint<
+    typeof updateQueuedPromptInputSchema,
+    typeof updateQueuedPromptOutputSchema,
+    typeof updateQueuedPromptApiErrorSchema,
+    typeof guiQueuedPromptRouteParamsSchema
+  >;
+  readonly deleteQueuedPrompt: ApiEndpoint<
+    undefined,
+    typeof deleteQueuedPromptOutputSchema,
+    typeof deleteQueuedPromptApiErrorSchema,
+    typeof guiQueuedPromptRouteParamsSchema
+  >;
+  readonly sendNextQueuedPrompt: ApiEndpoint<
+    undefined,
+    typeof sendNextQueuedPromptOutputSchema,
+    typeof deleteQueuedPromptApiErrorSchema,
     typeof agentSessionRouteParamsSchema
   >;
 };

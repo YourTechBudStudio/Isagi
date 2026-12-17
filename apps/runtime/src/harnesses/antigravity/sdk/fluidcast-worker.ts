@@ -1281,10 +1281,6 @@ export const antigravityWorkerSource = (
                 }
                 yield* emitSideEvent({ _tag: 'SessionStarted', sessionId: fresh.sessionId });
               }
-              if (command.delivery === 'queue' && turnBusy) {
-                queuedCommands.push(command);
-                return;
-              }
               yield* sendPromptOnConnection(activeConn, currentSessionId, command).pipe(
                 Effect.catch(handlePromptCommandError),
               );

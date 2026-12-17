@@ -2385,3 +2385,132 @@ test('BackgroundTasks startedAt only stays anchored for 0 -> 1 and clears across
     ),
   );
 });
+
+test('runtime-owned queued prompts stay out of history until Settled, support edit/delete, and pause on interrupt', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventsQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const sentCommands: LiveSdkSourceCommand[] = [];
+        const recordedQueueSnapshots: { id: string; prompt: string }[][] = [];
+
+        const source = stubSource({
+          connect: (input) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                yield* input.pipe(
+                  Stream.runForEach((cmd) =>
+                    Effect.sync(() => {
+                      sentCommands.push(cmd);
+                    }),
+                  ),
+                  Effect.forkScoped,
+                );
+                return Stream.fromQueue(eventsQueue);
+              }),
+            ),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'exec-queue',
+          harness: 'claude',
+          source,
+          onEvent: (event) =>
+            Effect.sync(() => {
+              if (event._tag === 'QueuedPromptsChanged') {
+                recordedQueueSnapshots.push(
+                  event.queuedPrompts.map((q) => ({ id: q.id, prompt: q.prompt })),
+                );
+              }
+            }),
+        });
+
+        // Start turn 1 so the session is busy.
+        yield* session.send({ id: 'p-1', prompt: 'First turn', modifiers: [], delivery: 'send' });
+        yield* Effect.sleep('15 millis');
+        assert.equal(sentCommands.length, 1);
+
+        // Queue two follow-ups while busy: neither enters history or inbox yet.
+        yield* session.send({
+          id: 'q-1',
+          prompt: 'Second draft',
+          modifiers: [],
+          delivery: 'queue',
+        });
+        yield* session.send({ id: 'q-2', prompt: 'Third draft', modifiers: [], delivery: 'queue' });
+        yield* Effect.sleep('15 millis');
+
+        const snapQueued = yield* session.snapshot;
+        assert.equal(sentCommands.length, 1);
+        assert.equal(snapQueued.history.length, 1);
+        assert.deepEqual(
+          snapQueued.queuedPrompts?.map((q) => [q.id, q.prompt]),
+          [
+            ['q-1', 'Second draft'],
+            ['q-2', 'Third draft'],
+          ],
+        );
+
+        // Edit q-1 and delete q-2.
+        yield* session.updateQueuedPrompt('q-1', 'Second edited');
+        yield* session.deleteQueuedPrompt('q-2');
+        const snapEdited = yield* session.snapshot;
+        assert.deepEqual(
+          snapEdited.queuedPrompts?.map((q) => [q.id, q.prompt]),
+          [['q-1', 'Second edited']],
+        );
+
+        // Updating or deleting an unknown id fails with QueuedPromptNotFound.
+        const missing = yield* Effect.flip(session.deleteQueuedPrompt('q-missing'));
+        assert.equal(missing._tag, 'QueuedPromptNotFound');
+
+        // Settling turn 1 automatically pops q-1 and dispatches it as a normal 'send' prompt.
+        yield* Queue.offer(eventsQueue, { _tag: 'Settled' });
+        yield* Effect.sleep('25 millis');
+
+        const snapAfterSettle = yield* session.snapshot;
+        assert.equal(snapAfterSettle.queuedPrompts?.length, 0);
+        assert.equal(snapAfterSettle.busy, true);
+        assert.equal(sentCommands.length, 2);
+        assert.equal(sentCommands[1]?.id, 'q-1');
+        assert.equal(sentCommands[1]?.prompt, 'Second edited');
+        assert.equal(sentCommands[1]?.delivery, 'send');
+        assert.equal(snapAfterSettle.history.length, 2);
+
+        // Queue q-3, then end turn 2 with 'interrupted': q-3 stays queued instead of auto-firing.
+        yield* session.send({
+          id: 'q-3',
+          prompt: 'Wait on interrupt',
+          modifiers: [],
+          delivery: 'queue',
+        });
+        yield* Queue.offer(eventsQueue, {
+          _tag: 'Entry',
+          entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+        });
+        yield* Queue.offer(eventsQueue, { _tag: 'Settled' });
+        yield* Effect.sleep('25 millis');
+
+        const snapInterrupted = yield* session.snapshot;
+        assert.equal(snapInterrupted.busy, false);
+        assert.equal(sentCommands.length, 2);
+        assert.deepEqual(
+          snapInterrupted.queuedPrompts?.map((q) => q.id),
+          ['q-3'],
+        );
+
+        // Explicit sendNextQueuedPrompt resumes a paused queue cleanly.
+        const dispatched = yield* session.sendNextQueuedPrompt;
+        yield* Effect.sleep('20 millis');
+        assert.equal(dispatched.id, 'q-3');
+        const snapResumed = yield* session.snapshot;
+        assert.equal(snapResumed.busy, true);
+        assert.equal(snapResumed.queuedPrompts?.length, 0);
+        assert.equal(sentCommands.length, 3);
+        assert.equal(sentCommands[2]?.id, 'q-3');
+        assert.equal(sentCommands[2]?.delivery, 'send');
+        assert.ok(recordedQueueSnapshots.length >= 5);
+      }),
+    ),
+  );
+});

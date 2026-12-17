@@ -54,6 +54,7 @@ import { OverviewPopover } from './gui/OverviewPopover.js';
 import { clampInlineSidebarWidth, guiPaneLayout } from './gui/pane-layout.js';
 import { PlanReader } from './gui/PlanReader.js';
 import { PlanStrip } from './gui/PlanStrip.js';
+import { QueueStrip } from './gui/QueueStrip.js';
 import { ResumeSessionPopover } from './gui/ResumeSessionPopover.js';
 import { RewindStrip } from './gui/RewindStrip.js';
 import { RightSidebar } from './gui/RightSidebar.js';
@@ -359,7 +360,8 @@ export function GuiController({
     chatSession.activeInteraction?.kind !== 'plan'
       ? chatSession.approvedPlan
       : null;
-  const hasBottomStrip = shownChecklist !== null || rewind.active;
+  const queuedPrompts = chatSession?.queuedPrompts ?? [];
+  const hasBottomStrip = shownChecklist !== null || rewind.active || queuedPrompts.length > 0;
   const dockTier: 0 | 1 | 2 =
     approvedPlan !== null && hasBottomStrip ? 2 : approvedPlan !== null || hasBottomStrip ? 1 : 0;
   const liveTurnStatus = chatSession !== null ? composerStatus(chatSession, transcript) : null;
@@ -374,7 +376,7 @@ export function GuiController({
             modeLabel={buildModeOption(chatSession.capabilities, approvedPlan.buildMode).label}
             version={approvedPlan.version}
             session={chatSession}
-            tiered={shownChecklist !== null || rewind.active}
+            tiered={hasBottomStrip}
             onOpen={activity.openApprovedPlan}
           />
         ) : null}
@@ -403,6 +405,15 @@ export function GuiController({
             onCancel={rewind.cancel}
             onRewindConversation={() => rewind.confirm(false)}
             onRewindWithCode={() => rewind.confirm(true)}
+          />
+        ) : null}
+        {queuedPrompts.length > 0 ? (
+          <QueueStrip
+            items={queuedPrompts}
+            paused={!chatSession.busy && chatSession.activeInteraction === null}
+            onUpdate={session.updateQueuedPrompt}
+            onDelete={session.deleteQueuedPrompt}
+            onSendNext={session.sendNextQueuedPrompt}
           />
         ) : null}
       </div>

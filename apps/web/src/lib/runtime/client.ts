@@ -87,6 +87,10 @@ import {
   type RewindGuiSessionOutput,
   type SendGuiMessageInput,
   type SendGuiMessageOutput,
+  type DeleteQueuedPromptOutput,
+  type SendNextQueuedPromptOutput,
+  type UpdateQueuedPromptInput,
+  type UpdateQueuedPromptOutput,
   type UpdateGuiSettingsInput,
   type UpdateGuiSettingsOutput,
   type WorkflowAgentTranscriptOutput,
@@ -588,6 +592,27 @@ export interface RuntimeApiShape {
     agentSessionId: number,
     input: SendGuiMessageInput,
   ) => Effect.Effect<SendGuiMessageOutput, RuntimeCallError<typeof apiEndpoints.gui.send>>;
+  readonly updateQueuedPrompt: (
+    agentSessionId: number,
+    promptId: string,
+    input: UpdateQueuedPromptInput,
+  ) => Effect.Effect<
+    UpdateQueuedPromptOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.updateQueuedPrompt>
+  >;
+  readonly deleteQueuedPrompt: (
+    agentSessionId: number,
+    promptId: string,
+  ) => Effect.Effect<
+    DeleteQueuedPromptOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.deleteQueuedPrompt>
+  >;
+  readonly sendNextQueuedPrompt: (
+    agentSessionId: number,
+  ) => Effect.Effect<
+    SendNextQueuedPromptOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.sendNextQueuedPrompt>
+  >;
   readonly interruptGuiSession: (
     agentSessionId: number,
   ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.interrupt>>;
@@ -868,6 +893,12 @@ export function makeRuntimeApi(
       request(apiEndpoints.gui.reset, { agentSessionId }, input),
     sendGuiMessage: (agentSessionId, input) =>
       request(apiEndpoints.gui.send, { agentSessionId }, input),
+    updateQueuedPrompt: (agentSessionId, promptId, input) =>
+      request(apiEndpoints.gui.updateQueuedPrompt, { agentSessionId, promptId }, input),
+    deleteQueuedPrompt: (agentSessionId, promptId) =>
+      request(apiEndpoints.gui.deleteQueuedPrompt, { agentSessionId, promptId }),
+    sendNextQueuedPrompt: (agentSessionId) =>
+      request(apiEndpoints.gui.sendNextQueuedPrompt, { agentSessionId }),
     interruptGuiSession: (agentSessionId) =>
       request(apiEndpoints.gui.interrupt, { agentSessionId }),
     previewGuiRewind: (agentSessionId, input) =>

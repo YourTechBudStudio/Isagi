@@ -119,9 +119,11 @@ export function TranscriptStream({
           </div>
         );
       })}
-      {outbox.map((item) => (
-        <PendingBand key={item.id} item={item} onKeepAsDraft={onKeepAsDraft} />
-      ))}
+      {outbox
+        .filter((item) => item.delivery !== 'queue' || item.status === 'failed')
+        .map((item) => (
+          <PendingBand key={item.id} item={item} onKeepAsDraft={onKeepAsDraft} />
+        ))}
     </>
   );
 }
@@ -161,11 +163,6 @@ export function TranscriptRow({
         <UserBand
           skills={item.skills}
           attachments={item.attachments}
-          tag={
-            item.delivery === 'steer' || item.delivery === 'queue'
-              ? chatTranscriptCopy.delivery[item.delivery]
-              : null
-          }
           skipped={item.skippedPrompt}
           createdAt={item.createdAt}
           showMeta
@@ -299,7 +296,6 @@ function CopyGhostButton({ text, label }: { readonly text: string; readonly labe
 }
 
 export function UserBand({
-  tag = null,
   skipped = false,
   skills,
   attachments = [],
@@ -311,7 +307,6 @@ export function UserBand({
   onRewind,
   children,
 }: {
-  readonly tag?: string | null;
   readonly skipped?: boolean;
   readonly skills: readonly string[];
   readonly attachments?: readonly AttachmentRefWire[];
@@ -349,11 +344,6 @@ export function UserBand({
               );
             })}
           </div>
-        ) : null}
-        {tag ? (
-          <span className={`skill-inline delivery-${tag === 'steered' ? 'steered' : 'queued'}`}>
-            {tag}
-          </span>
         ) : null}
         {skipped ? <span className="skill-inline">{chatTranscriptCopy.skippedPrompt}</span> : null}
         {skills.map((skill) => (

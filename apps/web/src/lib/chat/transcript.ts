@@ -610,9 +610,11 @@ export type ComposerStatus =
   | { readonly kind: 'reply'; readonly since: number | null }
   | {
       readonly kind: 'tool';
+      readonly toolUseId: string;
       readonly summary: string;
       readonly category: ToolCategoryWire;
       readonly since: number | null;
+      readonly toolStartedAt: number | null;
     }
   | BackgroundActivity;
 
@@ -642,6 +644,7 @@ type ResolvedActivity =
   | { readonly kind: 'reply'; readonly since: number | null }
   | {
       readonly kind: 'tool';
+      readonly toolUseId: string;
       readonly summary: string;
       readonly category: ToolCategoryWire;
       readonly since: number | null;
@@ -689,6 +692,7 @@ function resolveThreadActivity({
   if (activeTool !== null) {
     return {
       kind: 'tool',
+      toolUseId: activeTool.toolUseId,
       summary: activeTool.summary,
       category: activeTool.category,
       since: activeTool.startedAt,
@@ -741,9 +745,11 @@ export function composerStatus(
     case 'tool':
       return {
         kind: 'tool',
+        toolUseId: resolved.toolUseId,
         summary: resolved.summary,
         category: resolved.category,
         since: turnSince,
+        toolStartedAt: resolved.since,
       };
     case 'background':
       return { ...resolved, since: turnSince ?? resolved.since };

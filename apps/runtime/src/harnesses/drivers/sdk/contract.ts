@@ -129,6 +129,10 @@ export class RewindRefusedError extends Data.TaggedError('RewindRefused')<{
   readonly diagnostic: string;
 }> {}
 
+export class QueuedPromptNotFoundError extends Data.TaggedError('QueuedPromptNotFound')<{
+  readonly promptId: string;
+}> {}
+
 export interface RewindSessionInput {
   readonly targetPromptId: string;
   readonly revertFiles: boolean;
@@ -155,6 +159,23 @@ export interface LiveSdkSession {
   readonly sendAutoDelivery: (
     input: Omit<SendSdkPromptInput, 'delivery' | 'skipActivePrompt'>,
   ) => Effect.Effect<SendSdkPromptReceipt, ToolFault>;
+  readonly updateQueuedPrompt: (
+    promptId: string,
+    prompt: string,
+  ) => Effect.Effect<
+    { readonly id: string; readonly updatedAt: string },
+    QueuedPromptNotFoundError | ToolFault
+  >;
+  readonly deleteQueuedPrompt: (
+    promptId: string,
+  ) => Effect.Effect<
+    { readonly id: string; readonly deletedAt: string },
+    QueuedPromptNotFoundError | ToolFault
+  >;
+  readonly sendNextQueuedPrompt: Effect.Effect<
+    { readonly id: string; readonly dispatchedAt: string },
+    QueuedPromptNotFoundError | ToolFault
+  >;
   readonly interrupt: Effect.Effect<void, ToolFault>;
   readonly respondToPrompt: (
     requestId: string,
@@ -188,7 +209,8 @@ export interface LiveSdkSourceCommand {
   readonly prompt: string;
   readonly modifiers: readonly Modifier[];
   readonly attachments: readonly ResolvedAttachment[];
-  readonly delivery: PromptDeliveryMode;
+  /** Runtime owns `'queue'`; drivers only receive immediate `'send'` or `'steer'` commands. */
+  readonly delivery: Exclude<PromptDeliveryMode, 'queue'>;
 }
 
 export interface LiveSdkSettingsUpdate {

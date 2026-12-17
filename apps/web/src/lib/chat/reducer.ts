@@ -22,6 +22,7 @@ import type {
   LiveSdkSnapshotWire,
   LiveSdkTurnOutcomeWire,
   PendingInteractionWire,
+  QueuedPromptWire,
   SessionContextUsageWire,
   SessionSettingsWire,
   SpawnRecordWire,
@@ -69,6 +70,7 @@ export interface ChatSession {
   readonly backgroundTasksByKind: BackgroundTaskBreakdownWire | null;
   readonly backgroundTasksStartedAt: number | null;
   readonly history: readonly LiveSdkEntryWire[];
+  readonly queuedPrompts: readonly QueuedPromptWire[];
   readonly capabilities: HarnessCapabilitiesWire;
   readonly settings: SessionSettingsWire;
   readonly context: SessionContextUsageWire | null;
@@ -198,6 +200,7 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     backgroundTasksByKind: snapshot.backgroundTasksByKind ?? null,
     backgroundTasksStartedAt: snapshot.backgroundTasksStartedAt ?? null,
     history: snapshot.history,
+    queuedPrompts: snapshot.queuedPrompts ?? [],
     capabilities: snapshot.capabilities,
     settings: snapshot.settings,
     context: snapshot.context,
@@ -495,6 +498,8 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         text: event.text,
         at: event.at,
       }));
+    case 'QueuedPromptsChanged':
+      return withSession({ queuedPrompts: event.queuedPrompts });
     case 'SessionFaulted':
       // The stream ends here; the lifecycle shows the faulted screen. The session is kept as it
       // was so the screen can still read its capabilities and the transcript returns intact.
@@ -575,6 +580,9 @@ export function recordedPromptIds(session: ChatSession | null): ReadonlySet<stri
   const ids = new Set<string>();
   for (const entry of session?.history ?? []) {
     if (entry._tag === 'prompt' && entry.id !== undefined) ids.add(entry.id);
+  }
+  for (const queued of session?.queuedPrompts ?? []) {
+    ids.add(queued.id);
   }
   return ids;
 }

@@ -653,23 +653,23 @@
 }
 
 .gui-pane .prism-layer.p1 {
-  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: chat-prism-crossfade 0.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 .gui-pane .prism-layer.p2 {
-  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) -1.92s infinite;
+  animation: chat-prism-crossfade 0.9s cubic-bezier(0.4, 0, 0.2, 1) -0.72s infinite;
 }
 
 .gui-pane .prism-layer.p3 {
-  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) -1.44s infinite;
+  animation: chat-prism-crossfade 0.9s cubic-bezier(0.4, 0, 0.2, 1) -0.54s infinite;
 }
 
 .gui-pane .prism-layer.p4 {
-  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) -0.96s infinite;
+  animation: chat-prism-crossfade 0.9s cubic-bezier(0.4, 0, 0.2, 1) -0.36s infinite;
 }
 
 .gui-pane .prism-layer.p5 {
-  animation: chat-prism-crossfade 2.4s cubic-bezier(0.4, 0, 0.2, 1) -0.48s infinite;
+  animation: chat-prism-crossfade 0.9s cubic-bezier(0.4, 0, 0.2, 1) -0.18s infinite;
 }
 
 @keyframes chat-prism-crossfade {
@@ -2128,16 +2128,6 @@
 .gui-pane .usage-bar i.red,
 .quota-pop .usage-bar i.red {
   background: var(--color-error);
-}
-.gui-pane .skill-inline.delivery-steered {
-  color: var(--color-cyan);
-  border-color: color-mix(in srgb, var(--color-cyan) 32%, transparent);
-  background: color-mix(in srgb, var(--color-cyan) 10%, transparent);
-}
-.gui-pane .skill-inline.delivery-queued {
-  color: var(--color-amber);
-  border-color: color-mix(in srgb, var(--color-amber) 32%, transparent);
-  background: color-mix(in srgb, var(--color-amber) 10%, transparent);
 }
 .gui-pane .chat-body {
   --chat-empty-lift: 54cqh;
@@ -4943,6 +4933,242 @@
   gap: 4px;
   max-height: 180px;
   overflow-y: auto;
+}
+
+/* Collapsible queued-messages strip docked onto the composer's top edge (Variant A, composer palette). */
+.gui-pane .queue-strip {
+  z-index: 1;
+  background: color-mix(in srgb, var(--color-elevated) 72%, var(--color-terminal-surface));
+  overflow: hidden;
+}
+.gui-pane .queue-strip-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.gui-pane .queue-strip-send-next {
+  appearance: none;
+  flex: none;
+  margin-right: 8px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--color-working) 40%, transparent);
+  background: color-mix(in srgb, var(--color-working) 12%, transparent);
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    border-color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .queue-strip-send-next:hover,
+.gui-pane .queue-strip-send-next:focus-visible {
+  background: color-mix(in srgb, var(--color-working) 20%, transparent);
+  border-color: color-mix(in srgb, var(--color-working) 60%, transparent);
+}
+.gui-pane .queue-strip-send-next:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.gui-pane .queue-strip-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px var(--deck-strip-pad-x, 10px) 6px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--color-fg-muted);
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .queue-strip-toggle:hover,
+.gui-pane .queue-strip-toggle:focus-visible {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 4%, transparent);
+}
+.gui-pane .queue-strip-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-working);
+  flex: none;
+}
+.gui-pane .queue-strip-summary {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .queue-strip-caret {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  flex: none;
+}
+.gui-pane .queue-strip-body-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 280ms var(--ease-expo);
+}
+.gui-pane .queue-strip-body-wrap[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+.gui-pane .queue-strip-body-inner {
+  overflow: hidden;
+}
+.gui-pane .queue-strip-error {
+  padding: 4px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--color-error) 24%, transparent);
+  font-size: 11.5px;
+  color: var(--color-error);
+}
+.gui-pane .queue-strip-list {
+  list-style: none;
+  margin: 0;
+  padding: 2px 6px 6px;
+  max-height: 184px;
+  overflow-y: auto;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+}
+.gui-pane .queue-strip-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  transition: background-color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .queue-strip-row + .queue-strip-row {
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 10%, transparent);
+}
+.gui-pane .queue-strip-row:hover {
+  background: color-mix(in srgb, var(--color-tint) 4%, transparent);
+}
+.gui-pane .queue-strip-idx {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
+  line-height: 18px;
+  width: 16px;
+  flex: none;
+  text-align: right;
+}
+.gui-pane .queue-strip-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--color-fg);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-word;
+}
+.gui-pane .queue-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  opacity: 0.45;
+  transition: opacity var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .queue-strip-row:hover .queue-strip-actions,
+.gui-pane .queue-strip-row:focus-within .queue-strip-actions {
+  opacity: 1;
+}
+.gui-pane .queue-strip-icon-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-muted);
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .queue-strip-icon-btn:hover,
+.gui-pane .queue-strip-icon-btn:focus-visible {
+  background: color-mix(in srgb, var(--color-tint) 8%, transparent);
+  color: var(--color-fg);
+}
+.gui-pane .queue-strip-icon-btn.is-danger:hover,
+.gui-pane .queue-strip-icon-btn.is-danger:focus-visible {
+  color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 12%, transparent);
+}
+.gui-pane .queue-strip-edit-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.gui-pane .queue-strip-edit-input {
+  width: 100%;
+  min-height: 40px;
+  max-height: 96px;
+  resize: vertical;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-working) 45%, transparent);
+  background: color-mix(in srgb, var(--color-scrim) 45%, var(--color-canvas));
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.4;
+  padding: 5px 8px;
+  outline: none;
+}
+.gui-pane .queue-strip-edit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.gui-pane .queue-strip-edit-btn {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+  background: transparent;
+  color: var(--color-fg-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .queue-strip-edit-btn:hover,
+.gui-pane .queue-strip-edit-btn:focus-visible {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+.gui-pane .queue-strip-edit-btn.is-save {
+  border-color: color-mix(in srgb, var(--color-working) 45%, transparent);
+  background: color-mix(in srgb, var(--color-working) 16%, transparent);
+  color: var(--color-fg);
 }
 .gui-pane .plan-strip:hover {
   color: var(--color-fg);

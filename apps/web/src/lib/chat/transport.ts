@@ -108,6 +108,17 @@ export const guiObservations = (
 export const sendGuiPrompt = (agentSessionId: number, input: SendGuiMessageInput) =>
   RuntimeApi.use((api) => Effect.uninterruptible(api.sendGuiMessage(agentSessionId, input)));
 
+export const updateGuiQueuedPrompt = (agentSessionId: number, promptId: string, prompt: string) =>
+  RuntimeApi.use((api) =>
+    Effect.uninterruptible(api.updateQueuedPrompt(agentSessionId, promptId, { prompt })),
+  );
+
+export const deleteGuiQueuedPrompt = (agentSessionId: number, promptId: string) =>
+  RuntimeApi.use((api) => Effect.uninterruptible(api.deleteQueuedPrompt(agentSessionId, promptId)));
+
+export const sendNextGuiQueuedPrompt = (agentSessionId: number) =>
+  RuntimeApi.use((api) => Effect.uninterruptible(api.sendNextQueuedPrompt(agentSessionId)));
+
 export const interruptGui = (agentSessionId: number) =>
   RuntimeApi.use((api) => Effect.uninterruptible(api.interruptGuiSession(agentSessionId)));
 
