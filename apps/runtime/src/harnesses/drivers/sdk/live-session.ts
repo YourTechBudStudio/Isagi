@@ -116,6 +116,8 @@ export interface MakeLiveSdkSessionInput {
   readonly onEvent?: ((event: LiveSdkEvent) => Effect.Effect<void>) | undefined;
   /** Called when an in-place rewind resets to a fresh conversation (`sessionId === null`, e.g. turn 1). */
   readonly onConversationReset?: (() => Effect.Effect<void, ToolFault>) | undefined;
+  /** Called when a fork-based rewind switches to a new non-null native `sessionId`. */
+  readonly onSessionReplaced?: ((sessionId: string) => Effect.Effect<void, ToolFault>) | undefined;
 }
 
 type Subscriber = Queue.Queue<LiveSdkObservation, ToolFault | Cause.Done>;
@@ -1498,6 +1500,7 @@ export const makeLiveSdkSession = (
                   prevSessionId,
                   boundedHistory,
                   result.sessionId === null,
+                  result.sessionId ?? undefined,
                 ),
               );
             }
@@ -1542,6 +1545,14 @@ export const makeLiveSdkSession = (
             if (result.sessionId === null && input.onConversationReset !== undefined) {
               yield* input
                 .onConversationReset()
+                .pipe(Effect.tapError((fault) => applyFaultLocked(fault)));
+            } else if (
+              result.sessionId !== null &&
+              result.sessionId !== prevSessionId &&
+              input.onSessionReplaced !== undefined
+            ) {
+              yield* input
+                .onSessionReplaced(result.sessionId)
                 .pipe(Effect.tapError((fault) => applyFaultLocked(fault)));
             }
             const snapshot = currentSnapshot();

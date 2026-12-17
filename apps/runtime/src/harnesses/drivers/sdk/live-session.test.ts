@@ -1789,6 +1789,132 @@ test('rewind trims history, broadcasts a fresh Snapshot, and refuses unsupported
   );
 });
 
+test('LiveSdkSession.rewind supports fork-style sessionId replacement, remaps markers/plan, and calls onSessionReplaced', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-live-sdk-fork-rewind-'));
+  const marksPath = join(dir, 'transcript-markers.jsonl');
+  const approvedPlanPath = join(dir, 'approved-plan.json');
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+          const replacedIds: string[] = [];
+          let resetCount = 0;
+
+          const source = stubSource({
+            initialSessionId: 'native-orig',
+            handshake: Effect.succeed({
+              capabilities: { ...baseCaps(), rewind: { conversation: true, files: false } },
+              settings: baseSettings(),
+              context: null,
+            }),
+            connect: () => Stream.fromQueue(eventQueue),
+            previewRewind: () =>
+              Effect.succeed({ canRewind: true, filesStatus: 'unsupported', files: null }),
+            rewind: () =>
+              Effect.succeed({
+                sessionId: 'native-forked',
+                history: [
+                  { _tag: 'prompt', id: 'p-1', parentToolUseId: null, isMeta: false, text: 'one' },
+                  { _tag: 'text', parentToolUseId: null, text: 'reply one' },
+                ],
+                spawns: [],
+                filesReverted: 0,
+              }),
+          });
+
+          const session = yield* makeLiveSdkSession({
+            executionId: 'sdk-fork-rewind-1',
+            harness: 'antigravity',
+            source,
+            transcriptMarksPath: marksPath,
+            approvedPlanPath,
+            onConversationReset: () =>
+              Effect.sync(() => {
+                resetCount += 1;
+              }),
+            onSessionReplaced: (sessionId) =>
+              Effect.sync(() => {
+                replacedIds.push(sessionId);
+              }),
+          });
+
+          yield* session.send({ id: 'p-1', prompt: 'one', modifiers: [], delivery: 'send' });
+          yield* Queue.offer(eventQueue, {
+            _tag: 'Entry',
+            entry: { _tag: 'text', parentToolUseId: null, text: 'reply one' },
+          });
+          yield* Queue.offer(eventQueue, {
+            _tag: 'PlanApproved',
+            plan: {
+              title: 'Surviving plan',
+              markdown: '# Plan',
+              version: 1,
+              nativeSessionId: 'native-orig',
+              buildMode: 'ask',
+              approvedAt: 1000,
+            },
+          });
+          yield* Queue.offer(eventQueue, { _tag: 'Settled' });
+          yield* Effect.sleep('20 millis');
+
+          yield* session.send({ id: 'p-2', prompt: 'two', modifiers: [], delivery: 'send' });
+          yield* Queue.offer(eventQueue, {
+            _tag: 'Entry',
+            entry: { _tag: 'text', parentToolUseId: null, text: 'reply two' },
+          });
+          yield* Queue.offer(eventQueue, { _tag: 'Settled' });
+          yield* Effect.sleep('20 millis');
+
+          yield* session.rewind({ targetPromptId: 'p-2', revertFiles: false });
+
+          assert.equal(resetCount, 0);
+          assert.deepEqual(replacedIds, ['native-forked']);
+          const snap = yield* session.snapshot;
+          assert.equal(snap.history.length, 2);
+          assert.equal(snap.markers.length, 1);
+          assert.equal(snap.markers[0]?.kind, 'planApproved');
+          assert.equal(snap.approvedPlan?.title, 'Surviving plan');
+          assert.equal(snap.approvedPlan?.nativeSessionId, 'native-forked');
+
+          // A failing onSessionReplaced faults the session instead of silently losing identity.
+          const failSource = stubSource({
+            initialSessionId: 'native-a',
+            handshake: Effect.succeed({
+              capabilities: { ...baseCaps(), rewind: { conversation: true, files: false } },
+              settings: baseSettings(),
+              context: null,
+            }),
+            connect: () => Stream.never,
+            rewind: () =>
+              Effect.succeed({
+                sessionId: 'native-b',
+                history: [],
+                spawns: [],
+                filesReverted: 0,
+              }),
+          });
+          const failSession = yield* makeLiveSdkSession({
+            executionId: 'sdk-fork-rewind-fail',
+            harness: 'antigravity',
+            source: failSource,
+            onSessionReplaced: () =>
+              Effect.fail(new ToolFault({ reason: 'RewindSessionRecordFailed' })),
+          });
+          yield* Effect.sleep('20 millis');
+          const err = yield* failSession
+            .rewind({ targetPromptId: 'p-2', revertFiles: false })
+            .pipe(Effect.flip);
+          assert.equal(err._tag, 'ToolFault');
+          assert.equal((yield* failSession.fault).reason, 'RewindSessionRecordFailed');
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('threadThinkingStartedAt clears by linked toolCall.toolUseId, spawn.toolUseId, and child TextDelta', async () => {
   await Effect.runPromise(
     Effect.scoped(

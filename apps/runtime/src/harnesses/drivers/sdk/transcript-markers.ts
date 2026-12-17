@@ -239,17 +239,20 @@ export function appendTranscriptMark(path: string, line: TranscriptMarkLine): vo
 }
 
 /**
- * Rewrites `transcript-markers.jsonl` after an in-place rewind by keeping only original lines
- * whose anchor key (`after`) still matches an entry in `keptHistory` using the same locator as
+ * Rewrites `transcript-markers.jsonl` after a rewind by keeping only original lines whose anchor
+ * key (`after`) still matches an entry in `keptHistory` using the same locator as
  * `restoreTranscriptMarks` (preserving `promptTag`, `interactionResolved`, and `planApproved`
  * lines for surviving turns, plus all lines of other native sessions or unknown schema versions).
- * When `cleared` is true (e.g. turn-1 reset), drops all lines for `nativeSessionId`.
+ * When `cleared` is true (e.g. turn-1 reset), drops all lines for `nativeSessionId`. When
+ * `nextSessionId` is provided and differs from `nativeSessionId` (e.g. fork-based rewind),
+ * surviving lines and `planApproved` plans are remapped to `nextSessionId`.
  */
 export function rewriteTranscriptMarksAfterRewind(
   path: string,
   nativeSessionId: string,
   keptHistory: readonly LiveSdkEntry[],
   cleared: boolean,
+  nextSessionId?: string,
 ): void {
   let raw: string;
   try {
@@ -280,8 +283,29 @@ export function rewriteTranscriptMarksAfterRewind(
       keptLines.push(text);
       continue;
     }
-    if (decoded.value.nativeSessionId !== nativeSessionId || anchorSurvives(decoded.value.after)) {
+    if (decoded.value.nativeSessionId !== nativeSessionId) {
       keptLines.push(JSON.stringify(decoded.value));
+      continue;
+    }
+    if (anchorSurvives(decoded.value.after)) {
+      if (nextSessionId !== undefined && nextSessionId !== nativeSessionId) {
+        const remappedMark: TranscriptMark =
+          decoded.value.mark.kind === 'planApproved'
+            ? {
+                ...decoded.value.mark,
+                plan: { ...decoded.value.mark.plan, nativeSessionId: nextSessionId },
+              }
+            : decoded.value.mark;
+        keptLines.push(
+          JSON.stringify({
+            ...decoded.value,
+            nativeSessionId: nextSessionId,
+            mark: remappedMark,
+          }),
+        );
+      } else {
+        keptLines.push(JSON.stringify(decoded.value));
+      }
     }
   }
 

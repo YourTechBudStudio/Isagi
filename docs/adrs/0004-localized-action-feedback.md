@@ -2,6 +2,7 @@
 
 status: accepted
 date: 2026-06-14
+revised: 2026-12-16
 
 ## Decision
 
@@ -9,7 +10,7 @@ User-visible feedback for an action should appear at the interaction site that i
 
 An interaction site is the surface where the user is making the decision or waiting for the result: a command palette workflow, modal, inline form, recovery panel, row action, pane control, or another focused action surface. When that surface owns the action, expected validation failures, operational failures, cancellation states, and partial-success results should remain there instead of being displaced into unrelated chrome.
 
-Toasts are reserved for feedback that is passive, backgrounded, cross-cutting, or no longer has a live action surface: background reconciliation, out-of-band runtime events, stale restoration warnings, passive recovery notices, or failures from work whose initiating surface has closed or cannot sensibly host the result.
+Toasts are reserved for feedback that is passive, backgrounded, cross-cutting, or no longer has a live action surface: background reconciliation, out-of-band runtime events, stale restoration warnings, passive recovery notices, or failures from work whose initiating surface has closed or cannot sensibly host the result. As a narrow exception, when a keyboard gesture on a focused pane cannot open any action surface because the capability is unsupported (for example, double-`Escape` rewind on a harness without rewind support), a brief informational toast is the deliberate feedback so the gesture is not a silent no-op.
 
 External-system diagnostics may be shown at the action site when they help the user recover, especially Git, process, filesystem, or tool output. Those diagnostics are not product copy. The web app should still provide the primary user-facing headline/body in Isagi's voice, with raw external output clearly framed as diagnostic detail.
 

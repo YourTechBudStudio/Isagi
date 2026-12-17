@@ -16,6 +16,7 @@ import { previewGuiRewind, rewindGui } from '../../lib/chat/transport.js';
 import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useShortcut } from '../../lib/shortcuts/index.js';
 import { useAppRun, useRegistry } from '../../lib/state/registry.js';
+import { showToast } from '../../lib/toast/index.js';
 import { paneFocusAllowed } from '../../lib/workspace/activation.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import { composerIn } from './shelf-model.js';
@@ -330,9 +331,10 @@ export function useGuiRewind({
   // All shortcuts route through `lib/shortcuts/keymap.ts` (ADR 0003).
   useShortcut('rewind-active-chat', {
     enabled: (event) => {
-      if (!focused || !supported || !targetAllowed(event)) return false;
+      if (!focused || !targetAllowed(event)) return false;
       if (active) return true;
-      if (busy || blockedByOverlay || eligible.length === 0) return false;
+      if (chatSession === null || busy || blockedByOverlay) return false;
+      if (supported && eligible.length === 0) return false;
       const now = Date.now();
       if (now - lastEscAtRef.current <= DOUBLE_ESC_WINDOW_MS) {
         lastEscAtRef.current = 0;
@@ -344,6 +346,15 @@ export function useGuiRewind({
     run: () => {
       if (active) {
         cancel();
+        return;
+      }
+      if (!supported) {
+        showToast(registry, {
+          id: 'gui-rewind-unsupported',
+          kind: 'info',
+          title: chatRewindCopy.refused.unsupported,
+          lifetime: { autoDismiss: true, durationMs: 3500 },
+        });
         return;
       }
       const lastEligible = eligible[eligible.length - 1];

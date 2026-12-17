@@ -9,7 +9,12 @@ import { Deferred, Effect, Fiber, Queue, Stream } from 'effect';
 import type { LiveSdkSourceCommand, LiveSdkSourceEvent } from '../../drivers/sdk/index.js';
 import { AcpSpawnFailed } from './acp-process.js';
 import { makeFakeAcpPeer, type FakeAcpPeer } from './acp-testing.js';
-import { mergeToolCall, toolCallSpawn } from './fluidcast-transcript.js';
+import {
+  extractReplayTurnAnchors,
+  mergeToolCall,
+  replayToHistory,
+  toolCallSpawn,
+} from './fluidcast-transcript.js';
 import {
   antigravityWorkerSource,
   buildAgyElicitationAcceptContent,
@@ -1317,6 +1322,710 @@ describe('Antigravity LiveSdkSessionSource', () => {
             assert.deepEqual(skills, [{ name: 'burst-skill', description: 'In burst' }]);
 
             yield* Fiber.interrupt(connectFiber);
+          }),
+        ),
+      );
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports conversation rewind via session/fork (turn K > 1), turn-1 lazy session/new reset, and resumed replay', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'isagi-agy-rewind-'));
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const origSessionId = '11111111-1111-4111-8111-111111111111';
+            const forkedSessionId = '22222222-2222-4222-8222-222222222222';
+            const freshSessionId = '33333333-3333-4333-8333-333333333333';
+            let newCalls = 0;
+            let turnSeq = 0;
+            const forkRequests: Array<Record<string, unknown>> = [];
+            const promptSessionIds: string[] = [];
+            const setConfigCalls: Array<Record<string, unknown>> = [];
+
+            const openTransport = () =>
+              Effect.gen(function* () {
+                const peer = yield* makeFakeAcpPeer;
+                peer.on('initialize', (req) =>
+                  peer.reply(req.id, {
+                    protocolVersion: 1,
+                    agentCapabilities: {
+                      loadSession: true,
+                      sessionCapabilities: { resume: {}, close: {}, list: {}, fork: {} },
+                    },
+                  }),
+                );
+                peer.on('session/new', (req) =>
+                  Effect.gen(function* () {
+                    newCalls += 1;
+                    const sid = newCalls === 1 ? origSessionId : freshSessionId;
+                    yield* peer.reply(req.id, {
+                      sessionId: sid,
+                      configOptions: [
+                        {
+                          id: 'model',
+                          category: 'model',
+                          currentValue: 'model-default',
+                          options: [
+                            { value: 'model-default', name: 'Default' },
+                            { value: 'model-chosen', name: 'Chosen' },
+                          ],
+                        },
+                        {
+                          id: 'mode',
+                          category: 'mode',
+                          currentValue: 'default',
+                          options: [
+                            { value: 'default', name: 'Ask' },
+                            { value: 'accept-edits', name: 'Auto-edit' },
+                          ],
+                        },
+                      ],
+                    });
+                    yield* peer.update(sid, {
+                      sessionUpdate: 'available_commands_update',
+                      availableCommands: [],
+                    });
+                  }),
+                );
+                peer.on('session/set_config_option', (req) =>
+                  Effect.gen(function* () {
+                    setConfigCalls.push(req.params as Record<string, unknown>);
+                    yield* peer.reply(req.id, {
+                      configOptions:
+                        req.params.configId === 'model'
+                          ? [
+                              {
+                                id: 'model',
+                                category: 'model',
+                                currentValue: req.params.value,
+                                options: [
+                                  { value: 'model-default', name: 'Default' },
+                                  { value: 'model-chosen', name: 'Chosen' },
+                                ],
+                              },
+                            ]
+                          : [],
+                    });
+                  }),
+                );
+                peer.on('session/prompt', (req) =>
+                  Effect.gen(function* () {
+                    turnSeq += 1;
+                    const sid = String(req.params.sessionId ?? '');
+                    promptSessionIds.push(sid);
+                    yield* peer.update(sid, {
+                      sessionUpdate: 'agent_message_chunk',
+                      messageId: `msg-turn-${turnSeq}`,
+                      content: { type: 'text', text: `Reply ${turnSeq}` },
+                    });
+                    yield* peer.reply(req.id, { stopReason: 'end_turn' });
+                  }),
+                );
+                peer.on('session/fork', (req) =>
+                  Effect.gen(function* () {
+                    forkRequests.push(req.params as Record<string, unknown>);
+                    yield* peer.reply(req.id, { sessionId: forkedSessionId });
+                  }),
+                );
+                return peer.transport;
+              });
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              brainRoot: homeDir,
+              openTransport,
+              listModelsTsv: () => Effect.succeed(''),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            const hs = yield* source.handshake;
+            assert.deepEqual(hs.capabilities.rewind, { conversation: true, files: false });
+
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const events: LiveSdkSourceEvent[] = [];
+            const fiber = yield* source
+              .connect(Stream.fromQueue(inbox), {
+                ...hs.settings,
+                model: 'model-chosen',
+                approvalMode: 'auto-edit',
+                effectiveApprovalMode: 'auto-edit',
+              })
+              .pipe(
+                Stream.runForEach((ev) =>
+                  Effect.sync(() => {
+                    events.push(ev);
+                  }),
+                ),
+                Effect.forkScoped,
+              );
+
+            const waitForSettled = (count: number) =>
+              Effect.gen(function* () {
+                for (let i = 0; i < 100; i += 1) {
+                  if (events.filter((e) => e._tag === 'Settled').length >= count) return;
+                  yield* Effect.sleep('10 millis');
+                }
+              });
+
+            // Turn 1 & Turn 2
+            yield* Queue.offer(inbox, {
+              id: 'p-1',
+              prompt: 'First',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* waitForSettled(1);
+            yield* Queue.offer(inbox, {
+              id: 'p-2',
+              prompt: 'Second',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* waitForSettled(2);
+
+            // Preview & rewind turn 2 -> forks after turn 1's messageId
+            const preview = yield* source.previewRewind!('p-2');
+            assert.deepEqual(preview, { canRewind: true, filesStatus: 'unsupported', files: null });
+
+            const fileRefusal = yield* source.rewind!({
+              targetPromptId: 'p-2',
+              revertFiles: true,
+            }).pipe(Effect.flip);
+            assert.equal(fileRefusal._tag, 'RewindRefused');
+            if (fileRefusal._tag === 'RewindRefused') {
+              assert.equal(fileRefusal.reason, 'files_unsupported');
+            }
+
+            const rewound = yield* source.rewind!({ targetPromptId: 'p-2', revertFiles: false });
+            assert.equal(rewound.sessionId, forkedSessionId);
+            assert.equal(rewound.filesReverted, 0);
+            assert.equal(rewound.history.filter((e) => e._tag === 'prompt').length, 1);
+            assert.equal(forkRequests.length, 1);
+            assert.equal(forkRequests[0]?.sessionId, origSessionId);
+            assert.deepEqual(forkRequests[0]?.['_meta'], {
+              jetbrains: { air: { fork: { messageId: 'msg-turn-1' } } },
+            });
+
+            // Follow-up prompt after fork routes to the forked sessionId and its updates are received
+            const eventsBeforeForkPrompt = events.length;
+            yield* Queue.offer(inbox, {
+              id: 'p-2b',
+              prompt: 'Second revised',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* waitForSettled(3);
+            assert.equal(promptSessionIds.at(-1), forkedSessionId);
+            assert.ok(
+              events
+                .slice(eventsBeforeForkPrompt)
+                .some((e) => e._tag === 'Entry' && e.entry._tag === 'text'),
+            );
+
+            // Turn-1 rewind resets sessionId to null and next prompt lazily opens a fresh session/new,
+            // preserving user-chosen model & approval mode instead of overwriting with fresh defaults.
+            const resetRes = yield* source.rewind!({ targetPromptId: 'p-1', revertFiles: false });
+            assert.equal(resetRes.sessionId, null);
+            assert.deepEqual(resetRes.history, []);
+
+            setConfigCalls.length = 0;
+            const eventsBeforeFresh = events.length;
+            yield* Queue.offer(inbox, {
+              id: 'p-fresh',
+              prompt: 'Fresh start',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* waitForSettled(4);
+            assert.equal(promptSessionIds.at(-1), freshSessionId);
+            assert.ok(
+              setConfigCalls.some(
+                (c) =>
+                  c.sessionId === freshSessionId &&
+                  c.configId === 'model' &&
+                  c.value === 'model-chosen',
+              ),
+            );
+            assert.ok(
+              setConfigCalls.some(
+                (c) =>
+                  c.sessionId === freshSessionId &&
+                  c.configId === 'mode' &&
+                  c.value === 'accept-edits',
+              ),
+            );
+            const freshSettingsChanged = events
+              .slice(eventsBeforeFresh)
+              .find((e) => e._tag === 'SettingsChanged');
+            assert.ok(freshSettingsChanged !== undefined);
+            if (freshSettingsChanged?._tag === 'SettingsChanged') {
+              assert.equal(freshSettingsChanged.settings.model, 'model-chosen');
+              assert.equal(freshSettingsChanged.settings.effectiveApprovalMode, 'auto-edit');
+            }
+
+            yield* Fiber.interrupt(fiber);
+          }),
+        ),
+      );
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports rewind on resumed Antigravity sessions from session/load replay messageIds', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'isagi-agy-rewind-resume-'));
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const resumedSessionId = '44444444-4444-4444-8444-444444444444';
+            const forkedSessionId = '55555555-5555-4555-8555-555555555555';
+            const forkRequests: Array<Record<string, unknown>> = [];
+
+            const openTransport = () =>
+              Effect.gen(function* () {
+                const peer = yield* makeFakeAcpPeer;
+                peer.on('initialize', (req) =>
+                  peer.reply(req.id, {
+                    protocolVersion: 1,
+                    agentCapabilities: {
+                      loadSession: true,
+                      sessionCapabilities: { resume: {}, close: {}, list: {}, fork: {} },
+                    },
+                  }),
+                );
+                peer.on('session/list', (req) =>
+                  peer.reply(req.id, {
+                    sessions: [{ sessionId: resumedSessionId, cwd: '/repo', title: 'Resumed' }],
+                  }),
+                );
+                peer.on('session/load', (req) =>
+                  Effect.gen(function* () {
+                    yield* peer.update(resumedSessionId, {
+                      sessionUpdate: 'user_message_chunk',
+                      content: { type: 'text', text: 'Replayed turn 1' },
+                    });
+                    yield* peer.update(resumedSessionId, {
+                      sessionUpdate: 'agent_message_chunk',
+                      messageId: 'replay-msg-1',
+                      content: { type: 'text', text: 'Replayed reply 1' },
+                    });
+                    yield* peer.update(resumedSessionId, {
+                      sessionUpdate: 'user_message_chunk',
+                      content: { type: 'text', text: 'Replayed turn 2' },
+                    });
+                    yield* peer.update(resumedSessionId, {
+                      sessionUpdate: 'agent_message_chunk',
+                      messageId: 'replay-msg-2',
+                      content: { type: 'text', text: 'Replayed reply 2' },
+                    });
+                    yield* peer.reply(req.id, { sessionId: resumedSessionId, configOptions: [] });
+                  }),
+                );
+                peer.on('session/resume', (req) =>
+                  peer.reply(req.id, { sessionId: resumedSessionId, configOptions: [] }),
+                );
+                peer.on('session/set_config_option', (req) =>
+                  peer.reply(req.id, { configOptions: [] }),
+                );
+                peer.on('session/fork', (req) =>
+                  Effect.gen(function* () {
+                    forkRequests.push(req.params as Record<string, unknown>);
+                    yield* peer.reply(req.id, { sessionId: forkedSessionId });
+                  }),
+                );
+                return peer.transport;
+              });
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              sessionId: resumedSessionId,
+              brainRoot: homeDir,
+              openTransport,
+              listModelsTsv: () => Effect.succeed(''),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            const replayPrompts = source.initialHistory.filter((e) => e._tag === 'prompt');
+            assert.equal(replayPrompts.length, 2);
+            assert.equal(replayPrompts[0]?.id, 'agy-replay-1');
+            assert.equal(replayPrompts[1]?.id, 'agy-replay-2');
+
+            const hs = yield* source.handshake;
+            assert.deepEqual(hs.capabilities.rewind, { conversation: true, files: false });
+
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const fiber = yield* source
+              .connect(Stream.fromQueue(inbox), hs.settings)
+              .pipe(Stream.runDrain, Effect.forkScoped);
+            yield* Effect.sleep('30 millis');
+
+            const rewound = yield* source.rewind!({
+              targetPromptId: 'agy-replay-2',
+              revertFiles: false,
+            });
+            assert.equal(rewound.sessionId, forkedSessionId);
+            assert.equal(rewound.history.filter((e) => e._tag === 'prompt').length, 1);
+            assert.deepEqual(forkRequests[0]?.['_meta'], {
+              jetbrains: { air: { fork: { messageId: 'replay-msg-1' } } },
+            });
+
+            yield* Fiber.interrupt(fiber);
+          }),
+        ),
+      );
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('extractReplayTurnAnchors matches replayToHistory prompt grouping across non-text agent chunks and thought messageIds', () => {
+    const updates = [
+      { kind: 'user_message_chunk' as const, text: 'Part 1 ', content: { type: 'text' } },
+      // Non-text agent chunk (e.g. image/resource) does not split adjacent user_message_chunk grouping in replayEntries
+      { kind: 'agent_message_chunk' as const, text: null, content: { type: 'image' } },
+      { kind: 'user_message_chunk' as const, text: 'Part 2', content: { type: 'text' } },
+      {
+        kind: 'agent_thought_chunk' as const,
+        text: 'thinking',
+        content: { type: 'text' },
+        messageId: 'thought-1',
+      },
+      { kind: 'user_message_chunk' as const, text: 'Turn 2', content: { type: 'text' } },
+      // Non-text agent chunk with messageId arriving before Turn 2's prompt is flushed belongs to Turn 2, not Turn 1
+      {
+        kind: 'agent_message_chunk' as const,
+        text: null,
+        content: { type: 'image' },
+        messageId: 'msg-2-image',
+      },
+      {
+        kind: 'agent_message_chunk' as const,
+        text: 'Answer 2',
+        content: { type: 'text' },
+        messageId: 'msg-2',
+      },
+    ];
+    const history = replayToHistory({
+      rootSessionId: sessionId,
+      updates,
+      subagents: [],
+    });
+    const prompts = history.filter((e) => e._tag === 'prompt');
+    const anchors = extractReplayTurnAnchors(updates);
+    assert.equal(prompts.length, 2);
+    assert.deepEqual(
+      anchors.map((a) => a.promptId),
+      prompts.map((p) => p.id),
+    );
+    assert.deepEqual(anchors, [
+      { promptId: 'agy-replay-1', lastAgentMessageId: 'thought-1' },
+      { promptId: 'agy-replay-2', lastAgentMessageId: 'msg-2' },
+    ]);
+  });
+
+  it('maps session/fork refusals, legacy_history, unsupported servers, unexpected responses, and post-fork settings reconciliation', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'isagi-agy-rewind-errors-'));
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            // 1. Server without sessionCapabilities.fork refuses with 'unsupported'
+            const noForkSource = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              brainRoot: homeDir,
+              openTransport: () =>
+                Effect.gen(function* () {
+                  const peer = yield* makeFakeAcpPeer;
+                  peer.on('initialize', (req) =>
+                    peer.reply(req.id, {
+                      protocolVersion: 1,
+                      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+                    }),
+                  );
+                  peer.on('session/new', (req) =>
+                    peer.reply(req.id, { sessionId, configOptions: [] }),
+                  );
+                  return peer.transport;
+                }),
+              listModelsTsv: () => Effect.succeed(''),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+            const noForkHs = yield* noForkSource.handshake;
+            assert.deepEqual(noForkHs.capabilities.rewind, { conversation: false, files: false });
+            const unsupportedPreview = yield* noForkSource.previewRewind!('p-1').pipe(Effect.flip);
+            assert.equal(unsupportedPreview.reason, 'unsupported');
+            const unsupportedRewind = yield* noForkSource.rewind!({
+              targetPromptId: 'p-1',
+              revertFiles: false,
+            }).pipe(Effect.flip);
+            assert.equal(unsupportedRewind._tag, 'RewindRefused');
+            if (unsupportedRewind._tag === 'RewindRefused') {
+              assert.equal(unsupportedRewind.reason, 'unsupported');
+            }
+
+            // 2. Server with fork: test legacy_history (no messageId), RPC error mappings, unexpected response fault, and settings reconciliation
+            type ForkBehavior =
+              | { readonly kind: 'rpc_error'; readonly code: number; readonly message: string }
+              | { readonly kind: 'malformed' }
+              | { readonly kind: 'ok_reconcile'; readonly rejectSetModel: boolean };
+            let forkBehavior: ForkBehavior = {
+              kind: 'rpc_error',
+              code: -32602,
+              message: 'unknown messageId',
+            };
+            let includeMessageId = false;
+            const setConfigCalls: Array<Record<string, unknown>> = [];
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              brainRoot: homeDir,
+              openTransport: () =>
+                Effect.gen(function* () {
+                  const peer = yield* makeFakeAcpPeer;
+                  peer.on('initialize', (req) =>
+                    peer.reply(req.id, {
+                      protocolVersion: 1,
+                      agentCapabilities: {
+                        loadSession: true,
+                        sessionCapabilities: { resume: {}, fork: {} },
+                      },
+                    }),
+                  );
+                  peer.on('session/new', (req) =>
+                    Effect.gen(function* () {
+                      yield* peer.reply(req.id, {
+                        sessionId,
+                        configOptions: [
+                          {
+                            id: 'model',
+                            category: 'model',
+                            currentValue: 'model-a',
+                            options: [
+                              { value: 'model-a', name: 'Model A' },
+                              { value: 'model-b', name: 'Model B' },
+                            ],
+                          },
+                          {
+                            id: 'mode',
+                            category: 'mode',
+                            currentValue: 'default',
+                            options: [
+                              { value: 'default', name: 'Ask' },
+                              { value: 'accept-edits', name: 'Auto-edit' },
+                            ],
+                          },
+                        ],
+                      });
+                      yield* peer.update(sessionId, {
+                        sessionUpdate: 'available_commands_update',
+                        availableCommands: [],
+                      });
+                    }),
+                  );
+                  peer.on('session/set_config_option', (req) =>
+                    Effect.gen(function* () {
+                      setConfigCalls.push(req.params as Record<string, unknown>);
+                      if (
+                        forkBehavior.kind === 'ok_reconcile' &&
+                        forkBehavior.rejectSetModel &&
+                        req.params.configId === 'model'
+                      ) {
+                        yield* peer.fail(req.id, -32000, 'model unavailable');
+                        return;
+                      }
+                      yield* peer.reply(req.id, { configOptions: [] });
+                    }),
+                  );
+                  peer.on('session/prompt', (req) =>
+                    Effect.gen(function* () {
+                      const sid = String(req.params.sessionId ?? '');
+                      yield* peer.update(sid, {
+                        sessionUpdate: 'agent_message_chunk',
+                        ...(includeMessageId ? { messageId: 'turn-msg-id' } : {}),
+                        content: { type: 'text', text: 'reply' },
+                      });
+                      yield* peer.reply(req.id, { stopReason: 'end_turn' });
+                    }),
+                  );
+                  peer.on('session/fork', (req) =>
+                    Effect.gen(function* () {
+                      if (forkBehavior.kind === 'rpc_error') {
+                        yield* peer.fail(req.id, forkBehavior.code, forkBehavior.message);
+                      } else if (forkBehavior.kind === 'malformed') {
+                        yield* peer.reply(req.id, { notASessionId: true });
+                      } else {
+                        yield* peer.reply(req.id, {
+                          sessionId: '66666666-6666-4666-8666-666666666666',
+                          configOptions: [
+                            {
+                              id: 'model',
+                              category: 'model',
+                              currentValue: 'model-b',
+                              options: [
+                                { value: 'model-a', name: 'Model A' },
+                                { value: 'model-b', name: 'Model B' },
+                              ],
+                            },
+                            {
+                              id: 'mode',
+                              category: 'mode',
+                              currentValue: 'default',
+                              options: [
+                                { value: 'default', name: 'Ask' },
+                                { value: 'accept-edits', name: 'Auto-edit' },
+                              ],
+                            },
+                          ],
+                        });
+                      }
+                    }),
+                  );
+                  return peer.transport;
+                }),
+              listModelsTsv: () => Effect.succeed(''),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            const hs = yield* source.handshake;
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const events: LiveSdkSourceEvent[] = [];
+            const fiber = yield* source
+              .connect(Stream.fromQueue(inbox), {
+                ...hs.settings,
+                model: 'model-a',
+                approvalMode: 'auto-edit',
+                effectiveApprovalMode: 'auto-edit',
+              })
+              .pipe(
+                Stream.runForEach((ev) =>
+                  Effect.sync(() => {
+                    events.push(ev);
+                  }),
+                ),
+                Effect.forkScoped,
+              );
+
+            const waitForSettled = (count: number) =>
+              Effect.gen(function* () {
+                for (let i = 0; i < 100; i += 1) {
+                  if (events.filter((e) => e._tag === 'Settled').length >= count) return;
+                  yield* Effect.sleep('10 millis');
+                }
+              });
+
+            // Turn 1 WITHOUT messageId, then Turn 2 WITH messageId, then Turn 3
+            yield* Queue.offer(inbox, {
+              id: 'p-1',
+              prompt: 'Turn 1',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* waitForSettled(1);
+            includeMessageId = true;
+            yield* Queue.offer(inbox, {
+              id: 'p-2',
+              prompt: 'Turn 2',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* waitForSettled(2);
+            yield* Queue.offer(inbox, {
+              id: 'p-3',
+              prompt: 'Turn 3',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            });
+            yield* waitForSettled(3);
+
+            // Rewinding to p-2 fails with legacy_history because turn 1 had no messageId
+            const legacyPreview = yield* source.previewRewind!('p-2').pipe(Effect.flip);
+            assert.equal(legacyPreview.reason, 'legacy_history');
+            const legacyRewind = yield* source.rewind!({
+              targetPromptId: 'p-2',
+              revertFiles: false,
+            }).pipe(Effect.flip);
+            assert.equal(legacyRewind._tag, 'RewindRefused');
+            if (legacyRewind._tag === 'RewindRefused') {
+              assert.equal(legacyRewind.reason, 'legacy_history');
+            }
+
+            // Rewinding to p-3 tests RPC error mappings: -32602 -> invalid_target
+            forkBehavior = { kind: 'rpc_error', code: -32602, message: 'bad messageId' };
+            const errInvalid = yield* source.rewind!({
+              targetPromptId: 'p-3',
+              revertFiles: false,
+            }).pipe(Effect.flip);
+            assert.equal(errInvalid._tag, 'RewindRefused');
+            if (errInvalid._tag === 'RewindRefused') {
+              assert.equal(errInvalid.reason, 'invalid_target');
+            }
+
+            // -32002 (AcpSessionNotFound) -> invalid_target
+            forkBehavior = { kind: 'rpc_error', code: -32002, message: 'session not found' };
+            const errNotFound = yield* source.rewind!({
+              targetPromptId: 'p-3',
+              revertFiles: false,
+            }).pipe(Effect.flip);
+            assert.equal(errNotFound._tag, 'RewindRefused');
+            if (errNotFound._tag === 'RewindRefused') {
+              assert.equal(errNotFound.reason, 'invalid_target');
+            }
+
+            // -32000 -> provider_failed
+            forkBehavior = { kind: 'rpc_error', code: -32000, message: 'internal failure' };
+            const errProvider = yield* source.rewind!({
+              targetPromptId: 'p-3',
+              revertFiles: false,
+            }).pipe(Effect.flip);
+            assert.equal(errProvider._tag, 'RewindRefused');
+            if (errProvider._tag === 'RewindRefused') {
+              assert.equal(errProvider.reason, 'provider_failed');
+            }
+
+            // Malformed response (AcpUnexpectedResponse) -> ToolFault('AntigravityRewindOutcomeUnknown')
+            forkBehavior = { kind: 'malformed' };
+            const errFault = yield* source.rewind!({
+              targetPromptId: 'p-3',
+              revertFiles: false,
+            }).pipe(Effect.flip);
+            assert.equal(errFault._tag, 'ToolFault');
+            if (errFault._tag === 'ToolFault') {
+              assert.equal(errFault.reason, 'AntigravityRewindOutcomeUnknown');
+            }
+
+            // Successful fork with mismatched configOptions reconciles settings, logs model failure, and emits SettingsChanged
+            setConfigCalls.length = 0;
+            const eventsBeforeReconcile = events.length;
+            forkBehavior = { kind: 'ok_reconcile', rejectSetModel: true };
+            const reconciled = yield* source.rewind!({ targetPromptId: 'p-3', revertFiles: false });
+            assert.equal(reconciled.sessionId, '66666666-6666-4666-8666-666666666666');
+            assert.ok(setConfigCalls.some((c) => c.configId === 'model' && c.value === 'model-a'));
+            assert.ok(
+              setConfigCalls.some((c) => c.configId === 'mode' && c.value === 'accept-edits'),
+            );
+            yield* Effect.sleep('20 millis');
+            const settingsChanged = events
+              .slice(eventsBeforeReconcile)
+              .find((e) => e._tag === 'SettingsChanged');
+            assert.ok(settingsChanged !== undefined);
+            if (settingsChanged?._tag === 'SettingsChanged') {
+              // Model re-apply failed, so settings honestly reflects forked session's model-b; mode succeeded -> auto-edit
+              assert.equal(settingsChanged.settings.model, 'model-b');
+              assert.equal(settingsChanged.settings.effectiveApprovalMode, 'auto-edit');
+            }
+
+            yield* Fiber.interrupt(fiber);
           }),
         ),
       );

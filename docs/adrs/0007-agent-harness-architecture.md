@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-11-26
-revised: 2026-12-15
+revised: 2026-12-16
 supersedes: 0007-per-invocation-harness-integration (2026-06-15, updated 2026-10-13)
 
 ## Decision
@@ -60,7 +60,7 @@ Attention behaves the same inside and outside workflows. Prompt admission and li
 
 ### Native session identity
 
-The native session ID belongs to the harness. For fresh sessions, it is captured after the first prompt for every harness, even one that could accept a pre-assigned ID, and it follows switches inside the agent (`/clear`, `/new`, forks). The sole exception is an explicit user-chosen resume (`/resume` in the chat UI), where the person picks a previously existing native session for the worktree; in that case the runtime records a `SessionResumed` identity event at launch so a subsequent relaunch or restart preserves the chosen session even before the user sends a new prompt. Other modules get answers instead of the ID: whether and how the session can resume, opaque turn references for reading a turn's reply, and diagnostics. A copy may be recorded for diagnostics, such as on a workflow operation; nothing decides behavior from it.
+The native session ID belongs to the harness. For fresh sessions, it is captured after the first prompt for every harness, even one that could accept a pre-assigned ID, and it follows switches inside the agent (`/clear`, `/new`, forks). Two explicit runtime transitions record a `SessionResumed` identity event immediately so a subsequent relaunch or restart preserves the target conversation even before the user sends a new prompt: a user-chosen resume (`/resume` in the chat UI), where the person picks a previously existing native session for the worktree, and a fork-based rewind that replaces the active native session ID with a new branched session. Other modules get answers instead of the ID: whether and how the session can resume, opaque turn references for reading a turn's reply, and diagnostics. A copy may be recorded for diagnostics, such as on a workflow operation; nothing decides behavior from it.
 
 To support user-chosen `/resume`, an SDK harness driver may read its own harness's native session store scoped to the worktree's canonical working directory (listing candidate conversations created either inside or outside Isagi) and run read-only host process probes (such as PID liveness or open-file checks) to exclude sessions actively held by an external CLI or IDE process. When a store or probe cannot be read, listing fails honestly with a degraded status rather than guessing that external sessions are idle.
 
