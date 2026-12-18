@@ -3,22 +3,26 @@ import { isIP } from 'node:net';
 import { Schema } from 'effect';
 
 import {
-  approvalModeIdSchema,
   chatVerbositySchema,
+  composerOptionIdSchema,
+  composerOptionKeySchema,
   harnessInterfaceSchema,
   terminalSettingsBounds,
   type AgentHarness,
-  type ApprovalModeId,
   type ChatVerbosity,
+  type ComposerOptionId,
+  type ComposerOptionKey,
   type HarnessInterface,
 } from '../contracts/index.js';
 
 export {
-  approvalModeIdSchema,
   chatVerbositySchema,
+  composerOptionIdSchema,
+  composerOptionKeySchema,
   harnessInterfaceSchema,
-  type ApprovalModeId,
   type ChatVerbosity,
+  type ComposerOptionId,
+  type ComposerOptionKey,
   type HarnessInterface,
 };
 
@@ -46,10 +50,12 @@ export const runtimeHarnessPolicyEntrySchema = Schema.Struct({
     description:
       'Preferred interface for newly created panes of this harness: terminal (native TUI) or gui (custom Chat UI, when the harness has an SDK driver). Missing defaults to terminal. Applied live to new panes.',
   }),
-  approvalMode: Schema.optional(approvalModeIdSchema).annotate({
-    description:
-      'Starting approval mode for new GUI panes of this harness: ask, auto-edit, auto, or bypass. When set, forces that mode over any last-used mode. Omitted uses the last-used mode across sessions before falling back to the harness default. Does not affect terminal panes. Applied live to new panes.',
-  }),
+  options: Schema.optional(Schema.Record(composerOptionKeySchema, composerOptionIdSchema)).annotate(
+    {
+      description:
+        'Starting composer options for new GUI panes of this harness, keyed by the option groups the harness declares (Claude Code, Codex and Antigravity: approvalMode; OpenCode: agent; Pi: none). When set, a value is used over any last-used value; a value the harness does not offer falls back to its default with a notice. Does not affect terminal panes. Applied live to new panes.',
+    },
+  ),
 });
 
 const optionalHarnessPolicyEntry = Schema.optional(runtimeHarnessPolicyEntrySchema);

@@ -6,13 +6,13 @@ import { type Redacted, Schema } from 'effect';
 import {
   agentHarnesses,
   appearanceSettingsDefaults,
-  approvalModeIdSchema,
   chatSettingsDefaults,
+  composerOptionIdSchema,
+  composerOptionKeySchema,
   harnessInterfaceSchema,
   terminalSettingsDefaults,
   type AgentHarness,
   type AppearanceSettings,
-  type ApprovalModeId,
   type ChatSettings,
   type HarnessInterface,
   type TerminalSettings,
@@ -38,14 +38,16 @@ export interface RuntimeHarnessPolicyEntry {
 }
 export type RuntimeHarnessPolicy = Readonly<Record<AgentHarness, RuntimeHarnessPolicyEntry>>;
 export type RuntimeHarnessInterfaces = Readonly<Record<AgentHarness, HarnessInterface>>;
-export type RuntimeHarnessApprovalModes = Readonly<Record<AgentHarness, ApprovalModeId | null>>;
+export type RuntimeHarnessOptions = Readonly<
+  Record<AgentHarness, Readonly<Record<string, string>>>
+>;
 
 export interface RuntimeHarnessPolicyState {
   readonly status: 'missing' | 'valid' | 'invalid';
   readonly onboardingComplete: boolean;
   readonly policy: RuntimeHarnessPolicy;
   readonly interfaces: RuntimeHarnessInterfaces;
-  readonly approvalModes: RuntimeHarnessApprovalModes;
+  readonly options: RuntimeHarnessOptions;
   readonly revision: string;
   readonly diagnostic: string | null;
 }
@@ -118,7 +120,7 @@ export const disabledHarnessPolicy: RuntimeHarnessPolicy = harnessPolicyOf(() =>
 }));
 
 export const defaultHarnessInterfaces: RuntimeHarnessInterfaces = harnessMapOf(() => 'terminal');
-export const defaultHarnessApprovalModes: RuntimeHarnessApprovalModes = harnessMapOf(() => null);
+export const defaultHarnessOptions: RuntimeHarnessOptions = harnessMapOf(() => ({}));
 
 export const defaultRuntimeConfig: RuntimeConfigShape = {
   pty: { backend: 'node-pty' },
@@ -181,7 +183,7 @@ export function parseRuntimeConfigWithWarnings(value: unknown): {
 
 /**
  * Decodes `harnesses` policy (`enabled`, `installIsagiDocs`) independently from `interface` and
- * `approvalMode` so an invalid `interface` or `approvalMode` logs a warning and falls back to its
+ * `options` so an invalid `interface` or `options` entry logs a warning and falls back to its
  * default without disabling harnesses.
  */
 export function parseHarnesses(
@@ -193,7 +195,7 @@ export function parseHarnesses(
   }
   const rawHarnesses = value.harnesses;
   const interfaces = decodeHarnessInterfaces(rawHarnesses, warnings);
-  const approvalModes = decodeHarnessApprovalModes(rawHarnesses, warnings);
+  const options = decodeHarnessOptions(rawHarnesses, warnings);
 
   const policyInput = stripNonPolicyHarnessKeys(rawHarnesses);
   const decoded = Schema.decodeUnknownExit(policyOnlyHarnessesSchema)(policyInput);
@@ -204,10 +206,10 @@ export function parseHarnesses(
       const enabled = entry?.enabled === true;
       return { enabled, installIsagiDocs: enabled && entry?.installIsagiDocs === true };
     });
-    return policyState('valid', policy, interfaces, approvalModes);
+    return policyState('valid', policy, interfaces, options);
   }
   return {
-    ...policyState('invalid', disabledHarnessPolicy, interfaces, approvalModes),
+    ...policyState('invalid', disabledHarnessPolicy, interfaces, options),
     diagnostic: `invalid harness policy at ${schemaIssuePaths(decoded.cause).join(', ')}`,
   };
 }
@@ -219,7 +221,7 @@ function stripNonPolicyHarnessKeys(rawHarnesses: unknown): unknown {
     if (isRecord(entry)) {
       const next: Record<string, unknown> = {};
       for (const [field, fieldValue] of Object.entries(entry)) {
-        if (field === 'interface' || field === 'approvalMode') continue;
+        if (field === 'interface' || field === 'options') continue;
         next[field] = fieldValue;
       }
       cleaned[key] = next;
@@ -248,24 +250,35 @@ function decodeHarnessInterfaces(
   });
 }
 
-function decodeHarnessApprovalModes(
+function decodeHarnessOptions(
   rawHarnesses: unknown,
   warnings: RuntimeConfigWarning[],
-): RuntimeHarnessApprovalModes {
-  if (!isRecord(rawHarnesses)) return defaultHarnessApprovalModes;
+): RuntimeHarnessOptions {
+  if (!isRecord(rawHarnesses)) return defaultHarnessOptions;
   return harnessMapOf((id) => {
     const entry = rawHarnesses[id];
-    if (!isRecord(entry) || !Object.prototype.hasOwnProperty.call(entry, 'approvalMode')) {
-      return null;
+    if (!isRecord(entry) || !Object.prototype.hasOwnProperty.call(entry, 'options')) {
+      return {};
     }
-    if (entry.approvalMode === undefined || entry.approvalMode === null) return null;
-    const decoded = Schema.decodeUnknownExit(approvalModeIdSchema)(entry.approvalMode);
-    if (decoded._tag === 'Success') return decoded.value;
-    warnings.push({
-      path: `harnesses.${id}.approvalMode`,
-      reason: 'invalid_approval_mode_fallback',
-    });
-    return null;
+    if (entry.options === undefined || entry.options === null) return {};
+    if (!isRecord(entry.options)) {
+      warnings.push({ path: `harnesses.${id}.options`, reason: 'invalid_options_fallback' });
+      return {};
+    }
+    const decodedOptions: Record<string, string> = {};
+    for (const [rawKey, rawValue] of Object.entries(entry.options)) {
+      const decodedKey = Schema.decodeUnknownExit(composerOptionKeySchema)(rawKey);
+      const decodedValue = Schema.decodeUnknownExit(composerOptionIdSchema)(rawValue);
+      if (decodedKey._tag === 'Success' && decodedValue._tag === 'Success') {
+        decodedOptions[decodedKey.value] = decodedValue.value;
+      } else {
+        warnings.push({
+          path: `harnesses.${id}.options.${rawKey}`,
+          reason: 'invalid_option_fallback',
+        });
+      }
+    }
+    return decodedOptions;
   });
 }
 
@@ -392,14 +405,14 @@ function policyState(
   status: RuntimeHarnessPolicyState['status'],
   policy: RuntimeHarnessPolicy,
   interfaces: RuntimeHarnessInterfaces = defaultHarnessInterfaces,
-  approvalModes: RuntimeHarnessApprovalModes = defaultHarnessApprovalModes,
+  options: RuntimeHarnessOptions = defaultHarnessOptions,
 ): RuntimeHarnessPolicyState {
   return {
     status,
     onboardingComplete: status === 'valid',
     policy,
     interfaces,
-    approvalModes,
+    options,
     revision: harnessPolicyRevision(status, policy),
     diagnostic: null,
   };

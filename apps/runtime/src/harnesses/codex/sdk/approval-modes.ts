@@ -2,9 +2,14 @@
  * Fixed Codex approval-mode presets, effective-policy matching, `configRequirements/read`
  * availability, and Plan collaboration-mode mapping (D11).
  */
-import type { ApprovalModeId } from '@isagi/shared/contracts';
+import type { ComposerOption, ComposerOptionGroup } from '../../drivers/sdk/index.js';
 
-import type { ApprovalModeCapability } from '../../drivers/sdk/index.js';
+export type CodexApprovalModeId = 'ask' | 'auto-edit' | 'auto' | 'bypass';
+
+export function parseCodexApprovalModeId(raw: string | undefined): CodexApprovalModeId | null {
+  if (raw === 'ask' || raw === 'auto-edit' || raw === 'auto' || raw === 'bypass') return raw;
+  return null;
+}
 
 export type CodexApprovalPolicy = 'on-request' | 'never';
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
@@ -29,9 +34,9 @@ export interface CodexApprovalPreset {
   readonly approvalsReviewer: 'user';
 }
 
-export const CODEX_APPROVAL_MODE_ORDER: readonly ApprovalModeId[] = ['ask', 'auto', 'bypass'];
+export const CODEX_APPROVAL_MODE_ORDER: readonly CodexApprovalModeId[] = ['ask', 'auto', 'bypass'];
 
-const BASE_CODEX_MODES: readonly ApprovalModeCapability[] = [
+const BASE_CODEX_MODES: readonly ComposerOption[] = [
   {
     id: 'ask',
     label: 'Ask',
@@ -65,7 +70,7 @@ const BASE_CODEX_MODES: readonly ApprovalModeCapability[] = [
 ];
 
 export function codexPresetForMode(
-  modeId: ApprovalModeId,
+  modeId: CodexApprovalModeId,
   cwd: string,
 ): CodexApprovalPreset | null {
   switch (modeId) {
@@ -106,7 +111,7 @@ export function matchCodexEffectiveMode(input: {
   readonly approvalPolicy?: unknown;
   readonly sandboxPolicy?: unknown;
   readonly sandbox?: unknown;
-}): ApprovalModeId | null {
+}): CodexApprovalModeId | null {
   const approval = typeof input.approvalPolicy === 'string' ? input.approvalPolicy : null;
   const sandboxRaw = input.sandboxPolicy ?? input.sandbox;
   const sandboxType =
@@ -144,9 +149,9 @@ export interface CodexConfigRequirements {
 }
 
 export function buildCodexApprovalModes(options?: {
-  readonly defaultMode?: ApprovalModeId | null | undefined;
+  readonly defaultMode?: CodexApprovalModeId | null | undefined;
   readonly requirements?: CodexConfigRequirements | undefined;
-}): readonly ApprovalModeCapability[] {
+}): readonly ComposerOption[] {
   const defaultMode = options?.defaultMode ?? 'auto';
   const allowedPolicies = options?.requirements?.allowedApprovalPolicies;
   const allowedSandboxes = options?.requirements?.allowedSandboxModes;
@@ -184,11 +189,25 @@ export function buildCodexApprovalModes(options?: {
   });
 }
 
+export function buildCodexApprovalModeGroup(
+  options: readonly ComposerOption[],
+): ComposerOptionGroup {
+  return {
+    key: 'approvalMode',
+    widget: 'picker',
+    label: 'Approval Mode',
+    applies: 'next-turn',
+    rememberLastUsed: true,
+    options,
+  };
+}
+
 export function codexBuildModes(
-  heldMode: ApprovalModeId | null,
-  modes: readonly ApprovalModeCapability[],
-): readonly ApprovalModeId[] {
-  const defaultMode = modes.find((m) => m.isHarnessDefault && m.available)?.id ?? 'auto';
+  heldMode: CodexApprovalModeId | null,
+  modes: readonly ComposerOption[],
+): readonly CodexApprovalModeId[] {
+  const defaultMode =
+    parseCodexApprovalModeId(modes.find((m) => m.isHarnessDefault && m.available)?.id) ?? 'auto';
   const primary = heldMode && heldMode !== 'auto-edit' ? heldMode : defaultMode;
   return [primary];
 }

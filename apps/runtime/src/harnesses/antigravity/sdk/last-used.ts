@@ -14,16 +14,18 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 import {
   pickNewestCandidate,
-  type ApprovalModeCapability,
+  type ComposerOption,
   type LastUsedSettings,
   type ModelCapability,
   type TimestampedValue,
 } from '../../drivers/sdk/index.js';
 import { agyGeminiRoot } from '../paths.js';
+import {
+  parseAntigravityApprovalModeId,
+  type AntigravityApprovalModeId,
+} from './approval-modes.js';
 
 const PAREN_EFFORT_RE = /\((none|low|medium|high|xhigh|max)\)\s*$/i;
 const SLUG_EFFORT_RE = /-(none|low|medium|high|xhigh|max)$/i;
@@ -32,7 +34,7 @@ export interface AntigravityNativeLastUsed {
   /** Low-priority fallback values from `~/.gemini/antigravity-cli/settings.json` (never timestamped by file mtime). */
   readonly settingsModel?: string | undefined;
   readonly settingsEffort?: string | undefined;
-  readonly settingsApprovalMode?: ApprovalModeId | undefined;
+  readonly settingsApprovalMode?: AntigravityApprovalModeId | undefined;
 }
 
 export interface ReadAntigravityNativeLastUsedOptions {
@@ -53,7 +55,7 @@ export function parseAntigravityEffortFromModel(model: string): string | null {
 function mapAntigravitySettingsApprovalMode(
   agentMode: unknown,
   toolPermission: unknown,
-): ApprovalModeId | null {
+): AntigravityApprovalModeId | null {
   if (toolPermission === 'always-proceed') return 'bypass';
   if (typeof agentMode === 'string') {
     const normalized = agentMode.trim().toLowerCase();
@@ -90,7 +92,7 @@ export function readAntigravityNativeLastUsed(
 
   let settingsModel: string | undefined;
   let settingsEffort: string | undefined;
-  let settingsApprovalMode: ApprovalModeId | undefined;
+  let settingsApprovalMode: AntigravityApprovalModeId | undefined;
 
   const settingsPath = join(geminiRoot, 'antigravity-cli', 'settings.json');
   if (existsSync(settingsPath)) {
@@ -136,8 +138,8 @@ export function matchAntigravityModel(
 export interface ResolvedAntigravityStartupSettings {
   readonly model: string | null;
   readonly effort: string | null;
-  readonly approvalMode: ApprovalModeId | null;
-  readonly effectiveApprovalMode: ApprovalModeId | null;
+  readonly approvalMode: AntigravityApprovalModeId | null;
+  readonly effectiveApprovalMode: AntigravityApprovalModeId | null;
 }
 
 /**
@@ -149,13 +151,13 @@ export function resolveAntigravityStartupSettings(input: {
   readonly isagiLastUsed?: LastUsedSettings | undefined;
   readonly nativeLastUsed: AntigravityNativeLastUsed;
   readonly models: readonly ModelCapability[];
-  readonly approvalModes: readonly ApprovalModeCapability[];
+  readonly approvalModes: readonly ComposerOption[];
   readonly acpDefaultModel: string | null;
   readonly acpDefaultEffort: string | null;
-  readonly acpDefaultApprovalMode: ApprovalModeId | null;
+  readonly acpDefaultApprovalMode: AntigravityApprovalModeId | null;
   readonly fixedModel: string | null;
   readonly fixedEffort: string | null;
-  readonly fixedApprovalMode: ApprovalModeId | null;
+  readonly fixedApprovalMode: AntigravityApprovalModeId | null;
 }): ResolvedAntigravityStartupSettings {
   const mapModelCandidate = (
     candidate: TimestampedValue<string> | undefined,
@@ -217,12 +219,19 @@ export function resolveAntigravityStartupSettings(input: {
   }
 
   const availableModes = new Set(input.approvalModes.filter((m) => m.available).map((m) => m.id));
-  const isValidMode = (mode: ApprovalModeId): boolean => availableModes.has(mode);
+  const isValidMode = (mode: AntigravityApprovalModeId): boolean => availableModes.has(mode);
+
+  const rawIsagiMode = input.isagiLastUsed?.options?.approvalMode;
+  const parsedIsagiMode = rawIsagiMode ? parseAntigravityApprovalModeId(rawIsagiMode.value) : null;
+  const isagiModeCandidate: TimestampedValue<AntigravityApprovalModeId> | undefined =
+    rawIsagiMode && parsedIsagiMode !== null
+      ? { value: parsedIsagiMode, updatedAtMs: rawIsagiMode.updatedAtMs }
+      : undefined;
 
   let approvalMode = input.fixedApprovalMode;
   if (approvalMode === null) {
-    const pickedMode = pickNewestCandidate<ApprovalModeId>(
-      [input.isagiLastUsed?.approvalMode],
+    const pickedMode = pickNewestCandidate<AntigravityApprovalModeId>(
+      [isagiModeCandidate],
       isValidMode,
     );
     const settingsFallback = input.nativeLastUsed.settingsApprovalMode;

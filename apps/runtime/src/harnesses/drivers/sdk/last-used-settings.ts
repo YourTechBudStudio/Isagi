@@ -5,8 +5,6 @@
  */
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 export interface TimestampedValue<T> {
   readonly value: T;
   readonly updatedAtMs: number;
@@ -15,7 +13,7 @@ export interface TimestampedValue<T> {
 export interface LastUsedSettings {
   readonly model?: TimestampedValue<string> | undefined;
   readonly effort?: TimestampedValue<string | null> | undefined;
-  readonly approvalMode?: TimestampedValue<ApprovalModeId> | undefined;
+  readonly options?: Readonly<Record<string, TimestampedValue<string>>> | undefined;
 }
 
 /**

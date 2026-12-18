@@ -12,7 +12,7 @@ import {
   Scope,
 } from 'effect';
 
-import type { ApprovalModeId, FluidcastHandoffFailure } from '@isagi/shared/contracts';
+import type { FluidcastHandoffFailure } from '@isagi/shared/contracts';
 
 import { ProcessTokens } from '../../access/index.js';
 import {
@@ -66,7 +66,7 @@ export interface StartSdkExecutionInput {
   readonly session: ObservedSession;
   readonly resume: LaunchablePlan;
   readonly options?: HarnessLaunchOptions | undefined;
-  readonly approvalMode?: ApprovalModeId | null | undefined;
+  readonly configOptions?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface HostedSdkExecutionSummary {
@@ -227,6 +227,10 @@ export const makeControllerRegistry = (
                   launchEnvironment.forProcess(holder),
                   () => tokens.release(holder),
                 );
+                const explicitOptions =
+                  input.options?.opencode?.agent !== undefined
+                    ? { agent: input.options.opencode.agent }
+                    : undefined;
                 const liveSession = yield* launchers.sdkSession({
                   session: input.session,
                   executionId,
@@ -237,8 +241,9 @@ export const makeControllerRegistry = (
                     ...(input.options?.effort !== undefined
                       ? { effort: input.options.effort }
                       : {}),
-                    ...(input.approvalMode !== undefined
-                      ? { approvalMode: input.approvalMode }
+                    ...(explicitOptions !== undefined ? { explicitOptions } : {}),
+                    ...(input.configOptions !== undefined
+                      ? { configOptions: input.configOptions }
                       : {}),
                   },
                 });

@@ -805,3 +805,84 @@ test('the project-kind migration upgrades a pre-kind database and backfills git'
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('migration 0016 replaces approval_mode columns with options_json while preserving model and effort', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-migration-0016-'));
+  const pre0016Tags = [
+    '0000_lazy_morbius',
+    '0001_durable_workflow_artifact_pin',
+    '0002_daily_thor_girl',
+    '0003_peaceful_squirrel_girl',
+    '0004_mixed_synch',
+    '0005_tiny_jackal',
+    '0006_stale_the_hood',
+    '0007_light_supreme_intelligence',
+    '0008_drop_old_workflow_tables',
+    '0009_graph_workflow_tables',
+    '0010_clear_workflow_runs',
+    '0011_remarkable_black_queen',
+    '0012_editor_listen_socket',
+    '0013_clear_port_allocation_attempts',
+    '0014_agent_session_gui_interface',
+    '0015_clear_slyde',
+  ] as const;
+
+  try {
+    const dataDirectory = makeTestDataDirectory(dataRoot);
+    mkdirSync(dataDirectory.paths.root, { recursive: true });
+    const historyDir = historicalMigrationsFolder(dataRoot, pre0016Tags);
+
+    const legacy = new BetterSqlite(dataDirectory.paths.databasePath);
+    try {
+      migrate(drizzle(legacy), { migrationsFolder: historyDir });
+      legacy
+        .prepare(
+          `INSERT INTO harness_last_used_settings
+             (harness, model, model_updated_at_ms, effort, effort_updated_at_ms, approval_mode, approval_mode_updated_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run('claude', 'claude-sonnet', 1_700_000_000_000, 'high', 1_700_000_000_500, null, null);
+    } finally {
+      legacy.close();
+    }
+
+    const database = RuntimeDatabase.layer.pipe(
+      Layer.provide(Layer.succeed(DataDirectory, dataDirectory)),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* RuntimeDatabase;
+      }).pipe(Effect.provide(database)),
+    );
+
+    const upgraded = new BetterSqlite(dataDirectory.paths.databasePath, { readonly: true });
+    try {
+      const columns = (
+        upgraded.prepare('PRAGMA table_info(harness_last_used_settings)').all() as Array<{
+          readonly name: string;
+        }>
+      ).map((col) => col.name);
+      assert.ok(columns.includes('options_json'));
+      assert.equal(columns.includes('approval_mode'), false);
+      assert.equal(columns.includes('approval_mode_updated_at_ms'), false);
+
+      const row = upgraded
+        .prepare(
+          'SELECT harness, model, model_updated_at_ms, effort, effort_updated_at_ms, options_json FROM harness_last_used_settings WHERE harness = ?',
+        )
+        .get('claude') as Record<string, unknown>;
+      assert.deepEqual(row, {
+        harness: 'claude',
+        model: 'claude-sonnet',
+        model_updated_at_ms: 1_700_000_000_000,
+        effort: 'high',
+        effort_updated_at_ms: 1_700_000_000_500,
+        options_json: null,
+      });
+    } finally {
+      upgraded.close();
+    }
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});

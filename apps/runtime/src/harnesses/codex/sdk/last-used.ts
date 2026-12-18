@@ -11,30 +11,32 @@ import { join } from 'node:path';
 
 import Database from 'better-sqlite3';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 import {
   parseEpochMs,
   pickNewestCandidate,
-  type ApprovalModeCapability,
+  type ComposerOption,
   type LastUsedSettings,
   type ModelCapability,
   type TimestampedValue,
 } from '../../drivers/sdk/index.js';
-import { matchCodexEffectiveMode } from './approval-modes.js';
+import {
+  matchCodexEffectiveMode,
+  parseCodexApprovalModeId,
+  type CodexApprovalModeId,
+} from './approval-modes.js';
 import { codexHomeDir } from './resumable-sessions.js';
 
 export interface CodexNativeLastUsed {
   readonly threadModel?: TimestampedValue<string> | undefined;
   readonly threadEffort?: TimestampedValue<string> | undefined;
-  readonly threadApprovalMode?: TimestampedValue<ApprovalModeId> | undefined;
+  readonly threadApprovalMode?: TimestampedValue<CodexApprovalModeId> | undefined;
 }
 
 /** Low-priority fallback values from Codex's `config/read` (never timestamped by file mtime). */
 export interface CodexConfigReadValues {
   readonly model?: string | undefined;
   readonly effort?: string | undefined;
-  readonly approvalMode?: ApprovalModeId | undefined;
+  readonly approvalMode?: CodexApprovalModeId | undefined;
 }
 
 export interface ReadCodexNativeLastUsedOptions {
@@ -233,8 +235,8 @@ export function parseCodexConfigRead(configRaw: unknown): CodexConfigReadValues 
 export interface ResolvedCodexStartupSettings {
   readonly model: string | null;
   readonly effort: string | null;
-  readonly approvalMode: ApprovalModeId | null;
-  readonly effectiveApprovalMode: ApprovalModeId | null;
+  readonly approvalMode: CodexApprovalModeId | null;
+  readonly effectiveApprovalMode: CodexApprovalModeId | null;
 }
 
 /**
@@ -249,10 +251,10 @@ export function resolveCodexStartupSettings(input: {
   readonly models: readonly ModelCapability[];
   readonly defaultModelId: string | null;
   readonly defaultEffortByModel: ReadonlyMap<string, string>;
-  readonly approvalModes: readonly ApprovalModeCapability[];
+  readonly approvalModes: readonly ComposerOption[];
   readonly fixedModel: string | null;
   readonly fixedEffort: string | null;
-  readonly fixedApprovalMode: ApprovalModeId | null;
+  readonly fixedApprovalMode: CodexApprovalModeId | null;
 }): ResolvedCodexStartupSettings {
   const validModelIds = new Set(input.models.map((m) => m.id));
   const isValidModel = (id: string): boolean =>
@@ -299,17 +301,25 @@ export function resolveCodexStartupSettings(input: {
   }
 
   const availableModes = new Set(input.approvalModes.filter((m) => m.available).map((m) => m.id));
-  const isValidMode = (mode: ApprovalModeId): boolean => availableModes.has(mode);
+  const isValidMode = (mode: CodexApprovalModeId): boolean => availableModes.has(mode);
 
   const defaultApprovalMode =
-    input.approvalModes.find((m) => m.isHarnessDefault && m.available)?.id ??
-    input.approvalModes.find((m) => m.available)?.id ??
-    null;
+    parseCodexApprovalModeId(
+      input.approvalModes.find((m) => m.isHarnessDefault && m.available)?.id ??
+        input.approvalModes.find((m) => m.available)?.id,
+    ) ?? null;
+
+  const rawIsagiMode = input.isagiLastUsed?.options?.approvalMode;
+  const parsedIsagiMode = rawIsagiMode ? parseCodexApprovalModeId(rawIsagiMode.value) : null;
+  const isagiModeCandidate: TimestampedValue<CodexApprovalModeId> | undefined =
+    rawIsagiMode && parsedIsagiMode !== null
+      ? { value: parsedIsagiMode, updatedAtMs: rawIsagiMode.updatedAtMs }
+      : undefined;
 
   let approvalMode = input.fixedApprovalMode;
   if (approvalMode === null) {
-    const pickedMode = pickNewestCandidate<ApprovalModeId>(
-      [input.isagiLastUsed?.approvalMode, input.nativeLastUsed.threadApprovalMode],
+    const pickedMode = pickNewestCandidate<CodexApprovalModeId>(
+      [isagiModeCandidate, input.nativeLastUsed.threadApprovalMode],
       isValidMode,
     );
     approvalMode =

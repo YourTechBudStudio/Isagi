@@ -500,9 +500,9 @@ function policyState(
     interfaces: Object.fromEntries(
       agentHarnesses.map((harness) => [harness, 'terminal']),
     ) as Record<AgentHarness, 'terminal'>,
-    approvalModes: Object.fromEntries(agentHarnesses.map((harness) => [harness, null])) as Record<
+    options: Object.fromEntries(agentHarnesses.map((harness) => [harness, {}])) as Record<
       AgentHarness,
-      null
+      Record<string, string>
     >,
     revision: harnessPolicyRevision(status, policy),
     diagnostic: status === 'invalid' ? 'invalid policy' : null,

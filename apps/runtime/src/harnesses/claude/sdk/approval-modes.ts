@@ -3,25 +3,30 @@
  */
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
+import type { ComposerOption, ComposerOptionGroup } from '../../drivers/sdk/index.js';
 
-import type { ApprovalModeCapability } from '../../drivers/sdk/index.js';
+export type ClaudeApprovalModeId = 'ask' | 'auto-edit' | 'auto' | 'bypass';
 
-export const CLAUDE_APPROVAL_MODE_ORDER: readonly ApprovalModeId[] = [
+export const CLAUDE_APPROVAL_MODE_ORDER: readonly ClaudeApprovalModeId[] = [
   'ask',
   'auto-edit',
   'auto',
   'bypass',
 ];
 
-const CLAUDE_MODE_TO_NATIVE: Record<ApprovalModeId, PermissionMode> = {
+export function parseClaudeApprovalModeId(raw: string | undefined): ClaudeApprovalModeId | null {
+  if (raw === 'ask' || raw === 'auto-edit' || raw === 'auto' || raw === 'bypass') return raw;
+  return null;
+}
+
+const CLAUDE_MODE_TO_NATIVE: Record<ClaudeApprovalModeId, PermissionMode> = {
   ask: 'default',
   'auto-edit': 'acceptEdits',
   auto: 'auto',
   bypass: 'bypassPermissions',
 };
 
-const CLAUDE_NATIVE_TO_MODE: Readonly<Record<string, ApprovalModeId | 'plan'>> = {
+const CLAUDE_NATIVE_TO_MODE: Readonly<Record<string, ClaudeApprovalModeId | 'plan'>> = {
   default: 'ask',
   acceptEdits: 'auto-edit',
   auto: 'auto',
@@ -29,7 +34,7 @@ const CLAUDE_NATIVE_TO_MODE: Readonly<Record<string, ApprovalModeId | 'plan'>> =
   plan: 'plan',
 };
 
-const BASE_CLAUDE_MODES: readonly ApprovalModeCapability[] = [
+const BASE_CLAUDE_MODES: readonly ComposerOption[] = [
   {
     id: 'ask',
     label: 'Ask',
@@ -73,22 +78,35 @@ const BASE_CLAUDE_MODES: readonly ApprovalModeCapability[] = [
 ];
 
 export function buildClaudeApprovalModes(
-  disabledReasons: Readonly<Partial<Record<ApprovalModeId, string>>> = {},
-): readonly ApprovalModeCapability[] {
+  disabledReasons: Readonly<Partial<Record<ClaudeApprovalModeId, string>>> = {},
+): readonly ComposerOption[] {
   return BASE_CLAUDE_MODES.map((mode) => {
-    const reason = disabledReasons[mode.id];
+    const reason = disabledReasons[mode.id as ClaudeApprovalModeId];
     if (reason === undefined) return mode;
     return { ...mode, available: false, disabledReason: reason };
   });
 }
 
-export function claudeNativePermissionMode(modeId: ApprovalModeId): PermissionMode {
+export function buildClaudeApprovalModeGroup(
+  options: readonly ComposerOption[],
+): ComposerOptionGroup {
+  return {
+    key: 'approvalMode',
+    widget: 'picker',
+    label: 'Approval Mode',
+    applies: 'now',
+    rememberLastUsed: true,
+    options,
+  };
+}
+
+export function claudeNativePermissionMode(modeId: ClaudeApprovalModeId): PermissionMode {
   return CLAUDE_MODE_TO_NATIVE[modeId];
 }
 
 export function claudeApprovalModeFromNative(
   native: string | undefined,
-): ApprovalModeId | 'plan' | null {
+): ClaudeApprovalModeId | 'plan' | null {
   if (native === undefined) return null;
   return Object.hasOwn(CLAUDE_NATIVE_TO_MODE, native)
     ? (CLAUDE_NATIVE_TO_MODE[native] ?? null)
@@ -96,10 +114,10 @@ export function claudeApprovalModeFromNative(
 }
 
 export function markClaudeModeUnavailable(
-  modes: readonly ApprovalModeCapability[],
-  modeId: ApprovalModeId,
+  modes: readonly ComposerOption[],
+  modeId: ClaudeApprovalModeId,
   reason: string,
-): readonly ApprovalModeCapability[] {
+): readonly ComposerOption[] {
   return modes.map((mode) =>
     mode.id === modeId ? { ...mode, available: false, disabledReason: reason } : mode,
   );
@@ -107,9 +125,9 @@ export function markClaudeModeUnavailable(
 
 /** Walks backward from `refused` through safest-first order to pick the next safer available mode. */
 export function nextSaferClaudeMode(
-  modes: readonly ApprovalModeCapability[],
-  refused: ApprovalModeId,
-): ApprovalModeId {
+  modes: readonly ComposerOption[],
+  refused: ClaudeApprovalModeId,
+): ClaudeApprovalModeId {
   const index = CLAUDE_APPROVAL_MODE_ORDER.indexOf(refused);
   const available = new Set(modes.filter((m) => m.available).map((m) => m.id));
   for (let i = index - 1; i >= 0; i -= 1) {
@@ -119,17 +137,17 @@ export function nextSaferClaudeMode(
   return 'ask';
 }
 
-export function claudeModeLabel(modeId: ApprovalModeId): string {
+export function claudeModeLabel(modeId: ClaudeApprovalModeId): string {
   return BASE_CLAUDE_MODES.find((m) => m.id === modeId)?.label ?? modeId;
 }
 
 /** Returns the build modes offered on Plan hand-off: held mode (defaulting to `ask`) + `auto-edit` if available and distinct. */
 export function claudeBuildModes(
-  heldMode: ApprovalModeId | null,
-  modes: readonly ApprovalModeCapability[],
-): readonly ApprovalModeId[] {
+  heldMode: ClaudeApprovalModeId | null,
+  modes: readonly ComposerOption[],
+): readonly ClaudeApprovalModeId[] {
   const primary = heldMode ?? 'ask';
-  const result: ApprovalModeId[] = [primary];
+  const result: ClaudeApprovalModeId[] = [primary];
   const autoEdit = modes.find((m) => m.id === 'auto-edit');
   if (autoEdit?.available && primary !== 'auto-edit') {
     result.push('auto-edit');

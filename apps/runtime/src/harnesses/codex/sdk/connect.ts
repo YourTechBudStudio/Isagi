@@ -3,8 +3,6 @@
  */
 import { type Modifier, modifierName } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 import {
   type ApprovalOption,
   type LiveSdkSourceCommand,
@@ -14,7 +12,7 @@ import {
   type QuestionOption,
   recommendedOptionLabel,
 } from '../../drivers/sdk/index.js';
-import { codexPresetForMode } from './approval-modes.js';
+import { codexPresetForMode, type CodexApprovalModeId } from './approval-modes.js';
 import type { Item } from './protocol.js';
 import { toolNameOf, unwrappedShellCommand } from './transcript.js';
 
@@ -51,7 +49,7 @@ export const threadRequest = (
   worker: WorkerConnection,
   options?: {
     readonly model?: string | null | undefined;
-    readonly approvalMode?: ApprovalModeId | null | undefined;
+    readonly approvalMode?: CodexApprovalModeId | null | undefined;
   },
 ): readonly [method: string, params: Readonly<Record<string, unknown>>] => {
   const preset = options?.approvalMode
@@ -79,7 +77,7 @@ export interface CodexTurnStartOptions {
   readonly command: LiveSdkSourceCommand;
   readonly model: string;
   readonly effort: string | null;
-  readonly approvalMode: ApprovalModeId | null;
+  readonly approvalMode: CodexApprovalModeId | null;
   readonly plan: boolean;
   readonly skillPaths?: ReadonlyMap<string, string> | undefined;
 }

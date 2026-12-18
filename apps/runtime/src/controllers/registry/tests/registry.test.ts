@@ -44,12 +44,14 @@ function withRegistry(
     readonly events: ReturnType<typeof publishOnlyRecordingEventBus>['events'];
     readonly token: () => string | undefined;
     readonly finalizedIds: readonly string[];
+    readonly capturedInitialSettings: readonly unknown[];
     readonly failSession: (reason: string) => Effect.Effect<void>;
   }) => Effect.Effect<void, unknown>,
 ) {
   let issuedToken: string | undefined;
   let activeFail: ((fault: ToolFault) => Effect.Effect<void>) | undefined;
   const finalizedIds: string[] = [];
+  const capturedInitialSettings: unknown[] = [];
   const events = publishOnlyRecordingEventBus('ControllerRegistry does not subscribe');
 
   const launchersLayer = Layer.succeed(HarnessLaunchers, {
@@ -60,6 +62,7 @@ function withRegistry(
     sdkSession: (input) =>
       Effect.gen(function* () {
         issuedToken = input.environment.ISAGI_RUNTIME_TOKEN;
+        capturedInitialSettings.push(input.initialSettings);
         if (options.hangStart === true) {
           return yield* Effect.never;
         }
@@ -99,6 +102,7 @@ function withRegistry(
           events: events.events,
           token: () => issuedToken,
           finalizedIds,
+          capturedInitialSettings,
           failSession: (reason) =>
             activeFail ? activeFail(new ToolFault({ reason })) : Effect.die('no session started'),
         });
@@ -199,6 +203,32 @@ test('a fault followed by relaunch tears down the faulted scope and leaves only 
 
       yield* registry.closeSdkExecution(7);
       assert.deepEqual(finalizedIds, [first.executionId, second.executionId]);
+    }),
+  );
+});
+
+test('startSdkExecution forwards workflow options.opencode.agent into explicitOptions alongside configOptions', async () => {
+  await withRegistry({}, ({ registry, capturedInitialSettings }) =>
+    Effect.gen(function* () {
+      yield* registry.startSdkExecution({
+        ...startInput,
+        session: { id: 7, harness: 'opencode', cwd: '/repo' },
+        options: {
+          model: 'anthropic/claude-sonnet-4',
+          effort: 'high',
+          opencode: { agent: 'plan' },
+        },
+        configOptions: { agent: 'build' },
+      });
+      assert.deepEqual(capturedInitialSettings, [
+        {
+          model: 'anthropic/claude-sonnet-4',
+          effort: 'high',
+          explicitOptions: { agent: 'plan' },
+          configOptions: { agent: 'build' },
+        },
+      ]);
+      yield* registry.closeSdkExecution(7);
     }),
   );
 });

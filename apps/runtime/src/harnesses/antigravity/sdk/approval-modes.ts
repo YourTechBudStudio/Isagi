@@ -2,32 +2,43 @@
  * Fixed Antigravity approval-mode table, `agy models` TSV parser, live `configOptions`
  * narrowing, and Plan hand-off helpers (D11 + Capture 3).
  */
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
-import type { ApprovalModeCapability, ModelCapability } from '../../drivers/sdk/index.js';
+import type {
+  ComposerOption,
+  ComposerOptionGroup,
+  ModelCapability,
+} from '../../drivers/sdk/index.js';
 import type { AcpMode } from './acp-updates.js';
 
-export const ANTIGRAVITY_APPROVAL_MODE_ORDER: readonly ApprovalModeId[] = [
+export type AntigravityApprovalModeId = 'ask' | 'auto-edit' | 'auto' | 'bypass';
+
+export function parseAntigravityApprovalModeId(
+  raw: string | undefined,
+): AntigravityApprovalModeId | null {
+  if (raw === 'ask' || raw === 'auto-edit' || raw === 'auto' || raw === 'bypass') return raw;
+  return null;
+}
+
+export const ANTIGRAVITY_APPROVAL_MODE_ORDER: readonly AntigravityApprovalModeId[] = [
   'ask',
   'auto-edit',
   'auto',
   'bypass',
 ];
 
-const NATIVE_TO_MODE: Readonly<Record<string, ApprovalModeId | 'plan'>> = {
+const NATIVE_TO_MODE: Readonly<Record<string, AntigravityApprovalModeId | 'plan'>> = {
   default: 'ask',
   'accept-edits': 'auto-edit',
   auto: 'auto',
   plan: 'plan',
 };
 
-const MODE_TO_NATIVE: Readonly<Record<Exclude<ApprovalModeId, 'bypass'>, string>> = {
+const MODE_TO_NATIVE: Readonly<Record<Exclude<AntigravityApprovalModeId, 'bypass'>, string>> = {
   ask: 'default',
   'auto-edit': 'accept-edits',
   auto: 'auto',
 };
 
-const BASE_ANTIGRAVITY_MODES: readonly ApprovalModeCapability[] = [
+const BASE_ANTIGRAVITY_MODES: readonly ComposerOption[] = [
   {
     id: 'ask',
     label: 'Ask',
@@ -72,12 +83,12 @@ const BASE_ANTIGRAVITY_MODES: readonly ApprovalModeCapability[] = [
 
 export function buildAntigravityApprovalModes(
   liveModes?: readonly AcpMode[],
-): readonly ApprovalModeCapability[] {
+): readonly ComposerOption[] {
   if (!liveModes || liveModes.length === 0) return BASE_ANTIGRAVITY_MODES;
   const byId = new Map(liveModes.map((m) => [m.id, m]));
   return BASE_ANTIGRAVITY_MODES.map((mode) => {
     if (mode.id === 'bypass') return mode;
-    const nativeId = MODE_TO_NATIVE[mode.id];
+    const nativeId = MODE_TO_NATIVE[mode.id as Exclude<AntigravityApprovalModeId, 'bypass'>];
     const offered = byId.get(nativeId);
     if (!offered) {
       return {
@@ -95,7 +106,22 @@ export function buildAntigravityApprovalModes(
   });
 }
 
-export function antigravityNativeMode(modeId: Exclude<ApprovalModeId, 'bypass'>): string {
+export function buildAntigravityApprovalModeGroup(
+  options: readonly ComposerOption[],
+): ComposerOptionGroup {
+  return {
+    key: 'approvalMode',
+    widget: 'picker',
+    label: 'Approval Mode',
+    applies: 'now',
+    rememberLastUsed: true,
+    options,
+  };
+}
+
+export function antigravityNativeMode(
+  modeId: Exclude<AntigravityApprovalModeId, 'bypass'>,
+): string {
   return MODE_TO_NATIVE[modeId];
 }
 
@@ -107,7 +133,7 @@ export function antigravityNativeMode(modeId: Exclude<ApprovalModeId, 'bypass'>)
 export function antigravityModeFromNative(
   nativeId: string | null | undefined,
   bypassLaunched: boolean,
-): ApprovalModeId | 'plan' | null {
+): AntigravityApprovalModeId | 'plan' | null {
   if (nativeId === 'plan') return 'plan';
   if (bypassLaunched) return 'bypass';
   if (!nativeId) return null;
@@ -115,11 +141,11 @@ export function antigravityModeFromNative(
 }
 
 export function antigravityBuildModes(
-  heldMode: ApprovalModeId | null,
-  modes: readonly ApprovalModeCapability[],
-): readonly ApprovalModeId[] {
+  heldMode: AntigravityApprovalModeId | null,
+  modes: readonly ComposerOption[],
+): readonly AntigravityApprovalModeId[] {
   const primary = heldMode ?? 'ask';
-  const result: ApprovalModeId[] = [primary];
+  const result: AntigravityApprovalModeId[] = [primary];
   const autoEdit = modes.find((m) => m.id === 'auto-edit');
   if (autoEdit?.available && primary !== 'auto-edit') {
     result.push('auto-edit');

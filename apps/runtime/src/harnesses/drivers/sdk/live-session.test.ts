@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -20,7 +20,7 @@ import type {
   LiveSdkSourceEvent,
   SessionSettings,
 } from './contract.js';
-import { makeLiveSdkSession } from './live-session.js';
+import { makeLiveSdkSession, resolveHandshakeOptions } from './live-session.js';
 
 function baseCaps(): DriverCapabilities {
   return {
@@ -35,16 +35,25 @@ function baseCaps(): DriverCapabilities {
         supportsImages: true,
       },
     ],
-    approvalModes: [
+    optionGroups: [
       {
-        id: 'ask',
-        label: 'Ask',
-        description: 'Ask before running tools',
-        tone: 'safe',
+        key: 'approvalMode',
+        widget: 'picker',
+        label: 'Approval Mode',
         applies: 'now',
-        isHarnessDefault: true,
-        available: true,
-        disabledReason: null,
+        rememberLastUsed: true,
+        options: [
+          {
+            id: 'ask',
+            label: 'Ask',
+            description: 'Ask before running tools',
+            tone: 'safe',
+            applies: 'now',
+            isHarnessDefault: true,
+            available: true,
+            disabledReason: null,
+          },
+        ],
       },
     ],
     plan: { supported: true, applies: 'now' },
@@ -59,9 +68,9 @@ function baseSettings(): SessionSettings {
   return {
     model: 'claude-sonnet',
     effort: 'medium',
-    approvalMode: null,
-    effectiveApprovalMode: 'ask',
-    pendingApprovalMode: null,
+    options: {},
+    effectiveOptions: { approvalMode: 'ask' },
+    pendingOptions: {},
     plan: false,
     pendingPlan: null,
   };
@@ -88,7 +97,7 @@ function stubSource(
     cancelActivePrompt: () => Effect.void,
     setModel: () => Effect.void,
     setEffort: () => Effect.void,
-    setApprovalMode: () => Effect.void,
+    setOption: () => Effect.void,
     setPlan: () => Effect.void,
     messageSubagent: () => Effect.void,
     stopSpawn: () => Effect.void,
@@ -124,7 +133,7 @@ test('Phase 1 eager handshake hydrates capabilities with zero SessionStarted, st
           executionId: 'sdk-1',
           harness: 'claude',
           source,
-          initialSettings: { approvalMode: 'auto-edit' },
+          initialSettings: { options: { approvalMode: 'auto-edit' } },
           onEvent: (ev) =>
             Effect.gen(function* () {
               recordedEvents.push(ev);
@@ -138,7 +147,7 @@ test('Phase 1 eager handshake hydrates capabilities with zero SessionStarted, st
         const snap = yield* session.snapshot;
         assert.equal(connectCalls, 0);
         assert.equal(snap.sessionId, null);
-        assert.equal(snap.settings.approvalMode, 'auto-edit');
+        assert.equal(snap.settings.options.approvalMode, 'auto-edit');
         assert.equal(snap.capabilities.protocolLabel, 'Claude Agent SDK');
         assert.equal(
           recordedEvents.some((e) => e._tag === 'SessionStarted'),
@@ -158,7 +167,7 @@ test('Phase 1 eager handshake hydrates capabilities with zero SessionStarted, st
         assert.equal(connectCalls, 1);
         const captured = yield* Deferred.await(connectSettings);
         assert.equal(captured.model, 'claude-opus');
-        assert.equal(captured.approvalMode, 'auto-edit');
+        assert.equal(captured.options.approvalMode, 'auto-edit');
 
         // Idempotent send with same id returns original acceptedAt and does not double-deliver
         const r2 = yield* session.send({
@@ -189,7 +198,7 @@ test('late Phase 1 handshake does not overwrite live source SettingsChanged on R
           handshake: Deferred.await(releaseHandshake).pipe(
             Effect.as({
               capabilities: baseCaps(),
-              settings: { ...baseSettings(), effectiveApprovalMode: 'ask' as const },
+              settings: { ...baseSettings(), effectiveOptions: { approvalMode: 'ask' } },
               context: null,
             }),
           ),
@@ -202,7 +211,10 @@ test('late Phase 1 handshake does not overwrite live source SettingsChanged on R
           source,
           onEvent: (ev) =>
             Effect.gen(function* () {
-              if (ev._tag === 'SettingsChanged' && ev.settings.effectiveApprovalMode === 'bypass') {
+              if (
+                ev._tag === 'SettingsChanged' &&
+                ev.settings.effectiveOptions.approvalMode === 'bypass'
+              ) {
                 yield* Deferred.succeed(liveSettingsApplied, undefined);
               }
               if (ev._tag === 'SettingsChanged' && ev.capabilities !== undefined) {
@@ -214,17 +226,17 @@ test('late Phase 1 handshake does not overwrite live source SettingsChanged on R
         // Live source reports bypass BEFORE delayed handshake finishes
         yield* Queue.offer(eventQueue, {
           _tag: 'SettingsChanged',
-          settings: { ...baseSettings(), effectiveApprovalMode: 'bypass' },
+          settings: { ...baseSettings(), effectiveOptions: { approvalMode: 'bypass' } },
         });
         yield* Deferred.await(liveSettingsApplied);
-        assert.equal((yield* session.snapshot).settings.effectiveApprovalMode, 'bypass');
+        assert.equal((yield* session.snapshot).settings.effectiveOptions.approvalMode, 'bypass');
 
         // Now let the slower handshake resolve with 'ask'
         yield* Deferred.succeed(releaseHandshake, undefined);
         yield* Deferred.await(handshakeApplied);
 
         // Live source's 'bypass' must NOT be clobbered by the slower handshake
-        assert.equal((yield* session.snapshot).settings.effectiveApprovalMode, 'bypass');
+        assert.equal((yield* session.snapshot).settings.effectiveOptions.approvalMode, 'bypass');
       }),
     ),
   );
@@ -240,7 +252,7 @@ test('connected setter failure leaves local state unchanged without emitting Set
         const source = stubSource({
           initialSessionId: 'native-setter',
           connect: () => Stream.fromQueue(eventQueue),
-          setApprovalMode: () => Effect.fail(new ToolFault({ reason: 'PermissionModeRefused' })),
+          setOption: () => Effect.fail(new ToolFault({ reason: 'PermissionModeRefused' })),
         });
 
         const session = yield* makeLiveSdkSession({
@@ -251,11 +263,13 @@ test('connected setter failure leaves local state unchanged without emitting Set
         });
 
         const before = (yield* session.snapshot).settings;
-        const result = yield* session.setApprovalMode('bypass').pipe(Effect.result);
+        const result = yield* session.setOption('approvalMode', 'bypass').pipe(Effect.result);
         assert.ok(Result.isFailure(result));
         assert.deepEqual((yield* session.snapshot).settings, before);
         assert.equal(
-          emitted.some((e) => e._tag === 'SettingsChanged' && e.settings.approvalMode === 'bypass'),
+          emitted.some(
+            (e) => e._tag === 'SettingsChanged' && e.settings.options.approvalMode === 'bypass',
+          ),
           false,
         );
       }),
@@ -610,26 +624,35 @@ test('connected setters commit authoritative LiveSdkSettingsUpdate without flick
         const refreshedCaps: DriverCapabilities[] = [];
         const updatedCaps: DriverCapabilities = {
           ...baseCaps(),
-          approvalModes: [
+          optionGroups: [
             {
-              id: 'ask',
-              label: 'Ask',
-              description: 'Ask before running tools',
-              tone: 'safe',
+              key: 'approvalMode',
+              widget: 'picker',
+              label: 'Approval Mode',
               applies: 'now',
-              isHarnessDefault: true,
-              available: true,
-              disabledReason: null,
-            },
-            {
-              id: 'bypass',
-              label: 'Bypass',
-              description: 'Bypass all approvals',
-              tone: 'danger',
-              applies: 'now',
-              isHarnessDefault: false,
-              available: false,
-              disabledReason: 'Disabled by policy',
+              rememberLastUsed: true,
+              options: [
+                {
+                  id: 'ask',
+                  label: 'Ask',
+                  description: 'Ask before running tools',
+                  tone: 'safe',
+                  applies: 'now',
+                  isHarnessDefault: true,
+                  available: true,
+                  disabledReason: null,
+                },
+                {
+                  id: 'bypass',
+                  label: 'Bypass',
+                  description: 'Bypass all approvals',
+                  tone: 'danger',
+                  applies: 'now',
+                  isHarnessDefault: false,
+                  available: false,
+                  disabledReason: 'Disabled by policy',
+                },
+              ],
             },
           ],
         };
@@ -637,13 +660,13 @@ test('connected setters commit authoritative LiveSdkSettingsUpdate without flick
         const source = stubSource({
           initialSessionId: 'native-setters',
           connect: () => Stream.fromQueue(eventQueue),
-          setApprovalMode: () =>
+          setOption: () =>
             Effect.succeed({
               settings: {
                 ...baseSettings(),
-                approvalMode: 'ask',
-                effectiveApprovalMode: 'ask',
-                pendingApprovalMode: null,
+                options: { approvalMode: 'ask' },
+                effectiveOptions: { approvalMode: 'ask' },
+                pendingOptions: {},
               },
               capabilities: updatedCaps,
             }),
@@ -651,8 +674,8 @@ test('connected setters commit authoritative LiveSdkSettingsUpdate without flick
             Effect.succeed({
               settings: {
                 ...baseSettings(),
-                approvalMode: 'ask',
-                effectiveApprovalMode: 'ask',
+                options: { approvalMode: 'ask' },
+                effectiveOptions: { approvalMode: 'ask' },
                 plan: false,
                 pendingPlan: on,
               },
@@ -671,12 +694,15 @@ test('connected setters commit authoritative LiveSdkSettingsUpdate without flick
               : Effect.void,
         });
 
-        yield* session.setApprovalMode('bypass');
+        yield* session.setOption('approvalMode', 'bypass');
         const snap1 = yield* session.snapshot;
-        assert.equal(snap1.settings.approvalMode, 'ask');
-        assert.equal(snap1.settings.effectiveApprovalMode, 'ask');
-        assert.equal(snap1.capabilities.approvalModes[1]?.disabledReason, 'Disabled by policy');
-        assert.ok(refreshedCaps.some((c) => c.approvalModes.length === 2));
+        assert.equal(snap1.settings.options.approvalMode, 'ask');
+        assert.equal(snap1.settings.effectiveOptions.approvalMode, 'ask');
+        assert.equal(
+          snap1.capabilities.optionGroups[0]?.options[1]?.disabledReason,
+          'Disabled by policy',
+        );
+        assert.ok(refreshedCaps.some((c) => c.optionGroups[0]?.options.length === 2));
 
         yield* session.setPlan(true);
         const snap2 = yield* session.snapshot;
@@ -1002,20 +1028,20 @@ test('model, effort, approval mode and a plan build mode are kept in gui-setting
             chosenSettingsPath: settingsPath,
             chosenSettings: { model: 'claude-sonnet' },
           });
-          yield* session.setApprovalMode('auto');
+          yield* session.setOption('approvalMode', 'auto');
           yield* session.setEffort('medium');
           yield* session.setPlan(true);
           assert.deepEqual(readChosenSettings(settingsPath), {
             model: 'claude-sonnet',
             effort: 'medium',
-            approvalMode: 'auto',
+            options: { approvalMode: 'auto' },
           });
           yield* session.respondToPrompt('plan-1', {
             kind: 'plan',
             decision: 'build',
             buildMode: 'auto-edit',
           });
-          assert.equal(readChosenSettings(settingsPath).approvalMode, 'auto-edit');
+          assert.equal(readChosenSettings(settingsPath).options?.approvalMode, 'auto-edit');
         }),
       ),
     );
@@ -1024,19 +1050,34 @@ test('model, effort, approval mode and a plan build mode are kept in gui-setting
   }
 });
 
-test('a launch starts with the chosen settings: explicit options win, the config default approval mode does not', () => {
+test('a launch starts with the chosen settings: explicit options win, the config default options do not', () => {
   assert.deepEqual(
     launchSettings(
-      { approvalMode: 'ask' },
-      { model: 'm-1', effort: 'medium', approvalMode: 'auto' },
+      { configOptions: { approvalMode: 'ask' } },
+      { model: 'm-1', effort: 'medium', options: { approvalMode: 'auto' } },
     ),
-    { model: 'm-1', effort: 'medium', approvalMode: 'auto' },
+    {
+      model: 'm-1',
+      effort: 'medium',
+      options: { approvalMode: 'auto' },
+      optionSources: { approvalMode: 'chosen' },
+    },
   );
   assert.deepEqual(
-    launchSettings({ model: 'explicit', approvalMode: null }, { model: 'm-1', effort: null }),
-    { model: 'explicit', approvalMode: null },
+    launchSettings(
+      { model: 'explicit', explicitOptions: { agent: 'plan' }, configOptions: { agent: 'build' } },
+      { model: 'm-1', effort: null, options: { agent: 'code' } },
+    ),
+    {
+      model: 'explicit',
+      options: { agent: 'plan' },
+      optionSources: { agent: 'explicit' },
+    },
   );
-  assert.deepEqual(launchSettings({ approvalMode: 'ask' }, {}), { approvalMode: 'ask' });
+  assert.deepEqual(launchSettings({ configOptions: { approvalMode: 'ask' } }, {}), {
+    options: { approvalMode: 'ask' },
+    optionSources: { approvalMode: 'config' },
+  });
   assert.deepEqual(readChosenSettings(join(tmpdir(), 'isagi-missing', 'gui-settings.json')), {});
 });
 
@@ -1139,7 +1180,7 @@ test('Phase 1 discoverSkills broadcasts SettingsChanged even when connect() alre
         // Connect emits SettingsChanged BEFORE discoverSkills resolves (setting sourceReportedSettings = true)
         yield* Queue.offer(eventsQueue, {
           _tag: 'SettingsChanged',
-          settings: { ...baseSettings(), effectiveApprovalMode: 'auto' },
+          settings: { ...baseSettings(), effectiveOptions: { approvalMode: 'auto' } },
           capabilities: baseCaps(),
         });
         yield* Effect.sleep('20 millis');
@@ -1160,7 +1201,7 @@ test('Phase 1 discoverSkills broadcasts SettingsChanged even when connect() alre
         // A subsequent partial SettingsChanged with DriverCapabilities must NEVER wipe skills
         yield* Queue.offer(eventsQueue, {
           _tag: 'SettingsChanged',
-          settings: { ...baseSettings(), effectiveApprovalMode: 'ask' },
+          settings: { ...baseSettings(), effectiveOptions: { approvalMode: 'ask' } },
           capabilities: baseCaps(),
         });
         yield* Effect.sleep('20 millis');
@@ -1371,9 +1412,9 @@ test('pre-connect settings update effectiveApprovalMode/plan/model cleanly and s
               settings: {
                 model: 'model-a',
                 effort: 'medium',
-                approvalMode: null,
-                effectiveApprovalMode: 'ask' as const,
-                pendingApprovalMode: 'bypass' as const,
+                options: {},
+                effectiveOptions: { approvalMode: 'ask' },
+                pendingOptions: { approvalMode: 'bypass' },
                 plan: false,
                 pendingPlan: true,
               },
@@ -1389,12 +1430,12 @@ test('pre-connect settings update effectiveApprovalMode/plan/model cleanly and s
         });
 
         // Pick mode and plan while Phase 1 handshake is still in flight
-        yield* session.setApprovalMode('auto');
+        yield* session.setOption('approvalMode', 'auto');
         yield* session.setPlan(true);
         const beforeHandshake = yield* session.snapshot;
-        assert.equal(beforeHandshake.settings.approvalMode, 'auto');
-        assert.equal(beforeHandshake.settings.effectiveApprovalMode, 'auto');
-        assert.equal(beforeHandshake.settings.pendingApprovalMode, null);
+        assert.equal(beforeHandshake.settings.options.approvalMode, 'auto');
+        assert.equal(beforeHandshake.settings.effectiveOptions.approvalMode, 'auto');
+        assert.equal(beforeHandshake.settings.pendingOptions.approvalMode, undefined);
         assert.equal(beforeHandshake.settings.plan, true);
         assert.equal(beforeHandshake.settings.pendingPlan, null);
 
@@ -1405,9 +1446,9 @@ test('pre-connect settings update effectiveApprovalMode/plan/model cleanly and s
           yield* Effect.sleep('10 millis');
         }
         const afterHandshake = yield* session.snapshot;
-        assert.equal(afterHandshake.settings.approvalMode, 'auto');
-        assert.equal(afterHandshake.settings.effectiveApprovalMode, 'auto');
-        assert.equal(afterHandshake.settings.pendingApprovalMode, null);
+        assert.equal(afterHandshake.settings.options.approvalMode, 'auto');
+        assert.equal(afterHandshake.settings.effectiveOptions.approvalMode, 'auto');
+        assert.equal(afterHandshake.settings.pendingOptions.approvalMode, undefined);
         assert.equal(afterHandshake.settings.plan, true);
         assert.equal(afterHandshake.settings.pendingPlan, null);
         assert.equal(afterHandshake.settings.model, 'model-a');
@@ -1419,12 +1460,12 @@ test('pre-connect settings update effectiveApprovalMode/plan/model cleanly and s
         assert.equal(afterModel.settings.model, 'model-b');
         assert.equal(afterModel.settings.effort, 'high');
 
-        // Changing approval mode after handshake still moves effectiveApprovalMode
-        yield* session.setApprovalMode('ask');
+        // Changing approval mode after handshake still moves effectiveOptions.approvalMode
+        yield* session.setOption('approvalMode', 'ask');
         const afterMode = yield* session.snapshot;
-        assert.equal(afterMode.settings.approvalMode, 'ask');
-        assert.equal(afterMode.settings.effectiveApprovalMode, 'ask');
-        assert.equal(afterMode.settings.pendingApprovalMode, null);
+        assert.equal(afterMode.settings.options.approvalMode, 'ask');
+        assert.equal(afterMode.settings.effectiveOptions.approvalMode, 'ask');
+        assert.equal(afterMode.settings.pendingOptions.approvalMode, undefined);
       }),
     ),
   );
@@ -1448,7 +1489,7 @@ test('Phase 1 handshake retries transient failures and recovers on connect', asy
                 ...baseSettings(),
                 model: 'claude-sonnet',
                 effort: 'medium',
-                effectiveApprovalMode: 'ask' as const,
+                effectiveOptions: { approvalMode: 'ask' },
               },
               context: null,
             });
@@ -1469,7 +1510,7 @@ test('Phase 1 handshake retries transient failures and recovers on connect', asy
         const snap = yield* session.snapshot;
         assert.equal(snap.settings.model, 'claude-sonnet');
         assert.equal(snap.settings.effort, 'medium');
-        assert.equal(snap.settings.effectiveApprovalMode, 'ask');
+        assert.equal(snap.settings.effectiveOptions.approvalMode, 'ask');
       }),
     ),
   );
@@ -1527,7 +1568,10 @@ test('recovery handshake after connect is not overwritten by placeholder capabil
           supportsResume: true,
           onEvent: (ev) =>
             Effect.gen(function* () {
-              if (ev._tag === 'SettingsChanged' && ev.settings.effectiveApprovalMode === 'auto') {
+              if (
+                ev._tag === 'SettingsChanged' &&
+                ev.settings.effectiveOptions.approvalMode === 'auto'
+              ) {
                 yield* Deferred.succeed(liveSettingsApplied, undefined);
               }
               if (ev._tag === 'SettingsChanged' && ev.capabilities !== undefined) {
@@ -1549,7 +1593,7 @@ test('recovery handshake after connect is not overwritten by placeholder capabil
         // Source emits capability-less SettingsChanged BEFORE recovery handshake resolves
         yield* Queue.offer(eventQueue, {
           _tag: 'SettingsChanged',
-          settings: { ...baseSettings(), effectiveApprovalMode: 'auto' },
+          settings: { ...baseSettings(), effectiveOptions: { approvalMode: 'auto' } },
         });
         yield* Deferred.await(liveSettingsApplied);
 
@@ -1563,7 +1607,7 @@ test('recovery handshake after connect is not overwritten by placeholder capabil
         assert.equal(caps.plan.supported, true);
         assert.equal(caps.supportsResume, true);
         // Live source's effectiveApprovalMode must still be preserved
-        assert.equal((yield* session.snapshot).settings.effectiveApprovalMode, 'auto');
+        assert.equal((yield* session.snapshot).settings.effectiveOptions.approvalMode, 'auto');
       }),
     ),
   );
@@ -2513,4 +2557,409 @@ test('runtime-owned queued prompts stay out of history until Settled, support ed
       }),
     ),
   );
+});
+
+test('readChosenSettings decodes model, effort, and each options entry independently (F2)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-chosen-f2-'));
+  try {
+    const path = join(dir, 'gui-settings.json');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        schemaVersion: 1,
+        model: 'claude-opus',
+        effort: 'high',
+        options: {
+          approvalMode: 'auto',
+          bad_key: 'ignored',
+          emptyVal: '',
+        },
+      }),
+      'utf8',
+    );
+    assert.deepEqual(readChosenSettings(path), {
+      model: 'claude-opus',
+      effort: 'high',
+      options: { approvalMode: 'auto' },
+    });
+
+    // Legacy file without `options` (and stale `approvalMode`) still preserves model/effort.
+    const legacyPath = join(dir, 'legacy.json');
+    writeFileSync(
+      legacyPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        model: 'claude-sonnet',
+        effort: null,
+        approvalMode: 'auto',
+      }),
+      'utf8',
+    );
+    assert.deepEqual(readChosenSettings(legacyPath), {
+      model: 'claude-sonnet',
+      effort: null,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('handshake drops unavailable config/chosen options with option_fallback notice, gates onChosenOption by rememberLastUsed, and isolates driver-reported SettingsChanged (F3)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-option-groups-'));
+  const settingsPath = join(dir, 'gui-settings.json');
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+          const emitted: LiveSdkEvent[] = [];
+          const recordedSettings: Array<{ readonly field: string; readonly value: string | null }> =
+            [];
+          const recordedOptions: Array<{ readonly key: string; readonly id: string }> = [];
+          const capturedConnect: SessionSettings[] = [];
+
+          const caps: DriverCapabilities = {
+            ...baseCaps(),
+            optionGroups: [
+              {
+                key: 'approvalMode',
+                widget: 'picker',
+                label: 'Approval Mode',
+                applies: 'now',
+                rememberLastUsed: true,
+                options: [
+                  {
+                    id: 'ask',
+                    label: 'Ask',
+                    description: 'Ask',
+                    tone: 'safe',
+                    applies: 'now',
+                    isHarnessDefault: true,
+                    available: true,
+                    disabledReason: null,
+                  },
+                ],
+              },
+              {
+                key: 'agent',
+                widget: 'picker',
+                label: 'Agent',
+                applies: 'now',
+                rememberLastUsed: false,
+                options: [
+                  {
+                    id: 'build',
+                    label: 'Build',
+                    description: 'Default agent',
+                    tone: 'neutral',
+                    applies: 'now',
+                    isHarnessDefault: true,
+                    available: true,
+                    disabledReason: null,
+                  },
+                  {
+                    id: 'plan',
+                    label: 'Plan',
+                    description: 'Plan agent',
+                    tone: 'neutral',
+                    applies: 'now',
+                    isHarnessDefault: false,
+                    available: true,
+                    disabledReason: null,
+                  },
+                ],
+              },
+            ],
+          };
+
+          const source = stubSource({
+            handshake: Effect.succeed({
+              capabilities: caps,
+              settings: {
+                ...baseSettings(),
+                options: { approvalMode: 'ask', agent: 'build' },
+                effectiveOptions: { approvalMode: 'ask', agent: 'build' },
+              },
+              context: null,
+            }),
+            connect: (_input, initial) => {
+              capturedConnect.push(initial);
+              return Stream.fromQueue(eventQueue);
+            },
+            setOption: (key, id) =>
+              Effect.succeed({
+                settings: {
+                  ...baseSettings(),
+                  // Simulate OpenCode pinned-model switch on agent change
+                  model: key === 'agent' && id === 'plan' ? 'pinned-model' : 'claude-sonnet',
+                  options: { approvalMode: 'ask', [key]: id },
+                  effectiveOptions: { approvalMode: 'ask', [key]: id },
+                },
+              }),
+          });
+
+          const session = yield* makeLiveSdkSession({
+            executionId: 'sdk-option-fallback',
+            harness: 'opencode',
+            source,
+            configPath: '/tmp/config.yaml',
+            chosenSettingsPath: settingsPath,
+            initialSettings: {
+              options: { approvalMode: 'nonexistent', undeclared: 'foo' },
+              optionSources: { approvalMode: 'config', undeclared: 'config' },
+            },
+            onChosenSetting: (field, value) =>
+              Effect.sync(() => {
+                recordedSettings.push({ field, value });
+              }),
+            onChosenOption: (key, id) =>
+              Effect.sync(() => {
+                recordedOptions.push({ key, id });
+              }),
+            onEvent: (ev) =>
+              Effect.sync(() => {
+                emitted.push(ev);
+              }),
+          });
+
+          for (let i = 0; i < 40; i++) {
+            if (
+              emitted.filter((e) => e._tag === 'Notice' && e.code === 'option_fallback').length >= 2
+            ) {
+              break;
+            }
+            yield* Effect.sleep('10 millis');
+          }
+
+          const fallbacks = emitted.filter(
+            (e) => e._tag === 'Notice' && e.code === 'option_fallback',
+          );
+          assert.equal(fallbacks.length, 2);
+
+          const snapAfterHandshake = yield* session.snapshot;
+          assert.equal(snapAfterHandshake.settings.options.approvalMode, 'ask');
+          assert.equal(snapAfterHandshake.settings.options.undeclared, undefined);
+
+          // Trigger connect and confirm invalid options are never forwarded.
+          yield* session.send({
+            id: 'p1',
+            prompt: 'hi',
+            modifiers: [],
+            delivery: 'send',
+          });
+          yield* Effect.sleep('20 millis');
+          assert.equal(capturedConnect[0]?.options.approvalMode, 'ask');
+          assert.equal(capturedConnect[0]?.options.undeclared, undefined);
+
+          // Picking a rememberLastUsed:false option with a pinned model does NOT record last-used
+          // option and does NOT overwrite persisted model in gui-settings.json (F3).
+          yield* session.setOption('agent', 'plan');
+          assert.deepEqual(recordedOptions, []);
+          assert.deepEqual(recordedSettings, []);
+          assert.equal(readChosenSettings(settingsPath).model, 'claude-sonnet');
+          assert.equal(readChosenSettings(settingsPath).options?.agent, 'plan');
+
+          // Picking a rememberLastUsed:true option DOES record last-used.
+          yield* session.setOption('approvalMode', 'ask');
+          assert.deepEqual(recordedOptions, [{ key: 'approvalMode', id: 'ask' }]);
+
+          // Driver-reported SettingsChanged must never record last-used or overwrite gui-settings.json.
+          yield* Queue.offer(eventQueue, {
+            _tag: 'SettingsChanged',
+            settings: {
+              ...baseSettings(),
+              model: 'driver-pushed-model',
+              options: { approvalMode: 'ask', agent: 'build' },
+              effectiveOptions: { approvalMode: 'ask', agent: 'build' },
+            },
+          });
+          yield* Effect.sleep('20 millis');
+          assert.deepEqual(recordedSettings, []);
+          assert.equal(readChosenSettings(settingsPath).model, 'claude-sonnet');
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveHandshakeOptions falls back to group default even when a driver echoes back an unavailable config or chosen option', () => {
+  const optionGroups: DriverCapabilities['optionGroups'] = [
+    {
+      key: 'approvalMode',
+      widget: 'picker',
+      label: 'Approval Mode',
+      applies: 'next-turn',
+      rememberLastUsed: true,
+      options: [
+        {
+          id: 'ask',
+          label: 'Ask',
+          description: 'Ask',
+          tone: 'safe',
+          applies: 'next-turn',
+          isHarnessDefault: false,
+          available: true,
+          disabledReason: null,
+        },
+        {
+          id: 'auto',
+          label: 'Auto',
+          description: 'Auto',
+          tone: 'caution',
+          applies: 'next-turn',
+          isHarnessDefault: true,
+          available: true,
+          disabledReason: null,
+        },
+        {
+          id: 'bypass',
+          label: 'Full access',
+          description: 'Bypass',
+          tone: 'danger',
+          applies: 'next-turn',
+          isHarnessDefault: false,
+          available: false,
+          disabledReason: 'Disallowed by organization config requirements.',
+        },
+      ],
+    },
+  ];
+
+  for (const source of ['config', 'chosen'] as const) {
+    const resolved = resolveHandshakeOptions({
+      harness: 'codex',
+      optionGroups,
+      initialOptions: { approvalMode: 'bypass' },
+      optionSources: { approvalMode: source },
+      currentSettings: {
+        options: { approvalMode: 'bypass' },
+        effectiveOptions: { approvalMode: 'bypass' },
+        pendingOptions: {},
+      },
+      // Simulate Codex/Claude/Antigravity echoing fixedApprovalMode='bypass' back in handshake.
+      handshakeSettings: {
+        options: { approvalMode: 'bypass' },
+        effectiveOptions: { approvalMode: 'bypass' },
+        pendingOptions: {},
+      },
+      userTouchedOptions: new Set(),
+      liveSourceReported: false,
+      connected: false,
+    });
+
+    assert.equal(resolved.options.approvalMode, 'auto');
+    assert.equal(resolved.effectiveOptions.approvalMode, 'auto');
+    assert.equal(resolved.invalidInitialKeys.has('approvalMode'), true);
+    assert.equal(resolved.fallbackNotices.length, 1);
+    assert.equal(resolved.fallbackNotices[0]?.source, source);
+  }
+});
+
+test('makeLiveSdkSession overrides an echoed unavailable config option in snapshot, gui-settings.json, and connect', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-echo-unavailable-'));
+  const settingsPath = join(dir, 'gui-settings.json');
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+          const emitted: LiveSdkEvent[] = [];
+          const capturedConnect: SessionSettings[] = [];
+
+          const caps: DriverCapabilities = {
+            ...baseCaps(),
+            harness: 'codex',
+            optionGroups: [
+              {
+                key: 'approvalMode',
+                widget: 'picker',
+                label: 'Approval Mode',
+                applies: 'next-turn',
+                rememberLastUsed: true,
+                options: [
+                  {
+                    id: 'auto',
+                    label: 'Auto',
+                    description: 'Auto',
+                    tone: 'caution',
+                    applies: 'next-turn',
+                    isHarnessDefault: true,
+                    available: true,
+                    disabledReason: null,
+                  },
+                  {
+                    id: 'bypass',
+                    label: 'Full access',
+                    description: 'Bypass',
+                    tone: 'danger',
+                    applies: 'next-turn',
+                    isHarnessDefault: false,
+                    available: false,
+                    disabledReason: 'Disallowed by organization config requirements.',
+                  },
+                ],
+              },
+            ],
+          };
+
+          const source = stubSource({
+            handshake: Effect.succeed({
+              capabilities: caps,
+              // Driver echoes back the unavailable 'bypass' from fixedApprovalMode.
+              settings: {
+                ...baseSettings(),
+                options: { approvalMode: 'bypass' },
+                effectiveOptions: { approvalMode: 'bypass' },
+              },
+              context: null,
+            }),
+            connect: (_input, initial) => {
+              capturedConnect.push(initial);
+              return Stream.fromQueue(eventQueue);
+            },
+          });
+
+          const session = yield* makeLiveSdkSession({
+            executionId: 'sdk-echo-unavailable',
+            harness: 'codex',
+            source,
+            configPath: '/tmp/config.yaml',
+            chosenSettingsPath: settingsPath,
+            initialSettings: {
+              options: { approvalMode: 'bypass' },
+              optionSources: { approvalMode: 'config' },
+            },
+            onEvent: (ev) =>
+              Effect.sync(() => {
+                emitted.push(ev);
+              }),
+          });
+
+          for (let i = 0; i < 40; i++) {
+            if (emitted.some((e) => e._tag === 'Notice' && e.code === 'option_fallback')) break;
+            yield* Effect.sleep('10 millis');
+          }
+
+          const snap = yield* session.snapshot;
+          assert.equal(snap.settings.options.approvalMode, 'auto');
+          assert.equal(snap.settings.effectiveOptions.approvalMode, 'auto');
+          assert.equal(readChosenSettings(settingsPath).options?.approvalMode, 'auto');
+
+          yield* session.send({
+            id: 'p1',
+            prompt: 'hi',
+            modifiers: [],
+            delivery: 'send',
+          });
+          yield* Effect.sleep('20 millis');
+          assert.equal(capturedConnect[0]?.options.approvalMode, 'auto');
+          assert.equal(capturedConnect[0]?.effectiveOptions.approvalMode, 'auto');
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

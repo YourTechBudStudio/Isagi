@@ -271,14 +271,14 @@ describe('Antigravity LiveSdkSessionSource', () => {
 
             // Bypass relaunch failure falls back cleanly to non-bypass with warn notice
             failNextBypass = true;
-            const failedBypass = yield* source.setApprovalMode('bypass');
-            assert.equal(failedBypass?.settings.effectiveApprovalMode, 'ask');
+            const failedBypass = yield* source.setOption('approvalMode', 'bypass');
+            assert.equal(failedBypass?.settings.effectiveOptions.approvalMode, 'ask');
             yield* Effect.sleep('15 millis');
             assert.ok(events.some((e) => e._tag === 'Notice' && e.tone === 'warn'));
 
             // Bypass relaunch succeeds when idle -> sets effectiveApprovalMode = 'bypass' & emits relaunched_bypass
-            const okBypass = yield* source.setApprovalMode('bypass');
-            assert.equal(okBypass?.settings.effectiveApprovalMode, 'bypass');
+            const okBypass = yield* source.setOption('approvalMode', 'bypass');
+            assert.equal(okBypass?.settings.effectiveOptions.approvalMode, 'bypass');
             yield* Effect.sleep('15 millis');
             assert.ok(events.some((e) => e._tag === 'Notice' && e.code === 'relaunched_bypass'));
             assert.ok(launchedBypassFlags.includes(true));
@@ -350,7 +350,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
             );
             assert.ok(
               events.some(
-                (e) => e._tag === 'SettingsChanged' && e.settings.effectiveApprovalMode === 'auto',
+                (e) =>
+                  e._tag === 'SettingsChanged' &&
+                  e.settings.effectiveOptions.approvalMode === 'auto',
               ),
             );
 
@@ -432,9 +434,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
               .connect(Stream.fromQueue(inbox), {
                 model: null,
                 effort: null,
-                approvalMode: null,
-                effectiveApprovalMode: 'ask',
-                pendingApprovalMode: null,
+                options: {},
+                effectiveOptions: { approvalMode: 'ask' },
+                pendingOptions: {},
                 plan: false,
                 pendingPlan: null,
               })
@@ -460,8 +462,8 @@ describe('Antigravity LiveSdkSessionSource', () => {
             yield* Effect.sleep('25 millis');
 
             // Request Bypass while busy -> deferred
-            const deferred = yield* source.setApprovalMode('bypass');
-            assert.equal(deferred?.settings.pendingApprovalMode, 'bypass');
+            const deferred = yield* source.setOption('approvalMode', 'bypass');
+            assert.equal(deferred?.settings.pendingOptions.approvalMode, 'bypass');
             assert.deepEqual(launchedBypassFlags, [false]);
 
             // Finish turn 1 -> relaunches in Bypass, then subsequent prompt runs on the new connection!
@@ -572,9 +574,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
               .connect(Stream.fromQueue(inbox), {
                 model: null,
                 effort: null,
-                approvalMode: null,
-                effectiveApprovalMode: 'ask',
-                pendingApprovalMode: null,
+                options: {},
+                effectiveOptions: { approvalMode: 'ask' },
+                pendingOptions: {},
                 plan: false,
                 pendingPlan: null,
               })
@@ -582,7 +584,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
             yield* Effect.sleep('20 millis');
 
             // Start immediate idle Bypass relaunch in background; it pauses inside session/resume
-            const relaunchFiber = yield* source.setApprovalMode('bypass').pipe(Effect.forkScoped);
+            const relaunchFiber = yield* source
+              .setOption('approvalMode', 'bypass')
+              .pipe(Effect.forkScoped);
             yield* Effect.sleep('25 millis');
 
             // User sends a prompt WHILE relaunch is still in session/resume: must NOT hit unloaded session!
@@ -604,7 +608,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
 
             // Leaving Bypass fails AND restore fails -> session must fault with AntigravityExited
             failAllSpawns = true;
-            const leaveResult = yield* source.setApprovalMode('ask').pipe(Effect.result);
+            const leaveResult = yield* source.setOption('approvalMode', 'ask').pipe(Effect.result);
             assert.equal(leaveResult._tag, 'Failure');
             const streamExit = yield* Fiber.join(streamFiber);
             assert.equal(streamExit._tag, 'Failure');
@@ -672,9 +676,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
               .connect(Stream.fromQueue(inbox), {
                 model: null,
                 effort: null,
-                approvalMode: 'bypass',
-                effectiveApprovalMode: 'bypass',
-                pendingApprovalMode: null,
+                options: { approvalMode: 'bypass' },
+                effectiveOptions: { approvalMode: 'bypass' },
+                pendingOptions: {},
                 plan: false,
                 pendingPlan: null,
               })
@@ -684,7 +688,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             // Leaving Bypass fails, restore-Bypass succeeds -> setApprovalMode returns Failure,
             // AND `relaunching` MUST be reset to false via Effect.ensuring!
             failNonBypass = true;
-            const leaveRes = yield* source.setApprovalMode('ask').pipe(Effect.result);
+            const leaveRes = yield* source.setOption('approvalMode', 'ask').pipe(Effect.result);
             assert.equal(leaveRes._tag, 'Failure');
 
             // Session must STILL deliver prompts on the restored Bypass connection
@@ -785,9 +789,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
               .connect(Stream.fromQueue(inbox), {
                 model: null,
                 effort: null,
-                approvalMode: null,
-                effectiveApprovalMode: 'ask',
-                pendingApprovalMode: null,
+                options: {},
+                effectiveOptions: { approvalMode: 'ask' },
+                pendingOptions: {},
                 plan: false,
                 pendingPlan: null,
               })
@@ -858,8 +862,8 @@ describe('Antigravity LiveSdkSessionSource', () => {
             yield* waitFor(
               () =>
                 modeSets.includes('default') &&
-                events.findLast((e) => e._tag === 'SettingsChanged')?.settings
-                  .effectiveApprovalMode === 'ask',
+                events.findLast((e) => e._tag === 'SettingsChanged')?.settings.effectiveOptions
+                  .approvalMode === 'ask',
             );
             assert.ok(modeSets.includes('default'));
             const latestAfterFallback = events.findLast(
@@ -867,7 +871,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
                 e._tag === 'SettingsChanged',
             );
             assert.equal(latestAfterFallback?.settings.plan, false);
-            assert.equal(latestAfterFallback?.settings.effectiveApprovalMode, 'ask');
+            assert.equal(latestAfterFallback?.settings.effectiveOptions.approvalMode, 'ask');
 
             // 3. Plan turn -> Build in Bypass when Bypass spawn SUCCEEDS but setConfigOption('mode','default') FAILS:
             // must publish effectiveApprovalMode='bypass' matching the real launch state!
@@ -912,7 +916,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
               (e): e is Extract<LiveSdkSourceEvent, { _tag: 'SettingsChanged' }> =>
                 e._tag === 'SettingsChanged',
             );
-            assert.equal(latestAfterModeFail?.settings.effectiveApprovalMode, 'bypass');
+            assert.equal(latestAfterModeFail?.settings.effectiveOptions.approvalMode, 'bypass');
 
             yield* Fiber.interrupt(fiber);
           }),
@@ -1131,7 +1135,10 @@ describe('Antigravity LiveSdkSessionSource', () => {
             const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
             const events: LiveSdkSourceEvent[] = [];
             const fiber = yield* source
-              .connect(Stream.fromQueue(inbox), { ...hs.settings, approvalMode: 'bypass' })
+              .connect(Stream.fromQueue(inbox), {
+                ...hs.settings,
+                options: { ...hs.settings.options, approvalMode: 'bypass' },
+              })
               .pipe(
                 Stream.runForEach((ev) =>
                   Effect.sync(() => {
@@ -1286,9 +1293,9 @@ describe('Antigravity LiveSdkSessionSource', () => {
               .connect(Stream.fromQueue(inbox), {
                 model: null,
                 effort: null,
-                approvalMode: null,
-                effectiveApprovalMode: 'ask',
-                pendingApprovalMode: null,
+                options: {},
+                effectiveOptions: { approvalMode: 'ask' },
+                pendingOptions: {},
                 plan: false,
                 pendingPlan: null,
               })
@@ -1448,8 +1455,8 @@ describe('Antigravity LiveSdkSessionSource', () => {
               .connect(Stream.fromQueue(inbox), {
                 ...hs.settings,
                 model: 'model-chosen',
-                approvalMode: 'auto-edit',
-                effectiveApprovalMode: 'auto-edit',
+                options: { approvalMode: 'auto-edit' },
+                effectiveOptions: { approvalMode: 'auto-edit' },
               })
               .pipe(
                 Stream.runForEach((ev) =>
@@ -1565,7 +1572,10 @@ describe('Antigravity LiveSdkSessionSource', () => {
             assert.ok(freshSettingsChanged !== undefined);
             if (freshSettingsChanged?._tag === 'SettingsChanged') {
               assert.equal(freshSettingsChanged.settings.model, 'model-chosen');
-              assert.equal(freshSettingsChanged.settings.effectiveApprovalMode, 'auto-edit');
+              assert.equal(
+                freshSettingsChanged.settings.effectiveOptions.approvalMode,
+                'auto-edit',
+              );
             }
 
             yield* Fiber.interrupt(fiber);
@@ -1899,8 +1909,8 @@ describe('Antigravity LiveSdkSessionSource', () => {
               .connect(Stream.fromQueue(inbox), {
                 ...hs.settings,
                 model: 'model-a',
-                approvalMode: 'auto-edit',
-                effectiveApprovalMode: 'auto-edit',
+                options: { approvalMode: 'auto-edit' },
+                effectiveOptions: { approvalMode: 'auto-edit' },
               })
               .pipe(
                 Stream.runForEach((ev) =>
@@ -2020,7 +2030,7 @@ describe('Antigravity LiveSdkSessionSource', () => {
             if (settingsChanged?._tag === 'SettingsChanged') {
               // Model re-apply failed, so settings honestly reflects forked session's model-b; mode succeeded -> auto-edit
               assert.equal(settingsChanged.settings.model, 'model-b');
-              assert.equal(settingsChanged.settings.effectiveApprovalMode, 'auto-edit');
+              assert.equal(settingsChanged.settings.effectiveOptions.approvalMode, 'auto-edit');
             }
 
             yield* Fiber.interrupt(fiber);

@@ -232,7 +232,7 @@ const make = Effect.gen(function* () {
           ? {
               ...current.harnesses,
               interfaces: parsedHarnesses.interfaces,
-              approvalModes: parsedHarnesses.approvalModes,
+              options: parsedHarnesses.options,
             }
           : parsedHarnesses;
 
@@ -242,16 +242,23 @@ const make = Effect.gen(function* () {
       const interfacesChanged = agentHarnesses.some(
         (h) => nextHarnesses.interfaces[h] !== current.harnesses.interfaces[h],
       );
-      const approvalModesChanged = agentHarnesses.some(
-        (h) => nextHarnesses.approvalModes[h] !== current.harnesses.approvalModes[h],
-      );
+      const optionsChanged = agentHarnesses.some((h) => {
+        const nextMap = nextHarnesses.options[h];
+        const prevMap = current.harnesses.options[h];
+        const nextKeys = Object.keys(nextMap);
+        const prevKeys = Object.keys(prevMap);
+        return (
+          nextKeys.length !== prevKeys.length ||
+          nextKeys.some((key) => nextMap[key] !== prevMap[key])
+        );
+      });
 
       if (
         !themeChanged &&
         !verbosityChanged &&
         !policyChanged &&
         !interfacesChanged &&
-        !approvalModesChanged
+        !optionsChanged
       ) {
         return;
       }

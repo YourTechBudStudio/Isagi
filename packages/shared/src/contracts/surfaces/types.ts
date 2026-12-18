@@ -159,8 +159,16 @@ export const agentHarnesses = agentHarnessSchema.literals;
 
 export const harnessInterfaceSchema = Schema.Literals(['terminal', 'gui']);
 
-/** Normalized approval-mode vocabulary shared by every SDK driver, safest first. */
-export const approvalModeIdSchema = Schema.Literals(['ask', 'auto-edit', 'auto', 'bypass']);
+/** Option-group key declared by an SDK driver (e.g. `approvalMode`, `agent`). */
+export const composerOptionKeySchema = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-zA-Z0-9]*$/),
+  Schema.isMaxLength(64),
+);
+/** Open, bounded option id within a driver-declared composer option group. */
+export const composerOptionIdSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+);
 
 // The reasons the runtime refuses to create a harness process. This is the single
 // canonical list; the PTY WebSocket error union, the session-launch rejection
@@ -559,7 +567,8 @@ export type PtyProcessBackend = typeof ptyProcessBackendSchema.Type;
 export type PtyProcessLogMode = typeof ptyProcessLogModeSchema.Type;
 export type AgentHarness = typeof agentHarnessSchema.Type;
 export type HarnessInterface = typeof harnessInterfaceSchema.Type;
-export type ApprovalModeId = typeof approvalModeIdSchema.Type;
+export type ComposerOptionKey = typeof composerOptionKeySchema.Type;
+export type ComposerOptionId = typeof composerOptionIdSchema.Type;
 export type AgentSessionSdkFault = typeof agentSessionSdkFaultSchema.Type;
 export type HarnessLaunchBlockReason = typeof harnessLaunchBlockReasonSchema.Type;
 export type PaneSessionKind = typeof paneSessionKindSchema.Type;

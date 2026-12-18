@@ -13,8 +13,6 @@ import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { type Skill, type SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Deferred, Effect, FiberHandle, Queue, Scope, Semaphore, Stream, type Cause } from 'effect';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
@@ -58,8 +56,11 @@ import {
   antigravityBuildModes,
   antigravityModeFromNative,
   antigravityNativeMode,
+  buildAntigravityApprovalModeGroup,
   buildAntigravityApprovalModes,
   parseAgyModelsTsv,
+  parseAntigravityApprovalModeId,
+  type AntigravityApprovalModeId,
 } from './approval-modes.js';
 import {
   currentParentStepIndex,
@@ -139,7 +140,7 @@ export interface AntigravityWorkerOptions {
     | {
         readonly model?: string | undefined;
         readonly effort?: string | undefined;
-        readonly approvalMode?: ApprovalModeId | null | undefined;
+        readonly options?: Readonly<Record<string, string>> | undefined;
       }
     | undefined;
   readonly lastUsedSettings?: LastUsedSettings | undefined;
@@ -419,17 +420,21 @@ export const antigravityWorkerSource = (
         yield* Deferred.await(deferred);
       });
     let turnBusy = false;
-    let heldApprovalMode: ApprovalModeId | null = options.initialSettings?.approvalMode ?? null;
+    const initialMode = parseAntigravityApprovalModeId(
+      options.initialSettings?.options?.approvalMode,
+    );
+    let heldApprovalMode: AntigravityApprovalModeId | null = initialMode;
     let pendingPlan: PendingAgyPlan | null = null;
     let lastTurnText = '';
     let planFileWrittenPath: string | null = null;
     let nextPlanSeq = 0;
 
+    let approvalModes = buildAntigravityApprovalModes();
     let capabilities: DriverCapabilities = {
       harness: 'antigravity',
       protocolLabel: 'Antigravity ACP',
       models: [],
-      approvalModes: buildAntigravityApprovalModes(),
+      optionGroups: [buildAntigravityApprovalModeGroup(approvalModes)],
       plan: { supported: true, applies: 'now' },
       rewind: { conversation: false, files: false },
       supportsSteer: true,
@@ -441,12 +446,9 @@ export const antigravityWorkerSource = (
     let settings: SessionSettings = {
       model: options.initialSettings?.model ?? null,
       effort: options.initialSettings?.effort ?? null,
-      approvalMode: options.initialSettings?.approvalMode ?? null,
-      effectiveApprovalMode:
-        options.initialSettings?.approvalMode === 'bypass'
-          ? null
-          : (options.initialSettings?.approvalMode ?? 'ask'),
-      pendingApprovalMode: options.initialSettings?.approvalMode === 'bypass' ? 'bypass' : null,
+      options: initialMode !== null ? { approvalMode: initialMode } : {},
+      effectiveOptions: initialMode === 'bypass' ? {} : { approvalMode: initialMode ?? 'ask' },
+      pendingOptions: initialMode === 'bypass' ? { approvalMode: 'bypass' } : {},
       plan: false,
       pendingPlan: null,
     };
@@ -556,11 +558,11 @@ export const antigravityWorkerSource = (
       Effect.sync(() => {
         if (configOptions.length === 0) return;
         const extracted = extractAgyConfigCapabilities(configOptions);
-        const approvalModes = buildAntigravityApprovalModes(extracted.modes.available);
+        approvalModes = buildAntigravityApprovalModes(extracted.modes.available);
         capabilities = {
           ...capabilities,
           ...(extracted.models.length > 0 ? { models: extracted.models } : {}),
-          approvalModes,
+          optionGroups: [buildAntigravityApprovalModeGroup(approvalModes)],
           updatedAt: new Date().toISOString(),
         };
         const effective = antigravityModeFromNative(
@@ -574,7 +576,11 @@ export const antigravityWorkerSource = (
           ...(effective === 'plan'
             ? { plan: true, pendingPlan: null }
             : effective !== null
-              ? { effectiveApprovalMode: effective, plan: false, pendingPlan: null }
+              ? {
+                  effectiveOptions: { ...settings.effectiveOptions, approvalMode: effective },
+                  plan: false,
+                  pendingPlan: null,
+                }
               : {}),
         };
       });
@@ -692,47 +698,48 @@ export const antigravityWorkerSource = (
               );
             }
           }
-        } else if (
-          targetSettings.approvalMode &&
-          targetSettings.approvalMode !== 'bypass' &&
-          !connManager.isBypassLaunched()
-        ) {
-          heldApprovalMode = targetSettings.approvalMode;
-          if (reported === null || reportedMode !== targetSettings.approvalMode) {
-            const modeRes = yield* targetConn
-              .setConfigOption({
-                sessionId: targetSessionId,
-                configId: 'mode',
-                value: antigravityNativeMode(targetSettings.approvalMode),
-              })
-              .pipe(Effect.result);
-            if (modeRes._tag === 'Success') {
-              if (modeRes.success.length > 0) {
-                yield* refreshCapabilitiesFromConfigOptions(modeRes.success);
-              }
-              settings = {
-                ...settings,
-                approvalMode: targetSettings.approvalMode,
-                effectiveApprovalMode: targetSettings.approvalMode,
-                pendingApprovalMode: null,
-              };
-            } else {
-              yield* Effect.logWarning('Antigravity setConfigOption(mode) failed').pipe(
-                Effect.annotateLogs({
+        } else {
+          const targetMode = parseAntigravityApprovalModeId(targetSettings.options.approvalMode);
+          if (targetMode !== null && targetMode !== 'bypass' && !connManager.isBypassLaunched()) {
+            heldApprovalMode = targetMode;
+            if (reported === null || reportedMode !== targetMode) {
+              const modeRes = yield* targetConn
+                .setConfigOption({
                   sessionId: targetSessionId,
-                  error: String(modeRes.failure),
-                }),
-              );
+                  configId: 'mode',
+                  value: antigravityNativeMode(targetMode),
+                })
+                .pipe(Effect.result);
+              if (modeRes._tag === 'Success') {
+                if (modeRes.success.length > 0) {
+                  yield* refreshCapabilitiesFromConfigOptions(modeRes.success);
+                }
+                const { approvalMode: _clearedPending, ...restPending } = settings.pendingOptions;
+                settings = {
+                  ...settings,
+                  options: { ...settings.options, approvalMode: targetMode },
+                  effectiveOptions: { ...settings.effectiveOptions, approvalMode: targetMode },
+                  pendingOptions: restPending,
+                };
+              } else {
+                yield* Effect.logWarning('Antigravity setConfigOption(mode) failed').pipe(
+                  Effect.annotateLogs({
+                    sessionId: targetSessionId,
+                    error: String(modeRes.failure),
+                  }),
+                );
+              }
             }
+          } else if (opts?.wantBypass) {
+            heldApprovalMode = 'bypass';
+            const { approvalMode: _clearedPending, ...restPending } = settings.pendingOptions;
+            settings = {
+              ...settings,
+              options: { ...settings.options, approvalMode: 'bypass' },
+              effectiveOptions: { ...settings.effectiveOptions, approvalMode: 'bypass' },
+              pendingOptions: restPending,
+            };
           }
-        } else if (opts?.wantBypass) {
-          heldApprovalMode = 'bypass';
-          settings = {
-            ...settings,
-            approvalMode: 'bypass',
-            effectiveApprovalMode: 'bypass',
-            pendingApprovalMode: null,
-          };
         }
       });
 
@@ -757,7 +764,7 @@ export const antigravityWorkerSource = (
             heldApprovalMode = effective;
             settings = {
               ...settings,
-              effectiveApprovalMode: effective,
+              effectiveOptions: { ...settings.effectiveOptions, approvalMode: effective },
               plan: false,
               pendingPlan: null,
             };
@@ -828,9 +835,10 @@ export const antigravityWorkerSource = (
           if (opened.success.configOptions) {
             yield* refreshCapabilitiesFromConfigOptions(opened.success.configOptions);
           } else if (opened.success.modes.available.length > 0) {
+            approvalModes = buildAntigravityApprovalModes(opened.success.modes.available);
             capabilities = {
               ...capabilities,
-              approvalModes: buildAntigravityApprovalModes(opened.success.modes.available),
+              optionGroups: [buildAntigravityApprovalModeGroup(approvalModes)],
               updatedAt: new Date().toISOString(),
             };
           }
@@ -886,20 +894,30 @@ export const antigravityWorkerSource = (
           isagiLastUsed: options.lastUsedSettings,
           nativeLastUsed,
           models: capabilities.models,
-          approvalModes: capabilities.approvalModes,
+          approvalModes,
           acpDefaultModel: settings.model,
           acpDefaultEffort: settings.effort,
-          acpDefaultApprovalMode: settings.effectiveApprovalMode,
+          acpDefaultApprovalMode: parseAntigravityApprovalModeId(
+            settings.effectiveOptions.approvalMode,
+          ),
           fixedModel: options.initialSettings?.model ?? null,
           fixedEffort: options.initialSettings?.effort ?? null,
-          fixedApprovalMode: options.initialSettings?.approvalMode ?? null,
+          fixedApprovalMode: parseAntigravityApprovalModeId(
+            options.initialSettings?.options?.approvalMode,
+          ),
         });
         settings = {
           ...settings,
           model: resolved.model,
           effort: resolved.effort,
-          approvalMode: resolved.approvalMode,
-          effectiveApprovalMode: resolved.effectiveApprovalMode,
+          options:
+            resolved.approvalMode !== null
+              ? { ...settings.options, approvalMode: resolved.approvalMode }
+              : settings.options,
+          effectiveOptions:
+            resolved.effectiveApprovalMode !== null
+              ? { ...settings.effectiveOptions, approvalMode: resolved.effectiveApprovalMode }
+              : settings.effectiveOptions,
         };
         if (resolved.approvalMode !== null) {
           heldApprovalMode = resolved.approvalMode;
@@ -954,7 +972,7 @@ export const antigravityWorkerSource = (
             }),
           );
 
-          let wantBypass = initialSettings.approvalMode === 'bypass';
+          let wantBypass = initialSettings.options.approvalMode === 'bypass';
           let conn: AcpConnection;
           const existingConn = connManager.getConnection();
           if (existingConn !== null && connManager.isBypassLaunched() === wantBypass) {
@@ -964,15 +982,16 @@ export const antigravityWorkerSource = (
             if (openAttempt._tag === 'Success') {
               conn = openAttempt.success;
             } else if (wantBypass) {
-              // Fall back cleanly to non-bypass on initial Bypass launch failure and clear pendingApprovalMode
+              // Fall back cleanly to non-bypass on initial Bypass launch failure and clear pending approvalMode
               wantBypass = false;
               conn = yield* connManager.openConnection(false);
               heldApprovalMode = 'ask';
+              const { approvalMode: _clearedPending, ...restPending } = settings.pendingOptions;
               settings = {
                 ...settings,
-                approvalMode: 'ask',
-                effectiveApprovalMode: 'ask',
-                pendingApprovalMode: null,
+                options: { ...settings.options, approvalMode: 'ask' },
+                effectiveOptions: { ...settings.effectiveOptions, approvalMode: 'ask' },
+                pendingOptions: restPending,
               };
               yield* emitSideEvent({
                 _tag: 'Notice',
@@ -1038,9 +1057,10 @@ export const antigravityWorkerSource = (
           if (session.configOptions) {
             yield* refreshCapabilitiesFromConfigOptions(session.configOptions);
           } else if (session.modes.available.length > 0) {
+            approvalModes = buildAntigravityApprovalModes(session.modes.available);
             capabilities = {
               ...capabilities,
-              approvalModes: buildAntigravityApprovalModes(session.modes.available),
+              optionGroups: [buildAntigravityApprovalModeGroup(approvalModes)],
               updatedAt: new Date().toISOString(),
             };
           }
@@ -1306,19 +1326,23 @@ export const antigravityWorkerSource = (
               Effect.gen(function* () {
                 if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) return;
 
-                if (settings.pendingApprovalMode !== null) {
-                  const target = settings.pendingApprovalMode;
-                  yield* connManager.performBypassRelaunch(target === 'bypass', target).pipe(
-                    Effect.catch((err) =>
-                      Effect.logWarning('Deferred Antigravity Bypass relaunch failed').pipe(
-                        Effect.annotateLogs({
-                          sessionId: currentSessionId,
-                          target,
-                          reason: err.reason,
-                        }),
+                const pendingMode = parseAntigravityApprovalModeId(
+                  settings.pendingOptions.approvalMode,
+                );
+                if (pendingMode !== null) {
+                  yield* connManager
+                    .performBypassRelaunch(pendingMode === 'bypass', pendingMode)
+                    .pipe(
+                      Effect.catch((err) =>
+                        Effect.logWarning('Deferred Antigravity Bypass relaunch failed').pipe(
+                          Effect.annotateLogs({
+                            sessionId: currentSessionId,
+                            target: pendingMode,
+                            reason: err.reason,
+                          }),
+                        ),
                       ),
-                    ),
-                  );
+                    );
                 }
 
                 const liveConn = connManager.getConnection();
@@ -1643,12 +1667,7 @@ export const antigravityWorkerSource = (
                             kind: 'plan',
                             requestId,
                             plan: { title, markdown, version: 1 },
-                            buildModes: [
-                              ...antigravityBuildModes(
-                                heldApprovalMode,
-                                capabilities.approvalModes,
-                              ),
-                            ],
+                            buildModes: [...antigravityBuildModes(heldApprovalMode, approvalModes)],
                             requestedAt: Date.now(),
                           },
                         });
@@ -1745,7 +1764,12 @@ export const antigravityWorkerSource = (
           const activeConn = connManager.getConnection();
           const bypassNow = connManager.isBypassLaunched();
           if (response.decision === 'build') {
-            const buildMode = response.buildMode;
+            const buildMode = parseAntigravityApprovalModeId(response.buildMode);
+            if (buildMode === null) {
+              return yield* new ToolFault({
+                reason: `InvalidInteractionResponse: Unknown build mode '${response.buildMode}'.`,
+              });
+            }
             if (buildMode === 'bypass' && !bypassNow) {
               yield* connManager.performBypassRelaunch(true, 'bypass', { exitPlan: true });
             } else if (buildMode === 'bypass' && bypassNow) {
@@ -1764,11 +1788,12 @@ export const antigravityWorkerSource = (
                 }
               }
               heldApprovalMode = 'bypass';
+              const { approvalMode: _clearedPending, ...restPending } = settings.pendingOptions;
               settings = {
                 ...settings,
-                approvalMode: 'bypass',
-                effectiveApprovalMode: 'bypass',
-                pendingApprovalMode: null,
+                options: { ...settings.options, approvalMode: 'bypass' },
+                effectiveOptions: { ...settings.effectiveOptions, approvalMode: 'bypass' },
+                pendingOptions: restPending,
                 plan: false,
                 pendingPlan: null,
               };
@@ -1793,11 +1818,12 @@ export const antigravityWorkerSource = (
                 }
               }
               heldApprovalMode = nonBypassMode;
+              const { approvalMode: _clearedPending, ...restPending } = settings.pendingOptions;
               settings = {
                 ...settings,
-                approvalMode: nonBypassMode,
-                effectiveApprovalMode: nonBypassMode,
-                pendingApprovalMode: null,
+                options: { ...settings.options, approvalMode: nonBypassMode },
+                effectiveOptions: { ...settings.effectiveOptions, approvalMode: nonBypassMode },
+                pendingOptions: restPending,
                 plan: false,
                 pendingPlan: null,
               };
@@ -1935,14 +1961,25 @@ export const antigravityWorkerSource = (
           settings = { ...settings, effort };
           return { settings, capabilities };
         }),
-      setApprovalMode: (modeId) =>
+      setOption: (key, id) =>
         Effect.gen(function* () {
+          if (key !== 'approvalMode') {
+            return yield* new ToolFault({ reason: 'OptionUnavailable' });
+          }
+          const modeId = parseAntigravityApprovalModeId(id);
+          if (modeId === null) {
+            return yield* new ToolFault({ reason: 'OptionUnavailable' });
+          }
           const bypassNow = connManager.isBypassLaunched();
           const needsRelaunch =
             (modeId === 'bypass' && !bypassNow) || (modeId !== 'bypass' && bypassNow);
           if (needsRelaunch) {
             if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) {
-              settings = { ...settings, approvalMode: modeId, pendingApprovalMode: modeId };
+              settings = {
+                ...settings,
+                options: { ...settings.options, approvalMode: modeId },
+                pendingOptions: { ...settings.pendingOptions, approvalMode: modeId },
+              };
               return { settings };
             }
             yield* connManager.performBypassRelaunch(modeId === 'bypass', modeId);
@@ -1952,7 +1989,10 @@ export const antigravityWorkerSource = (
           }
           if (settings.plan) {
             heldApprovalMode = modeId;
-            settings = { ...settings, approvalMode: modeId };
+            settings = {
+              ...settings,
+              options: { ...settings.options, approvalMode: modeId },
+            };
             return { settings, capabilities };
           }
           const activeConn = connManager.getConnection();
@@ -1967,11 +2007,12 @@ export const antigravityWorkerSource = (
             if (nextOpts.length > 0) yield* refreshCapabilitiesFromConfigOptions(nextOpts);
           }
           heldApprovalMode = modeId;
+          const { approvalMode: _clearedPending, ...restPending } = settings.pendingOptions;
           settings = {
             ...settings,
-            approvalMode: modeId,
-            effectiveApprovalMode: modeId,
-            pendingApprovalMode: null,
+            options: { ...settings.options, approvalMode: modeId },
+            effectiveOptions: { ...settings.effectiveOptions, approvalMode: modeId },
+            pendingOptions: restPending,
           };
           return { settings, capabilities };
         }),

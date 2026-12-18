@@ -20,7 +20,7 @@ import type {
   ApiEndpoint,
   ApiEventStreamEndpoint,
 } from '../api/types.js';
-import { agentSessionRouteParamsSchema } from '../surfaces/types.js';
+import { agentSessionRouteParamsSchema, composerOptionKeySchema } from '../surfaces/types.js';
 import {
   attachmentRefSchema,
   deleteQueuedPromptOutputSchema,
@@ -153,10 +153,11 @@ export const invalidGuiSettingErrorSchema = Schema.Struct({
   ...errorEnvelopeFields,
 });
 
-export const approvalModeUnavailableErrorSchema = Schema.Struct({
-  code: Schema.Literal('approval_mode_unavailable'),
+export const optionUnavailableErrorSchema = Schema.Struct({
+  code: Schema.Literal('option_unavailable'),
   status: Schema.Literal(409),
   ...errorEnvelopeFields,
+  data: Schema.Struct({ key: composerOptionKeySchema }),
 });
 
 export const planUnsupportedErrorSchema = Schema.Struct({
@@ -331,7 +332,7 @@ export const updateGuiSettingsApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   invalidGuiSettingErrorSchema,
   agentSessionNotFoundErrorSchema,
-  approvalModeUnavailableErrorSchema,
+  optionUnavailableErrorSchema,
   planUnsupportedErrorSchema,
   guiModeRequiredErrorSchema,
   guiSessionNotLiveErrorSchema,

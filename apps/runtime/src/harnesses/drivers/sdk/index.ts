@@ -12,13 +12,18 @@ export {
 } from './classifier.js';
 export { ResumableSessionsUnavailableError, RewindRefusedError } from './contract.js';
 export type {
-  ApprovalModeCapability,
   ApprovalOption,
   ApprovedPlan,
   AttachmentRef,
   BackgroundTaskBreakdown,
   ChecklistStep,
   ChecklistStepState,
+  ComposerOption,
+  ComposerOptionApplies,
+  ComposerOptionGroup,
+  ComposerOptionId,
+  ComposerOptionKey,
+  ComposerOptionTone,
   DriverCapabilities,
   DynamicWorkflowState,
   HarnessCapabilities,
@@ -75,6 +80,16 @@ export {
   projectObservationForFluidcast,
 } from './fluidcast-adapter.js';
 export {
+  launchSettings,
+  readChosenSettings,
+  writeChosenSettings,
+  type ChosenSettingField,
+  type ChosenSettings,
+  type LaunchSettingsInput,
+  type OptionSource,
+  type ResolvedLaunchSettings,
+} from './chosen-settings.js';
+export {
   parseEpochMs,
   parseIsoTimestampMs,
   pickNewestCandidate,
@@ -83,6 +98,13 @@ export {
   type TimestampedValue,
 } from './last-used-settings.js';
 export { makeLiveSdkSession, type MakeLiveSdkSessionInput } from './live-session.js';
+export {
+  openDetachedProcess,
+  terminateProcessGroup,
+  type DetachedProcessExit,
+  type DetachedProcessHandle,
+  type OpenDetachedProcessOptions,
+} from './process.js';
 export { recommendedOptionLabel } from './question-options.js';
 export {
   buildResumableSummary,
