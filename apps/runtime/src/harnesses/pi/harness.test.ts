@@ -48,8 +48,11 @@ test('terminal launch: --session only for Resume; no environment switch; program
   ]);
 });
 
-test('Pi has no SDK driver; tokens and parse', () => {
-  assert.equal('sdk' in piHarness.drivers, false);
+test('Pi wires its SDK driver with resume support and omits readQuota; tokens and parse', () => {
+  assert.equal('sdk' in piHarness.drivers, true);
+  assert.equal(piHarness.drivers.sdk.protocolLabel, 'Pi RPC');
+  assert.equal(typeof piHarness.drivers.sdk.listResumableSessions, 'function');
+  assert.equal('readQuota' in piHarness, false);
   const skill = { modifiers: [{ kind: 'skill', name: 'isagi-docs' }], text: 'task' } as const;
   assert.equal(piHarness.input.promptText(skill), '/skill:isagi-docs task');
   assert.deepEqual(piHarness.input.prepareInput(skill)[0], {

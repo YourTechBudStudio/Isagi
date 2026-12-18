@@ -305,7 +305,7 @@ export function pollOpenCodeCatalogWarmup(
       { concurrency: 'unbounded' },
     );
 
-    if (initialModels.length > 0) {
+    if (initialModels.length > 0 && agents.length > 0) {
       return {
         rawModels: initialModels,
         providers: initialProviders,
@@ -316,10 +316,19 @@ export function pollOpenCodeCatalogWarmup(
     }
 
     let rawModels = initialModels;
+    let warmedAgents = agents;
     for (const delayMs of delays) {
       yield* Effect.sleep(`${delayMs} millis`);
-      rawModels = yield* client.getModels();
-      if (rawModels.length > 0) {
+      if (rawModels.length === 0) {
+        rawModels = yield* client.getModels();
+      }
+      if (warmedAgents.length === 0 && options?.cachedAgents === undefined) {
+        warmedAgents = yield* client.getAgents();
+      }
+      if (
+        rawModels.length > 0 &&
+        (warmedAgents.length > 0 || options?.cachedAgents !== undefined)
+      ) {
         const [providers, defaultModel] = yield* Effect.all(
           [
             client.getProviders(),
@@ -327,16 +336,27 @@ export function pollOpenCodeCatalogWarmup(
           ],
           { concurrency: 'unbounded' },
         );
-        return { rawModels, providers, defaultModel, agents, warmedUp: true };
+        return { rawModels, providers, defaultModel, agents: warmedAgents, warmedUp: true };
       }
     }
 
+    const [providers, defaultModel] =
+      rawModels.length > 0
+        ? yield* Effect.all(
+            [
+              client.getProviders(),
+              client.getDefaultModel().pipe(Effect.catch(() => Effect.succeed(null))),
+            ],
+            { concurrency: 'unbounded' },
+          )
+        : ([initialProviders, initialDefault] as const);
+
     return {
       rawModels,
-      providers: initialProviders,
-      defaultModel: initialDefault,
-      agents,
-      warmedUp: false,
+      providers,
+      defaultModel,
+      agents: warmedAgents,
+      warmedUp: rawModels.length > 0,
     };
   });
 }

@@ -1,12 +1,12 @@
-import { readdir, readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import process from 'node:process';
 
 import { Effect } from 'effect';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { inReplyWindow, type ReplyWindow } from '../observation/reply-window.js';
 import type { ConversationMessage } from '../types.js';
+import { resolvePiSessionFiles } from './session-files.js';
 
 export function parsePiTranscript(raw: string): readonly ConversationMessage[] {
   return conversationFromPiEntries(activePiTranscriptEntries(parsePiTranscriptEntries(raw)));
@@ -41,97 +41,21 @@ interface PiTranscriptPath {
 }
 
 function nativePiTranscriptPaths(input: {
-  readonly agentSessionId: number;
   readonly cwd?: string | null | undefined;
   readonly harnessSessionId?: string | null | undefined;
   readonly piDirectory?: string | undefined;
-}) {
-  return Effect.gen(function* () {
-    if (!input.harnessSessionId) return [];
-    const piDirectory = input.piDirectory ?? join(homedir(), '.pi');
-    const paths: PiTranscriptPath[] = [];
-    if (input.cwd) {
-      paths.push(
-        ...(yield* discoverPiTranscriptPathsInDirectory({
-          agentSessionId: input.agentSessionId,
-          harnessSessionId: input.harnessSessionId,
-          directory: join(piDirectory, 'agent', 'sessions', piProjectDirectoryName(input.cwd)),
-        })),
-      );
-    }
-    paths.push(
-      ...(yield* discoverNativeTranscriptPaths({
-        agentSessionId: input.agentSessionId,
-        harnessSessionId: input.harnessSessionId,
-        piDirectory,
-      })),
-    );
-    return paths;
-  });
-}
-
-function discoverNativeTranscriptPaths(input: {
-  readonly agentSessionId: number;
-  readonly harnessSessionId: string;
-  readonly piDirectory: string;
-}) {
-  return Effect.gen(function* () {
-    const sessionsDirectory = join(input.piDirectory, 'agent', 'sessions');
-    const projectDirectories = yield* Effect.tryPromise({
-      try: () => readdir(sessionsDirectory, { withFileTypes: true }),
-      catch: (error) => error,
-    }).pipe(Effect.catch(() => Effect.succeed([])));
-
-    const paths: PiTranscriptPath[] = [];
-    for (const entry of projectDirectories) {
-      if (!entry.isDirectory()) continue;
-      paths.push(
-        ...(yield* discoverPiTranscriptPathsInDirectory({
-          agentSessionId: input.agentSessionId,
-          harnessSessionId: input.harnessSessionId,
-          directory: join(sessionsDirectory, entry.name),
-        })),
-      );
-    }
-    return paths;
-  });
-}
-
-function discoverPiTranscriptPathsInDirectory(input: {
-  readonly agentSessionId: number;
-  readonly harnessSessionId: string;
-  readonly directory: string;
-}) {
-  return Effect.gen(function* () {
-    const files = yield* Effect.tryPromise({
-      try: () => readdir(input.directory, { withFileTypes: true }),
-      catch: (error) => error,
-    }).pipe(Effect.catch(() => Effect.succeed([])));
-
-    const paths: PiTranscriptPath[] = [];
-    for (const file of files) {
-      if (!file.isFile() || !isPiTranscriptFile(file.name, input.harnessSessionId)) continue;
-      const path = join(input.directory, file.name);
-      const raw = yield* readTranscriptFile({
-        agentSessionId: input.agentSessionId,
-        harnessSessionId: input.harnessSessionId,
-        transcriptPath: path,
-        missingIsExpected: true,
-      });
-      if (raw === null) continue;
-      if (!transcriptContainsSessionId(raw, input.harnessSessionId)) continue;
-      paths.push({ harnessSessionId: input.harnessSessionId, path });
-    }
-    return paths;
-  });
-}
-
-function piProjectDirectoryName(cwd: string) {
-  return `-${cwd.replace(/\//g, '-')}-`;
-}
-
-function isPiTranscriptFile(name: string, harnessSessionId: string) {
-  return name.endsWith(`_${harnessSessionId}.jsonl`);
+}): Effect.Effect<readonly PiTranscriptPath[]> {
+  if (!input.harnessSessionId) return Effect.succeed([]);
+  return resolvePiSessionFiles({
+    cwd: input.cwd,
+    sessionId: input.harnessSessionId,
+    environment: process.env,
+    piDirectory: input.piDirectory,
+  }).pipe(
+    Effect.map((matches) =>
+      matches.map((match) => ({ harnessSessionId: match.sessionId, path: match.path })),
+    ),
+  );
 }
 
 /** Which native entries a read keeps: through the turn's end before branch reconstruction, then from its start. */
@@ -293,13 +217,6 @@ function conversationFromPiEntries(
   return messages;
 }
 
-function transcriptContainsSessionId(raw: string, harnessSessionId: string) {
-  return parsePiTranscriptEntries(raw).some((entry) => {
-    if (entry.type !== 'session') return false;
-    return entry.id === harnessSessionId;
-  });
-}
-
 function stringValue(value: unknown) {
   return typeof value === 'string' && value ? value : null;
 }
@@ -335,7 +252,6 @@ export function readPiConversationIn(input: {
     const read = yield* readPiEntriesFromPaths({
       agentSessionId: input.agentSessionId,
       paths: yield* nativePiTranscriptPaths({
-        agentSessionId: input.agentSessionId,
         cwd: input.cwd,
         harnessSessionId: input.conversation,
         piDirectory: input.piDirectory,

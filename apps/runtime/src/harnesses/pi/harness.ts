@@ -1,4 +1,4 @@
-/** Pi on the harness contract (program design §9.5). Pi has no SDK driver. */
+/** Pi on the harness contract (program design §9.5, §3.6). Omits `readQuota`. */
 import { Effect } from 'effect';
 
 import { conversationUnavailable, type Harness, type HeadlessLaunchContext } from '../contract.js';
@@ -10,6 +10,7 @@ import { replyWindow } from '../observation/reply-window.js';
 import { piExtensionSource } from './artifacts.js';
 import { readPiConversationIn } from './conversation.js';
 import { piIdentityTracker } from './identity.js';
+import { piSdkDriver } from './sdk/sdk.js';
 import { piExtensionPath, piTerminalDriver } from './terminal/terminal.js';
 
 export const piHarness = {
@@ -78,7 +79,7 @@ export const piHarness = {
       error: piHeadlessSemanticError(raw),
     }),
   },
-  drivers: { terminal: piTerminalDriver },
+  drivers: { terminal: piTerminalDriver, sdk: piSdkDriver },
   runtimeArtifacts: (dataRoot) => [
     { path: piExtensionPath(dataRoot), content: piExtensionSource() },
   ],

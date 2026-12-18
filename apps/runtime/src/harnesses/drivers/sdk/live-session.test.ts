@@ -3140,3 +3140,132 @@ test('OpenCode held-turn queue waiting, Escape hold-release pausing across unsol
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Pi host-queue interplay: held pi-subagents turn withholds release and Escape keeps queue paused across unsolicited wake until send-next', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const receivedCommands: LiveSdkSourceCommand[] = [];
+        let turnHeld = false;
+
+        const source = stubSource({
+          handshake: Effect.succeed({
+            capabilities: {
+              ...baseCaps(),
+              harness: 'pi',
+              protocolLabel: 'Pi RPC',
+              optionGroups: [],
+              plan: { supported: false, applies: 'now' },
+              rewind: { conversation: true, files: false },
+              supportsSteer: true,
+              supportsInterrupt: true,
+            },
+            settings: {
+              model: 'p/m1',
+              effort: null,
+              options: {},
+              effectiveOptions: {},
+              pendingOptions: {},
+              plan: false,
+              pendingPlan: null,
+            },
+            context: null,
+          }),
+          connect: (input) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                yield* input.pipe(
+                  Stream.runForEach((cmd) =>
+                    Effect.sync(() => {
+                      receivedCommands.push(cmd);
+                      if (cmd.id === 'pi-p1') {
+                        turnHeld = true;
+                        Queue.offerUnsafe(eventQueue, { _tag: 'Consumed', ids: [cmd.id] });
+                        Queue.offerUnsafe(eventQueue, {
+                          _tag: 'Entry',
+                          entry: {
+                            _tag: 'text',
+                            parentToolUseId: null,
+                            text: 'Spawned async sub-agent.',
+                          },
+                        });
+                      }
+                    }),
+                  ),
+                  Effect.forkScoped,
+                );
+                return Stream.fromQueue(eventQueue);
+              }),
+            ),
+          interrupt: Effect.sync(() => {
+            if (turnHeld) {
+              turnHeld = false;
+              Queue.offerUnsafe(eventQueue, {
+                _tag: 'Entry',
+                entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+              });
+              Queue.offerUnsafe(eventQueue, { _tag: 'Settled' });
+            }
+          }),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-pi-queue-interplay',
+          harness: 'pi',
+          source,
+        });
+
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).settings.model === 'p/m1') break;
+          yield* Effect.sleep('10 millis');
+        }
+
+        // Send p1 -> held turn (no Settled yet)
+        yield* session.send({
+          id: 'pi-p1',
+          prompt: 'run workflow',
+          modifiers: [],
+          delivery: 'send',
+        });
+        yield* Effect.sleep('20 millis');
+        assert.equal((yield* session.snapshot).busy, true);
+
+        // Queue p2 while held -> stays queued
+        yield* session.send({
+          id: 'pi-p2',
+          prompt: 'afterwards',
+          modifiers: [],
+          delivery: 'queue',
+        });
+        yield* Effect.sleep('20 millis');
+        assert.equal(receivedCommands.length, 1);
+        assert.equal((yield* session.snapshot).queuedPrompts?.length, 1);
+
+        // Escape releases held turn with turnEnd('interrupted') + Settled -> queue stays paused
+        yield* session.interrupt;
+        yield* Effect.sleep('30 millis');
+        assert.equal((yield* session.snapshot).busy, false);
+        assert.equal(receivedCommands.length, 1);
+        assert.equal((yield* session.snapshot).queuedPrompts?.length, 1);
+
+        // Unsolicited completion wake settles with no success turnEnd -> queue STILL stays paused
+        yield* Queue.offer(eventQueue, {
+          _tag: 'Entry',
+          entry: { _tag: 'text', parentToolUseId: null, text: 'Async workflow finished.' },
+        });
+        yield* Queue.offer(eventQueue, { _tag: 'Settled' });
+        yield* Effect.sleep('30 millis');
+        assert.equal(receivedCommands.length, 1);
+        assert.equal((yield* session.snapshot).queuedPrompts?.length, 1);
+
+        // Explicit send-next dispatches pi-p2
+        yield* session.sendNextQueuedPrompt;
+        yield* Effect.sleep('30 millis');
+        assert.equal(receivedCommands.length, 2);
+        assert.equal(receivedCommands[1]?.id, 'pi-p2');
+        assert.equal((yield* session.snapshot).queuedPrompts?.length, 0);
+      }),
+    ),
+  );
+});

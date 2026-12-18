@@ -168,6 +168,33 @@ test('pollOpenCodeCatalogWarmup retries when /api/model initially returns empty'
   assert.equal(snap.rawModels.length, 3);
 });
 
+test('pollOpenCodeCatalogWarmup also retries when /api/agent initially returns empty during cold boot', async () => {
+  let modelCalls = 0;
+  let agentCalls = 0;
+  const snap = await Effect.runPromise(
+    pollOpenCodeCatalogWarmup(
+      {
+        getModels: () =>
+          Effect.sync(() => {
+            modelCalls += 1;
+            return modelCalls < 2 ? [] : SAMPLE_MODELS;
+          }),
+        getProviders: () => Effect.succeed([{ id: 'mock', name: 'Mock', enabled: true }]),
+        getDefaultModel: () => Effect.succeed(SAMPLE_MODELS[0]!),
+        getAgents: () =>
+          Effect.sync(() => {
+            agentCalls += 1;
+            return agentCalls < 2 ? [] : SAMPLE_AGENTS;
+          }),
+      },
+      { delaysMs: [1, 1, 1] },
+    ),
+  );
+  assert.equal(snap.warmedUp, true);
+  assert.equal(agentCalls, 2);
+  assert.equal(snap.agents.length, SAMPLE_AGENTS.length);
+});
+
 test('normalizeStoredAliasModel strips @isagi-<n> and drops unrecognized variants like TUI thinking', () => {
   const models = mapOpenCodeModels(SAMPLE_MODELS, []);
   const validVariant = normalizeStoredAliasModel(
