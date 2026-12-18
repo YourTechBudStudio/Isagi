@@ -3,10 +3,14 @@ import { describe, test } from 'node:test';
 
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import type { SpawnRecordWire } from '@isagi/shared/contracts';
+import type { PendingInteractionWire, SpawnRecordWire } from '@isagi/shared/contracts';
 
+import type { QuestionItem } from '../../lib/chat/interaction-shelf.js';
 import { foldObservation, initialChatState } from '../../lib/chat/reducer.js';
-import { snapshot, text } from '../../lib/chat/test-support.js';
+import { capabilities, snapshot, text } from '../../lib/chat/test-support.js';
+import { modKey } from '../../lib/platform.js';
+import { AppRegistryContext, makeAppRegistry } from '../../lib/state/registry.js';
+import { InteractionShelf } from './InteractionShelf.js';
 import { OverviewPopover } from './OverviewPopover.js';
 import { PlanShelf } from './PlanShelf.js';
 import { PlanStrip } from './PlanStrip.js';
@@ -238,6 +242,131 @@ describe('RightSidebar', () => {
     });
     assert.match(done, /class="think-slot collapsed"/);
     assert.match(done, /class="g-dot ok"[^>]*aria-label="done"/);
+  });
+});
+
+describe('RightSidebar workflow Stop', () => {
+  const head = (html: string) => /<div class="side-head">(.*?)<\/div>/s.exec(html)?.[1] ?? '';
+  const run = (overrides: Partial<SpawnRecordWire>) =>
+    renderSidebar({
+      spawn: spawn({
+        kind: 'workflow',
+        id: 'wf-1',
+        workflow: workflow(['ledger', 'timeline']),
+        ...overrides,
+      }),
+    });
+
+  test('a running workflow the harness can stop has Stop in its header', () => {
+    assert.match(head(run({ canStop: true })), /class="shell-btn danger">.*Stop<\/button>/);
+  });
+
+  test('no Stop when the harness cannot stop it, or once it has ended', () => {
+    assert.doesNotMatch(head(run({ canStop: false })), /Stop/);
+    assert.doesNotMatch(head(run({ canStop: true, status: 'completed', endedAt: 5 })), /Stop/);
+  });
+});
+
+describe('InteractionShelf question layouts', () => {
+  const question = (overrides: Partial<QuestionItem> = {}): QuestionItem => ({
+    id: 'q',
+    tabLabel: 'Pick',
+    question: 'Which one?',
+    multiSelect: false,
+    allowCustomAnswer: false,
+    isSecret: false,
+    options: [
+      { id: 'a', label: 'Alpha', description: null, recommended: true },
+      { id: 'b', label: 'Beta', description: null, recommended: false },
+    ],
+    ...overrides,
+  });
+  const render = (questions: readonly QuestionItem[], title = 'Choose') => {
+    const interaction: PendingInteractionWire = {
+      kind: 'question',
+      requestId: 'r1',
+      title,
+      questions,
+      requestedAt: 1,
+    };
+    return renderToStaticMarkup(
+      <AppRegistryContext.Provider value={makeAppRegistry()}>
+        <InteractionShelf
+          interaction={interaction}
+          capabilities={capabilities()}
+          paneRef={{ current: null }}
+          focused
+          answer={{ requestId: 'r1', pending: false, error: null, respond: () => undefined }}
+          onOpenPlan={() => undefined}
+          onRequestChanges={() => undefined}
+        />
+      </AppRegistryContext.Provider>,
+    );
+  };
+
+  test('a lone single-select question has no tabs or Submit review, only Cancel', () => {
+    const html = render([question()]);
+    assert.doesNotMatch(html, /wait-tabs/);
+    assert.doesNotMatch(html, /Submit answers/);
+    assert.match(html, /wait-head-title">Choose</);
+    assert.match(html, /1–2 answer/);
+    assert.match(html, />Cancel</);
+    assert.doesNotMatch(html, />Submit</);
+  });
+
+  test('a lone question with no title is headed by its tab label', () => {
+    assert.match(render([question()], ''), /wait-head-title">Pick</);
+  });
+
+  test('a lone multi-select question submits inline, disabled until something is picked', () => {
+    const html = render([question({ multiSelect: true })]);
+    assert.doesNotMatch(html, /wait-tabs/);
+    assert.match(html, /<button type="button" class="wait-btn primary" disabled="">.*?Submit</);
+  });
+
+  test('a lone editor question is a prefilled textarea with ⌘↵ Submit', () => {
+    const html = render([
+      question({
+        options: [],
+        multiline: true,
+        allowEmpty: true,
+        defaultValue: 'line one\nline two',
+        placeholder: 'Write the commit message',
+      }),
+    ]);
+    assert.match(html, /<textarea[^>]*placeholder="Write the commit message"/);
+    assert.match(html, /line one\nline two<\/textarea>/);
+    assert.ok(html.includes(`${modKey}↵</kbd> Submit`));
+    // Optional: Submit is enabled even though the field could be emptied.
+    assert.doesNotMatch(html, /class="wait-btn primary" disabled=""/);
+  });
+
+  test('a lone required input is a one-line field whose Submit waits for text', () => {
+    const html = render([question({ options: [] })]);
+    assert.match(html, /<input[^>]*class="wait-free-input"/);
+    assert.doesNotMatch(html, /<textarea/);
+    assert.match(html, /class="wait-btn primary" disabled=""/);
+    assert.match(html, /placeholder="Type your answer…"/);
+  });
+
+  test('a two-question form keeps its tabs even while only one question is visible', () => {
+    const gated = question({
+      id: 'detail',
+      tabLabel: 'Detail',
+      options: [],
+      visibleWhen: [{ questionId: 'q', op: 'eq', value: 'b' }],
+    });
+    const html = render([question(), gated]);
+    assert.match(html, /wait-tabs/);
+    assert.match(html, />Pick</);
+    assert.doesNotMatch(html, />Detail</);
+    assert.match(html, />Submit</);
+  });
+
+  test('an older-shaped question without the new fields still renders tabs', () => {
+    const html = render([question(), question({ id: 'q2', tabLabel: 'Second' })]);
+    assert.match(html, />Second</);
+    assert.match(html, /wait-tabs/);
   });
 });
 

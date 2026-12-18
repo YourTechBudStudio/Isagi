@@ -3,11 +3,38 @@ import { describe, test } from 'node:test';
 
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import type { ComposerOptionGroupWire, ComposerOptionWire } from '@isagi/shared/contracts';
+
 import { capabilities, snapshot } from '../../lib/chat/test-support.js';
 import { cycleEffort, effortBars, effortScale } from './composer-logic.js';
 import { ComposerControls, type ComposerControlsProps } from './ComposerControls.js';
 
 const noop = () => undefined;
+
+const agentOption = (id: string, label: string, extra: Partial<ComposerOptionWire> = {}) => ({
+  id,
+  label,
+  description: `${label} agent.`,
+  tone: 'neutral' as const,
+  applies: 'next-turn' as const,
+  isHarnessDefault: false,
+  available: true,
+  disabledReason: null,
+  ...extra,
+});
+
+const agentGroup: ComposerOptionGroupWire = {
+  key: 'agent',
+  widget: 'picker',
+  label: 'Agent',
+  applies: 'next-turn',
+  rememberLastUsed: false,
+  options: [
+    agentOption('build', 'Build', { isHarnessDefault: true }),
+    agentOption('plan', 'Plan'),
+    agentOption('reviewer', 'Reviewer', { available: false, disabledReason: 'hidden agent' }),
+  ],
+};
 
 const render = (overrides: Partial<ComposerControlsProps> = {}) => {
   const base = snapshot();
@@ -25,7 +52,7 @@ const render = (overrides: Partial<ComposerControlsProps> = {}) => {
       onOpenChange={noop}
       onModel={noop}
       onEffort={noop}
-      onApprovalMode={noop}
+      onOption={noop}
       {...overrides}
     />,
   );
@@ -48,37 +75,113 @@ describe('ComposerControls', () => {
     assert.doesNotMatch(markup, /model-name roll/);
   });
 
-  test('a pending mode shows its own label, tone and when it applies', () => {
+  test('a pending option shows its own label, tone and when it applies', () => {
     const base = snapshot();
+    const [approval] = base.capabilities.optionGroups;
+    assert.ok(approval);
     const markup = render({
       busy: true,
       capabilities: capabilities({
-        approvalModes: [
-          ...base.capabilities.approvalModes,
+        optionGroups: [
           {
-            id: 'bypass',
-            label: 'Bypass',
-            description: 'Runs everything without asking.',
-            tone: 'danger',
-            applies: 'relaunch',
-            isHarnessDefault: false,
-            available: true,
-            disabledReason: null,
+            ...approval,
+            options: [
+              ...approval.options,
+              {
+                id: 'bypass',
+                label: 'Bypass',
+                description: 'Runs everything without asking.',
+                tone: 'danger',
+                applies: 'relaunch',
+                isHarnessDefault: false,
+                available: true,
+                disabledReason: null,
+              },
+            ],
           },
         ],
       }),
-      settings: { ...base.settings, pendingApprovalMode: 'bypass' },
+      settings: { ...base.settings, pendingOptions: { approvalMode: 'bypass' } },
     });
     assert.match(markup, />Bypass</);
     assert.match(markup, /data-pending="true"/);
     assert.match(markup, /after this turn · relaunch/);
   });
 
-  test('without approval modes the mode pill is absent, not invented', () => {
+  test('a harness with no option groups gets no picker, not an invented one', () => {
     const markup = render({
-      capabilities: capabilities({ approvalModes: [], plan: { supported: false, applies: 'now' } }),
+      capabilities: capabilities({ optionGroups: [], plan: { supported: false, applies: 'now' } }),
     });
     assert.doesNotMatch(markup, /mode-pill/);
+  });
+
+  test('one picker per declared group, in order, titled by the harness', () => {
+    const base = snapshot();
+    const markup = render({
+      capabilities: capabilities({
+        optionGroups: [...base.capabilities.optionGroups, agentGroup],
+      }),
+      settings: { ...base.settings, options: { approvalMode: 'ask', agent: 'plan' } },
+      open: 'option:agent',
+    });
+    const pills = [...markup.matchAll(/data-option-group="([^"]+)"/g)].map((match) => match[1]);
+    assert.deepEqual(pills, ['approvalMode', 'agent']);
+    assert.match(markup, /Agent <span>Claude · next turn<\/span>/);
+    assert.doesNotMatch(markup, /Approval Mode <span>/);
+    assert.match(markup, /aria-checked="true"[^>]*>.*?Plan/);
+  });
+
+  test('a neutral group shows a toneless dot; an unavailable option is a disabled row', () => {
+    const markup = render({
+      capabilities: capabilities({
+        optionGroups: [agentGroup],
+        plan: { supported: false, applies: 'now' },
+      }),
+      settings: { ...snapshot().settings, options: {}, effectiveOptions: {} },
+      open: 'option:agent',
+    });
+    assert.match(markup, /data-tone="neutral"/);
+    assert.doesNotMatch(markup, /data-tone="safe"/);
+    // Nothing picked yet: the pill shows the harness default.
+    assert.match(markup, /model-name">Build</);
+    assert.match(markup, /aria-disabled="true"/);
+    assert.match(markup, /Unavailable · hidden agent/);
+  });
+
+  test('an option whose applies differs from its group keeps the apply tag', () => {
+    const markup = render({
+      capabilities: capabilities({
+        optionGroups: [
+          {
+            ...agentGroup,
+            options: [...agentGroup.options, agentOption('ops', 'Ops', { applies: 'relaunch' })],
+          },
+        ],
+      }),
+      open: 'option:agent',
+    });
+    assert.match(markup, /mode-apply-tag">relaunches when idle</);
+    assert.equal(markup.match(/mode-apply-tag/g)?.length, 1);
+  });
+
+  test('Plan dimming rides only the first group, and only when the harness supports Plan', () => {
+    const base = snapshot();
+    const both = render({
+      capabilities: capabilities({ optionGroups: [...base.capabilities.optionGroups, agentGroup] }),
+      settings: { ...base.settings, plan: true },
+    });
+    assert.equal(both.match(/data-plan="true"/g)?.length, 1);
+    assert.match(both, /data-option-group="approvalMode"[^>]*data-plan="true"/);
+
+    const unsupported = render({
+      capabilities: capabilities({
+        optionGroups: [agentGroup],
+        plan: { supported: false, applies: 'now' },
+      }),
+      settings: { ...base.settings, plan: true, pendingPlan: false },
+    });
+    assert.doesNotMatch(unsupported, /data-plan="true"/);
+    assert.doesNotMatch(unsupported, /Plan off next turn/);
   });
 
   test('a pending Plan toggle shows a next-turn whisper on the mode pill', () => {

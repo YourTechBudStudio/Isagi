@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
@@ -15,9 +16,11 @@ import { interactionShelfCopy as copy } from '../../copy/index.js';
 import {
   answeredCount,
   approvalPreview,
+  canSubmitQuestions,
   customValue,
   initialQuestionProgress,
   isAnswered,
+  isSingleQuestion,
   movesFocusToField,
   nextTab,
   pickOption,
@@ -26,11 +29,15 @@ import {
   shelfKeyAction,
   submittedAnswers,
   takesKeyboardOnArrival,
+  visibleQuestions,
+  type Answers,
   type ArrivalFocus,
   type QuestionInteraction,
+  type QuestionItem,
   type QuestionProgress,
   type ShelfKeyAction,
 } from '../../lib/chat/interaction-shelf.js';
+import { modKey } from '../../lib/platform.js';
 import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { paneFocusAllowed } from '../../lib/workspace/activation.js';
@@ -165,6 +172,14 @@ function ShelfBody({
     if (takesKeyboardOnArrival(where, paneFocused)) root.current.focus({ preventScroll: true });
   }, [live, paneRef, registry]);
 
+  const submitAnswers = (answers: Answers) => {
+    if (interaction.kind !== 'question') return;
+    respond({
+      kind: 'question',
+      cancelled: false,
+      answers: submittedAnswers(interaction.questions, answers),
+    });
+  };
   const run = (action: ShelfKeyAction) => {
     switch (action.type) {
       case 'approve':
@@ -181,14 +196,13 @@ function ShelfBody({
       case 'focusOther':
         root.current?.querySelector<HTMLInputElement>('[data-wait-other]')?.focus();
         return;
-      case 'submit':
+      case 'pickAndSubmit':
         if (interaction.kind === 'question') {
-          respond({
-            kind: 'question',
-            cancelled: false,
-            answers: submittedAnswers(interaction.questions, progress.answers),
-          });
+          submitAnswers(pickOption(interaction.questions, progress, action.index).answers);
         }
+        return;
+      case 'submit':
+        submitAnswers(progress.answers);
         return;
       case 'openPlan':
         onOpenPlan(null);
@@ -251,7 +265,7 @@ function ShelfBody({
           progress={progress}
           onProgress={setProgress}
           onToggle={toggle}
-          onSubmit={() => run({ type: 'submit' })}
+          onSubmit={submitAnswers}
           onCancel={() => respond({ kind: 'question', cancelled: true, answers: {} })}
         />
       ) : (
@@ -331,7 +345,128 @@ function ApprovalBody({
   );
 }
 
-function QuestionBody({
+interface QuestionBodyProps {
+  readonly interaction: QuestionInteraction;
+  readonly collapsed: boolean;
+  readonly pending: boolean;
+  readonly progress: QuestionProgress;
+  readonly onProgress: (progress: QuestionProgress) => void;
+  readonly onToggle: () => void;
+  readonly onSubmit: (answers: Answers) => void;
+  readonly onCancel: () => void;
+}
+
+/**
+ * A lone question answers in place; more than one runs as tabs with a Submit review. The choice
+ * counts every question, not the visible ones, so a conditional form never changes layout.
+ */
+function QuestionBody(props: QuestionBodyProps) {
+  const question = props.interaction.questions[0];
+  return isSingleQuestion(props.interaction) && question !== undefined ? (
+    <DirectQuestion {...props} question={question} />
+  ) : (
+    <TabbedQuestions {...props} />
+  );
+}
+
+function DirectQuestion({
+  interaction,
+  question,
+  collapsed,
+  pending,
+  progress,
+  onProgress,
+  onToggle,
+  onSubmit,
+  onCancel,
+}: QuestionBodyProps & { readonly question: QuestionItem }) {
+  const { questions } = interaction;
+  const { answers } = progress;
+  const title = interaction.title.trim() !== '' ? interaction.title : question.tabLabel;
+
+  if (collapsed) {
+    return <CollapsedBar label={copy.question.collapsedOne} detail={title} onExpand={onToggle} />;
+  }
+
+  const head = (
+    <div className="wait-head">
+      <span className="wait-dot" />
+      <span className="wait-head-title">{title}</span>
+      <CollapseButton onClick={onToggle} />
+    </div>
+  );
+  const cancel = (
+    <button type="button" className="wait-btn deny" disabled={pending} onClick={onCancel}>
+      {copy.question.cancel}
+    </button>
+  );
+  const values = answers[question.id];
+
+  if (question.options.length === 0) {
+    return (
+      <>
+        {head}
+        <div className="wait-q-text">{question.question}</div>
+        <FreeText
+          key={question.id}
+          question={question}
+          initial={values?.[0] ?? question.defaultValue ?? ''}
+          direct
+          pending={pending}
+          onSave={(text) => onSubmit(saveText(questions, progress, text).answers)}
+          cancel={cancel}
+        />
+      </>
+    );
+  }
+
+  const canSubmit = canSubmitQuestions(questions, answers);
+  return (
+    <>
+      {head}
+      <div className="wait-q-text">{question.question}</div>
+      <OptionList
+        question={question}
+        values={values}
+        otherPlaceholder={
+          question.multiSelect ? copy.question.otherMulti : copy.question.otherSingleDirect
+        }
+        onPick={(index) =>
+          question.multiSelect
+            ? onProgress(pickOption(questions, progress, index))
+            : onSubmit(pickOption(questions, progress, index).answers)
+        }
+        onSaveOther={(text) => {
+          const next = saveText(questions, progress, text);
+          if (question.multiSelect) onProgress(next);
+          else if (next !== progress) onSubmit(next.answers);
+        }}
+      />
+      <div className="wait-q-foot">
+        <span className="wait-foot-hint">
+          {question.multiSelect
+            ? copy.question.directMultiHint(question.options.length)
+            : copy.question.directSingleHint(question.options.length, question.allowCustomAnswer)}
+        </span>
+        <div className="wait-actions">
+          {question.multiSelect ? (
+            <button
+              type="button"
+              className="wait-btn primary"
+              disabled={!canSubmit || pending}
+              onClick={() => onSubmit(answers)}
+            >
+              <Kbd>↵</Kbd> {copy.question.directSubmit}
+            </button>
+          ) : null}
+          {cancel}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function TabbedQuestions({
   interaction,
   collapsed,
   pending,
@@ -340,27 +475,20 @@ function QuestionBody({
   onToggle,
   onSubmit,
   onCancel,
-}: {
-  readonly interaction: QuestionInteraction;
-  readonly collapsed: boolean;
-  readonly pending: boolean;
-  readonly progress: QuestionProgress;
-  readonly onProgress: (progress: QuestionProgress) => void;
-  readonly onToggle: () => void;
-  readonly onSubmit: () => void;
-  readonly onCancel: () => void;
-}) {
+}: QuestionBodyProps) {
   const { questions } = interaction;
   const { tab, answers } = progress;
   const submitTab = questions.length;
+  const visible = visibleQuestions(questions, answers);
   const answered = answeredCount(questions, answers);
-  const allAnswered = answered === questions.length;
+  const allAnswered = answered === visible.length;
+  const canSubmit = canSubmitQuestions(questions, answers);
   const jump = (to: number) => onProgress({ ...progress, tab: to });
 
   if (collapsed) {
     return (
       <CollapsedBar
-        label={copy.question.collapsed(answered, questions.length)}
+        label={copy.question.collapsed(answered, visible.length)}
         detail={
           tab === submitTab
             ? copy.question.readyToSubmit
@@ -375,19 +503,23 @@ function QuestionBody({
     <div className="wait-head">
       <span className="wait-dot" />
       <div className="wait-tabs" role="tablist">
-        {questions.map((question, index) => (
-          <button
-            key={question.id}
-            type="button"
-            role="tab"
-            aria-selected={index === tab}
-            className={`wait-tab ${index === tab ? 'current' : ''}`}
-            onClick={() => jump(index)}
-          >
-            <span>{question.tabLabel}</span>
-            {isAnswered(answers[question.id]) ? <span className="wait-tab-chk">✓</span> : null}
-          </button>
-        ))}
+        {questions.map((question, index) =>
+          visible.includes(question) ? (
+            <button
+              key={question.id}
+              type="button"
+              role="tab"
+              aria-selected={index === tab}
+              className={`wait-tab ${index === tab ? 'current' : ''}`}
+              onClick={() => jump(index)}
+            >
+              <span>{question.tabLabel}</span>
+              {isAnswered(question, answers[question.id]) ? (
+                <span className="wait-tab-chk">✓</span>
+              ) : null}
+            </button>
+          ) : null,
+        )}
         <button
           type="button"
           role="tab"
@@ -407,16 +539,19 @@ function QuestionBody({
       <>
         {head}
         <div className="wait-review">
-          {questions.map((question, index) => {
+          {visible.map((question) => {
             const values = answers[question.id];
+            const index = questions.indexOf(question);
             return (
               <div key={question.id} className="wait-review-row">
                 <strong>{question.tabLabel}:</strong>
-                {isAnswered(values) ? (
+                {isAnswered(question, values) ? (
                   <span>{reviewText(question, values, copy.question.secretMask)}</span>
                 ) : (
                   <span className="missing">
-                    {copy.question.unanswered}{' '}
+                    {question.allowEmpty === true
+                      ? copy.question.leftBlank
+                      : copy.question.unanswered}{' '}
                     <button type="button" className="wait-link" onClick={() => jump(index)}>
                       {copy.question.answerNow}
                     </button>
@@ -431,8 +566,8 @@ function QuestionBody({
             <button
               type="button"
               className="wait-btn primary"
-              disabled={!allAnswered || pending}
-              onClick={onSubmit}
+              disabled={!canSubmit || pending}
+              onClick={() => onSubmit(answers)}
             >
               <Kbd>↵</Kbd> {copy.question.submit}
             </button>
@@ -443,7 +578,7 @@ function QuestionBody({
           <span className="wait-foot-hint">
             {allAnswered
               ? copy.question.allAnswered
-              : copy.question.answeredCount(answered, questions.length)}
+              : copy.question.answeredCount(answered, visible.length)}
           </span>
         </div>
       </>
@@ -461,72 +596,31 @@ function QuestionBody({
         <div className="wait-q-text">{question.question}</div>
         <FreeText
           key={question.id}
-          secret={question.isSecret}
-          initial={values?.[0] ?? ''}
+          question={question}
+          initial={values?.[0] ?? question.defaultValue ?? ''}
+          direct={false}
+          pending={pending}
           onSave={(text) => onProgress(saveText(questions, progress, text))}
+          cancel={null}
         />
       </>
     );
   }
 
   const selected = values ?? [];
-  const custom = customValue(question, values);
   return (
     <>
       {head}
       <div className="wait-q-text">{question.question}</div>
-      <div className="wait-opts">
-        {question.options.map((option, index) => {
-          const checked = selected.includes(option.id);
-          return (
-            <button
-              key={option.id}
-              type="button"
-              className="wait-opt"
-              role={question.multiSelect ? 'checkbox' : 'radio'}
-              aria-checked={checked}
-              onClick={() => onProgress(pickOption(questions, progress, index))}
-            >
-              {question.multiSelect ? (
-                <span className="wait-chk">{checked ? '✓' : ''}</span>
-              ) : (
-                <Kbd>{index + 1}</Kbd>
-              )}
-              <span className="wait-opt-meta">
-                <strong>
-                  {option.label}
-                  {option.recommended ? (
-                    <span className="wait-rec">{copy.question.recommended}</span>
-                  ) : null}
-                </strong>
-                {option.description !== null ? <span>{option.description}</span> : null}
-              </span>
-              {!question.multiSelect ? <span className="wait-opt-check">✓</span> : null}
-            </button>
-          );
-        })}
-        {question.allowCustomAnswer ? (
-          <div className="wait-other-row">
-            <Kbd>{question.options.length + 1}</Kbd>
-            <input
-              key={question.id}
-              type={question.isSecret ? 'password' : 'text'}
-              className="wait-other-input"
-              data-wait-other
-              autoComplete="off"
-              defaultValue={custom}
-              placeholder={
-                question.multiSelect ? copy.question.otherMulti : copy.question.otherSingle
-              }
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return;
-                event.preventDefault();
-                onProgress(saveText(questions, progress, event.currentTarget.value));
-              }}
-            />
-          </div>
-        ) : null}
-      </div>
+      <OptionList
+        question={question}
+        values={values}
+        otherPlaceholder={
+          question.multiSelect ? copy.question.otherMulti : copy.question.otherSingle
+        }
+        onPick={(index) => onProgress(pickOption(questions, progress, index))}
+        onSaveOther={(text) => onProgress(saveText(questions, progress, text))}
+      />
       <div className="wait-q-foot">
         <span className="wait-foot-hint">
           {question.multiSelect
@@ -543,7 +637,7 @@ function QuestionBody({
           </button>
         ) : (
           <span className="wait-foot-hint">
-            {answered}/{questions.length}
+            {answered}/{visible.length}
           </span>
         )}
       </div>
@@ -551,38 +645,135 @@ function QuestionBody({
   );
 }
 
-function FreeText({
-  secret,
-  initial,
-  onSave,
+/** A question's options as digit-keyed rows, plus the write-in row when one is allowed. */
+function OptionList({
+  question,
+  values,
+  otherPlaceholder,
+  onPick,
+  onSaveOther,
 }: {
-  readonly secret: boolean;
+  readonly question: QuestionItem;
+  readonly values: readonly string[] | undefined;
+  readonly otherPlaceholder: string;
+  readonly onPick: (index: number) => void;
+  readonly onSaveOther: (text: string) => void;
+}) {
+  const selected = values ?? [];
+  return (
+    <div className="wait-opts">
+      {question.options.map((option, index) => {
+        const checked = selected.includes(option.id);
+        return (
+          <button
+            key={option.id}
+            type="button"
+            className="wait-opt"
+            role={question.multiSelect ? 'checkbox' : 'radio'}
+            aria-checked={checked}
+            onClick={() => onPick(index)}
+          >
+            {question.multiSelect ? (
+              <span className="wait-chk">{checked ? '✓' : ''}</span>
+            ) : (
+              <Kbd>{index + 1}</Kbd>
+            )}
+            <span className="wait-opt-meta">
+              <strong>
+                {option.label}
+                {option.recommended ? (
+                  <span className="wait-rec">{copy.question.recommended}</span>
+                ) : null}
+              </strong>
+              {option.description !== null ? <span>{option.description}</span> : null}
+            </span>
+            {!question.multiSelect ? <span className="wait-opt-check">✓</span> : null}
+          </button>
+        );
+      })}
+      {question.allowCustomAnswer ? (
+        <div className="wait-other-row">
+          <Kbd>{question.options.length + 1}</Kbd>
+          <input
+            key={question.id}
+            type={question.isSecret ? 'password' : 'text'}
+            className="wait-other-input"
+            data-wait-other
+            autoComplete="off"
+            defaultValue={customValue(question, values)}
+            placeholder={question.placeholder ?? otherPlaceholder}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return;
+              event.preventDefault();
+              onSaveOther(event.currentTarget.value);
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A 0-option question's text field: one line (Enter saves) or, for `multiline`, a textarea where
+ * Enter is a new line and ⌘/Ctrl+Enter saves. In the direct layout saving submits, beside Cancel.
+ */
+function FreeText({
+  question,
+  initial,
+  direct,
+  pending,
+  onSave,
+  cancel,
+}: {
+  readonly question: QuestionItem;
   readonly initial: string;
+  readonly direct: boolean;
+  readonly pending: boolean;
   readonly onSave: (value: string) => void;
+  readonly cancel: ReactNode;
 }): ReactNode {
   const [value, setValue] = useState(initial);
   const [revealed, setRevealed] = useState(false);
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => input.current?.focus({ preventScroll: true }), []);
+  const field = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  useEffect(() => field.current?.focus({ preventScroll: true }), []);
+  const multiline = question.multiline === true;
+  const secret = question.isSecret && !multiline;
+  const blocked = direct && (pending || (question.allowEmpty !== true && value.trim() === ''));
+  const save = () => {
+    if (!blocked) onSave(value);
+  };
+  const fieldProps = {
+    ref: field,
+    className: multiline ? 'wait-free-input wait-free-area' : 'wait-free-input',
+    value,
+    placeholder: question.placeholder ?? copy.question.freeTextPlaceholder,
+    autoComplete: 'off',
+    onChange: (event: { readonly target: { readonly value: string } }) =>
+      setValue(event.target.value),
+    onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (event.key !== 'Enter') return;
+      if (multiline && !event.metaKey && !event.ctrlKey) return;
+      event.preventDefault();
+      save();
+    },
+  };
+  const hint = multiline
+    ? direct
+      ? copy.question.multilineDirectHint(modKey)
+      : copy.question.multilineHint(modKey)
+    : direct
+      ? copy.question.directTextHint
+      : copy.question.freeTextHint;
   return (
     <>
       <div className="wait-free-wrap">
-        <div className="wait-free-row">
-          <input
-            ref={input}
-            type={secret && !revealed ? 'password' : 'text'}
-            className="wait-free-input"
-            value={value}
-            placeholder={copy.question.freeTextPlaceholder}
-            autoComplete="off"
-            onChange={(event) => setValue(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                onSave(value);
-              }
-            }}
-          />
+        <div className={multiline ? 'wait-free-row multiline' : 'wait-free-row'}>
+          {multiline ? (
+            <textarea {...fieldProps} rows={4} />
+          ) : (
+            <input {...fieldProps} type={secret && !revealed ? 'password' : 'text'} />
+          )}
           {secret ? (
             <button
               type="button"
@@ -598,11 +789,26 @@ function FreeText({
       <div className="wait-q-foot">
         <span className="wait-foot-hint">
           {secret ? copy.question.secretHint : ''}
-          {copy.question.freeTextHint}
+          {hint}
         </span>
-        <button type="button" className="wait-btn primary" onClick={() => onSave(value)}>
-          {copy.question.saveAndContinue}
-        </button>
+        {direct ? (
+          <div className="wait-actions">
+            <button type="button" className="wait-btn primary" disabled={blocked} onClick={save}>
+              <Kbd>{multiline ? `${modKey}↵` : '↵'}</Kbd> {copy.question.directSubmit}
+            </button>
+            {cancel}
+          </div>
+        ) : (
+          <button type="button" className="wait-btn primary" onClick={save}>
+            {multiline ? (
+              <>
+                <Kbd>{modKey}↵</Kbd> {copy.question.saveAndContinue}
+              </>
+            ) : (
+              copy.question.saveAndContinue
+            )}
+          </button>
+        )}
       </div>
     </>
   );

@@ -311,7 +311,14 @@ export function installFakeRuntime(): GuiChatControls {
     }
     if (method === 'PATCH' && path === `${gui}/settings`) {
       await settingsGate?.promise;
-      const settings = { ...snapshot.settings, ...(body as object) };
+      // Option picks merge per key, as the runtime applies `setOption(key, id)` per entry.
+      const { options, ...rest } = body as { readonly options?: Record<string, string> };
+      const settings = {
+        ...snapshot.settings,
+        ...rest,
+        options: { ...snapshot.settings.options, ...options },
+        effectiveOptions: { ...snapshot.settings.effectiveOptions, ...options },
+      };
       push({ _tag: 'SettingsChanged', settings });
       return success({ settings });
     }

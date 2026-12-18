@@ -41,6 +41,7 @@ import {
 import { quotasAtom } from '../../lib/quotas/queries.js';
 import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
+import { buildModeOption } from './shelf-model.js';
 import { StepRow } from './StepRow.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
@@ -598,10 +599,15 @@ function noticeLine(
 ): string {
   switch (code) {
     case 'approval_mode_refused': {
-      const id = session.settings.effectiveApprovalMode ?? session.settings.approvalMode;
-      const mode = session.capabilities.approvalModes.find((option) => option.id === id);
+      // The notice is about the approval-mode group by name, so its mode comes from that group.
+      const { effectiveOptions, options } = session.settings;
+      const id = effectiveOptions.approvalMode ?? options.approvalMode;
+      const mode = session.capabilities.optionGroups
+        .find((group) => group.key === 'approvalMode')
+        ?.options.find((option) => option.id === id);
       return noticeCopy.approval_mode_refused(harnessName, mode?.label ?? null);
     }
+    case 'option_fallback':
     case 'relaunched_bypass':
     case 'set_model_failed':
     case 'set_effort_failed':
@@ -678,17 +684,15 @@ function Extra({
       const note = resolvedNote(extra);
       return <Note tone={note.tone} text={note.text} />;
     }
-    case 'planApproved': {
-      const mode = session.capabilities.approvalModes.find(
-        (candidate) => candidate.id === extra.plan.buildMode,
-      );
+    case 'planApproved':
       return (
         <Note
           tone="ok"
-          text={chatTranscriptCopy.planApproved(mode?.label ?? extra.plan.buildMode)}
+          text={chatTranscriptCopy.planApproved(
+            buildModeOption(session.capabilities, extra.plan.buildMode).label,
+          )}
         />
       );
-    }
     case 'restart':
       return (
         <div className="restart-divider">

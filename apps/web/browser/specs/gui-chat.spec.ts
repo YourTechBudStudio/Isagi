@@ -366,6 +366,205 @@ test.describe('question shelf', () => {
   });
 });
 
+test.describe('question shelf: a lone question answers directly', () => {
+  const head = (page: Page) => shelf(page).locator('.wait-head');
+
+  test('Claude: one question has no tabs or review; a digit picks and submits', async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() =>
+      window.guiChat!.push({
+        _tag: 'InteractionRequested',
+        interaction: {
+          kind: 'question',
+          requestId: 'question-lone',
+          title: 'Language',
+          requestedAt: Date.now(),
+          questions: [
+            {
+              id: 'lang',
+              tabLabel: 'Language',
+              question: 'Which language?',
+              multiSelect: false,
+              allowCustomAnswer: true,
+              isSecret: false,
+              options: [
+                { id: 'py', label: 'Python', description: null, recommended: true },
+                { id: 'go', label: 'Go', description: null, recommended: false },
+              ],
+            },
+          ],
+        },
+      } as never),
+    );
+    await expect(shelf(page)).toHaveClass(/open/);
+    await expect(shelf(page).locator('.wait-tab')).toHaveCount(0);
+    await expect(head(page)).toContainText('Language');
+    await expect(shelf(page).getByRole('button', { name: /Submit/ })).toHaveCount(0);
+    await expect(shelf(page)).toContainText('1–2 answer · 3 custom');
+    await page.keyboard.press('2');
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'question', cancelled: false, answers: { lang: ['go'] } }]);
+    await expect(shelf(page)).not.toHaveClass(/open/);
+  });
+
+  test('Pi select: a click submits at once; Cancel cancels', async ({ page }) => {
+    await open(page, '?harness=pi');
+    await play(page, 'piSelect');
+    await expect(shelf(page).locator('.wait-tab')).toHaveCount(0);
+    await expect(head(page)).toContainText('Pick a model');
+    await shelf(page).locator('.wait-opt', { hasText: 'opus' }).click();
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'question', cancelled: false, answers: { value: ['opus'] } }]);
+  });
+
+  test('Pi input: an explicitly empty answer is sent as "", not dropped', async ({ page }) => {
+    await open(page, '?harness=pi');
+    await play(page, 'piInput');
+    const field = shelf(page).locator('input.wait-free-input');
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute('placeholder', 'untitled');
+    await expect(shelf(page).getByRole('button', { name: /Submit/ })).toBeEnabled();
+    await field.press('Enter');
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'question', cancelled: false, answers: { value: [''] } }]);
+  });
+
+  test('Pi editor: a prefilled textarea, Enter adds a line, ⌘/Ctrl+Enter submits', async ({
+    page,
+  }) => {
+    await open(page, '?harness=pi');
+    await play(page, 'piEditor');
+    const area = shelf(page).locator('textarea.wait-free-input');
+    await expect(area).toBeFocused();
+    await expect(area).toHaveValue('fix: settle held turns\n\nBody line.');
+    await area.evaluate((element: HTMLTextAreaElement) =>
+      element.setSelectionRange(element.value.length, element.value.length),
+    );
+    await area.press('Enter');
+    await page.keyboard.type('Second line.');
+    expect(await responses(page)).toEqual([]);
+    await expect(shelf(page).getByRole('button', { name: /Submit/ })).toContainText(/(⌘|Ctrl)↵/);
+    await area.press('ControlOrMeta+Enter');
+    await expect
+      .poll(() => responses(page))
+      .toEqual([
+        {
+          kind: 'question',
+          cancelled: false,
+          answers: { value: ['fix: settle held turns\n\nBody line.\nSecond line.'] },
+        },
+      ]);
+  });
+
+  test('Pi confirm: the plain approval card, with no command or folder rows', async ({ page }) => {
+    await open(page, '?harness=pi');
+    await play(page, 'piConfirm');
+    await expect(head(page)).toContainText('Delete the generated fixtures?');
+    await expect(shelf(page).locator('.wait-cmd')).toContainText('removes 3 files');
+    await expect(shelf(page).locator('.wait-cmd small')).toHaveCount(0);
+    await page.keyboard.press('2');
+    await expect.poll(() => responses(page)).toEqual([{ kind: 'approval', optionId: 'no' }]);
+  });
+});
+
+test.describe('question shelf: an OpenCode form with a conditional field', () => {
+  test('tabs follow the answers live; hidden answers are kept but never sent', async ({ page }) => {
+    await open(page, '?harness=opencode');
+    await play(page, 'conditionalForm');
+    const tabs = shelf(page).locator('.wait-tab');
+    // Two of three questions show, but a multi-question form keeps its tabs.
+    await expect(tabs).toHaveText(['Kind', 'Notes', 'Submit']);
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('1');
+    await expect(tabs).toHaveText([/^Kind/, 'Steps', 'Notes', 'Submit']);
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.type('Crash on boot');
+    await page.keyboard.press('Enter');
+    // The optional field is next, not skipped; Submit is open without it.
+    await expect(tabs.nth(2)).toHaveAttribute('aria-selected', 'true');
+    await expect(shelf(page).locator('.wait-free-input')).toHaveAttribute(
+      'placeholder',
+      'Optional',
+    );
+
+    // Switching to a feature hides Steps; switching back brings its answer back.
+    await tabs.filter({ hasText: 'Kind' }).click();
+    await shelf(page).locator('.wait-opt', { hasText: 'Feature' }).click();
+    await expect(tabs).toHaveText([/^Kind/, 'Notes', 'Submit']);
+    await tabs.filter({ hasText: 'Kind' }).click();
+    await shelf(page).locator('.wait-opt', { hasText: 'Bug' }).click();
+    await expect(tabs.filter({ hasText: 'Steps' })).toContainText('✓');
+    await tabs.filter({ hasText: 'Kind' }).click();
+    await shelf(page).locator('.wait-opt', { hasText: 'Feature' }).click();
+
+    await tabs.filter({ hasText: 'Submit' }).click();
+    await expect(page.locator('.wait-review')).not.toContainText('Steps');
+    await expect(page.locator('.wait-review')).toContainText('Optional, left blank');
+    await page.getByRole('button', { name: /Submit answers/ }).click();
+    await expect
+      .poll(() => responses(page))
+      .toEqual([{ kind: 'question', cancelled: false, answers: { kind: ['feature'] } }]);
+  });
+
+  test('a required visible field gates Submit until it is answered', async ({ page }) => {
+    await open(page, '?harness=opencode');
+    await play(page, 'conditionalForm');
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('1');
+    await shelf(page).locator('.wait-tab', { hasText: 'Submit' }).click();
+    await expect(page.getByRole('button', { name: /Submit answers/ })).toBeDisabled();
+    await expect(page.locator('.wait-review')).toContainText('Unanswered');
+  });
+});
+
+test.describe('composer option pickers', () => {
+  const pills = (page: Page) => pane(page).locator('.mode-pill');
+
+  test('Claude: the approval-mode picker is titled by the harness', async ({ page }) => {
+    await open(page);
+    await expect(pills(page)).toHaveCount(1);
+    await pills(page).click();
+    await expect(pane(page).locator('.mode-head')).toContainText('Approval Mode');
+    await pane(page)
+      .getByRole('menuitemradio', { name: /Auto-edit/ })
+      .click();
+    await expect
+      .poll(() => bodiesOf(page, 'PATCH', /\/settings$/))
+      .toEqual([{ options: { approvalMode: 'auto-edit' } }]);
+    await expect(pills(page)).toContainText('Auto-edit');
+  });
+
+  test('OpenCode: one neutral Agent picker; a pick sends the agent and the pill follows', async ({
+    page,
+  }) => {
+    await open(page, '?harness=opencode');
+    await expect(pills(page)).toHaveCount(1);
+    await expect(pills(page)).toContainText('build');
+    await expect(pills(page).locator('.mode-dot')).toHaveAttribute('data-tone', 'neutral');
+    await pills(page).click();
+    await expect(pane(page).locator('.mode-head')).toContainText('Agent');
+    await expect(pane(page).getByRole('menuitemradio')).toHaveCount(3);
+    await pane(page)
+      .getByRole('menuitemradio', { name: /docs-writer/ })
+      .click();
+    await expect
+      .poll(() => bodiesOf(page, 'PATCH', /\/settings$/))
+      .toEqual([{ options: { agent: 'docs-writer' } }]);
+    await expect(pills(page)).toContainText('docs-writer');
+  });
+
+  test('Pi: no option picker at all', async ({ page }) => {
+    await open(page, '?harness=pi');
+    await expect(pane(page).locator('.footer-row')).toBeVisible();
+    await expect(pills(page)).toHaveCount(0);
+  });
+});
+
 test.describe('plan flow', () => {
   test('shelf → reader (j/k, scroll-spy, Escape) → build → approved strip → read-only reader', async ({
     page,
@@ -772,6 +971,31 @@ test.describe('workflow visualizer', () => {
   });
 });
 
+test.describe('workflow Stop in the sidebar', () => {
+  test('Pi: Ledger and Timeline only, and a running run stops from the header', async ({
+    page,
+  }) => {
+    await open(page, '?harness=pi');
+    await play(page, 'piWorkflow');
+    await page.locator('.spawn-btn', { hasText: 'Handoff verification' }).click();
+    const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expect(panel.getByRole('tab')).toHaveText(['Ledger', 'Timeline']);
+    const stop = panel.locator('.side-head').getByRole('button', { name: 'Stop' });
+    await stop.click();
+    await expect.poll(() => bodiesOf(page, 'POST', /\/spawns\/wf-1\/stop$/)).toHaveLength(1);
+    await expect(stop).toHaveCount(0);
+  });
+
+  test('Claude: a workflow the harness cannot stop has no Stop', async ({ page }) => {
+    await open(page);
+    await play(page, 'spawns');
+    await page.locator('.spawn-btn', { hasText: 'Handoff verification' }).click();
+    const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expect(panel.getByRole('tab')).toHaveCount(3);
+    await expect(panel.locator('.side-head').getByRole('button', { name: 'Stop' })).toHaveCount(0);
+  });
+});
+
 test.describe('composer and lifecycle smoke', () => {
   test('busy: Enter steers, Mod+Enter queues; without steer support Enter queues', async ({
     page,
@@ -954,7 +1178,7 @@ test.describe('composer and lifecycle smoke', () => {
 
 const at = (agoMs: number) => new Date(Date.now() - agoMs).toISOString();
 const quota = (
-  harness: 'claude' | 'codex' | 'antigravity',
+  harness: 'claude' | 'codex' | 'antigravity' | 'opencode',
   overrides: Record<string, unknown> = {},
 ) => ({
   harness,
@@ -1065,6 +1289,42 @@ test.describe('global status bar quotas', () => {
     const popover = page.locator('.quota-pop');
     await expect(popover).toContainText('Gemini Models');
     await expect(popover).toContainText('Claude & GPT Models');
+  });
+
+  test('OpenCode: Go limits and budgets as grouped buckets, like Antigravity', async ({ page }) => {
+    await open(page, '?quotas=hold');
+    const bucket = (id: string, label: string, window: string, usedPercent: number) => ({
+      id,
+      label,
+      window,
+      usedPercent,
+      resetsAt: null,
+    });
+    await setQuotas(page, [
+      quota('claude'),
+      quota('opencode', {
+        sourceLabel: 'OpenCode CLI',
+        groups: [
+          {
+            id: 'go',
+            label: 'OpenCode Go',
+            buckets: [
+              bucket('5h', '5-hour', '5h', 12),
+              bucket('weekly', 'Weekly', 'weekly', 40),
+              bucket('monthly', 'Monthly', 'monthly', 55),
+            ],
+          },
+          { id: 'budgets', label: 'Budgets', buckets: [bucket('team', 'Team', 'other', 8)] },
+        ],
+      }),
+    ]);
+    await page.evaluate(() => window.guiChat!.releaseQuotas());
+    await expect(pill(page, 'OpenCode')).toHaveAttribute('data-quota', 'ok');
+    await pill(page, 'OpenCode').click();
+    const popover = page.locator('.quota-pop');
+    await expect(popover).toContainText('OpenCode Go');
+    await expect(popover).toContainText('Budgets');
+    await expect(popover).toContainText('Weekly');
   });
 });
 

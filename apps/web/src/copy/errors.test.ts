@@ -314,7 +314,7 @@ test('every Chat UI error code has its own copy', () => {
     'invalid_interaction_response',
     'interaction_not_found',
     'invalid_gui_setting',
-    'approval_mode_unavailable',
+    'option_unavailable',
     'plan_unsupported',
   ];
   const lines = codes.map((code) =>

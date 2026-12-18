@@ -124,7 +124,7 @@ function SidebarContent({
             {running ? copy.live : copy.ready}
           </span>
         </span>
-        {spawn.kind === 'subagent' && canStop ? (
+        {(spawn.kind === 'subagent' || spawn.kind === 'workflow') && canStop ? (
           <button type="button" className="shell-btn danger" disabled={stopping} onClick={stop}>
             <Square size={10} /> {copy.stop}
           </button>

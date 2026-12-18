@@ -1,4 +1,4 @@
-import type { ApprovalModeApplies, ToolCategoryWire } from '@isagi/shared/contracts';
+import type { ComposerOptionApplies, ToolCategoryWire } from '@isagi/shared/contracts';
 
 // Copy for the Chat UI (an agent pane's `gui` interface): its pane screens, transcript, composer
 // and footer controls, plus the error-code copy its actions map to. Working chrome stays plain and
@@ -247,6 +247,8 @@ export const noticeCopy = {
       ? `${harness} didn't take that approval mode.`
       : `${harness} didn't take that approval mode · running in ${runningIn}`,
   relaunched_bypass: (harness: string) => `${harness} relaunched to change its approval mode.`,
+  option_fallback: (harness: string) =>
+    `${harness} didn't offer a starting option you chose · using its default.`,
   set_model_failed: (harness: string) => `${harness} didn't switch models.`,
   set_effort_failed: (harness: string) => `${harness} didn't change its reasoning effort.`,
   AntigravityPromptRejected: (harness: string) => `${harness} couldn't run that message.`,
@@ -357,7 +359,15 @@ export const composerCopy = {
   },
 } as const;
 
-/** The footer: Model · Reasoning, Approval Mode and the Context Ring. */
+/** When a composer option takes effect, as a short tag; the picker header reuses it. */
+const applyTag = (applies: ComposerOptionApplies) =>
+  applies === 'now'
+    ? 'applies now'
+    : applies === 'next-turn'
+      ? 'next turn'
+      : 'relaunches when idle';
+
+/** The footer: Model · Reasoning, the harness's option pickers and the Context Ring. */
 export const composerControlsCopy = {
   model: {
     dialogLabel: 'Model and reasoning selector',
@@ -368,22 +378,16 @@ export const composerControlsCopy = {
     noModels: 'No models reported yet.',
     effortShortcutTitle: 'Shift+↑ / Shift+↓ in composer to cycle effort',
   },
+  /** An option picker's chrome; its title and option names are the harness's own words. */
   mode: {
-    title: 'Approval Mode',
-    applies: (name: string, applies: 'now' | 'next-turn') =>
-      `${name} · ${applies === 'now' ? 'applies now' : 'applies next turn'}`,
+    applies: (name: string, applies: ComposerOptionApplies) => `${name} · ${applyTag(applies)}`,
     defaultTag: 'default',
     pendingTag: 'pending',
-    applyTag: (applies: ApprovalModeApplies) =>
-      applies === 'now'
-        ? 'applies now'
-        : applies === 'next-turn'
-          ? 'next turn'
-          : 'relaunches when idle',
+    applyTag,
     unavailable: (reason: string | null) =>
       reason === null ? 'Unavailable' : `Unavailable · ${reason}`,
-    /** When a picked mode takes over, beside the pill while it is pending. */
-    whisper: (applies: ApprovalModeApplies, busy: boolean) =>
+    /** When a picked option takes over, beside the pill while it is pending. */
+    whisper: (applies: ComposerOptionApplies, busy: boolean) =>
       applies === 'relaunch' ? (busy ? 'after this turn · relaunch' : 'relaunching…') : 'next turn',
     /** When a `/plan` toggle takes over next turn, beside the mode pill while it is pending. */
     planWhisper: (nextPlan: boolean) => (nextPlan ? 'Plan next turn' : 'Plan off next turn'),
@@ -455,6 +459,17 @@ export const interactionShelfCopy = {
     secretMask: '••••••••••••',
     secretHint: 'Masked secret input · ',
     freeTextHint: 'Enter to save & continue · ←/→ tabs',
+    multilineHint: (mod: string) => `Enter for a new line · ${mod}↵ to save & continue`,
+    /** A lone question: no tabs, answering it submits. */
+    collapsedOne: 'Question',
+    directSubmit: 'Submit',
+    otherSingleDirect: 'Type something else… (Enter to submit)',
+    directTextHint: 'Enter to submit',
+    multilineDirectHint: (mod: string) => `Enter for a new line · ${mod}↵ to submit`,
+    directSingleHint: (count: number, custom: boolean) =>
+      `1–${count} answer${custom ? ` · ${count + 1} custom` : ''}`,
+    directMultiHint: (count: number) => `1–${count} toggle · Enter to submit`,
+    leftBlank: 'Optional, left blank —',
     saveAndContinue: 'Save & Continue →',
     continue: 'Continue →',
     multiHint: (count: number) => `1–${count} toggle · Enter/Continue when done`,
@@ -644,7 +659,7 @@ export const guiErrorCodeCopy = {
   invalid_interaction_response: { summary: "That answer doesn't fit the question asked." },
   interaction_not_found: { summary: 'That prompt was already answered or has gone.' },
   invalid_gui_setting: { summary: "That setting isn't one this agent offers." },
-  approval_mode_unavailable: { summary: "That approval mode isn't available for this agent." },
+  option_unavailable: { summary: "That option isn't available for this agent." },
   plan_unsupported: { summary: "This agent doesn't support Plan." },
   gui_rewind_refused: { summary: "Couldn't rewind this conversation." },
 } as const;

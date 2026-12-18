@@ -2,8 +2,10 @@
  * The interaction shelf's state machine, pure so the keyboard rules are tested without a DOM.
  *
  * A question's answer is the list the runtime takes for it (`answers[question.id]`): chosen option
- * ids, plus a custom answer as its own text. The tabs run `0..questions.length`, the last being
- * Submit. Keys never reach here while the shelf is collapsed or focus is in a text field; the shelf
+ * ids, plus a custom answer as its own text. The tabs run `0..questions.length` in declaration
+ * order, the last being Submit; a question hidden by its `visibleWhen` keeps its index but is
+ * skipped. An interaction with exactly one question has no tabs at all: it answers directly.
+ * Keys never reach here while the shelf is collapsed or focus is in a text field; the shelf
  * component checks that first.
  */
 import type { PendingInteractionWire } from '@isagi/shared/contracts';
@@ -21,26 +23,110 @@ export interface QuestionProgress {
 
 export const initialQuestionProgress: QuestionProgress = { tab: 0, answers: {} };
 
-export function isAnswered(values: readonly string[] | undefined): boolean {
+/**
+ * Whether one question shows (and asks for an answer): always without `visibleWhen`, else only
+ * while every condition holds against an earlier question's answer. A reference that is unknown,
+ * later, hidden itself or unanswered counts as unanswered: `eq` fails and `neq` holds. A
+ * multi-select reference equals `value` only when exactly that one option is chosen.
+ */
+export function isVisible(
+  question: QuestionItem,
+  questions: readonly QuestionItem[],
+  answers: Answers,
+): boolean {
+  const conditions = question.visibleWhen ?? [];
+  if (conditions.length === 0) return true;
+  const own = questions.indexOf(question);
+  const earlier = own === -1 ? questions : questions.slice(0, own);
+  return conditions.every((condition) => {
+    const at = earlier.findIndex((candidate) => candidate.id === condition.questionId);
+    const ref = at === -1 ? undefined : earlier[at];
+    const values =
+      ref !== undefined && isVisible(ref, earlier.slice(0, at + 1), answers)
+        ? (answers[ref.id] ?? [])
+        : [];
+    const equal =
+      ref !== undefined &&
+      values.length > 0 &&
+      (ref.multiSelect ? values.length === 1 : true) &&
+      values[0] === condition.value;
+    return condition.op === 'eq' ? equal : !equal;
+  });
+}
+
+/** The questions showing now, in declaration order. */
+export function visibleQuestions(
+  questions: readonly QuestionItem[],
+  answers: Answers,
+): readonly QuestionItem[] {
+  return questions.filter((question) => isVisible(question, questions, answers));
+}
+
+/**
+ * Whether a question has an answer, for its tab's check mark and tab progression. An optional
+ * free-text field counts a saved `""` as an answer; an untouched one is still unanswered (it just
+ * never blocks Submit, see `canSubmitQuestions`).
+ */
+export function isAnswered(question: QuestionItem, values: readonly string[] | undefined): boolean {
+  if (question.allowEmpty === true && question.options.length === 0) {
+    return values !== undefined && values.length > 0;
+  }
   return (values ?? []).some((value) => value.trim().length > 0);
 }
 
+/** Answered questions among the visible ones. */
 export function answeredCount(questions: readonly QuestionItem[], answers: Answers): number {
-  return questions.filter((question) => isAnswered(answers[question.id])).length;
+  return visibleQuestions(questions, answers).filter((question) =>
+    isAnswered(question, answers[question.id]),
+  ).length;
 }
 
-/** The next unanswered tab after `from`, else the first unanswered one, else Submit. */
+/** Submit is open when every visible required question is answered; hidden ones never count. */
+export function canSubmitQuestions(questions: readonly QuestionItem[], answers: Answers): boolean {
+  return visibleQuestions(questions, answers).every(
+    (question) => question.allowEmpty === true || isAnswered(question, answers[question.id]),
+  );
+}
+
+/** The next visible unanswered tab after `from`, else the first one, else Submit. */
 export function nextTab(
   questions: readonly QuestionItem[],
   answers: Answers,
   from: number,
 ): number {
-  const after = questions.findIndex(
-    (question, index) => index > from && !isAnswered(answers[question.id]),
-  );
+  const open = (question: QuestionItem) =>
+    isVisible(question, questions, answers) && !isAnswered(question, answers[question.id]);
+  const after = questions.findIndex((question, index) => index > from && open(question));
   if (after !== -1) return after;
-  const any = questions.findIndex((question) => !isAnswered(answers[question.id]));
+  const any = questions.findIndex(open);
   return any === -1 ? questions.length : any;
+}
+
+/** The visible tab one step left or right of `from` (Submit included), or `from` at either end. */
+export function adjacentTab(
+  questions: readonly QuestionItem[],
+  answers: Answers,
+  from: number,
+  step: -1 | 1,
+): number {
+  for (let tab = from + step; tab >= 0 && tab <= questions.length; tab += step) {
+    const question = questions[tab];
+    if (question === undefined || isVisible(question, questions, answers)) return tab;
+  }
+  return from;
+}
+
+/** Keeps the active tab on a showing question: a hidden one hands over to the next visible tab. */
+export function settleTab(
+  questions: readonly QuestionItem[],
+  progress: QuestionProgress,
+): QuestionProgress {
+  const question = questions[progress.tab];
+  if (question === undefined || isVisible(question, questions, progress.answers)) return progress;
+  const after = questions.findIndex(
+    (candidate, index) => index > progress.tab && isVisible(candidate, questions, progress.answers),
+  );
+  return { ...progress, tab: after === -1 ? questions.length : after };
 }
 
 /** The custom (write-in) answer among a question's values: the one that is no option's id. */
@@ -66,14 +152,18 @@ export function pickOption(
     const next = current.includes(option.id)
       ? current.filter((value) => value !== option.id)
       : [...current, option.id];
-    return { ...progress, answers: { ...progress.answers, [question.id]: next } };
+    return settleTab(questions, {
+      ...progress,
+      answers: { ...progress.answers, [question.id]: next },
+    });
   }
   return advanceWith(questions, progress, question, [option.id]);
 }
 
 /**
  * Saves typed text: the free-text answer of a 0-option question, or the write-in of a question that
- * allows one. A multi-select write-in adds to the choices and stays; any other moves on.
+ * allows one. A multi-select write-in adds to the choices and stays; any other moves on. An
+ * optional free-text field keeps the text exactly as typed, blank and newlines included.
  */
 export function saveText(
   questions: readonly QuestionItem[],
@@ -81,17 +171,21 @@ export function saveText(
   text: string,
 ): QuestionProgress {
   const question = questions[progress.tab];
+  if (question === undefined) return progress;
+  if (question.allowEmpty === true && question.options.length === 0) {
+    return advanceWith(questions, progress, question, [text]);
+  }
   const value = text.trim();
-  if (question === undefined || value === '') return progress;
+  if (value === '') return progress;
   if (question.options.length > 0 && !question.allowCustomAnswer) return progress;
   if (question.multiSelect && question.options.length > 0) {
     const current = progress.answers[question.id] ?? [];
     const previous = customValue(question, current);
     const kept = current.filter((entry) => entry !== previous);
-    return {
+    return settleTab(questions, {
       ...progress,
       answers: { ...progress.answers, [question.id]: [...kept, value] },
-    };
+    });
   }
   return advanceWith(questions, progress, question, [value]);
 }
@@ -117,11 +211,20 @@ export function reviewText(
   return (values ?? []).map((value) => labels.get(value) ?? value).join(', ');
 }
 
-/** The answers the runtime receives: only answered questions, blank values dropped. */
+/**
+ * The answers the runtime receives: visible questions only (a hidden one's answer stays in the
+ * shelf, never sent). An optional free-text field sends what was saved verbatim, `[""]` included;
+ * every other answer drops blank values, and a question left with none is omitted.
+ */
 export function submittedAnswers(questions: readonly QuestionItem[], answers: Answers): Answers {
   const out: Record<string, readonly string[]> = {};
-  for (const question of questions) {
-    const values = (answers[question.id] ?? []).filter((value) => value.trim().length > 0);
+  for (const question of visibleQuestions(questions, answers)) {
+    const saved = answers[question.id];
+    if (question.allowEmpty === true && question.options.length === 0) {
+      if (saved !== undefined && saved.length > 0) out[question.id] = saved;
+      continue;
+    }
+    const values = (saved ?? []).filter((value) => value.trim().length > 0);
     if (values.length > 0) out[question.id] = values;
   }
   return out;
@@ -131,6 +234,7 @@ export type ShelfKeyAction =
   | { readonly type: 'approve'; readonly optionId: string }
   | { readonly type: 'tab'; readonly tab: number }
   | { readonly type: 'pick'; readonly index: number }
+  | { readonly type: 'pickAndSubmit'; readonly index: number }
   | { readonly type: 'focusOther' }
   | { readonly type: 'submit' }
   | { readonly type: 'openPlan' }
@@ -140,6 +244,15 @@ export type ShelfKeyAction =
 /** Whether an action moves focus into a text field: the write-in, or the composer for feedback. */
 export function movesFocusToField(action: ShelfKeyAction): boolean {
   return action.type === 'focusOther' || action.type === 'requestChanges';
+}
+
+/**
+ * Whether a question interaction answers directly, without tabs or a Submit review: exactly one
+ * question in total. Counted over every question, never the visible ones, so a form with
+ * conditional fields keeps one layout while it is answered.
+ */
+export function isSingleQuestion(interaction: QuestionInteraction): boolean {
+  return interaction.questions.length === 1;
 }
 
 /** What a plain key does on the open, expanded shelf; `null` lets it through. */
@@ -162,21 +275,35 @@ export function shelfKeyAction(
     }
     case 'question': {
       const { questions } = interaction;
+      const { answers } = progress;
+      if (isSingleQuestion(interaction)) {
+        const question = questions[0];
+        if (question === undefined || question.options.length === 0) return null;
+        if (question.multiSelect && key === 'Enter') {
+          return canSubmitQuestions(questions, answers) ? { type: 'submit' } : null;
+        }
+        if (digit === null) return null;
+        if (digit <= question.options.length) {
+          return question.multiSelect
+            ? { type: 'pick', index: digit - 1 }
+            : { type: 'pickAndSubmit', index: digit - 1 };
+        }
+        return digit === question.options.length + 1 && question.allowCustomAnswer
+          ? { type: 'focusOther' }
+          : null;
+      }
       if (key === 'ArrowLeft' || key === 'ArrowRight') {
-        const tab = Math.min(
-          questions.length,
-          Math.max(0, progress.tab + (key === 'ArrowLeft' ? -1 : 1)),
-        );
+        const tab = adjacentTab(questions, answers, progress.tab, key === 'ArrowLeft' ? -1 : 1);
         return tab === progress.tab ? null : { type: 'tab', tab };
       }
       if (progress.tab === questions.length) {
-        return key === 'Enter' && answeredCount(questions, progress.answers) === questions.length
+        return key === 'Enter' && canSubmitQuestions(questions, answers)
           ? { type: 'submit' }
           : null;
       }
       const question = questions[progress.tab];
       if (question?.multiSelect === true && key === 'Enter') {
-        return { type: 'tab', tab: nextTab(questions, progress.answers, progress.tab) };
+        return { type: 'tab', tab: nextTab(questions, answers, progress.tab) };
       }
       if (question === undefined || question.options.length === 0 || digit === null) return null;
       if (digit <= question.options.length) return { type: 'pick', index: digit - 1 };

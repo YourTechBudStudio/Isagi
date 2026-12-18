@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type {
-  ApprovalModeId,
+  ComposerOptionGroupWire,
+  ComposerOptionId,
+  ComposerOptionKey,
   HarnessCapabilitiesWire,
   SessionContextUsageWire,
   SessionSettingsWire,
@@ -14,7 +16,8 @@ import { effortBars, effortScale } from './composer-logic.js';
 
 const RING_CIRCUMFERENCE = 43.98;
 
-export type FooterPopover = 'model' | 'mode' | 'context' | null;
+/** The open footer popover; an option picker's is keyed by its group. */
+export type FooterPopover = 'model' | 'context' | `option:${ComposerOptionKey}` | null;
 
 export interface ComposerControlsProps {
   readonly harnessName: string;
@@ -33,7 +36,7 @@ export interface ComposerControlsProps {
   readonly onPopoverDismissToComposer?: (() => void) | undefined;
   readonly onModel: (model: string) => void;
   readonly onEffort: (effort: string) => void;
-  readonly onApprovalMode: (mode: ApprovalModeId) => void;
+  readonly onOption: (key: ComposerOptionKey, id: ComposerOptionId) => void;
 }
 
 /** `high` → `High`; effort ids are the harness's own words. */
@@ -52,7 +55,8 @@ function useChangeCount(value: unknown): number {
 }
 
 /**
- * The deck footer: Model · Reasoning, Approval Mode and the Context Ring. Every list here is the
+ * The deck footer: Model · Reasoning, one picker per option group the harness declares (in its
+ * order, none when it declares none) and the Context Ring. Every list here is the
  * harness's own report (`capabilities`), never a table in the client; what is in force is
  * `settings`. A pick goes to the runtime, and the pills move when `SettingsChanged` says so, so a
  * refused pick never shows as taken.
@@ -100,14 +104,17 @@ export function ComposerControls(props: ComposerControlsProps) {
         onToggle={() => toggle('model')}
         onClose={closeToComposer}
       />
-      {props.capabilities.approvalModes.length > 0 ? (
-        <ModePicker
+      {props.capabilities.optionGroups.map((group, index) => (
+        <OptionPicker
+          key={group.key}
           {...props}
-          open={open === 'mode'}
-          onToggle={() => toggle('mode')}
+          group={group}
+          carriesPlan={index === 0 && props.capabilities.plan.supported}
+          open={open === `option:${group.key}`}
+          onToggle={() => toggle(`option:${group.key}`)}
           onClose={closeToComposer}
         />
-      ) : null}
+      ))}
       <ContextPill {...props} open={open === 'context'} onToggle={() => toggle('context')} />
     </div>
   );
@@ -277,40 +284,46 @@ function ModelPicker({
   );
 }
 
-function ModePicker({
+/**
+ * One harness-declared option group as a pill and popover: its title, option names and tones are
+ * the harness's. `carriesPlan` puts Plan's dimming and pending whisper on this pill (the first
+ * group, when the harness supports Plan).
+ */
+function OptionPicker({
   harnessName,
-  capabilities,
   settings,
   busy,
   disabled,
-  onApprovalMode,
+  onOption,
+  group,
+  carriesPlan,
   open,
   onToggle,
   onClose,
-}: PickerBaseProps & PopoverProps) {
+}: PickerBaseProps &
+  PopoverProps & { readonly group: ComposerOptionGroupWire; readonly carriesPlan: boolean }) {
   const copy = composerControlsCopy.mode;
-  const modes = capabilities.approvalModes;
-  const effective = settings.effectiveApprovalMode ?? settings.approvalMode;
-  const pending = settings.pendingApprovalMode;
+  const options = group.options;
+  const effective = settings.effectiveOptions[group.key] ?? settings.options[group.key] ?? null;
+  const pending = settings.pendingOptions[group.key] ?? null;
   const shownId = pending ?? effective;
   const shown =
-    modes.find((option) => option.id === shownId) ??
-    modes.find((option) => option.isHarnessDefault) ??
+    options.find((option) => option.id === shownId) ??
+    options.find((option) => option.isHarnessDefault) ??
     null;
   const pendingOption =
-    pending === null ? null : (modes.find((option) => option.id === pending) ?? null);
+    pending === null ? null : (options.find((option) => option.id === pending) ?? null);
   const pendingPlanChange =
-    settings.pendingPlan !== null && settings.pendingPlan !== settings.plan
+    carriesPlan && settings.pendingPlan !== null && settings.pendingPlan !== settings.plan
       ? settings.pendingPlan
       : null;
+  const planOn = carriesPlan && settings.plan;
   const whisperParts = [
     pendingOption === null ? null : copy.whisper(pendingOption.applies, busy),
     pendingPlanChange === null ? null : copy.planWhisper(pendingPlanChange),
   ].filter((part) => part !== null);
   const whisper = whisperParts.length > 0 ? whisperParts.join(' · ') : null;
-  const headerApplies = modes.every((option) => option.applies === 'next-turn')
-    ? 'next-turn'
-    : 'now';
+  const headerApplies = group.applies;
   const [opens, setOpens] = useState(0);
   const changes = useChangeCount(shownId);
   const pulse = opens + changes;
@@ -322,9 +335,10 @@ function ModePicker({
         className="ctrl-pill mode-pill"
         aria-expanded={open}
         disabled={disabled}
+        data-option-group={group.key}
         data-pending={pendingOption !== null ? 'true' : undefined}
-        data-plan={settings.plan ? 'true' : undefined}
-        title={settings.plan && shown ? copy.planDims(shown.label) : undefined}
+        data-plan={planOn ? 'true' : undefined}
+        title={planOn && shown ? copy.planDims(shown.label) : undefined}
         onClick={() => {
           if (!open) setOpens((count) => count + 1);
           onToggle();
@@ -350,9 +364,9 @@ function ModePicker({
       {open ? (
         <div className="ctrl-pop mode-pop open" role="menu">
           <div className="ctrl-pop-head mode-head">
-            {copy.title} <span>{copy.applies(harnessName, headerApplies)}</span>
+            {group.label} <span>{copy.applies(harnessName, headerApplies)}</span>
           </div>
-          {modes.map((option) => {
+          {options.map((option) => {
             const isPending = option.id === pending;
             return (
               <button
@@ -365,7 +379,7 @@ function ModePicker({
                 data-pending={isPending ? 'true' : undefined}
                 onClick={() => {
                   if (!option.available) return;
-                  if (option.id !== shownId) onApprovalMode(option.id);
+                  if (option.id !== shownId) onOption(group.key, option.id);
                   onClose();
                 }}
               >
