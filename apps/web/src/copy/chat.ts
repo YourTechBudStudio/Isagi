@@ -34,6 +34,13 @@ export const chatScreenCopy = {
     status: 'Stopped unexpectedly',
     /** A fault the runtime reported without a code of its own. */
     unknownCode: 'sdk_session_faulted',
+    /** Client failed to decode a frame from a live runtime stream (e.g. version skew). */
+    malformed: {
+      title: (name: string) => `Couldn't read ${name}'s stream`,
+      body: 'The runtime sent an update this pane could not decode, usually because the app and runtime are out of sync. Retry checks the stream again without stopping the agent — if it keeps happening, restart Isagi or switch to terminal.',
+      reconnect: 'Retry stream',
+      status: 'Stream unreadable',
+    },
   },
   voice: {
     title: "Fluidcast couldn't start",
@@ -525,7 +532,6 @@ export const activityCopy = {
     subagent: 'Sub-agent',
     workflow: 'Workflow',
     shell: 'Shell',
-    artifact: 'File',
   },
   status: {
     running: 'running',
@@ -551,7 +557,6 @@ export const activityCopy = {
       subagent: 'Sub-agents',
       workflow: 'Dynamic Workflow',
       shell: 'Background Shells',
-      artifact: 'Files & Artifacts',
     },
   },
   sidebar: {

@@ -102,12 +102,13 @@ function ScreenPrompt(props: GuiPaneScreenProps) {
       );
     case 'faulted': {
       const copy = chatScreenCopy.faulted;
+      const malformed = props.diagnostic?.code === 'gui_stream_malformed';
       return (
         <PanePrompt
           icon={TriangleAlert}
           iconClassName="text-error"
-          title={copy.title(harnessName)}
-          body={copy.body}
+          title={malformed ? copy.malformed.title(harnessName) : copy.title(harnessName)}
+          body={malformed ? copy.malformed.body : copy.body}
           diagnostic={{
             code: props.diagnostic?.code ?? copy.unknownCode,
             detail: props.diagnostic?.detail || null,
@@ -116,7 +117,7 @@ function ScreenPrompt(props: GuiPaneScreenProps) {
           actions={
             [
               {
-                label: copy.reconnect,
+                label: malformed ? copy.malformed.reconnect : copy.reconnect,
                 icon: RotateCw,
                 variant: 'secondary',
                 disabled: disabled || pending !== null,

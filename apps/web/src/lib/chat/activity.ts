@@ -12,7 +12,7 @@ type DynamicWorkflow = NonNullable<SpawnRecordWire['workflow']>;
 export type WorkflowAgent = DynamicWorkflow['agents'][number];
 
 /** The Overview's sections, in order. */
-const spawnGroupOrder: readonly SpawnKindWire[] = ['subagent', 'workflow', 'shell', 'artifact'];
+const spawnGroupOrder: readonly SpawnKindWire[] = ['subagent', 'workflow', 'shell'];
 
 /** Maximum items a section shows in one flat list before finished items tuck into `Finished`. */
 const OVERVIEW_FLAT_LIMIT = 5;

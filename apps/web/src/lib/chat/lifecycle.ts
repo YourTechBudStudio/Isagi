@@ -226,6 +226,11 @@ export function stepLifecycle(
         };
       }
       if (state.phase === 'faulted' && projection.executionState === 'live') {
+        if (state.code === 'gui_stream_malformed' && projection.executionId === state.executionId) {
+          // The same live execution already failed stream decode: wait for an explicit retry or
+          // a different executionId (e.g. after a runtime restart).
+          return stay(state);
+        }
         // Reconnected from elsewhere (another window, the CLI): pick the session up.
         return {
           state: { phase: 'connecting', executionId: projection.executionId },

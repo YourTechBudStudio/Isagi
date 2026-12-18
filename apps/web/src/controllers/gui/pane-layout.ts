@@ -19,7 +19,7 @@ const splitResizerWidth = 5;
 /**
  * At or below this pane width the right sidebar opens as an overlay sheet over a scrim instead of
  * pushing the chat column inline (`440px` default sidebar + `5px` resizer + `460px` chat = `905px`).
- * Keeps split-screen panes usable when inspecting a sub-agent, background shell, workflow, or artifact.
+ * Keeps split-screen panes usable when inspecting a sub-agent, background shell, or workflow.
  */
 export const sidebarOverlayWidth =
   sidebarWidthRange.initial + splitResizerWidth + minInlineChatWidth;

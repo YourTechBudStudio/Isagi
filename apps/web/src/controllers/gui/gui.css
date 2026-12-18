@@ -5440,13 +5440,6 @@
 .gui-pane .side-prompt-toggle:hover {
   color: var(--color-fg);
 }
-.gui-pane .side-artifact-path {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--color-fg-subtle);
-  padding-bottom: 8px;
-  overflow-wrap: anywhere;
-}
 .gui-pane .plan-toc-files {
   margin-top: 14px;
 }

@@ -58,7 +58,7 @@ const child = (
   spawnStepIndex: 2,
   parentConversationId: root,
   parentToolCallId: null,
-  finished: true,
+  status: 'completed',
   ...fields,
 });
 
@@ -462,19 +462,19 @@ test('replayToSpawns: subagent spawns reflect brain/ status and resolved model/e
     subagents: [
       child(childA, {
         parentToolCallId: 'call_run',
-        finished: false,
+        status: 'running',
         steps: [],
       }),
       child(childB, {
         parentToolCallId: 'call_done',
-        finished: true,
+        status: 'completed',
         steps: [planner(1, { model: 'gemini-3.5-flash-lite', content: 'ok' })],
       }),
       child(grandchild, {
         parentConversationId: root,
         parentToolCallId: 'call_killed',
         state: 'SUBAGENT_STATE_KILLED',
-        finished: true,
+        status: 'stopped',
         steps: [planner(1, { model: 'gemini-4-neon-medium', content: 'partial' })],
       }),
     ],
@@ -773,5 +773,47 @@ test('replayToSpawns: repeated command does not mis-associate an earlier fast ca
   assert.deepEqual(
     fallbackSpawns.map((s) => ({ id: s.id, status: s.status, startedAt: s.startedAt })),
     [{ id: 'cmd_second_bg', status: 'failed', startedAt: 55 }],
+  );
+});
+
+test('replayToSpawns: dormant or stop-notice subagents restore as stopped, never running', () => {
+  const updates: AcpSessionUpdate[] = [
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_dormant',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawInput: { TypeName: 'research', Role: 'Dormant' },
+    }),
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_notice',
+      name: 'invoke_subagent',
+      status: 'completed',
+      rawInput: { TypeName: 'research', Role: 'NoticeStopped' },
+    }),
+  ];
+  const spawns = replayToSpawns(updates, 99, {
+    rootSessionId: root,
+    dormantSubagents: new Map([[childA, -1]]),
+    subagents: [
+      child(childA, {
+        parentToolCallId: 'call_dormant',
+        status: 'running',
+        steps: [],
+      }),
+      child(childB, {
+        parentToolCallId: 'call_notice',
+        status: 'stopped',
+        steps: [],
+      }),
+    ],
+  });
+  assert.deepEqual(
+    spawns.map((s) => ({ id: s.id, status: s.status, endedAt: s.endedAt })),
+    [
+      { id: 'call_dormant', status: 'stopped', endedAt: 99 },
+      { id: 'call_notice', status: 'stopped', endedAt: 99 },
+    ],
   );
 });

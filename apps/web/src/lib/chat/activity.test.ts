@@ -81,15 +81,11 @@ const workflow = (agents: readonly WorkflowAgent[]): NonNullable<SpawnRecordWire
 });
 
 describe('spawnGroups', () => {
-  test('keeps the four sections in order and drops empty ones', () => {
-    const groups = spawnGroups([
-      spawn('s', 'shell'),
-      spawn('a', 'subagent'),
-      spawn('f', 'artifact'),
-    ]);
+  test('keeps the three sections in order and drops empty ones', () => {
+    const groups = spawnGroups([spawn('s', 'shell'), spawn('a', 'subagent')]);
     assert.deepEqual(
       groups.map((group) => group.kind),
-      ['subagent', 'shell', 'artifact'],
+      ['subagent', 'shell'],
     );
   });
 

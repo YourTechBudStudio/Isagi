@@ -219,20 +219,6 @@ const shell: SpawnRecordWire = {
   canStop: true,
   outputTail: 'vite v7 ready in 312 ms\n➜ Local: http://127.0.0.1:5173/\n',
 };
-const artifact: SpawnRecordWire = {
-  id: 'artifact:docs/HANDOFF.md',
-  kind: 'artifact',
-  title: 'HANDOFF.md',
-  subtitle: 'docs/HANDOFF.md',
-  status: 'completed',
-  parentToolUseId: null,
-  startedAt: T0,
-  endedAt: T0,
-  canReply: false,
-  canStop: false,
-  artifactPath: 'docs/HANDOFF.md',
-  outputTail: '# Controller handoff\n\nKeep the SDK session alive across swaps.',
-};
 
 const workflowAgent = (
   index: number,
@@ -422,7 +408,7 @@ export function scenarioEvents(
       const spawns =
         name === 'agyWorkflow'
           ? [workflowSpawn(harness)]
-          : [subagent, shell, artifact, workflowSpawn(harness)];
+          : [subagent, shell, workflowSpawn(harness)];
       return [
         { _tag: 'Entry', entry: prompt('Verify the handoff in parallel.', 'p-2') },
         ...spawns.flatMap((spawn): LiveSdkEventWire[] => [

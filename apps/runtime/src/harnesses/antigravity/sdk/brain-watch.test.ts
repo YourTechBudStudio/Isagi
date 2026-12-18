@@ -32,7 +32,7 @@ const childB = '033557b9-a12b-4779-a4ce-65ebaa9fe8ea';
 const grandchild = 'cb1db909-0000-4000-8000-000000000001';
 const killed = 'fe5185c2-0000-4000-8000-000000000002';
 
-test('subagents: linked to the spawning call, finished on report-back or kill, nested, cycles and junk skipped', () =>
+test('subagents: linked to the spawning call, status on report-back or kill, nested, cycles and junk skipped', () =>
   withHome(async (home) => {
     spawned(home, root, childA, 'call_A');
     spawned(home, root, childB, 'call_B');
@@ -62,24 +62,24 @@ test('subagents: linked to the spawning call, finished on report-back or kill, n
       id: entry.conversationId,
       parent: entry.parentConversationId,
       call: entry.parentToolCallId,
-      finished: entry.finished,
+      status: entry.status,
       steps: entry.steps.length,
     }));
     assert.deepEqual(
       summary.sort((left, right) => left.id.localeCompare(right.id)),
       [
-        { id: childB, parent: root, call: 'call_B', finished: false, steps: 0 },
-        { id: childA, parent: root, call: 'call_A', finished: true, steps: 2 },
-        { id: grandchild, parent: childA, call: 'call_G', finished: false, steps: 0 },
-        { id: killed, parent: root, call: null, finished: true, steps: 0 },
+        { id: childB, parent: root, call: 'call_B', status: 'running', steps: 0 },
+        { id: childA, parent: root, call: 'call_A', status: 'completed', steps: 2 },
+        { id: grandchild, parent: childA, call: 'call_G', status: 'running', steps: 0 },
+        { id: killed, parent: root, call: null, status: 'stopped', steps: 0 },
       ].sort((left, right) => left.id.localeCompare(right.id)),
     );
     assert.equal(found.find((entry) => entry.conversationId === childA)?.role, 'Role 2182');
     // The states alone: the same subagents, without their transcripts.
     const states = await Effect.runPromise(readAntigravitySubagentStates(root, { home }));
     assert.deepEqual(
-      states.map((entry) => [entry.conversationId, entry.finished]),
-      found.map((entry) => [entry.conversationId, entry.finished]),
+      states.map((entry) => [entry.conversationId, entry.status]),
+      found.map((entry) => [entry.conversationId, entry.status]),
     );
     assert.ok(states.every((entry) => !('steps' in entry)));
   }));
@@ -316,7 +316,7 @@ test('subagentStepCursor: a subagent with no steps has no cursor', () => {
     spawnStepIndex: null,
     parentConversationId: root,
     parentToolCallId: null,
-    finished: false,
+    status: 'running' as const,
   };
   assert.deepEqual(
     [
@@ -370,25 +370,25 @@ test('subagents: follow-up send_message wakes a finished child back to finished=
       timestamp: '2026-12-04T05:36:46.000Z',
       toolCall: { id: 'call_A', name: 'invoke_subagent' },
     });
-    assert.equal((await readChild())?.finished, false, 'just spawned');
+    assert.equal((await readChild())?.status, 'running', 'just spawned');
 
-    // Child sends two replies in turn 1 -> finished.
+    // Child sends two replies in turn 1 -> completed.
     message(home, { inbox: root, sender: childA, timestamp: '2026-12-04T05:36:50.000Z' });
     message(home, { inbox: root, sender: childA, timestamp: '2026-12-04T05:36:52.000Z' });
-    assert.equal((await readChild())?.finished, true, 'replied in turn 1');
+    assert.equal((await readChild())?.status, 'completed', 'replied in turn 1');
 
-    // Parent wakes child with a follow-up send_message -> unfinished again even though total replies >= total dispatches.
+    // Parent wakes child with a follow-up send_message -> running again even though total replies >= total dispatches.
     message(home, {
       inbox: childA,
       sender: root,
       timestamp: '2026-12-04T05:37:00.000Z',
       toolCall: { id: 'call_wake', name: 'send_message' },
     });
-    assert.equal((await readChild())?.finished, false, 'woken by follow-up send_message');
+    assert.equal((await readChild())?.status, 'running', 'woken by follow-up send_message');
 
-    // Child replies to the follow-up -> finished again.
+    // Child replies to the follow-up -> completed again.
     message(home, { inbox: root, sender: childA, timestamp: '2026-12-04T05:37:05.000Z' });
-    assert.equal((await readChild())?.finished, true, 'replied to follow-up');
+    assert.equal((await readChild())?.status, 'completed', 'replied to follow-up');
   }));
 
 test('watch: root SYSTEM_MESSAGE background task completions emit BackgroundTasksCompleted', () =>
@@ -535,4 +535,87 @@ test('readBackgroundTaskRecords: pairs GENERIC handoff with its run_command ordi
         commandIndex: 1,
       },
     ]);
+  }));
+
+test('captured native system stop notices mark unfinished subagents stopped, allow post-notice revival, and emit BackgroundTasksStopped in step order', () =>
+  withHome(async (home) => {
+    // Captured native agy brain shapes (sanitized conversation IDs):
+    // 1. messages/<id>.json with sender="system", priority="MESSAGE_PRIORITY_LOW", hideFromUser=true
+    // 2. logs/transcript_full.jsonl SYSTEM_MESSAGE wrapping [Message] ... content=[Notice] All your subagents...
+    writeJson(join(agyBrainPaths(root, home).subagents, `${childA}.json`), {
+      conversationId: childA,
+      subagentDescriptor: { typeName: 'research', role: 'Investigator' },
+      state: 'SUBAGENT_STATE_ALIVE',
+      spawnStepIndex: 1,
+    });
+    writeJson(join(agyBrainPaths(childA, home).messages, 'm-dispatch-1.json'), {
+      id: 'm-dispatch-1',
+      sender: root,
+      recipient: childA,
+      timestamp: '2026-12-17T17:00:00.000000Z',
+      sourceMetadata: { tool: { toolCall: { id: 'call_A', name: 'invoke_subagent' } } },
+    });
+    writeJson(join(agyBrainPaths(root, home).messages, 'm-stop-restart.json'), {
+      id: 'm-stop-restart',
+      recipient: root,
+      sender: 'system',
+      priority: 'MESSAGE_PRIORITY_LOW',
+      timestamp: '2026-12-17T17:07:35.302437Z',
+      hideFromUser: true,
+      content:
+        '[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.',
+    });
+
+    const stopped = await Effect.runPromise(readAntigravitySubagents(root, { home }));
+    assert.equal(stopped.length, 1);
+    assert.equal(stopped[0]?.status, 'stopped');
+
+    // A later parent dispatch after the stop notice revives the subagent.
+    writeJson(join(agyBrainPaths(childA, home).messages, 'm-dispatch-2.json'), {
+      id: 'm-dispatch-2',
+      sender: root,
+      recipient: childA,
+      timestamp: '2026-12-17T17:10:00.000000Z',
+      sourceMetadata: { tool: { toolCall: { id: 'call_A2', name: 'send_message' } } },
+    });
+    const revived = await Effect.runPromise(readAntigravitySubagents(root, { home }));
+    assert.equal(revived[0]?.status, 'running');
+
+    // A live root SYSTEM_MESSAGE stop notice at step 5 followed by a new background task at step 7
+    // in the same poll emits BackgroundTasksStopped BEFORE BackgroundTasksStarted.
+    const taskAfter = `${root}/task-after-stop`;
+    steps(home, root, [
+      {
+        step_index: 5,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        created_at: '2026-12-17T17:14:17Z',
+        content:
+          'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T17:13:22Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to user force cancellation. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>',
+      },
+      {
+        step_index: 7,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'RUNNING',
+        created_at: '2026-12-17T17:14:20Z',
+        content: [
+          `Tool is running as a background task with task id: ${taskAfter}`,
+          'Task Description: pnpm check',
+          'Log output:',
+          'running...',
+        ].join('\n'),
+      },
+    ]);
+    const events = await Effect.runPromise(
+      watchAntigravityBrain(root, { home, pollIntervalMs: 10 }).pipe(
+        Stream.takeUntil((ev) => ev._tag === 'BackgroundTasksStarted'),
+        Stream.runCollect,
+      ),
+    );
+    const bgTags = events
+      .filter((ev) => ev._tag === 'BackgroundTasksStopped' || ev._tag === 'BackgroundTasksStarted')
+      .map((ev) => ev._tag);
+    assert.deepEqual(bgTags, ['BackgroundTasksStopped', 'BackgroundTasksStarted']);
   }));

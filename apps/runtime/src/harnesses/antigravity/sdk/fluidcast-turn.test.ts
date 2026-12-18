@@ -73,7 +73,7 @@ const subagent = (fields: Partial<AgySubagent> = {}): AgySubagent => ({
   spawnStepIndex: 2,
   parentConversationId: root,
   parentToolCallId: 'call_A',
-  finished: false,
+  status: 'running',
   ...fields,
 });
 const subagents = (list: readonly AgySubagent[]): TurnInput => ({
@@ -81,7 +81,7 @@ const subagents = (list: readonly AgySubagent[]): TurnInput => ({
   event: {
     _tag: 'Subagents',
     subagents: list,
-    active: list.filter((item) => !item.finished).length,
+    active: list.filter((item) => item.status === 'running').length,
   },
 });
 
@@ -411,7 +411,7 @@ test('subagents: nested live under their call, counted while unfinished, settlin
     say('Waiting for the child.'),
     answered(),
     checked(1),
-    subagents([subagent({ finished: true })]),
+    subagents([subagent({ status: 'completed' })]),
     elapsed(1),
   ]);
   assert.deepEqual(described, [
@@ -435,14 +435,14 @@ test('an unplaced subagent gets one status line: a grandchild under its parent s
   const lone = 'eeeeeeee-0000-4000-8000-000000000005';
   const { described } = drive([
     subagents([
-      subagent({ finished: true }),
+      subagent({ status: 'completed' }),
       subagent({
         conversationId: grandchild,
         parentConversationId: childA,
         parentToolCallId: 'call_G',
-        finished: true,
+        status: 'completed',
       }),
-      subagent({ conversationId: lone, parentToolCallId: null, finished: true }),
+      subagent({ conversationId: lone, parentToolCallId: null, status: 'completed' }),
     ]),
     subagents([subagent()]),
   ]);
@@ -501,7 +501,7 @@ test('a subagent the watcher has not reported yet holds the settle until it is r
     checked(1),
     elapsed(1, false, [childA]),
     subagents([subagent()]),
-    subagents([subagent({ finished: true })]),
+    subagents([subagent({ status: 'completed' })]),
     elapsed(2),
   ]);
   assert.deepEqual(described, [
@@ -606,7 +606,7 @@ test('resume: already-announced unplaced subagents do not re-emit status and lat
     announced: new Set([childA]),
     settled: true,
   });
-  const unplaced = subagent({ parentToolCallId: null, finished: true });
+  const unplaced = subagent({ parentToolCallId: null, status: 'completed' });
   const polled = drive([subagents([unplaced])], resumed);
   assert.deepEqual(polled.described, []);
 
@@ -616,7 +616,7 @@ test('resume: already-announced unplaced subagents do not re-emit status and lat
         _tag: 'Brain',
         event: {
           _tag: 'SubagentSteps',
-          subagent: subagent({ finished: true }),
+          subagent: subagent({ status: 'completed' }),
           steps: [plannerStep],
           rebased: false,
         },
@@ -663,7 +663,7 @@ test('resume: seeded childSteps pairs a late GENERIC result with a tool call lef
         _tag: 'Brain',
         event: {
           _tag: 'SubagentSteps',
-          subagent: subagent({ finished: true }),
+          subagent: subagent({ status: 'completed' }),
           steps: [genericStep],
           rebased: false,
         },
@@ -697,12 +697,12 @@ test('resume: settled: true with dormant subagents and staleWake settles late st
   });
   const afterPoll = drive(
     [
-      subagents([subagent({ finished: false })]),
+      subagents([subagent({ status: 'running' })]),
       {
         _tag: 'Brain',
         event: {
           _tag: 'SubagentSteps',
-          subagent: subagent({ finished: false }),
+          subagent: subagent({ status: 'running' }),
           steps: [plannerStep],
           rebased: false,
         },
@@ -820,23 +820,23 @@ test('async invoke_subagent stays running after ACP completed, enriches model/ef
       // ACP completes invoke_subagent immediately when the async subagent launches: must NOT settle the spawn.
       callDone('call_A', { rawOutput: { conversationId: childA } }),
       // Brain watcher sees it still running.
-      subagents([subagent({ finished: false })]),
+      subagents([subagent({ status: 'running' })]),
       // Child writes a PLANNER_RESPONSE with authoritative model+effort.
       {
         _tag: 'Brain',
         event: {
           _tag: 'SubagentSteps',
-          subagent: subagent({ finished: false }),
+          subagent: subagent({ status: 'running' }),
           steps: [childStepWithModel],
           rebased: false,
         },
       },
       // Brain watcher reports child finished.
-      subagents([subagent({ finished: true })]),
+      subagents([subagent({ status: 'completed' })]),
       // Parent wakes child with follow-up send_message -> transitions back to running.
-      subagents([subagent({ finished: false })]),
+      subagents([subagent({ status: 'running' })]),
       // Child killed -> transitions to stopped.
-      subagents([subagent({ state: 'SUBAGENT_STATE_KILLED', finished: true })]),
+      subagents([subagent({ state: 'SUBAGENT_STATE_KILLED', status: 'stopped' })]),
     ],
     initial,
   );
@@ -977,7 +977,7 @@ test('mid-turn auto-backgrounded run_command promotes on reply progression, bind
   assert.equal(tailUpsert?.spawn.outputTail, 'Running workspace checks...');
 
   // Also add an active subagent to verify combined byKind breakdown.
-  const withSubagent = drive([subagents([subagent({ finished: false })])], bound.state);
+  const withSubagent = drive([subagents([subagent({ status: 'running' })])], bound.state);
   const combinedBg = withSubagent.outputs.find(
     (ev): ev is Extract<TurnOutput, { _tag: 'BackgroundTasks' }> => ev._tag === 'BackgroundTasks',
   );
@@ -1024,7 +1024,10 @@ test('mid-turn auto-backgrounded run_command promotes on reply progression, bind
   assert.equal(completed.state.done.has('cmd_mid'), true);
 
   // When the subagent also finishes and grace elapses, the worker settles cleanly (not stuck for 30m).
-  const settled = drive([subagents([subagent({ finished: true })]), elapsed(1)], completed.state);
+  const settled = drive(
+    [subagents([subagent({ status: 'completed' })]), elapsed(1)],
+    completed.state,
+  );
   assert.ok(settled.outputs.some((ev) => ev._tag === 'Settled'));
 });
 
@@ -1211,5 +1214,112 @@ test('thought chunk over an open foreground command recovers cleanly when the co
     .map((ev) => ev.count);
   assert.deepEqual(bgCounts, [1, 0]);
   assert.equal(state.backgroundCalls.size, 0);
+  assert.ok(outputs.some((ev) => ev._tag === 'Settled'));
+});
+
+test('dormant subagent stays stopped on brain poll and flips back to running only when it writes a newer step', () => {
+  const initial = initialTurnState({
+    rootSessionId: root,
+    settled: true,
+    dormantSubagents: new Map([[childA, 2]]),
+    initialSpawns: [
+      {
+        id: 'call_A',
+        kind: 'subagent',
+        title: 'Research',
+        subtitle: 'research',
+        status: 'stopped',
+        parentToolUseId: null,
+        startedAt: 10,
+        endedAt: 20,
+        canReply: false,
+        canStop: false,
+        entries: [],
+      },
+    ],
+  });
+  const dormantSub = subagent({ conversationId: childA, status: 'running' });
+  const [afterPoll, pollOutputs] = step(initial, subagents([dormantSub]), 30);
+  assert.equal(afterPoll.subagentSpawns.get('call_A')?.status, 'stopped');
+  assert.equal(
+    pollOutputs.some((ev) => ev._tag === 'SpawnUpserted'),
+    false,
+  );
+
+  // Newer step (> dormant cursor 2) revives the dormant subagent back to running.
+  const [afterStep, stepOutputs] = step(
+    afterPoll,
+    {
+      _tag: 'Brain',
+      event: {
+        _tag: 'SubagentSteps',
+        subagent: dormantSub,
+        steps: [
+          {
+            stepIndex: 3,
+            type: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            source: 'MODEL',
+            createdAt: 40,
+            content: 'working again',
+            thinking: null,
+            error: null,
+            model: null,
+            toolCalls: [],
+            truncatedFields: [],
+          },
+        ],
+        rebased: false,
+      },
+    },
+    40,
+  );
+  assert.equal(afterStep.dormantSubagents.has(childA), false);
+  assert.equal(afterStep.subagentSpawns.get('call_A')?.status, 'running');
+  assert.ok(
+    stepOutputs.some(
+      (ev) =>
+        ev._tag === 'SpawnUpserted' && ev.spawn.id === 'call_A' && ev.spawn.status === 'running',
+    ),
+  );
+});
+
+test('BackgroundTasksStopped settles active background command spawns to stopped and lets the turn settle', () => {
+  const { state, outputs } = drive([
+    sent('Run long build'),
+    call('cmd_bg', {
+      name: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm build', toolSummary: 'Build' },
+    }),
+    {
+      _tag: 'Brain',
+      event: {
+        _tag: 'BackgroundTasksStarted',
+        tasks: [
+          {
+            taskId: 'task-1',
+            createdAt: 100,
+            description: 'pnpm build',
+            outputTail: 'building...',
+            commandIndex: null,
+          },
+        ],
+      },
+    },
+    answered(),
+    checked(1),
+    { _tag: 'Brain', event: { _tag: 'BackgroundTasksStopped' } },
+    elapsed(1),
+  ]);
+  assert.equal(state.backgroundCalls.size, 0);
+  assert.equal(state.backgroundTaskIds.size, 0);
+  const spawnStatuses = outputs
+    .filter(
+      (ev): ev is Extract<TurnOutput, { _tag: 'SpawnUpserted' }> =>
+        ev._tag === 'SpawnUpserted' && ev.spawn.id === 'cmd_bg',
+    )
+    .map((ev) => ev.spawn.status);
+  assert.deepEqual(spawnStatuses, ['running', 'stopped']);
   assert.ok(outputs.some((ev) => ev._tag === 'Settled'));
 });

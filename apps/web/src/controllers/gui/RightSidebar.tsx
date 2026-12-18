@@ -12,7 +12,6 @@ import {
   threadItems,
   type TranscriptItem,
 } from '../../lib/chat/transcript.js';
-import { Markdown } from './Markdown.js';
 import type { SidebarResizeHandlers } from './sidebar-resize.js';
 import { spawnMetaLine, spawnStatusDotClass } from './spawn-presentation.js';
 import { useThreadActivity } from './thread-activity.js';
@@ -39,10 +38,10 @@ export interface RightSidebarProps {
 }
 
 /**
- * The pane's right sidebar for one spawn: a sub-agent's live thread, a background shell's log, a
- * markdown artifact, or a dynamic workflow. Inline and resizable while the pane is wide; a sheet
- * over a scrim when the pane is too small for a side-by-side split (the pane's `data-side-overlay`
- * styles decide which). Reply and Stop exist only where the harness says it can do them.
+ * The pane's right sidebar for one spawn: a sub-agent's live thread, a background shell's log, or
+ * a dynamic workflow. Inline and resizable while the pane is wide; a sheet over a scrim when the
+ * pane is too small for a side-by-side split (the pane's `data-side-overlay` styles decide which).
+ * Reply and Stop exist only where the harness says it can do them.
  */
 export function RightSidebar(props: RightSidebarProps) {
   const { spawn, width, resize, onClose } = props;
@@ -156,13 +155,6 @@ function SidebarContent({
             stopping={stopping}
             onStop={canStop ? stop : null}
           />
-        ) : spawn.kind === 'artifact' ? (
-          <div className="side-artifact">
-            {spawn.artifactPath !== undefined ? (
-              <div className="side-artifact-path">{spawn.artifactPath}</div>
-            ) : null}
-            <Markdown source={spawn.outputTail ?? ''} />
-          </div>
         ) : spawn.workflow !== undefined ? (
           <WorkflowVisualizer
             spawn={spawn}

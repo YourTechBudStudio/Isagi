@@ -17,10 +17,10 @@ import {
 } from '../../drivers/sdk/index.js';
 import { splitAgyModelEffort, unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
-import {
-  subagentKilledState,
-  type AgyBackgroundTaskRecords,
-  type AgyStartedBackgroundTask,
+import type {
+  AgyBackgroundTaskRecords,
+  AgyStartedBackgroundTask,
+  AgySubagentNativeStatus,
 } from './brain-records.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 
@@ -745,8 +745,22 @@ function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
 export interface ReplaySpawnsOptions {
   readonly rootSessionId?: string | undefined;
   readonly subagents?: readonly AgySubagentWithSteps[] | undefined;
+  readonly dormantSubagents?: ReadonlyMap<string, number> | undefined;
   readonly parentSettings?: ParentModelSettings | undefined;
   readonly backgroundTasks?: AgyBackgroundTaskRecords | undefined;
+}
+
+/**
+ * Single session-level status projection for an Antigravity subagent spawn. Shared by attach
+ * replay (`replayToSpawns`) and live brain polls (`subagentsChanged`) so `SpawnRecord.status` and
+ * `backgroundTasks` never disagree on stopped or dormant subagents.
+ */
+export function subagentSpawnStatus(
+  status: AgySubagentNativeStatus,
+  options?: { readonly dormant?: boolean | undefined },
+): Exclude<SpawnRecord['status'], 'failed'> {
+  if (status === 'running') return options?.dormant === true ? 'stopped' : 'running';
+  return status;
 }
 
 /**
@@ -819,11 +833,9 @@ export function replayToSpawns(
         call.status === 'failed'
           ? 'failed'
           : sub !== undefined
-            ? sub.state === subagentKilledState
-              ? 'stopped'
-              : sub.finished
-                ? 'completed'
-                : 'running'
+            ? subagentSpawnStatus(sub.status, {
+                dormant: options?.dormantSubagents?.has(sub.conversationId) === true,
+              })
             : options?.subagents === undefined
               ? call.status === 'completed'
                 ? 'running'

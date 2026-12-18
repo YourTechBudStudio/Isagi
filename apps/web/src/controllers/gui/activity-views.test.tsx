@@ -101,7 +101,7 @@ describe('RightSidebar', () => {
     assert.doesNotMatch(done, /Stop/);
   });
 
-  test('a shell without stop says so; an artifact renders its markdown', () => {
+  test('a shell without stop says so', () => {
     const shell = renderSidebar({
       spawn: spawn({
         kind: 'shell',
@@ -115,17 +115,6 @@ describe('RightSidebar', () => {
     assert.match(shell, /pnpm dev/);
     assert.match(shell, /watching…/);
     assert.match(shell, /no stop/);
-    const artifact = renderSidebar({
-      spawn: spawn({
-        kind: 'artifact',
-        id: 'artifact:PLAN.md',
-        status: 'completed',
-        artifactPath: 'docs/PLAN.md',
-        outputTail: '# Handoff\n\n- one',
-      }),
-    });
-    assert.match(artifact, /<h1>Handoff<\/h1>/);
-    assert.match(artifact, /docs\/PLAN.md/);
   });
 
   test('a shell with no output still shows its command and an empty-output notice', () => {
@@ -471,7 +460,6 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
             workflow: workflow(['script']),
           }),
           spawn({ id: 'sh-1', kind: 'shell', title: 'Dev server' }),
-          spawn({ id: 'art-1', kind: 'artifact', title: 'Plan', status: 'completed' }),
         ]}
         models={models}
         activeId={null}
@@ -479,8 +467,8 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
         onOpenSpawn={() => undefined}
       />,
     );
-    assert.equal(allGroupsOpen.match(/class="ov-group" data-open="true"/g)?.length, 4);
-    assert.equal(allGroupsOpen.match(/class="ov-sec" aria-expanded="true"/g)?.length, 4);
+    assert.equal(allGroupsOpen.match(/class="ov-group" data-open="true"/g)?.length, 3);
+    assert.equal(allGroupsOpen.match(/class="ov-sec" aria-expanded="true"/g)?.length, 3);
     assert.doesNotMatch(allGroupsOpen, /data-open="false"|aria-expanded="false"|tabindex="-1"/);
 
     const recentOverview = renderToStaticMarkup(

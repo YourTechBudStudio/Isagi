@@ -70,6 +70,7 @@ import {
   readParentErrorAfterStep,
   subagentStepCursor,
   watchAntigravityBrain,
+  type AgySubagent,
 } from './brain-watch.js';
 import {
   childStepsToEntries,
@@ -113,6 +114,19 @@ export {
   mapAgyElicitationRequest,
   mapAgyPermissionRequest,
 } from './interactions.js';
+
+const dormantSubagentCursors = (
+  subagents: readonly AgySubagent[],
+  cursor: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> => {
+  const dormant = new Map<string, number>();
+  for (const sub of subagents) {
+    if (sub.status === 'running') {
+      dormant.set(sub.conversationId, cursor.get(sub.conversationId) ?? -1);
+    }
+  }
+  return dormant;
+};
 
 /** Private options for constructing an Antigravity `LiveSdkSessionSource` (never in `harnesses/contract.ts`). */
 export interface AntigravityWorkerOptions {
@@ -251,7 +265,6 @@ export const antigravityWorkerSource = (
           const subagentCursor = subagentStepCursor(subagents);
           const childStepsMap = new Map<string, ChildStepsState>();
           const subagentModels = new Map<string, string>();
-          const dormant = new Map<string, number>();
           for (const sub of subagents) {
             // Only the pending-call state (`waiting`) is kept; entries are discarded, so the anchor is unused.
             const [childState] = childStepsToEntries(initialChildSteps, sub.steps, {
@@ -263,10 +276,8 @@ export const antigravityWorkerSource = (
             if (transcriptModel !== null) {
               subagentModels.set(sub.conversationId, transcriptModel);
             }
-            if (!sub.finished) {
-              dormant.set(sub.conversationId, subagentCursor.get(sub.conversationId) ?? -1);
-            }
           }
+          const dormant = dormantSubagentCursors(subagents, subagentCursor);
           const loadedConfig = loaded.session.configOptions
             ? extractAgyConfigCapabilities(loaded.session.configOptions)
             : null;
@@ -281,6 +292,7 @@ export const antigravityWorkerSource = (
             spawns: replayToSpawns(loaded.replay, Date.now(), {
               rootSessionId: options.sessionId!,
               subagents,
+              dormantSubagents: dormant,
               parentSettings: attachParentSettings,
               backgroundTasks,
             }),
@@ -1370,14 +1382,14 @@ export const antigravityWorkerSource = (
             Effect.gen(function* () {
               yield* FiberHandle.clear(graceHandle);
               yield* FiberHandle.clear(silenceHandle);
-              trackerState = initialTurnState({
-                rootSessionId: nextSessionId ?? '',
-                timing,
-                initialSpawns: nextSpawns,
-                parentSettings: { model: settings.model, effort: settings.effort },
-                settled: true,
-              });
               if (nextSessionId === null) {
+                trackerState = initialTurnState({
+                  rootSessionId: '',
+                  timing,
+                  initialSpawns: nextSpawns,
+                  parentSettings: { model: settings.model, effort: settings.effort },
+                  settled: true,
+                });
                 yield* FiberHandle.clear(brainHandle);
               } else {
                 const [subagents, backgroundTasks] = yield* Effect.all([
@@ -1404,8 +1416,18 @@ export const antigravityWorkerSource = (
                     ),
                   ),
                 ]);
+                const cursor = subagentStepCursor(subagents);
+                const dormant = dormantSubagentCursors(subagents, cursor);
+                trackerState = initialTurnState({
+                  rootSessionId: nextSessionId,
+                  timing,
+                  initialSpawns: nextSpawns,
+                  dormantSubagents: dormant,
+                  parentSettings: { model: settings.model, effort: settings.effort },
+                  settled: true,
+                });
                 yield* startBrainWatcher(nextSessionId, {
-                  resumeAfter: subagentStepCursor(subagents),
+                  resumeAfter: cursor,
                   rootResumeAfter:
                     backgroundTasks !== null && backgroundTasks.highestStepIndex >= 0
                       ? backgroundTasks.highestStepIndex
@@ -1470,7 +1492,9 @@ export const antigravityWorkerSource = (
                             ),
                             readAntigravitySubagentStates(targetId, { home: brainRoot }).pipe(
                               Effect.map((list) =>
-                                list.filter((s) => !s.finished).map((s) => s.conversationId),
+                                list
+                                  .filter((s) => s.status === 'running')
+                                  .map((s) => s.conversationId),
                               ),
                               Effect.catch((err) =>
                                 Effect.logWarning(

@@ -7,6 +7,8 @@ import { isAgyConversationId } from '../paths.js';
 import { unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
 
 export const subagentKilledState = 'SUBAGENT_STATE_KILLED';
+export type AgySubagentNativeStatus = 'running' | 'completed' | 'stopped';
+const systemStopNoticePattern = /All your subagents and background tasks have been stopped\b/i;
 export const highMessagePriority = 'MESSAGE_PRIORITY_HIGH';
 const lowMessagePriority = 'MESSAGE_PRIORITY_LOW';
 /** The tools whose call spawns a subagent; the child's first inbox message names the call. */
@@ -45,6 +47,8 @@ export interface AgyAgentMessage {
   readonly timestamp: number | null;
   /** The tool call that sent the message, when a tool did. */
   readonly toolCall: { readonly id: string; readonly name: string | null } | null;
+  /** True when agy's system notice reports that all subagents and background tasks were stopped. */
+  readonly isSystemStopNotice: boolean;
 }
 
 /** A `messages/<messageId>.json` record, or null when malformed. */
@@ -54,13 +58,17 @@ export function parseAgentMessage(raw: string): AgyAgentMessage | null {
   const call = objectOf(objectOf(objectOf(record.sourceMetadata).tool).toolCall);
   const parsedTimestamp =
     typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : Number.NaN;
+  const sender = stringOrNull(record.sender);
+  const content = stringOrNull(record.content);
   return {
     id: record.id,
-    sender: stringOrNull(record.sender),
+    sender,
     recipient: stringOrNull(record.recipient),
     priority: stringOrNull(record.priority),
     timestamp: Number.isNaN(parsedTimestamp) ? null : parsedTimestamp,
     toolCall: typeof call.id === 'string' ? { id: call.id, name: stringOrNull(call.name) } : null,
+    isSystemStopNotice:
+      sender === 'system' && content !== null && systemStopNoticePattern.test(content),
   };
 }
 
@@ -122,6 +130,51 @@ export function hasSubagentReportedBack(
     return false;
   }
   return true;
+}
+
+/**
+ * Derives a subagent's native lifecycle status from `brain/` records:
+ * - `'stopped'` when `state === SUBAGENT_STATE_KILLED`.
+ * - `'completed'` when the child reported back (or finished a terminal step) for its latest dispatch.
+ * - `'stopped'` when a system stop notice (server restart or user force cancellation) in the parent
+ *   or root inbox occurred at or after the latest dispatch (or when timestamps are absent).
+ * - `'running'` otherwise (including when a newer parent dispatch arrived after a stop notice).
+ */
+export function subagentNativeStatus(input: {
+  readonly state: string | null;
+  readonly parentInbox: readonly AgyAgentMessage[];
+  readonly rootInbox?: readonly AgyAgentMessage[] | undefined;
+  readonly childInbox: readonly AgyAgentMessage[];
+  readonly parentConversationId: string;
+  readonly childConversationId: string;
+  readonly latestChildTerminalStepAt?: number | null | undefined;
+}): AgySubagentNativeStatus {
+  if (input.state === subagentKilledState) return 'stopped';
+  if (
+    hasSubagentReportedBack(
+      input.parentInbox,
+      input.childInbox,
+      input.parentConversationId,
+      input.childConversationId,
+      input.latestChildTerminalStepAt ?? null,
+    )
+  ) {
+    return 'completed';
+  }
+  const notices = [...input.parentInbox, ...(input.rootInbox ?? [])].filter(
+    (message) => message.isSystemStopNotice,
+  );
+  if (notices.length > 0) {
+    const latestStop = latestMessageTimestamp(notices);
+    const dispatches = input.childInbox.filter(
+      (message) => message.sender === input.parentConversationId,
+    );
+    const latestDispatch = latestMessageTimestamp(dispatches);
+    if (latestStop === null || latestDispatch === null || latestStop >= latestDispatch) {
+      return 'stopped';
+    }
+  }
+  return 'running';
 }
 
 /** A background command task whose mid-turn handoff agy wrote as a root `GENERIC` step. */
@@ -227,6 +280,16 @@ export function completedBackgroundTasks(
     }
   }
   return found;
+}
+
+/** Whether any root `SYSTEM_MESSAGE` step carries agy's notice that all subagents and background tasks were stopped. */
+export function hasBackgroundTasksStoppedNotice(steps: readonly AgyTranscriptStep[]): boolean {
+  return steps.some(
+    (step) =>
+      step.type === 'SYSTEM_MESSAGE' &&
+      step.content !== null &&
+      systemStopNoticePattern.test(step.content),
+  );
 }
 
 /** Extracts started/completed background command records and highest step index from one root transcript pass. */

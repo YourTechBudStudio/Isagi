@@ -64,6 +64,18 @@ describe('GuiPaneScreen', () => {
     assert.match(render({ screen: 'faulted' }), /sdk_session_faulted/);
   });
 
+  test('gui_stream_malformed explains the decode failure and offers Retry stream', () => {
+    const markup = render({
+      screen: 'faulted',
+      diagnostic: { code: 'gui_stream_malformed', detail: 'unexpected kind' },
+    });
+    assert.match(markup, /Couldn&#x27;t read Claude&#x27;s stream/);
+    assert.match(markup, /Retry stream/);
+    assert.match(markup, /Switch to terminal/);
+    assert.match(markup, /gui_stream_malformed/);
+    assert.doesNotMatch(markup, /stopped unexpectedly/);
+  });
+
   test('voice offers Retry voice and Back to chat', () => {
     const markup = render({
       screen: 'voice',

@@ -27,11 +27,10 @@ import {
 } from '../../drivers/sdk/index.js';
 import { splitAgyModelEffort } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
-import {
-  subagentKilledState,
-  type AgyCompletedBackgroundTask,
-  type AgyStartedBackgroundTask,
-  type AgyUpstreamError,
+import type {
+  AgyCompletedBackgroundTask,
+  AgyStartedBackgroundTask,
+  AgyUpstreamError,
 } from './brain-records.js';
 import type { AgyBrainEvent, AgySubagent } from './brain-watch.js';
 import {
@@ -50,6 +49,7 @@ import {
   settledSpawn,
   stepsStatus,
   subagentAnchor,
+  subagentSpawnStatus,
   thinkingMarker,
   toolCallEntry,
   toolCallSpawn,
@@ -768,12 +768,9 @@ const subagentsChanged = (s: Step, subagents: readonly AgySubagent[], nowMs: num
     if (!anchor.placed) continue;
     const existing = subagentSpawns.get(anchor.parentToolUseId);
     if (existing === undefined || existing.status === 'failed') continue;
-    const targetStatus: SpawnRecord['status'] =
-      subagent.state === subagentKilledState
-        ? 'stopped'
-        : subagent.finished
-          ? 'completed'
-          : 'running';
+    const targetStatus: SpawnRecord['status'] = subagentSpawnStatus(subagent.status, {
+      dormant: s.state.dormantSubagents.has(subagent.conversationId),
+    });
     const endedAt =
       targetStatus === 'running'
         ? null
@@ -811,7 +808,9 @@ const subagentsChanged = (s: Step, subagents: readonly AgySubagent[], nowMs: num
   const before = s.backgroundCount();
   s.set({
     unfinishedSubagents: new Set(
-      subagents.flatMap((subagent) => (subagent.finished ? [] : [subagent.conversationId])),
+      subagents.flatMap((subagent) =>
+        subagent.status === 'running' ? [subagent.conversationId] : [],
+      ),
     ),
   });
   s.recountSubagents();
@@ -869,6 +868,12 @@ const subagentSteps = (
     const dormantSubagents = new Map(s.state.dormantSubagents);
     dormantSubagents.delete(subagent.conversationId);
     s.set({ dormantSubagents });
+    const existing = s.state.subagentSpawns.get(parentToolUseId);
+    if (existing !== undefined && existing.status === 'stopped' && subagent.status === 'running') {
+      const revived: SpawnRecord = { ...existing, status: 'running', endedAt: null };
+      s.set({ subagentSpawns: new Map(s.state.subagentSpawns).set(parentToolUseId, revived) });
+      s.outputs.push({ _tag: 'SpawnUpserted', spawn: revived });
+    }
     s.recountSubagents();
     s.reportBackground();
     if (s.backgroundCount() > 0) s.cancelGrace();
@@ -971,6 +976,24 @@ const backgroundTasksCompleted = (
   s.evaluate(true);
 };
 
+const backgroundTasksStopped = (s: Step, nowMs: number) => {
+  if (s.state.backgroundCalls.size === 0) return;
+  const calls = new Map(s.state.calls);
+  const done = new Set(s.state.done);
+  for (const [id, startedAt] of s.state.backgroundCalls) {
+    const call = calls.get(id);
+    calls.delete(id);
+    done.add(id);
+    if (call !== undefined) {
+      const spawn = backgroundCommandSpawn(call, 'stopped', { startedAt, nowMs });
+      if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
+    }
+  }
+  s.set({ backgroundCalls: new Map(), backgroundTaskIds: new Map(), calls, done });
+  s.reportBackground();
+  s.evaluate(true);
+};
+
 const silence = (s: Step, activity: boolean) => {
   const wanted =
     s.state.backgroundCalls.size > 0 && s.state.activeSubagents === 0 && s.state.inFlight === 0;
@@ -1021,6 +1044,8 @@ export function step(
         backgroundTasksStarted(s, input.event.tasks, nowMs);
       } else if (input.event._tag === 'BackgroundTasksCompleted') {
         backgroundTasksCompleted(s, input.event.tasks, nowMs);
+      } else if (input.event._tag === 'BackgroundTasksStopped') {
+        backgroundTasksStopped(s, nowMs);
       } else {
         subagentSteps(s, input.event, nowMs);
       }

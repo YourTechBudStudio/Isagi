@@ -220,7 +220,7 @@ export const liveSdkEntrySchema = Schema.Union([
   }),
 ]);
 
-export const spawnKindSchema = Schema.Literals(['subagent', 'workflow', 'shell', 'artifact']);
+export const spawnKindSchema = Schema.Literals(['subagent', 'workflow', 'shell']);
 export const spawnStatusSchema = Schema.Literals(['running', 'completed', 'failed', 'stopped']);
 export const workflowViewTabSchema = Schema.Literals(['ledger', 'timeline', 'script']);
 
@@ -283,7 +283,6 @@ export const spawnRecordSchema = Schema.Struct({
   canStop: Schema.Boolean,
   outputTail: Schema.optional(Schema.String),
   command: Schema.optional(Schema.NullOr(Schema.String)),
-  artifactPath: Schema.optional(Schema.String),
   model: Schema.optional(Schema.NullOr(Schema.String)),
   effort: Schema.optional(Schema.NullOr(Schema.String)),
   prompt: Schema.optional(Schema.NullOr(Schema.String)),

@@ -9,7 +9,7 @@ import {
   parsePartialToolInput,
 } from './classifier.js';
 
-test('Stage 1 intercepts workflows, subagents, background shells, and named markdown artifacts', () => {
+test('Stage 1 intercepts workflows, subagents, and background shells', () => {
   const claudeWf = classifyToolCall({
     toolUseId: 'wf-1',
     name: 'Workflow',
@@ -17,7 +17,6 @@ test('Stage 1 intercepts workflows, subagents, background shells, and named mark
     parentToolUseId: null,
     startedAt: 1000,
   });
-  assert.equal(claudeWf.interceptedOnly, true);
   assert.equal(claudeWf.spawn?.kind, 'workflow');
   assert.deepEqual(claudeWf.spawn?.workflow?.tabs, ['ledger', 'timeline', 'script']);
   assert.equal(claudeWf.spawn?.canStop, true);
@@ -29,7 +28,6 @@ test('Stage 1 intercepts workflows, subagents, background shells, and named mark
     parentToolUseId: null,
     startedAt: 1000,
   });
-  assert.equal(agyWf.interceptedOnly, true);
   assert.equal(agyWf.spawn?.kind, 'workflow');
   assert.deepEqual(agyWf.spawn?.workflow?.tabs, ['script']);
   assert.equal(agyWf.spawn?.workflow?.scriptLanguage, 'python');
@@ -42,7 +40,6 @@ test('Stage 1 intercepts workflows, subagents, background shells, and named mark
     parentToolUseId: null,
     startedAt: 1000,
   });
-  assert.equal(bgShell.interceptedOnly, true);
   assert.equal(bgShell.spawn?.kind, 'shell');
   assert.equal(bgShell.spawn?.title, 'Dev server');
   assert.equal(bgShell.spawn?.command, 'pnpm dev');
@@ -60,17 +57,15 @@ test('Stage 1 intercepts workflows, subagents, background shells, and named mark
   assert.equal(bgShellWithoutCmd.spawn?.command, undefined);
   assert.equal(bgShellWithoutCmd.spawn?.subtitle, null);
 
-  const artifact = classifyToolCall({
-    toolUseId: 'art-1',
+  const markdownWrite = classifyToolCall({
+    toolUseId: 'md-1',
     name: 'write_file',
     rawInput: { Path: '/repo/docs/guide.md', Content: '# Guide' },
     parentToolUseId: null,
     startedAt: 1000,
   });
-  assert.equal(artifact.interceptedOnly, false);
-  assert.equal(artifact.category, 'write');
-  assert.equal(artifact.spawn?.kind, 'artifact');
-  assert.equal(artifact.spawn?.artifactPath, '/repo/docs/guide.md');
+  assert.equal(markdownWrite.category, 'write');
+  assert.equal(markdownWrite.spawn, null);
 });
 
 test('Stage 2 classifies explore -> write -> cmd deterministically and Stage 3 extracts typed detail', () => {
@@ -223,7 +218,7 @@ test('Stage 2 classifies skills (explicit tool or skill.md in path/command) and 
     'explore',
   );
 
-  // Writes to SKILL.md (or content mentioning SKILL.md) MUST stay 'write' so diffs & artifacts work
+  // Writes to SKILL.md (or content mentioning SKILL.md) MUST stay 'write' so diffs work
   const editSkill = classifyToolCall({
     toolUseId: 'wr-sk-1',
     name: 'Edit',
@@ -259,7 +254,7 @@ test('Stage 2 classifies skills (explicit tool or skill.md in path/command) and 
     startedAt: 1,
   });
   assert.equal(writeMentioningSkill.category, 'write');
-  assert.equal(writeMentioningSkill.spawn?.kind, 'artifact');
+  assert.equal(writeMentioningSkill.spawn, null);
 
   const codexFileChangeSkill = classifyToolCall({
     toolUseId: 'wr-sk-3',

@@ -495,7 +495,10 @@ export const historyWithSpawns = (
       if (s.kind === 'shell' || isAsyncSubagent) {
         return { ...s, status: 'stopped' };
       }
-      return s.status === 'running' && toolResultById.has(s.id) ? { ...s, status: 'completed' } : s;
+      if (s.status === 'running') {
+        return { ...s, status: toolResultById.has(s.id) ? 'completed' : 'stopped' };
+      }
+      return s;
     });
 
   return { history, spawns, tasks };

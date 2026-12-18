@@ -570,7 +570,6 @@ test.describe('overview and sidebar', () => {
       'Sub-agents',
       'Dynamic Workflow',
       'Background Shells',
-      'Files & Artifacts',
     ]);
 
     await page.locator('.spawn-btn', { hasText: 'Audit driver handoff' }).click();
@@ -608,11 +607,10 @@ test.describe('overview and sidebar', () => {
     await expect(panel.locator('.side-foot')).toHaveCount(0);
     await expect(panel.getByRole('button', { name: 'Stop' })).toHaveCount(0);
 
-    // The artifact has neither; Escape closes the sidebar, then a reopened Overview.
+    // The workflow has neither; Escape closes the sidebar, then a reopened Overview.
     await page.locator('.ov-trigger').click();
-    await overview.getByRole('button', { name: /Files & Artifacts/ }).click();
-    await overview.getByRole('button', { name: /HANDOFF.md/ }).click();
-    await expect(panel.locator('h1')).toHaveText('Controller handoff');
+    await overview.getByRole('button', { name: /Handoff verification/ }).click();
+    await expect(panel.locator('.side-head-title')).toHaveText('Handoff verification');
     await expect(panel.locator('.side-foot')).toHaveCount(0);
     await expect(overview).toBeHidden();
     await page.locator('.ov-trigger').click();
@@ -1175,25 +1173,24 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
       window.guiChat!.push({
         _tag: 'SpawnUpserted',
         spawn: {
-          id: 'artifact:docs/HANDOFF.md',
-          kind: 'artifact',
-          title: 'HANDOFF.md',
+          id: 'shell-1',
+          kind: 'shell',
+          title: 'pnpm dev',
           subtitle:
-            '/private/tmp/isagi-acceptance/worktrees/one/two/three/four/five/six/docs/overview/HANDOFF.md',
+            '/private/tmp/isagi-acceptance/worktrees/one/two/three/four/five/six/scripts/dev-server.sh',
           status: 'completed',
           parentToolUseId: null,
           startedAt: now,
           endedAt: now,
           canReply: false,
           canStop: false,
-          artifactPath: 'docs/HANDOFF.md',
-          outputTail: '# Controller handoff',
+          outputTail: 'ready',
         },
       } as never);
     });
-    await page.locator('.spawn-btn', { hasText: 'pnpm dev' }).click();
+    await page.locator('.spawn-btn', { hasText: 'Audit driver handoff' }).click();
     await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'open');
-    const row = page.locator('.spawn-btn', { hasText: 'HANDOFF.md' });
+    const row = page.locator('.spawn-btn', { hasText: 'pnpm dev' });
     const title = row.locator('.spawn-title');
     // The title is drawn whole; the long path is what gives way.
     await expect

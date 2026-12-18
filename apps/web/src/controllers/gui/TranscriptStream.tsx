@@ -56,7 +56,7 @@ export interface TranscriptStreamProps {
   /** Prompts handed over but not recorded yet, drawn as dimmed bands after the transcript. */
   readonly outbox: readonly OutboxItem[];
   readonly onKeepAsDraft: (id: string) => void;
-  /** An intercepted spawn row (sub-agent, workflow, background shell, named artifact). */
+  /** An intercepted spawn row (sub-agent, workflow, background shell). */
   readonly renderSpawn?: ((spawnId: string, toolUseId: string) => ReactNode) | undefined;
   /** Whether the active harness supports conversation rewind. */
   readonly canRewind?: boolean | undefined;

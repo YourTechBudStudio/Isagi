@@ -37,19 +37,20 @@ import {
   type AgyBackgroundTaskRecords,
   type AgyCompletedBackgroundTask,
   type AgyStartedBackgroundTask,
+  type AgySubagentNativeStatus,
   type AgySubagentRecord,
   type AgyUpstreamError,
   backgroundTaskRecords,
   completedBackgroundTasks,
   endsOnPendingWake,
-  hasSubagentReportedBack,
+  hasBackgroundTasksStoppedNotice,
   highMessagePriority,
   parseAgentMessage,
   parseReadMarkers,
   parseSubagentRecord,
   spawningToolCallId,
   startedBackgroundTasks,
-  subagentKilledState,
+  subagentNativeStatus,
   unrecoveredUpstreamError,
 } from './brain-records.js';
 
@@ -63,8 +64,8 @@ export interface AgySubagent extends AgySubagentRecord {
   readonly parentConversationId: string;
   /** The parent's spawning tool call (ACP `toolCallId`); null when the child's inbox does not name it. */
   readonly parentToolCallId: string | null;
-  /** The child messaged its parent, or was killed. */
-  readonly finished: boolean;
+  /** Native lifecycle status derived from `state`, parent/child inboxes, and system stop notices. */
+  readonly status: AgySubagentNativeStatus;
 }
 
 export interface AgySubagentWithSteps extends AgySubagent {
@@ -176,28 +177,31 @@ function makeBrainReader(root: string, options: BrainReadOptions) {
       if (!isAgyConversationId(root)) return found;
       const seen = new Set([root]);
       const parents = [root];
+      const rootInbox = yield* inbox(root);
       while (parents.length > 0 && found.length < subagentCap) {
         const parent = parents.shift()!;
         const records = yield* subagentRecords(parent);
         if (records.length === 0) continue;
-        const parentInbox = yield* inbox(parent);
+        const parentInbox = parent === root ? rootInbox : yield* inbox(parent);
         for (const record of records) {
           if (seen.has(record.conversationId) || found.length >= subagentCap) continue;
           seen.add(record.conversationId);
           const childInbox = yield* inbox(record.conversationId);
+          const status = subagentNativeStatus({
+            state: record.state,
+            parentInbox,
+            rootInbox: parent === root ? undefined : rootInbox,
+            childInbox,
+            parentConversationId: parent,
+            childConversationId: record.conversationId,
+            latestChildTerminalStepAt:
+              latestTerminalStepByChild?.get(record.conversationId) ?? null,
+          });
           found.push({
             ...record,
             parentConversationId: parent,
             parentToolCallId: spawningToolCallId(childInbox, parent),
-            finished:
-              record.state === subagentKilledState ||
-              hasSubagentReportedBack(
-                parentInbox,
-                childInbox,
-                parent,
-                record.conversationId,
-                latestTerminalStepByChild?.get(record.conversationId) ?? null,
-              ),
+            status,
           });
           parents.push(record.conversationId);
         }
@@ -326,6 +330,10 @@ export type AgyBrainEvent =
   | {
       readonly _tag: 'BackgroundTasksCompleted';
       readonly tasks: readonly AgyCompletedBackgroundTask[];
+    }
+  /** A root `SYSTEM_MESSAGE` notice reported that all subagents and background tasks were stopped. */
+  | {
+      readonly _tag: 'BackgroundTasksStopped';
     };
 
 export interface WatchBrainOptions extends BrainReadOptions {
@@ -435,7 +443,7 @@ export function watchAntigravityBrain(
         events.push({
           _tag: 'Subagents',
           subagents: refreshed,
-          active: refreshed.filter((subagent) => !subagent.finished).length,
+          active: refreshed.filter((subagent) => subagent.status === 'running').length,
         });
       }
       events.push(...stepEvents);
@@ -454,16 +462,22 @@ export function watchAntigravityBrain(
               (step) =>
                 rootCursor === undefined || step.stepIndex === null || step.stepIndex > rootCursor,
             );
-          const started = startedBackgroundTasks(rootSteps).map((task) => ({
-            ...task,
-            commandIndex: null,
-          }));
-          if (started.length > 0) {
-            events.push({ _tag: 'BackgroundTasksStarted', tasks: started });
-          }
-          const completed = completedBackgroundTasks(rootSteps);
-          if (completed.length > 0) {
-            events.push({ _tag: 'BackgroundTasksCompleted', tasks: completed });
+          for (const step of rootSteps) {
+            const started = startedBackgroundTasks([step]).map((task) => ({
+              ...task,
+              commandIndex: null,
+            }));
+            if (started.length > 0) {
+              events.push({ _tag: 'BackgroundTasksStarted', tasks: started });
+              continue;
+            }
+            const completed = completedBackgroundTasks([step]);
+            if (completed.length > 0) {
+              events.push({ _tag: 'BackgroundTasksCompleted', tasks: completed });
+            }
+            if (hasBackgroundTasksStoppedNotice([step])) {
+              events.push({ _tag: 'BackgroundTasksStopped' });
+            }
           }
         }
       }

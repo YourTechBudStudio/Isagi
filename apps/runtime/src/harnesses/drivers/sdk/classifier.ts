@@ -1,7 +1,7 @@
 /**
  * Shared deterministic tool classifier and spawn interceptor for all SDK drivers.
  *
- * Stage 1: Spawn interception (workflows, subagents, background shells, named markdown artifacts).
+ * Stage 1: Spawn interception (workflows, subagents, background shells).
  * Stage 2: Best-effort tool categorization (`explore` -> `skill` -> `write` -> `cmd`).
  * Stage 3: Typed `ToolResultDetail` extraction (`diff` | `command` | `output`).
  */
@@ -40,8 +40,6 @@ export interface ClassifiedToolCall {
   readonly category: ToolCategory;
   readonly summary: string;
   readonly spawn: SpawnRecord | null;
-  /** True when the tool call is fully intercepted as a spawn (no normal tool row needed). */
-  readonly interceptedOnly: boolean;
 }
 
 const SKILL_MD_RE = /skill\.md/i;
@@ -179,14 +177,6 @@ function tokenizeToolName(name: string): readonly string[] {
     .map((token) => token.toLowerCase());
 }
 
-const ARTIFACT_PATH_PATTERNS = [
-  /(?:^|\/)scratch\/.+\.md$/i,
-  /(?:^|\/)docs\/.+\.md$/i,
-  /\.plan\.md$/i,
-  /(?:^|\/)README\.md$/i,
-  /(?:^|\/)brain\/[^/]+\/[^/]+\.md$/i,
-];
-
 function parseInputObject(
   rawInput: Record<string, unknown> | null | undefined,
   inputText: string | undefined,
@@ -211,11 +201,6 @@ function stringField(obj: Record<string, unknown>, ...keys: readonly string[]): 
     if (typeof val === 'string' && val.trim().length > 0) return val;
   }
   return null;
-}
-
-function isNamedMarkdownArtifact(filePath: string): boolean {
-  if (!filePath.toLowerCase().endsWith('.md')) return false;
-  return ARTIFACT_PATH_PATTERNS.some((pattern) => pattern.test(filePath));
 }
 
 function mentionsSkillDoc(input: Record<string, unknown>): boolean {
@@ -257,7 +242,7 @@ export function classifyToolCategory(
   const isWriteName = !tokens.includes('todo') && tokens.some((token) => WRITE_TOKENS.has(token));
 
   // Explicit write signals always win so edits to SKILL.md (or files mentioning SKILL.md)
-  // keep their diff details and named-markdown artifact interception.
+  // keep their diff details.
   if (
     options.categoryHint === 'write' ||
     options.kindHint === 'edit' ||
@@ -346,7 +331,6 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     return {
       category: 'cmd',
       summary: title,
-      interceptedOnly: true,
       spawn: {
         id: call.toolUseId,
         kind: 'workflow',
@@ -385,7 +369,6 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     return {
       category: 'cmd',
       summary: title,
-      interceptedOnly: true,
       spawn: {
         id: call.toolUseId,
         kind: 'workflow',
@@ -415,7 +398,6 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     return {
       category: 'cmd',
       summary: title,
-      interceptedOnly: true,
       spawn: {
         id: call.toolUseId,
         kind: 'subagent',
@@ -459,7 +441,6 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     return {
       category: 'cmd',
       summary: title,
-      interceptedOnly: true,
       spawn: {
         id: call.toolUseId,
         kind: 'subagent',
@@ -484,7 +465,6 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     return {
       category: 'cmd',
       summary: summarizeToolCall(call.name, 'cmd', input),
-      interceptedOnly: true,
       spawn: {
         id: call.toolUseId,
         kind: 'shell',
@@ -507,7 +487,6 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     return {
       category: 'cmd',
       summary: summarizeToolCall(call.name, 'cmd', input),
-      interceptedOnly: true,
       spawn: {
         id: call.toolUseId,
         kind: 'shell',
@@ -533,35 +512,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
   });
   const summary = summarizeToolCall(call.name, category, input);
 
-  // Named markdown artifact produces BOTH a normal write row AND an artifact SpawnRecord
-  if (category === 'write') {
-    const filePath = stringField(input, 'file_path', 'Path', 'path', 'TargetFile');
-    if (filePath && isNamedMarkdownArtifact(filePath)) {
-      const markdownText =
-        stringField(input, 'content', 'Content', 'new_string', 'Replacement') ?? '';
-      return {
-        category,
-        summary,
-        interceptedOnly: false,
-        spawn: {
-          id: `artifact:${filePath}`,
-          kind: 'artifact',
-          title: basename(filePath),
-          subtitle: filePath,
-          status: 'completed',
-          parentToolUseId: call.parentToolUseId,
-          startedAt: call.startedAt,
-          endedAt: call.startedAt,
-          canReply: false,
-          canStop: false,
-          artifactPath: filePath,
-          outputTail: markdownText,
-        },
-      };
-    }
-  }
-
-  return { category, summary, spawn: null, interceptedOnly: false };
+  return { category, summary, spawn: null };
 }
 
 export interface ExtractToolResultDetailInput {

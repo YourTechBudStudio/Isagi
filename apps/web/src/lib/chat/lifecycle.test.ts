@@ -316,4 +316,36 @@ describe('pane screens', () => {
       executionId: null,
     });
   });
+
+  test('gui_stream_malformed does not bounce on the same live execution, auto-connects on a new one, and retries non-destructively', () => {
+    const malformed: GuiLifecycle = {
+      phase: 'faulted',
+      code: 'gui_stream_malformed',
+      diagnostic: 'Expected "subagent" | "workflow" | "shell"',
+      executionId: 'exec-1',
+    };
+    const sameExec = stepLifecycle(
+      malformed,
+      { type: 'projection', projection: projection('live', 'exec-1') },
+      100,
+    );
+    assert.deepEqual(sameExec.state, malformed);
+    assert.deepEqual(sameExec.effects, []);
+
+    const newExec = stepLifecycle(
+      malformed,
+      { type: 'projection', projection: projection('live', 'exec-2') },
+      200,
+    );
+    assert.deepEqual(newExec.state, { phase: 'connecting', executionId: 'exec-2' });
+    assert.deepEqual(newExec.effects, [{ type: 'connect' }]);
+
+    const retry = stepLifecycle(malformed, { type: 'reconnect' }, 300);
+    assert.deepEqual(retry.state, {
+      phase: 'starting',
+      relaunching: false,
+      executionId: 'exec-1',
+    });
+    assert.deepEqual(retry.effects, [{ type: 'open', relaunchFaulted: true }]);
+  });
 });

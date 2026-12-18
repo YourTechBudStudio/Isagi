@@ -739,4 +739,21 @@ describe('restored background task status', () => {
     assert.equal(fgSpawn.status, 'completed');
     assert.equal(fgSpawn.prompt, 'Check README');
   });
+
+  it('settles interrupted synchronous subagents without a tool_result to stopped on resume', () => {
+    const mainMessages: SessionMessage[] = [
+      stored('user', 'Audit the build'),
+      stored('assistant', [
+        toolUse('ag-sync-interrupted', 'Agent', {
+          description: 'Sync audit',
+          prompt: 'Inspect build config',
+        }),
+      ]),
+    ];
+
+    const { spawns } = historyWithSpawns(mainMessages, []);
+    const syncSpawn = spawns.find((s) => s.id === 'ag-sync-interrupted');
+    assert.ok(syncSpawn);
+    assert.equal(syncSpawn.status, 'stopped');
+  });
 });

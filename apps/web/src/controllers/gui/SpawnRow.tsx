@@ -4,9 +4,9 @@ import { activityCopy as copy } from '../../copy/index.js';
 import { spawnKindClass, spawnStatusDotClass, spawnStatusLine } from './spawn-presentation.js';
 
 /**
- * An intercepted spawn in the transcript (sub-agent, dynamic workflow, background shell or named
- * markdown artifact), drawn as one row that opens its view in the right sidebar. A spawn the
- * runtime has not reported yet draws nothing.
+ * An intercepted spawn in the transcript (sub-agent, dynamic workflow or background shell), drawn
+ * as one row that opens its view in the right sidebar. A spawn the runtime has not reported yet
+ * draws nothing.
  */
 export function SpawnRow({
   spawn,

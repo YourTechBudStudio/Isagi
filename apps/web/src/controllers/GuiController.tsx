@@ -316,7 +316,10 @@ export function GuiController({
         : shown === 'reconnecting'
           ? chatScreenCopy.reconnecting.status
           : shown === 'faulted'
-            ? chatScreenCopy.faulted.status
+            ? session.lifecycle.phase === 'faulted' &&
+              session.lifecycle.code === 'gui_stream_malformed'
+              ? chatScreenCopy.faulted.malformed.status
+              : chatScreenCopy.faulted.status
             : '';
 
   const switchToTerminal = () => {
