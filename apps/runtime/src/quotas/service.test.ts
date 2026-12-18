@@ -353,4 +353,67 @@ describe('QuotaService', () => {
       ).pipe(Effect.provide(fullLayer)),
     );
   });
+
+  it('uses "OpenCode CLI" as sourceLabel when OpenCode quota probe reports unavailable', async () => {
+    const fakeRuntimeConfig = Layer.succeed(RuntimeConfig, {
+      get: Effect.sync(() => ({
+        harnesses: {
+          policy: {
+            claude: { enabled: false, interface: 'terminal', options: {}, installIsagiDocs: false },
+            codex: { enabled: false, interface: 'terminal', options: {}, installIsagiDocs: false },
+            antigravity: {
+              enabled: false,
+              interface: 'terminal',
+              options: {},
+              installIsagiDocs: false,
+            },
+            opencode: {
+              enabled: true,
+              interface: 'terminal',
+              options: {},
+              installIsagiDocs: false,
+            },
+            pi: { enabled: false, interface: 'terminal', options: {}, installIsagiDocs: false },
+          },
+        },
+      })),
+    } as unknown as typeof RuntimeConfig.Service);
+
+    const fakeUserShell = Layer.succeed(UserShell, {
+      shellPath: '/bin/zsh',
+      environment: { values: { PATH: '/usr/bin' } },
+    } as unknown as typeof UserShell.Service);
+
+    const fakeLaunchers = Layer.succeed(HarnessLaunchers, {
+      readHarnessQuota: (harness: AgentHarness) =>
+        Effect.fail(
+          new QuotaUnavailable({
+            harness,
+            reason: 'executable_not_found',
+            diagnostic: 'opencode not found',
+          }),
+        ),
+    } as unknown as typeof HarnessLaunchers.Service);
+
+    const eventsLayer = InternalEvents.layer;
+    const testClockLayer = TestClock.layer();
+    const serviceLayer = QuotaService.layerNoDeps.pipe(
+      Layer.provide([fakeLaunchers, fakeRuntimeConfig, eventsLayer, fakeUserShell, testClockLayer]),
+    );
+    const fullLayer = Layer.mergeAll(serviceLayer, eventsLayer, testClockLayer);
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const quotas = yield* QuotaService;
+          yield* flush;
+          const snap = yield* quotas.getSnapshot;
+          assert.equal(snap.harnesses.length, 1);
+          assert.equal(snap.harnesses[0]?.harness, 'opencode');
+          assert.equal(snap.harnesses[0]?.sourceLabel, 'OpenCode CLI');
+          assert.equal(snap.harnesses[0]?.status, 'unavailable');
+        }),
+      ).pipe(Effect.provide(fullLayer)),
+    );
+  });
 });

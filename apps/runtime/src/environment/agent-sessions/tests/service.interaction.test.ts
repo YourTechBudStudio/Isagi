@@ -574,14 +574,6 @@ test('every refusal happens before anything stops, and leaves the terminal runni
       },
     },
     {
-      name: 'OpenCode, which has no SDK worker',
-      options: { agents: [{ id: 10, harness: 'opencode' }] },
-      check: (error) => {
-        assert.ok(error instanceof FluidcastUnavailable);
-        assert.equal(error.reason, 'harness_unsupported');
-      },
-    },
-    {
       name: 'a blocked launch',
       options: { controlPlane: blockedHarnessControlPlaneLayer('harness_disabled') },
       check: (error) => {

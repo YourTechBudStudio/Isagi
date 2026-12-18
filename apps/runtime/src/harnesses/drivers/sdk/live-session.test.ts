@@ -2963,3 +2963,180 @@ test('makeLiveSdkSession overrides an echoed unavailable config option in snapsh
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('OpenCode held-turn queue waiting, Escape hold-release pausing across unsolicited wake until send-next (F4), and agent pinned-model SettingsChanged not overwriting gui-settings.json (F3)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-live-opencode-f3-f4-'));
+  const settingsPath = join(dir, 'gui-settings.json');
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+          const receivedCommands: LiveSdkSourceCommand[] = [];
+          const openCodeCaps: DriverCapabilities = {
+            ...baseCaps(),
+            harness: 'opencode',
+            protocolLabel: 'OpenCode Server',
+            models: [
+              {
+                id: 'mock/m1',
+                displayName: 'Mock 1',
+                supportedEfforts: [],
+                defaultEffort: null,
+                supportsImages: false,
+              },
+              {
+                id: 'mock/m2',
+                displayName: 'Mock 2',
+                supportedEfforts: [],
+                defaultEffort: null,
+                supportsImages: false,
+              },
+            ],
+            optionGroups: [
+              {
+                key: 'agent',
+                widget: 'picker',
+                label: 'Agent',
+                applies: 'now',
+                rememberLastUsed: false,
+                options: [
+                  {
+                    id: 'build',
+                    label: 'Build',
+                    description: 'Default',
+                    tone: 'neutral',
+                    applies: 'now',
+                    isHarnessDefault: true,
+                    available: true,
+                    disabledReason: null,
+                  },
+                  {
+                    id: 'reviewer',
+                    label: 'Reviewer',
+                    description: 'Pinned m2',
+                    tone: 'neutral',
+                    applies: 'now',
+                    isHarnessDefault: false,
+                    available: true,
+                    disabledReason: null,
+                  },
+                ],
+              },
+            ],
+            plan: { supported: false, applies: 'now' },
+          };
+          const openCodeSettings: SessionSettings = {
+            model: 'mock/m1',
+            effort: null,
+            options: { agent: 'build' },
+            effectiveOptions: { agent: 'build' },
+            pendingOptions: {},
+            plan: false,
+            pendingPlan: null,
+          };
+
+          const source = stubSource({
+            handshake: Effect.succeed({
+              capabilities: openCodeCaps,
+              settings: openCodeSettings,
+              context: null,
+            }),
+            connect: (input) =>
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  yield* input.pipe(
+                    Stream.runForEach((cmd) =>
+                      Effect.sync(() => {
+                        receivedCommands.push(cmd);
+                      }),
+                    ),
+                    Effect.forkScoped,
+                  );
+                  return Stream.fromQueue(eventQueue);
+                }),
+              ),
+            interrupt: Effect.gen(function* () {
+              // Simulate OpenCode held-turn Escape releasing hold locally
+              yield* Queue.offer(eventQueue, {
+                _tag: 'Entry',
+                entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+              });
+              yield* Queue.offer(eventQueue, { _tag: 'Settled' });
+            }),
+            setOption: (key, id) =>
+              Effect.succeed({
+                settings: {
+                  ...openCodeSettings,
+                  model: id === 'reviewer' ? 'mock/m2' : 'mock/m1',
+                  options: { [key]: id },
+                  effectiveOptions: { [key]: id },
+                },
+              }),
+          });
+
+          const recordedLastUsedOptions: Array<readonly [string, string]> = [];
+          const session = yield* makeLiveSdkSession({
+            executionId: 'sdk-opencode-f3-f4',
+            harness: 'opencode',
+            source,
+            chosenSettingsPath: settingsPath,
+            onChosenOption: (k, v) =>
+              Effect.sync(() => {
+                recordedLastUsedOptions.push([k, v]);
+              }),
+          });
+
+          yield* Effect.sleep('30 millis');
+          assert.equal(readChosenSettings(settingsPath).model, 'mock/m1');
+
+          // Turn 1 starts and holds for background work
+          yield* session.send({ id: 'p1', prompt: 'run bg', modifiers: [], delivery: 'send' });
+          yield* Effect.sleep('20 millis');
+          assert.equal(receivedCommands.length, 1);
+
+          // Queue p2 while held turn is busy -> must NOT dispatch yet
+          yield* session.send({ id: 'p2', prompt: 'queued', modifiers: [], delivery: 'queue' });
+          yield* Effect.sleep('20 millis');
+          assert.equal(receivedCommands.length, 1);
+          assert.equal((yield* session.snapshot).queuedPrompts?.length, 1);
+
+          // Escape releases held turn with turnEnd('interrupted') + Settled -> queue stays paused
+          yield* session.interrupt;
+          yield* Effect.sleep('30 millis');
+          assert.equal((yield* session.snapshot).busy, false);
+          assert.equal(receivedCommands.length, 1);
+          assert.equal((yield* session.snapshot).queuedPrompts?.length, 1);
+
+          // Unsolicited wake turn settles with no success turnEnd -> queue STILL stays paused (F4)
+          yield* Queue.offer(eventQueue, {
+            _tag: 'Entry',
+            entry: { _tag: 'text', parentToolUseId: null, text: 'Background job finished.' },
+          });
+          yield* Queue.offer(eventQueue, { _tag: 'Settled' });
+          yield* Effect.sleep('30 millis');
+          assert.equal(receivedCommands.length, 1);
+          assert.equal((yield* session.snapshot).queuedPrompts?.length, 1);
+
+          // Explicit send-next dispatches p2
+          yield* session.sendNextQueuedPrompt;
+          yield* Effect.sleep('30 millis');
+          assert.equal(receivedCommands.length, 2);
+          assert.equal(receivedCommands[1]?.id, 'p2');
+          assert.equal((yield* session.snapshot).queuedPrompts?.length, 0);
+
+          // F3: switching to pinned-model agent `reviewer` updates live model to mock/m2
+          // WITHOUT overwriting `gui-settings.json` model (`mock/m1`) or recording last-used option
+          yield* session.setOption('agent', 'reviewer');
+          yield* Effect.sleep('20 millis');
+          assert.equal((yield* session.snapshot).settings.model, 'mock/m2');
+          assert.equal((yield* session.snapshot).settings.options.agent, 'reviewer');
+          assert.equal(readChosenSettings(settingsPath).model, 'mock/m1');
+          assert.deepEqual(recordedLastUsedOptions, []);
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -72,7 +72,7 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
     ['claude', 'ready', 'available'],
     ['codex', 'ready', 'available'],
     ['pi', 'ready', 'unavailable'],
-    ['opencode', 'ready', 'unavailable'],
+    ['opencode', 'ready', 'available'],
     ['antigravity', 'ready', 'available'],
     ['claude', 'disabled', 'unavailable'],
     ['claude', 'invalid', 'unavailable'],
@@ -88,7 +88,11 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
         mode: 'terminal',
         generation: 0,
         fluidcast: expected,
-        guiSupported: harness === 'claude' || harness === 'codex' || harness === 'antigravity',
+        guiSupported:
+          harness === 'opencode' ||
+          harness === 'claude' ||
+          harness === 'codex' ||
+          harness === 'antigravity',
       },
       harness,
     );
