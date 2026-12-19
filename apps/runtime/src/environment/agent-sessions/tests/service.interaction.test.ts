@@ -31,12 +31,14 @@ import {
   AgentConversationResetError,
   AgentObservations,
   HarnessAdapterError,
+  HarnessControlPlane,
   HarnessLaunchBlocked,
   HarnessLaunchers,
   WorkerSetupError,
   type ResumePlan,
 } from '../../../harnesses/index.js';
 import {
+  allowAllHarnessControlPlane,
   AllowAllHarnessControlPlaneLayer,
   agentObservationsTestLayer,
   appendHookRecord,
@@ -99,6 +101,12 @@ interface World {
   readonly planAsks: string[][];
   readonly events: InternalEvent[];
 }
+
+/** Test-only control plane that allows an unknown harness ID past launch gating so `!hasSdkDriver` refusal paths can be exercised now that all 5 roster harnesses have SDK drivers. */
+const allowUnknownHarnessControlPlaneLayer = Layer.succeed(HarnessControlPlane, {
+  ...allowAllHarnessControlPlane,
+  assertCanCreateProcess: () => Effect.void,
+});
 
 interface WorldOptions {
   readonly agents?: ReadonlyArray<
@@ -567,15 +575,10 @@ test('every refusal happens before anything stops, and leaves the terminal runni
     },
     {
       name: 'a harness with no SDK worker',
-      options: { agents: [{ id: 10, harness: 'pi' }] },
-      check: (error) => {
-        assert.ok(error instanceof FluidcastUnavailable);
-        assert.equal(error.reason, 'harness_unsupported');
+      options: {
+        agents: [{ id: 10, harness: 'gemini' as unknown as AgentHarness }],
+        controlPlane: allowUnknownHarnessControlPlaneLayer,
       },
-    },
-    {
-      name: 'OpenCode, which has no SDK worker',
-      options: { agents: [{ id: 10, harness: 'opencode' }] },
       check: (error) => {
         assert.ok(error instanceof FluidcastUnavailable);
         assert.equal(error.reason, 'harness_unsupported');
@@ -1811,8 +1814,11 @@ test('gui -> fluidcast attach failure keeps the hosted LiveSdkSession alive in G
 });
 
 test('terminal -> gui switches only that pane, persists harness default when persistDefault is true, and refuses unsupported harnesses before stopping PTY', async () => {
-  // Unsupported harness (pi) fails with gui_unavailable before touching PTY.
-  const unsupported = makeWorld({ agents: [{ id: 10, harness: 'pi' }] });
+  // Unsupported harness (unknown double) fails with gui_unavailable before touching PTY.
+  const unsupported = makeWorld({
+    agents: [{ id: 10, harness: 'gemini' as unknown as AgentHarness }],
+    controlPlane: allowUnknownHarnessControlPlaneLayer,
+  });
   const unsupportedError = await unsupported.run(
     Effect.gen(function* () {
       const origin = yield* originOf(10);

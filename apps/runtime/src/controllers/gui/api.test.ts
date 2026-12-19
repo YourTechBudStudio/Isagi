@@ -571,3 +571,135 @@ test('POST /gui/reset forwards executionId and maps interaction_changed, gui_res
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('PATCH /gui/settings validates options with 409 option_unavailable { key } and rejects empty options', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-settings-'));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = yield* makeFakeLiveSdkSession({
+            executionId: 'exec-settings',
+            harness: 'claude',
+            sessionId: 'native-7',
+          });
+          const layer = makeGuiTestLayer({
+            dataRoot,
+            hosted: () => ({
+              status: 'live',
+              executionId: 'exec-settings',
+              since: new Date(0).toISOString(),
+              session: fake.session,
+            }),
+          });
+          yield* Effect.promise(() =>
+            withApiServer(layer, registerGuiRoutes, async (fastify) => {
+              const empty = await fastify.inject({
+                method: 'PATCH',
+                url: `${apiBasePath}/agent-sessions/7/gui/settings`,
+                payload: { options: {} },
+              });
+              assert.equal(empty.statusCode, 400);
+              assert.equal(empty.json().error.code, 'invalid_gui_setting');
+
+              const unavailable = await fastify.inject({
+                method: 'PATCH',
+                url: `${apiBasePath}/agent-sessions/7/gui/settings`,
+                payload: { options: { agent: 'build' } },
+              });
+              assert.equal(unavailable.statusCode, 409);
+              assert.equal(unavailable.json().error.code, 'option_unavailable');
+              assert.deepEqual(unavailable.json().error.data, { key: 'agent' });
+
+              const ok = await fastify.inject({
+                method: 'PATCH',
+                url: `${apiBasePath}/agent-sessions/7/gui/settings`,
+                payload: { options: { approvalMode: 'ask' } },
+              });
+              assert.equal(ok.statusCode, 200);
+              assert.equal(ok.json().data.settings.options.approvalMode, 'ask');
+            }),
+          );
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('POST /gui/interactions/:requestId/respond maps InvalidInteractionResponse to 400 and InteractionNotFound to 404', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-respond-'));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = yield* makeFakeLiveSdkSession({
+            executionId: 'exec-respond',
+            harness: 'opencode',
+            sessionId: 'native-7',
+          });
+          yield* fake.emit({
+            _tag: 'InteractionRequested',
+            interaction: {
+              kind: 'question',
+              requestId: 'form-1',
+              title: 'Form',
+              questions: [
+                {
+                  id: 'age',
+                  tabLabel: 'Age',
+                  question: 'Enter age',
+                  multiSelect: false,
+                  allowCustomAnswer: false,
+                  isSecret: false,
+                  options: [],
+                },
+              ],
+              requestedAt: 1,
+            },
+          });
+          yield* Effect.sleep('15 millis');
+
+          let faultReason: string = 'InvalidInteractionResponse: age must be an integer';
+          const wrappedSession = {
+            ...fake.session,
+            respondToPrompt: () => Effect.fail(new ToolFault({ reason: faultReason })),
+          };
+          const layer = makeGuiTestLayer({
+            dataRoot,
+            hosted: () => ({
+              status: 'live',
+              executionId: 'exec-respond',
+              since: new Date(0).toISOString(),
+              session: wrappedSession,
+            }),
+          });
+          yield* Effect.promise(() =>
+            withApiServer(layer, registerGuiRoutes, async (fastify) => {
+              const invalid = await fastify.inject({
+                method: 'POST',
+                url: `${apiBasePath}/agent-sessions/7/gui/interactions/form-1/respond`,
+                payload: { kind: 'question', cancelled: false, answers: { age: ['abc'] } },
+              });
+              assert.equal(invalid.statusCode, 400);
+              assert.equal(invalid.json().error.code, 'invalid_interaction_response');
+              assert.equal(invalid.json().error.message, 'age must be an integer');
+
+              faultReason = 'InteractionNotFound';
+              const missing = await fastify.inject({
+                method: 'POST',
+                url: `${apiBasePath}/agent-sessions/7/gui/interactions/form-1/respond`,
+                payload: { kind: 'question', cancelled: false, answers: { age: ['42'] } },
+              });
+              assert.equal(missing.statusCode, 404);
+              assert.equal(missing.json().error.code, 'interaction_not_found');
+            }),
+          );
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});

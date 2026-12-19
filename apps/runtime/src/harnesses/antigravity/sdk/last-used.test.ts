@@ -107,7 +107,7 @@ test('resolveAntigravityStartupSettings uses settings.json as fallback, maps lab
   const isagiWins = resolveAntigravityStartupSettings({
     isagiLastUsed: {
       model: { value: 'gemini-3.8-flash-low', updatedAtMs: 50_000 },
-      approvalMode: { value: 'auto', updatedAtMs: 50_000 },
+      options: { approvalMode: { value: 'auto', updatedAtMs: 50_000 } },
     },
     nativeLastUsed: {
       settingsModel: 'Gemini 4 Neon (Medium)',
@@ -128,7 +128,7 @@ test('resolveAntigravityStartupSettings uses settings.json as fallback, maps lab
 
   // Explicit config.yaml approvalMode wins over last-used.
   const forced = resolveAntigravityStartupSettings({
-    isagiLastUsed: { approvalMode: { value: 'bypass', updatedAtMs: 99_000 } },
+    isagiLastUsed: { options: { approvalMode: { value: 'bypass', updatedAtMs: 99_000 } } },
     nativeLastUsed: {},
     models: MODELS,
     approvalModes,

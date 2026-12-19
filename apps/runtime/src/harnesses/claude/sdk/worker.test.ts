@@ -179,9 +179,9 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
             .connect(Stream.never, {
               model: null,
               effort: null,
-              approvalMode: null,
-              effectiveApprovalMode: 'ask',
-              pendingApprovalMode: null,
+              options: {},
+              effectiveOptions: { approvalMode: 'ask' },
+              pendingOptions: {},
               plan: false,
               pendingPlan: null,
             })
@@ -199,10 +199,12 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
           yield* Effect.sleep('40 millis');
 
           // Bypass refusal falls back to auto and marks bypass unavailable with error.message
-          const fallback = yield* source.setApprovalMode('bypass');
-          assert.equal(fallback?.settings.approvalMode, 'auto');
-          assert.equal(fallback?.settings.effectiveApprovalMode, 'auto');
-          const bypassCap = fallback?.capabilities?.approvalModes.find((m) => m.id === 'bypass');
+          const fallback = yield* source.setOption('approvalMode', 'bypass');
+          assert.equal(fallback?.settings.options.approvalMode, 'auto');
+          assert.equal(fallback?.settings.effectiveOptions.approvalMode, 'auto');
+          const bypassCap = fallback?.capabilities?.optionGroups
+            .find((g) => g.key === 'approvalMode')
+            ?.options.find((m) => m.id === 'bypass');
           assert.equal(bypassCap?.available, false);
           assert.ok(bypassCap?.disabledReason?.includes('disabled by settings'));
           assert.deepEqual(setModes, ['bypassPermissions', 'auto']);
@@ -309,9 +311,9 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
             .connect(Stream.fromQueue(inbox), {
               model: null,
               effort: null,
-              approvalMode: null,
-              effectiveApprovalMode: 'ask',
-              pendingApprovalMode: null,
+              options: {},
+              effectiveOptions: { approvalMode: 'ask' },
+              pendingOptions: {},
               plan: false,
               pendingPlan: null,
             })
@@ -327,9 +329,9 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
 
           // Enter Plan, then change approval mode: must stay in Plan
           yield* source.setPlan(true);
-          const whilePlan = yield* source.setApprovalMode('auto-edit');
+          const whilePlan = yield* source.setOption('approvalMode', 'auto-edit');
           assert.equal(whilePlan?.settings.plan, true);
-          assert.equal(whilePlan?.settings.approvalMode, 'auto-edit');
+          assert.equal(whilePlan?.settings.options.approvalMode, 'auto-edit');
           assert.deepEqual(setModes, ['plan']);
 
           // Send a message with a missing attachment: must emit Notice + Settled, and subsequent message must still arrive
@@ -560,9 +562,9 @@ describe('Claude worker rewind hand-off, sidecar durability, and natural exit (R
               .connect(Stream.fromQueue(inbox), {
                 model: null,
                 effort: null,
-                approvalMode: null,
-                effectiveApprovalMode: 'ask',
-                pendingApprovalMode: null,
+                options: {},
+                effectiveOptions: { approvalMode: 'ask' },
+                pendingOptions: {},
                 plan: false,
                 pendingPlan: null,
               })
@@ -656,7 +658,7 @@ describe('Claude worker rewind hand-off, sidecar durability, and natural exit (R
               executable: '/usr/local/bin/claude',
               sessionId: 'sess-rw',
               rewindStatePath,
-              initialSettings: { approvalMode: 'auto' },
+              initialSettings: { options: { approvalMode: 'auto' } },
               queryFn,
               sessionStore: {
                 getSessionInfo: async () => ({
@@ -675,9 +677,9 @@ describe('Claude worker rewind hand-off, sidecar durability, and natural exit (R
               .connect(Stream.fromQueue(inbox), {
                 model: null,
                 effort: null,
-                approvalMode: 'auto',
-                effectiveApprovalMode: 'auto',
-                pendingApprovalMode: null,
+                options: { approvalMode: 'auto' },
+                effectiveOptions: { approvalMode: 'auto' },
+                pendingOptions: {},
                 plan: false,
                 pendingPlan: null,
               })

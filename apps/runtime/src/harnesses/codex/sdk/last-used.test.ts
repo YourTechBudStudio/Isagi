@@ -203,7 +203,7 @@ test('resolveCodexStartupSettings treats config/read as fallback, couples effort
   const resolved = resolveCodexStartupSettings({
     isagiLastUsed: {
       model: { value: 'gpt-5-codex', updatedAtMs: 50_000 },
-      approvalMode: { value: 'bypass', updatedAtMs: 40_000 },
+      options: { approvalMode: { value: 'bypass', updatedAtMs: 40_000 } },
     },
     nativeLastUsed: {
       threadModel: { value: 'gpt-6-luna', updatedAtMs: 20_000 },
@@ -226,7 +226,7 @@ test('resolveCodexStartupSettings treats config/read as fallback, couples effort
 
   // Explicit config.yaml approvalMode wins over last-used.
   const forced = resolveCodexStartupSettings({
-    isagiLastUsed: { approvalMode: { value: 'bypass', updatedAtMs: 99_000 } },
+    isagiLastUsed: { options: { approvalMode: { value: 'bypass', updatedAtMs: 99_000 } } },
     nativeLastUsed: {},
     configRead: {},
     models,

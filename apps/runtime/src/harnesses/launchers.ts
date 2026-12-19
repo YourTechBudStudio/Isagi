@@ -10,10 +10,10 @@ import { Clock, Context, Effect, Layer, type Scope } from 'effect';
 
 import type {
   AgentHarness,
-  ApprovalModeId,
   HarnessQuotaSnapshot,
   ResumableGuiSessionWire,
 } from '@isagi/shared/contracts';
+import { globalConfigPath } from '@isagi/shared/global-config';
 
 import { describeOperationalCause } from '../platform/diagnostics/index.js';
 import { InternalEvents } from '../platform/events/index.js';
@@ -28,7 +28,11 @@ import {
   type ObservedSession,
   type ResumableSessionsUnavailable,
 } from './contract.js';
-import { launchSettings, readChosenSettings } from './drivers/sdk/chosen-settings.js';
+import {
+  launchSettings,
+  readChosenSettings,
+  type LaunchSettingsInput,
+} from './drivers/sdk/chosen-settings.js';
 import {
   makeLiveSdkSession,
   type LiveSdkSession,
@@ -138,11 +142,13 @@ const make = Effect.gen(function* () {
         source,
         supportsResume: sdk.listResumableSessions !== undefined,
         initialSettings,
+        configPath: globalConfigPath(dataRoot),
         approvedPlanPath: folder.approvedPlanPath,
         chosenSettingsPath: folder.chosenSettingsPath,
         chosenSettings,
         transcriptMarksPath: folder.transcriptMarksPath,
         onChosenSetting: (field, value) => lastUsed.record(input.session.harness, field, value),
+        onChosenOption: (key, id) => lastUsed.recordOption(input.session.harness, key, id),
         onEvent: recorder.record,
         onConversationReset: () =>
           recordSdkConversationReset({
@@ -211,17 +217,11 @@ export class HarnessLaunchers extends Context.Service<
       /** The process-token environment only; no `ISAGI_*` hook variables. */
       readonly environment: NodeJS.ProcessEnv;
       /**
-       * `model` and `effort` are explicit launch options and win over what the person chose for the
-       * session (`gui-settings.json`); `approvalMode` is the harness default from config, which a
-       * chosen mode overrides.
+       * `model`, `effort`, and `explicitOptions` are explicit launch options and win over what the
+       * person chose for the session (`gui-settings.json`); `configOptions` are harness defaults
+       * from `config.yaml`, which chosen options override.
        */
-      readonly initialSettings?:
-        | {
-            readonly model?: string | undefined;
-            readonly effort?: string | undefined;
-            readonly approvalMode?: ApprovalModeId | null | undefined;
-          }
-        | undefined;
+      readonly initialSettings?: LaunchSettingsInput | undefined;
     }) => Effect.Effect<LiveSdkSession, HarnessAdapterError | WorkerSetupError, Scope.Scope>;
     readonly readHarnessQuota: (
       harness: AgentHarness,

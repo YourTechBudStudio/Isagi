@@ -22,8 +22,6 @@ import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Deferred, Effect, Queue, type Scope, Stream, type Cause } from 'effect';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
@@ -45,6 +43,7 @@ import {
   type WorkerSetupError,
 } from '../../drivers/sdk/index.js';
 import {
+  buildClaudeApprovalModeGroup,
   buildClaudeApprovalModes,
   claudeApprovalModeFromNative,
   claudeBuildModes,
@@ -52,6 +51,8 @@ import {
   claudeNativePermissionMode,
   markClaudeModeUnavailable,
   nextSaferClaudeMode,
+  parseClaudeApprovalModeId,
+  type ClaudeApprovalModeId,
 } from './approval-modes.js';
 import { attachWith, projectClaudeSession, type SessionStore } from './attach.js';
 import { ClaudeBackgroundWork, type ReadOutputTail } from './background-work.js';
@@ -101,7 +102,7 @@ export interface ClaudeWorkerOptions {
     | {
         readonly model?: string | undefined;
         readonly effort?: string | undefined;
-        readonly approvalMode?: ApprovalModeId | null | undefined;
+        readonly options?: Readonly<Record<string, string>> | undefined;
       }
     | undefined;
   readonly lastUsedSettings?: LastUsedSettings | undefined;
@@ -205,12 +206,13 @@ export const claudeWorkerSource = (
       );
     }
 
+    const initialMode = parseClaudeApprovalModeId(options.initialSettings?.options?.approvalMode);
     let settings: SessionSettings = {
       model: options.initialSettings?.model ?? null,
       effort: options.initialSettings?.effort ?? null,
-      approvalMode: options.initialSettings?.approvalMode ?? null,
-      effectiveApprovalMode: options.initialSettings?.approvalMode ?? 'ask',
-      pendingApprovalMode: null,
+      options: initialMode !== null ? { approvalMode: initialMode } : {},
+      effectiveOptions: { approvalMode: initialMode ?? 'ask' },
+      pendingOptions: {},
       plan: false,
       pendingPlan: null,
     };
@@ -259,14 +261,15 @@ export const claudeWorkerSource = (
     let currentSessionId: string | null = options.sessionId ?? null;
     let interruptedCurrentTurn = false;
     let turnBusy = false;
-    let heldApprovalMode: ApprovalModeId | null = options.initialSettings?.approvalMode ?? null;
+    let heldApprovalMode: ClaudeApprovalModeId | null = initialMode;
     let nextRequestSeq = 0;
 
+    let approvalModes = buildClaudeApprovalModes();
     let capabilities: DriverCapabilities = {
       harness: 'claude',
       protocolLabel: 'Claude Agent SDK',
       models: [],
-      approvalModes: buildClaudeApprovalModes(),
+      optionGroups: [buildClaudeApprovalModeGroup(approvalModes)],
       plan: { supported: true, applies: 'now' },
       rewind: { conversation: true, files: true },
       supportsSteer: true,
@@ -310,7 +313,7 @@ export const claudeWorkerSource = (
             kind: 'plan',
             requestId,
             plan: { title: planTitle, markdown: planMarkdown, version: 1 },
-            buildModes: [...claudeBuildModes(heldApprovalMode, capabilities.approvalModes)],
+            buildModes: [...claudeBuildModes(heldApprovalMode, approvalModes)],
             requestedAt: nowMs,
           };
         } else {
@@ -417,16 +420,16 @@ export const claudeWorkerSource = (
 
     const applyPermissionModeWithFallback = (
       handle: ClaudeQueryHandle,
-      requestedMode: ApprovalModeId,
+      requestedMode: ClaudeApprovalModeId,
       isPlan: boolean,
     ): Effect.Effect<LiveSdkSettingsUpdate, ToolFault> =>
       Effect.gen(function* () {
         if (!handle.setPermissionMode) {
           settings = {
             ...settings,
-            approvalMode: requestedMode,
-            effectiveApprovalMode: requestedMode,
-            pendingApprovalMode: null,
+            options: { ...settings.options, approvalMode: requestedMode },
+            effectiveOptions: { ...settings.effectiveOptions, approvalMode: requestedMode },
+            pendingOptions: {},
             plan: isPlan,
             pendingPlan: null,
           };
@@ -446,9 +449,13 @@ export const claudeWorkerSource = (
           if (!isPlan) heldApprovalMode = requestedMode;
           settings = {
             ...settings,
-            approvalMode: isPlan ? settings.approvalMode : requestedMode,
-            effectiveApprovalMode: isPlan ? settings.effectiveApprovalMode : requestedMode,
-            pendingApprovalMode: null,
+            options: isPlan
+              ? settings.options
+              : { ...settings.options, approvalMode: requestedMode },
+            effectiveOptions: isPlan
+              ? settings.effectiveOptions
+              : { ...settings.effectiveOptions, approvalMode: requestedMode },
+            pendingOptions: {},
             plan: isPlan,
             pendingPlan: null,
           };
@@ -481,16 +488,13 @@ export const claudeWorkerSource = (
         }
 
         const reason = attempt.failure;
+        approvalModes = markClaudeModeUnavailable(approvalModes, requestedMode, reason);
         capabilities = {
           ...capabilities,
-          approvalModes: markClaudeModeUnavailable(
-            capabilities.approvalModes,
-            requestedMode,
-            reason,
-          ),
+          optionGroups: [buildClaudeApprovalModeGroup(approvalModes)],
           updatedAt: new Date().toISOString(),
         };
-        const fallbackMode = nextSaferClaudeMode(capabilities.approvalModes, requestedMode);
+        const fallbackMode = nextSaferClaudeMode(approvalModes, requestedMode);
         const fallbackResult = yield* Effect.tryPromise({
           try: () => handle.setPermissionMode!(claudeNativePermissionMode(fallbackMode)),
           catch: (error) => (error instanceof Error ? error.message : String(error)),
@@ -513,9 +517,9 @@ export const claudeWorkerSource = (
         heldApprovalMode = fallbackMode;
         settings = {
           ...settings,
-          approvalMode: fallbackMode,
-          effectiveApprovalMode: fallbackMode,
-          pendingApprovalMode: null,
+          options: { ...settings.options, approvalMode: fallbackMode },
+          effectiveOptions: { ...settings.effectiveOptions, approvalMode: fallbackMode },
+          pendingOptions: {},
           plan: false,
           pendingPlan: null,
         };
@@ -570,17 +574,23 @@ export const claudeWorkerSource = (
           nativeLastUsed,
           modelsRaw,
           models: capabilities.models,
-          approvalModes: capabilities.approvalModes,
+          approvalModes,
           fixedModel: settings.model,
           fixedEffort: settings.effort,
-          fixedApprovalMode: settings.approvalMode,
+          fixedApprovalMode: parseClaudeApprovalModeId(settings.options.approvalMode),
         });
         settings = {
           ...settings,
           model: resolved.model,
           effort: resolved.effort,
-          approvalMode: resolved.approvalMode,
-          effectiveApprovalMode: resolved.approvalMode ?? settings.effectiveApprovalMode,
+          options:
+            resolved.approvalMode !== null
+              ? { ...settings.options, approvalMode: resolved.approvalMode }
+              : settings.options,
+          effectiveOptions:
+            resolved.approvalMode !== null
+              ? { ...settings.effectiveOptions, approvalMode: resolved.approvalMode }
+              : settings.effectiveOptions,
         };
         if (resolved.approvalMode !== null) {
           heldApprovalMode = resolved.approvalMode;
@@ -668,13 +678,10 @@ export const claudeWorkerSource = (
               yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
             }
           }
-          if (initialSettings.approvalMode) {
-            heldApprovalMode = initialSettings.approvalMode;
-            const update = yield* applyPermissionModeWithFallback(
-              handle,
-              initialSettings.approvalMode,
-              false,
-            );
+          const connectMode = parseClaudeApprovalModeId(initialSettings.options.approvalMode);
+          if (connectMode !== null) {
+            heldApprovalMode = connectMode;
+            const update = yield* applyPermissionModeWithFallback(handle, connectMode, false);
             yield* emitSideEvent({
               _tag: 'SettingsChanged',
               settings: update.settings,
@@ -795,8 +802,8 @@ export const claudeWorkerSource = (
                         heldApprovalMode = mode;
                         settings = {
                           ...settings,
-                          effectiveApprovalMode: mode,
-                          pendingApprovalMode: null,
+                          effectiveOptions: { ...settings.effectiveOptions, approvalMode: mode },
+                          pendingOptions: {},
                           plan: false,
                           pendingPlan: null,
                         };
@@ -820,8 +827,8 @@ export const claudeWorkerSource = (
                         heldApprovalMode = mode;
                         settings = {
                           ...settings,
-                          effectiveApprovalMode: mode,
-                          pendingApprovalMode: null,
+                          effectiveOptions: { ...settings.effectiveOptions, approvalMode: mode },
+                          pendingOptions: {},
                           plan: false,
                           pendingPlan: null,
                         };
@@ -1015,12 +1022,14 @@ export const claudeWorkerSource = (
 
         if (response.kind === 'plan' && pending.kind === 'plan') {
           if (response.decision === 'build') {
+            const buildMode = parseClaudeApprovalModeId(response.buildMode);
+            if (buildMode === null) {
+              return yield* new ToolFault({
+                reason: `InvalidInteractionResponse: Unknown build mode '${response.buildMode}'.`,
+              });
+            }
             if (openedQuery) {
-              const update = yield* applyPermissionModeWithFallback(
-                openedQuery,
-                response.buildMode,
-                false,
-              );
+              const update = yield* applyPermissionModeWithFallback(openedQuery, buildMode, false);
               yield* emitSideEvent({
                 _tag: 'SettingsChanged',
                 settings: update.settings,
@@ -1111,12 +1120,22 @@ export const claudeWorkerSource = (
           settings = { ...settings, effort };
           return { settings };
         }),
-      setApprovalMode: (modeId) =>
+      setOption: (key, id) =>
         Effect.gen(function* () {
+          if (key !== 'approvalMode') {
+            return yield* new ToolFault({ reason: 'OptionUnavailable' });
+          }
+          const modeId = parseClaudeApprovalModeId(id);
+          if (modeId === null) {
+            return yield* new ToolFault({ reason: 'OptionUnavailable' });
+          }
           // While Plan mode is active, hold the requested approval mode without dropping out of Plan.
           if (!openedQuery || settings.plan) {
             heldApprovalMode = modeId;
-            settings = { ...settings, approvalMode: modeId };
+            settings = {
+              ...settings,
+              options: { ...settings.options, approvalMode: modeId },
+            };
             return { settings };
           }
           return yield* applyPermissionModeWithFallback(openedQuery, modeId, false);

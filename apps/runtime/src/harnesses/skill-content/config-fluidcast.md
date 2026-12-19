@@ -1,6 +1,6 @@
 # Fluidcast voice mode
 
-The `fluidcast` section of the global config lets a Claude Code, Codex or Antigravity agent pane switch from its terminal or GUI chat into Fluidcast, a voice-and-visual player that talks through the same native agent conversation. Providers, fields and limits are in the [schema](config-global.schema.ts).
+The `fluidcast` section of the global config lets an enabled agent pane switch from its terminal or GUI chat into Fluidcast, a voice-and-visual player that talks through the same native agent conversation. Providers, fields and limits are in the [schema](config-global.schema.ts).
 
 A hosted setup, with a cheaper model for summaries:
 

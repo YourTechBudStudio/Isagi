@@ -275,13 +275,13 @@ test('setYamlPath handles empty/null intermediates, migrates comments, and refus
   }
 });
 
-test('non-fatal invalid interface and approvalMode fall back without disabling harnesses, and acceptHarnessPolicy preserves them', async () => {
+test('non-fatal invalid interface and options fall back without disabling harnesses, and acceptHarnessPolicy preserves them', async () => {
   const root = mkdtempSync(join(tmpdir(), 'isagi-config-nonfatal-'));
   const path = join(root, 'config.yaml');
   try {
     writeFileSync(
       path,
-      `harnesses:\n  claude:\n    enabled: true\n    installIsagiDocs: false\n    interface: bogus\n    approvalMode: invalid_mode\n  codex:\n    enabled: true\n    interface: gui\n    approvalMode: auto\n`,
+      `harnesses:\n  claude:\n    enabled: true\n    installIsagiDocs: false\n    interface: bogus\n    options: not-a-map\n  codex:\n    enabled: true\n    interface: gui\n    options:\n      approvalMode: auto\n      bad_key: ignored\n  opencode:\n    enabled: true\n    options:\n      agent: build\n`,
       'utf8',
     );
     await Effect.runPromise(
@@ -292,9 +292,10 @@ test('non-fatal invalid interface and approvalMode fall back without disabling h
           assert.equal(before.harnesses.status, 'valid');
           assert.equal(before.harnesses.policy.claude.enabled, true);
           assert.equal(before.harnesses.interfaces.claude, 'terminal');
-          assert.equal(before.harnesses.approvalModes.claude, null);
+          assert.deepEqual(before.harnesses.options.claude, {});
           assert.equal(before.harnesses.interfaces.codex, 'gui');
-          assert.equal(before.harnesses.approvalModes.codex, 'auto');
+          assert.deepEqual(before.harnesses.options.codex, { approvalMode: 'auto' });
+          assert.deepEqual(before.harnesses.options.opencode, { agent: 'build' });
 
           const accepted = yield* service.acceptHarnessPolicy({
             expectedPolicyRevision: before.harnesses.revision,
@@ -304,7 +305,7 @@ test('non-fatal invalid interface and approvalMode fall back without disabling h
             },
           });
           assert.equal(accepted.harnesses.interfaces.codex, 'gui');
-          assert.equal(accepted.harnesses.approvalModes.codex, 'auto');
+          assert.deepEqual(accepted.harnesses.options.codex, { approvalMode: 'auto' });
         }),
       ),
     );
@@ -322,7 +323,7 @@ test('scoped file watcher reloads live-safe keys, ignores restart-only keys, and
   try {
     writeFileSync(
       path,
-      `appearance:\n  theme: light\nchat:\n  verbosity: medium\nterminal:\n  scrollbackLines: 5000\nharnesses:\n  claude:\n    enabled: true\n    interface: terminal\n    approvalMode: ask\n`,
+      `appearance:\n  theme: light\nchat:\n  verbosity: medium\nterminal:\n  scrollbackLines: 5000\nharnesses:\n  claude:\n    enabled: true\n    interface: terminal\n    options:\n      approvalMode: ask\n`,
       'utf8',
     );
     await Effect.runPromise(
@@ -339,7 +340,7 @@ test('scoped file watcher reloads live-safe keys, ignores restart-only keys, and
           // External disk edit modifying live-safe keys + restart-only scrollbackLines
           writeFileSync(
             path,
-            `appearance:\n  theme: dark\nchat:\n  verbosity: high\nterminal:\n  scrollbackLines: 99999\nharnesses:\n  claude:\n    enabled: true\n    interface: gui\n    approvalMode: auto-edit\n`,
+            `appearance:\n  theme: dark\nchat:\n  verbosity: high\nterminal:\n  scrollbackLines: 99999\nharnesses:\n  claude:\n    enabled: true\n    interface: gui\n    options:\n      approvalMode: auto-edit\n`,
             'utf8',
           );
 
@@ -352,7 +353,7 @@ test('scoped file watcher reloads live-safe keys, ignores restart-only keys, and
           assert.equal(reloaded.appearance.theme, 'dark');
           assert.equal(reloaded.chat.verbosity, 'high');
           assert.equal(reloaded.harnesses.interfaces.claude, 'gui');
-          assert.equal(reloaded.harnesses.approvalModes.claude, 'auto-edit');
+          assert.deepEqual(reloaded.harnesses.options.claude, { approvalMode: 'auto-edit' });
           // Restart-only section must NOT be reloaded live
           assert.equal(reloaded.terminal.scrollbackLines, 5000);
 

@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-11-26
-revised: 2026-12-16
+revised: 2026-12-18
 supersedes: 0007-per-invocation-harness-integration (2026-06-15, updated 2026-10-13)
 
 ## Decision
@@ -64,7 +64,7 @@ The native session ID belongs to the harness. For fresh sessions, it is captured
 
 To support user-chosen `/resume`, an SDK harness driver may read its own harness's native session store scoped to the worktree's canonical working directory (listing candidate conversations created either inside or outside Isagi) and run read-only host process probes (such as PID liveness or open-file checks) to exclude sessions actively held by an external CLI or IDE process. When a store or probe cannot be read, listing fails honestly with a degraded status rather than guessing that external sessions are idle.
 
-To start a fresh GUI session with the person's last-used `model`, `effort` and `approvalMode` across all sessions (rather than resetting to harness defaults), an SDK harness driver may read its own harness's native user configuration and a bounded set of recent top-level interactive sessions across projects, strictly read-only and never mutating native files. The reader must exclude internal, probe, headless and subagent sessions and ignore escalating approval modes from repo-committed or project-local configuration files; an explicit `config.yaml` setting or launch option always takes precedence over last-used values, and unreadable native stores degrade cleanly to Isagi's own last-used store and then harness defaults.
+To start a fresh GUI session with the person's last-used `model`, `effort` and remembered composer options (such as `approvalMode`) across all sessions (rather than resetting to harness defaults), an SDK harness driver may read its own harness's native user configuration and a bounded set of recent top-level interactive sessions across projects, strictly read-only and never mutating native files. The reader must exclude internal, probe, headless and subagent sessions and ignore escalating approval modes from repo-committed or project-local configuration files; an explicit `config.yaml` setting or launch option always takes precedence over last-used values, and unreadable native stores degrade cleanly to Isagi's own last-used store and then harness defaults.
 
 Agent status and the agent list also report the ID with the harness and working directory, so the person, or an agent acting for them, can open the harness's own transcript with that harness's tools; this is how they see what a blocked agent is asking, which the shared vocabulary reduces to `blockedKind`. It is an identifier handed out for people and their tools, not a contract: Isagi does not read transcripts on its behalf through it, does not promise their layout, and still decides nothing from it.
 
@@ -82,7 +82,7 @@ The sole global exception is the reserved `isagi-docs` skill. When the person en
 
 ### Honest degradation
 
-A missing or unreadable source or an unobservable state surfaces as degraded with stable codes and diagnostics, never as success or fabricated history. Detection reports an unsupported harness version as not detected (such as OpenCode below 2.x) rather than carrying version logic in the shared contract, and a harness that cannot tell whether a resumed native session still exists (such as OpenCode) starts a fresh conversation without a degradation. User-facing copy stays web-owned.
+A missing or unreadable source or an unobservable state surfaces as degraded with stable codes and diagnostics, never as success or fabricated history. Detection reports an unsupported harness version as not detected (such as OpenCode below 2.x) rather than carrying version logic in the shared contract, and a driver that cannot tell whether a resumed native session still exists (such as OpenCode's terminal driver) starts a fresh conversation without a degradation. User-facing chrome, error messages and status copy stay web-owned, while harness-declared composer option groups (picker titles and option labels/descriptions) are harness data.
 
 ## Motivation
 

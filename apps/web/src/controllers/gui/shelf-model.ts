@@ -1,21 +1,30 @@
-import type { ApprovalModeId, HarnessCapabilitiesWire } from '@isagi/shared/contracts';
+import type {
+  ComposerOptionId,
+  ComposerOptionTone,
+  HarnessCapabilitiesWire,
+} from '@isagi/shared/contracts';
 
 import { interactionShelfCopy as copy } from '../../copy/index.js';
 import type { PlanDocumentView } from '../../lib/chat/plan-document.js';
 
 /** A build mode a plan can be approved into, as the harness names and colours it. */
 export interface BuildModeOption {
-  readonly id: ApprovalModeId;
+  readonly id: ComposerOptionId;
   readonly label: string;
-  readonly tone: 'safe' | 'caution' | 'danger';
+  readonly tone: ComposerOptionTone;
 }
 
-/** The label and tone a build mode shows, from the harness's own mode list. */
+/**
+ * The label and tone a build mode shows: the first option with its id across the harness's option
+ * groups, in their declared order, else the bare id.
+ */
 export function buildModeOption(
   capabilities: HarnessCapabilitiesWire,
-  id: ApprovalModeId,
+  id: ComposerOptionId,
 ): BuildModeOption {
-  const mode = capabilities.approvalModes.find((candidate) => candidate.id === id);
+  const mode = capabilities.optionGroups
+    .flatMap((group) => group.options)
+    .find((candidate) => candidate.id === id);
   return { id, label: mode?.label ?? id, tone: mode?.tone ?? 'caution' };
 }
 

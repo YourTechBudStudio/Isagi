@@ -15,8 +15,6 @@
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { Effect, Exit, Scope, Semaphore } from 'effect';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 import type {
   DriverCapabilities,
   LiveSdkSourceEvent,
@@ -26,7 +24,11 @@ import type { AcpLineTransport, AcpSpawnFailed } from './acp-process.js';
 import type { AcpServerReply, AcpServerRequest } from './acp-rpc.js';
 import { makeAcpConnection, type AcpConnection } from './acp-session.js';
 import type { AcpInitializeResult, AcpOpenedSession } from './acp-updates.js';
-import { antigravityNativeMode } from './approval-modes.js';
+import {
+  antigravityNativeMode,
+  parseAntigravityApprovalModeId,
+  type AntigravityApprovalModeId,
+} from './approval-modes.js';
 
 export interface AntigravityConnectionManagerDeps {
   readonly sourceScope: Scope.Scope;
@@ -46,7 +48,7 @@ export interface AntigravityConnectionManagerDeps {
     readonly capabilities: DriverCapabilities;
   };
   readonly setModeState: (update: {
-    readonly heldApprovalMode: ApprovalModeId;
+    readonly heldApprovalMode: AntigravityApprovalModeId;
     readonly settings: SessionSettings;
   }) => void;
   readonly onInitialized?: ((result: AcpInitializeResult) => Effect.Effect<void>) | undefined;
@@ -65,7 +67,7 @@ export interface AntigravityConnectionManager {
   readonly openIfNone: (bypass: boolean) => Effect.Effect<AcpConnection, ToolFault>;
   readonly performBypassRelaunch: (
     targetBypass: boolean,
-    targetMode: ApprovalModeId,
+    targetMode: AntigravityApprovalModeId,
     opts?: { readonly exitPlan?: boolean | undefined },
   ) => Effect.Effect<void, ToolFault>;
   readonly close: () => Effect.Effect<void>;
@@ -214,7 +216,7 @@ export const makeAntigravityConnectionManager = (
 
     const performBypassRelaunch = (
       targetBypass: boolean,
-      targetMode: ApprovalModeId,
+      targetMode: AntigravityApprovalModeId,
       opts?: { readonly exitPlan?: boolean | undefined },
     ): Effect.Effect<void, ToolFault> =>
       connLock.withPermits(1)(
@@ -224,7 +226,8 @@ export const makeAntigravityConnectionManager = (
           Effect.andThen(
             Effect.gen(function* () {
               const { sessionId: sessionToResume, settings } = deps.getState();
-              const previousMode = settings.effectiveApprovalMode ?? 'ask';
+              const previousMode: AntigravityApprovalModeId =
+                parseAntigravityApprovalModeId(settings.effectiveOptions.approvalMode) ?? 'ask';
               const attempt = yield* openFreshLocked(targetBypass, false).pipe(Effect.result);
 
               if (attempt._tag === 'Failure') {
@@ -270,13 +273,19 @@ export const makeAntigravityConnectionManager = (
                     }
                   }
                   yield* publishConnectionLocked(fallbackConn);
-                  const fallbackEffective: ApprovalModeId =
+                  const fallbackEffective: AntigravityApprovalModeId =
                     previousMode === 'bypass' ? 'ask' : previousMode;
+                  const currentSettings = deps.getState().settings;
+                  const { approvalMode: _clearedPending, ...restPending } =
+                    currentSettings.pendingOptions;
                   const nextSettings: SessionSettings = {
-                    ...deps.getState().settings,
-                    approvalMode: fallbackEffective,
-                    effectiveApprovalMode: fallbackEffective,
-                    pendingApprovalMode: null,
+                    ...currentSettings,
+                    options: { ...currentSettings.options, approvalMode: fallbackEffective },
+                    effectiveOptions: {
+                      ...currentSettings.effectiveOptions,
+                      approvalMode: fallbackEffective,
+                    },
+                    pendingOptions: restPending,
                     ...(opts?.exitPlan ? { plan: false, pendingPlan: null } : {}),
                   };
                   deps.setModeState({
@@ -310,11 +319,17 @@ export const makeAntigravityConnectionManager = (
                       : true;
                   if (restoredOk) {
                     yield* publishConnectionLocked(restoredConn);
+                    const currentSettings = deps.getState().settings;
+                    const { approvalMode: _clearedPending, ...restPending } =
+                      currentSettings.pendingOptions;
                     const restoredSettings: SessionSettings = {
-                      ...deps.getState().settings,
-                      approvalMode: 'bypass',
-                      effectiveApprovalMode: 'bypass',
-                      pendingApprovalMode: null,
+                      ...currentSettings,
+                      options: { ...currentSettings.options, approvalMode: 'bypass' },
+                      effectiveOptions: {
+                        ...currentSettings.effectiveOptions,
+                        approvalMode: 'bypass',
+                      },
+                      pendingOptions: restPending,
                     };
                     deps.setModeState({ heldApprovalMode: 'bypass', settings: restoredSettings });
                     yield* deps.emitSideEvent({
@@ -378,16 +393,25 @@ export const makeAntigravityConnectionManager = (
                   .pipe(Effect.result);
                 if (modeRes._tag === 'Failure') {
                   yield* publishConnectionLocked(conn);
-                  const actualEffective: ApprovalModeId = targetBypass
+                  const currentSettings = deps.getState().settings;
+                  const currentEffective = parseAntigravityApprovalModeId(
+                    currentSettings.effectiveOptions.approvalMode,
+                  );
+                  const actualEffective: AntigravityApprovalModeId = targetBypass
                     ? 'bypass'
-                    : deps.getState().settings.effectiveApprovalMode === 'bypass'
+                    : currentEffective === 'bypass'
                       ? 'ask'
-                      : (deps.getState().settings.effectiveApprovalMode ?? 'ask');
+                      : (currentEffective ?? 'ask');
+                  const { approvalMode: _clearedPending, ...restPending } =
+                    currentSettings.pendingOptions;
                   const actualSettings: SessionSettings = {
-                    ...deps.getState().settings,
-                    approvalMode: actualEffective,
-                    effectiveApprovalMode: actualEffective,
-                    pendingApprovalMode: null,
+                    ...currentSettings,
+                    options: { ...currentSettings.options, approvalMode: actualEffective },
+                    effectiveOptions: {
+                      ...currentSettings.effectiveOptions,
+                      approvalMode: actualEffective,
+                    },
+                    pendingOptions: restPending,
                   };
                   deps.setModeState({
                     heldApprovalMode: actualEffective,
@@ -421,11 +445,17 @@ export const makeAntigravityConnectionManager = (
               }
 
               yield* publishConnectionLocked(conn);
+              const currentSettings = deps.getState().settings;
+              const { approvalMode: _clearedPending, ...restPending } =
+                currentSettings.pendingOptions;
               const nextSettings: SessionSettings = {
-                ...deps.getState().settings,
-                approvalMode: targetMode,
-                effectiveApprovalMode: targetBypass ? 'bypass' : targetMode,
-                pendingApprovalMode: null,
+                ...currentSettings,
+                options: { ...currentSettings.options, approvalMode: targetMode },
+                effectiveOptions: {
+                  ...currentSettings.effectiveOptions,
+                  approvalMode: targetBypass ? 'bypass' : targetMode,
+                },
+                pendingOptions: restPending,
                 ...(opts?.exitPlan ? { plan: false, pendingPlan: null } : {}),
               };
               deps.setModeState({ heldApprovalMode: targetMode, settings: nextSettings });

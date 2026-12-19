@@ -35,6 +35,8 @@ function sourceLabelForHarness(harness: AgentHarness): string {
       return 'Codex App Server';
     case 'antigravity':
       return 'Antigravity CLI';
+    case 'opencode':
+      return 'OpenCode CLI';
     default:
       return harness;
   }

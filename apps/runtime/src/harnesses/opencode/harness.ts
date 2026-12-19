@@ -16,6 +16,8 @@ import { readOpenCodeConversation } from './conversation.js';
 import { openCodeIdentityTracker } from './identity.js';
 import { openCodeLaunchRequest } from './launch.js';
 import { openCodePluginFiles } from './plugin.js';
+import { readOpenCodeQuota } from './quota.js';
+import { openCodeSdkDriver } from './sdk/sdk.js';
 import { openCodeStorePath } from './store.js';
 import { openCodeTerminalDriver } from './terminal/terminal.js';
 
@@ -97,7 +99,8 @@ export const openCodeHarness = {
     launch: (context) => buildOpenCodeHeadlessLaunch(context),
     parse: parseOpenCodeHeadlessOutput,
   },
-  drivers: { terminal: openCodeTerminalDriver },
+  drivers: { terminal: openCodeTerminalDriver, sdk: openCodeSdkDriver },
+  readQuota: readOpenCodeQuota,
   runtimeArtifacts: (dataRoot) => openCodePluginFiles(dataRoot),
 } as const satisfies Harness;
 

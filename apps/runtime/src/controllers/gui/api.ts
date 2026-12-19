@@ -334,13 +334,33 @@ export function registerGuiRoutes(
         });
       }
       yield* hosted.respondToPrompt(request.params.requestId, request.body).pipe(
-        Effect.catch((fault: ToolFault) =>
-          request.reject({
+        Effect.catch((fault: ToolFault) => {
+          if (
+            fault.reason === 'InvalidInteractionResponse' ||
+            fault.reason.startsWith('InvalidInteractionResponse:')
+          ) {
+            const detail = fault.reason.startsWith('InvalidInteractionResponse:')
+              ? fault.reason.slice('InvalidInteractionResponse:'.length).trim()
+              : '';
+            return request.reject({
+              code: 'invalid_interaction_response',
+              status: 400,
+              message: detail.length > 0 ? detail : 'Invalid interaction response.',
+            });
+          }
+          if (fault.reason === 'InteractionNotFound') {
+            return request.reject({
+              code: 'interaction_not_found',
+              status: 404,
+              message: `Interaction ${request.params.requestId} is no longer active.`,
+            });
+          }
+          return request.reject({
             code: 'gui_action_failed',
             status: 500,
             message: `Responding to interaction failed: ${fault.reason}.`,
-          }),
-        ),
+          });
+        }),
       );
       return { resolvedAt: yield* nowIso };
     }),
@@ -348,11 +368,12 @@ export function registerGuiRoutes(
 
   registerApiEndpoint(fastify, runtime, guiEndpoints.updateSettings, (request) =>
     Effect.gen(function* () {
-      const { model, effort, approvalMode, plan } = request.body;
+      const { model, effort, options, plan } = request.body;
+      const optionEntries = options !== undefined ? Object.entries(options) : [];
       if (
         model === undefined &&
         effort === undefined &&
-        approvalMode === undefined &&
+        optionEntries.length === 0 &&
         plan === undefined
       ) {
         return yield* request.reject({
@@ -363,15 +384,17 @@ export function registerGuiRoutes(
       }
       const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
       const capabilities = yield* hosted.capabilities;
-      if (approvalMode !== undefined) {
-        const entry = capabilities.approvalModes.find((candidate) => candidate.id === approvalMode);
-        if (!entry || !entry.available) {
+      for (const [key, id] of optionEntries) {
+        const group = capabilities.optionGroups.find((candidate) => candidate.key === key);
+        const entry = group?.options.find((candidate) => candidate.id === id);
+        if (!group || !entry || !entry.available) {
           return yield* request.reject({
-            code: 'approval_mode_unavailable',
+            code: 'option_unavailable',
             status: 409,
             message:
               entry?.disabledReason ??
-              `Approval mode ${approvalMode} is not available for ${hosted.harness}.`,
+              `Option ${key}=${id} is not available for ${hosted.harness}.`,
+            data: { key },
           });
         }
       }
@@ -390,8 +413,9 @@ export function registerGuiRoutes(
         });
       if (model !== undefined) yield* hosted.setModel(model).pipe(Effect.catch(mapFault));
       if (effort !== undefined) yield* hosted.setEffort(effort).pipe(Effect.catch(mapFault));
-      if (approvalMode !== undefined)
-        yield* hosted.setApprovalMode(approvalMode).pipe(Effect.catch(mapFault));
+      for (const [key, id] of optionEntries) {
+        yield* hosted.setOption(key, id).pipe(Effect.catch(mapFault));
+      }
       if (plan !== undefined) yield* hosted.setPlan(plan).pipe(Effect.catch(mapFault));
       const snapshot = yield* hosted.snapshot.pipe(Effect.catch(mapFault));
       return { settings: snapshot.settings };

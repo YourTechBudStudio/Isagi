@@ -34,10 +34,11 @@ export {
 } from './contract.js';
 export {
   asFluidcastWorker,
-  type ApprovalModeCapability,
   type ApprovalOption,
   type ApprovedPlan,
   type AttachmentRef,
+  type ComposerOption,
+  type ComposerOptionGroup,
   type DynamicWorkflowState,
   type HarnessCapabilities,
   type InteractionResponse,

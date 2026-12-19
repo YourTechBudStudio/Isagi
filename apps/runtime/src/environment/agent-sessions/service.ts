@@ -366,13 +366,13 @@ const make = Effect.gen(function* () {
   ) {
     yield* controlPlane.assertCanCreateProcess(session.harness);
     const config = yield* runtimeConfig.get;
-    const approvalMode = config.harnesses.approvalModes[session.harness];
+    const configOptions = config.harnesses.options[session.harness];
     const started = yield* registry.startSdkExecution({
       agentSessionId: session.id,
       session: observedSession(session),
       resume: plan,
       options,
-      approvalMode,
+      configOptions,
     });
     yield* publishSwitched(session.id, sdkIncarnation(started.executionId), started.since);
     return started;

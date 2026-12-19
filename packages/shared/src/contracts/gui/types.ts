@@ -2,7 +2,11 @@ import { Schema } from 'effect';
 
 import { agentSessionInteractionOriginSchema } from '../agent-sessions/types.js';
 import { nonEmptyString, nonNegativeInteger, positiveInteger } from '../scalars.js';
-import { agentHarnessSchema, approvalModeIdSchema } from '../surfaces/types.js';
+import {
+  agentHarnessSchema,
+  composerOptionIdSchema,
+  composerOptionKeySchema,
+} from '../surfaces/types.js';
 
 export const guiAttachmentMimeTypeSchema = Schema.Literals([
   'image/png',
@@ -33,18 +37,27 @@ export const modelCapabilitySchema = Schema.Struct({
   supportsImages: Schema.Boolean,
 });
 
-export const approvalModeToneSchema = Schema.Literals(['safe', 'caution', 'danger']);
-export const approvalModeAppliesSchema = Schema.Literals(['now', 'next-turn', 'relaunch']);
+export const composerOptionToneSchema = Schema.Literals(['safe', 'caution', 'danger', 'neutral']);
+export const composerOptionAppliesSchema = Schema.Literals(['now', 'next-turn', 'relaunch']);
 
-export const approvalModeCapabilitySchema = Schema.Struct({
-  id: approvalModeIdSchema,
+export const composerOptionSchema = Schema.Struct({
+  id: composerOptionIdSchema,
   label: Schema.String,
   description: Schema.String,
-  tone: approvalModeToneSchema,
-  applies: approvalModeAppliesSchema,
+  tone: composerOptionToneSchema,
+  applies: composerOptionAppliesSchema,
   isHarnessDefault: Schema.Boolean,
   available: Schema.Boolean,
   disabledReason: Schema.NullOr(Schema.String),
+});
+
+export const composerOptionGroupSchema = Schema.Struct({
+  key: composerOptionKeySchema,
+  widget: Schema.Literals(['picker']),
+  label: Schema.String,
+  options: Schema.Array(composerOptionSchema),
+  applies: composerOptionAppliesSchema,
+  rememberLastUsed: Schema.Boolean,
 });
 
 export const planCapabilitySchema = Schema.Struct({
@@ -61,7 +74,7 @@ export const harnessCapabilitiesSchema = Schema.Struct({
   harness: agentHarnessSchema,
   protocolLabel: Schema.String,
   models: Schema.Array(modelCapabilitySchema),
-  approvalModes: Schema.Array(approvalModeCapabilitySchema),
+  optionGroups: Schema.Array(composerOptionGroupSchema),
   plan: planCapabilitySchema,
   rewind: Schema.optional(rewindCapabilitySchema),
   supportsSteer: Schema.Boolean,
@@ -75,9 +88,9 @@ export const harnessCapabilitiesSchema = Schema.Struct({
 export const sessionSettingsSchema = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   effort: Schema.NullOr(Schema.String),
-  approvalMode: Schema.NullOr(approvalModeIdSchema),
-  effectiveApprovalMode: Schema.NullOr(approvalModeIdSchema),
-  pendingApprovalMode: Schema.NullOr(approvalModeIdSchema),
+  options: Schema.Record(composerOptionKeySchema, composerOptionIdSchema),
+  effectiveOptions: Schema.Record(composerOptionKeySchema, composerOptionIdSchema),
+  pendingOptions: Schema.Record(composerOptionKeySchema, composerOptionIdSchema),
   plan: Schema.Boolean,
   pendingPlan: Schema.NullOr(Schema.Boolean),
 });
@@ -304,6 +317,12 @@ export const questionOptionSchema = Schema.Struct({
   recommended: Schema.Boolean,
 });
 
+export const questionVisibilityConditionSchema = Schema.Struct({
+  questionId: Schema.String,
+  op: Schema.Literals(['eq', 'neq']),
+  value: Schema.String,
+});
+
 export const questionItemSchema = Schema.Struct({
   id: Schema.String,
   tabLabel: Schema.String,
@@ -312,6 +331,20 @@ export const questionItemSchema = Schema.Struct({
   allowCustomAnswer: Schema.Boolean,
   isSecret: Schema.Boolean,
   options: Schema.Array(questionOptionSchema),
+  /** Renders a multiline `<textarea>` when `options` is empty (e.g. Pi `editor`). */
+  multiline: Schema.optional(Schema.Boolean),
+  /** Marks a question optional/empty-capable: satisfies Submit when untouched, and on 0-option fields preserves explicit `[""]`. */
+  allowEmpty: Schema.optional(Schema.Boolean),
+  /** Optional input placeholder overriding the generic free-text placeholder. */
+  placeholder: Schema.optional(Schema.NullOr(Schema.String)),
+  /** Optional prefilled value for 0-option free-text inputs (e.g. Pi `editor` prefill, OpenCode defaults). */
+  defaultValue: Schema.optional(Schema.NullOr(Schema.String)),
+  /**
+   * Shows the question only while every condition holds against earlier answers (AND). Absent = always visible.
+   * `value` uses the answer encoding of the referenced question: option id (single-select), `'true'`/`'false'`
+   * (yes/no), `String(n)` (numbers). For a multi-select reference, `eq` holds only when the selection is exactly `[value]`.
+   */
+  visibleWhen: Schema.optional(Schema.Array(questionVisibilityConditionSchema)),
 });
 
 export const planDocumentSchema = Schema.Struct({
@@ -325,7 +358,7 @@ export const approvedPlanSchema = Schema.Struct({
   markdown: Schema.String,
   version: positiveInteger,
   nativeSessionId: Schema.String,
-  buildMode: approvalModeIdSchema,
+  buildMode: composerOptionIdSchema,
   approvedAt: Schema.Number,
 });
 
@@ -353,7 +386,7 @@ export const pendingInteractionSchema = Schema.Union([
     kind: Schema.Literal('plan'),
     requestId: Schema.String,
     plan: planDocumentSchema,
-    buildModes: Schema.Array(approvalModeIdSchema),
+    buildModes: Schema.Array(composerOptionIdSchema),
     requestedAt: Schema.Number,
   }),
 ]);
@@ -371,7 +404,7 @@ export const interactionResponseSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('plan'),
     decision: Schema.Literal('build'),
-    buildMode: approvalModeIdSchema,
+    buildMode: composerOptionIdSchema,
   }),
   Schema.Struct({
     kind: Schema.Literal('plan'),
@@ -642,7 +675,7 @@ export const respondGuiInteractionOutputSchema = Schema.Struct({
 export const updateGuiSettingsInputSchema = Schema.Struct({
   model: Schema.optional(nonEmptyString),
   effort: Schema.optional(Schema.NullOr(Schema.String)),
-  approvalMode: Schema.optional(approvalModeIdSchema),
+  options: Schema.optional(Schema.Record(composerOptionKeySchema, composerOptionIdSchema)),
   plan: Schema.optional(Schema.Boolean),
 });
 
@@ -732,9 +765,11 @@ export type GuiAttachmentMimeType = typeof guiAttachmentMimeTypeSchema.Type;
 export type GuiModifier = typeof guiModifierSchema.Type;
 export type GuiSkill = typeof guiSkillSchema.Type;
 export type ModelCapabilityWire = typeof modelCapabilitySchema.Type;
-export type ApprovalModeTone = typeof approvalModeToneSchema.Type;
-export type ApprovalModeApplies = typeof approvalModeAppliesSchema.Type;
-export type ApprovalModeCapabilityWire = typeof approvalModeCapabilitySchema.Type;
+export type ComposerOptionTone = typeof composerOptionToneSchema.Type;
+export type ComposerOptionApplies = typeof composerOptionAppliesSchema.Type;
+export type ComposerOptionWire = typeof composerOptionSchema.Type;
+export type ComposerOptionGroupWire = typeof composerOptionGroupSchema.Type;
+export type QuestionVisibilityConditionWire = typeof questionVisibilityConditionSchema.Type;
 export type PlanCapabilityWire = typeof planCapabilitySchema.Type;
 export type RewindCapabilityWire = typeof rewindCapabilitySchema.Type;
 export type HarnessCapabilitiesWire = typeof harnessCapabilitiesSchema.Type;

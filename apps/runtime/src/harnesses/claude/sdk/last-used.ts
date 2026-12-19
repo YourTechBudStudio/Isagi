@@ -10,18 +10,20 @@ import { join } from 'node:path';
 
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 import {
   parseIsoTimestampMs,
   pickNewestCandidate,
   readFileTailUtf8,
-  type ApprovalModeCapability,
+  type ComposerOption,
   type LastUsedSettings,
   type ModelCapability,
   type TimestampedValue,
 } from '../../drivers/sdk/index.js';
-import { claudeApprovalModeFromNative } from './approval-modes.js';
+import {
+  claudeApprovalModeFromNative,
+  parseClaudeApprovalModeId,
+  type ClaudeApprovalModeId,
+} from './approval-modes.js';
 import { claudeConfigDir } from './resumable-sessions.js';
 
 const MAX_RECENT_PROJECT_DIRS = 12;
@@ -35,13 +37,13 @@ export interface ClaudeNativeLastUsed {
   readonly settingsModel?: string | undefined;
   readonly settingsEffort?: string | undefined;
   readonly settingsModelEfforts: Readonly<Record<string, string>>;
-  readonly settingsApprovalMode?: ApprovalModeId | undefined;
+  readonly settingsApprovalMode?: ClaudeApprovalModeId | undefined;
   /** Timestamped values from recent interactive Claude session transcripts. */
   readonly transcriptModel?: TimestampedValue<string> | undefined;
   readonly transcriptEffort?: TimestampedValue<string> | undefined;
-  readonly transcriptApprovalMode?: TimestampedValue<ApprovalModeId> | undefined;
+  readonly transcriptApprovalMode?: TimestampedValue<ClaudeApprovalModeId> | undefined;
   /** Un-timestamped fallback when a recent transcript recorded a permission mode without a nearby timestamp. */
-  readonly transcriptApprovalModeFallback?: ApprovalModeId | undefined;
+  readonly transcriptApprovalModeFallback?: ClaudeApprovalModeId | undefined;
 }
 
 export interface ReadClaudeNativeLastUsedOptions {
@@ -120,7 +122,7 @@ export function readClaudeNativeLastUsed(
   let settingsModel: string | undefined;
   let settingsEffort: string | undefined;
   const settingsModelEfforts: Record<string, string> = {};
-  let settingsApprovalMode: ApprovalModeId | undefined;
+  let settingsApprovalMode: ClaudeApprovalModeId | undefined;
 
   const settingsFiles: readonly { readonly path: string; readonly isProjectScoped: boolean }[] = [
     { path: join(configDir, 'settings.json'), isProjectScoped: false },
@@ -173,8 +175,8 @@ export function readClaudeNativeLastUsed(
 
   let transcriptModel: TimestampedValue<string> | undefined;
   let transcriptEffort: TimestampedValue<string> | undefined;
-  let transcriptApprovalMode: TimestampedValue<ApprovalModeId> | undefined;
-  let transcriptApprovalModeFallback: ApprovalModeId | undefined;
+  let transcriptApprovalMode: TimestampedValue<ClaudeApprovalModeId> | undefined;
+  let transcriptApprovalModeFallback: ClaudeApprovalModeId | undefined;
 
   const recentFiles = listRecentTranscriptFiles(
     join(configDir, 'projects'),
@@ -331,7 +333,7 @@ export function matchClaudeModelId(
 export interface ResolvedClaudeStartupSettings {
   readonly model: string | null;
   readonly effort: string | null;
-  readonly approvalMode: ApprovalModeId | null;
+  readonly approvalMode: ClaudeApprovalModeId | null;
 }
 
 /**
@@ -344,10 +346,10 @@ export function resolveClaudeStartupSettings(input: {
   readonly nativeLastUsed: ClaudeNativeLastUsed;
   readonly modelsRaw: readonly ModelInfo[];
   readonly models: readonly ModelCapability[];
-  readonly approvalModes: readonly ApprovalModeCapability[];
+  readonly approvalModes: readonly ComposerOption[];
   readonly fixedModel: string | null;
   readonly fixedEffort: string | null;
-  readonly fixedApprovalMode: ApprovalModeId | null;
+  readonly fixedApprovalMode: ClaudeApprovalModeId | null;
 }): ResolvedClaudeStartupSettings {
   const mapModelCandidate = (
     candidate: TimestampedValue<string> | undefined,
@@ -413,12 +415,19 @@ export function resolveClaudeStartupSettings(input: {
   }
 
   const availableModes = new Set(input.approvalModes.filter((m) => m.available).map((m) => m.id));
-  const isValidMode = (mode: ApprovalModeId): boolean => availableModes.has(mode);
+  const isValidMode = (mode: ClaudeApprovalModeId): boolean => availableModes.has(mode);
+
+  const rawIsagiMode = input.isagiLastUsed?.options?.approvalMode;
+  const parsedIsagiMode = rawIsagiMode ? parseClaudeApprovalModeId(rawIsagiMode.value) : null;
+  const isagiModeCandidate: TimestampedValue<ClaudeApprovalModeId> | undefined =
+    rawIsagiMode && parsedIsagiMode !== null
+      ? { value: parsedIsagiMode, updatedAtMs: rawIsagiMode.updatedAtMs }
+      : undefined;
 
   let approvalMode = input.fixedApprovalMode;
   if (approvalMode === null) {
-    const pickedMode = pickNewestCandidate<ApprovalModeId>(
-      [input.isagiLastUsed?.approvalMode, input.nativeLastUsed.transcriptApprovalMode],
+    const pickedMode = pickNewestCandidate<ClaudeApprovalModeId>(
+      [isagiModeCandidate, input.nativeLastUsed.transcriptApprovalMode],
       isValidMode,
     );
     const fallbackMode =

@@ -22,7 +22,7 @@ export function parseOpenCodeModel(value: string): OpenCodeModel | null {
 export const openCodeModelAlias = (model: string, agentSessionId: number) =>
   `${model}@isagi-${agentSessionId}`;
 
-const aliasPattern = /^(.+)@isagi-\d+$/;
+export const aliasPattern = /^(.+)@isagi-\d+$/;
 
 /** OpenCode's raw `session_v2.model` JSON. */
 export interface StoredSessionModel {

@@ -71,9 +71,10 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
   > = [
     ['claude', 'ready', 'available'],
     ['codex', 'ready', 'available'],
-    ['pi', 'ready', 'unavailable'],
-    ['opencode', 'ready', 'unavailable'],
+    ['pi', 'ready', 'available'],
+    ['opencode', 'ready', 'available'],
     ['antigravity', 'ready', 'available'],
+    ['gemini' as unknown as AgentSessionMetadata['harness'], 'ready', 'unavailable'],
     ['claude', 'disabled', 'unavailable'],
     ['claude', 'invalid', 'unavailable'],
   ];
@@ -88,7 +89,12 @@ test('a terminal-mode pane offers Fluidcast only for an SDK harness with Fluidca
         mode: 'terminal',
         generation: 0,
         fluidcast: expected,
-        guiSupported: harness === 'claude' || harness === 'codex' || harness === 'antigravity',
+        guiSupported:
+          harness === 'pi' ||
+          harness === 'opencode' ||
+          harness === 'claude' ||
+          harness === 'codex' ||
+          harness === 'antigravity',
       },
       harness,
     );

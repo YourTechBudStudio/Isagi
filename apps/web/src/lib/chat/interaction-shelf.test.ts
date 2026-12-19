@@ -4,9 +4,17 @@ import { describe, test } from 'node:test';
 import type { PendingInteractionWire } from '@isagi/shared/contracts';
 
 import {
+  adjacentTab,
   answeredCount,
   approvalPreview,
+  canSubmitQuestions,
   customValue,
+  isAnswered,
+  isSingleQuestion,
+  isVisible,
+  nextTab,
+  settleTab,
+  visibleQuestions,
   initialQuestionProgress,
   movesFocusToField,
   pickOption,
@@ -93,6 +101,235 @@ describe('question progress', () => {
     assert.deepEqual(submittedAnswers(questions, { scope: ['a'], checks: [], token: [' '] }), {
       scope: ['a'],
     });
+  });
+});
+
+// An OpenCode-shaped conditional form: `kind` gates `detail`; `notes` is optional free text.
+const kind: QuestionItem = {
+  id: 'kind',
+  tabLabel: 'Kind',
+  question: 'What kind?',
+  multiSelect: false,
+  allowCustomAnswer: false,
+  isSecret: false,
+  options: [option('bug'), option('feature')],
+};
+const detail: QuestionItem = {
+  id: 'detail',
+  tabLabel: 'Detail',
+  question: 'Steps to reproduce?',
+  multiSelect: false,
+  allowCustomAnswer: false,
+  isSecret: false,
+  options: [],
+  visibleWhen: [{ questionId: 'kind', op: 'eq', value: 'bug' }],
+};
+const notes: QuestionItem = {
+  id: 'notes',
+  tabLabel: 'Notes',
+  question: 'Anything else?',
+  multiSelect: false,
+  allowCustomAnswer: false,
+  isSecret: false,
+  options: [],
+  allowEmpty: true,
+  multiline: true,
+};
+const form = [kind, detail, notes];
+const formInteraction: QuestionInteraction = {
+  kind: 'question',
+  requestId: 'f1',
+  title: 'Report',
+  questions: form,
+  requestedAt: 1,
+};
+
+describe('conditional questions (visibleWhen)', () => {
+  test('eq and neq hold against an earlier answer; unanswered fails eq and holds neq', () => {
+    const neq: QuestionItem = {
+      ...detail,
+      id: 'other',
+      visibleWhen: [{ questionId: 'kind', op: 'neq', value: 'bug' }],
+    };
+    const qs = [kind, detail, neq];
+    assert.equal(isVisible(detail, qs, {}), false);
+    assert.equal(isVisible(neq, qs, {}), true);
+    assert.equal(isVisible(detail, qs, { kind: ['bug'] }), true);
+    assert.equal(isVisible(neq, qs, { kind: ['bug'] }), false);
+    assert.equal(isVisible(detail, qs, { kind: ['feature'] }), false);
+    assert.equal(isVisible(neq, qs, { kind: ['feature'] }), true);
+    assert.equal(isVisible(kind, qs, {}), true);
+  });
+
+  test('every condition must hold (AND), and a chain follows hidden references', () => {
+    const chained: QuestionItem = {
+      ...notes,
+      id: 'chained',
+      visibleWhen: [{ questionId: 'detail', op: 'neq', value: 'skip' }],
+    };
+    const both: QuestionItem = {
+      ...notes,
+      id: 'both',
+      visibleWhen: [
+        { questionId: 'kind', op: 'eq', value: 'bug' },
+        { questionId: 'detail', op: 'eq', value: 'crash' },
+      ],
+    };
+    const qs = [kind, detail, chained, both];
+    // `detail` keeps an answer while hidden; a hidden reference still counts as unanswered.
+    const hiddenDetail = { kind: ['feature'], detail: ['crash'] };
+    assert.equal(isVisible(both, qs, hiddenDetail), false);
+    assert.equal(isVisible(chained, qs, { kind: ['feature'], detail: ['skip'] }), true);
+    assert.equal(isVisible(both, qs, { kind: ['bug'], detail: ['crash'] }), true);
+    assert.equal(isVisible(both, qs, { kind: ['bug'], detail: ['other'] }), false);
+  });
+
+  test('unknown and later references count as unanswered', () => {
+    const unknown: QuestionItem = {
+      ...detail,
+      visibleWhen: [{ questionId: 'ghost', op: 'eq', value: 'x' }],
+    };
+    const forward: QuestionItem = {
+      ...detail,
+      id: 'forward',
+      visibleWhen: [{ questionId: 'notes', op: 'eq', value: 'x' }],
+    };
+    assert.equal(isVisible(unknown, [kind, unknown], { ghost: ['x'] }), false);
+    assert.equal(isVisible(forward, [forward, notes], { notes: ['x'] }), false);
+  });
+
+  test('a multi-select reference equals a value only when exactly that one is chosen', () => {
+    const gated: QuestionItem = {
+      ...detail,
+      visibleWhen: [{ questionId: 'checks', op: 'eq', value: 'lint' }],
+    };
+    const qs = [multi, gated];
+    assert.equal(isVisible(gated, qs, { checks: ['lint'] }), true);
+    assert.equal(isVisible(gated, qs, { checks: ['lint', 'test'] }), false);
+    assert.equal(isVisible(gated, qs, { checks: [] }), false);
+  });
+
+  test('tabs, counts and Submit follow the visible questions only', () => {
+    assert.deepEqual(
+      visibleQuestions(form, {}).map((q) => q.id),
+      ['kind', 'notes'],
+    );
+    assert.deepEqual(
+      visibleQuestions(form, { kind: ['bug'] }).map((q) => q.id),
+      ['kind', 'detail', 'notes'],
+    );
+    // Hidden `detail` never gates Submit; optional `notes` never does either.
+    assert.equal(canSubmitQuestions(form, { kind: ['feature'] }), true);
+    assert.equal(canSubmitQuestions(form, { kind: ['bug'] }), false);
+    assert.equal(canSubmitQuestions(form, { kind: ['bug'], detail: ['boom'] }), true);
+    assert.equal(answeredCount(form, { kind: ['feature'], detail: ['stale'] }), 1);
+    // Picking `feature` skips the hidden tab and lands on optional `notes`, never auto-skipped.
+    assert.equal(pickOption(form, initialQuestionProgress, 1).tab, 2);
+    assert.equal(pickOption(form, initialQuestionProgress, 0).tab, 1);
+    assert.equal(nextTab(form, { kind: ['feature'], notes: [''] }, 0), 3);
+  });
+
+  test('arrows step over hidden tabs; a hidden active tab hands over to the next visible one', () => {
+    assert.equal(adjacentTab(form, { kind: ['feature'] }, 0, 1), 2);
+    assert.equal(adjacentTab(form, { kind: ['feature'] }, 2, -1), 0);
+    assert.equal(adjacentTab(form, {}, 3, 1), 3);
+    assert.deepEqual(settleTab(form, { tab: 1, answers: { kind: ['feature'] } }).tab, 2);
+    const last = [kind, detail];
+    assert.equal(settleTab(last, { tab: 1, answers: { kind: ['feature'] } }).tab, 2);
+    const shown = { tab: 1, answers: { kind: ['bug'] } };
+    assert.equal(settleTab(form, shown), shown);
+  });
+
+  test('an answer kept while hidden comes back, but is never submitted while hidden', () => {
+    const answers = { kind: ['feature'], detail: ['steps'] };
+    assert.deepEqual(submittedAnswers(form, answers), { kind: ['feature'] });
+    assert.deepEqual(submittedAnswers(form, { ...answers, kind: ['bug'] }), {
+      kind: ['bug'],
+      detail: ['steps'],
+    });
+  });
+});
+
+describe('optional free text (allowEmpty) and verbatim text', () => {
+  test('an explicit "" is an answer; untouched is not, yet never blocks Submit', () => {
+    assert.equal(isAnswered(notes, ['']), true);
+    assert.equal(isAnswered(notes, undefined), false);
+    assert.equal(isAnswered(detail, ['  ']), false);
+    assert.equal(canSubmitQuestions([notes], {}), true);
+  });
+
+  test('saving keeps the text exactly, blank and newlines included', () => {
+    const blank = saveText(form, { tab: 2, answers: { kind: ['feature'] } }, '');
+    assert.deepEqual(blank.answers.notes, ['']);
+    assert.equal(blank.tab, 3);
+    const lines = saveText(form, { tab: 2, answers: {} }, '  one\n\ntwo  ');
+    assert.deepEqual(lines.answers.notes, ['  one\n\ntwo  ']);
+    // A required field still trims and ignores blank saves.
+    const required = saveText(form, { tab: 1, answers: { kind: ['bug'] } }, '   ');
+    assert.equal(required.answers.detail, undefined);
+  });
+
+  test('submits [""] for an explicit blank, omits an untouched optional field', () => {
+    assert.deepEqual(submittedAnswers(form, { kind: ['feature'], notes: [''] }), {
+      kind: ['feature'],
+      notes: [''],
+    });
+    assert.deepEqual(submittedAnswers(form, { kind: ['feature'] }), { kind: ['feature'] });
+  });
+
+  test('a payload without the new fields keeps the old rules', () => {
+    assert.equal(isVisible(secret, questions, {}), true);
+    assert.equal(canSubmitQuestions(questions, { scope: ['a'], checks: ['lint'] }), false);
+  });
+});
+
+describe('a lone question answers directly', () => {
+  const lone = (question: QuestionItem): QuestionInteraction => ({
+    ...interaction,
+    questions: [question],
+  });
+
+  test('the layout counts every question, never the visible ones', () => {
+    assert.equal(isSingleQuestion(lone(single)), true);
+    assert.equal(isSingleQuestion(formInteraction), false);
+    // Only `kind` is visible here before any answer reveals more, yet the form stays tabbed.
+    const twoWithOneHidden = { ...formInteraction, questions: [kind, detail] };
+    assert.equal(visibleQuestions(twoWithOneHidden.questions, {}).length, 1);
+    assert.equal(isSingleQuestion(twoWithOneHidden), false);
+    assert.deepEqual(shelfKeyAction(twoWithOneHidden, initialQuestionProgress, 'ArrowRight'), {
+      type: 'tab',
+      tab: 2,
+    });
+  });
+
+  test('a single-select digit picks and submits; arrows do nothing', () => {
+    assert.deepEqual(shelfKeyAction(lone(single), initialQuestionProgress, '2'), {
+      type: 'pickAndSubmit',
+      index: 1,
+    });
+    assert.deepEqual(shelfKeyAction(lone(single), initialQuestionProgress, '3'), {
+      type: 'focusOther',
+    });
+    assert.equal(shelfKeyAction(lone(single), initialQuestionProgress, '4'), null);
+    assert.equal(shelfKeyAction(lone(single), initialQuestionProgress, 'ArrowRight'), null);
+    assert.equal(shelfKeyAction(lone(single), initialQuestionProgress, 'Enter'), null);
+  });
+
+  test('a multi-select digit toggles; Enter submits once it can', () => {
+    assert.deepEqual(shelfKeyAction(lone(multi), initialQuestionProgress, '1'), {
+      type: 'pick',
+      index: 0,
+    });
+    assert.equal(shelfKeyAction(lone(multi), initialQuestionProgress, 'Enter'), null);
+    assert.deepEqual(
+      shelfKeyAction(lone(multi), { tab: 0, answers: { checks: ['lint'] } }, 'Enter'),
+      { type: 'submit' },
+    );
+  });
+
+  test('a free-text question leaves keys to its field', () => {
+    assert.equal(shelfKeyAction(lone(notes), initialQuestionProgress, '1'), null);
+    assert.equal(shelfKeyAction(lone(notes), initialQuestionProgress, 'Enter'), null);
   });
 });
 

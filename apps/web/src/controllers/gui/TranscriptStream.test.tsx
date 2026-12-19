@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import type { ChatSession, ChatState } from '../../lib/chat/reducer.js';
+import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/reducer.js';
 import { activeChecklist, composerStatus, transcriptItems } from '../../lib/chat/transcript.js';
 import { LiveStatusBar } from './LiveStatusBar.js';
 import { TranscriptRow, TranscriptStream } from './TranscriptStream.js';
@@ -18,7 +18,7 @@ const sessionStub = {
     harness: 'antigravity',
     protocolLabel: 'agy ACP',
     models: [],
-    approvalModes: [],
+    optionGroups: [],
     plan: { supported: false, applies: 'next-turn' },
     supportsSteer: false,
     supportsInterrupt: true,
@@ -29,9 +29,9 @@ const sessionStub = {
   settings: {
     model: null,
     effort: null,
-    approvalMode: null,
-    effectiveApprovalMode: null,
-    pendingApprovalMode: null,
+    options: {},
+    effectiveOptions: {},
+    pendingOptions: {},
     plan: false,
     pendingPlan: null,
   },
@@ -223,6 +223,128 @@ describe('TranscriptRow status and checklist rendering', () => {
     assert.match(markup, /aria-label="Edit from here"/);
     assert.match(markup, /aria-label="Copy message"/);
     assert.match(markup, /class="msg-time"/);
+  });
+});
+
+describe('TranscriptRow notices and plan markers read the option groups', () => {
+  const groupedSession = {
+    ...sessionStub,
+    capabilities: {
+      ...sessionStub.capabilities,
+      optionGroups: [
+        {
+          key: 'agent',
+          widget: 'picker',
+          label: 'Agent',
+          applies: 'next-turn',
+          rememberLastUsed: false,
+          options: [
+            {
+              id: 'auto',
+              label: 'Autopilot agent',
+              description: '',
+              tone: 'neutral',
+              applies: 'next-turn',
+              isHarnessDefault: true,
+              available: true,
+              disabledReason: null,
+            },
+          ],
+        },
+        {
+          key: 'approvalMode',
+          widget: 'picker',
+          label: 'Approval Mode',
+          applies: 'now',
+          rememberLastUsed: true,
+          options: [
+            {
+              id: 'auto',
+              label: 'Auto',
+              description: '',
+              tone: 'caution',
+              applies: 'now',
+              isHarnessDefault: false,
+              available: true,
+              disabledReason: null,
+            },
+          ],
+        },
+      ],
+    },
+    settings: {
+      ...sessionStub.settings,
+      options: { approvalMode: 'auto', agent: 'auto' },
+      effectiveOptions: { approvalMode: 'auto' },
+    },
+  } as unknown as ChatSession;
+
+  const renderExtra = (extra: TranscriptExtra) =>
+    renderToStaticMarkup(
+      <TranscriptRow
+        item={{ kind: 'extra', key: extra.id, extra }}
+        session={groupedSession}
+        harness="claude"
+        harnessName="Claude Code"
+        renderSpawn={undefined}
+      />,
+    );
+
+  test('a refused approval mode names the mode from the approvalMode group only', () => {
+    const markup = renderExtra({
+      kind: 'notice',
+      id: 'n1',
+      tone: 'warn',
+      code: 'approval_mode_refused',
+      text: 'refused',
+      at: 1,
+    });
+    assert.match(markup, /didn&#x27;t take that approval mode · running in Auto</);
+  });
+
+  test('an option fallback gets its own line, the runtime text as the diagnostic', () => {
+    const markup = renderExtra({
+      kind: 'notice',
+      id: 'n2',
+      tone: 'warn',
+      code: 'option_fallback',
+      text: 'agent "ghost" is not offered',
+      at: 1,
+    });
+    assert.match(
+      markup,
+      /Claude Code didn&#x27;t offer a starting option you chose · using its default\./,
+    );
+    assert.match(markup, /option_fallback · agent &quot;ghost&quot; is not offered/);
+  });
+
+  test('an approved plan names its build mode from the first group that offers it', () => {
+    const markup = renderExtra({
+      kind: 'planApproved',
+      id: 'p1',
+      plan: {
+        title: 'Plan',
+        markdown: '# Plan',
+        version: 1,
+        nativeSessionId: 'n',
+        buildMode: 'auto',
+        approvedAt: 1,
+      },
+    });
+    assert.match(markup, /building in Autopilot agent/);
+    const unknown = renderExtra({
+      kind: 'planApproved',
+      id: 'p2',
+      plan: {
+        title: 'Plan',
+        markdown: '# Plan',
+        version: 1,
+        nativeSessionId: 'n',
+        buildMode: 'ship-it',
+        approvedAt: 1,
+      },
+    });
+    assert.match(unknown, /building in ship-it/);
   });
 });
 

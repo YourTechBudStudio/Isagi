@@ -355,14 +355,19 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           });
           const hs = yield* source.handshake;
           assert.equal(
-            hs.capabilities.approvalModes.find((m) => m.id === 'bypass')?.available,
+            hs.capabilities.optionGroups
+              .find((g) => g.key === 'approvalMode')
+              ?.options.find((m) => m.id === 'bypass')?.available,
             false,
           );
 
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
           const events: LiveSdkSourceEvent[] = [];
           const fiber = yield* source
-            .connect(Stream.fromQueue(inbox), { ...hs.settings, approvalMode: 'ask' })
+            .connect(Stream.fromQueue(inbox), {
+              ...hs.settings,
+              options: { ...hs.settings.options, approvalMode: 'ask' },
+            })
             .pipe(
               Stream.runForEach((ev) =>
                 Effect.sync(() => {
@@ -383,9 +388,9 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
           assert.equal(startParams['approvalPolicy'], 'on-request');
 
           // Org policy restriction must still be preserved after thread/start
-          const refuseBypass = yield* source.setApprovalMode('bypass');
+          const refuseBypass = yield* source.setOption('approvalMode', 'bypass');
           assert.ok(refuseBypass !== undefined);
-          assert.equal(refuseBypass.settings.approvalMode, 'ask');
+          assert.equal(refuseBypass.settings.options.approvalMode, 'ask');
 
           // 1st prompt is rejected -> emits Notice + turnEnd('error') + Settled, input pump stays alive
           yield* Queue.offer(inbox, {
@@ -788,9 +793,9 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             .connect(Stream.fromQueue(inbox), {
               model: null,
               effort: null,
-              approvalMode: null,
-              effectiveApprovalMode: null,
-              pendingApprovalMode: null,
+              options: {},
+              effectiveOptions: {},
+              pendingOptions: {},
               plan: false,
               pendingPlan: null,
             })
@@ -932,9 +937,9 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             .connect(Stream.fromQueue(inbox), {
               model: null,
               effort: null,
-              approvalMode: null,
-              effectiveApprovalMode: null,
-              pendingApprovalMode: null,
+              options: {},
+              effectiveOptions: {},
+              pendingOptions: {},
               plan: false,
               pendingPlan: null,
             })

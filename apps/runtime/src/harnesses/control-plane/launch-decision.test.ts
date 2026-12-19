@@ -22,9 +22,9 @@ const policy: RuntimeHarnessPolicyState = {
     AgentHarness,
     'terminal'
   >,
-  approvalModes: Object.fromEntries(agentHarnesses.map((harness) => [harness, null])) as Record<
+  options: Object.fromEntries(agentHarnesses.map((harness) => [harness, {}])) as Record<
     AgentHarness,
-    null
+    Record<string, string>
   >,
   revision: 'r1',
   diagnostic: null,

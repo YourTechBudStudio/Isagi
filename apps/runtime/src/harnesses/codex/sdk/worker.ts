@@ -9,8 +9,6 @@ import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect, PubSub, Queue, Schema, Scope, Semaphore, Stream, type Cause } from 'effect';
 
-import type { ApprovalModeId } from '@isagi/shared/contracts';
-
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
   boundedListing,
@@ -31,9 +29,12 @@ import {
   type WorkerSetupError,
 } from '../../drivers/sdk/index.js';
 import {
+  buildCodexApprovalModeGroup,
   buildCodexApprovalModes,
   codexBuildModes,
   matchCodexEffectiveMode,
+  parseCodexApprovalModeId,
+  type CodexApprovalModeId,
   type CodexConfigRequirements,
 } from './approval-modes.js';
 import { attachWith, readCodexThreadHistory } from './attach.js';
@@ -84,7 +85,7 @@ export interface CodexWorkerOptions {
     | {
         readonly model?: string | undefined;
         readonly effort?: string | undefined;
-        readonly approvalMode?: ApprovalModeId | null | undefined;
+        readonly options?: Readonly<Record<string, string>> | undefined;
       }
     | undefined;
   readonly lastUsedSettings?: LastUsedSettings | undefined;
@@ -208,17 +209,19 @@ export const codexWorkerSource = (
     let defaultModelId: string | null = attached.model ?? null;
     let defaultEffortByModel = new Map<string, string>();
     let savedRequirements: CodexConfigRequirements | undefined;
-    let heldApprovalMode: ApprovalModeId | null = options.initialSettings?.approvalMode ?? null;
+    const initialMode = parseCodexApprovalModeId(options.initialSettings?.options?.approvalMode);
+    let heldApprovalMode: CodexApprovalModeId | null = initialMode;
     let pendingAsyncQuestion: PendingAsyncQuestion | null = null;
     let pendingPlan: PendingCodexPlan | null = null;
     let latestPlanMarkdownInTurn: string | null = null;
     let nextPlanSeq = 0;
 
+    let approvalModes = buildCodexApprovalModes();
     let capabilities: DriverCapabilities = {
       harness: 'codex',
       protocolLabel: 'Codex App Server',
       models: [],
-      approvalModes: buildCodexApprovalModes(),
+      optionGroups: [buildCodexApprovalModeGroup(approvalModes)],
       plan: { supported: false, applies: 'next-turn' },
       rewind: { conversation: true, files: false },
       supportsSteer: true,
@@ -230,9 +233,9 @@ export const codexWorkerSource = (
     let settings: SessionSettings = {
       model: options.initialSettings?.model ?? attached.model ?? null,
       effort: options.initialSettings?.effort ?? attached.effort ?? null,
-      approvalMode: options.initialSettings?.approvalMode ?? null,
-      effectiveApprovalMode: null,
-      pendingApprovalMode: null,
+      options: initialMode !== null ? { approvalMode: initialMode } : {},
+      effectiveOptions: {},
+      pendingOptions: {},
       plan: false,
       pendingPlan: null,
     };
@@ -317,15 +320,24 @@ export const codexWorkerSource = (
         }
 
         // Apply pending next-turn settings as this turn starts
-        const activeApprovalMode = settings.pendingApprovalMode ?? settings.approvalMode;
+        const activeApprovalMode = parseCodexApprovalModeId(
+          settings.pendingOptions.approvalMode ?? settings.options.approvalMode,
+        );
         const activePlan = settings.pendingPlan ?? settings.plan;
-        if (settings.pendingApprovalMode !== null || settings.pendingPlan !== null) {
+        if (settings.pendingOptions.approvalMode !== undefined || settings.pendingPlan !== null) {
           if (activeApprovalMode !== null) heldApprovalMode = activeApprovalMode;
+          const { approvalMode: _clearedPending, ...restPending } = settings.pendingOptions;
           settings = {
             ...settings,
-            approvalMode: activeApprovalMode,
-            effectiveApprovalMode: activeApprovalMode ?? settings.effectiveApprovalMode,
-            pendingApprovalMode: null,
+            options:
+              activeApprovalMode !== null
+                ? { ...settings.options, approvalMode: activeApprovalMode }
+                : settings.options,
+            effectiveOptions:
+              activeApprovalMode !== null
+                ? { ...settings.effectiveOptions, approvalMode: activeApprovalMode }
+                : settings.effectiveOptions,
+            pendingOptions: restPending,
             plan: activePlan,
             pendingPlan: null,
           };
@@ -514,10 +526,11 @@ export const codexWorkerSource = (
       }
 
       savedRequirements = requirements;
+      approvalModes = buildCodexApprovalModes({ requirements: savedRequirements });
       capabilities = {
         ...capabilities,
         models: parsedModels.models,
-        approvalModes: buildCodexApprovalModes({ requirements: savedRequirements }),
+        optionGroups: [buildCodexApprovalModeGroup(approvalModes)],
         plan: { supported: planSupported, applies: 'next-turn' },
         updatedAt: new Date().toISOString(),
       };
@@ -543,32 +556,40 @@ export const codexWorkerSource = (
           models: capabilities.models,
           defaultModelId,
           defaultEffortByModel,
-          approvalModes: capabilities.approvalModes,
+          approvalModes,
           fixedModel: settings.model,
           fixedEffort: settings.effort,
-          fixedApprovalMode: settings.approvalMode,
+          fixedApprovalMode: parseCodexApprovalModeId(settings.options.approvalMode),
         });
         settings = {
           ...settings,
           model: resolved.model,
           effort: resolved.effort,
-          approvalMode: resolved.approvalMode,
-          effectiveApprovalMode: resolved.effectiveApprovalMode,
+          options:
+            resolved.approvalMode !== null
+              ? { ...settings.options, approvalMode: resolved.approvalMode }
+              : settings.options,
+          effectiveOptions:
+            resolved.effectiveApprovalMode !== null
+              ? { ...settings.effectiveOptions, approvalMode: resolved.effectiveApprovalMode }
+              : settings.effectiveOptions,
         };
         if (resolved.approvalMode !== null) {
           heldApprovalMode = resolved.approvalMode;
         }
       } else {
         const defaultApprovalMode =
-          capabilities.approvalModes.find((m) => m.isHarnessDefault && m.available)?.id ??
-          capabilities.approvalModes.find((m) => m.available)?.id ??
-          null;
-        if (settings.effectiveApprovalMode === null) {
-          const resolvedMode = settings.approvalMode ?? defaultApprovalMode;
+          parseCodexApprovalModeId(
+            approvalModes.find((m) => m.isHarnessDefault && m.available)?.id ??
+              approvalModes.find((m) => m.available)?.id,
+          ) ?? null;
+        if (settings.effectiveOptions.approvalMode === undefined) {
+          const resolvedMode =
+            parseCodexApprovalModeId(settings.options.approvalMode) ?? defaultApprovalMode;
           if (resolvedMode !== null) {
             settings = {
               ...settings,
-              effectiveApprovalMode: resolvedMode,
+              effectiveOptions: { ...settings.effectiveOptions, approvalMode: resolvedMode },
             };
           }
         }
@@ -623,21 +644,22 @@ export const codexWorkerSource = (
         Effect.gen(function* () {
           const client = yield* ensureRpcStarted().pipe(Scope.provide(sourceScope));
 
+          const connectMode = parseCodexApprovalModeId(initialSettings.options.approvalMode);
           settings = {
             ...settings,
             model: initialSettings.model ?? settings.model,
             effort: initialSettings.effort ?? settings.effort,
-            approvalMode: initialSettings.approvalMode,
+            options: connectMode !== null ? { ...settings.options, approvalMode: connectMode } : {},
             plan: initialSettings.plan,
           };
-          heldApprovalMode = initialSettings.approvalMode ?? heldApprovalMode;
+          heldApprovalMode = connectMode ?? heldApprovalMode;
 
           const startup = () => new ToolFault({ reason: 'CodexStartup' });
           const [method, params] = threadRequest(
             { cwd: attached.cwd, resume: options.sessionId },
             {
               model: settings.model,
-              approvalMode: settings.approvalMode,
+              approvalMode: parseCodexApprovalModeId(settings.options.approvalMode),
             },
           );
           const threadResRaw = yield* client.request(method, params).pipe(Effect.mapError(startup));
@@ -654,19 +676,20 @@ export const codexWorkerSource = (
               sandbox: threadResRaw['sandbox'],
             });
             if (matched !== null) {
-              if (settings.approvalMode === null) {
+              if (settings.options.approvalMode === undefined) {
+                approvalModes = buildCodexApprovalModes({
+                  defaultMode: matched,
+                  requirements: savedRequirements,
+                });
                 capabilities = {
                   ...capabilities,
-                  approvalModes: buildCodexApprovalModes({
-                    defaultMode: matched,
-                    requirements: savedRequirements,
-                  }),
+                  optionGroups: [buildCodexApprovalModeGroup(approvalModes)],
                   updatedAt: new Date().toISOString(),
                 };
               }
               settings = {
                 ...settings,
-                effectiveApprovalMode: matched,
+                effectiveOptions: { ...settings.effectiveOptions, approvalMode: matched },
               };
               yield* emitSideEvent({ _tag: 'SettingsChanged', settings, capabilities });
             }
@@ -822,9 +845,7 @@ export const codexWorkerSource = (
                       kind: 'plan',
                       requestId,
                       plan: { title, markdown, version: 1 },
-                      buildModes: [
-                        ...codexBuildModes(heldApprovalMode, capabilities.approvalModes),
-                      ],
+                      buildModes: [...codexBuildModes(heldApprovalMode, approvalModes)],
                       requestedAt: Date.now(),
                     },
                   });
@@ -966,12 +987,19 @@ export const codexWorkerSource = (
           const plan = pendingPlan;
           pendingPlan = null;
           if (response.decision === 'build') {
-            heldApprovalMode = response.buildMode;
+            const buildMode = parseCodexApprovalModeId(response.buildMode);
+            if (buildMode === null) {
+              return yield* new ToolFault({
+                reason: `InvalidInteractionResponse: Unknown build mode '${response.buildMode}'.`,
+              });
+            }
+            heldApprovalMode = buildMode;
+            const { approvalMode: _clearedPending, ...restPending } = settings.pendingOptions;
             settings = {
               ...settings,
-              approvalMode: response.buildMode,
-              effectiveApprovalMode: response.buildMode,
-              pendingApprovalMode: null,
+              options: { ...settings.options, approvalMode: buildMode },
+              effectiveOptions: { ...settings.effectiveOptions, approvalMode: buildMode },
+              pendingOptions: restPending,
               plan: false,
               pendingPlan: null,
             };
@@ -1094,9 +1122,16 @@ export const codexWorkerSource = (
           settings = { ...settings, effort };
           return { settings };
         }),
-      setApprovalMode: (modeId) =>
+      setOption: (key, id) =>
         Effect.gen(function* () {
-          const cap = capabilities.approvalModes.find((m) => m.id === modeId);
+          if (key !== 'approvalMode') {
+            return yield* new ToolFault({ reason: 'OptionUnavailable' });
+          }
+          const modeId = parseCodexApprovalModeId(id);
+          if (modeId === null) {
+            return yield* new ToolFault({ reason: 'OptionUnavailable' });
+          }
+          const cap = approvalModes.find((m) => m.id === modeId);
           if (!cap || !cap.available) {
             yield* emitSideEvent({
               _tag: 'Notice',
@@ -1110,8 +1145,8 @@ export const codexWorkerSource = (
           heldApprovalMode = modeId;
           settings = {
             ...settings,
-            approvalMode: modeId,
-            pendingApprovalMode: modeId,
+            options: { ...settings.options, approvalMode: modeId },
+            pendingOptions: { ...settings.pendingOptions, approvalMode: modeId },
           };
           return { settings };
         }),

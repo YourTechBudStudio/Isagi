@@ -41,11 +41,13 @@ test('LastUsedHarnessSettings persists per-field updates atomically in SQLite in
 
           yield* store.record('claude', 'model', 'opus');
           yield* store.record('claude', 'effort', 'high');
-          yield* store.record('claude', 'approvalMode', 'bypass');
+          yield* store.recordOption('claude', 'approvalMode', 'bypass');
+          yield* store.recordOption('claude', 'customGroup', 'alpha');
           yield* store.record('codex', 'model', 'gpt-5-codex');
 
-          // Updating one field preserves the others.
+          // Updating one field preserves the others (including per-key options).
           yield* store.record('claude', 'model', 'sonnet');
+          yield* store.recordOption('claude', 'approvalMode', 'auto-edit');
 
           const claude = yield* store.read('claude');
           const codex = yield* store.read('codex');
@@ -56,10 +58,11 @@ test('LastUsedHarnessSettings persists per-field updates atomically in SQLite in
 
     assert.equal(result.claude.model?.value, 'sonnet');
     assert.equal(result.claude.effort?.value, 'high');
-    assert.equal(result.claude.approvalMode?.value, 'bypass');
+    assert.equal(result.claude.options?.approvalMode?.value, 'auto-edit');
+    assert.equal(result.claude.options?.customGroup?.value, 'alpha');
     assert.equal(typeof result.claude.model?.updatedAtMs, 'number');
     assert.equal(result.codex.model?.value, 'gpt-5-codex');
-    assert.equal(result.codex.approvalMode, undefined);
+    assert.equal(result.codex.options, undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

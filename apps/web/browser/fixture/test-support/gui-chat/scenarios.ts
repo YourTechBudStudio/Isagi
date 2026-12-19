@@ -24,46 +24,117 @@ export type ScenarioName =
   | 'spawns'
   | 'agyWorkflow'
   | 'busy'
-  | 'fault';
+  | 'fault'
+  | 'conditionalForm'
+  | 'piConfirm'
+  | 'piSelect'
+  | 'piInput'
+  | 'piEditor'
+  | 'piWorkflow';
 
-const approvalModes = (harness: AgentHarness): HarnessCapabilitiesWire['approvalModes'] => {
-  const mode = (
-    id: 'ask' | 'auto-edit' | 'auto' | 'bypass',
-    label: string,
-    tone: 'safe' | 'caution' | 'danger',
-  ) => ({
-    id,
-    label,
-    description: `${label} mode`,
-    tone,
-    applies: 'now' as const,
-    isHarnessDefault: id === 'ask',
-    available: true,
-    disabledReason: null,
-  });
-  return harness === 'codex'
-    ? [
-        mode('ask', 'Ask', 'safe'),
-        mode('auto', 'Auto', 'caution'),
-        mode('bypass', 'Full access', 'danger'),
-      ]
-    : [
-        mode('ask', 'Ask', 'safe'),
-        mode('auto-edit', 'Auto-edit', 'caution'),
-        mode('auto', 'Auto', 'caution'),
-        mode('bypass', 'Bypass', 'danger'),
+type ComposerOption = HarnessCapabilitiesWire['optionGroups'][number]['options'][number];
+
+const option = (
+  id: string,
+  label: string,
+  tone: ComposerOption['tone'],
+  extra: Partial<ComposerOption> = {},
+): ComposerOption => ({
+  id,
+  label,
+  description: `${label} mode`,
+  tone,
+  applies: 'now',
+  isHarnessDefault: false,
+  available: true,
+  disabledReason: null,
+  ...extra,
+});
+
+/** What each harness's driver declares: an approval-mode picker, OpenCode's agents, Pi nothing. */
+const optionGroups = (harness: AgentHarness): HarnessCapabilitiesWire['optionGroups'] => {
+  switch (harness) {
+    case 'pi':
+      return [];
+    case 'opencode':
+      return [
+        {
+          key: 'agent',
+          widget: 'picker',
+          label: 'Agent',
+          applies: 'next-turn',
+          rememberLastUsed: false,
+          options: [
+            option('build', 'build', 'neutral', {
+              description: 'The default agent. Executes tools based on configured permissions.',
+              applies: 'next-turn',
+              isHarnessDefault: true,
+            }),
+            option('plan', 'plan', 'neutral', {
+              description: 'Plan mode. Disallows all edit tools.',
+              applies: 'next-turn',
+            }),
+            option('docs-writer', 'docs-writer', 'neutral', {
+              description: 'Writes and edits project documentation.',
+              applies: 'next-turn',
+            }),
+          ],
+        },
       ];
+    case 'codex':
+      return [
+        {
+          key: 'approvalMode',
+          widget: 'picker',
+          label: 'Approval Mode',
+          applies: 'next-turn',
+          rememberLastUsed: true,
+          options: [
+            option('ask', 'Ask', 'safe', {
+              applies: 'next-turn',
+              isHarnessDefault: true,
+            }),
+            option('auto', 'Auto', 'caution', { applies: 'next-turn' }),
+            option('bypass', 'Full access', 'danger', { applies: 'next-turn' }),
+          ],
+        },
+      ];
+    case 'claude':
+    case 'antigravity':
+      return [
+        {
+          key: 'approvalMode',
+          widget: 'picker',
+          label: 'Approval Mode',
+          applies: 'now',
+          rememberLastUsed: true,
+          options: [
+            option('ask', 'Ask', 'safe', { isHarnessDefault: true }),
+            option('auto-edit', 'Auto-edit', 'caution'),
+            option('auto', 'Auto', 'caution'),
+            option('bypass', 'Bypass', 'danger'),
+          ],
+        },
+      ];
+  }
 };
+
+const protocolLabels: Record<AgentHarness, string> = {
+  claude: 'Claude Agent SDK',
+  codex: 'Codex app-server',
+  antigravity: 'agy ACP',
+  opencode: 'OpenCode server',
+  pi: 'Pi RPC',
+};
+
+/** The starting options a driver reports, keyed by its groups. */
+const startingOptions = (harness: AgentHarness): Record<string, string> =>
+  harness === 'pi' ? {} : harness === 'opencode' ? { agent: 'build' } : { approvalMode: 'ask' };
 
 export function capabilitiesFor(harness: AgentHarness): HarnessCapabilitiesWire {
   return {
     harness,
-    protocolLabel:
-      harness === 'claude'
-        ? 'Claude Agent SDK'
-        : harness === 'codex'
-          ? 'Codex app-server'
-          : 'agy ACP',
+    protocolLabel: protocolLabels[harness],
     models: [
       {
         id: 'model-a',
@@ -73,8 +144,11 @@ export function capabilitiesFor(harness: AgentHarness): HarnessCapabilitiesWire 
         supportsImages: true,
       },
     ],
-    approvalModes: approvalModes(harness),
-    plan: { supported: true, applies: 'next-turn' },
+    optionGroups: optionGroups(harness),
+    plan: {
+      supported: harness !== 'opencode' && harness !== 'pi',
+      applies: 'next-turn',
+    },
     supportsSteer: harness !== 'antigravity',
     supportsInterrupt: true,
     supportsImages: true,
@@ -141,9 +215,9 @@ export function baseSnapshot(harness: AgentHarness): LiveSdkSnapshotWire {
     settings: {
       model: 'model-a',
       effort: 'medium',
-      approvalMode: 'ask',
-      effectiveApprovalMode: 'ask',
-      pendingApprovalMode: null,
+      options: startingOptions(harness),
+      effectiveOptions: startingOptions(harness),
+      pendingOptions: {},
       plan: false,
       pendingPlan: null,
     },
@@ -250,6 +324,8 @@ const workflowAgent = (
 
 export function workflowSpawn(harness: AgentHarness): SpawnRecordWire {
   const scriptOnly = harness === 'antigravity';
+  // Pi's optional `pi-subagents` reports runs without a script, and can stop them.
+  const noScript = harness === 'pi';
   return {
     id: 'wf-1',
     kind: 'workflow',
@@ -260,17 +336,23 @@ export function workflowSpawn(harness: AgentHarness): SpawnRecordWire {
     startedAt: T0,
     endedAt: null,
     canReply: false,
-    canStop: false,
+    canStop: noScript,
     workflow: {
       runId: 'run-1',
       taskId: null,
       workflowName: 'Handoff verification',
       status: 'running',
-      tabs: scriptOnly ? ['script'] : ['ledger', 'timeline', 'script'],
-      script: scriptOnly
-        ? 'from antigravity.workflow import agent\nadr = agent("Inspect ADR 0007")'
-        : 'const adr = await agent("Inspect ADR 0007");\nawait parallel([agent("Driver"), agent("Config")]);',
-      scriptLanguage: scriptOnly ? 'python' : 'javascript',
+      tabs: scriptOnly
+        ? ['script']
+        : noScript
+          ? ['ledger', 'timeline']
+          : ['ledger', 'timeline', 'script'],
+      script: noScript
+        ? null
+        : scriptOnly
+          ? 'from antigravity.workflow import agent\nadr = agent("Inspect ADR 0007")'
+          : 'const adr = await agent("Inspect ADR 0007");\nawait parallel([agent("Driver"), agent("Config")]);',
+      scriptLanguage: noScript ? 'text' : scriptOnly ? 'python' : 'javascript',
       phases: scriptOnly
         ? []
         : [
@@ -297,6 +379,95 @@ export const WORKFLOW_AGENT_TRANSCRIPT: readonly LiveSdkEntryWire[] = [
   reply('Driver handoff: rebinding keeps the same worker pid.', 'agent-1'),
 ];
 
+type PendingInteraction = Extract<
+  LiveSdkEventWire,
+  { _tag: 'InteractionRequested' }
+>['interaction'];
+type QuestionItem = Extract<PendingInteraction, { kind: 'question' }>['questions'][number];
+
+const interactionEvent = (interaction: PendingInteraction): LiveSdkEventWire => ({
+  _tag: 'InteractionRequested',
+  interaction,
+});
+
+/** A Pi `select` / `input` / `editor` dialog: one question, titled by the dialog. */
+const piDialog = (
+  requestId: string,
+  title: string,
+  overrides: Partial<QuestionItem>,
+): LiveSdkEventWire =>
+  interactionEvent({
+    kind: 'question',
+    requestId,
+    title,
+    requestedAt: T0,
+    questions: [
+      {
+        id: 'value',
+        tabLabel: title,
+        question: title,
+        multiSelect: false,
+        allowCustomAnswer: false,
+        isSecret: false,
+        options: [],
+        ...overrides,
+      },
+    ],
+  });
+
+/**
+ * An OpenCode form with a conditional field: `steps` shows only for a bug, `notes` is optional.
+ * Shaped like `opencode-v2-form-validation.json` after the driver's mapping.
+ */
+function openCodeForm(): PendingInteraction {
+  return {
+    kind: 'question',
+    requestId: 'oc-form-1',
+    title: 'File an issue',
+    requestedAt: T0,
+    questions: [
+      {
+        id: 'kind',
+        tabLabel: 'Kind',
+        question: 'What kind of issue?',
+        multiSelect: false,
+        allowCustomAnswer: false,
+        isSecret: false,
+        options: [
+          { id: 'bug', label: 'Bug', description: null, recommended: false },
+          {
+            id: 'feature',
+            label: 'Feature',
+            description: null,
+            recommended: false,
+          },
+        ],
+      },
+      {
+        id: 'steps',
+        tabLabel: 'Steps',
+        question: 'How do we reproduce it?',
+        multiSelect: false,
+        allowCustomAnswer: false,
+        isSecret: false,
+        options: [],
+        visibleWhen: [{ questionId: 'kind', op: 'eq', value: 'bug' }],
+      },
+      {
+        id: 'notes',
+        tabLabel: 'Notes',
+        question: 'Anything else?',
+        multiSelect: false,
+        allowCustomAnswer: false,
+        isSecret: false,
+        options: [],
+        allowEmpty: true,
+        placeholder: 'Optional',
+      },
+    ],
+  };
+}
+
 /** What a scenario pushes on top of the base snapshot. */
 export function scenarioEvents(
   name: ScenarioName,
@@ -316,8 +487,18 @@ export function scenarioEvents(
             cwd: '/work/isagi',
             detail: null,
             options: [
-              { id: 'allow_once', label: 'Allow once', kind: 'allow_once', shortcutDigit: 1 },
-              { id: 'allow_always', label: 'Always allow', kind: 'allow_always', shortcutDigit: 2 },
+              {
+                id: 'allow_once',
+                label: 'Allow once',
+                kind: 'allow_once',
+                shortcutDigit: 1,
+              },
+              {
+                id: 'allow_always',
+                label: 'Always allow',
+                kind: 'allow_always',
+                shortcutDigit: 2,
+              },
               { id: 'deny', label: 'Deny', kind: 'deny', shortcutDigit: 3 },
             ],
             requestedAt: T0,
@@ -348,7 +529,12 @@ export function scenarioEvents(
                     description: 'apps/runtime only',
                     recommended: true,
                   },
-                  { id: 'web', label: 'Web', description: 'apps/web only', recommended: false },
+                  {
+                    id: 'web',
+                    label: 'Web',
+                    description: 'apps/web only',
+                    recommended: false,
+                  },
                 ],
               },
               {
@@ -359,9 +545,24 @@ export function scenarioEvents(
                 allowCustomAnswer: false,
                 isSecret: false,
                 options: [
-                  { id: 'lint', label: 'Lint', description: null, recommended: false },
-                  { id: 'unit', label: 'Unit', description: null, recommended: false },
-                  { id: 'e2e', label: 'E2E', description: null, recommended: false },
+                  {
+                    id: 'lint',
+                    label: 'Lint',
+                    description: null,
+                    recommended: false,
+                  },
+                  {
+                    id: 'unit',
+                    label: 'Unit',
+                    description: null,
+                    recommended: false,
+                  },
+                  {
+                    id: 'e2e',
+                    label: 'E2E',
+                    description: null,
+                    recommended: false,
+                  },
                 ],
               },
               {
@@ -403,14 +604,77 @@ export function scenarioEvents(
           },
         },
       ];
+    case 'conditionalForm':
+      return [interactionEvent(openCodeForm())];
+    case 'piConfirm':
+      return [
+        interactionEvent({
+          kind: 'approval',
+          requestId: 'pi-confirm-1',
+          toolName: 'confirm',
+          title: 'Delete the generated fixtures?',
+          command: null,
+          cwd: null,
+          detail: 'This removes 3 files under test/fixtures.',
+          options: [
+            { id: 'yes', label: 'Yes', kind: 'allow_once', shortcutDigit: 1 },
+            { id: 'no', label: 'No', kind: 'deny', shortcutDigit: 2 },
+          ],
+          requestedAt: T0,
+        }),
+      ];
+    case 'piSelect':
+      return [
+        piDialog('pi-select-1', 'Pick a model', {
+          options: [
+            {
+              id: 'sonnet',
+              label: 'sonnet',
+              description: null,
+              recommended: false,
+            },
+            {
+              id: 'opus',
+              label: 'opus',
+              description: null,
+              recommended: false,
+            },
+            {
+              id: 'haiku',
+              label: 'haiku',
+              description: null,
+              recommended: false,
+            },
+          ],
+        }),
+      ];
+    case 'piInput':
+      return [
+        piDialog('pi-input-1', 'Name the session', {
+          allowEmpty: true,
+          placeholder: 'untitled',
+        }),
+      ];
+    case 'piEditor':
+      return [
+        piDialog('pi-editor-1', 'Edit the commit message', {
+          multiline: true,
+          allowEmpty: true,
+          defaultValue: 'fix: settle held turns\n\nBody line.',
+        }),
+      ];
     case 'spawns':
-    case 'agyWorkflow': {
+    case 'agyWorkflow':
+    case 'piWorkflow': {
       const spawns =
-        name === 'agyWorkflow'
+        name === 'agyWorkflow' || name === 'piWorkflow'
           ? [workflowSpawn(harness)]
           : [subagent, shell, workflowSpawn(harness)];
       return [
-        { _tag: 'Entry', entry: prompt('Verify the handoff in parallel.', 'p-2') },
+        {
+          _tag: 'Entry',
+          entry: prompt('Verify the handoff in parallel.', 'p-2'),
+        },
         ...spawns.flatMap((spawn): LiveSdkEventWire[] => [
           {
             _tag: 'Entry',
@@ -439,7 +703,13 @@ export function scenarioEvents(
         { _tag: 'Entry', entry: call('read-2', 'Read controllers/gui/api.ts') },
       ];
     case 'fault':
-      return [{ _tag: 'SessionFaulted', code: 'sdk_process_exited', diagnostic: 'exit 1' }];
+      return [
+        {
+          _tag: 'SessionFaulted',
+          code: 'sdk_process_exited',
+          diagnostic: 'exit 1',
+        },
+      ];
   }
 }
 
@@ -458,7 +728,13 @@ export function quotaSnapshots(): readonly HarnessQuotaSnapshot[] {
       status: 'ok',
       planLabel: 'Max',
       sourceLabel: 'get_usage',
-      groups: [{ id: 'all', label: 'All models', buckets: [bucket('session', 'Session', 64)] }],
+      groups: [
+        {
+          id: 'all',
+          label: 'All models',
+          buckets: [bucket('session', 'Session', 64)],
+        },
+      ],
       fetchedAt: at,
       lastAttemptAt: at,
       consecutiveFailures: 0,
@@ -481,8 +757,16 @@ export function quotaSnapshots(): readonly HarnessQuotaSnapshot[] {
       planLabel: null,
       sourceLabel: 'agy usage --json',
       groups: [
-        { id: 'gemini', label: 'Gemini Models', buckets: [bucket('g', 'Gemini', 20)] },
-        { id: 'other', label: 'Claude & GPT Models', buckets: [bucket('c', 'Claude & GPT', 91)] },
+        {
+          id: 'gemini',
+          label: 'Gemini Models',
+          buckets: [bucket('g', 'Gemini', 20)],
+        },
+        {
+          id: 'other',
+          label: 'Claude & GPT Models',
+          buckets: [bucket('c', 'Claude & GPT', 91)],
+        },
       ],
       fetchedAt: at,
       lastAttemptAt: at,

@@ -28,7 +28,8 @@ import {
 import {
   approvedPlanSchema,
   type AgentHarness,
-  type ApprovalModeId,
+  type ComposerOptionId,
+  type ComposerOptionKey,
   type QueuedPromptWire,
 } from '@isagi/shared/contracts';
 
@@ -36,6 +37,8 @@ import { describeOperationalCause } from '../../../platform/diagnostics/index.js
 import {
   type ChosenSettingField,
   type ChosenSettings,
+  type OptionSource,
+  type ResolvedLaunchSettings,
   writeChosenSettings,
 } from './chosen-settings.js';
 import {
@@ -44,6 +47,7 @@ import {
   type ApprovedPlan,
   type AttachmentRef,
   type BackgroundTaskBreakdown,
+  type ComposerOptionGroup,
   type DriverCapabilities,
   type HarnessCapabilities,
   type LiveSdkEntry,
@@ -98,23 +102,23 @@ export interface MakeLiveSdkSessionInput {
   readonly source: LiveSdkSessionSource;
   /** Owned by the harness driver (`sdk.listResumableSessions !== undefined`), not the worker handshake. */
   readonly supportsResume?: boolean | undefined;
-  readonly initialSettings?:
-    | {
-        readonly model?: string | undefined;
-        readonly effort?: string | undefined;
-        readonly approvalMode?: ApprovalModeId | null | undefined;
-      }
-    | undefined;
+  readonly initialSettings?: ResolvedLaunchSettings | undefined;
+  /** Path to `config.yaml`, used only for structured warning logs when a config option falls back. */
+  readonly configPath?: string | undefined;
   readonly approvedPlanPath?: string | null | undefined;
-  /** The session's `gui-settings.json`: each model, effort or approval mode the person sets is kept there. */
+  /** The session's `gui-settings.json`: each model, effort or composer option the person sets is kept there. */
   readonly chosenSettingsPath?: string | null | undefined;
   /** What that file held at launch, so a later write keeps the fields this session did not touch. */
   readonly chosenSettings?: ChosenSettings | undefined;
   /** The session's `transcript-markers.jsonl`: read to re-place a resumed session's markers, appended to live. */
   readonly transcriptMarksPath?: string | null | undefined;
-  /** Optional hook called whenever the person sets `model`, `effort` or `approvalMode` (never `plan`). */
+  /** Optional hook called whenever the person sets `model` or `effort` (never `plan`). */
   readonly onChosenSetting?:
     | ((field: ChosenSettingField, value: string | null) => Effect.Effect<void>)
+    | undefined;
+  /** Optional hook called whenever the person sets a composer option whose group has `rememberLastUsed: true`. */
+  readonly onChosenOption?:
+    | ((key: ComposerOptionKey, id: ComposerOptionId) => Effect.Effect<void>)
     | undefined;
   readonly onEvent?: ((event: LiveSdkEvent) => Effect.Effect<void>) | undefined;
   /** Called when an in-place rewind resets to a fresh conversation (`sessionId === null`, e.g. turn 1). */
@@ -178,7 +182,8 @@ interface LiveSessionState {
   sourceReportedSettings: boolean;
   sourceReportedCapabilities: boolean;
   connectFiber: Fiber.Fiber<void, never> | null;
-  readonly userTouchedSettings: Set<'model' | 'effort' | 'approvalMode' | 'plan'>;
+  readonly userTouchedSettings: Set<'model' | 'effort' | 'plan'>;
+  readonly userTouchedOptions: Set<string>;
   /** What `gui-settings.json` holds: the fields chosen at an earlier launch or in this one. */
   chosen: ChosenSettings;
   readonly acceptedPrompts: Map<string, string>;
@@ -192,7 +197,7 @@ function emptyDriverCapabilities(harness: AgentHarness): DriverCapabilities {
     harness,
     protocolLabel: harness,
     models: [],
-    approvalModes: [],
+    optionGroups: [],
     plan: { supported: false, applies: 'now' },
     rewind: { conversation: false, files: false },
     supportsSteer: false,
@@ -343,8 +348,148 @@ function mergeDriverCapabilities(
     ...fallback,
     ...primary,
     models: primary.models.length > 0 ? primary.models : fallback.models,
-    approvalModes:
-      primary.approvalModes.length > 0 ? primary.approvalModes : fallback.approvalModes,
+    optionGroups: primary.optionGroups.length > 0 ? primary.optionGroups : fallback.optionGroups,
+  };
+}
+
+/**
+ * Option-group key that carries Plan hand-off `buildMode` ids for harnesses that support Plan.
+ * Kept as a single named constant so the host/Plan coupling is explicit until Plan capabilities
+ * declare a target option key.
+ */
+const PLAN_BUILD_OPTION_KEY: ComposerOptionKey = 'approvalMode';
+
+export interface HandshakeOptionFallback {
+  readonly key: string;
+  readonly source: 'config' | 'chosen';
+  readonly text: string;
+}
+
+export interface ResolveHandshakeOptionsInput {
+  readonly harness: AgentHarness;
+  readonly optionGroups: readonly ComposerOptionGroup[];
+  readonly initialOptions?: Readonly<Record<string, string>> | undefined;
+  readonly optionSources?: Readonly<Record<string, OptionSource>> | undefined;
+  readonly currentSettings: Pick<
+    SessionSettings,
+    'options' | 'effectiveOptions' | 'pendingOptions'
+  >;
+  readonly handshakeSettings: Pick<
+    SessionSettings,
+    'options' | 'effectiveOptions' | 'pendingOptions'
+  >;
+  readonly userTouchedOptions: ReadonlySet<string>;
+  readonly liveSourceReported: boolean;
+  readonly connected: boolean;
+}
+
+export interface ResolvedHandshakeOptions {
+  readonly options: Readonly<Record<string, string>>;
+  readonly effectiveOptions: Readonly<Record<string, string>>;
+  readonly pendingOptions: Readonly<Record<string, string>>;
+  readonly invalidInitialKeys: ReadonlySet<string>;
+  readonly fallbackNotices: readonly HandshakeOptionFallback[];
+}
+
+/**
+ * Pure handshake option-group reconciliation. Validates `'config'` and `'chosen'` startup options
+ * against the driver's declared `optionGroups`; when a requested option is undeclared or
+ * unavailable, falls back to an available driver-supplied alternative (differing from the rejected
+ * id) or the group's harness default — never keeping an unavailable value echoed back by a driver.
+ */
+export function resolveHandshakeOptions(
+  input: ResolveHandshakeOptionsInput,
+): ResolvedHandshakeOptions {
+  const groupsByKey = new Map(input.optionGroups.map((group) => [group.key, group]));
+  const invalidInitialKeys = new Set<string>();
+  const rejectedIdsByKey = new Map<string, string>();
+  const fallbackNotices: HandshakeOptionFallback[] = [];
+
+  if (input.initialOptions !== undefined) {
+    for (const [key, requestedId] of Object.entries(input.initialOptions)) {
+      if (input.userTouchedOptions.has(key)) continue;
+      const source = input.optionSources?.[key];
+      if (source !== 'config' && source !== 'chosen') continue;
+      const group = groupsByKey.get(key);
+      const matched = group?.options.find((opt) => opt.id === requestedId);
+      if (group === undefined || matched === undefined || !matched.available) {
+        invalidInitialKeys.add(key);
+        rejectedIdsByKey.set(key, requestedId);
+        fallbackNotices.push({
+          key,
+          source,
+          text:
+            group === undefined
+              ? `Option '${key}' is not supported by ${input.harness}; using default.`
+              : `Option '${key}' value '${requestedId}' is unavailable for ${input.harness}; using default.`,
+        });
+      }
+    }
+  }
+
+  const optionKeys = new Set<string>([
+    ...Object.keys(input.currentSettings.options),
+    ...Object.keys(input.handshakeSettings.options),
+    ...groupsByKey.keys(),
+  ]);
+  const options: Record<string, string> = {};
+  const effectiveOptions: Record<string, string> = {};
+  const pendingOptions: Record<string, string> = {};
+
+  for (const key of optionKeys) {
+    const keyFixed = input.liveSourceReported || input.userTouchedOptions.has(key);
+    const group = groupsByKey.get(key);
+    const groupDefault =
+      group?.options.find((o) => o.isHarnessDefault && o.available)?.id ??
+      group?.options.find((o) => o.available)?.id;
+    const isUsableDriverFallback = (candidate: string | undefined): candidate is string =>
+      candidate !== undefined &&
+      group !== undefined &&
+      candidate !== rejectedIdsByKey.get(key) &&
+      group.options.some((o) => o.id === candidate && o.available);
+
+    const isInvalid = invalidInitialKeys.has(key);
+    const resolvedOption = keyFixed
+      ? input.currentSettings.options[key]
+      : isInvalid
+        ? isUsableDriverFallback(input.handshakeSettings.options[key])
+          ? input.handshakeSettings.options[key]
+          : groupDefault
+        : (input.currentSettings.options[key] ?? input.handshakeSettings.options[key]);
+    if (resolvedOption !== undefined) {
+      options[key] = resolvedOption;
+    }
+
+    const resolvedEffective = keyFixed
+      ? input.currentSettings.effectiveOptions[key]
+      : isInvalid
+        ? (resolvedOption ??
+          (isUsableDriverFallback(input.handshakeSettings.effectiveOptions[key])
+            ? input.handshakeSettings.effectiveOptions[key]
+            : groupDefault))
+        : (resolvedOption ??
+          input.currentSettings.effectiveOptions[key] ??
+          input.handshakeSettings.effectiveOptions[key]);
+    if (resolvedEffective !== undefined) {
+      effectiveOptions[key] = resolvedEffective;
+    }
+
+    const resolvedPending = keyFixed
+      ? input.currentSettings.pendingOptions[key]
+      : input.connected
+        ? (input.currentSettings.pendingOptions[key] ?? input.handshakeSettings.pendingOptions[key])
+        : undefined;
+    if (resolvedPending !== undefined) {
+      pendingOptions[key] = resolvedPending;
+    }
+  }
+
+  return {
+    options,
+    effectiveOptions,
+    pendingOptions,
+    invalidInitialKeys,
+    fallbackNotices,
   };
 }
 
@@ -394,9 +539,9 @@ export const makeLiveSdkSession = (
       settings: {
         model: input.initialSettings?.model ?? null,
         effort: input.initialSettings?.effort ?? null,
-        approvalMode: input.initialSettings?.approvalMode ?? null,
-        effectiveApprovalMode: input.initialSettings?.approvalMode ?? null,
-        pendingApprovalMode: null,
+        options: { ...(input.initialSettings?.options ?? {}) },
+        effectiveOptions: { ...(input.initialSettings?.options ?? {}) },
+        pendingOptions: {},
         plan: false,
         pendingPlan: null,
       },
@@ -420,6 +565,7 @@ export const makeLiveSdkSession = (
       sourceReportedCapabilities: false,
       connectFiber: null,
       userTouchedSettings: new Set(),
+      userTouchedOptions: new Set(),
       chosen: input.chosenSettings ?? {},
       acceptedPrompts: initialAccepted,
       secretRequestIds: new Set(),
@@ -587,6 +733,29 @@ export const makeLiveSdkSession = (
       });
 
     /**
+     * Rewrites `gui-settings.json` with `options[key] = id`, and records it in global last-used
+     * settings only when the declared option group opts into `rememberLastUsed: true`.
+     */
+    const keepChosenOption = (key: ComposerOptionKey, id: ComposerOptionId) =>
+      Effect.gen(function* () {
+        if (input.chosenSettingsPath) {
+          const path = input.chosenSettingsPath;
+          state.chosen = {
+            ...state.chosen,
+            options: { ...state.chosen.options, [key]: id },
+          };
+          const kept = state.chosen;
+          yield* bestEffort('Failed to persist gui-settings.json', () =>
+            writeChosenSettings(path, kept),
+          );
+        }
+        const group = state.driverCapabilities.optionGroups.find((g) => g.key === key);
+        if (input.onChosenOption !== undefined && group?.rememberLastUsed === true) {
+          yield* input.onChosenOption(key, id);
+        }
+      });
+
+    /**
      * Single skills-commit reducer with monotonic generation ordering:
      * - A push (`expectedGeneration === undefined`) always wins and bumps `skillsGeneration`.
      * - A pull/discovery passes the generation it started at; if a newer push or discovery
@@ -689,12 +858,25 @@ export const makeLiveSdkSession = (
                     state.userTouchedSettings.has('effort') ||
                     state.userTouchedSettings.has('model') ||
                     input.initialSettings?.effort !== undefined;
-                  const modeFixed =
-                    liveSourceReported || state.userTouchedSettings.has('approvalMode');
                   const planFixed = liveSourceReported || state.userTouchedSettings.has('plan');
-                  const nextApprovalMode = modeFixed
-                    ? state.settings.approvalMode
-                    : (state.settings.approvalMode ?? result.settings.approvalMode);
+                  const {
+                    options: nextOptions,
+                    effectiveOptions: nextEffectiveOptions,
+                    pendingOptions: nextPendingOptions,
+                    invalidInitialKeys,
+                    fallbackNotices,
+                  } = resolveHandshakeOptions({
+                    harness: input.harness,
+                    optionGroups: result.capabilities.optionGroups,
+                    initialOptions: input.initialSettings?.options,
+                    optionSources: input.initialSettings?.optionSources,
+                    currentSettings: state.settings,
+                    handshakeSettings: result.settings,
+                    userTouchedOptions: state.userTouchedOptions,
+                    liveSourceReported,
+                    connected: state.connected,
+                  });
+
                   state.settings = {
                     model: modelFixed
                       ? state.settings.model
@@ -702,18 +884,9 @@ export const makeLiveSdkSession = (
                     effort: effortFixed
                       ? state.settings.effort
                       : (result.settings.effort ?? state.settings.effort),
-                    approvalMode: nextApprovalMode,
-                    effectiveApprovalMode: modeFixed
-                      ? state.settings.effectiveApprovalMode
-                      : (nextApprovalMode ??
-                        state.settings.effectiveApprovalMode ??
-                        result.settings.effectiveApprovalMode),
-                    pendingApprovalMode: modeFixed
-                      ? state.settings.pendingApprovalMode
-                      : state.connected
-                        ? (state.settings.pendingApprovalMode ??
-                          result.settings.pendingApprovalMode)
-                        : null,
+                    options: nextOptions,
+                    effectiveOptions: nextEffectiveOptions,
+                    pendingOptions: nextPendingOptions,
                     plan: planFixed ? state.settings.plan : result.settings.plan,
                     pendingPlan: planFixed
                       ? state.settings.pendingPlan
@@ -727,8 +900,24 @@ export const makeLiveSdkSession = (
                   // Keep handshake-resolved startup settings in this session's `gui-settings.json`
                   // so a later terminal↔GUI switch or runtime restart preserves them (and keeps
                   // this existing session pinned even if `config.yaml` changes later), without
-                  // calling `onChosenSetting` (which records only explicit user choices globally).
+                  // calling `onChosenSetting` / `onChosenOption` (which record explicit user choices).
                   if (input.chosenSettingsPath) {
+                    const prevChosenOptions = state.chosen.options ?? {};
+                    const nextChosenOptions: Record<string, string> = {};
+                    for (const [key, val] of Object.entries(prevChosenOptions)) {
+                      if (!invalidInitialKeys.has(key)) nextChosenOptions[key] = val;
+                    }
+                    for (const [key, val] of Object.entries(state.settings.options)) {
+                      if (nextChosenOptions[key] === undefined) {
+                        nextChosenOptions[key] = val;
+                      }
+                    }
+                    const optionsChanged =
+                      Object.keys(nextChosenOptions).length !==
+                        Object.keys(prevChosenOptions).length ||
+                      Object.entries(nextChosenOptions).some(
+                        ([key, val]) => prevChosenOptions[key] !== val,
+                      );
                     const nextChosen: ChosenSettings = {
                       ...state.chosen,
                       ...(state.chosen.model === undefined && state.settings.model !== null
@@ -737,15 +926,14 @@ export const makeLiveSdkSession = (
                       ...(state.chosen.effort === undefined && state.settings.effort !== null
                         ? { effort: state.settings.effort }
                         : {}),
-                      ...(state.chosen.approvalMode === undefined &&
-                      state.settings.approvalMode !== null
-                        ? { approvalMode: state.settings.approvalMode }
+                      ...(Object.keys(nextChosenOptions).length > 0
+                        ? { options: nextChosenOptions }
                         : {}),
                     };
                     if (
                       nextChosen.model !== state.chosen.model ||
                       nextChosen.effort !== state.chosen.effort ||
-                      nextChosen.approvalMode !== state.chosen.approvalMode
+                      optionsChanged
                     ) {
                       state.chosen = nextChosen;
                       const path = input.chosenSettingsPath;
@@ -758,6 +946,25 @@ export const makeLiveSdkSession = (
                     result.capabilities,
                     state.sourceReportedCapabilities ? { preferExisting: true } : { replace: true },
                   );
+                  for (const fallback of fallbackNotices) {
+                    yield* Effect.logWarning('Falling back from unavailable composer option').pipe(
+                      Effect.annotateLogs({
+                        harness: input.harness,
+                        key: fallback.key,
+                        source: fallback.source,
+                        ...(fallback.source === 'config' && input.configPath !== undefined
+                          ? { configPath: input.configPath }
+                          : {}),
+                      }),
+                    );
+                    yield* emitEvent({
+                      _tag: 'Notice',
+                      tone: 'warn',
+                      code: 'option_fallback',
+                      text: fallback.text,
+                      at: Date.now(),
+                    });
+                  }
                   yield* Deferred.succeed(deferred, undefined);
                 }),
               ),
@@ -1378,7 +1585,7 @@ export const makeLiveSdkSession = (
       );
 
     const commitSettingUpdate = (
-      field: 'model' | 'effort' | 'approvalMode' | 'plan',
+      field: 'model' | 'effort' | 'plan',
       fallbackSettings: SessionSettings,
       updated: LiveSdkSettingsUpdate | void,
     ) =>
@@ -1477,10 +1684,7 @@ export const makeLiveSdkSession = (
             yield* input.source.respondToPrompt(requestId, response);
             // Building a plan picks the mode the session continues in, as choosing it would.
             if (response.kind === 'plan' && response.decision === 'build') {
-              yield* keepChosenSetting('approvalMode', {
-                ...state.settings,
-                approvalMode: response.buildMode,
-              });
+              yield* keepChosenOption(PLAN_BUILD_OPTION_KEY, response.buildMode);
             }
           }),
         ),
@@ -1519,23 +1723,30 @@ export const makeLiveSdkSession = (
             yield* commitSettingUpdate('effort', { ...state.settings, effort }, updated);
           }),
         ),
-      setApprovalMode: (modeId) =>
+      setOption: (key, id) =>
         lock.withPermits(1)(
           Effect.gen(function* () {
             if (state.fault !== undefined) return yield* state.fault;
-            const updated = state.connected
-              ? yield* input.source.setApprovalMode(modeId)
-              : undefined;
-            yield* commitSettingUpdate(
-              'approvalMode',
-              {
+            const updated = state.connected ? yield* input.source.setOption(key, id) : undefined;
+            state.userTouchedOptions.add(key);
+            if (updated !== undefined) {
+              state.sourceReportedSettings = true;
+              if (updated.capabilities !== undefined) {
+                state.sourceReportedCapabilities = true;
+              }
+              state.settings = updated.settings;
+              yield* commitDriverCapabilities(updated.capabilities);
+            } else {
+              const { [key]: _removedPending, ...restPending } = state.settings.pendingOptions;
+              state.settings = {
                 ...state.settings,
-                approvalMode: modeId,
-                effectiveApprovalMode: modeId,
-                pendingApprovalMode: null,
-              },
-              updated,
-            );
+                options: { ...state.settings.options, [key]: id },
+                effectiveOptions: { ...state.settings.effectiveOptions, [key]: id },
+                pendingOptions: restPending,
+              };
+              yield* emitEvent({ _tag: 'SettingsChanged', settings: state.settings });
+            }
+            yield* keepChosenOption(key, state.settings.options[key] ?? id);
           }),
         ),
       setPlan: (on) =>

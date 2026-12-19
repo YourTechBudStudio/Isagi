@@ -654,8 +654,8 @@ export function GuiController({
                         effortCycling.reset();
                         void session.updateSettings({ effort });
                       }}
-                      onApprovalMode={(approvalMode) => {
-                        void session.updateSettings({ approvalMode });
+                      onOption={(key, id) => {
+                        void session.updateSettings({ options: { [key]: id } });
                       }}
                     />
                   }

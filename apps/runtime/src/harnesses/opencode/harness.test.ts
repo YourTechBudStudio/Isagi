@@ -274,3 +274,10 @@ test('headless parse: the reply is the message that stopped, else the last messa
     'b',
   );
 });
+
+test('openCodeHarness wires its SDK driver (with /resume) and global quota reader', () => {
+  assert.ok(openCodeHarness.drivers.sdk !== undefined);
+  assert.equal(openCodeHarness.drivers.sdk.protocolLabel, 'OpenCode Server');
+  assert.equal(typeof openCodeHarness.drivers.sdk.listResumableSessions, 'function');
+  assert.equal(typeof openCodeHarness.readQuota, 'function');
+});

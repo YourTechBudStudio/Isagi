@@ -170,7 +170,7 @@ test('resolveClaudeStartupSettings couples effort to model, validates capabiliti
       model: { value: 'sonnet', updatedAtMs: 50_000 },
       // Older effort (10_000 < 50_000) must not override the newer sonnet selection.
       effort: { value: 'low', updatedAtMs: 10_000 },
-      approvalMode: { value: 'auto-edit', updatedAtMs: 40_000 },
+      options: { approvalMode: { value: 'auto-edit', updatedAtMs: 40_000 } },
     },
     nativeLastUsed: {
       settingsModel: 'opus[1m]',
@@ -193,7 +193,7 @@ test('resolveClaudeStartupSettings couples effort to model, validates capabiliti
 
   // Explicit config.yaml approvalMode wins over last-used.
   const forced = resolveClaudeStartupSettings({
-    isagiLastUsed: { approvalMode: { value: 'auto', updatedAtMs: 99_000 } },
+    isagiLastUsed: { options: { approvalMode: { value: 'auto', updatedAtMs: 99_000 } } },
     nativeLastUsed: { settingsModelEfforts: {} },
     modelsRaw: MODELS_RAW,
     models,

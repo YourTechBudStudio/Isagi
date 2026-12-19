@@ -8,14 +8,18 @@ import { Data, type Effect, type Scope, type Stream } from 'effect';
 
 import type {
   AgentHarness,
-  ApprovalModeCapabilityWire,
-  ApprovalModeId,
   ApprovalOptionWire,
   ApprovedPlanWire,
   AttachmentRefWire,
   BackgroundTaskBreakdownWire,
   ChecklistStepStateWire,
   ChecklistStepWire,
+  ComposerOptionApplies,
+  ComposerOptionGroupWire,
+  ComposerOptionId,
+  ComposerOptionKey,
+  ComposerOptionTone,
+  ComposerOptionWire,
   DynamicWorkflowStateWire,
   GuiRewindRefusalReason,
   HarnessCapabilitiesWire,
@@ -49,13 +53,16 @@ import type {
 
 import type { LaunchablePlan, Observe, ObservedSession } from '../../contract.js';
 import type { HarnessAdapterError } from '../../types.js';
+import type { OptionSource } from './chosen-settings.js';
 import type { LastUsedSettings } from './last-used-settings.js';
 import type { WorkerSetupError } from './shared.js';
 
 // Single source of truth: alias wire-identical DTOs directly from `@isagi/shared/contracts`
 // so runtime driver contracts cannot drift from the GUI SSE/HTTP schemas.
 export type ModelCapability = ModelCapabilityWire;
-export type ApprovalModeCapability = ApprovalModeCapabilityWire;
+export type ComposerOption = ComposerOptionWire;
+export type ComposerOptionGroup = ComposerOptionGroupWire;
+export type { ComposerOptionApplies, ComposerOptionId, ComposerOptionKey, ComposerOptionTone };
 export type PlanCapability = PlanCapabilityWire;
 export type RewindCapability = RewindCapabilityWire;
 export type RewindFilesPreview = RewindFilesPreviewWire;
@@ -183,7 +190,10 @@ export interface LiveSdkSession {
   ) => Effect.Effect<void, ToolFault>;
   readonly setModel: (modelId: string) => Effect.Effect<void, ToolFault>;
   readonly setEffort: (effort: string | null) => Effect.Effect<void, ToolFault>;
-  readonly setApprovalMode: (modeId: ApprovalModeId) => Effect.Effect<void, ToolFault>;
+  readonly setOption: (
+    key: ComposerOptionKey,
+    id: ComposerOptionId,
+  ) => Effect.Effect<void, ToolFault>;
   readonly setPlan: (on: boolean) => Effect.Effect<void, ToolFault>;
   readonly messageSubagent: (spawnId: string, text: string) => Effect.Effect<void, ToolFault>;
   readonly stopSpawn: (spawnId: string) => Effect.Effect<void, ToolFault>;
@@ -243,7 +253,7 @@ export type LiveSdkSourceEvent =
 /**
  * Per-harness SDK session source returned by `SdkDriver.openSession` inside one Effect `Scope`.
  *
- * Pre-connect settings: `makeLiveSdkSession` stages `setModel` / `setEffort` / `setApprovalMode` /
+ * Pre-connect settings: `makeLiveSdkSession` stages `setModel` / `setEffort` / `setOption` /
  * `setPlan` calls made before Phase 2 `connect` and passes them as `initialSettings` to `connect`
  * without calling `source.set*` beforehand. Once `connect` has started, setters invoke `source.set*`
  * first and commit local state only after the source succeeds.
@@ -264,6 +274,15 @@ export interface LiveSdkSessionSource {
   readonly skillRefresh: SkillRefreshMode;
   /** Required Phase 1 workspace-scoped skill discovery (must work before the first turn). */
   readonly discoverSkills: Effect.Effect<readonly Skill[], SkillsUnavailable>;
+  /**
+   * Connects the live event/command stream with staged settings.
+   *
+   * On Fresh sessions (`initialSessionId === null`), `connect` starts on the first prompt, after
+   * `handshake` has validated soft (`'config'` / `'chosen'`) options and dropped unavailable ids.
+   * On Resume sessions (`initialSessionId !== null`), `connect` starts immediately in parallel
+   * with `handshake`, so drivers must treat `'config'` and `'chosen'` options in `initialSettings`
+   * as unvalidated at `connect` and safely ignore unknown or unavailable soft ids.
+   */
   readonly connect: (
     input: Stream.Stream<LiveSdkSourceCommand>,
     initialSettings: SessionSettings,
@@ -278,8 +297,9 @@ export interface LiveSdkSessionSource {
   readonly setEffort: (
     effort: string | null,
   ) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
-  readonly setApprovalMode: (
-    modeId: ApprovalModeId,
+  readonly setOption: (
+    key: ComposerOptionKey,
+    id: ComposerOptionId,
   ) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
   readonly setPlan: (on: boolean) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
   readonly messageSubagent: (spawnId: string, text: string) => Effect.Effect<void, ToolFault>;
@@ -301,11 +321,18 @@ export interface SdkSessionContext {
   readonly environment: NodeJS.ProcessEnv;
   /** Optional runtime-owned path for persisting a pending in-place rewind point across restarts. */
   readonly rewindStatePath?: string | undefined;
+  /**
+   * Startup settings merged by `launchSettings` (`explicit > chosen > config`). Drivers must treat
+   * soft options (`optionSources[key] !== 'explicit'`) as unvalidated at `openSession`/`connect`
+   * (especially on Resume, where `connect` starts in parallel with `handshake`) and enforce
+   * strictness only when `optionSources[key] === 'explicit'`.
+   */
   readonly initialSettings?:
     | {
         readonly model?: string | undefined;
         readonly effort?: string | undefined;
-        readonly approvalMode?: ApprovalModeId | null | undefined;
+        readonly options?: Readonly<Record<string, string>> | undefined;
+        readonly optionSources?: Readonly<Record<string, OptionSource>> | undefined;
       }
     | undefined;
   /**

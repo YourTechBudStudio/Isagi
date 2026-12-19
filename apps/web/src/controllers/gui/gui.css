@@ -1400,6 +1400,11 @@
   background: var(--color-error);
 }
 
+/* A harness option with no safety meaning (an OpenCode agent): a quiet ink dot, no state colour. */
+.gui-pane .mode-dot[data-tone='neutral'] {
+  background: var(--color-fg-subtle);
+}
+
 .gui-pane .ctx-ring {
   width: 14px;
   height: 14px;
@@ -2341,6 +2346,9 @@
 .gui-pane .mode-pill[data-pending='true'] .mode-dot[data-tone='plan'] {
   color: var(--color-blue);
 }
+.gui-pane .mode-pill[data-pending='true'] .mode-dot[data-tone='neutral'] {
+  color: var(--color-fg-subtle);
+}
 .gui-pane .mode-pill[data-plan='true']:not([aria-expanded='true']) {
   opacity: 0.5;
 }
@@ -3196,6 +3204,26 @@
   color: var(--color-fg);
   font-family: var(--font-mono);
   font-size: 12.5px;
+}
+
+.gui-pane .wait-free-row.multiline {
+  align-items: stretch;
+}
+
+.gui-pane .wait-free-area {
+  resize: vertical;
+  min-height: calc(4 * 1.5em);
+  max-height: 40vh;
+  line-height: 1.5;
+  padding: 0;
+}
+
+/* A lone question's head: its title in place of the tab strip. */
+.gui-pane .wait-head-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .gui-pane .wait-free-input::placeholder {
