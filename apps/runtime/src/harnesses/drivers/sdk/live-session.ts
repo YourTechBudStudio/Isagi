@@ -15,7 +15,9 @@ import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool
 import {
   type Cause,
   Deferred,
+  type Duration,
   Effect,
+  Exit,
   Fiber,
   Queue,
   Schedule,
@@ -95,6 +97,8 @@ import {
 
 const MAX_ACCEPTED_PROMPT_IDS = 512;
 const REDACTED_SECRET = '••••••••';
+/** How long a fresh session's first send waits for Phase 1 handshake before connecting with fallback settings. */
+const DEFAULT_HANDSHAKE_WAIT_TIMEOUT: Duration.Input = '10 seconds';
 
 export interface MakeLiveSdkSessionInput {
   readonly executionId: string;
@@ -103,6 +107,8 @@ export interface MakeLiveSdkSessionInput {
   /** Owned by the harness driver (`sdk.listResumableSessions !== undefined`), not the worker handshake. */
   readonly supportsResume?: boolean | undefined;
   readonly initialSettings?: ResolvedLaunchSettings | undefined;
+  /** Max wait for Phase 1 handshake before a fresh session's first send connects (defaults to 10s). */
+  readonly handshakeWaitTimeout?: Duration.Input | undefined;
   /** Path to `config.yaml`, used only for structured warning logs when a config option falls back. */
   readonly configPath?: string | undefined;
   readonly approvedPlanPath?: string | null | undefined;
@@ -1389,11 +1395,76 @@ export const makeLiveSdkSession = (
       }
     });
 
+    const freshConnectGate = yield* Deferred.make<void>();
+    // Non-barging FIFO turn chain for `sendPrompt`: keeps concurrent sends in strict arrival order
+    // while leaving `lock` free for handshake, snapshots, and setting changes during the wait.
+    let sendTurnTail = Deferred.makeUnsafe<void>();
+    Deferred.doneUnsafe(sendTurnTail, Exit.void);
+    const withSendTurn = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const prev = sendTurnTail;
+          const next = Deferred.makeUnsafe<void>();
+          sendTurnTail = next;
+          let prevDone = false;
+          return yield* restore(
+            Deferred.await(prev).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  prevDone = true;
+                }),
+              ),
+              Effect.andThen(effect),
+            ),
+          ).pipe(
+            Effect.ensuring(
+              Effect.suspend(() =>
+                prevDone
+                  ? Deferred.succeed(next, undefined)
+                  : Deferred.await(prev).pipe(
+                      Effect.ensuring(Deferred.succeed(next, undefined)),
+                      Effect.forkIn(sessionScope),
+                      Effect.asVoid,
+                    ),
+              ),
+            ),
+          );
+        }),
+      );
+    const handshakeWaitTimeout = input.handshakeWaitTimeout ?? DEFAULT_HANDSHAKE_WAIT_TIMEOUT;
+    const awaitFreshConnectGate: Effect.Effect<void> =
+      input.source.initialSessionId !== null
+        ? Effect.void
+        : Effect.gen(function* () {
+            if (state.connected || state.closing || state.fault !== undefined) return;
+            const completed = yield* Deferred.await(freshConnectGate).pipe(
+              Effect.as(true),
+              Effect.timeoutOrElse({
+                duration: handshakeWaitTimeout,
+                orElse: () => Effect.succeed(false),
+              }),
+            );
+            if (!completed) {
+              const openedByTimeout = yield* Deferred.succeed(freshConnectGate, undefined);
+              if (openedByTimeout && !state.closing && state.fault === undefined) {
+                yield* Effect.logWarning(
+                  'Timed out waiting for SDK Phase 1 capability handshake before connect; proceeding with fallback settings',
+                ).pipe(
+                  Effect.annotateLogs({
+                    executionId: input.executionId,
+                    harness: input.harness,
+                  }),
+                );
+              }
+            }
+          });
+
     // Register teardown finalizer BEFORE forking Phase 1 / Phase 2 fibers so normal scope close
     // marks `closing = true` and interrupts `connectFiber` before ending `inbox`.
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
         state.closing = true;
+        yield* Deferred.succeed(freshConnectGate, undefined);
         if (state.connectFiber !== null) {
           yield* Fiber.interrupt(state.connectFiber);
           state.connectFiber = null;
@@ -1412,7 +1483,9 @@ export const makeLiveSdkSession = (
     // Phase 1: Eager capability handshake followed by required workspace skill discovery
     // (non-blocking; never emits SessionStarted; handshake failure does not block skill discovery).
     yield* Effect.gen(function* () {
-      yield* runHandshake({ retry: true });
+      yield* runHandshake({ retry: true }).pipe(
+        Effect.ensuring(Deferred.succeed(freshConnectGate, undefined)),
+      );
       if (state.closing || state.fault !== undefined) return;
       yield* runSkillDiscovery({ retry: true }).pipe(Effect.ignore);
     }).pipe(Effect.forkIn(sessionScope));
@@ -1489,98 +1562,104 @@ export const makeLiveSdkSession = (
         });
       });
 
-    const sendLocked = (
+    const sendPrompt = (
       cmd: SendSdkPromptInput,
       autoDelivery: boolean,
     ): Effect.Effect<SendSdkPromptReceipt, ToolFault> =>
-      lock.withPermits(1)(
+      withSendTurn(
         Effect.gen(function* () {
-          if (state.fault !== undefined) return yield* state.fault;
-          const existingAcceptedAt = state.acceptedPrompts.get(cmd.id);
-          if (existingAcceptedAt !== undefined) {
-            return { id: cmd.id, acceptedAt: existingAcceptedAt };
-          }
+          yield* awaitFreshConnectGate;
+          return yield* lock.withPermits(1)(
+            Effect.gen(function* () {
+              if (state.fault !== undefined) return yield* state.fault;
+              if (state.closing) return yield* new ToolFault({ reason: 'SessionClosed' });
+              const existingAcceptedAt = state.acceptedPrompts.get(cmd.id);
+              if (existingAcceptedAt !== undefined) {
+                return { id: cmd.id, acceptedAt: existingAcceptedAt };
+              }
 
-          if (state.activeInteraction?.kind === 'plan') {
-            const active = state.activeInteraction;
-            const nowMs = Date.now();
-            const acceptedAt = new Date(nowMs).toISOString();
-            yield* input.source.respondToPrompt(active.requestId, {
-              kind: 'plan',
-              decision: 'revise',
-              feedback: cmd.prompt,
-            });
-            recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
-            // Only `feedback: cmd.prompt` is forwarded to `respondToPrompt`; omit modifiers/attachments
-            // so the transcript never displays attachments or skills the harness did not receive.
-            const entry: LiveSdkEntry = {
-              _tag: 'prompt',
-              parentToolUseId: null,
-              text: cmd.prompt,
-              isMeta: false,
-              id: cmd.id,
-              delivery: 'send',
-              createdAt: nowMs,
-            };
-            state.busy = true;
-            state.history = [...state.history, entry];
-            yield* emitEvent({ _tag: 'Entry', entry });
-            return { id: cmd.id, acceptedAt };
-          }
+              if (state.activeInteraction?.kind === 'plan') {
+                const active = state.activeInteraction;
+                const nowMs = Date.now();
+                const acceptedAt = new Date(nowMs).toISOString();
+                yield* input.source.respondToPrompt(active.requestId, {
+                  kind: 'plan',
+                  decision: 'revise',
+                  feedback: cmd.prompt,
+                });
+                recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
+                // Only `feedback: cmd.prompt` is forwarded to `respondToPrompt`; omit modifiers/attachments
+                // so the transcript never displays attachments or skills the harness did not receive.
+                const entry: LiveSdkEntry = {
+                  _tag: 'prompt',
+                  parentToolUseId: null,
+                  text: cmd.prompt,
+                  isMeta: false,
+                  id: cmd.id,
+                  delivery: 'send',
+                  createdAt: nowMs,
+                };
+                state.busy = true;
+                state.history = [...state.history, entry];
+                yield* emitEvent({ _tag: 'Entry', entry });
+                return { id: cmd.id, acceptedAt };
+              }
 
-          let skippedPrompt = false;
-          if (cmd.skipActivePrompt && state.activeInteraction !== null) {
-            const active = state.activeInteraction;
-            yield* input.source.cancelActivePrompt(active.requestId);
-            state.activeInteraction = null;
-            state.secretRequestIds.delete(active.requestId);
-            skippedPrompt = true;
-            yield* recordMark({
-              kind: 'interactionResolved',
-              interaction: active.kind,
-              outcome: 'skipped',
-              summary: null,
-            });
-            yield* emitEvent({
-              _tag: 'InteractionResolved',
-              requestId: active.requestId,
-              kind: active.kind,
-              outcome: 'skipped',
-            });
-          }
+              let skippedPrompt = false;
+              if (cmd.skipActivePrompt && state.activeInteraction !== null) {
+                const active = state.activeInteraction;
+                yield* input.source.cancelActivePrompt(active.requestId);
+                state.activeInteraction = null;
+                state.secretRequestIds.delete(active.requestId);
+                skippedPrompt = true;
+                yield* recordMark({
+                  kind: 'interactionResolved',
+                  interaction: active.kind,
+                  outcome: 'skipped',
+                  summary: null,
+                });
+                yield* emitEvent({
+                  _tag: 'InteractionResolved',
+                  requestId: active.requestId,
+                  kind: active.kind,
+                  outcome: 'skipped',
+                });
+              }
 
-          const delivery = autoDelivery
-            ? state.busy
-              ? state.driverCapabilities.supportsSteer
-                ? 'steer'
-                : 'queue'
-              : 'send'
-            : cmd.delivery;
+              const delivery = autoDelivery
+                ? state.busy
+                  ? state.driverCapabilities.supportsSteer
+                    ? 'steer'
+                    : 'queue'
+                  : 'send'
+                : cmd.delivery;
 
-          const nowMs = Date.now();
-          const acceptedAt = new Date(nowMs).toISOString();
-          recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
+              const nowMs = Date.now();
+              const acceptedAt = new Date(nowMs).toISOString();
+              recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
 
-          if (delivery === 'queue' && (state.busy || state.queuedPrompts.length > 0)) {
-            state.queuedPrompts = [
-              ...state.queuedPrompts,
-              {
-                id: cmd.id,
-                prompt: cmd.prompt,
-                modifiers: cmd.modifiers,
-                attachments: cmd.attachments ?? [],
-                queuedAt: nowMs,
-              },
-            ];
-            yield* emitQueueChanged();
-            return { id: cmd.id, acceptedAt };
-          }
+              if (delivery === 'queue' && (state.busy || state.queuedPrompts.length > 0)) {
+                state.queuedPrompts = [
+                  ...state.queuedPrompts,
+                  {
+                    id: cmd.id,
+                    prompt: cmd.prompt,
+                    modifiers: cmd.modifiers,
+                    attachments: cmd.attachments ?? [],
+                    queuedAt: nowMs,
+                  },
+                ];
+                yield* emitQueueChanged();
+                return { id: cmd.id, acceptedAt };
+              }
 
-          const effectiveDelivery: Exclude<PromptDeliveryMode, 'queue'> =
-            delivery === 'queue' ? 'send' : delivery;
-          yield* ensureConnected;
-          yield* dispatchPromptLocked(cmd, effectiveDelivery, skippedPrompt, nowMs);
-          return { id: cmd.id, acceptedAt };
+              const effectiveDelivery: Exclude<PromptDeliveryMode, 'queue'> =
+                delivery === 'queue' ? 'send' : delivery;
+              yield* ensureConnected;
+              yield* dispatchPromptLocked(cmd, effectiveDelivery, skippedPrompt, nowMs);
+              return { id: cmd.id, acceptedAt };
+            }),
+          );
         }),
       );
 
@@ -1609,8 +1688,8 @@ export const makeLiveSdkSession = (
       executionId: input.executionId,
       harness: input.harness,
       observe,
-      send: (cmd) => sendLocked(cmd, false),
-      sendAutoDelivery: (cmd) => sendLocked({ ...cmd, delivery: 'send' }, true),
+      send: (cmd) => sendPrompt(cmd, false),
+      sendAutoDelivery: (cmd) => sendPrompt({ ...cmd, delivery: 'send' }, true),
       updateQueuedPrompt: (promptId, prompt) =>
         lock.withPermits(1)(
           Effect.gen(function* () {

@@ -3269,3 +3269,299 @@ test('Pi host-queue interplay: held pi-subagents turn withholds release and Esca
     ),
   );
 });
+
+test('Fresh immediate send awaits Phase 1 handshake so connect receives last-used settings without overwriting them, and keeps explicit model/effort pinned', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const releaseHandshake = yield* Deferred.make<void>();
+        const connectedWith: SessionSettings[] = [];
+        const chosenSettingCalls: Array<readonly [string, string | null]> = [];
+        const chosenOptionCalls: Array<readonly [string, string]> = [];
+
+        const source = stubSource({
+          handshake: Effect.gen(function* () {
+            yield* Deferred.await(releaseHandshake);
+            return {
+              capabilities: {
+                ...baseCaps(),
+                models: [
+                  {
+                    id: 'claude-sonnet-4-6',
+                    displayName: 'Sonnet',
+                    supportedEfforts: ['low', 'medium', 'high'],
+                    defaultEffort: 'medium',
+                    supportsImages: true,
+                  },
+                  {
+                    id: 'claude-opus-4-6',
+                    displayName: 'Opus',
+                    supportedEfforts: ['low', 'medium', 'high'],
+                    defaultEffort: 'high',
+                    supportsImages: true,
+                  },
+                ],
+                optionGroups: [
+                  {
+                    ...baseCaps().optionGroups[0]!,
+                    options: [
+                      ...baseCaps().optionGroups[0]!.options,
+                      {
+                        id: 'bypass',
+                        label: 'Bypass',
+                        description: 'Bypass permissions',
+                        tone: 'danger',
+                        applies: 'now',
+                        isHarnessDefault: false,
+                        available: true,
+                        disabledReason: null,
+                      },
+                    ],
+                  },
+                ],
+              },
+              settings: {
+                model: 'claude-opus-4-6',
+                effort: 'high',
+                options: { approvalMode: 'bypass' },
+                effectiveOptions: { approvalMode: 'bypass' },
+                pendingOptions: {},
+                plan: false,
+                pendingPlan: null,
+              },
+              context: null,
+            };
+          }),
+          connect: (_input, initial) => {
+            connectedWith.push(initial);
+            return Stream.never;
+          },
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-fresh-await-handshake',
+          harness: 'claude',
+          source,
+          initialSettings: {
+            model: 'claude-sonnet-4-6',
+            effort: 'low',
+          },
+          onChosenSetting: (field, value) =>
+            Effect.sync(() => {
+              chosenSettingCalls.push([field, value]);
+            }),
+          onChosenOption: (key, id) =>
+            Effect.sync(() => {
+              chosenOptionCalls.push([key, id]);
+            }),
+        });
+
+        // Start immediate send while handshake is still pending.
+        const sendFiber = yield* session
+          .send({
+            id: 'p-immediate',
+            prompt: 'seed prompt',
+            modifiers: [],
+            delivery: 'send',
+          })
+          .pipe(Effect.forkChild);
+
+        yield* Effect.sleep('20 millis');
+        // connect() must not have started before handshake completes, and snapshot stays unblocked.
+        assert.equal(connectedWith.length, 0);
+        const midSnap = yield* session.snapshot;
+        assert.equal(midSnap.busy, false);
+
+        // Complete handshake -> send unblocks and connects with pinned model/effort + last-used approvalMode.
+        yield* Deferred.succeed(releaseHandshake, undefined);
+        yield* Fiber.join(sendFiber);
+
+        assert.equal(connectedWith.length, 1);
+        assert.equal(connectedWith[0]?.model, 'claude-sonnet-4-6');
+        assert.equal(connectedWith[0]?.effort, 'low');
+        assert.equal(connectedWith[0]?.options.approvalMode, 'bypass');
+        assert.deepEqual(chosenSettingCalls, []);
+        assert.deepEqual(chosenOptionCalls, []);
+      }),
+    ),
+  );
+});
+
+test('Fresh send degrades cleanly when handshake exceeds handshakeWaitTimeout without aborting handshake, and caller interruption leaves handshake running', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const releaseHandshake = yield* Deferred.make<void>();
+        const handshakeCompleted = yield* Deferred.make<void>();
+        const connectedWith: SessionSettings[] = [];
+
+        const source = stubSource({
+          handshake: Effect.gen(function* () {
+            yield* Deferred.await(releaseHandshake);
+            yield* Deferred.succeed(handshakeCompleted, undefined);
+            return {
+              capabilities: {
+                ...baseCaps(),
+                models: [
+                  {
+                    id: 'm-late',
+                    displayName: 'Late',
+                    supportedEfforts: [],
+                    defaultEffort: null,
+                    supportsImages: false,
+                  },
+                ],
+                optionGroups: [
+                  {
+                    ...baseCaps().optionGroups[0]!,
+                    options: [
+                      ...baseCaps().optionGroups[0]!.options,
+                      {
+                        id: 'bypass',
+                        label: 'Bypass',
+                        description: 'Bypass permissions',
+                        tone: 'danger',
+                        applies: 'now',
+                        isHarnessDefault: false,
+                        available: true,
+                        disabledReason: null,
+                      },
+                    ],
+                  },
+                ],
+              },
+              settings: {
+                model: 'm-late',
+                effort: null,
+                options: { approvalMode: 'bypass' },
+                effectiveOptions: { approvalMode: 'bypass' },
+                pendingOptions: {},
+                plan: false,
+                pendingPlan: null,
+              },
+              context: null,
+            };
+          }),
+          connect: (_input, initial) => {
+            connectedWith.push(initial);
+            return Stream.never;
+          },
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-fresh-timeout-and-interrupt',
+          harness: 'claude',
+          source,
+          handshakeWaitTimeout: '40 millis',
+          initialSettings: {
+            options: { approvalMode: 'ask' },
+            optionSources: { approvalMode: 'config' },
+          },
+        });
+
+        // 1. Interrupting a waiting send does not cancel the background Phase 1 handshake.
+        const cancelledSend = yield* session
+          .send({ id: 'p-cancelled', prompt: 'cancel me', modifiers: [], delivery: 'send' })
+          .pipe(Effect.forkChild);
+        yield* Effect.sleep('10 millis');
+        yield* Fiber.interrupt(cancelledSend);
+        assert.equal(connectedWith.length, 0);
+
+        // 2. A send that hits handshakeWaitTimeout proceeds with fallback settings without aborting handshake.
+        yield* session.send({
+          id: 'p-timeout',
+          prompt: 'proceed on timeout',
+          modifiers: [],
+          delivery: 'send',
+        });
+        assert.equal(connectedWith.length, 1);
+        assert.equal(connectedWith[0]?.options.approvalMode, 'ask');
+
+        // 3. Releasing handshake still completes normally (was never interrupted).
+        yield* Deferred.succeed(releaseHandshake, undefined);
+        const finished = yield* Deferred.await(handshakeCompleted).pipe(
+          Effect.as(true),
+          Effect.timeoutOrElse({ duration: '500 millis', orElse: () => Effect.succeed(false) }),
+        );
+        assert.equal(finished, true);
+      }),
+    ),
+  );
+});
+
+test('Timed-out fresh connect gate wakes all waiting sends together so prompts stay in arrival order (A, B, C)', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const releaseHandshake = yield* Deferred.make<void>();
+        const deliveredIds: string[] = [];
+        const allDelivered = yield* Deferred.make<void>();
+
+        const source = stubSource({
+          handshake: Effect.gen(function* () {
+            yield* Deferred.await(releaseHandshake);
+            return {
+              capabilities: baseCaps(),
+              settings: {
+                model: 'claude-sonnet',
+                effort: 'medium',
+                options: { approvalMode: 'ask' },
+                effectiveOptions: { approvalMode: 'ask' },
+                pendingOptions: {},
+                plan: false,
+                pendingPlan: null,
+              },
+              context: null,
+            };
+          }),
+          connect: (input) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                yield* input.pipe(
+                  Stream.runForEach((cmd) =>
+                    Effect.sync(() => {
+                      deliveredIds.push(cmd.id);
+                      if (deliveredIds.length === 3) {
+                        Deferred.doneUnsafe(allDelivered, Exit.void);
+                      }
+                    }),
+                  ),
+                  Effect.forkScoped,
+                );
+                return Stream.never;
+              }),
+            ),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-fresh-gate-order',
+          harness: 'claude',
+          source,
+          handshakeWaitTimeout: '50 millis',
+        });
+
+        // A arrives at t0, B arrives at t0+25ms while handshake is stalled.
+        const sendA = yield* session
+          .send({ id: 'p-A', prompt: 'first', modifiers: [], delivery: 'send' })
+          .pipe(Effect.forkChild);
+        yield* Effect.sleep('25 millis');
+        const sendB = yield* session
+          .send({ id: 'p-B', prompt: 'second', modifiers: [], delivery: 'send' })
+          .pipe(Effect.forkChild);
+
+        // Wait for A to time out at t0+50ms and connect; B must wake with A rather than sleeping until t0+75ms.
+        yield* Fiber.join(sendA);
+        // C arrives immediately after A connects (well before B's independent timeout would have fired).
+        yield* session.send({ id: 'p-C', prompt: 'third', modifiers: [], delivery: 'send' });
+        yield* Fiber.join(sendB);
+
+        const done = yield* Deferred.await(allDelivered).pipe(
+          Effect.as(true),
+          Effect.timeoutOrElse({ duration: '500 millis', orElse: () => Effect.succeed(false) }),
+        );
+        assert.equal(done, true);
+        assert.deepEqual(deliveredIds, ['p-A', 'p-B', 'p-C']);
+      }),
+    ),
+  );
+});
