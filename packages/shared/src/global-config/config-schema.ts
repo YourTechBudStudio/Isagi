@@ -53,7 +53,7 @@ export const runtimeHarnessPolicyEntrySchema = Schema.Struct({
   options: Schema.optional(Schema.Record(composerOptionKeySchema, composerOptionIdSchema)).annotate(
     {
       description:
-        'Starting composer options for new GUI panes of this harness, keyed by the option groups the harness declares (Claude Code, Codex and Antigravity: approvalMode; OpenCode: agent; Pi: none). When set, a value is used over any last-used value; a value the harness does not offer falls back to its default with a notice. Does not affect terminal panes. Applied live to new panes.',
+        'Starting composer options for new GUI panes of this harness, keyed by the option groups the harness declares: Claude Code and Antigravity declare approvalMode (ask, auto-edit, auto, bypass); Codex declares approvalMode (ask, auto, bypass); OpenCode declares agent (any selectable primary agent ID from the user OpenCode setup, such as build or plan); Pi declares none. When set, a value is used over any last-used value; a value the harness does not offer falls back to its default with a notice. Does not affect terminal panes. Applied live to new panes.',
     },
   ),
 });

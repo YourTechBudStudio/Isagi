@@ -26,7 +26,7 @@ The project root is the project's main checkout; from inside an Isagi worktree, 
 
 | Task | Read |
 | --- | --- |
-| Theme (`appearance`), chat UI settings (`chat`), harness policy, interface and approval mode (`harnesses`), terminal history and cache (`terminal`), PTY backend (`pty`), listen address and port (`server`) | The [global schema](references/config-global.schema.ts); edit that section of the global config |
+| Theme (`appearance`), chat UI settings (`chat`), harness policy, interface and starting composer options (`harnesses`), terminal history and cache (`terminal`), PTY backend (`pty`), listen address and port (`server`) | The [global schema](references/config-global.schema.ts); edit that section of the global config |
 | Fluidcast voice mode (`fluidcast`): providers, local model servers, speech, summary model, history compaction | [Fluidcast](references/config-fluidcast.md) |
 | Copying `.env` files, linking or installing into new worktrees (`worktrees.hooks`) | [Worktree setup](references/config-worktree-setup.md) |
 | Named commands, fixed or allocated ports, URLs, start/stop automation (`commands`) | [Commands](references/config-commands.md) |
