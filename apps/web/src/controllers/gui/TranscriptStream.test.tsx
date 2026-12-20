@@ -4,6 +4,7 @@ import { describe, test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/reducer.js';
+import { prompt, toolCall, toolResult } from '../../lib/chat/test-support.js';
 import { activeChecklist, composerStatus, transcriptItems } from '../../lib/chat/transcript.js';
 import { LiveStatusBar } from './LiveStatusBar.js';
 import { TranscriptRow, TranscriptStream } from './TranscriptStream.js';
@@ -767,5 +768,56 @@ describe('TranscriptStream thinking indicator', () => {
       ],
     });
     assert.match(markup, /class="msg-dur">Worked for 13s<\/span>/);
+  });
+
+  test('tool group dot reflects the latest tool call status once no tools are active', () => {
+    const failedThenOk = renderStream({
+      busy: false,
+      history: [
+        prompt('Run checks'),
+        toolCall('t1', 'cmd', 1),
+        toolResult('t1', true, 2),
+        toolCall('t2', 'explore', 3),
+        toolResult('t2', false, 4),
+      ],
+    });
+    assert.match(failedThenOk, /class="g-dot ok" style="line-height:30px"/);
+    assert.doesNotMatch(failedThenOk, /class="g-dot err" style="line-height:30px"/);
+    assert.match(failedThenOk, /1 failed/);
+
+    const okThenFailed = renderStream({
+      busy: false,
+      history: [
+        prompt('Run checks'),
+        toolCall('t1', 'cmd', 1),
+        toolResult('t1', false, 2),
+        toolCall('t2', 'cmd', 3),
+        toolResult('t2', true, 4),
+      ],
+    });
+    assert.match(okThenFailed, /class="g-dot err" style="line-height:30px"/);
+
+    const failedThenUnfinished = renderStream({
+      busy: false,
+      history: [
+        prompt('Run checks'),
+        toolCall('t1', 'cmd', 1),
+        toolResult('t1', true, 2),
+        toolCall('t2', 'cmd', 3),
+      ],
+    });
+    assert.match(failedThenUnfinished, /class="g-dot " style="line-height:30px"/);
+    assert.doesNotMatch(failedThenUnfinished, /class="g-dot (err|ok)" style="line-height:30px"/);
+
+    const earlierStillRunning = renderStream({
+      busy: true,
+      history: [
+        prompt('Run in parallel'),
+        toolCall('t1', 'cmd', 1),
+        toolCall('t2', 'explore', 2),
+        toolResult('t2', false, 3),
+      ],
+    });
+    assert.match(earlierStillRunning, /class="g-dot run" style="line-height:30px"/);
   });
 });

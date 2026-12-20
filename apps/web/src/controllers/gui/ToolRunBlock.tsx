@@ -209,19 +209,21 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
       ? formatDuration(Math.max(0, group.finishedAt - group.startedAt))
       : null;
   // Derive all group-level live indicators strictly bottom-up from the individual rows.
+  // Once no row is actively running or streaming, the leading dot reflects the latest tool call
+  // in the group rather than staying red for earlier failures (the header still reports errorCount).
   const isExecuting = group.rows.some((row) => row.status === 'running');
   const isStreaming = group.rows.some((row) => row.status === 'streaming');
   const isActive = isExecuting || isStreaming;
-  const hasUnfinished = group.rows.some((row) => row.status === 'unfinished');
+  const latestStatus = group.rows.at(-1)?.status;
   const dot = isExecuting
     ? 'run'
     : isStreaming
       ? 'streaming'
-      : group.errorCount > 0
+      : latestStatus === 'error'
         ? 'err'
-        : hasUnfinished
-          ? ''
-          : 'ok';
+        : latestStatus === 'ok'
+          ? 'ok'
+          : '';
   const listFolded = !open && group.settled;
 
   return (
