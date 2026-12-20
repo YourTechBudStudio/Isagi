@@ -10,11 +10,16 @@ import type {
 } from '@isagi/shared/contracts';
 
 import {
-  buildHarnessPolicy,
+  availabilityMap,
+  buildOnboardingPatchInput,
+  countEnabledHarnesses,
   docsResultRetryable,
+  mergeRescanSnapshot,
   onboardingDraft,
   setDocsIntent,
   setEnabled,
+  setExperience,
+  setTheme,
   SUPPORTED_HARNESSES,
 } from './policy-form.js';
 
@@ -36,10 +41,14 @@ function snapshotWith(
   availability: Partial<
     Record<AgentHarness, ControlPlaneSnapshot['harnesses'][number]['availability']>
   > = {},
+  options: {
+    readonly configStatus?: ControlPlaneSnapshot['configStatus'];
+    readonly terminalOnly?: readonly AgentHarness[];
+  } = {},
 ): ControlPlaneSnapshot {
   return {
     onboardingComplete: false,
-    configStatus: 'valid',
+    configStatus: options.configStatus ?? 'valid',
     configDiagnostic: null,
     policyRevision: 'rev',
     inventory: {
@@ -52,7 +61,9 @@ function snapshotWith(
       availability: availability[harness] ?? 'available',
       policy: policyValue[harness],
       interface: 'terminal' as const,
-      chatUi: { supported: false, protocolLabel: null },
+      chatUi: options.terminalOnly?.includes(harness)
+        ? { supported: false, protocolLabel: null }
+        : { supported: true, protocolLabel: 'SDK' },
       launch: policyValue[harness].enabled
         ? { status: 'launchable' }
         : { status: 'blocked', reason: 'harness_disabled' },
@@ -68,15 +79,23 @@ function snapshotWith(
   };
 }
 
-test('onboardingDraft enables detected harnesses, disables undetected, and defaults Docs to yes', () => {
+const fresh = (
+  availability: Partial<
+    Record<AgentHarness, ControlPlaneSnapshot['harnesses'][number]['availability']>
+  >,
+  options: { readonly terminalOnly?: readonly AgentHarness[] } = {},
+) => snapshotWith(policy({}), availability, { configStatus: 'missing', ...options });
+
+test('a fresh install enables detected harnesses and preselects Chat UI and Docs', () => {
   const draft = onboardingDraft(
-    snapshotWith(policy({}), {
+    fresh({
       pi: 'available',
       opencode: 'missing',
       claude: 'incompatible',
       codex: 'available',
       antigravity: 'unavailable',
     }),
+    'light',
   );
   assert.deepEqual(draft.enabled, {
     pi: true,
@@ -85,46 +104,122 @@ test('onboardingDraft enables detected harnesses, disables undetected, and defau
     codex: true,
     antigravity: false,
   });
+  assert.equal(draft.theme, 'light');
+  assert.equal(draft.experience, 'gui');
   assert.equal(draft.docsIntent, 'yes');
+  assert.equal(draft.touched.size, 0);
 });
 
-test('buildHarnessPolicy fans a yes intent to enabled harnesses and forces Docs false under disabled ones', () => {
+test('the theme defaults when the document carries none', () => {
+  assert.equal(onboardingDraft(fresh({})).theme, 'light');
+});
+
+test('an upgraded user keeps the harnesses they already enabled, whatever was detected', () => {
   const draft = onboardingDraft(
-    snapshotWith(policy({}), {
-      pi: 'available',
-      opencode: 'missing',
-      claude: 'missing',
-      codex: 'missing',
-    }),
+    snapshotWith(policy({ codex: { enabled: true } }), { claude: 'available', codex: 'missing' }),
   );
-  const built = buildHarnessPolicy(draft);
-  assert.deepEqual(built.pi, { enabled: true, installIsagiDocs: true });
-  assert.deepEqual(built.opencode, { enabled: false, installIsagiDocs: false });
+  assert.equal(draft.enabled.codex, true, 'kept although not detected');
+  assert.equal(draft.enabled.claude, false, 'not switched on although detected');
+  assert.equal(draft.experience, 'gui', 'Chat UI is preselected for upgraded users too');
 });
 
-test('a no intent clears Docs on every harness, enabled or not', () => {
-  let draft = onboardingDraft(snapshotWith(policy({})));
-  draft = setDocsIntent(draft, 'no');
-  const built = buildHarnessPolicy(draft);
+test('a valid config with nothing enabled falls back to detection', () => {
+  const draft = onboardingDraft(snapshotWith(policy({}), { claude: 'available', pi: 'missing' }));
+  assert.equal(draft.enabled.claude, true);
+  assert.equal(draft.enabled.pi, false);
+});
+
+test('setEnabled records the harness as touched; the other setters do not', () => {
+  let draft = onboardingDraft(fresh({}));
+  draft = setTheme(setExperience(setDocsIntent(draft, 'no'), 'terminal'), 'light');
+  assert.equal(draft.touched.size, 0);
+  const toggled = setEnabled(draft, 'pi', true);
+  assert.deepEqual([...toggled.touched], ['pi']);
+  assert.equal(draft.touched.size, 0, 'the previous draft is not mutated');
+});
+
+test('countEnabledHarnesses counts selected harnesses whether available or not', () => {
+  let draft = onboardingDraft(fresh({ claude: 'available', pi: 'missing' }));
+  assert.equal(countEnabledHarnesses(draft), 4);
+  draft = setEnabled(setEnabled(draft, 'claude', false), 'codex', false);
+  draft = setEnabled(setEnabled(draft, 'opencode', false), 'antigravity', false);
+  assert.equal(countEnabledHarnesses(draft), 0);
+  assert.equal(countEnabledHarnesses(setEnabled(draft, 'pi', true)), 1, 'a missing harness counts');
+});
+
+test('a Rescan switches on newly detected harnesses the user has not touched', () => {
+  const before = fresh({ pi: 'missing', opencode: 'missing', codex: 'missing' });
+  // The user switched OpenCode on and back off: their decision stands.
+  let draft = setEnabled(setEnabled(onboardingDraft(before), 'opencode', true), 'opencode', false);
+  const after = fresh({ pi: 'available', opencode: 'available', codex: 'missing' });
+  const merged = mergeRescanSnapshot(draft, availabilityMap(before), after);
+  assert.deepEqual(merged.newlyDetected, ['opencode', 'pi']);
+  assert.equal(merged.changed, true);
+  assert.equal(merged.draft.enabled.pi, true);
+  assert.equal(merged.draft.enabled.opencode, false);
+  draft = merged.draft;
+  const again = mergeRescanSnapshot(draft, availabilityMap(after), after);
+  assert.equal(again.changed, false, 'an unchanged roster is up to date');
+  assert.equal(again.draft, draft);
+});
+
+test('a Rescan never switches off a harness that disappeared', () => {
+  const before = fresh({ claude: 'available' });
+  const draft = onboardingDraft(before);
+  const merged = mergeRescanSnapshot(draft, availabilityMap(before), fresh({ claude: 'missing' }));
+  assert.equal(merged.draft.enabled.claude, true);
+  assert.equal(merged.changed, false);
+});
+
+test('the Launch patch carries the theme and every harness with explicit fields', () => {
+  const snapshot = fresh(
+    { pi: 'available', opencode: 'missing', claude: 'available', codex: 'missing' },
+    { terminalOnly: ['pi'] },
+  );
+  const draft = setTheme(onboardingDraft(snapshot), 'light');
+  const input = buildOnboardingPatchInput('rev-7', snapshot, draft);
+  assert.equal(input.expectedPolicyRevision, 'rev-7');
+  assert.deepEqual(input.appearance, { theme: 'light' });
+  assert.deepEqual(Object.keys(input.harnesses ?? {}).sort(), [...SUPPORTED_HARNESSES].sort());
+  assert.deepEqual(input.harnesses?.claude, {
+    enabled: true,
+    installIsagiDocs: true,
+    interface: 'gui',
+  });
+  assert.deepEqual(
+    input.harnesses?.pi,
+    { enabled: true, installIsagiDocs: true, interface: 'terminal' },
+    'a terminal-only harness falls back to its terminal under Chat UI',
+  );
+  assert.deepEqual(input.harnesses?.opencode, {
+    enabled: false,
+    installIsagiDocs: false,
+    interface: 'gui',
+  });
+});
+
+test('Native TUI saves every harness as terminal', () => {
+  const snapshot = fresh({ claude: 'available' });
+  const input = buildOnboardingPatchInput(
+    'rev',
+    snapshot,
+    setExperience(onboardingDraft(snapshot), 'terminal'),
+  );
   for (const harness of SUPPORTED_HARNESSES) {
-    assert.equal(built[harness].installIsagiDocs, false);
+    assert.equal(input.harnesses?.[harness]?.interface, 'terminal', harness);
   }
 });
 
-test('setEnabled flips one harness and the Docs invariant follows it through build', () => {
-  let draft = onboardingDraft(
-    snapshotWith(policy({}), {
-      pi: 'available',
-      opencode: 'missing',
-      claude: 'missing',
-      codex: 'missing',
-    }),
+test('a no intent clears Docs on every harness, enabled or not', () => {
+  const snapshot = fresh({ claude: 'available' });
+  const input = buildOnboardingPatchInput(
+    'rev',
+    snapshot,
+    setDocsIntent(onboardingDraft(snapshot), 'no'),
   );
-  draft = setEnabled(draft, 'pi', false);
-  draft = setEnabled(draft, 'codex', true);
-  const built = buildHarnessPolicy(draft);
-  assert.deepEqual(built.pi, { enabled: false, installIsagiDocs: false });
-  assert.deepEqual(built.codex, { enabled: true, installIsagiDocs: true });
+  for (const harness of SUPPORTED_HARNESSES) {
+    assert.equal(input.harnesses?.[harness]?.installIsagiDocs, false, harness);
+  }
 });
 
 function reconciliation(actions: readonly DocsReconciliationAction[]): DocsReconciliationResult {

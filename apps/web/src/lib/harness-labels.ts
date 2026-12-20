@@ -6,11 +6,11 @@ import { agentHarnessSchema, type AgentHarness } from '@isagi/shared/contracts';
 // harnesses exist, whether they are launchable) come from the control plane;
 // these are just the human labels for chrome.
 export const HARNESS_LABELS: Record<AgentHarness, string> = {
-  pi: 'Pi',
-  opencode: 'OpenCode',
-  claude: 'Claude',
-  codex: 'Codex',
   antigravity: 'Antigravity',
+  claude: 'Claude Code',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  pi: 'Pi',
 };
 
 export function harnessLabel(harness: AgentHarness): string {

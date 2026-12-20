@@ -1,17 +1,15 @@
 import type { AgentHarness, SurfacePaneSession, SurfacePaneSummary } from '@isagi/shared/contracts';
 
+import { HARNESS_LABELS } from '../harness-labels.js';
 import type { Surface } from './types.js';
 
 /** Canonical tool identity for pane icons and rail stacks. */
 export type ToolIconId = AgentHarness | 'terminal' | 'code_server';
 
 /** Product names, used as the accessible name of a tool tile or stack. */
+// Harness entries come from the one place the web spells harness names.
 export const TOOL_LABELS: Record<ToolIconId, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-  opencode: 'OpenCode',
-  pi: 'Pi',
+  ...HARNESS_LABELS,
   terminal: 'Terminal',
   code_server: 'code-server',
 };

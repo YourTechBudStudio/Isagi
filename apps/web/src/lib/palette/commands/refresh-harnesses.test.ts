@@ -73,7 +73,7 @@ test('refreshes the inventory, then reads the new snapshot and reports what is r
     content: {
       tone: 'success',
       title: harnessRefreshCopy.ready.title,
-      body: 'Ready to start: Claude, Codex. Not ready: Pi (Not installed).',
+      body: 'Ready to start: Claude Code, Codex. Not ready: Pi (Not installed).',
     },
   });
 });
@@ -92,7 +92,7 @@ test('reports a warning naming each harness when none is ready', async (t) => {
     content: {
       tone: 'warning',
       title: harnessRefreshCopy.noneReady.title,
-      body: 'Not ready: Claude (Not installed), Codex (Disabled).',
+      body: 'Not ready: Claude Code (Not installed), Codex (Disabled).',
     },
   });
 });
@@ -122,7 +122,7 @@ test('a docs install that failed during this refresh is a warning with framed de
     content: {
       tone: 'warning',
       title: harnessRefreshCopy.docsFailed.title,
-      body: 'Ready to start: Claude, Codex. isagi-docs failed for Codex.',
+      body: 'Ready to start: Claude Code, Codex. isagi-docs failed for Codex.',
       diagnostic: {
         label: harnessRefreshCopy.docsFailed.diagnosticLabel,
         detail: "Codex: isagi couldn't write the docs files.\n  EACCES: ~/.codex/skills",
@@ -163,7 +163,10 @@ test('a docs failure from a newer generation (a refresh landed before the read) 
   assert.equal(outcome?.kind, 'result');
   assert.equal(outcome.content.tone, 'warning');
   assert.equal(outcome.content.title, harnessRefreshCopy.docsFailed.title);
-  assert.equal(outcome.content.diagnostic?.detail, "Claude: isagi couldn't write the docs files.");
+  assert.equal(
+    outcome.content.diagnostic?.detail,
+    "Claude Code: isagi couldn't write the docs files.",
+  );
 });
 
 test('a failed refresh is an error in the palette and skips the read', async (t) => {

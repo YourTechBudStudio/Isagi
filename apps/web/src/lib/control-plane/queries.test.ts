@@ -6,18 +6,20 @@ import { Duration, Effect, Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
 
 import type {
-  AcceptHarnessPolicyOutput,
+  ClientSettingsOutput,
   ControlPlaneSnapshot,
   EditorProvisioningState,
+  PatchConfigOutput,
 } from '@isagi/shared/contracts';
 
+import { clientSettingsAtom } from '../client-settings/queries.js';
 import { runApp } from '../state/runtime.js';
 import { advance, controllable, flush, makeTestRegistry } from '../state/testing.js';
 import {
-  acceptHarnessPolicy,
   controlPlaneAtom,
   controlPlanePollInterval,
   controlPlaneQuery,
+  patchConfig,
 } from './queries.js';
 
 const useMockTime = (t: TestContext) => {
@@ -124,13 +126,13 @@ test('StartupGate polling stops once the gate settles', async (t) => {
   unmount();
 });
 
-test('a policy commit answers only after the control plane has been re-read', async (t) => {
+test('a config patch answers only after the control plane has been re-read', async (t) => {
   const reads = controllable<ControlPlaneSnapshot>();
-  const output = { disposition: 'applied' } as unknown as AcceptHarnessPolicyOutput;
+  const output = { acceptedPolicyRevision: 'rev-2' } satisfies PatchConfigOutput;
   const registry = makeTestRegistry({
     api: {
       getControlPlane: () => reads.effect,
-      acceptHarnessPolicy: () => Effect.succeed(output),
+      patchConfig: () => Effect.succeed(output),
     },
   });
   t.after(() => registry.dispose());
@@ -138,10 +140,10 @@ test('a policy commit answers only after the control plane has been re-read', as
   reads.last().resolve(snapshot());
   await flush();
 
-  let answered: AcceptHarnessPolicyOutput | null = null;
+  let answered: PatchConfigOutput | null = null;
   const commit = runApp(
     registry,
-    acceptHarnessPolicy({ expectedPolicyRevision: 'rev-1', policy: {} as never }),
+    patchConfig({ expectedPolicyRevision: 'rev-1', appearance: { theme: 'light' } }),
   ).then((value) => {
     answered = value;
   });
@@ -152,4 +154,55 @@ test('a policy commit answers only after the control plane has been re-read', as
   await commit;
   assert.equal(answered, output);
   unmount();
+});
+
+test('a config patch refreshes the client settings, also when it fails', async (t) => {
+  const settings = { appearance: { theme: 'dark' } } as unknown as ClientSettingsOutput;
+  let settingsReads = 0;
+  let fail = false;
+  const registry = makeTestRegistry({
+    api: {
+      getControlPlane: () => Effect.succeed(snapshot()),
+      fetchClientSettings: () => Effect.sync(() => (settingsReads++, settings)),
+      patchConfig: () =>
+        fail
+          ? (Effect.fail(new Error('refused')) as never)
+          : Effect.succeed({ acceptedPolicyRevision: 'r' }),
+    },
+  });
+  t.after(() => registry.dispose());
+  const unmount = registry.mount(clientSettingsAtom);
+  await flush();
+  assert.equal(settingsReads, 1);
+
+  await runApp(registry, patchConfig({ appearance: { theme: 'light' } }));
+  await flush();
+  assert.equal(settingsReads, 2, 'a committed patch refreshes the settings read');
+
+  fail = true;
+  await runApp(registry, patchConfig({ appearance: { theme: 'light' } })).catch(() => undefined);
+  await flush();
+  assert.equal(settingsReads, 3, 'a failed patch refreshes it too');
+  unmount();
+});
+
+test('a config patch that reached the runtime is not interrupted', async (t) => {
+  const write = controllable<PatchConfigOutput>();
+  const registry = makeTestRegistry({
+    api: {
+      getControlPlane: () => Effect.succeed(snapshot()),
+      patchConfig: () => write.effect,
+    },
+  });
+  t.after(() => registry.dispose());
+  const controller = new AbortController();
+  const commit = runApp(registry, patchConfig({ appearance: { theme: 'light' } }), {
+    signal: controller.signal,
+  }).catch(() => undefined);
+  await flush();
+  controller.abort();
+  await flush();
+  assert.equal(write.last().aborted, false, 'aborting the caller leaves the write in flight');
+  write.last().resolve({ acceptedPolicyRevision: 'r' });
+  await commit;
 });

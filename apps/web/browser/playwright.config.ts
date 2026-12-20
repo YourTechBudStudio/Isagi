@@ -135,6 +135,12 @@ export default defineConfig({
       testMatch: /startup-sign-in\.spec\.ts/,
       use: { baseURL: `http://127.0.0.1:${fixturePort}/test-support/startup/` },
     },
+    // First-run onboarding on the same production startup page, its runtime faked the same way.
+    {
+      name: 'startup-onboarding',
+      testMatch: /startup-onboarding\.spec\.ts/,
+      use: { baseURL: `http://127.0.0.1:${fixturePort}/test-support/startup/` },
+    },
     {
       name: 'command-palette',
       testMatch: /command-palette(-path)?\.spec\.ts/,

@@ -22,9 +22,7 @@ import type { EditorPaneView, EditorSettledReason } from '../lib/editor/view.js'
 
 /**
  * Boot-surface copy. `title`/`body` are sentence case because they render as a
- * blocker's heading and paragraph; `manifest` is the same fact in onboarding's
- * lowercase config-file voice, where it renders as a `#` comment beside the
- * harness lines.
+ * blocker's heading and paragraph.
  */
 export const editorProvisioningCopy = {
   status: {
@@ -56,14 +54,6 @@ export const editorProvisioningCopy = {
       install_unusable:
         "Unpacking finished and the Code Server binary still isn't where it should be, or won't execute.",
     } satisfies Record<EditorProvisioningFailureReason, string>,
-    manifest: {
-      unsupported_platform: 'no editor build for this machine.',
-      release_unavailable: "couldn't reach the editor download.",
-      download_failed: "the editor download didn't finish. nothing was installed.",
-      integrity_mismatch: "the editor download didn't match its checksum. it was discarded.",
-      extract_failed: "couldn't unpack the editor.",
-      install_unusable: "the editor installed, but won't run.",
-    } satisfies Record<EditorProvisioningFailureReason, string>,
   },
   /**
    * Only a failure the user can actually change the outcome of gets a retry. An
@@ -80,16 +70,12 @@ export const editorProvisioningCopy = {
   } satisfies Record<EditorProvisioningFailureReason, boolean>,
   retry: 'Try again',
   retrying: 'Trying again…',
-  /** Onboarding's button row already holds a Save; this one has to name itself. */
-  manifestRetry: 'Retry download',
   /**
    * The retry *request* failed — a dropped connection, or a runtime that refused
    * it. Distinct from the provisioning failure still on screen, which describes
    * the download rather than this attempt to restart it.
    */
   retryFailed: "The retry didn't go through.",
-  /** The same fact in the manifest's lowercase config-file voice. */
-  manifestRetryFailed: "the retry didn't go through.",
   diagnosticLabel: 'code-server',
 } as const;
 
