@@ -54,7 +54,7 @@ test('live registry captures configured sources once at layer construction', asy
       Layer.provide(
         Layer.succeed(RuntimeConfig, {
           get: Ref.get(configRef),
-          acceptHarnessPolicy: () => Effect.die('config mutation is not used'),
+          patchConfig: () => Effect.die('config mutation is not used'),
           updateHarnessInterface: () => Effect.die('config mutation is not used'),
           updateClientSettings: () => Effect.die('config mutation is not used'),
         }),

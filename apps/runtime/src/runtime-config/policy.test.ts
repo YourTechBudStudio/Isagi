@@ -26,9 +26,94 @@ test('harness policy distinguishes missing onboarding from an explicitly empty p
   assert.equal(missing.status, 'missing');
   assert.equal(missing.onboardingComplete, false);
   assert.equal(empty.status, 'valid');
-  assert.equal(empty.onboardingComplete, true);
+  assert.equal(empty.onboardingComplete, false);
   assert.notEqual(missing.revision, empty.revision);
   assert.deepEqual(empty.policy, disabledHarnessPolicy);
+});
+
+test('onboardingComplete is derived from explicit required fields and ignores legacy onboardingComplete', () => {
+  // Missing appearance.theme
+  assert.equal(
+    parseRuntimeConfig({
+      harnesses: { claude: { enabled: true, interface: 'gui' } },
+    }).harnesses.onboardingComplete,
+    false,
+  );
+  // Empty harnesses even with appearance.theme
+  assert.equal(
+    parseRuntimeConfig({
+      appearance: { theme: 'dark' },
+      harnesses: {},
+    }).harnesses.onboardingComplete,
+    false,
+  );
+  // Upgraded pre-#110 config lacking appearance.theme and interface
+  assert.equal(
+    parseRuntimeConfig({
+      harnesses: { claude: { enabled: true, installIsagiDocs: true } },
+    }).harnesses.onboardingComplete,
+    false,
+  );
+  // Enabled harness missing explicit interface fails even when another harness sets interface
+  assert.equal(
+    parseRuntimeConfig({
+      appearance: { theme: 'dark' },
+      harnesses: {
+        claude: { enabled: true, interface: 'gui' },
+        codex: { enabled: true },
+      },
+    }).harnesses.onboardingComplete,
+    false,
+  );
+  // Invalid interface on enabled harness falls back to terminal but does not count as explicit valid
+  assert.equal(
+    parseRuntimeConfig({
+      appearance: { theme: 'dark' },
+      harnesses: { claude: { enabled: true, interface: 'bogus' } },
+    }).harnesses.onboardingComplete,
+    false,
+  );
+  // Minimal valid hand-edited config completes onboarding
+  assert.equal(
+    parseRuntimeConfig({
+      appearance: { theme: 'dark' },
+      harnesses: {
+        claude: { enabled: true, interface: 'gui' },
+        codex: { enabled: false },
+      },
+    }).harnesses.onboardingComplete,
+    true,
+  );
+  // Full onboarding config completes onboarding
+  assert.equal(
+    parseRuntimeConfig({
+      appearance: { theme: 'light' },
+      harnesses: {
+        antigravity: { enabled: false, installIsagiDocs: false, interface: 'gui' },
+        claude: { enabled: true, installIsagiDocs: true, interface: 'gui' },
+        codex: { enabled: false, installIsagiDocs: false, interface: 'gui' },
+        opencode: { enabled: false, installIsagiDocs: false, interface: 'gui' },
+        pi: { enabled: false, installIsagiDocs: false, interface: 'terminal' },
+      },
+    }).harnesses.onboardingComplete,
+    true,
+  );
+  // Legacy onboardingComplete key is ignored in both directions without error
+  assert.equal(
+    parseRuntimeConfig({
+      onboardingComplete: true,
+      harnesses: {},
+    }).harnesses.onboardingComplete,
+    false,
+  );
+  assert.equal(
+    parseRuntimeConfig({
+      onboardingComplete: false,
+      appearance: { theme: 'dark' },
+      harnesses: { claude: { enabled: true, interface: 'terminal' } },
+    }).harnesses.onboardingComplete,
+    true,
+  );
 });
 test('harness policy defaults partial fields false and ignores Docs intent for a disabled harness', () => {
   const state = parseRuntimeConfig({

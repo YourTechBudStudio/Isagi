@@ -37,7 +37,7 @@ function accessLayer(
           ...defaultRuntimeConfig,
           server: { ...defaultRuntimeConfig.server, auth },
         }),
-        acceptHarnessPolicy: () => Effect.die('access tests change no config'),
+        patchConfig: () => Effect.die('access tests change no config'),
         updateHarnessInterface: () => Effect.die('access tests change no config'),
         updateClientSettings: () => Effect.die('access tests change no config'),
       }),

@@ -100,19 +100,8 @@ export const controlPlaneSnapshotSchema = Schema.Struct({
   reconciliation: reconciliationStatusSchema,
   editorProvisioning: editorProvisioningStateSchema,
 });
-export const acceptHarnessPolicyInputSchema = Schema.Struct({
-  expectedPolicyRevision: Schema.String,
-  policy: harnessPolicySchema,
-});
 export const refreshInventoryOutputSchema = Schema.Struct({
   generation: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
-});
-export const acceptHarnessPolicyOutputSchema = Schema.Struct({
-  acceptedPolicyRevision: Schema.String,
-  reconciledPolicyRevision: Schema.String,
-  inventoryGeneration: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
-  disposition: Schema.Literals(['applied', 'superseded']),
-  reconciliation: docsReconciliationResultSchema,
 });
 export type HarnessPolicy = typeof harnessPolicySchema.Type;
 export type HarnessLaunchProjection = typeof harnessLaunchProjectionSchema.Type;
@@ -122,6 +111,4 @@ export type DocsReconciliationResult = typeof docsReconciliationResultSchema.Typ
 export type DocsHarnessResult = typeof docsHarnessResultSchema.Type;
 export type DocsReconciliationAction = typeof docsReconciliationActionSchema.Type;
 export type DocsReconciliationReason = typeof docsReconciliationReasonSchema.Type;
-export type AcceptHarnessPolicyInput = typeof acceptHarnessPolicyInputSchema.Type;
-export type AcceptHarnessPolicyOutput = typeof acceptHarnessPolicyOutputSchema.Type;
 export type RefreshInventoryOutput = typeof refreshInventoryOutputSchema.Type;

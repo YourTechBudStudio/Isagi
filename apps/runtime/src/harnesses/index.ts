@@ -100,7 +100,12 @@ export {
   type OpenCodeLaunchOptions,
 } from './types.js';
 export { registerHarnessesRoutes } from './api.js';
-export { HarnessControlPlane, HarnessLaunchBlocked } from './control-plane/service.js';
+export {
+  ControlPlaneNotReady,
+  HarnessControlPlane,
+  HarnessLaunchBlocked,
+  resolveOnboardingInterfaces,
+} from './control-plane/service.js';
 export { AgentSessionArtifacts, type MarkerRead } from './ledger.js';
 export { AgentConversationResetError } from './observation/sdk-recorder.js';
 export { HarnessesLayer } from './layer.js';

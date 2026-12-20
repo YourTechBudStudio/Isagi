@@ -8,7 +8,9 @@ import { registerEnvironmentRoutes } from '../environment/index.js';
 import { registerHarnessesRoutes } from '../harnesses/index.js';
 import type { RouteRuntime } from '../platform/http/index.js';
 import { registerQuotasRoutes } from '../quotas/index.js';
-import { registerRuntimeConfigRoutes } from '../runtime-config/index.js';
+// Imported directly from `runtime-config/api.js` rather than `runtime-config/index.js` because
+// `api.ts` composes `HarnessControlPlane` (which depends on `runtime-config/index.js`).
+import { registerRuntimeConfigRoutes } from '../runtime-config/api.js';
 import { registerRuntimeEventsRoutes } from '../runtime-events/index.js';
 import { registerWorkflowsRoutes } from '../workflows/index.js';
 import { registerWorkspaceRoutes } from '../workspace/index.js';

@@ -417,7 +417,7 @@ test('graceful shutdown closes Fluidcast voice scopes before ControllerRegistry 
           ...defaultRuntimeConfig,
           fluidcast: { status: 'ready' as const, config: fluidcastConfig() },
         }),
-        acceptHarnessPolicy: () => Effect.die('unused'),
+        patchConfig: () => Effect.die('unused'),
         updateHarnessInterface: () => Effect.die('unused'),
         updateClientSettings: () => Effect.die('unused'),
       }),

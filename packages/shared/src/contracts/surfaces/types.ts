@@ -148,11 +148,11 @@ export const agentSessionRecoveryActionSchema = Schema.Literals([
 export const ptyProcessBackendSchema = Schema.Literals(['tmux', 'node_pty']);
 export const ptyProcessLogModeSchema = Schema.Literals(['backend_file', 'none']);
 export const agentHarnessSchema = Schema.Literals([
-  'pi',
-  'opencode',
+  'antigravity',
   'claude',
   'codex',
-  'antigravity',
+  'opencode',
+  'pi',
 ]);
 /** The one harness roster. Every list of harnesses is derived from it, so adding a harness cannot miss a site. */
 export const agentHarnesses = agentHarnessSchema.literals;

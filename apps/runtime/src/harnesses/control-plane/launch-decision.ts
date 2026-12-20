@@ -25,8 +25,8 @@ export function harnessLaunchDecision(
 ): HarnessLaunchDecision {
   // An unavailable harness is refused before anything else: no policy or inventory can make it launchable.
   if (!isImplemented(harness)) return blocked('harness_unavailable');
-  if (policy.status === 'missing') return blocked('onboarding_incomplete');
   if (policy.status === 'invalid') return blocked('config_invalid', policy.diagnostic);
+  if (!policy.onboardingComplete) return blocked('onboarding_incomplete');
   if (!policy.policy[harness].enabled) return blocked('harness_disabled');
   if (inventory._tag === 'Pending') return blocked('inventory_pending');
   const availability = inventory.inventory.harnesses[harness];

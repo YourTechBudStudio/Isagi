@@ -61,6 +61,17 @@ test('OpenCode is launchable when it is enabled and detected', () => {
   });
 });
 
+test('valid harnesses with onboardingComplete false is refused as onboarding_incomplete', () => {
+  assert.deepEqual(
+    harnessLaunchDecision(
+      { ...policy, status: 'valid', onboardingComplete: false },
+      inventory,
+      'claude',
+    ),
+    { status: 'blocked', reason: 'onboarding_incomplete', diagnostic: null },
+  );
+});
+
 test('a harness ID this runtime does not know is refused as unavailable, not a defect', () => {
   // A newer client or workflow can name a harness this runtime's policy has no entry for.
   for (const unknown of ['gemini', 'toString'] as unknown as readonly AgentHarness[]) {

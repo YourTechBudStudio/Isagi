@@ -137,7 +137,7 @@ export function sessionWorldLayers(dataRoot: string, options: SessionWorldOption
   const config = options.runtimeConfig ?? defaultRuntimeConfig;
   const runtimeConfig = Layer.succeed(RuntimeConfig, {
     get: Effect.succeed(config),
-    acceptHarnessPolicy: () => Effect.die('acceptHarnessPolicy is not used'),
+    patchConfig: () => Effect.die('patchConfig is not used'),
     updateHarnessInterface: () => Effect.succeed(config),
     updateClientSettings: () => Effect.succeed(config),
   });

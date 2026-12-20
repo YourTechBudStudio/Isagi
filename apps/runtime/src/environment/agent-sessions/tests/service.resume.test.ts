@@ -193,7 +193,7 @@ function makeHarness(options: {
 
   const runtimeConfigLayer = Layer.succeed(RuntimeConfig, {
     get: Effect.succeed(defaultRuntimeConfig),
-    acceptHarnessPolicy: () => Effect.die('unused'),
+    patchConfig: () => Effect.die('unused'),
     updateHarnessInterface: () => Effect.succeed(defaultRuntimeConfig),
     updateClientSettings: () => Effect.succeed(defaultRuntimeConfig),
   });
