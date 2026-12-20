@@ -1,0 +1,795 @@
+/* THROWAWAY MOCK — Screen 1 (issue #110), ported from onboarding-spec.html onto styles.css tokens.
+   Durations scale with --om-k from mock.css. */
+
+.om-s1-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* ── Celestial Sun ↔ Moon sliding tab ────────────────────────────────────── */
+.om-sky {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  width: 156px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 999px;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--color-amber) 34%, var(--color-line));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-amber) 18%, var(--color-elevated)),
+    color-mix(in srgb, var(--color-blue) 12%, var(--color-elevated))
+  );
+  box-shadow: inset 0 1px 4px color-mix(in srgb, var(--color-scrim) 16%, transparent);
+  transition:
+    background calc(540ms * var(--om-k)) var(--ease-expo),
+    border-color calc(540ms * var(--om-k)) var(--ease-expo);
+}
+:root[data-theme='dark'] .om-sky {
+  border-color: color-mix(in srgb, var(--color-blue) 40%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-canvas) 88%, var(--color-blue)),
+    color-mix(in srgb, var(--color-violet) 16%, var(--color-canvas))
+  );
+}
+.om-sky-clouds,
+.om-sky-stars {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 50%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  transition: opacity calc(460ms * var(--om-k)) var(--ease-expo);
+}
+.om-sky-clouds {
+  left: 0;
+  opacity: 0.65;
+  color: var(--color-on-accent);
+}
+:root[data-theme='dark'] .om-sky-clouds {
+  opacity: 0.11;
+  color: var(--color-fg-subtle);
+}
+.om-sky:hover .om-sky-clouds {
+  opacity: 0.78;
+}
+:root[data-theme='dark'] .om-sky:hover .om-sky-clouds {
+  opacity: 0.22;
+}
+.om-sky-stars {
+  right: 0;
+  opacity: 0.22;
+  color: var(--color-blue);
+}
+:root[data-theme='dark'] .om-sky-stars {
+  opacity: 0.88;
+}
+.om-sky-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 1;
+  background: var(--color-elevated);
+  border: 1px solid color-mix(in srgb, var(--color-amber) 48%, transparent);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--color-amber) 24%, transparent);
+  display: flex;
+  align-items: center;
+  padding: 0 7px;
+  transition:
+    transform calc(560ms * var(--om-k)) var(--ease-craft),
+    border-color calc(480ms * var(--om-k)) var(--ease-expo),
+    box-shadow calc(480ms * var(--om-k)) var(--ease-expo);
+}
+:root[data-theme='dark'] .om-sky-thumb {
+  transform: translateX(100%);
+  border-color: color-mix(in srgb, var(--color-blue) 48%, transparent);
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--color-blue) 28%, transparent);
+}
+.om-sky-opt {
+  position: relative;
+  z-index: 2;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  height: 100%;
+  cursor: pointer;
+  padding: 0 8px 0 24px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-fg-subtle);
+  transition: color calc(360ms * var(--om-k)) var(--ease-expo);
+}
+.om-sky-opt[aria-pressed='true'] {
+  color: var(--color-fg);
+  font-weight: 600;
+}
+.om-sky-opt:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-blue) 60%, transparent);
+  outline-offset: -2px;
+}
+.om-orb {
+  width: 17px;
+  height: 17px;
+  display: block;
+  overflow: visible;
+  flex: none;
+  transition: transform calc(560ms * var(--om-k)) var(--ease-craft);
+}
+:root[data-theme='dark'] .om-orb {
+  transform: rotate(-22deg);
+}
+.om-orb-core {
+  transform-origin: 12px 12px;
+  fill: var(--color-amber);
+  transition:
+    transform calc(560ms * var(--om-k)) var(--ease-craft),
+    fill calc(460ms * var(--om-k)) var(--ease-expo);
+}
+.om-orb-rays {
+  transform-origin: 12px 12px;
+  stroke: var(--color-amber);
+  transition:
+    transform calc(480ms * var(--om-k)) var(--ease-expo),
+    opacity calc(300ms * var(--om-k)) var(--ease-expo);
+}
+.om-orb-cut {
+  transform: translate(12px, -12px);
+  transition: transform calc(560ms * var(--om-k)) var(--ease-craft);
+}
+:root[data-theme='dark'] .om-orb-core {
+  transform: scale(1.48);
+  fill: var(--color-blue);
+}
+:root[data-theme='dark'] .om-orb-rays {
+  transform: rotate(65deg) scale(0.15);
+  opacity: 0;
+}
+:root[data-theme='dark'] .om-orb-cut {
+  transform: translate(0, 0);
+}
+
+/* ── Spring Curtain Compare ──────────────────────────────────────────────── */
+.om-curtain {
+  position: relative;
+  height: 356px;
+  border-radius: 16px;
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+  border: 1px solid color-mix(in srgb, var(--color-blue) 42%, transparent);
+  box-shadow: var(--shadow-lift);
+  background: var(--color-terminal-surface);
+}
+.om-c-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.om-c-top {
+  z-index: 2;
+  clip-path: inset(0 calc(100% - var(--split)) 0 0);
+  transition: clip-path calc(480ms * var(--om-k)) var(--ease-expo);
+}
+.om-c-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--split);
+  z-index: 5;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--color-blue);
+  cursor: ew-resize;
+  touch-action: none;
+  transition: left calc(480ms * var(--om-k)) var(--ease-expo);
+}
+.om-c-handle::before {
+  /* A wider invisible grab zone around the 2px line. */
+  content: '';
+  position: absolute;
+  inset: 0 -10px;
+}
+.om-curtain[data-dragging='true'] .om-c-top,
+.om-curtain[data-dragging='true'] .om-c-handle {
+  transition: none;
+}
+.om-c-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--color-elevated);
+  border: 1.5px solid var(--color-blue);
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-blue);
+}
+.om-c-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  flex: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 55%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.om-c-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: var(--color-working);
+  animation: breathe calc(2.2s * var(--om-k)) var(--ease-expo) infinite;
+}
+.om-c-dot[data-ok='true'] {
+  background: var(--color-green);
+  animation: none;
+}
+
+/* Chat UI preview (top layer) */
+.om-chat {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 0.85fr);
+  background: var(--color-terminal-surface);
+}
+.om-chat-main {
+  padding: 18px 20px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.om-chat-band {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-tint) 4.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 15%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.om-chat-band-line {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-fg);
+}
+.om-chat-img {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 3px 8px 3px 4px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-blue) 28%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 10%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-blue);
+}
+.om-chat-thumb {
+  width: 18px;
+  height: 14px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, var(--color-blue), var(--color-violet));
+  display: inline-block;
+}
+.om-chat-odo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-muted);
+}
+.om-odo-win {
+  display: inline-block;
+  height: 17px;
+  line-height: 17px;
+  padding: 0 5px;
+  border-radius: 4.5px;
+  overflow: hidden;
+  font-weight: 600;
+  color: var(--color-working);
+  background: color-mix(in srgb, var(--color-working) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-working) 34%, transparent);
+}
+.om-odo-win[data-quiet='true'] {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 7%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+.om-odo-strip {
+  display: flex;
+  flex-direction: column;
+  animation: om-odo-roll calc(5.5s * var(--om-k)) var(--ease-expo) infinite;
+}
+.om-odo-strip span {
+  height: 17px;
+  line-height: 17px;
+  display: block;
+  text-align: center;
+}
+@keyframes om-odo-roll {
+  0%,
+  24% {
+    transform: translateY(0);
+  }
+  34%,
+  58% {
+    transform: translateY(-17px);
+  }
+  68%,
+  90% {
+    transform: translateY(-34px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+.om-chat-prose {
+  font-size: 13.5px;
+  line-height: 1.52;
+  color: var(--color-fg-muted);
+}
+.om-chat-prose code,
+.om-chat-side-md code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+  color: var(--color-cyan);
+}
+.om-art-link {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--color-blue);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-blue) 45%, transparent);
+  text-underline-offset: 2px;
+}
+.om-chat-deck {
+  margin-top: auto;
+  padding: 8px 11px;
+  border-radius: 10px;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--color-working) 42%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 88%, var(--color-canvas));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.om-chat-deck::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--color-working),
+    var(--color-blue),
+    transparent
+  );
+  background-size: 46% 100%;
+  background-repeat: no-repeat;
+  animation: om-drift calc(3.6s * var(--om-k)) ease-in-out infinite alternate;
+}
+@keyframes om-drift {
+  from {
+    background-position-x: -12%;
+  }
+  to {
+    background-position-x: 112%;
+  }
+}
+.om-chat-deck-in {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+}
+.om-chat-deck-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-fg-muted);
+}
+.om-c-pill {
+  padding: 1.5px 6px;
+  border-radius: 4.5px;
+  background: color-mix(in srgb, var(--color-tint) 6%, transparent);
+}
+.om-c-pill[data-voice='true'] {
+  color: var(--color-cyan);
+  background: color-mix(in srgb, var(--color-cyan) 12%, transparent);
+}
+.om-chat-side {
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 78%, var(--color-canvas));
+  padding: 16px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.om-chat-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 12%, transparent);
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.om-chat-side-head span {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 400;
+  color: var(--color-cyan);
+}
+.om-chat-side-md {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-fg-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.om-chat-side-md strong {
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  color: var(--color-fg);
+}
+
+/* Native TUI preview (base layer) */
+.om-tui {
+  flex: 1;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.62;
+  color: var(--color-fg-muted);
+  background: var(--color-canvas);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.om-tui-box {
+  color: var(--color-fg-subtle);
+  opacity: 0.65;
+}
+.om-tui-ok {
+  color: var(--color-green);
+}
+.om-tui-dim {
+  color: var(--color-fg-subtle);
+  font-size: 11px;
+  white-space: pre;
+}
+.om-tui-rule {
+  margin-top: auto;
+  padding: 8px 0;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  color: var(--color-fg);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.om-tui-cur {
+  display: inline-block;
+  width: 6.5px;
+  height: 13px;
+  background: var(--color-blue);
+  animation: om-blink calc(1s * var(--om-k)) step-end infinite;
+}
+@keyframes om-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ── Choice cards + note ─────────────────────────────────────────────────── */
+.om-choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.om-choice {
+  appearance: none;
+  cursor: pointer;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 16px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+  background: color-mix(in srgb, var(--color-elevated) 62%, var(--color-canvas));
+  box-shadow:
+    0 2px 8px color-mix(in srgb, var(--color-scrim) 20%, transparent),
+    0 1px 0 color-mix(in srgb, var(--color-tint) 5%, transparent) inset;
+  color: var(--color-fg-muted);
+  opacity: 0.72;
+  font-family: var(--font-sans);
+  transition:
+    transform calc(190ms * var(--om-k)) var(--ease-expo),
+    border-color calc(190ms * var(--om-k)) var(--ease-expo),
+    background-color calc(190ms * var(--om-k)) var(--ease-expo),
+    color calc(190ms * var(--om-k)) var(--ease-expo),
+    opacity calc(190ms * var(--om-k)) var(--ease-expo);
+}
+.om-choice:hover {
+  transform: translateY(-1.5px);
+  opacity: 0.96;
+  color: var(--color-fg);
+  border-color: color-mix(in srgb, var(--color-line) 38%, transparent);
+}
+.om-choice[aria-pressed='true'] {
+  opacity: 1;
+  color: var(--color-fg);
+  border-color: color-mix(in srgb, var(--color-blue) 60%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 11%, var(--color-elevated));
+}
+.om-choice[aria-pressed='true']:hover {
+  border-color: color-mix(in srgb, var(--color-blue) 78%, transparent);
+}
+.om-choice:active {
+  transform: translateY(0);
+}
+.om-choice:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-blue) 60%, transparent);
+  outline-offset: 2px;
+}
+.om-choice strong {
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  display: block;
+  margin-bottom: 2px;
+}
+.om-choice-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+}
+.om-pill-rec {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  flex: none;
+  color: var(--color-blue);
+  background: color-mix(in srgb, var(--color-blue) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-blue) 30%, transparent);
+}
+.om-factory-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px dashed color-mix(in srgb, var(--color-line) 24%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 2.5%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-muted);
+}
+.om-factory-note strong {
+  color: var(--color-fg);
+  font-weight: 500;
+}
+
+/* ── Theme arrival flourish ──────────────────────────────────────────────────
+   Changing animation-name on a theme flip restarts the animation, so each flip plays once.
+   Sun: rays spin in and the core gives off one warm pulse; clouds drift into place.
+   Moon: the crescent rocks into its resting tilt and the stars twinkle in sequence. */
+.om-sky[data-animate='true'] .om-orb-rays {
+  animation: om-sun-rays calc(1000ms * var(--om-k)) cubic-bezier(0.45, 0, 0.2, 1) both;
+}
+.om-sky[data-animate='true'] .om-orb {
+  animation: om-sun-glow calc(900ms * var(--om-k)) var(--ease-expo);
+}
+.om-sky[data-animate='true'] .om-sky-clouds {
+  animation: om-clouds-drift calc(900ms * var(--om-k)) var(--ease-expo);
+}
+:root[data-theme='dark'] .om-sky[data-animate='true'] .om-orb-rays {
+  animation: none;
+}
+:root[data-theme='dark'] .om-sky[data-animate='true'] .om-orb {
+  animation: om-moon-rock calc(1100ms * var(--om-k)) var(--ease-expo);
+}
+:root[data-theme='dark'] .om-sky[data-animate='true'] .om-sky-clouds {
+  animation: none;
+}
+.om-star {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+:root[data-theme='dark'] .om-sky[data-animate='true'] .om-star {
+  animation: om-twinkle calc(700ms * var(--om-k)) var(--ease-expo) both;
+  animation-delay: calc(240ms * var(--om-k));
+}
+@keyframes om-sun-rays {
+  0%,
+  20% {
+    transform: rotate(-150deg) scale(0.35);
+    opacity: 0;
+  }
+  70% {
+    transform: rotate(12deg) scale(1.16);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+@keyframes om-sun-glow {
+  0%,
+  30% {
+    filter: drop-shadow(0 0 0 transparent);
+  }
+  55% {
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--color-amber) 80%, transparent));
+  }
+  100% {
+    filter: drop-shadow(0 0 0 transparent);
+  }
+}
+@keyframes om-clouds-drift {
+  0% {
+    transform: translateX(-7px);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+@keyframes om-moon-rock {
+  0% {
+    transform: rotate(0deg);
+    filter: drop-shadow(0 0 0 transparent);
+  }
+  45% {
+    transform: rotate(-36deg);
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--color-blue) 75%, transparent));
+  }
+  72% {
+    transform: rotate(-16deg);
+  }
+  100% {
+    transform: rotate(-22deg);
+    filter: drop-shadow(0 0 0 transparent);
+  }
+}
+@keyframes om-twinkle {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.7);
+    filter: brightness(1.5);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Two tiny glints beside the orb as it lands: amber for the sun, blue/violet for the moon. */
+.om-spark {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  opacity: 0;
+  color: var(--color-amber);
+  pointer-events: none;
+}
+.om-spark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.om-spark[data-spark='a'] {
+  left: 24px;
+  top: 3px;
+}
+.om-spark[data-spark='b'] {
+  left: 3px;
+  bottom: 2px;
+  width: 5px;
+  height: 5px;
+}
+:root[data-theme='dark'] .om-spark[data-spark='a'] {
+  color: var(--color-blue);
+}
+:root[data-theme='dark'] .om-spark[data-spark='b'] {
+  color: var(--color-violet);
+}
+.om-sky[data-animate='true'] .om-spark {
+  animation: om-glint-light calc(760ms * var(--om-k)) var(--ease-expo) both;
+  animation-delay: calc(380ms * var(--om-k));
+}
+.om-sky[data-animate='true'] .om-spark[data-spark='b'] {
+  animation-delay: calc(520ms * var(--om-k));
+}
+:root[data-theme='dark'] .om-sky[data-animate='true'] .om-spark {
+  animation-name: om-glint-dark;
+}
+/* Identical keyframes under two names so every flip restarts the glint. */
+@keyframes om-glint-light {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) rotate(0deg);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.15) rotate(45deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.5) rotate(90deg);
+  }
+}
+@keyframes om-glint-dark {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) rotate(0deg);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.15) rotate(45deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.5) rotate(90deg);
+  }
+}
