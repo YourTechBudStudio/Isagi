@@ -438,4 +438,33 @@ describe('historyEntries', () => {
     assert.deepEqual(texts, [{ _tag: 'text', parentToolUseId: 'call-a', text: 'Once.' }]);
     assert.ok(!historyEntries(main, threads).some((entry) => entry._tag === 'turnEnd'));
   });
+
+  it('restores an inProgress commandExecution as a stopped shell spawn without fabricating a toolResult', () => {
+    const threads = new Map([
+      [
+        main,
+        [
+          {
+            type: 'commandExecution',
+            id: 'exec-bg',
+            command: "/bin/zsh -lc 'pnpm test'",
+            cwd: '/repo',
+            status: 'inProgress',
+            aggregatedOutput: 'running...',
+          },
+        ].map(item),
+      ],
+    ]);
+    const { history, spawns } = historyWithSpawns(main, threads);
+    assert.equal(history.length, 1);
+    assert.equal(history[0]?._tag, 'toolCall');
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0]?.id, 'exec-bg');
+    assert.equal(spawns[0]?.toolUseId, 'exec-bg');
+    assert.equal(spawns[0]?.kind, 'shell');
+    assert.equal(spawns[0]?.status, 'stopped');
+    assert.equal(spawns[0]?.endedAt, null);
+    assert.equal(spawns[0]?.command, 'pnpm test');
+    assert.equal(spawns[0]?.outputTail, 'running...');
+  });
 });

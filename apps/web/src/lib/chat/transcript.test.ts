@@ -219,6 +219,51 @@ describe('transcriptItems', () => {
     );
   });
 
+  test('a subagent toolCall promoted later by SpawnUpserted renders as a spawn row in threadItems', () => {
+    const before = fold(
+      snapshot({
+        busy: true,
+        history: [
+          {
+            _tag: 'toolCall',
+            parentToolUseId: 'sub-1',
+            toolUseId: 'sub-cmd-1',
+            name: 'Shell',
+            input: '{"command":"pnpm test"}',
+            truncated: false,
+            category: 'cmd',
+            summary: 'pnpm test',
+          },
+        ],
+      }),
+    );
+    assert.deepEqual(
+      threadItems(before, 'sub-1', true).map((item) => item.kind),
+      ['tools'],
+    );
+    const after = foldObservation(before, {
+      _tag: 'SpawnUpserted',
+      spawn: {
+        id: 'sub-cmd-1',
+        kind: 'shell',
+        title: 'pnpm test',
+        subtitle: 'pnpm test',
+        status: 'running',
+        parentToolUseId: 'sub-1',
+        toolUseId: 'sub-cmd-1',
+        startedAt: 1,
+        endedAt: null,
+        canReply: false,
+        canStop: false,
+        outputTail: '',
+      },
+    });
+    assert.deepEqual(
+      threadItems(after, 'sub-1', true).map((item) => item.kind),
+      ['spawn'],
+    );
+  });
+
   test('dropped tool calls from an earlier turn never stay running or hijack composerStatus', () => {
     const state = fold(
       snapshot({

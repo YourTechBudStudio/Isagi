@@ -7,8 +7,10 @@
 import { basename } from 'node:path';
 
 import {
+  boundTail,
   classifyToolCall,
   extractToolResultDetail,
+  maxSpawnOutputBytes,
   normalizeChecklistStepState,
   oneThinkingPerStretch,
   summarizeToolCall,
@@ -176,12 +178,16 @@ const mcpText = (result: unknown): string => {
 
 const failedStatus = (item: Item) => item.status === 'failed' || item.status === 'declined';
 
+/** Whether a completed `commandExecution` item ended in failure (failed/declined status or non-zero exit). */
+export const commandFailed = (item: Item): boolean =>
+  failedStatus(item) || (typeof item.exitCode === 'number' && item.exitCode !== 0);
+
 const resultOf = (item: Item): { readonly content: string; readonly isError: boolean } => {
   switch (item.type) {
     case 'commandExecution':
       return {
         content: item.aggregatedOutput ?? '',
-        isError: failedStatus(item) || (typeof item.exitCode === 'number' && item.exitCode !== 0),
+        isError: commandFailed(item),
       };
     case 'fileChange':
       return {
@@ -273,6 +279,49 @@ export function codexSubagentSpawnKey(threadId: string, turnId: string, ordinal:
 /** True only when the Codex item actually spawns a subagent (not `wait`/`sendInput`/`closeAgent`/`listAgents`). */
 export const isSubagentSpawnItem = (item: Item): boolean =>
   (item.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') || isSubagentStart(item);
+
+/**
+ * Builds a `kind: 'shell'` spawn record for a Codex `commandExecution` item that was promoted to a
+ * background shell (either because Codex moved on / finished its turn while the command remained
+ * open, or because Codex interacted with the yielded PTY via `terminalInteraction`).
+ */
+export const backgroundShellSpawn = (
+  item: Item,
+  parentToolUseId: string | null,
+  status: SpawnRecord['status'],
+  options?: {
+    readonly startedAt?: number;
+    readonly endedAt?: number | null;
+    readonly outputTail?: string;
+  },
+): SpawnRecord => {
+  const rawCommand = item.command ? unwrappedShellCommand(item.command) : null;
+  const title =
+    (rawCommand ? summarizeToolCall('Shell', 'cmd', { command: rawCommand }) : null) ??
+    'Background shell';
+  const startedAt = options?.startedAt ?? Date.now();
+  const endedAt =
+    options?.endedAt !== undefined ? options.endedAt : status === 'running' ? null : Date.now();
+  const outputTail = boundTail(
+    options?.outputTail ?? item.aggregatedOutput ?? '',
+    maxSpawnOutputBytes,
+  );
+  return {
+    id: item.id,
+    toolUseId: item.id,
+    kind: 'shell',
+    title,
+    subtitle: rawCommand,
+    status,
+    parentToolUseId,
+    startedAt,
+    endedAt,
+    canReply: false,
+    canStop: false,
+    outputTail,
+    ...(rawCommand !== null ? { command: rawCommand } : {}),
+  };
+};
 
 export const toolCall = (
   item: Item,
@@ -522,6 +571,17 @@ export const historyWithSpawns = (
         key = codexSubagentSpawnKey(threadId, turnId, nextOrd);
       }
       const mapped = toolCall(item, parentToolUseId, key);
+      if (item.type === 'commandExecution' && item.status === 'inProgress') {
+        spawns.push(
+          backgroundShellSpawn(item, parentToolUseId, 'stopped', {
+            ...(mapped.entry._tag === 'toolCall' && mapped.entry.startedAt !== undefined
+              ? { startedAt: mapped.entry.startedAt }
+              : {}),
+            endedAt: null,
+          }),
+        );
+        return [mapped.entry];
+      }
       if (mapped.spawn) {
         const failed = item.status === 'failed' || item.status === 'declined';
         spawns.push({ ...mapped.spawn, status: failed ? 'failed' : 'completed' });

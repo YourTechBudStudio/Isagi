@@ -1,10 +1,19 @@
 /**
  * The turn tracker: `codex app-server` notifications in, `LiveSdkEvent`s out. Pure.
  */
-import type { LiveSdkEntry, LiveSdkEvent, SpawnRecord } from '../../drivers/sdk/index.js';
+import {
+  boundTail,
+  buildBackgroundBreakdown,
+  maxSpawnOutputBytes,
+  type LiveSdkEntry,
+  type LiveSdkEvent,
+  type SpawnRecord,
+} from '../../drivers/sdk/index.js';
 import { frameOf, type Frame, type Item, type Notification } from './protocol.js';
 import {
+  backgroundShellSpawn,
   codexSubagentSpawnKey,
+  commandFailed,
   completedEntries,
   isSubagentSpawnItem,
   isToolItem,
@@ -17,6 +26,14 @@ import {
   toolResult,
   turnEnd,
 } from './transcript.js';
+
+interface OpenCommand {
+  readonly item: Item;
+  readonly threadId: string;
+  readonly parentToolUseId: string | null;
+  readonly startedAt: number;
+  readonly outputTail: string;
+}
 
 export interface TurnState {
   readonly mainThreadId: string;
@@ -36,6 +53,11 @@ export interface TurnState {
   /** Threads currently in a thinking stretch; value is whether a non-empty summary was emitted. */
   readonly thinking: ReadonlyMap<string, boolean>;
   readonly openCalls: ReadonlySet<string>;
+  /** Open `commandExecution` items that have not yet completed or been promoted to background shells. */
+  readonly openCommands: ReadonlyMap<string, OpenCommand>;
+  /** Running background shell spawns promoted from `openCommands`, keyed by `item.id`. */
+  readonly shellSpawns: ReadonlyMap<string, SpawnRecord>;
+  readonly lastEmittedBgShellCount: number;
   readonly consumed: ReadonlySet<string>;
   readonly resetsAt: number | undefined;
 }
@@ -57,6 +79,9 @@ export const initialTurnState = (mainThreadId: string): TurnState => ({
   initialPromptSkipped: new Set(),
   thinking: new Map(),
   openCalls: new Set(),
+  openCommands: new Map(),
+  shellSpawns: new Map(),
+  lastEmittedBgShellCount: 0,
   consumed: new Set(),
   resetsAt: undefined,
 });
@@ -72,6 +97,56 @@ const entry = (value: LiveSdkEntry): TrackerOutput => ({ _tag: 'Entry', entry: v
 
 const parentOf = (state: TurnState, threadId: string): string | null =>
   threadId === state.mainThreadId ? null : (state.spawnedBy.get(threadId) ?? threadId);
+
+const promoteOpenCommands = (state: TurnState, predicate: (cmd: OpenCommand) => boolean): Step => {
+  if (state.openCommands.size === 0) return [state, []];
+  let openCommands: Map<string, OpenCommand> | null = null;
+  let shellSpawns: Map<string, SpawnRecord> | null = null;
+  const outputs: TrackerOutput[] = [];
+  for (const [id, cmd] of state.openCommands) {
+    if (!predicate(cmd)) continue;
+    openCommands ??= new Map(state.openCommands);
+    openCommands.delete(id);
+    shellSpawns ??= new Map(state.shellSpawns);
+    const spawn = backgroundShellSpawn(cmd.item, cmd.parentToolUseId, 'running', {
+      startedAt: cmd.startedAt,
+      endedAt: null,
+      outputTail: cmd.outputTail,
+    });
+    shellSpawns.set(id, spawn);
+    outputs.push({ _tag: 'SpawnUpserted', spawn });
+  }
+  if (openCommands === null || shellSpawns === null) return [state, []];
+  return [{ ...state, openCommands, shellSpawns }, outputs];
+};
+
+const dropOpenCommandsForThread = (state: TurnState, threadId: string): TurnState => {
+  if (state.openCommands.size === 0) return state;
+  let openCommands: Map<string, OpenCommand> | null = null;
+  for (const [id, cmd] of state.openCommands) {
+    if (cmd.threadId !== threadId) continue;
+    openCommands ??= new Map(state.openCommands);
+    openCommands.delete(id);
+  }
+  return openCommands === null ? state : { ...state, openCommands };
+};
+
+const withBackgroundTasks = ([state, outputs]: Step): Step => {
+  const count = state.shellSpawns.size;
+  if (count === state.lastEmittedBgShellCount) return [state, outputs];
+  const byKind = buildBackgroundBreakdown({ shell: count });
+  return [
+    { ...state, lastEmittedBgShellCount: count },
+    [
+      ...outputs,
+      {
+        _tag: 'BackgroundTasks',
+        count,
+        ...(byKind !== undefined ? { byKind } : {}),
+      },
+    ],
+  ];
+};
 
 const spawnMetadataChanged = (prev: SpawnRecord | undefined, next: SpawnRecord): boolean => {
   if (prev === undefined) return true;
@@ -229,20 +304,21 @@ const onItem = (
   const next = noteSpawn(state, item);
   const parent = parentOf(next, threadId);
   if (item.type === 'reasoning') {
+    const [promoted, promoOutputs] = promoteOpenCommands(next, (cmd) => cmd.threadId === threadId);
     const summary = reasoningSummary(item);
-    const sentSummary = next.thinking.get(threadId);
+    const sentSummary = promoted.thinking.get(threadId);
     if (!completed) {
       if (sentSummary !== undefined && (summary.length === 0 || sentSummary)) {
-        return [next, []];
+        return [promoted, promoOutputs];
       }
-      const thinking = new Map(next.thinking).set(threadId, summary.length > 0);
-      return [{ ...next, thinking }, [entry(thinkingEntry(item, parent))]];
+      const thinking = new Map(promoted.thinking).set(threadId, summary.length > 0);
+      return [{ ...promoted, thinking }, [...promoOutputs, entry(thinkingEntry(item, parent))]];
     }
     if (summary.length > 0 && sentSummary !== true) {
-      const thinking = new Map(next.thinking).set(threadId, true);
-      return [{ ...next, thinking }, [entry(thinkingEntry(item, parent))]];
+      const thinking = new Map(promoted.thinking).set(threadId, true);
+      return [{ ...promoted, thinking }, [...promoOutputs, entry(thinkingEntry(item, parent))]];
     }
-    return [next, []];
+    return [promoted, promoOutputs];
   }
   if (item.type === 'subAgentActivity' && !isToolItem(item)) {
     if (
@@ -259,6 +335,16 @@ const onItem = (
     return [next, []];
   }
   if (!isToolItem(item)) {
+    if (item.type === 'agentMessage') {
+      const [promoted, promoOutputs] = promoteOpenCommands(
+        next,
+        (cmd) => cmd.threadId === threadId,
+      );
+      return [
+        promoted,
+        [...promoOutputs, ...(completed ? completedEntries(item, parent, false).map(entry) : [])],
+      ];
+    }
     return [next, completed ? completedEntries(item, parent, false).map(entry) : []];
   }
   const isSubagentItem = isSubagentSpawnItem(item);
@@ -297,10 +383,24 @@ const onItem = (
       mapped.spawn !== null
         ? new Map(next.spawnByItemId).set(item.id, mapped.spawn)
         : next.spawnByItemId;
+    const openCommands =
+      item.type === 'commandExecution' && !next.shellSpawns.has(item.id)
+        ? new Map(next.openCommands).set(item.id, {
+            item,
+            threadId,
+            parentToolUseId: parent,
+            startedAt:
+              mapped.entry._tag === 'toolCall' && mapped.entry.startedAt !== undefined
+                ? mapped.entry.startedAt
+                : Date.now(),
+            outputTail: '',
+          })
+        : next.openCommands;
     return [
       {
         ...next,
         openCalls: new Set([...next.openCalls, item.id]),
+        openCommands,
         subagentOrdinalByTurn,
         spawnKeyByItemId,
         spawnByItemId,
@@ -315,6 +415,13 @@ const onItem = (
   }
   const openCalls = new Set(next.openCalls);
   const shown = openCalls.delete(item.id);
+  let openCommands = next.openCommands;
+  if (openCommands.has(item.id)) {
+    const nextOpenCommands = new Map(openCommands);
+    nextOpenCommands.delete(item.id);
+    openCommands = nextOpenCommands;
+  }
+  let shellSpawns = next.shellSpawns;
   const outputs: TrackerOutput[] = [];
   const prevSpawn = next.spawnByItemId.get(item.id);
   const mapped = toolCall(item, parent, spawnKey, prevSpawn?.startedAt);
@@ -324,6 +431,25 @@ const onItem = (
   let failedSpawns = next.failedSpawns;
   if (!shown) {
     outputs.push(entry(mapped.entry));
+  }
+  if (item.type === 'commandExecution') {
+    const prevShell = shellSpawns.get(item.id);
+    if (prevShell !== undefined) {
+      const nextShellSpawns = new Map(shellSpawns);
+      nextShellSpawns.delete(item.id);
+      shellSpawns = nextShellSpawns;
+      const settledShell = backgroundShellSpawn(
+        item,
+        parent,
+        commandFailed(item) ? 'failed' : 'completed',
+        {
+          startedAt: prevShell.startedAt,
+          endedAt: Date.now(),
+          outputTail: item.aggregatedOutput ?? prevShell.outputTail ?? '',
+        },
+      );
+      outputs.push({ _tag: 'SpawnUpserted', spawn: settledShell });
+    }
   }
   if (mapped.spawn) {
     const bound = bindSpawnChildren(
@@ -384,6 +510,8 @@ const onItem = (
     {
       ...next,
       openCalls,
+      openCommands,
+      shellSpawns,
       subagentOrdinalByTurn,
       spawnKeyByItemId,
       spawnByItemId,
@@ -410,21 +538,28 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
             [],
           ]
         : [{ ...setSubagent(state, frame.threadId, true), settled: false }, []];
-    case 'TurnCompleted':
+    case 'TurnCompleted': {
+      const [afterCmds, promoOutputs] =
+        frame.status === 'completed'
+          ? promoteOpenCommands(state, (cmd) => cmd.threadId === frame.threadId)
+          : [dropOpenCommandsForThread(state, frame.threadId), [] as ReadonlyArray<TrackerOutput>];
       if (main) {
         return [
-          { ...state, turnCompleted: true, activeTurnId: null },
+          { ...afterCmds, turnCompleted: true, activeTurnId: null },
           [
-            entry(turnEnd(frame.status, frame.errorInfo, state.resetsAt)),
+            ...promoOutputs,
+            entry(turnEnd(frame.status, frame.errorInfo, afterCmds.resetsAt)),
             { _tag: 'MainTurnCompleted' },
           ],
         ];
       }
-      return settleChildThread(
-        state,
+      const [settledState, settledOutputs] = settleChildThread(
+        afterCmds,
         frame.threadId,
         frame.status === 'failed' || frame.status === 'interrupted',
       );
+      return [settledState, [...promoOutputs, ...settledOutputs]];
+    }
     case 'ThreadStatus':
       return main
         ? [{ ...state, mainIdle: frame.status === 'idle' || frame.status === 'systemError' }, []]
@@ -438,29 +573,54 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
         frame.item,
         frame._tag === 'ItemCompleted',
       );
-    case 'AgentMessageDelta':
-      return [
+    case 'AgentMessageDelta': {
+      const [promoted, promoOutputs] = promoteOpenCommands(
         state,
+        (cmd) => cmd.threadId === frame.threadId,
+      );
+      return [
+        promoted,
         [
+          ...promoOutputs,
           {
             _tag: 'TextDelta',
-            parentToolUseId: parentOf(state, frame.threadId),
+            parentToolUseId: parentOf(promoted, frame.threadId),
             delta: frame.delta,
           },
         ],
       ];
-    case 'CommandOutputDelta':
-      return [
-        state,
-        [
-          {
-            _tag: 'ToolOutputDelta',
-            toolUseId: frame.itemId,
-            stream: 'stdout',
-            delta: frame.delta,
-          },
-        ],
+    }
+    case 'CommandTerminalInteraction':
+      return promoteOpenCommands(state, (cmd) => cmd.item.id === frame.itemId);
+    case 'CommandOutputDelta': {
+      const outputs: TrackerOutput[] = [
+        {
+          _tag: 'ToolOutputDelta',
+          toolUseId: frame.itemId,
+          stream: 'stdout',
+          delta: frame.delta,
+        },
       ];
+      const openCmd = state.openCommands.get(frame.itemId);
+      if (openCmd !== undefined) {
+        const nextOpenCommands = new Map(state.openCommands).set(frame.itemId, {
+          ...openCmd,
+          outputTail: boundTail(`${openCmd.outputTail}${frame.delta}`, maxSpawnOutputBytes),
+        });
+        return [{ ...state, openCommands: nextOpenCommands }, outputs];
+      }
+      const shell = state.shellSpawns.get(frame.itemId);
+      if (shell !== undefined) {
+        const nextShell: SpawnRecord = {
+          ...shell,
+          outputTail: boundTail(`${shell.outputTail ?? ''}${frame.delta}`, maxSpawnOutputBytes),
+        };
+        const nextShellSpawns = new Map(state.shellSpawns).set(frame.itemId, nextShell);
+        outputs.push({ _tag: 'SpawnOutputDelta', spawnId: shell.id, delta: frame.delta });
+        return [{ ...state, shellSpawns: nextShellSpawns }, outputs];
+      }
+      return [state, outputs];
+    }
     case 'TokenUsageUpdated':
       return main
         ? [
@@ -517,7 +677,7 @@ const busySubagent = (state: TurnState) => [...state.subagents.values()].some((b
 export const step = (state: TurnState, notification: Notification): Step => {
   const frame = frameOf(notification.method, notification.params);
   if (frame === undefined) return [state, []];
-  const [next, outputs] = endStretch(frame, onFrame(state, frame));
+  const [next, outputs] = withBackgroundTasks(endStretch(frame, onFrame(state, frame)));
   const entries = outputs.some((output) => output._tag === 'Entry');
   if (next.settled) return [next, entries ? [...outputs, { _tag: 'Settled' }] : outputs];
   if (next.turnCompleted && next.mainIdle && !busySubagent(next)) {

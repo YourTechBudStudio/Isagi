@@ -281,10 +281,14 @@ describe('step', () => {
     ]);
     assert.deepEqual(tags(outputs), [
       'Entry:toolCall',
+      'SpawnUpserted',
       'Entry:turnEnd',
       'MainTurnCompleted',
+      'BackgroundTasks',
       'Settled',
+      'SpawnUpserted',
       'Entry:toolResult',
+      'BackgroundTasks',
       'Settled',
     ]);
   });
@@ -620,5 +624,140 @@ describe('step', () => {
     ]);
     const statuses = outputs.flatMap((o) => (o._tag === 'SpawnUpserted' ? [o.spawn.status] : []));
     assert.deepEqual(statuses, ['running', 'failed']);
+  });
+
+  it('does not promote foreground or parallel foreground commands as background shells', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted(command('cmd-1', { command: "/bin/zsh -lc 'ls'", status: 'inProgress' })),
+      itemStarted(command('cmd-2', { command: "/bin/zsh -lc 'pwd'", status: 'inProgress' })),
+      itemCompleted(command('cmd-1', { command: "/bin/zsh -lc 'ls'", output: 'a\n' })),
+      itemCompleted(command('cmd-2', { command: "/bin/zsh -lc 'pwd'", output: '/tmp\n' })),
+      itemCompleted(agentMessage('Done.')),
+      status('idle'),
+      turnCompleted(),
+    ]);
+    assert.equal(
+      outputs.some((o) => o._tag === 'SpawnUpserted' || o._tag === 'BackgroundTasks'),
+      false,
+    );
+  });
+
+  it('promotes open commands on agent progression, streams SpawnOutputDelta, and settles on completion', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted(command('cmd-bg', { command: "/bin/zsh -lc 'pnpm test'", status: 'inProgress' })),
+      {
+        method: 'item/commandExecution/outputDelta',
+        params: { threadId: main, itemId: 'cmd-bg', delta: 'building...\n' },
+      },
+      {
+        method: 'item/agentMessage/delta',
+        params: { threadId: main, delta: 'Running in background.' },
+      },
+      itemCompleted(agentMessage('Running in background.')),
+      status('idle'),
+      turnCompleted(),
+      {
+        method: 'item/commandExecution/outputDelta',
+        params: { threadId: main, itemId: 'cmd-bg', delta: 'FAIL test\n' },
+      },
+      itemCompleted(
+        command('cmd-bg', {
+          command: "/bin/zsh -lc 'pnpm test'",
+          status: 'failed',
+          exitCode: 1,
+          output: 'building...\nFAIL test\n',
+        }),
+      ),
+    ]);
+    const spawns = outputs.flatMap((o) => (o._tag === 'SpawnUpserted' ? [o.spawn] : []));
+    assert.equal(spawns.length, 2);
+    assert.equal(spawns[0]?.id, 'cmd-bg');
+    assert.equal(spawns[0]?.toolUseId, 'cmd-bg');
+    assert.equal(spawns[0]?.kind, 'shell');
+    assert.equal(spawns[0]?.status, 'running');
+    assert.equal(spawns[0]?.command, 'pnpm test');
+    assert.equal(spawns[0]?.outputTail, 'building...\n');
+    assert.equal(spawns[1]?.status, 'failed');
+    assert.ok(spawns[1]?.endedAt !== null);
+    assert.equal(spawns[1]?.outputTail, 'building...\nFAIL test\n');
+
+    const spawnDeltas = outputs.flatMap((o) => (o._tag === 'SpawnOutputDelta' ? [o] : []));
+    assert.deepEqual(spawnDeltas, [
+      { _tag: 'SpawnOutputDelta', spawnId: 'cmd-bg', delta: 'FAIL test\n' },
+    ]);
+
+    const bgEvents = outputs.flatMap((o) => (o._tag === 'BackgroundTasks' ? [o] : []));
+    assert.deepEqual(bgEvents, [
+      { _tag: 'BackgroundTasks', count: 1, byKind: { shell: 1 } },
+      { _tag: 'BackgroundTasks', count: 0 },
+    ]);
+  });
+
+  it('promotes an open command immediately on terminalInteraction before agentMessage', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted(
+        command('cmd-poll', { command: "/bin/zsh -lc 'pnpm dev'", status: 'inProgress' }),
+      ),
+      {
+        method: 'item/commandExecution/terminalInteraction',
+        params: { threadId: main, itemId: 'cmd-poll', processId: '85287', stdin: '' },
+      },
+    ]);
+    const spawns = outputs.flatMap((o) => (o._tag === 'SpawnUpserted' ? [o.spawn] : []));
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0]?.id, 'cmd-poll');
+    assert.equal(spawns[0]?.kind, 'shell');
+    assert.equal(spawns[0]?.status, 'running');
+  });
+
+  it('scopes promotion by threadId so subagent messages do not promote main-thread foreground commands', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted(spawn('call-sub', ['thread-child'], 'inProgress')),
+      itemCompleted(spawn('call-sub', ['thread-child'])),
+      itemStarted(
+        command('cmd-main', { command: "/bin/zsh -lc 'git status'", status: 'inProgress' }),
+      ),
+      turnStarted('thread-child'),
+      itemCompleted(agentMessage('Child speaking.', 'msg-child'), 'thread-child'),
+      turnCompleted('thread-child'),
+      itemCompleted(command('cmd-main', { command: "/bin/zsh -lc 'git status'", output: 'clean' })),
+      itemCompleted(agentMessage('All done.')),
+      status('idle'),
+      turnCompleted(),
+    ]);
+    const shellSpawns = outputs.flatMap((o) =>
+      o._tag === 'SpawnUpserted' && o.spawn.kind === 'shell' ? [o.spawn] : [],
+    );
+    assert.equal(shellSpawns.length, 0);
+  });
+
+  it('does not promote an open foreground command when a turn is interrupted, while keeping already-promoted shells', () => {
+    const { outputs } = run([
+      turnStarted(),
+      itemStarted(command('cmd-bg', { command: "/bin/zsh -lc 'pnpm test'", status: 'inProgress' })),
+      itemCompleted(agentMessage('Backgrounded.')),
+      status('idle'),
+      turnCompleted(),
+      // Next turn starts a foreground command and gets interrupted
+      turnStarted(),
+      itemStarted(
+        command('cmd-abort', { command: "/bin/zsh -lc 'sleep 60'", status: 'inProgress' }),
+      ),
+      status('idle'),
+      turnCompleted(main, 'interrupted'),
+      // Original background shell completes later
+      itemCompleted(command('cmd-bg', { command: "/bin/zsh -lc 'pnpm test'", output: 'ok' })),
+    ]);
+    const shellSpawns = outputs.flatMap((o) =>
+      o._tag === 'SpawnUpserted' && o.spawn.kind === 'shell' ? [o.spawn] : [],
+    );
+    assert.deepEqual(
+      shellSpawns.map((s) => `${s.id}:${s.status}`),
+      ['cmd-bg:running', 'cmd-bg:completed'],
+    );
   });
 });

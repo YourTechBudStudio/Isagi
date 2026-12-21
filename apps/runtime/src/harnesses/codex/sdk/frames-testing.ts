@@ -59,6 +59,7 @@ export const reasoning = (id = 'item-reasoning') => ({
 export const command = (
   id: string,
   extra: {
+    readonly command?: string;
     readonly status?: string;
     readonly exitCode?: number | null;
     readonly output?: string;
@@ -66,7 +67,7 @@ export const command = (
 ) => ({
   type: 'commandExecution',
   id,
-  command: 'ls',
+  command: extra.command ?? 'ls',
   cwd: '/work',
   status: extra.status ?? 'completed',
   aggregatedOutput: extra.output ?? 'a.txt',

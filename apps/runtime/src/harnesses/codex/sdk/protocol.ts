@@ -141,6 +141,11 @@ const CommandOutputDeltaNotification = Schema.Struct({
   delta: Schema.String,
 });
 
+const TerminalInteractionNotification = Schema.Struct({
+  ...ThreadScoped,
+  itemId: Schema.String,
+});
+
 const TokenUsageUpdatedNotification = Schema.Struct({
   ...ThreadScoped,
   tokenUsage: Schema.Struct({
@@ -216,6 +221,11 @@ export type Frame =
       readonly delta: string;
     }
   | {
+      readonly _tag: 'CommandTerminalInteraction';
+      readonly threadId: string;
+      readonly itemId: string;
+    }
+  | {
       readonly _tag: 'TokenUsageUpdated';
       readonly threadId: string;
       readonly usedTokens: number;
@@ -249,6 +259,7 @@ const decodeTurn = decode(TurnNotification);
 const decodeItem = decode(ItemNotification);
 const decodeAgentDelta = decode(AgentMessageDeltaNotification);
 const decodeCommandDelta = decode(CommandOutputDeltaNotification);
+const decodeTerminalInteraction = decode(TerminalInteractionNotification);
 const decodeTokenUsage = decode(TokenUsageUpdatedNotification);
 const decodeServerRequestResolved = decode(ServerRequestResolvedNotification);
 const decodeStatus = decode(StatusNotification);
@@ -319,6 +330,16 @@ export const frameOf = (method: string, params: unknown): Frame | undefined => {
           threadId: d.threadId,
           itemId: d.itemId,
           delta: d.delta,
+        }
+      );
+    }
+    case 'item/commandExecution/terminalInteraction': {
+      const t = decodeTerminalInteraction(params);
+      return (
+        t && {
+          _tag: 'CommandTerminalInteraction',
+          threadId: t.threadId,
+          itemId: t.itemId,
         }
       );
     }

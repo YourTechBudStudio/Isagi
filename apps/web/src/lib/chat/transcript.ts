@@ -139,6 +139,14 @@ interface OpenGroup {
   rows: ToolRowItem[];
 }
 
+function spawnByToolUseIdOf(spawns: ChatSession['spawns']): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  for (const spawn of spawns) {
+    if (spawn.toolUseId !== undefined) map.set(spawn.toolUseId, spawn.id);
+  }
+  return map;
+}
+
 /**
  * Builds the main thread's transcript. `busy` decides whether the last tool group is still running;
  * any later entry (a reply, a prompt, a note) settles the group before it.
@@ -146,10 +154,6 @@ interface OpenGroup {
 export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
   const session = state.session;
   if (session === null) return [];
-  const spawnByToolUseId = new Map<string, string>();
-  for (const spawn of session.spawns) {
-    if (spawn.toolUseId !== undefined) spawnByToolUseId.set(spawn.toolUseId, spawn.id);
-  }
   return buildItems({
     history: session.history,
     parent: null,
@@ -158,7 +162,7 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
     streamingTools: state.streamingTools[''] ?? [],
     toolOutput: state.toolOutput,
     busy: session.busy,
-    spawnByToolUseId,
+    spawnByToolUseId: spawnByToolUseIdOf(session.spawns),
   });
 }
 
@@ -182,6 +186,7 @@ export function threadItems(
     streamingTools: state.streamingTools[parentToolUseId] ?? [],
     toolOutput: state.toolOutput,
     busy: running,
+    spawnByToolUseId: spawnByToolUseIdOf(session.spawns),
   });
 }
 
