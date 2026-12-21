@@ -414,6 +414,8 @@ export interface SessionFolder {
   readonly transcriptMarksPath: string;
   /** Optional durable rewind point when an in-place rewind awaits the next prompt. */
   readonly rewindStatePath: string;
+  /** Opened chat artifacts persisted per native harness session ID for Overview. */
+  readonly openedArtifactsPath: string;
 }
 
 export function sessionFolder(directory: string): SessionFolder {
@@ -426,7 +428,13 @@ export function sessionFolder(directory: string): SessionFolder {
     chosenSettingsPath: join(directory, 'gui-settings.json'),
     transcriptMarksPath: join(directory, 'transcript-markers.jsonl'),
     rewindStatePath: join(directory, 'rewind-point.json'),
+    openedArtifactsPath: join(directory, 'opened-artifacts.json'),
   };
+}
+
+/** Resolves one agent session's ledger folder under `dataRoot`, sharing the collector's root layout. */
+export function agentSessionFolder(dataRoot: string, agentSessionId: number): SessionFolder {
+  return sessionFolder(join(dataRoot, ...artifactRootSegments, String(agentSessionId)));
 }
 
 /** `harness.json`, read: v2 is written at creation and carries no identity; v1 may carry a legacy native ID. */

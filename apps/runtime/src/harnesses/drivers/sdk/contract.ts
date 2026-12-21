@@ -10,6 +10,7 @@ import type {
   AgentHarness,
   ApprovalOptionWire,
   ApprovedPlanWire,
+  ArtifactDescriptorWire,
   AttachmentRefWire,
   BackgroundTaskBreakdownWire,
   ChecklistStepStateWire,
@@ -207,6 +208,9 @@ export interface LiveSdkSession {
   readonly rewind: (
     input: RewindSessionInput,
   ) => Effect.Effect<RewindSessionResult, RewindRefusedError | ToolFault>;
+  readonly openArtifact: (
+    artifact: ArtifactDescriptorWire,
+  ) => Effect.Effect<readonly ArtifactDescriptorWire[], ToolFault>;
   readonly capabilities: Effect.Effect<HarnessCapabilities>;
   readonly skills: Effect.Effect<readonly Skill[], SkillsUnavailable>;
   readonly snapshot: Effect.Effect<LiveSdkSnapshot, ToolFault>;

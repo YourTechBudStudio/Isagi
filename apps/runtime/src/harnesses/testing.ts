@@ -164,6 +164,7 @@ export function makeFakeLiveSdkSession(input: {
   readonly executionId?: string;
   readonly harness?: AgentHarness;
   readonly sessionId?: string | null;
+  readonly openedArtifactsPath?: string | null;
   readonly initialHistory?: readonly LiveSdkEntry[];
   readonly initialEvents?: readonly LiveSdkEvent[];
   readonly initialFault?: ToolFault;
@@ -289,6 +290,7 @@ export function makeFakeLiveSdkSession(input: {
       harness,
       source,
       supportsResume,
+      openedArtifactsPath: input.openedArtifactsPath,
     });
 
     return {

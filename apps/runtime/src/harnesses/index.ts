@@ -106,7 +106,7 @@ export {
   HarnessLaunchBlocked,
   resolveOnboardingInterfaces,
 } from './control-plane/service.js';
-export { AgentSessionArtifacts, type MarkerRead } from './ledger.js';
+export { agentSessionFolder, AgentSessionArtifacts, type MarkerRead } from './ledger.js';
 export { AgentConversationResetError } from './observation/sdk-recorder.js';
 export { HarnessesLayer } from './layer.js';
 export { ptyIncarnation, sdkIncarnation, type Incarnation } from './incarnation.js';

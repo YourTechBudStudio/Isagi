@@ -144,6 +144,7 @@ const make = Effect.gen(function* () {
         initialSettings,
         configPath: globalConfigPath(dataRoot),
         approvedPlanPath: folder.approvedPlanPath,
+        openedArtifactsPath: folder.openedArtifactsPath,
         chosenSettingsPath: folder.chosenSettingsPath,
         chosenSettings,
         transcriptMarksPath: folder.transcriptMarksPath,

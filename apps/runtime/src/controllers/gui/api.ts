@@ -31,6 +31,7 @@ import {
   type RouteRuntime,
 } from '../../platform/http/index.js';
 import { DataDirectory, type DatabaseError } from '../../platform/persistence/index.js';
+import { probeGuiArtifacts, readGuiArtifact } from './artifacts.js';
 import {
   openGuiAttachmentContent,
   resolveGuiAttachment,
@@ -545,25 +546,75 @@ export function registerGuiRoutes(
     }),
   );
 
+  registerApiEndpoint(fastify, runtime, guiEndpoints.probeArtifacts, (request) =>
+    Effect.gen(function* () {
+      const session = yield* requireAgentSession(request.params.agentSessionId, request.reject);
+      const artifacts = yield* probeGuiArtifacts({
+        cwd: session.cwd,
+        candidates: request.body.candidates,
+      });
+      return { artifacts: [...artifacts] };
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.readArtifact, (request) =>
+    Effect.gen(function* () {
+      yield* requireAgentSession(request.params.agentSessionId, request.reject);
+      return yield* readGuiArtifact({
+        key: request.body.key,
+        source: request.body.source,
+      }).pipe(
+        Effect.catchTag('GuiArtifactError', ({ detail }) => {
+          switch (detail.code) {
+            case 'artifact_not_found':
+              return request.reject({
+                code: 'artifact_not_found',
+                status: 404,
+                message: detail.message,
+              });
+            case 'artifact_too_large':
+              return request.reject({
+                code: 'artifact_too_large',
+                status: 413,
+                message: detail.message,
+                data: { maxBytes: detail.maxBytes },
+              });
+            case 'artifact_unreadable':
+              return request.reject({
+                code: 'artifact_unreadable',
+                status: 422,
+                message: detail.message,
+                data: { reason: detail.reason },
+              });
+          }
+        }),
+      );
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, guiEndpoints.openArtifact, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      const artifacts = yield* hosted.openArtifact(request.body.artifact).pipe(
+        Effect.catch((fault: ToolFault) =>
+          request.reject({
+            code: 'gui_action_failed',
+            status: 500,
+            message: `Recording opened artifact failed: ${fault.reason}.`,
+          }),
+        ),
+      );
+      return { artifacts: [...artifacts] };
+    }),
+  );
+
   registerBinaryUploadEndpoint(
     fastify,
     runtime,
     guiBinaryUploadEndpoints.uploadAttachment,
     (request) =>
       Effect.gen(function* () {
-        const agents = yield* AgentSessionService;
-        yield* agents.get(request.params.agentSessionId).pipe(
-          Effect.catchTag('AgentSessionError', (error) =>
-            error.code === 'session_not_found'
-              ? request.reject({
-                  code: 'agent_session_not_found',
-                  status: 404,
-                  message: error.message,
-                })
-              : Effect.die(error),
-          ),
-          Effect.catchTag('DatabaseError', (error) => Effect.die(error)),
-        );
+        yield* requireAgentSession(request.params.agentSessionId, request.reject);
         const dataRoot = (yield* DataDirectory).paths.root;
         return yield* saveGuiAttachment({
           dataRoot,
@@ -637,6 +688,24 @@ function guiObservationStream(session: LiveSdkSession): Stream.Stream<unknown> {
           } satisfies LiveSdkObservation),
     ),
     Stream.mapEffect((frame) => Effect.orDie(encode(frame))),
+  );
+}
+
+function requireAgentSession<E>(
+  agentSessionId: number,
+  reject: (rejection: {
+    readonly code: 'agent_session_not_found';
+    readonly status: 404;
+    readonly message: string;
+  }) => Effect.Effect<never, E>,
+) {
+  return AgentSessionService.use((agents) => agents.get(agentSessionId)).pipe(
+    Effect.catchTag('AgentSessionError', (error) =>
+      error.code === 'session_not_found'
+        ? reject({ code: 'agent_session_not_found', status: 404, message: error.message })
+        : Effect.die(error),
+    ),
+    Effect.catchTag('DatabaseError', (error) => Effect.die(error)),
   );
 }
 

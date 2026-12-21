@@ -30,6 +30,7 @@ import {
 import {
   approvedPlanSchema,
   type AgentHarness,
+  type ArtifactDescriptorWire,
   type ComposerOptionId,
   type ComposerOptionKey,
   type QueuedPromptWire,
@@ -75,6 +76,7 @@ import {
   type SpawnRecord,
   type ToolResultDetail,
 } from './contract.js';
+import { readOpenedArtifacts, upsertOpenedArtifact } from './opened-artifacts.js';
 import {
   boundStart,
   boundTail,
@@ -112,6 +114,8 @@ export interface MakeLiveSdkSessionInput {
   /** Path to `config.yaml`, used only for structured warning logs when a config option falls back. */
   readonly configPath?: string | undefined;
   readonly approvedPlanPath?: string | null | undefined;
+  /** The session's `opened-artifacts.json`: per-native-session Overview artifact ledger. */
+  readonly openedArtifactsPath?: string | null | undefined;
   /** The session's `gui-settings.json`: each model, effort or composer option the person sets is kept there. */
   readonly chosenSettingsPath?: string | null | undefined;
   /** What that file held at launch, so a later write keeps the fields this session did not touch. */
@@ -180,6 +184,7 @@ interface LiveSessionState {
   thinkingStartedAt: number | null;
   threadThinkingStartedAt: Record<string, number>;
   approvedPlan: ApprovedPlan | null;
+  openedArtifacts: ArtifactDescriptorWire[];
   markers: TranscriptMarker[];
   nextMarkerSeq: number;
   fault: ToolFault | undefined;
@@ -562,6 +567,9 @@ export const makeLiveSdkSession = (
       thinkingStartedAt: null,
       threadThinkingStartedAt: {},
       approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
+      openedArtifacts: [
+        ...(yield* readOpenedArtifacts(input.openedArtifactsPath, input.source.initialSessionId)),
+      ],
       markers: [...restoredMarks.markers],
       nextMarkerSeq: restoredMarks.markers.length,
       fault: undefined,
@@ -624,6 +632,7 @@ export const makeLiveSdkSession = (
       thinkingStartedAt: state.thinkingStartedAt,
       threadThinkingStartedAt: { ...state.threadThinkingStartedAt },
       approvedPlan: state.approvedPlan,
+      openedArtifacts: [...state.openedArtifacts],
       markers: [...state.markers],
     });
 
@@ -1103,8 +1112,10 @@ export const makeLiveSdkSession = (
             }
             const event = sanitizeEvent(rawEvent);
             let broadcastEvent: LiveSdkEvent = event;
+            let openedArtifactsChanged: ArtifactDescriptorWire[] | null = null;
             switch (event._tag) {
-              case 'SessionStarted':
+              case 'SessionStarted': {
+                const sessionChanged = state.sessionId !== event.sessionId;
                 if (
                   state.approvedPlan !== null &&
                   state.approvedPlan.nativeSessionId !== event.sessionId
@@ -1112,7 +1123,15 @@ export const makeLiveSdkSession = (
                   state.approvedPlan = null;
                 }
                 state.sessionId = event.sessionId;
+                if (sessionChanged) {
+                  const reloaded = [
+                    ...(yield* readOpenedArtifacts(input.openedArtifactsPath, event.sessionId)),
+                  ];
+                  state.openedArtifacts = reloaded;
+                  openedArtifactsChanged = reloaded;
+                }
                 break;
+              }
               case 'BackgroundTasks': {
                 const prevCount = state.backgroundTasks;
                 state.backgroundTasks = event.count;
@@ -1305,10 +1324,17 @@ export const makeLiveSdkSession = (
               case 'Notice':
               case 'ToolOutputDelta':
               case 'QueuedPromptsChanged':
+              case 'OpenedArtifactsChanged':
               case 'SessionFaulted':
                 break;
             }
             yield* emitEvent(broadcastEvent);
+            if (openedArtifactsChanged !== null) {
+              yield* emitEvent({
+                _tag: 'OpenedArtifactsChanged',
+                artifacts: [...openedArtifactsChanged],
+              });
+            }
             if (
               event._tag === 'Settled' &&
               state.queuedPrompts.length > 0 &&
@@ -1947,6 +1973,13 @@ export const makeLiveSdkSession = (
               state.approvedPlan = survivingPlanMarker.plan;
               yield* persistApprovedPlan(survivingPlanMarker.plan);
             }
+            if (result.sessionId === null) {
+              state.openedArtifacts = [];
+            } else if (result.sessionId !== prevSessionId) {
+              state.openedArtifacts = [
+                ...(yield* readOpenedArtifacts(input.openedArtifactsPath, result.sessionId)),
+              ];
+            }
             state.activeInteraction = null;
             state.lastOutcome = null;
             state.lastError = null;
@@ -1973,6 +2006,30 @@ export const makeLiveSdkSession = (
               discard: true,
             });
             return { filesReverted: result.filesReverted };
+          }),
+        ),
+      openArtifact: (artifact) =>
+        lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (state.fault !== undefined) {
+              return yield* Effect.fail(state.fault);
+            }
+            if (state.sessionId === null) {
+              return [];
+            }
+            const next = yield* upsertOpenedArtifact({
+              path: input.openedArtifactsPath,
+              sessionId: state.sessionId,
+              current: state.openedArtifacts,
+              artifact,
+              now: Date.now(),
+            });
+            state.openedArtifacts = [...next];
+            yield* emitEvent({
+              _tag: 'OpenedArtifactsChanged',
+              artifacts: [...next],
+            });
+            return next;
           }),
         ),
       capabilities: lock.withPermits(1)(Effect.sync(() => currentCapabilities())),

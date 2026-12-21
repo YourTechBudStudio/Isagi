@@ -18,6 +18,9 @@ export const guiAttachmentMimeTypeSchema = Schema.Literals([
 export const guiAttachmentAllowedMediaTypes = guiAttachmentMimeTypeSchema.literals;
 export const guiAttachmentMaxBytes = 10_485_760;
 
+export const guiArtifactMaxBytes = 5_242_880;
+export const guiArtifactProbeMaxCandidates = 64;
+
 export const guiModifierSchema = Schema.Struct({
   name: Schema.String,
 });
@@ -468,6 +471,25 @@ export const queuedPromptSchema = Schema.Struct({
   queuedAt: Schema.Number,
 });
 
+export const artifactSourceSchema = Schema.Literals(['file', 'url']);
+export const artifactFormatSchema = Schema.Literals(['markdown', 'html']);
+export const artifactUnreadableReasonSchema = Schema.Literals([
+  'unsupported_format',
+  'read_failed',
+  'fetch_failed',
+  'timeout',
+]);
+
+export const artifactDescriptorSchema = Schema.Struct({
+  key: nonEmptyString,
+  source: artifactSourceSchema,
+  format: artifactFormatSchema,
+  name: nonEmptyString,
+  displayPath: Schema.String,
+  location: nonEmptyString,
+  openedAt: Schema.optional(Schema.Number),
+});
+
 export const liveSdkSnapshotSchema = Schema.Struct({
   _tag: Schema.Literal('Snapshot'),
   sessionId: Schema.NullOr(Schema.String),
@@ -490,6 +512,7 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   thinkingStartedAt: Schema.NullOr(Schema.Number),
   threadThinkingStartedAt: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   approvedPlan: Schema.NullOr(approvedPlanSchema),
+  openedArtifacts: Schema.optional(Schema.Array(artifactDescriptorSchema)),
   markers: Schema.Array(transcriptMarkerSchema),
 });
 
@@ -576,6 +599,10 @@ export const liveSdkEventSchema = Schema.Union([
   Schema.Struct({
     _tag: Schema.Literal('QueuedPromptsChanged'),
     queuedPrompts: Schema.Array(queuedPromptSchema),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('OpenedArtifactsChanged'),
+    artifacts: Schema.Array(artifactDescriptorSchema),
   }),
   Schema.Struct({
     _tag: Schema.Literal('SessionFaulted'),
@@ -761,6 +788,38 @@ export const rewindGuiSessionOutputSchema = Schema.Struct({
   filesReverted: nonNegativeInteger,
 });
 
+export const artifactProbeMatchSchema = Schema.Struct({
+  candidate: nonEmptyString,
+  artifact: artifactDescriptorSchema,
+});
+
+export const probeGuiArtifactsInputSchema = Schema.Struct({
+  candidates: Schema.Array(Schema.String).check(Schema.isMaxLength(guiArtifactProbeMaxCandidates)),
+});
+
+export const probeGuiArtifactsOutputSchema = Schema.Struct({
+  artifacts: Schema.Array(artifactProbeMatchSchema),
+});
+
+export const readGuiArtifactInputSchema = Schema.Struct({
+  key: nonEmptyString,
+  source: artifactSourceSchema,
+});
+
+export const readGuiArtifactOutputSchema = Schema.Struct({
+  content: Schema.String,
+  format: artifactFormatSchema,
+  byteSize: nonNegativeInteger,
+});
+
+export const openGuiArtifactInputSchema = Schema.Struct({
+  artifact: artifactDescriptorSchema,
+});
+
+export const openGuiArtifactOutputSchema = Schema.Struct({
+  artifacts: Schema.Array(artifactDescriptorSchema),
+});
+
 export type GuiAttachmentMimeType = typeof guiAttachmentMimeTypeSchema.Type;
 export type GuiModifier = typeof guiModifierSchema.Type;
 export type GuiSkill = typeof guiSkillSchema.Type;
@@ -837,3 +896,14 @@ export type PreviewGuiRewindInput = typeof previewGuiRewindInputSchema.Type;
 export type PreviewGuiRewindOutput = typeof previewGuiRewindOutputSchema.Type;
 export type RewindGuiSessionInput = typeof rewindGuiSessionInputSchema.Type;
 export type RewindGuiSessionOutput = typeof rewindGuiSessionOutputSchema.Type;
+export type ArtifactSourceWire = typeof artifactSourceSchema.Type;
+export type ArtifactFormatWire = typeof artifactFormatSchema.Type;
+export type ArtifactUnreadableReason = typeof artifactUnreadableReasonSchema.Type;
+export type ArtifactDescriptorWire = typeof artifactDescriptorSchema.Type;
+export type ArtifactProbeMatchWire = typeof artifactProbeMatchSchema.Type;
+export type ProbeGuiArtifactsInput = typeof probeGuiArtifactsInputSchema.Type;
+export type ProbeGuiArtifactsOutput = typeof probeGuiArtifactsOutputSchema.Type;
+export type ReadGuiArtifactInput = typeof readGuiArtifactInputSchema.Type;
+export type ReadGuiArtifactOutput = typeof readGuiArtifactOutputSchema.Type;
+export type OpenGuiArtifactInput = typeof openGuiArtifactInputSchema.Type;
+export type OpenGuiArtifactOutput = typeof openGuiArtifactOutputSchema.Type;

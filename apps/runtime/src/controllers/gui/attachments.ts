@@ -12,7 +12,7 @@ import {
   type GuiAttachmentMimeType,
 } from '@isagi/shared/contracts';
 
-import type { ResolvedAttachment } from '../../harnesses/index.js';
+import { agentSessionFolder, type ResolvedAttachment } from '../../harnesses/index.js';
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import { hasValidImageMagicBytes } from '../../platform/http/index.js';
 
@@ -39,7 +39,7 @@ export class GuiAttachmentError extends Data.TaggedError('GuiAttachmentError')<{
 }> {}
 
 export function guiAttachmentsDirectory(dataRoot: string, agentSessionId: number): string {
-  return join(dataRoot, 'sessions', 'agent-sessions', String(agentSessionId), 'attachments');
+  return join(agentSessionFolder(dataRoot, agentSessionId).directory, 'attachments');
 }
 
 export function guiAttachmentPreviewUrl(agentSessionId: number, attachmentId: string): string {

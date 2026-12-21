@@ -22,6 +22,7 @@ import type {
 } from '../api/types.js';
 import { agentSessionRouteParamsSchema, composerOptionKeySchema } from '../surfaces/types.js';
 import {
+  artifactUnreadableReasonSchema,
   attachmentRefSchema,
   deleteQueuedPromptOutputSchema,
   guiAttachmentAllowedMediaTypes,
@@ -38,10 +39,16 @@ import {
   listResumableGuiSessionsOutputSchema,
   messageGuiSubagentInputSchema,
   messageGuiSubagentOutputSchema,
+  openGuiArtifactInputSchema,
+  openGuiArtifactOutputSchema,
   openGuiSessionInputSchema,
   openGuiSessionOutputSchema,
   previewGuiRewindInputSchema,
   previewGuiRewindOutputSchema,
+  probeGuiArtifactsInputSchema,
+  probeGuiArtifactsOutputSchema,
+  readGuiArtifactInputSchema,
+  readGuiArtifactOutputSchema,
   resetGuiSessionInputSchema,
   respondGuiInteractionOutputSchema,
   resumeGuiSessionInputSchema,
@@ -218,6 +225,26 @@ export const guiRewindRefusedErrorSchema = Schema.Struct({
   data: Schema.Struct({
     reason: guiRewindRefusalReasonSchema,
   }),
+});
+
+export const artifactNotFoundErrorSchema = Schema.Struct({
+  code: Schema.Literal('artifact_not_found'),
+  status: Schema.Literal(404),
+  ...errorEnvelopeFields,
+});
+
+export const artifactTooLargeErrorSchema = Schema.Struct({
+  code: Schema.Literal('artifact_too_large'),
+  status: Schema.Literal(413),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ maxBytes: Schema.Number }),
+});
+
+export const artifactUnreadableErrorSchema = Schema.Struct({
+  code: Schema.Literal('artifact_unreadable'),
+  status: Schema.Literal(422),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ reason: artifactUnreadableReasonSchema }),
 });
 
 export const openGuiSessionApiErrorSchema = Schema.Union([
@@ -414,6 +441,28 @@ export const getGuiAttachmentApiErrorSchema = Schema.Union([
   attachmentNotFoundErrorSchema,
 ]);
 
+export const probeGuiArtifactsApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+]);
+
+export const readGuiArtifactApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  artifactNotFoundErrorSchema,
+  artifactTooLargeErrorSchema,
+  artifactUnreadableErrorSchema,
+]);
+
+export const openGuiArtifactApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
 export const guiEndpoints = {
   open: {
     id: 'gui.open',
@@ -553,6 +602,33 @@ export const guiEndpoints = {
     output: sendNextQueuedPromptOutputSchema,
     errors: deleteQueuedPromptApiErrorSchema,
   },
+  probeArtifacts: {
+    id: 'gui.artifacts.probe',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/artifacts/probe',
+    params: agentSessionRouteParamsSchema,
+    body: probeGuiArtifactsInputSchema,
+    output: probeGuiArtifactsOutputSchema,
+    errors: probeGuiArtifactsApiErrorSchema,
+  },
+  readArtifact: {
+    id: 'gui.artifacts.read',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/artifacts/read',
+    params: agentSessionRouteParamsSchema,
+    body: readGuiArtifactInputSchema,
+    output: readGuiArtifactOutputSchema,
+    errors: readGuiArtifactApiErrorSchema,
+  },
+  openArtifact: {
+    id: 'gui.artifacts.open',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/artifacts/open',
+    params: agentSessionRouteParamsSchema,
+    body: openGuiArtifactInputSchema,
+    output: openGuiArtifactOutputSchema,
+    errors: openGuiArtifactApiErrorSchema,
+  },
 } as const satisfies {
   readonly open: ApiEndpoint<
     typeof openGuiSessionInputSchema,
@@ -648,6 +724,24 @@ export const guiEndpoints = {
     undefined,
     typeof sendNextQueuedPromptOutputSchema,
     typeof deleteQueuedPromptApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly probeArtifacts: ApiEndpoint<
+    typeof probeGuiArtifactsInputSchema,
+    typeof probeGuiArtifactsOutputSchema,
+    typeof probeGuiArtifactsApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly readArtifact: ApiEndpoint<
+    typeof readGuiArtifactInputSchema,
+    typeof readGuiArtifactOutputSchema,
+    typeof readGuiArtifactApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly openArtifact: ApiEndpoint<
+    typeof openGuiArtifactInputSchema,
+    typeof openGuiArtifactOutputSchema,
+    typeof openGuiArtifactApiErrorSchema,
     typeof agentSessionRouteParamsSchema
   >;
 };

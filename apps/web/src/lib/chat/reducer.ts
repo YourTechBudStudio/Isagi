@@ -12,6 +12,7 @@
  */
 import type {
   ApprovedPlanWire,
+  ArtifactDescriptorWire,
   BackgroundTaskBreakdownWire,
   HarnessCapabilitiesWire,
   InteractionKindWire,
@@ -83,6 +84,7 @@ export interface ChatSession {
   readonly thinkingStartedAt: number | null;
   readonly threadThinkingStartedAt: Readonly<Record<string, number>>;
   readonly approvedPlan: ApprovedPlanWire | null;
+  readonly openedArtifacts: readonly ArtifactDescriptorWire[];
 }
 
 /** An in-flight tool call whose arguments are still streaming in before execution begins. */
@@ -213,6 +215,7 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     thinkingStartedAt: snapshot.thinkingStartedAt,
     threadThinkingStartedAt: snapshot.threadThinkingStartedAt ?? {},
     approvedPlan: snapshot.approvedPlan,
+    openedArtifacts: snapshot.openedArtifacts ?? [],
   };
 }
 
@@ -500,6 +503,8 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
       }));
     case 'QueuedPromptsChanged':
       return withSession({ queuedPrompts: event.queuedPrompts });
+    case 'OpenedArtifactsChanged':
+      return withSession({ openedArtifacts: event.artifacts });
     case 'SessionFaulted':
       // The stream ends here; the lifecycle shows the faulted screen. The session is kept as it
       // was so the screen can still read its capabilities and the transcript returns intact.
