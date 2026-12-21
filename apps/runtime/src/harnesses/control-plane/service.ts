@@ -6,18 +6,15 @@ import {
   type ControlPlaneSnapshot,
   type DocsReconciliationResult,
   type EditorProvisioningState,
+  type HarnessInterface,
   type HarnessLaunchBlockReason,
-  type HarnessPolicy,
 } from '@isagi/shared/contracts';
 
 import { EditorProvisioning } from '../../editor/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
 import {
   RuntimeConfig,
-  RuntimeConfigConflict,
-  RuntimeConfigError,
-  RuntimeHarnessConfigInvalid,
-  type RuntimeHarnessPolicy,
+  type RuntimeHarnessInterfaces,
   type RuntimeHarnessPolicyState,
 } from '../../runtime-config/index.js';
 import { displayNameForHarness } from '../display.js';
@@ -47,6 +44,18 @@ export class HarnessLaunchBlocked extends Data.TaggedError('HarnessLaunchBlocked
 export class ControlPlaneNotReady extends Data.TaggedError('ControlPlaneNotReady')<{
   readonly reason: 'inventory_unavailable';
 }> {}
+
+export function resolveOnboardingInterfaces(
+  experience: HarnessInterface,
+  supportsSdk: (harness: AgentHarness) => boolean = hasSdkDriver,
+): RuntimeHarnessInterfaces {
+  return Object.fromEntries(
+    agentHarnesses.map((harness) => [
+      harness,
+      experience === 'gui' && supportsSdk(harness) ? 'gui' : 'terminal',
+    ]),
+  ) as RuntimeHarnessInterfaces;
+}
 interface ReconciliationState {
   readonly desiredFingerprint: string | null;
   readonly runningFingerprint: string | null;
@@ -132,7 +141,7 @@ const make = Effect.gen(function* () {
       return snapshotOf(current.harnesses, cached, rec, editor);
     }).pipe(Effect.withSpan('HarnessControlPlane.snapshot')),
     refreshInventory: refresh.pipe(Effect.withSpan('HarnessControlPlane.refreshInventory')),
-    acceptPolicy: Effect.fn('HarnessControlPlane.acceptPolicy')(function* (input) {
+    ensureInventoryReady: Effect.gen(function* () {
       // Prove reconciliation can run before committing: ensure inventory is
       // Ready, refreshing once if it is still pending. If it cannot become
       // Ready, fail BEFORE any config write so policy and revision stay
@@ -145,33 +154,31 @@ const make = Effect.gen(function* () {
       }
       if (cached._tag === 'Pending')
         return yield* Effect.fail(new ControlPlaneNotReady({ reason: 'inventory_unavailable' }));
-
-      const accepted = yield* config.acceptHarnessPolicy({
-        expectedPolicyRevision: input.expectedPolicyRevision,
-        policy: input.policy as RuntimeHarnessPolicy,
-      });
-      // `RuntimeConfig.acceptHarnessPolicy` already publishes `harness_policy_changed` when the
-      // revision changes; avoid a duplicate unconditional publish here.
-      // Inventory is Ready and the committed policy is valid, so reconciliation
-      // always yields a result. A null here would be a defect, never a
-      // post-commit ControlPlaneNotReady that could strand the caller's
-      // revision.
-      const result = yield* reconcileCurrent(false);
-      if (!result)
-        return yield* Effect.die(
-          new Error(
-            'Docs reconciliation produced no result after committing a valid policy with ready inventory.',
-          ),
-        );
-      return {
-        acceptedPolicyRevision: accepted.harnesses.revision,
-        reconciledPolicyRevision: result.policyRevision,
-        inventoryGeneration: result.inventoryGeneration,
-        disposition:
-          accepted.harnesses.revision === result.policyRevision ? 'applied' : 'superseded',
-        reconciliation: result,
-      };
-    }),
+    }).pipe(Effect.withSpan('HarnessControlPlane.ensureInventoryReady')),
+    reconcileDocsForConfigChange: Effect.fn('HarnessControlPlane.reconcileDocsForConfigChange')(
+      function* (acceptedPolicyRevision: string) {
+        // Inventory is Ready and the committed policy is valid, so reconciliation
+        // always yields a result. A null here would be a defect, never a
+        // post-commit ControlPlaneNotReady that could strand the caller's
+        // revision.
+        const result = yield* reconcileCurrent(false);
+        if (!result)
+          return yield* Effect.die(
+            new Error(
+              'Docs reconciliation produced no result after committing a valid policy with ready inventory.',
+            ),
+          );
+        return {
+          reconciledPolicyRevision: result.policyRevision,
+          inventoryGeneration: result.inventoryGeneration,
+          disposition:
+            acceptedPolicyRevision === result.policyRevision
+              ? ('applied' as const)
+              : ('superseded' as const),
+          reconciliation: result,
+        };
+      },
+    ),
     assertCanCreateProcess: Effect.fn('HarnessControlPlane.assertCanCreateProcess')(
       function* (harness) {
         const current = yield* config.get;
@@ -196,22 +203,13 @@ export class HarnessControlPlane extends Context.Service<
     readonly start: Effect.Effect<void>;
     readonly snapshot: Effect.Effect<ControlPlaneSnapshot>;
     readonly refreshInventory: Effect.Effect<{ readonly generation: number }>;
-    readonly acceptPolicy: (input: {
-      readonly expectedPolicyRevision: string;
-      readonly policy: HarnessPolicy;
-    }) => Effect.Effect<
-      {
-        readonly acceptedPolicyRevision: string;
-        readonly reconciledPolicyRevision: string;
-        readonly inventoryGeneration: number;
-        readonly disposition: 'applied' | 'superseded';
-        readonly reconciliation: DocsReconciliationResult;
-      },
-      | RuntimeConfigError
-      | RuntimeConfigConflict
-      | RuntimeHarnessConfigInvalid
-      | ControlPlaneNotReady
-    >;
+    readonly ensureInventoryReady: Effect.Effect<void, ControlPlaneNotReady>;
+    readonly reconcileDocsForConfigChange: (acceptedPolicyRevision: string) => Effect.Effect<{
+      readonly reconciledPolicyRevision: string;
+      readonly inventoryGeneration: number;
+      readonly disposition: 'applied' | 'superseded';
+      readonly reconciliation: DocsReconciliationResult;
+    }>;
     readonly assertCanCreateProcess: (
       harness: AgentHarness,
     ) => Effect.Effect<void, HarnessLaunchBlocked>;

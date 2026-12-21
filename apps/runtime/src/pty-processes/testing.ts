@@ -65,7 +65,7 @@ export function ptyTestRuntimeConfigService(
 ): RuntimeConfig['Service'] {
   return {
     get: Effect.succeed({ ...defaultRuntimeConfig, appearance: { theme } }),
-    acceptHarnessPolicy: () => Effect.die('PTY service tests change no config'),
+    patchConfig: () => Effect.die('PTY service tests change no config'),
     updateHarnessInterface: () => Effect.die('PTY service tests change no config'),
     updateClientSettings: () => Effect.die('PTY service tests change no config'),
   };

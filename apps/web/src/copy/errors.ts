@@ -81,6 +81,19 @@ function byReason<Reason extends string>(
 // Keyed by API error `code`. `byReason` refines on `data.reason` where the reason
 // changes what the user should do; otherwise `summary` carries the whole message.
 const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
+  // `PATCH /api/v1/config`, the one config write path (onboarding's Launch).
+  harness_policy_conflict: {
+    summary: 'Your harness configuration changed before this save could apply. Try again.',
+  },
+  harness_config_invalid: {
+    summary: 'Your harness configuration in config.yaml is invalid and was left untouched.',
+  },
+  control_plane_not_ready: {
+    summary: 'Isagi is still checking your environment. Try again in a moment.',
+  },
+  config_patch_invalid: {
+    summary: 'The runtime refused this config change, so nothing was saved.',
+  },
   // Reachable when a client calls the runtime at an address its Host guard refuses, such as a browser opening the
   // runtime at an unlisted non-loopback name. The generic line would hide the fix.
   api_host_not_allowed: {

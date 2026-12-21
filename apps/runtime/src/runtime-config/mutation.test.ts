@@ -11,7 +11,12 @@ import { InternalEvents } from '../platform/events/index.js';
 import { DataDirectory, type IsagiDataDirectory } from '../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../platform/persistence/testing.js';
 import { disabledHarnessPolicy } from './policy.js';
-import { RuntimeConfig, RuntimeConfigConflict, RuntimeConfigError } from './service.js';
+import {
+  RuntimeConfig,
+  RuntimeConfigConflict,
+  RuntimeConfigError,
+  RuntimeHarnessConfigInvalid,
+} from './service.js';
 function paths(root: string): IsagiDataDirectory {
   return makeTestDataDirectory(root).paths;
 }
@@ -40,10 +45,11 @@ test('policy mutation preserves comments and unrelated fields while updating liv
             ...disabledHarnessPolicy,
             codex: { enabled: true, installIsagiDocs: true },
           };
-          const accepted = yield* service.acceptHarnessPolicy({
+          const { next: accepted, changedSections } = yield* service.patchConfig({
             expectedPolicyRevision: before.harnesses.revision,
-            policy: next,
+            harnesses: next,
           });
+          assert.deepEqual([...changedSections], ['harnesses']);
           assert.deepEqual(accepted.harnesses.policy.codex, next.codex);
           assert.deepEqual((yield* service.get).harnesses.policy.codex, next.codex);
           assert.deepEqual(accepted.workflows.additionalDirectories, [
@@ -85,9 +91,9 @@ test('policy mutation rejects malformed workflow config without writing or chang
           const malformed = 'workflows:\n  additionalDirectories:\n    - relative/path\n';
           yield* Effect.sync(() => writeFileSync(path, malformed, 'utf8'));
           const result = yield* service
-            .acceptHarnessPolicy({
+            .patchConfig({
               expectedPolicyRevision: before.harnesses.revision,
-              policy: disabledHarnessPolicy,
+              harnesses: disabledHarnessPolicy,
             })
             .pipe(Effect.result);
           assert.ok(Result.isFailure(result));
@@ -113,20 +119,20 @@ test('policy mutation maps a malformed source-race reread to RuntimeConfigError'
           const before = yield* service.get;
           const malformed = 'workflows:\n  additionalDirectories:\n    - relative/path\n';
           let changed = false;
-          const racingPolicy = new Proxy(disabledHarnessPolicy, {
-            ownKeys(target) {
-              if (!changed) {
+          const racingHarnesses = new Proxy(disabledHarnessPolicy, {
+            get(target, prop, receiver) {
+              if (!changed && prop === 'antigravity') {
                 changed = true;
                 writeFileSync(path, malformed, 'utf8');
               }
-              return Reflect.ownKeys(target);
+              return Reflect.get(target, prop, receiver);
             },
           });
 
           const result = yield* service
-            .acceptHarnessPolicy({
+            .patchConfig({
               expectedPolicyRevision: before.harnesses.revision,
-              policy: racingPolicy,
+              harnesses: racingHarnesses,
             })
             .pipe(Effect.result);
 
@@ -149,7 +155,7 @@ test('policy mutation rejects a stale semantic revision without rewriting', asyn
         Effect.gen(function* () {
           const service = yield* program(root);
           const result = yield* service
-            .acceptHarnessPolicy({ expectedPolicyRevision: 'stale', policy: disabledHarnessPolicy })
+            .patchConfig({ expectedPolicyRevision: 'stale', harnesses: disabledHarnessPolicy })
             .pipe(Effect.result);
           assert.equal(Result.isFailure(result), true);
           if (Result.isFailure(result))
@@ -177,9 +183,9 @@ test('policy mutation succeeds and preserves an invalid fluidcast section', asyn
             ...disabledHarnessPolicy,
             claude: { enabled: true, installIsagiDocs: false },
           };
-          const accepted = yield* service.acceptHarnessPolicy({
+          const { next: accepted } = yield* service.patchConfig({
             expectedPolicyRevision: before.harnesses.revision,
-            policy: next,
+            harnesses: next,
           });
           assert.deepEqual(accepted.harnesses.policy.claude, next.claude);
           assert.equal(accepted.fluidcast.status, 'invalid');
@@ -275,7 +281,7 @@ test('setYamlPath handles empty/null intermediates, migrates comments, and refus
   }
 });
 
-test('non-fatal invalid interface and options fall back without disabling harnesses, and acceptHarnessPolicy preserves them', async () => {
+test('non-fatal invalid interface and options fall back without disabling harnesses, and patchConfig preserves them', async () => {
   const root = mkdtempSync(join(tmpdir(), 'isagi-config-nonfatal-'));
   const path = join(root, 'config.yaml');
   try {
@@ -297,9 +303,9 @@ test('non-fatal invalid interface and options fall back without disabling harnes
           assert.deepEqual(before.harnesses.options.codex, { approvalMode: 'auto' });
           assert.deepEqual(before.harnesses.options.opencode, { agent: 'build' });
 
-          const accepted = yield* service.acceptHarnessPolicy({
+          const { next: accepted } = yield* service.patchConfig({
             expectedPolicyRevision: before.harnesses.revision,
-            policy: {
+            harnesses: {
               ...before.harnesses.policy,
               codex: { enabled: true, installIsagiDocs: true },
             },
@@ -312,6 +318,103 @@ test('non-fatal invalid interface and options fall back without disabling harnes
     const yamlText = readFileSync(path, 'utf8');
     assert.match(yamlText, /interface: gui/);
     assert.match(yamlText, /approvalMode: auto/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('patchConfig writes theme, chat, and harnesses atomically, strips legacy onboardingComplete, normalizes disabled docs, and suppresses watcher echo', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'isagi-config-patch-atomic-'));
+  const path = join(root, 'config.yaml');
+  try {
+    writeFileSync(
+      path,
+      `# top comment\nonboardingComplete: true\nharnesses:\n  claude:\n    enabled: true\n    installIsagiDocs: true\n    options:\n      approvalMode: ask\n`,
+      'utf8',
+    );
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* InternalEvents;
+          const service = yield* RuntimeConfig;
+          const received = yield* Ref.make<number>(0);
+          const stream = yield* events.subscribe([
+            'client_settings_changed',
+            'harness_policy_changed',
+          ]);
+          yield* stream.pipe(
+            Stream.runForEach(() => Ref.update(received, (n) => n + 1)),
+            Effect.forkScoped,
+          );
+          yield* Effect.sleep('50 millis');
+
+          const before = yield* service.get;
+          assert.equal(before.harnesses.onboardingComplete, false);
+
+          const { prior, next, changedSections } = yield* service.patchConfig({
+            expectedPolicyRevision: before.harnesses.revision,
+            appearance: { theme: 'dark' },
+            chat: { verbosity: 'high' },
+            harnesses: {
+              claude: { enabled: false, installIsagiDocs: true, interface: 'gui' },
+              codex: { enabled: true, installIsagiDocs: true, interface: 'gui' },
+            },
+          });
+          assert.equal(prior.appearance.theme, 'light');
+          assert.equal(next.appearance.theme, 'dark');
+          assert.equal(next.chat.verbosity, 'high');
+          assert.equal(next.harnesses.onboardingComplete, true);
+          assert.deepEqual(next.harnesses.policy.claude, {
+            enabled: false,
+            installIsagiDocs: false,
+          });
+          assert.deepEqual(next.harnesses.policy.codex, {
+            enabled: true,
+            installIsagiDocs: true,
+          });
+          assert.equal(next.harnesses.interfaces.codex, 'gui');
+          assert.deepEqual(next.harnesses.options.claude, { approvalMode: 'ask' });
+          assert.deepEqual([...changedSections].sort(), ['appearance', 'chat', 'harnesses']);
+
+          // Wait past watcher debounce window: lastDigest suppresses watcher echo, so zero events fire
+          yield* Effect.sleep('150 millis');
+          assert.equal(yield* Ref.get(received), 0);
+        }).pipe(
+          Effect.provide(RuntimeConfig.layerNoDeps.pipe(Layer.provideMerge(InternalEvents.layer))),
+          Effect.provideService(DataDirectory, { paths: paths(root) }),
+        ),
+      ),
+    );
+    const yamlText = readFileSync(path, 'utf8');
+    assert.match(yamlText, /# top comment/);
+    assert.equal(yamlText.includes('onboardingComplete'), false);
+    assert.match(yamlText, /approvalMode: ask/);
+    assert.match(yamlText, /theme: dark/);
+    assert.match(yamlText, /verbosity: high/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('patchConfig rejects invalid harnesses config on disk with RuntimeHarnessConfigInvalid', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'isagi-config-patch-invalid-harnesses-'));
+  const path = join(root, 'config.yaml');
+  try {
+    writeFileSync(path, 'harnesses:\n  claude:\n    enabled: "yes"\n', 'utf8');
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* program(root);
+          const result = yield* service
+            .patchConfig({
+              harnesses: { claude: { enabled: true, interface: 'gui' } },
+            })
+            .pipe(Effect.result);
+          assert.ok(Result.isFailure(result));
+          assert.ok(result.failure instanceof RuntimeHarnessConfigInvalid);
+        }),
+      ),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -364,7 +467,7 @@ test('scoped file watcher reloads live-safe keys, ignores restart-only keys, and
           assert.equal(afterBroken.appearance.theme, 'dark');
           assert.equal(afterBroken.chat.verbosity, 'high');
         }).pipe(
-          Effect.provide(RuntimeConfig.layer),
+          Effect.provide(RuntimeConfig.layerNoDeps.pipe(Layer.provideMerge(InternalEvents.layer))),
           Effect.provideService(DataDirectory, { paths: paths(root) }),
         ),
       ),

@@ -1,4 +1,8 @@
-import type { DocsReconciliationAction, DocsReconciliationReason } from '@isagi/shared/contracts';
+import type {
+  DocsReconciliationAction,
+  DocsReconciliationReason,
+  HarnessControlPlaneEntry,
+} from '@isagi/shared/contracts';
 
 // User-facing prose for the startup gate: the boot surface's status lines, the
 // blocker states, and harness onboarding. Voice stays plain and dry; the light
@@ -59,46 +63,92 @@ export const startupCopy = {
   },
 } as const;
 
-// Onboarding renders as "the boot manifest": mono config-file lines under the
-// boot mark and track. Manifest-land strings (docs label, comments, stamps,
-// notes) stay lowercase like the config they represent; titles, bodies, and
-// buttons keep sentence case. Comment strings render behind a leading `#` added
-// by the component. Onboarding is a humour-allowed surface, so the docs
-// comments get one dry aside; buttons and results stay serious.
+// The three onboarding steps (01 Experience → 02 Harnesses → 03 Skills). Onboarding
+// is a humour-allowed surface, so headings and asides get a dry line; buttons,
+// errors and the results panel stay serious. Inline `code` spans are split into
+// prefix/code/suffix so the component owns the markup and this file owns the words.
 export const onboardingCopy = {
-  title: 'Choose your coding agents.',
-  body: 'Isagi launches agents through these harnesses. Turn on the ones you want — you can change this later.',
-  detected: 'detected',
-  notDetected: 'not detected',
-  // The runtime knows the harness but this version of Isagi does not ship it.
-  unavailable: 'not in this version',
-  keyboardWhisper: '// ↑↓ move · space toggles · enter saves',
-  docs: {
-    label: 'install isagi-docs skill',
-    comments: [
-      'teaches your agents to configure isagi and author workflows.',
-      'loads itself only for isagi-specific work.',
-    ],
+  steps: {
+    navLabel: 'Onboarding steps',
+    experience: (experience: 'gui' | 'terminal') =>
+      `01 Experience · ${experience === 'gui' ? 'Chat UI' : 'TUI'}`,
+    harnesses: (count: number) => `02 Harnesses · ${count}`,
+    skills: (count: number) => `03 Skills · ${count}`,
+    back: '← Back',
   },
-  save: 'Save and continue',
-  saving: 'Setting things up…',
-  emptyNote: 'no agents selected — you can open the workspace and turn some on later.',
+  experience: {
+    title: 'Pick your workspace.',
+    subtitlePrefix: 'Flip any pane anytime — or override per harness in ',
+    subtitleCode: 'config.yaml',
+    subtitleSuffix: '.',
+    themeGroupLabel: 'Color theme',
+    light: 'Light',
+    dark: 'Dark',
+    chatTitle: 'Isagi Chat UI',
+    chatSubtitle: 'Unified experience · Integrated artifacts',
+    tuiTitle: 'Native TUI',
+    tuiSubtitle: 'Native terminal · Attention states & workflows',
+    recommended: 'Recommended',
+    factoryNotePrefix: "Don't worry — your ",
+    factoryNoteEmphasis: 'workflows & agent factories',
+    factoryNoteSuffix: ' run just fine in either.',
+    continueChat: 'Continue with Chat UI →',
+    continueTui: 'Continue with Native TUI →',
+    whisper: 'Drag divider or press ← / → · Enter to continue',
+  },
+  harnesses: {
+    title: "Who's in the room?",
+    subtitleChat: "Detected on your machine — wired directly over each harness's SDK.",
+    subtitleTui: 'Detected on your machine — launched in their native terminal UI.',
+    rescan: 'Rescan',
+    rescanTitle: 'Scan this machine again for newly installed harnesses',
+    rescanning: 'Scanning…',
+    rescanFoundOne: (name: string) => `Found ${name}`,
+    rescanFoundMany: (count: number) => `Found ${count} new`,
+    rescanUpToDate: 'Up to date',
+    availability: {
+      available: 'detected',
+      missing: 'not installed',
+      incompatible: 'incompatible',
+      probe_failed: 'check failed',
+      unavailable: 'not in this version',
+      pending: 'checking…',
+    } satisfies Record<HarnessControlPlaneEntry['availability'], string>,
+    terminalOnly: 'terminal only',
+    emptyHint: 'Pick at least one harness to continue.',
+    continue: (count: number) => `Continue (${count} selected) →`,
+    whisper: (count: number) =>
+      count > 1 ? `1–${Math.min(count, 9)} toggle · Enter to continue` : 'Enter to continue',
+  },
+  skills: {
+    title: 'Teach them Isagi.',
+    subtitle: 'Installed globally for your enabled harnesses.',
+    docsName: 'isagi-docs',
+    docsDescPrefix: 'Operate worktrees, panes, workflows & factories via the ',
+    docsDescCode: 'isagi',
+    docsDescSuffix: ' CLI.',
+    moreSoon: 'More built-in & community skills coming soon.',
+    launch: 'Launch Isagi →',
+    saving: 'Launching…',
+    whisper: 'Space toggle · Enter to launch',
+  },
   // Results are a failure-only surface: a fully successful save continues the
   // boot straight into the workspace, so there is no success title.
   results: {
     partialTitle: 'Setup finished with issues.',
     failedTitle: "Setup couldn't finish.",
     body: 'What happened for each agent:',
-    continue: 'Open workspace',
+    continue: 'Open workspace →',
     retry: 'Retry',
     retrying: 'Retrying…',
-    superseded: 'your configuration changed while this was saving — showing the current result.',
+    superseded: 'Your configuration changed while this was saving — showing the current result.',
+    hint: 'Retry, or open the workspace and fix it later.',
   },
 } as const;
 
 // Per-harness Docs reconciliation outcome, keyed by the runtime's action and, for
-// the non-success cases, its reason. Actions are manifest stamps (lowercase);
-// reasons render as `#` comments under their line.
+// the non-success cases, its reason. Actions are lowercase stamps; reasons render
+// as muted text under their row.
 export const docsResultCopy = {
   action: {
     installed: 'installed',

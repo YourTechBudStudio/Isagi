@@ -2,6 +2,7 @@ import { agentSessionsEndpoints } from './agent-sessions/api.js';
 import { authEndpoints } from './auth/api.js';
 import { clientSettingsEndpoints } from './client-settings/api.js';
 import { commandsEndpoints } from './commands/api.js';
+import { configEndpoints } from './config/api.js';
 import { controlPlaneEndpoints } from './control-plane/api.js';
 import { editorEndpoints } from './editor/api.js';
 import { guiEndpoints } from './gui/api.js';
@@ -24,6 +25,7 @@ export interface ApiEndpoints {
   readonly auth: typeof authEndpoints;
   readonly commands: typeof commandsEndpoints;
   readonly clientSettings: typeof clientSettingsEndpoints;
+  readonly config: typeof configEndpoints;
   readonly controlPlane: typeof controlPlaneEndpoints;
   readonly editor: typeof editorEndpoints;
   readonly gui: typeof guiEndpoints;
@@ -43,6 +45,7 @@ export const apiEndpoints: ApiEndpoints = {
   auth: authEndpoints,
   commands: commandsEndpoints,
   clientSettings: clientSettingsEndpoints,
+  config: configEndpoints,
   controlPlane: controlPlaneEndpoints,
   editor: editorEndpoints,
   gui: guiEndpoints,
@@ -220,6 +223,25 @@ export type {
 
 export * from './gui/index.js';
 export * from './quotas/index.js';
+
+export {
+  configEndpoints,
+  configPatchInvalidErrorSchema,
+  patchConfigErrorSchema,
+} from './config/api.js';
+export type { ConfigPatchInvalidError, PatchConfigError } from './config/api.js';
+export {
+  patchConfigHarnessEntrySchema,
+  patchConfigHarnessesSchema,
+  patchConfigInputSchema,
+  patchConfigOutputSchema,
+} from './config/types.js';
+export type {
+  PatchConfigHarnessEntry,
+  PatchConfigHarnesses,
+  PatchConfigInput,
+  PatchConfigOutput,
+} from './config/types.js';
 
 export { controlPlaneEndpoints, controlPlaneErrorSchema } from './control-plane/api.js';
 export * from './control-plane/types.js';

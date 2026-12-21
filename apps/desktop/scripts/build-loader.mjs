@@ -1,6 +1,7 @@
-// Builds the desktop loader into `dist-electron/loader/`: the HTML, CSS and script from `src/loader/`, the colour and
-// type tokens generated from the web's `apps/web/src/styles.css` (the one source of the palette), the fonts the
-// loader paints with, and `window-backgrounds.json`, the canvas colour per theme the main process gives the window.
+// Builds the desktop loader into `dist-electron/loader/`: the HTML, CSS and script from `src/loader/`, `logo-mark.png`
+// from `apps/web/src/assets/`, the colour and type tokens generated from the web's `apps/web/src/styles.css` (the one
+// source of the palette), the fonts the loader paints with, and `window-backgrounds.json`, the canvas colour per theme
+// the main process gives the window.
 // Run after `vite build`, which empties `dist-electron`. Imports `@isagi/shared/css-tokens` (TypeScript), so it runs
 // under `tsx`.
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -53,6 +54,7 @@ function build() {
   for (const file of ['loader.html', 'loader.css', 'loader.js']) {
     cpSync(resolve(source, file), resolve(output, file));
   }
+  cpSync(resolve(webRoot, 'src/assets/logo-mark.png'), resolve(output, 'logo-mark.png'));
   writeFileSync(resolve(output, 'tokens.css'), tokensCss);
   writeFileSync(
     resolve(output, 'window-backgrounds.json'),

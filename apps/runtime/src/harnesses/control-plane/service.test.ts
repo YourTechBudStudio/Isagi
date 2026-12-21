@@ -31,7 +31,12 @@ import { harnessPolicyRevision } from '../../runtime-config/testing.js';
 import { HostInventory } from '../inventory/service.js';
 import type { ExecutableProbeResult, HostInventoryState } from '../inventory/types.js';
 import { harnessLaunchDecision } from './launch-decision.js';
-import { ControlPlaneNotReady, HarnessControlPlane, HarnessLaunchBlocked } from './service.js';
+import {
+  ControlPlaneNotReady,
+  HarnessControlPlane,
+  HarnessLaunchBlocked,
+  resolveOnboardingInterfaces,
+} from './service.js';
 
 const available = { _tag: 'Available', command: 'agent', version: '1.0.0' } as const;
 const missing = { _tag: 'Missing', command: 'agent' } as const;
@@ -152,7 +157,7 @@ test('start does not complete until initial host inventory is ready', async () =
             fluidcast: { status: 'disabled' },
             server: { allowedHosts: [], auth: { enabled: false } },
           }),
-          acceptHarnessPolicy: () => Effect.die('policy mutation is not used'),
+          patchConfig: () => Effect.die('policy mutation is not used'),
           updateHarnessInterface: () => Effect.die('interface mutation is not used'),
           updateClientSettings: () => Effect.die('client settings mutation is not used'),
         } satisfies RuntimeConfig['Service']),
@@ -339,8 +344,7 @@ test('the snapshot carries the provisioning state verbatim, whatever it is', asy
   }
 });
 
-test('acceptPolicy rejects with control_plane_not_ready before committing when inventory stays pending', async () => {
-  let committed = false;
+test('ensureInventoryReady rejects with control_plane_not_ready when inventory stays pending', async () => {
   const config: RuntimeConfig['Service'] = {
     get: Effect.succeed({
       pty: { backend: 'node-pty' },
@@ -352,10 +356,7 @@ test('acceptPolicy rejects with control_plane_not_ready before committing when i
       fluidcast: { status: 'disabled' },
       server: { allowedHosts: [], auth: { enabled: false } },
     }),
-    acceptHarnessPolicy: () => {
-      committed = true;
-      return Effect.die('policy must not be committed when inventory is unavailable');
-    },
+    patchConfig: () => Effect.die('policy must not be committed when inventory is unavailable'),
     updateHarnessInterface: () => Effect.die('interface mutation is not used'),
     updateClientSettings: () => Effect.die('client settings mutation is not used'),
   };
@@ -379,17 +380,30 @@ test('acceptPolicy rejects with control_plane_not_ready before committing when i
     Effect.scoped(
       Effect.gen(function* () {
         const service = yield* HarnessControlPlane;
-        return yield* service
-          .acceptPolicy({
-            expectedPolicyRevision: harnessPolicyRevision('missing', disabledPolicy),
-            policy: disabledPolicy,
-          })
-          .pipe(Effect.result);
+        return yield* service.ensureInventoryReady.pipe(Effect.result);
       }).pipe(Effect.provide(layer)),
     ),
   );
   assert.ok(result._tag === 'Failure' && result.failure instanceof ControlPlaneNotReady);
-  assert.equal(committed, false);
+});
+
+test('resolveOnboardingInterfaces falls back to terminal for harnesses without an SDK driver', () => {
+  const guiResolved = resolveOnboardingInterfaces('gui', (harness) => harness !== 'pi');
+  assert.deepEqual(guiResolved, {
+    antigravity: 'gui',
+    claude: 'gui',
+    codex: 'gui',
+    opencode: 'gui',
+    pi: 'terminal',
+  });
+  const terminalResolved = resolveOnboardingInterfaces('terminal', () => true);
+  assert.deepEqual(terminalResolved, {
+    antigravity: 'terminal',
+    claude: 'terminal',
+    codex: 'terminal',
+    opencode: 'terminal',
+    pi: 'terminal',
+  });
 });
 
 test('the zero-argument members run under spans named for them', async () => {
@@ -455,7 +469,7 @@ function controlPlaneLayer(
       fluidcast: { status: 'disabled' },
       server: { allowedHosts: [], auth: { enabled: false } },
     }),
-    acceptHarnessPolicy: () => Effect.die('policy mutation is not used'),
+    patchConfig: () => Effect.die('policy mutation is not used'),
     updateHarnessInterface: () => Effect.die('interface mutation is not used'),
     updateClientSettings: () => Effect.die('client settings mutation is not used'),
   };

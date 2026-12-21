@@ -57,7 +57,6 @@ test('every editor reason has a sentence, and none is left to a fallback', () =>
   for (const reason of PROVISIONING_REASONS) {
     assert.ok(editorProvisioningCopy.failure.title[reason].length > 0, reason);
     assert.ok(editorProvisioningCopy.failure.body[reason].length > 0, reason);
-    assert.ok(editorProvisioningCopy.failure.manifest[reason].length > 0, reason);
   }
 });
 

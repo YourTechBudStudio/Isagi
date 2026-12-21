@@ -13,12 +13,12 @@ import {
   commandLogStreamWebSocketEndpoint,
   terminalSessionPtyWebSocketEndpoint,
   runtimeEventsWebSocketEndpoint,
-  type AcceptHarnessPolicyInput,
   type AuthLoginInput,
   type AuthSessionOutput,
   type SetAgentSessionInteractionModeInput,
   type SetAgentSessionInteractionModeOutput,
-  type AcceptHarnessPolicyOutput,
+  type PatchConfigInput,
+  type PatchConfigOutput,
   type ControlPlaneSnapshot,
   type EditorDiagnosticsOutput,
   type EnsureEditorRuntimeInput,
@@ -517,12 +517,9 @@ export interface RuntimeApiShape {
     RefreshInventoryOutput,
     RuntimeCallError<typeof apiEndpoints.controlPlane.refreshInventory>
   >;
-  readonly acceptHarnessPolicy: (
-    input: AcceptHarnessPolicyInput,
-  ) => Effect.Effect<
-    AcceptHarnessPolicyOutput,
-    RuntimeCallError<typeof apiEndpoints.controlPlane.acceptPolicy>
-  >;
+  readonly patchConfig: (
+    input: PatchConfigInput,
+  ) => Effect.Effect<PatchConfigOutput, RuntimeCallError<typeof apiEndpoints.config.patch>>;
   readonly openEditor: (
     worktreeId: number,
     input: OpenEditorInput,
@@ -867,7 +864,7 @@ export function makeRuntimeApi(
     startWorkflow: (input) => request(apiEndpoints.workflows.start, input),
     getControlPlane: () => request(apiEndpoints.controlPlane.get),
     refreshInventory: () => request(apiEndpoints.controlPlane.refreshInventory),
-    acceptHarnessPolicy: (input) => request(apiEndpoints.controlPlane.acceptPolicy, input),
+    patchConfig: (input) => request(apiEndpoints.config.patch, input),
     openEditor: (worktreeId, input) => request(apiEndpoints.editor.open, { worktreeId }, input),
     ensureEditorRuntime: (editorContextId, input) =>
       request(apiEndpoints.editor.ensureRuntime, { editorContextId }, input),

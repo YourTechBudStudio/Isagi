@@ -143,11 +143,6 @@ Avoid committing global docs to low-level schema details before the product prov
 
 ## Harness policy
 
-The runtime owns supported-harness discovery, availability, launch enforcement, and global Docs
-reconciliation. Policy records user intent independently from current executable availability. A
-missing `harnesses` section means onboarding is incomplete; a present empty section is a completed
-policy with no enabled harnesses. Missing entries and booleans default to false.
+The runtime owns supported-harness discovery, availability, launch enforcement, and global Docs reconciliation. Policy records user intent independently from current executable availability. Onboarding is derived from required global config fields rather than a stored boolean: it is complete only when `appearance.theme` is explicitly set to a valid theme and `harnesses` is valid with at least one harness entry carrying an explicit valid `interface` and every enabled harness carrying an explicit valid `interface` (an empty `harnesses` section does not complete onboarding, and any stray `onboardingComplete` key is ignored and stripped on save). Missing entries and booleans default to false.
 
-Policy gates creation of a new harness process, including restoration that needs to spawn. It does
-not block attachment to an already-running PTY or read-only observation. Enabling Docs lets Isagi
-replace the reserved native `isagi-docs` target. Disabling it does not uninstall prior content.
+Policy gates creation of a new harness process, including restoration that needs to spawn. It does not block attachment to an already-running PTY or read-only observation. Enabling Docs lets Isagi replace the reserved native `isagi-docs` target. Disabling it does not uninstall prior content.

@@ -1,7 +1,7 @@
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 
-import type { EditorProvisioningState } from '@isagi/shared/contracts';
+import type { EditorProvisioningState, HarnessInterface } from '@isagi/shared/contracts';
 
 import { Button } from '../../components/Button.js';
 import { editorProvisioningCopy, startupCopy } from '../../copy/index.js';
@@ -10,12 +10,15 @@ import { surfaceTransition, uiTransition } from '../../lib/motion.js';
 import { EditorProvisioningNotice } from './EditorProvisioningNotice.js';
 
 // The startup gate is one continuous boot surface, not a family of screens: the
-// mark, a progress track, and one line of status share a single centered column,
-// and state changes morph that column in place. The track is a determinate boot
-// narrative — fill *position* says which boot beat we're in (reach the runtime →
-// probe the environment → first-run setup → open), fill *color* says how it's
-// going: blue→violet running, amber blocked on the user, red only for the
-// runtime itself being gone.
+// mark, a progress track, and one line of status share a single column, and state
+// changes morph that column in place. It has three layouts on one DOM tree:
+// `loading` (centered, matching the desktop loader), `setup` (the onboarding steps
+// beneath a top-anchored header) and `centered` (a blocker's detail under a compact
+// mark). The track is a determinate boot narrative — fill *position* says which
+// boot beat we're in (reach the runtime → probe the environment → first-run setup
+// → open), fill *color* says how it's going: blue→violet running, amber blocked on
+// the user, red only for the runtime itself being gone. Geometry and the morph live
+// in `onboarding.css`.
 
 /** Where a sign-in attempt stands; `SignInForm` owns it and the surface reads the track from it. */
 export type SignInPhase = 'idle' | 'checking' | 'failed' | 'error' | 'signed_in';
@@ -26,10 +29,21 @@ export type BootView =
   | { kind: 'opening' }
   | { kind: 'runtime_unreachable'; error: string; retrying: boolean; onRetry: () => void }
   | { kind: 'config_invalid'; diagnostic: string | null }
-  // First-run setup, mounted as the third boot beat. The owner (OnboardingFlow)
-  // supplies the unfolded content and drives `live` (a save or retry is running),
-  // the whisper, and `stepKey` (form vs results) so step changes crossfade.
-  | { kind: 'setup'; live: boolean; whisper: string | null; stepKey: string; children: ReactNode }
+  // First-run setup, the third boot beat. The owner (StartupBootStage) supplies the
+  // step tabs for the header, the step body, the fill (56/68/80 per step, 100 while
+  // exiting), `live` (a save, retry or rescan is running), the experience (scoped to
+  // this surface as `data-experience`) and `stepKey`, so step bodies crossfade
+  // beneath a header that does not move. Setup carries its keyboard hint in each
+  // step's footer, not at the bottom of the screen.
+  | {
+      kind: 'setup';
+      progress: number;
+      live: boolean;
+      experience: HarnessInterface;
+      headerSlot: ReactNode;
+      stepKey: string;
+      children: ReactNode;
+    }
   // The runtime wants credentials. The owner (SignInForm) holds the form state and supplies the
   // prompt card; the phase drives the track.
   | { kind: 'sign_in'; phase: SignInPhase; children: ReactNode }
@@ -49,15 +63,17 @@ export type BootView =
 type BootKind = BootView['kind'];
 type TrackTone = 'running' | 'blocked' | 'error';
 
-// Fill percent per boot beat: reach the runtime (→25), probe inventory and
-// config (→50), first-run setup (→75), open (→100). Loading states sit
-// mid-beat; a blocker freezes the fill at the beat that failed, so the track
-// shows where boot stopped. Already-onboarded launches simply never render the
-// setup beat — the fill runs 50→100 straight through.
-const FILL: Record<BootKind, number> = {
+export type BootLayoutMode = 'loading' | 'setup' | 'centered';
+
+// Fill percent per boot beat, strictly increasing through a first run: reach the
+// runtime (17), probe the environment (42), the three setup steps (56 → 68 → 80,
+// supplied by the owner), provisioning (88), open (100). A blocker freezes the
+// fill at the beat that failed, so the track shows where boot stopped.
+// Already-onboarded launches never render the setup beat — the fill runs from 42
+// straight on. `connecting` matches the desktop loader's own fill.
+const FILL: Record<Exclude<BootKind, 'setup'>, number> = {
   connecting: 17,
   environment_pending: 42,
-  setup: 75,
   opening: 100,
   runtime_unreachable: 25,
   config_invalid: 50,
@@ -68,27 +84,32 @@ const FILL: Record<BootKind, number> = {
   session_expired: 25,
 };
 
-// Views that compact the mark and unfold content below the track.
-const COMPACT_KINDS: readonly BootKind[] = [
+// Blockers: they compact the mark and unfold detail below the track.
+const CENTERED_KINDS: readonly BootKind[] = [
   'runtime_unreachable',
   'config_invalid',
-  'setup',
   'sign_in',
   'session_expired',
 ];
 
 // The diagnostic-bearing blocker states get a wider column so multi-line
-// diagnostics have room to read. Loading states and onboarding (`setup`) keep the
-// calm narrow column.
+// diagnostics have room to read. Other blockers keep the calm narrow column.
 const WIDE_KINDS: readonly BootKind[] = ['runtime_unreachable', 'config_invalid'];
 
 // Provisioning is the one kind whose layout depends on its state rather than
 // only on its kind: a failure carries a diagnostic and unfolds like the other
-// blockers, while everything transient stays the calm narrow status line.
-function unfoldsDetail(view: BootView): boolean {
-  return view.kind === 'editor_provisioning'
-    ? view.state.status === 'failed'
-    : COMPACT_KINDS.includes(view.kind);
+// blockers, while everything transient stays the calm loading status line.
+function bootLayout(view: BootView): BootLayoutMode {
+  if (view.kind === 'setup') return 'setup';
+  const centered =
+    view.kind === 'editor_provisioning'
+      ? view.state.status === 'failed'
+      : CENTERED_KINDS.includes(view.kind);
+  return centered ? 'centered' : 'loading';
+}
+
+function fillPercent(view: BootView): number {
+  return view.kind === 'setup' ? view.progress : FILL[view.kind];
 }
 
 function needsWideColumn(view: BootView): boolean {
@@ -150,19 +171,18 @@ function statusText(view: BootView): string | null {
 function whisperText(view: BootView): string | null {
   if (view.kind === 'connecting') return startupCopy.connecting.aside;
   if (view.kind === 'environment_pending') return startupCopy.environmentPending.aside;
-  if (view.kind === 'setup') return view.whisper;
   if (view.kind === 'sign_in') return startupCopy.signIn.whisper;
   return null;
 }
 
-function BootMark({ compact }: { compact: boolean }) {
+// The compass mark sits directly on the canvas beside the wordmark: 44px while
+// loading, 26px once compact. Decorative, so it is painted from `onboarding.css`
+// (`assets/logo-mark.png`, the file the desktop loader shows too).
+function BootMark() {
   return (
-    <div
-      className={`font-display leading-none font-semibold tracking-[-0.035em] text-fg transition-all duration-surface ease-expo motion-reduce:transition-none ${
-        compact ? 'text-[21px]' : 'text-[38px]'
-      }`}
-    >
-      Isagi
+    <div className="boot-mark">
+      <span aria-hidden="true" className="boot-logo" />
+      <span>Isagi</span>
     </div>
   );
 }
@@ -179,25 +199,12 @@ const FILL_BG: Record<TrackTone, string> = {
   error: 'bg-error/55',
 };
 
-function BootTrack({
-  percent,
-  tone,
-  live,
-  compact,
-}: {
-  percent: number;
-  tone: TrackTone;
-  live: boolean;
-  compact: boolean;
-}) {
+// Width and spacing per layout live in `onboarding.css`; tone and fill stay here.
+function BootTrack({ percent, tone, live }: { percent: number; tone: TrackTone; live: boolean }) {
   return (
-    <div
-      className={`relative h-0.75 rounded-full transition-all duration-surface ease-expo motion-reduce:transition-none ${
-        compact ? 'mt-4.5 w-[150px]' : 'mt-6.5 w-[190px]'
-      } ${TRACK_BG[tone]}`}
-    >
+    <div className={`boot-track relative h-0.75 rounded-full ${TRACK_BG[tone]}`}>
       <div
-        className={`absolute inset-y-0 left-0 rounded-full transition-all duration-surface ease-expo motion-reduce:transition-none ${FILL_BG[tone]}`}
+        className={`boot-fill absolute inset-y-0 left-0 rounded-full ${FILL_BG[tone]}`}
         style={{ width: `${percent}%` }}
       >
         {live ? (
@@ -221,21 +228,24 @@ function BootTrack({
   );
 }
 
-function BootStatus({ text }: { text: string }) {
+function BootStatus({ text }: { text: string | null }) {
   return (
-    // Fixed height so status swaps crossfade in place without nudging the column.
-    <div className="mt-4 h-4.5">
+    // Fixed height so status swaps crossfade in place without nudging the column;
+    // it folds to nothing once detail unfolds.
+    <div className="boot-status">
       <AnimatePresence mode="wait" initial={false}>
-        <motion.p
-          key={text}
-          className="font-mono text-[12px] text-fg-subtle"
-          initial={{ opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -4 }}
-          transition={uiTransition}
-        >
-          {text}
-        </motion.p>
+        {text ? (
+          <motion.p
+            key={text}
+            className="font-mono text-[12px] text-fg-subtle"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={uiTransition}
+          >
+            {text}
+          </motion.p>
+        ) : null}
       </AnimatePresence>
     </div>
   );
@@ -346,49 +356,72 @@ function BootDetail({ view }: { view: BootView }) {
 
 /**
  * The one boot surface. Render it persistently and swap `view` — the mark
- * compacts, the track advances or freezes, and detail unfolds, all in place.
+ * glides and compacts, the track advances or freezes, and detail unfolds, all in
+ * place. The mark, the header row and the track keep one tree position in every
+ * layout; wrapping them per layout would remount them and break the morph.
  */
 export function BootSurface({ view }: { view: BootView }) {
-  const compact = unfoldsDetail(view);
-  const width = columnWidth(view);
+  const layout = bootLayout(view);
   const { tone, live } = trackTone(view);
   const status = statusText(view);
   const whisper = whisperText(view);
   const detailKey = view.kind === 'setup' ? `setup-${view.stepKey}` : view.kind;
+  // On first arrival from the loader the step body waits for the header to glide
+  // into place; step-to-step swaps crossfade at once.
+  const previousLayout = useRef(layout);
+  const enteringSetup = layout === 'setup' && previousLayout.current !== 'setup';
+  useEffect(() => {
+    previousLayout.current = layout;
+  }, [layout]);
 
   return (
     // Honor prefers-reduced-motion for the boot-detail/track/status transforms —
     // Framer defaults to ignoring it, so the detail unfold would otherwise still
-    // translate. Scoped to BootSurface so StartupGate's opening-overlay motion,
-    // which wraps this, is deliberately left alone.
+    // translate. Scoped to BootSurface so the startup stage's exit motion, which
+    // wraps this, is deliberately left alone.
     <MotionConfig reducedMotion="user">
-      <div className="canvas-atmosphere relative grid h-screen place-items-center overflow-hidden p-6">
-        <div className={`flex w-full flex-col items-center text-center ${width}`}>
-          <BootMark compact={compact} />
-          <BootTrack percent={FILL[view.kind]} tone={tone} live={live} compact={compact} />
-          <AnimatePresence mode="wait" initial={false}>
-            {status ? (
-              <motion.div key="status" exit={{ opacity: 0, y: -4 }} transition={uiTransition}>
-                <BootStatus text={status} />
-              </motion.div>
-            ) : (
-              <motion.div
-                key={detailKey}
-                // The sign-in card spans the column; every other detail centres at its own width.
-                className={
-                  view.kind === 'sign_in'
-                    ? 'flex w-full flex-col items-center'
-                    : 'flex flex-col items-center'
-                }
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={surfaceTransition}
-              >
-                <BootDetail view={view} />
-              </motion.div>
-            )}
-          </AnimatePresence>
+      <div
+        className="boot-stage canvas-atmosphere"
+        data-boot-layout={layout}
+        data-experience={view.kind === 'setup' ? view.experience : undefined}
+      >
+        <div className="boot-scroll">
+          <div className={`boot-col ${layout === 'centered' ? columnWidth(view) : ''}`}>
+            <div className="boot-head-row">
+              <span aria-hidden="true" className="boot-head-spacer" data-side="left" />
+              <BootMark />
+              <span aria-hidden="true" className="boot-head-spacer" />
+              {view.kind === 'setup' ? (
+                <div className="boot-head-tabs">{view.headerSlot}</div>
+              ) : null}
+            </div>
+            <BootTrack percent={fillPercent(view)} tone={tone} live={live} />
+            <BootStatus text={layout === 'loading' ? status : null} />
+            <AnimatePresence mode="wait" initial={false}>
+              {layout === 'loading' ? null : (
+                <motion.div
+                  key={detailKey}
+                  // Setup and the sign-in card span the column; every other detail centres at its own width.
+                  className={
+                    view.kind === 'setup'
+                      ? 'flex w-full flex-col'
+                      : view.kind === 'sign_in'
+                        ? 'flex w-full flex-col items-center'
+                        : 'flex flex-col items-center'
+                  }
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{
+                    opacity: 1,
+                    y: 0,
+                    transition: { ...surfaceTransition, delay: enteringSetup ? 0.3 : 0 },
+                  }}
+                  exit={{ opacity: 0, y: -6, transition: uiTransition }}
+                >
+                  <BootDetail view={view} />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
         </div>
         <AnimatePresence mode="wait" initial={false}>
           {whisper ? (

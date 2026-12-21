@@ -66,7 +66,7 @@ function defectOf(catalog: PtyBackendCatalog['Service'], name: string) {
 function builtCatalog() {
   const service = {
     get: Effect.succeed(defaultRuntimeConfig),
-    acceptHarnessPolicy: () => Effect.die('acceptHarnessPolicy is not used'),
+    patchConfig: () => Effect.die('patchConfig is not used'),
     updateHarnessInterface: () => Effect.die('updateHarnessInterface is not used'),
     updateClientSettings: () => Effect.die('updateClientSettings is not used'),
   } satisfies RuntimeConfig['Service'];

@@ -1,8 +1,6 @@
 import { Effect } from 'effect';
 
 import type {
-  AcceptHarnessPolicyInput,
-  AcceptHarnessPolicyOutput,
   ActiveContextOutput,
   ActiveContextPersistenceInput,
   AddProjectOutput,
@@ -34,6 +32,8 @@ import type {
   EnsureEditorRuntimeOutput,
   OpenEditorInput,
   OpenEditorOutput,
+  PatchConfigInput,
+  PatchConfigOutput,
   PathSuggestOutput,
   RetryEditorProvisioningOutput,
   RenameSurfaceOutput,
@@ -476,10 +476,10 @@ export function refreshInventory(): Effect.Effect<RefreshInventoryOutput, Error,
   return RuntimeApi.use((api) => api.refreshInventory());
 }
 
-export function acceptHarnessPolicy(
-  input: AcceptHarnessPolicyInput,
-): Effect.Effect<AcceptHarnessPolicyOutput, Error, RuntimeApi> {
-  return RuntimeApi.use((api) => api.acceptHarnessPolicy(input));
+export function patchConfig(
+  input: PatchConfigInput,
+): Effect.Effect<PatchConfigOutput, Error, RuntimeApi> {
+  return RuntimeApi.use((api) => api.patchConfig(input));
 }
 
 export function openEditor(

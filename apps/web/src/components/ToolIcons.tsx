@@ -106,7 +106,7 @@ export function EmptyToolTile({ className = '' }: { readonly className?: string 
   );
 }
 
-function ToolGlyph({ tool }: { readonly tool: ToolIconId }) {
+export function ToolGlyph({ tool }: { readonly tool: ToolIconId }) {
   switch (tool) {
     case 'claude':
       return <ClaudeMark />;

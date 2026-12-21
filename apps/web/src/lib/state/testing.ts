@@ -80,7 +80,7 @@ const runtimeApiMembers = {
   startWorkflow: true,
   getControlPlane: true,
   refreshInventory: true,
-  acceptHarnessPolicy: true,
+  patchConfig: true,
   openEditor: true,
   ensureEditorRuntime: true,
   editorDiagnostics: true,

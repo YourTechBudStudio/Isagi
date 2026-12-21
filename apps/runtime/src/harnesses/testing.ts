@@ -73,7 +73,8 @@ export const allowAllHarnessControlPlane: HarnessControlPlane['Service'] = {
   start: Effect.void,
   snapshot: Effect.die('snapshot is not used'),
   refreshInventory: Effect.die('refreshInventory is not used'),
-  acceptPolicy: () => Effect.die('acceptPolicy is not used'),
+  ensureInventoryReady: Effect.void,
+  reconcileDocsForConfigChange: () => Effect.die('reconcileDocsForConfigChange is not used'),
   // Like the real gate, no policy makes an unavailable harness launchable.
   assertCanCreateProcess: (harness) =>
     isImplemented(harness)

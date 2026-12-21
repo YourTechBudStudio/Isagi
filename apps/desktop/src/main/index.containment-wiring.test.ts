@@ -30,7 +30,10 @@ test('containment is installed before the runtime starts and before the first do
 });
 
 test('the window asserts subframe and webview isolation without naming webSecurity', () => {
-  const preferences = source.slice(positionOf('webPreferences: {'), positionOf('width: 1280'));
+  const preferences = source.slice(
+    positionOf('webPreferences: {'),
+    positionOf('mainWindow = window;'),
+  );
   for (const preference of [
     'contextIsolation: true',
     'nodeIntegration: false',
@@ -45,6 +48,14 @@ test('the window asserts subframe and webview isolation without naming webSecuri
   // Naming it would suggest it is tunable; leaving it out keeps Electron's
   // enabled default and gives no one a knob to reach for.
   assert.doesNotMatch(source, /webSecurity\s*:/u);
+});
+
+test('the window sizes to the display work area and never enables fullscreen', () => {
+  assert.match(
+    source,
+    /initialWindowBounds\(\s*screen\.getDisplayNearestPoint\(screen\.getCursorScreenPoint\(\)\)\.workArea,?\s*\)/u,
+  );
+  assert.doesNotMatch(source, /\bfullscreen\s*:/u);
 });
 
 test('the runtime CSP is the only one: the desktop rewrites no response headers', () => {

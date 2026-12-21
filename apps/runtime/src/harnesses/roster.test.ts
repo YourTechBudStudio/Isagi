@@ -18,7 +18,7 @@ import {
 } from './roster.js';
 
 test('every harness is implemented, in roster order', () => {
-  assert.deepEqual(implementedHarnesses, ['pi', 'opencode', 'claude', 'codex', 'antigravity']);
+  assert.deepEqual(implementedHarnesses, ['antigravity', 'claude', 'codex', 'opencode', 'pi']);
   assert.deepEqual(implementedHarnesses, agentHarnesses);
 });
 
@@ -36,18 +36,18 @@ test('a harness ID the roster does not know reads as unavailable, including a pr
 test('each implemented harness has its own id; all five harnesses have an SDK driver and Pi omits global quotas', () => {
   for (const harness of implementedHarnesses) assert.equal(implementation(harness)?.id, harness);
   assert.deepEqual(implementedHarnesses.filter(hasSdkDriver), [
-    'pi',
-    'opencode',
+    'antigravity',
     'claude',
     'codex',
-    'antigravity',
+    'opencode',
+    'pi',
   ]);
   assert.equal(hasQuotaReader('pi'), false);
   assert.deepEqual(implementedHarnesses.filter(hasQuotaReader), [
-    'opencode',
+    'antigravity',
     'claude',
     'codex',
-    'antigravity',
+    'opencode',
   ]);
   assert.equal(harnessInput('claude')?.newline, '\n');
 });

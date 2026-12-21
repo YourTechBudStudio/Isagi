@@ -70,7 +70,7 @@ export const runtimeHarnessPolicySchema = Schema.Struct({
   antigravity: optionalHarnessPolicyEntry,
 } satisfies Record<AgentHarness, typeof optionalHarnessPolicyEntry>).annotate({
   description:
-    'Per-harness process-creation and Isagi Docs installation policy. Missing harness entries default both settings to false. A present empty object completes onboarding with no enabled harnesses.',
+    'Per-harness process-creation and Isagi Docs installation policy. Missing harness entries default both settings to false. Onboarding is complete only when appearance.theme is explicitly set and at least one harness entry—and every enabled harness—sets an explicit valid interface.',
 });
 
 export const runtimeWorkflowSettingsSchema = Schema.Struct({
@@ -388,7 +388,7 @@ export const runtimeConfigSchema = Schema.Struct({
   ),
   harnesses: Schema.optional(runtimeHarnessPolicySchema).annotate({
     description:
-      'Harness policy and per-harness GUI preferences. A missing section means onboarding is incomplete; use an explicit empty object to complete onboarding with every harness disabled. Live-safe keys apply live.',
+      'Harness policy and per-harness GUI preferences. Onboarding is complete only when appearance.theme is explicitly set and this section has at least one harness entry—and every enabled harness—with an explicit valid interface (an empty object does not complete onboarding). Live-safe keys apply live.',
   }),
   workflows: Schema.optional(runtimeWorkflowSettingsSchema),
   terminal: Schema.optional(runtimeTerminalSettingsSchema),

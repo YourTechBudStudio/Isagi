@@ -314,7 +314,7 @@ function makeWorld(options: WorldOptions = {}) {
   );
   const runtimeConfigLayer = Layer.succeed(RuntimeConfig, {
     get: Effect.succeed(defaultRuntimeConfig),
-    acceptHarnessPolicy: () => Effect.die('acceptHarnessPolicy is not used'),
+    patchConfig: () => Effect.die('patchConfig is not used'),
     updateHarnessInterface: (input) =>
       Effect.sync(() => {
         world.persistedDefaults.push({ harness: input.harness, mode: input.interface });

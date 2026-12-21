@@ -34,6 +34,7 @@ import {
   type AppearanceTheme,
   type ChatVerbosity,
   type HarnessInterface,
+  type PatchConfigInput,
 } from '@isagi/shared/contracts';
 import {
   globalConfigDocumentValue,
@@ -62,8 +63,15 @@ import {
   RuntimeConfigIssues,
   type RuntimeConfigShape,
   type RuntimeConfigWarning,
-  type RuntimeHarnessPolicy,
 } from './policy.js';
+
+export type RuntimeConfigSection = 'appearance' | 'chat' | 'harnesses';
+
+export interface RuntimeConfigPatchResult {
+  readonly prior: RuntimeConfigShape;
+  readonly next: RuntimeConfigShape;
+  readonly changedSections: ReadonlySet<RuntimeConfigSection>;
+}
 
 /**
  * Why `config.yaml` could not be used, kept to fields that cannot carry config text: an allowlisted
@@ -239,6 +247,8 @@ const make = Effect.gen(function* () {
       const themeChanged = nextAppearance.theme !== current.appearance.theme;
       const verbosityChanged = nextChat.verbosity !== current.chat.verbosity;
       const policyChanged = nextHarnesses.revision !== current.harnesses.revision;
+      const onboardingChanged =
+        nextHarnesses.onboardingComplete !== current.harnesses.onboardingComplete;
       const interfacesChanged = agentHarnesses.some(
         (h) => nextHarnesses.interfaces[h] !== current.harnesses.interfaces[h],
       );
@@ -257,6 +267,7 @@ const make = Effect.gen(function* () {
         !themeChanged &&
         !verbosityChanged &&
         !policyChanged &&
+        !onboardingChanged &&
         !interfacesChanged &&
         !optionsChanged
       ) {
@@ -346,30 +357,36 @@ const make = Effect.gen(function* () {
   return RuntimeConfig.of({
     get: Ref.get(state),
     // One mutation at a time: each re-reads the file, so a second writer sees the first one's revision.
-    acceptHarnessPolicy: Effect.fn('RuntimeConfig.acceptHarnessPolicy')(function* (input: {
-      readonly expectedPolicyRevision: string;
-      readonly policy: RuntimeHarnessPolicy;
-    }) {
+    patchConfig: Effect.fn('RuntimeConfig.patchConfig')(function* (input: PatchConfigInput) {
+      const changedSections = patchedConfigSections(input);
       const bytes = yield* readBytes(path);
       const sourceIdentity = identity(bytes);
       const { document, config: current } = yield* readRuntimeConfigDocument(path, bytes);
-      if (current.harnesses.status === 'invalid')
-        return yield* new RuntimeHarnessConfigInvalid({
-          diagnostic: current.harnesses.diagnostic ?? 'Invalid harnesses configuration.',
-        });
-      if (current.harnesses.revision !== input.expectedPolicyRevision)
-        return yield* new RuntimeConfigConflict({
-          expectedRevision: input.expectedPolicyRevision,
-          actualRevision: current.harnesses.revision,
-        });
-      yield* patchHarnessPolicyInPlace(document, input.policy, path);
+      const prior = yield* Ref.get(state);
+
+      if (hasPatchedHarnessFields(input.harnesses) || input.expectedPolicyRevision !== undefined) {
+        if (current.harnesses.status === 'invalid')
+          return yield* new RuntimeHarnessConfigInvalid({
+            diagnostic: current.harnesses.diagnostic ?? 'Invalid harnesses configuration.',
+          });
+        if (
+          input.expectedPolicyRevision !== undefined &&
+          current.harnesses.revision !== input.expectedPolicyRevision
+        )
+          return yield* new RuntimeConfigConflict({
+            expectedRevision: input.expectedPolicyRevision,
+            actualRevision: current.harnesses.revision,
+          });
+      }
+
+      yield* patchConfigInPlace(document, input, current, path);
       const nextBytes = document.toString();
       // Preserve edits made by an external YAML editor after this mutation read its source.
       const latest = yield* readBytes(path);
       if (identity(latest) !== sourceIdentity) {
         const { config: latestConfig } = yield* readRuntimeConfigDocument(path, latest);
         return yield* new RuntimeConfigConflict({
-          expectedRevision: input.expectedPolicyRevision,
+          expectedRevision: input.expectedPolicyRevision ?? current.harnesses.revision,
           actualRevision: latestConfig.harnesses.revision,
         });
       }
@@ -377,10 +394,7 @@ const make = Effect.gen(function* () {
       yield* atomicWrite(path, nextBytes);
       yield* Ref.set(lastDigest, identity(nextBytes));
       yield* Ref.set(state, next);
-      if (next.harnesses.revision !== current.harnesses.revision) {
-        yield* events.publish({ type: 'harness_policy_changed' });
-      }
-      return next;
+      return { prior, next, changedSections };
     }, semaphore.withPermits(1)),
 
     updateHarnessInterface: Effect.fn('RuntimeConfig.updateHarnessInterface')(function* (input: {
@@ -517,11 +531,10 @@ export class RuntimeConfig extends Context.Service<
   RuntimeConfig,
   {
     readonly get: Effect.Effect<RuntimeConfigShape>;
-    readonly acceptHarnessPolicy: (input: {
-      readonly expectedPolicyRevision: string;
-      readonly policy: RuntimeHarnessPolicy;
-    }) => Effect.Effect<
-      RuntimeConfigShape,
+    readonly patchConfig: (
+      input: PatchConfigInput,
+    ) => Effect.Effect<
+      RuntimeConfigPatchResult,
       RuntimeConfigError | RuntimeConfigConflict | RuntimeHarnessConfigInvalid
     >;
     readonly updateHarnessInterface: (input: {
@@ -692,20 +705,105 @@ export function setYamlPath(
   });
 }
 
-function patchHarnessPolicyInPlace(
+export function hasPatchedHarnessFields(harnesses: PatchConfigInput['harnesses']): boolean {
+  return (
+    harnesses !== undefined &&
+    agentHarnesses.some((harness) => {
+      const entry = harnesses[harness];
+      return (
+        entry !== undefined &&
+        (entry.enabled !== undefined ||
+          entry.installIsagiDocs !== undefined ||
+          entry.interface !== undefined)
+      );
+    })
+  );
+}
+
+function patchedConfigSections(input: PatchConfigInput): ReadonlySet<RuntimeConfigSection> {
+  const sections = new Set<RuntimeConfigSection>();
+  if (input.appearance?.theme !== undefined) sections.add('appearance');
+  if (input.chat?.verbosity !== undefined) sections.add('chat');
+  if (hasPatchedHarnessFields(input.harnesses)) {
+    sections.add('harnesses');
+  }
+  return sections;
+}
+
+function patchConfigInPlace(
   document: Document,
-  policy: RuntimeHarnessPolicy,
+  input: PatchConfigInput,
+  current: RuntimeConfigShape,
   configPath: string,
 ) {
   return Effect.gen(function* () {
-    for (const [harness, entry] of Object.entries(policy)) {
-      yield* setYamlPath(document, ['harnesses', harness, 'enabled'], entry.enabled, configPath);
-      yield* setYamlPath(
-        document,
-        ['harnesses', harness, 'installIsagiDocs'],
-        entry.installIsagiDocs,
-        configPath,
+    if (input.appearance?.theme !== undefined) {
+      yield* setYamlPath(document, ['appearance', 'theme'], input.appearance.theme, configPath);
+    }
+    if (input.chat?.verbosity !== undefined) {
+      yield* setYamlPath(document, ['chat', 'verbosity'], input.chat.verbosity, configPath);
+    }
+    if (input.harnesses !== undefined) {
+      for (const harness of agentHarnesses) {
+        const entry = input.harnesses[harness];
+        if (entry === undefined) continue;
+        const effectiveEnabled = entry.enabled ?? current.harnesses.policy[harness].enabled;
+        if (entry.enabled !== undefined) {
+          yield* setYamlPath(
+            document,
+            ['harnesses', harness, 'enabled'],
+            entry.enabled,
+            configPath,
+          );
+        }
+        if (!effectiveEnabled) {
+          if (entry.enabled === false || entry.installIsagiDocs !== undefined) {
+            yield* setYamlPath(
+              document,
+              ['harnesses', harness, 'installIsagiDocs'],
+              false,
+              configPath,
+            );
+          }
+        } else if (entry.installIsagiDocs !== undefined) {
+          yield* setYamlPath(
+            document,
+            ['harnesses', harness, 'installIsagiDocs'],
+            entry.installIsagiDocs,
+            configPath,
+          );
+        }
+        if (entry.interface !== undefined) {
+          yield* setYamlPath(
+            document,
+            ['harnesses', harness, 'interface'],
+            entry.interface,
+            configPath,
+          );
+        }
+      }
+    }
+    if (isMap(document.contents)) {
+      const index = document.contents.items.findIndex(
+        (pair) => isScalar(pair.key) && pair.key.value === 'onboardingComplete',
       );
+      if (index !== -1) {
+        const removed = document.contents.items[index]!;
+        const leadingComment = isScalar(removed.key) ? removed.key.commentBefore : undefined;
+        document.contents.items.splice(index, 1);
+        if (leadingComment) {
+          const nextPair = document.contents.items[index];
+          if (nextPair && isScalar(nextPair.key)) {
+            nextPair.key.commentBefore = nextPair.key.commentBefore
+              ? `${leadingComment}\n${nextPair.key.commentBefore}`
+              : leadingComment;
+          } else {
+            document.commentBefore = document.commentBefore
+              ? `${document.commentBefore}\n${leadingComment}`
+              : leadingComment;
+          }
+        }
+      }
     }
   });
 }

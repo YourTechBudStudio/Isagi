@@ -415,7 +415,7 @@ export function fakeSessionsLayer(options: {
           ...defaultRuntimeConfig,
           fluidcast: options.state ?? { status: 'ready', config: fluidcastConfig() },
         }),
-        acceptHarnessPolicy: () => Effect.die('not used'),
+        patchConfig: () => Effect.die('not used'),
         updateHarnessInterface: () => Effect.die('not used'),
         updateClientSettings: () => Effect.die('not used'),
       }),

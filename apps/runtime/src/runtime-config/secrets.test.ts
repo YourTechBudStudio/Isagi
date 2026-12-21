@@ -176,9 +176,9 @@ test('a YAML conversion failure during a harness-policy write names no source te
         const config = yield* RuntimeConfig;
         const before = yield* config.get;
         writeFileSync(path, `harnesses: {}\nfluidcast:\n  speech:\n    apiKey: *${sentinel}\n`);
-        return yield* config.acceptHarnessPolicy({
+        return yield* config.patchConfig({
           expectedPolicyRevision: before.harnesses.revision,
-          policy: before.harnesses.policy,
+          harnesses: before.harnesses.policy,
         });
       }).pipe(
         Effect.provide(RuntimeConfig.layer),

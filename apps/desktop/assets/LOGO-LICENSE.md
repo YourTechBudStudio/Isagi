@@ -5,8 +5,10 @@ Copyright © 2026 YourTechBud.
 The following files are licensed under the [Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/):
 
 - `apps/desktop/assets/app-icon.png`
+- `apps/desktop/assets/app-icon-transparent.png`
 - `apps/desktop/assets/app-icon-linux.png`
 - `apps/desktop/assets/app-icon.icns`
+- `apps/web/src/assets/logo-mark.png`
 - `apps/web/public/favicon.ico`
 - `apps/web/public/favicon-32x32.png`
 - `apps/web/public/favicon-192x192.png`

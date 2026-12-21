@@ -1,19 +1,12 @@
 import { useAtomValue } from '@effect/atom-react';
 import { Duration, Effect, Option } from 'effect';
-import { AsyncResult } from 'effect/reactivity';
+import { AsyncResult, Reactivity } from 'effect/reactivity';
 
-import type {
-  AcceptHarnessPolicyInput,
-  AgentHarness,
-  ControlPlaneSnapshot,
-} from '@isagi/shared/contracts';
+import type { AgentHarness, ControlPlaneSnapshot, PatchConfigInput } from '@isagi/shared/contracts';
 
 import { keys } from '../state/keys.js';
 import { pollWhile, query, revalidate } from '../state/policy.js';
-import {
-  acceptHarnessPolicy as requestAcceptHarnessPolicy,
-  fetchControlPlane,
-} from '../workspace/runtime-data.js';
+import { fetchControlPlane, patchConfig as requestPatchConfig } from '../workspace/runtime-data.js';
 import {
   deriveStartupGate,
   editorAvailable,
@@ -83,14 +76,18 @@ export function useEditorAvailable(): boolean {
 }
 
 /**
- * Commit a harness policy, then re-read the control plane before answering, so the caller sees the
- * gate the commit produced (the old mutation awaited its invalidation in `onSuccess`). A failed
- * re-read does not fail the commit; the policy is saved either way.
+ * Patch the global `config.yaml` in one atomic write (`PATCH /api/v1/config`), then re-read the
+ * control plane before answering, so the caller sees the gate the commit produced.
+ *
+ * The write is uninterruptible: an unmount or a second click never aborts a request that reached the
+ * runtime. A patch can change the theme or chat verbosity, so the client-settings read refreshes
+ * whatever the outcome. A failed control-plane re-read does not fail the commit; the config is saved
+ * either way.
  */
-export const acceptHarnessPolicy = Effect.fn('acceptHarnessPolicy')(function* (
-  input: AcceptHarnessPolicyInput,
-) {
-  const output = yield* requestAcceptHarnessPolicy(input);
+export const patchConfig = Effect.fn('patchConfig')(function* (input: PatchConfigInput) {
+  const output = yield* Effect.uninterruptible(requestPatchConfig(input)).pipe(
+    Effect.ensuring(Reactivity.invalidate([keys.clientSettings])),
+  );
   yield* revalidate(controlPlaneQuery);
   return output;
 });

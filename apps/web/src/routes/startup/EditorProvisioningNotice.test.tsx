@@ -9,7 +9,6 @@ import type {
 } from '@isagi/shared/contracts';
 
 import { editorProvisioningCopy } from '../../copy/index.js';
-import { editorProvisioningManifestLine } from '../../lib/editor/provisioning.js';
 import { EditorProvisioningNotice } from './EditorProvisioningNotice.js';
 import { BootSurface } from './StartupSurfaces.js';
 
@@ -146,31 +145,5 @@ describe('provisioning on the boot surface', () => {
   it('widens the column only for a failure, which is the state carrying a diagnostic', () => {
     assert.match(boot(failed('extract_failed')), /max-w-2xl/);
     assert.doesNotMatch(boot({ status: 'extracting', version: '4.135.0' }), /max-w-2xl/);
-  });
-});
-
-describe('editorProvisioningManifestLine', () => {
-  // Onboarding reports the failure and nothing else: a download the user did not
-  // ask for and cannot steer does not get to interrupt setup.
-  it('is silent for every state except a failure', () => {
-    const quiet: readonly EditorProvisioningState[] = [
-      { status: 'ready', version: '4.135.0' },
-      { status: 'checking', version: '4.135.0' },
-      { status: 'downloading', version: '4.135.0' },
-      { status: 'verifying', version: '4.135.0' },
-      { status: 'extracting', version: '4.135.0' },
-    ];
-    for (const state of quiet) {
-      assert.equal(editorProvisioningManifestLine(state), null);
-    }
-  });
-
-  it('speaks the manifest lowercase, so it reads as a config comment', () => {
-    for (const reason of REASONS) {
-      const line = editorProvisioningManifestLine(failed(reason));
-      assert.ok(line, `${reason} needs a manifest line`);
-      assert.equal(line[0], line[0]?.toLowerCase());
-      assert.doesNotMatch(line, /^#/, 'the component adds the leading #');
-    }
   });
 });

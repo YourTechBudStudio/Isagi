@@ -460,7 +460,7 @@ function testLayer(input: {
   );
   const runtimeConfigLayer = Layer.succeed(RuntimeConfig, {
     get: Effect.succeed(defaultRuntimeConfig),
-    acceptHarnessPolicy: () => Effect.die('acceptHarnessPolicy is not used'),
+    patchConfig: () => Effect.die('patchConfig is not used'),
     updateHarnessInterface: () => Effect.succeed(defaultRuntimeConfig),
     updateClientSettings: () => Effect.succeed(defaultRuntimeConfig),
   });

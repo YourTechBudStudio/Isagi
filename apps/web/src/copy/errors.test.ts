@@ -328,3 +328,29 @@ test('every Chat UI error code has its own copy', () => {
   for (const line of lines) assert.notEqual(line, generic);
   assert.equal(new Set(lines).size, lines.length);
 });
+
+test('every PATCH /config failure has web-owned copy rather than the generic line', () => {
+  const generic = runtimeErrorCopy.fromApiError({
+    code: 'not_a_real_code',
+    status: 500,
+    message: 'm',
+    requestId: 'r',
+  } as unknown as ApiError);
+  const cases: ReadonlyArray<readonly [string, number, RegExp]> = [
+    ['harness_policy_conflict', 409, /changed before this save could apply/],
+    ['harness_config_invalid', 409, /config\.yaml is invalid and was left untouched/],
+    ['control_plane_not_ready', 503, /still checking your environment/],
+    ['config_patch_invalid', 400, /nothing was saved/],
+  ];
+  for (const [code, status, pattern] of cases) {
+    const line = runtimeErrorCopy.fromApiError({
+      code,
+      status,
+      message: 'runtime-authored, never shown',
+      requestId: 'req-1',
+      data: { reason: 'inventory_unavailable' },
+    } as ApiError);
+    assert.notEqual(line, generic, code);
+    assert.match(line, pattern, code);
+  }
+});

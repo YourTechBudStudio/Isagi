@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { expect, test } from '@playwright/test';
 
+import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH } from '../src/main/window-bounds.js';
 import {
   canvas,
   launchDesktop,
@@ -30,9 +31,10 @@ async function shot(name: string) {
 /** Waits until the window shows the runtime's own page, and returns its origin. */
 async function handedOff(launched: LaunchedDesktop) {
   await expect.poll(() => windowUrl(launched.app)).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//u);
-  const origin = await launched.window.evaluate(() => location.origin);
-  expect(origin).toMatch(runtimeOrigin);
-  return origin;
+  await expect
+    .poll(() => launched.window.evaluate(() => location.origin).catch(() => ''))
+    .toMatch(runtimeOrigin);
+  return await launched.window.evaluate(() => location.origin);
 }
 
 /** The loader's failure page in the window, once it is showing. */
@@ -62,8 +64,45 @@ test('starts on the loader and hands off to the runtime-served UI at the runtime
   });
   expect(health.status).toBe(200);
   expect(health.body.data.name).toBe('isagi-runtime');
+  // The initial window fills the active display's work area without entering fullscreen.
+  const windowMetrics = await desktop.app.evaluate(
+    ({ BrowserWindow, screen }, minSize) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      const bounds = win.getBounds();
+      const workArea = screen.getDisplayMatching(bounds).workArea;
+      return {
+        fullScreen: win.isFullScreen(),
+        bounds,
+        expected: {
+          x: workArea.x,
+          y: workArea.y,
+          width: Math.max(workArea.width, minSize.width),
+          height: Math.max(workArea.height, minSize.height),
+        },
+      };
+    },
+    { width: MIN_WINDOW_WIDTH, height: MIN_WINDOW_HEIGHT },
+  );
+  expect(windowMetrics.fullScreen).toBe(false);
+  // Bounds stay within the active display's work area (allowing OS window managers such as macOS
+  // Stage Manager to inset an edge when showing the window) and expand beyond the legacy 1280×900
+  // default when the display is larger.
+  expect(windowMetrics.bounds.x).toBeGreaterThanOrEqual(windowMetrics.expected.x - 4);
+  expect(windowMetrics.bounds.y).toBeGreaterThanOrEqual(windowMetrics.expected.y - 4);
+  expect(windowMetrics.bounds.x + windowMetrics.bounds.width).toBeLessThanOrEqual(
+    windowMetrics.expected.x + windowMetrics.expected.width + 4,
+  );
+  expect(windowMetrics.bounds.y + windowMetrics.bounds.height).toBeLessThanOrEqual(
+    windowMetrics.expected.y + windowMetrics.expected.height + 4,
+  );
+  if (windowMetrics.expected.width > 1280) {
+    expect(windowMetrics.bounds.width).toBeGreaterThan(1280);
+  }
+  if (windowMetrics.expected.height > 900) {
+    expect(windowMetrics.bounds.height).toBeGreaterThan(900);
+  }
   // A fresh data directory opens on onboarding, rendered by the web app.
-  await expect(desktop.window.getByText('Choose your coding agents.')).toBeVisible();
+  await expect(desktop.window.getByText('Pick your workspace.')).toBeVisible();
   // The window is contained: the UI cannot navigate it elsewhere.
   await desktop.window.evaluate(() => {
     location.href = 'https://example.invalid/';
@@ -127,12 +166,80 @@ for (const theme of ['dark', 'light'] as const) {
         () => getComputedStyle(document.body).backgroundColor,
       );
       expect(canvasColor).toBe(theme === 'dark' ? 'rgb(36, 39, 58)' : 'rgb(230, 233, 239)');
+      await expect
+        .poll(() =>
+          desktop!.window.evaluate(() => {
+            const img = document.querySelector<HTMLImageElement>('.mark-logo');
+            return img?.complete ? img.naturalWidth : 0;
+          }),
+        )
+        .toBeGreaterThan(0);
       await shot(`loader-failed-${theme}`);
     } finally {
       await held.release();
     }
   });
 }
+
+test('the starting loader renders the logo mark and aligns within 1px of the web boot loading layout', async () => {
+  const held = await occupyPort();
+  try {
+    desktop = await launchDesktop({ config: `server:\n  port: ${held.port}\n` });
+    await failurePage(desktop);
+    // Navigate within the loader origin to `state=starting` so geometry can be measured without
+    // racing a fast live runtime handoff.
+    const startingUrl = await desktop.app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      const url = new URL(win.webContents.getURL());
+      url.search = '?theme=light&state=starting';
+      return url.toString();
+    });
+    await desktop.app.evaluate(
+      ({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]!.loadURL(url),
+      startingUrl,
+    );
+    await expect
+      .poll(() => desktop!.window.evaluate(() => document.documentElement.dataset.state))
+      .toBe('starting');
+    await expect
+      .poll(() =>
+        desktop!.window.evaluate(() => {
+          const img = document.querySelector<HTMLImageElement>('.mark-logo');
+          return img?.complete ? img.naturalWidth : 0;
+        }),
+      )
+      .toBeGreaterThan(0);
+
+    const metrics = await desktop.window.evaluate(() => {
+      const mark = document.querySelector('.mark')!.getBoundingClientRect();
+      const logo = document.querySelector('.mark-logo')!.getBoundingClientRect();
+      const track = document.querySelector('#track')!.getBoundingClientRect();
+      return {
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        mark: { top: mark.top, left: mark.left, width: mark.width, height: mark.height },
+        logo: { width: logo.width, height: logo.height },
+        track: { top: track.top, left: track.left, width: track.width, height: track.height },
+      };
+    });
+    // Web `BootSurface` loading layout centers a 107px block: 44px mark + 26px gap + 3px track + 16px gap + 18px status.
+    const expectedTop = (metrics.innerHeight - 107) / 2;
+    expect(Math.abs(metrics.logo.width - 44)).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.logo.height - 44)).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.mark.height - 44)).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.mark.top - expectedTop)).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.track.top - (expectedTop + 44 + 26))).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.track.width - 190)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(metrics.mark.left + metrics.mark.width / 2 - metrics.innerWidth / 2),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(metrics.track.left + metrics.track.width / 2 - metrics.innerWidth / 2),
+    ).toBeLessThanOrEqual(1);
+  } finally {
+    await held.release();
+  }
+});
 
 test('an unparseable config.yaml paints the default theme, and the runtime it stops shows the failure page', async () => {
   // The desktop cannot read a theme from it, so it paints the default; the runtime refuses to start on a YAML syntax
@@ -192,9 +299,13 @@ test('a crash still shows the failure page when the UI holds an unload guard', a
   desktop = await launchDesktop();
   await handedOff(desktop);
   // A same-origin frame with unsaved changes, as the Code Server editor has: its guard would veto leaving the page.
+  // Positioned above StartupBootStage's `fixed inset-0 z-50` overlay so Playwright can click `#edit`.
   await desktop.window.evaluate(() => {
     const frame = document.createElement('iframe');
     frame.id = 'guarded';
+    frame.style.position = 'fixed';
+    frame.style.inset = '0';
+    frame.style.zIndex = '100';
     frame.srcdoc = '<button id="edit">edit</button>';
     document.body.append(frame);
   });

@@ -18,7 +18,7 @@ const isBusy = (phase: SignInPhase) => phase === 'checking' || phase === 'signed
 
 /**
  * The sign-in view: a terminal-shaped `isagi login` session on the boot surface. It owns the form
- * state and hands the prompt card to `BootSurface`, the way `OnboardingFlow` owns `setup`.
+ * state and hands the prompt card to `BootSurface`, the way `StartupBootStage` owns `setup`.
  * Feedback stays in the card's output line (ADR 0004). A success reloads the page (`signIn`).
  */
 export function SignInForm() {

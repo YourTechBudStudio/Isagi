@@ -6,6 +6,7 @@ import { type Redacted, Schema } from 'effect';
 import {
   agentHarnesses,
   appearanceSettingsDefaults,
+  appearanceThemeSchema,
   chatSettingsDefaults,
   composerOptionIdSchema,
   composerOptionKeySchema,
@@ -141,11 +142,11 @@ const policyOnlyEntrySchema = Schema.Struct({
 const optionalPolicyOnlyEntry = Schema.optional(policyOnlyEntrySchema);
 
 const policyOnlyHarnessesSchema = Schema.Struct({
-  pi: optionalPolicyOnlyEntry,
-  opencode: optionalPolicyOnlyEntry,
+  antigravity: optionalPolicyOnlyEntry,
   claude: optionalPolicyOnlyEntry,
   codex: optionalPolicyOnlyEntry,
-  antigravity: optionalPolicyOnlyEntry,
+  opencode: optionalPolicyOnlyEntry,
+  pi: optionalPolicyOnlyEntry,
 } satisfies Record<AgentHarness, typeof optionalPolicyOnlyEntry>);
 
 /** Throws `RuntimeConfigIssues` for a section that must fail; `harnesses` and `fluidcast` never do. */
@@ -206,12 +207,52 @@ export function parseHarnesses(
       const enabled = entry?.enabled === true;
       return { enabled, installIsagiDocs: enabled && entry?.installIsagiDocs === true };
     });
-    return policyState('valid', policy, interfaces, options);
+    const onboardingComplete = hasCompletedOnboardingFields(value, rawHarnesses, policy);
+    return policyState('valid', policy, interfaces, options, onboardingComplete);
   }
   return {
-    ...policyState('invalid', disabledHarnessPolicy, interfaces, options),
+    ...policyState('invalid', disabledHarnessPolicy, interfaces, options, false),
     diagnostic: `invalid harness policy at ${schemaIssuePaths(decoded.cause).join(', ')}`,
   };
+}
+
+/**
+ * Onboarding is complete iff `config.yaml` explicitly carries valid required fields:
+ * 1) `appearance.theme` is explicitly present and valid, and
+ * 2) `harnesses` has at least one configured entry with an explicit valid `interface`, and
+ *    every enabled harness entry has an explicit valid `interface`.
+ * Any stray root `onboardingComplete` key is ignored.
+ */
+function hasCompletedOnboardingFields(
+  root: unknown,
+  rawHarnesses: unknown,
+  policy: RuntimeHarnessPolicy,
+): boolean {
+  if (!hasExplicitValidAppearanceTheme(root)) return false;
+  if (!isRecord(rawHarnesses)) return false;
+  let anyExplicitInterface = false;
+  for (const id of agentHarnesses) {
+    const hasValidInterface = hasExplicitValidHarnessInterface(rawHarnesses[id]);
+    if (hasValidInterface) anyExplicitInterface = true;
+    if (policy[id].enabled && !hasValidInterface) return false;
+  }
+  return anyExplicitInterface;
+}
+
+function hasExplicitValidAppearanceTheme(root: unknown): boolean {
+  if (!isRecord(root) || !Object.prototype.hasOwnProperty.call(root, 'appearance')) return false;
+  const rawAppearance = root.appearance;
+  if (!isRecord(rawAppearance) || !Object.prototype.hasOwnProperty.call(rawAppearance, 'theme')) {
+    return false;
+  }
+  return Schema.is(appearanceThemeSchema)(rawAppearance.theme);
+}
+
+function hasExplicitValidHarnessInterface(rawEntry: unknown): boolean {
+  if (!isRecord(rawEntry) || !Object.prototype.hasOwnProperty.call(rawEntry, 'interface')) {
+    return false;
+  }
+  return Schema.is(harnessInterfaceSchema)(rawEntry.interface);
 }
 
 function stripNonPolicyHarnessKeys(rawHarnesses: unknown): unknown {
@@ -406,10 +447,11 @@ function policyState(
   policy: RuntimeHarnessPolicy,
   interfaces: RuntimeHarnessInterfaces = defaultHarnessInterfaces,
   options: RuntimeHarnessOptions = defaultHarnessOptions,
+  onboardingComplete = false,
 ): RuntimeHarnessPolicyState {
   return {
     status,
-    onboardingComplete: status === 'valid',
+    onboardingComplete,
     policy,
     interfaces,
     options,

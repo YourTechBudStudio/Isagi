@@ -1,6 +1,8 @@
 @import 'tailwindcss';
 /* The Chat UI's component classes; its tokens and keyframes follow below. */
 @import './controllers/gui/gui.css';
+/* The startup stage and the onboarding steps; plain classes over the tokens below. */
+@import './routes/startup/onboarding.css';
 
 /* Self-hosted fonts (desktop app — no CDN dependency). */
 @import '@fontsource-variable/sora';

@@ -1169,7 +1169,7 @@ test.describe('composer and lifecycle smoke', () => {
     expect(await bodiesOf(page, 'POST', new RegExp(`^${GUI}/open$`))).toHaveLength(1);
     await composer(page).fill('half-written thought');
     await play(page, 'fault');
-    await expect(pane(page)).toContainText('Claude stopped unexpectedly');
+    await expect(pane(page)).toContainText('Claude Code stopped unexpectedly');
     await expect(pane(page)).toContainText('Kept for you');
     await expect(pane(page)).toContainText('half-written thought');
     await expect(page.getByRole('button', { name: 'Reconnect' })).toBeVisible();
