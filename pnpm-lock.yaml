@@ -476,6 +476,9 @@ importers:
       markdown-it:
         specifier: ^15.0.3
         version: 15.0.3
+      mermaid:
+        specifier: ^12.2.0
+        version: 12.2.0
       motion:
         specifier: ^12.40.0
         version: 12.40.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)

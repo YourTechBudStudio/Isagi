@@ -13,6 +13,30 @@ import type { Transition } from 'motion/react';
  */
 export const EASE_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
+const [EXPO_X1, EXPO_Y1, EXPO_X2, EXPO_Y2] = EASE_EXPO;
+const BEZIER_AX = 3 * EXPO_X1 - 3 * EXPO_X2 + 1;
+const BEZIER_BX = 3 * EXPO_X2 - 6 * EXPO_X1;
+const BEZIER_CX = 3 * EXPO_X1;
+const BEZIER_AY = 3 * EXPO_Y1 - 3 * EXPO_Y2 + 1;
+const BEZIER_BY = 3 * EXPO_Y2 - 6 * EXPO_Y1;
+const BEZIER_CY = 3 * EXPO_Y1;
+
+/**
+ * Exact cubic-bezier evaluator derived from `EASE_EXPO`: fast start, soft landing, zero overshoot.
+ */
+export function easeExpoOut(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  let u = t;
+  for (let i = 0; i < 6; i += 1) {
+    const x = ((BEZIER_AX * u + BEZIER_BX) * u + BEZIER_CX) * u - t;
+    const dx = (3 * BEZIER_AX * u + 2 * BEZIER_BX) * u + BEZIER_CX;
+    if (Math.abs(dx) < 1e-6) break;
+    u = Math.max(0, Math.min(1, u - x / dx));
+  }
+  return ((BEZIER_AY * u + BEZIER_BY) * u + BEZIER_CY) * u;
+}
+
 export const DURATION = {
   micro: 0.11,
   ui: 0.19,

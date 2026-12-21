@@ -233,11 +233,39 @@
   margin: 12px 0 4px;
   color: var(--color-fg-subtle);
 }
-.gui-pane .md > :is(h1, h2, h3, h4, h5, h6, ul, ol, blockquote, .code-block, .md-table):first-child,
+.gui-pane
+  .md
+  > :is(
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    ul,
+    ol,
+    blockquote,
+    .code-block,
+    .md-table,
+    .md-mermaid-slot
+  ):first-child,
 .gui-pane
   .md
   > .md-block:first-child
-  > :is(h1, h2, h3, h4, h5, h6, ul, ol, blockquote, .code-block, .md-table):first-child {
+  > :is(
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    ul,
+    ol,
+    blockquote,
+    .code-block,
+    .md-table,
+    .md-mermaid-slot
+  ):first-child {
   margin-top: 0;
 }
 
@@ -297,8 +325,11 @@
   margin: 4px 0 2px;
 }
 
-.gui-pane .md > :is(ul, ol, blockquote, .code-block, .md-table):last-child,
-.gui-pane .md > .md-block:last-child > :is(ul, ol, blockquote, .code-block, .md-table):last-child {
+.gui-pane .md > :is(ul, ol, blockquote, .code-block, .md-table, .md-mermaid-slot):last-child,
+.gui-pane
+  .md
+  > .md-block:last-child
+  > :is(ul, ol, blockquote, .code-block, .md-table, .md-mermaid-slot):last-child {
   margin-bottom: 0;
 }
 
@@ -6167,6 +6198,488 @@
     transform: none;
   }
   .gui-pane .art-spin {
+    animation: none;
+  }
+}
+
+/* ── Mermaid diagrams inside Markdown (Floating HUD + Full View modal) ─── */
+.md-mermaid-slot {
+  margin: 0 0 12px;
+}
+
+.md-mermaid-slot > .code-block,
+.md-mermaid-slot > .mermaid-card {
+  margin-bottom: 0;
+}
+
+.mermaid-card {
+  position: relative;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+  background: color-mix(in srgb, var(--color-canvas) 62%, transparent);
+  overflow: hidden;
+}
+
+:root[data-theme='light'] .mermaid-card {
+  background: color-mix(in srgb, var(--color-canvas) 45%, var(--color-elevated));
+}
+
+.mermaid-card-loading {
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+}
+
+.mermaid-loading-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+
+.mermaid-viewport-wrap {
+  position: relative;
+  overflow: hidden;
+}
+
+.mermaid-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  outline: none;
+}
+
+.mermaid-viewport-inline {
+  touch-action: pan-y;
+}
+
+.mermaid-viewport:not(.mermaid-viewport-inline) {
+  touch-action: none;
+}
+
+.mermaid-viewport:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--color-blue);
+}
+
+.mermaid-viewport[data-dragging] {
+  cursor: grabbing;
+}
+
+.mermaid-grid {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-line) 26%, transparent) 1px,
+    transparent 1.3px
+  );
+  background-size: var(--grid-size, 22px) var(--grid-size, 22px);
+  background-position: var(--grid-x, 0px) var(--grid-y, 0px);
+}
+
+.mermaid-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+.mermaid-stage svg,
+.mermaid-map-svg svg {
+  display: block;
+}
+
+.mermaid-hud-badge {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  color: var(--color-fg-subtle);
+  pointer-events: none;
+}
+
+.mermaid-hud {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-elevated) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 36%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-soft);
+  opacity: 0;
+  transform: translateY(2px);
+  transition:
+    opacity var(--duration-ui) var(--ease-expo),
+    transform var(--duration-ui) var(--ease-expo);
+}
+
+.mermaid-card:hover .mermaid-hud,
+.mermaid-card:focus-within .mermaid-hud,
+.mermaid-card[data-zoomed] .mermaid-hud {
+  opacity: 1;
+  transform: none;
+}
+
+.mermaid-hud-tr {
+  top: 10px;
+  right: 10px;
+}
+
+.mermaid-hud-bl {
+  bottom: 10px;
+  left: 10px;
+}
+
+.mermaid-icon-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo),
+    opacity var(--duration-micro) var(--ease-expo);
+}
+
+.mermaid-icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-tint) 8%, transparent);
+  color: var(--color-fg);
+}
+
+.mermaid-icon-btn:focus-visible {
+  outline: 2px solid var(--color-blue);
+  outline-offset: -1px;
+}
+
+.mermaid-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.mermaid-icon-btn[data-copy-state='copied'] {
+  color: var(--color-green);
+}
+
+.mermaid-icon-btn[data-copy-state='failed'] {
+  color: var(--color-amber);
+}
+
+.mermaid-zoom-readout {
+  min-width: 40px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-muted);
+}
+
+.mermaid-sep-v {
+  width: 1px;
+  height: 14px;
+  background: color-mix(in srgb, var(--color-line) 32%, transparent);
+  margin: 0 3px;
+}
+
+.mermaid-map {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 5px;
+  border-radius: 7px;
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--color-scrim) 30%, var(--color-canvas)) 88%,
+    transparent
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-line) 46%, transparent),
+    var(--shadow-soft);
+  backdrop-filter: blur(12px);
+  opacity: 0;
+  transform: scale(0.94);
+  transform-origin: 100% 100%;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-surface) var(--ease-expo),
+    transform var(--duration-surface) var(--ease-expo),
+    visibility 0s linear var(--duration-surface);
+}
+
+.mermaid-map[data-shown] {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+
+.mermaid-map-inner {
+  position: relative;
+  cursor: pointer;
+  touch-action: none;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.mermaid-map-svg {
+  pointer-events: none;
+}
+
+.mermaid-map-rect {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-blue) 14%, transparent);
+  box-shadow:
+    inset 0 0 0 1.5px var(--color-blue),
+    0 0 0 999px color-mix(in srgb, var(--color-scrim) 34%, transparent);
+  cursor: grab;
+}
+
+.mermaid-hint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translate(-50%, -4px);
+  opacity: 0;
+  pointer-events: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-elevated) 95%, transparent);
+  color: var(--color-fg);
+  font-size: 12px;
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-line) 55%, transparent);
+  transition:
+    opacity var(--duration-ui) var(--ease-expo),
+    transform var(--duration-ui) var(--ease-expo);
+}
+
+.mermaid-hint[data-shown] {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.mermaid-code-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mermaid-code-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mermaid-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--color-tint) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 18%, transparent);
+}
+
+.mermaid-seg button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-subtle);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 3.5px;
+  cursor: pointer;
+  transition:
+    background var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+
+.mermaid-seg button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--color-tint) 11%, transparent);
+  color: var(--color-fg);
+}
+
+.mermaid-streaming-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+}
+
+.mermaid-streaming-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-working);
+  animation: chat-breathe 1.8s var(--ease-expo) infinite;
+}
+
+.mermaid-error-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-amber) 24%, transparent);
+  background: color-mix(in srgb, var(--color-amber) 8%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--color-fg-muted);
+}
+
+.mermaid-error-bar strong {
+  color: var(--color-amber);
+  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+
+.mermaid-error-bar code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--color-fg);
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+/* Full View modal (portaled to document.body; sits below the command palette at z-50) */
+.mermaid-full-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  padding: 16px;
+  background: color-mix(in srgb, var(--color-scrim) 68%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+.mermaid-full-dialog {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--color-line) 38%, transparent);
+  background: color-mix(in srgb, var(--color-canvas) 97%, transparent);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-lift);
+}
+
+.mermaid-full-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+
+.mermaid-full-tile {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--color-violet) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-violet) 28%, transparent);
+  color: var(--color-violet);
+}
+
+.mermaid-full-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.mermaid-full-chip {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--color-violet);
+  background: color-mix(in srgb, var(--color-violet) 12%, transparent);
+}
+
+.mermaid-full-close {
+  margin-left: auto;
+}
+
+.mermaid-full-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mermaid-full-stage-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.mermaid-full-foot {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  padding: 0 12px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+  background: color-mix(in srgb, var(--color-canvas) 92%, transparent);
+}
+
+.mermaid-full-hint {
+  margin-left: auto;
+  padding-right: 6px;
+  font-size: 12px;
+  color: var(--color-fg-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mermaid-hud,
+  .mermaid-map,
+  .mermaid-hint,
+  .mermaid-streaming-dot {
+    transition: none;
     animation: none;
   }
 }

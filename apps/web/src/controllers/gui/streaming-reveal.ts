@@ -8,7 +8,7 @@
  * irregular token bursts, with a stall fallback for short/slow replies and a lag cap so large code
  * dumps never fall far behind.
  */
-import { EASE_EXPO } from '../../lib/motion.js';
+import { easeExpoOut } from '../../lib/motion.js';
 
 /** Minimum unstarted visual lines buffered ahead while streaming before starting the next line. */
 export const MIN_BUFFER_LINES = 5;
@@ -37,14 +37,6 @@ const SWEEP_MASK_WIDTH = '230%';
 
 const BACKLOG_SPEEDUP_START = 8;
 const BACKLOG_SPEEDUP_MAX = 24;
-
-const [EXPO_X1, EXPO_Y1, EXPO_X2, EXPO_Y2] = EASE_EXPO;
-const BEZIER_AX = 3 * EXPO_X1 - 3 * EXPO_X2 + 1;
-const BEZIER_BX = 3 * EXPO_X2 - 6 * EXPO_X1;
-const BEZIER_CX = 3 * EXPO_X1;
-const BEZIER_AY = 3 * EXPO_Y1 - 3 * EXPO_Y2 + 1;
-const BEZIER_BY = 3 * EXPO_Y2 - 6 * EXPO_Y1;
-const BEZIER_CY = 3 * EXPO_Y1;
 
 export interface LineBand {
   readonly top: number;
@@ -139,23 +131,6 @@ export interface RevealFrame {
 }
 
 /**
- * Exact cubic-bezier evaluator derived from `EASE_EXPO` in `lib/motion.ts`: fast start, soft
- * landing, zero overshoot.
- */
-export function easeExpoOut(t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  let u = t;
-  for (let i = 0; i < 6; i += 1) {
-    const x = ((BEZIER_AX * u + BEZIER_BX) * u + BEZIER_CX) * u - t;
-    const dx = (3 * BEZIER_AX * u + 2 * BEZIER_BX) * u + BEZIER_CX;
-    if (Math.abs(dx) < 1e-6) break;
-    u = Math.max(0, Math.min(1, u - x / dx));
-  }
-  return ((BEZIER_AY * u + BEZIER_BY) * u + BEZIER_CY) * u;
-}
-
-/**
  * Merges raw container-relative vertical rects into contiguous, gap-free visual line bands covering
  * `[0, containerHeight]` so inline spans, descenders, and code backgrounds never clip at seams.
  */
@@ -221,8 +196,8 @@ export function measureBlockRawRects(
     node = walker.nextNode();
   }
 
-  // Include non-text horizontal elements (code block headers and horizontal rules) as their own bands.
-  for (const element of blockEl.querySelectorAll('.code-head, hr')) {
+  // Include non-text horizontal elements (code block headers, Mermaid blocks, horizontal rules) as their own bands.
+  for (const element of blockEl.querySelectorAll('.code-head, .mermaid-block, hr')) {
     const rect = element.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
     raw.push({

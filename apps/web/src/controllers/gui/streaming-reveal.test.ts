@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import { easeExpoOut } from '../../lib/motion.js';
 import {
   advanceReveal,
   BASE_STAGGER_MS,
   buildRevealFrame,
-  easeExpoOut,
   initialRevealState,
   LINE_REVEAL_MS,
   MAX_FINAL_CASCADE_LINES,
