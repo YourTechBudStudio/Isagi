@@ -1,6 +1,7 @@
 import type {
   AgentHarness,
   AgentSessionMetadata,
+  ArtifactDescriptorWire,
   ControlPlaneSnapshot,
   HarnessQuotaSnapshot,
   InteractionResponseWire,
@@ -64,6 +65,15 @@ export interface GuiChatControls {
   /** Holds `PATCH .../gui/settings` unanswered (still recorded) until `releaseSettings`. */
   readonly holdSettings: () => void;
   readonly releaseSettings: () => void;
+  /**
+   * Makes `artifact` exist for the probe under each of `candidates`, its read answering `content`;
+   * `content: null` keeps it probe-visible but missing on read (`artifact_not_found`).
+   */
+  readonly setArtifact: (
+    candidates: readonly string[],
+    artifact: ArtifactDescriptorWire,
+    content: string | null,
+  ) => void;
   readonly requests: () => readonly RecordedRequest[];
   readonly unmatched: () => readonly string[];
 }
@@ -103,6 +113,8 @@ export function installFakeRuntime(): GuiChatControls {
   const streams = new Set<Stream>();
   const requests: RecordedRequest[] = [];
   const unmatched: string[] = [];
+  const artifactsByCandidate = new Map<string, ArtifactDescriptorWire>();
+  const artifactContent = new Map<string, string | null>();
 
   const push = (event: LiveSdkEventWire) => {
     snapshot = fold(snapshot, event);
@@ -157,6 +169,10 @@ export function installFakeRuntime(): GuiChatControls {
       const gate = quotaGate;
       quotaGate = null;
       gate?.release();
+    },
+    setArtifact: (candidates, artifact, content) => {
+      for (const candidate of candidates) artifactsByCandidate.set(candidate, artifact);
+      artifactContent.set(artifact.key, content);
     },
     requests: () => [...requests],
     unmatched: () => [...unmatched],
@@ -340,6 +356,39 @@ export function installFakeRuntime(): GuiChatControls {
       return success({ entries: WORKFLOW_AGENT_TRANSCRIPT });
     }
 
+    if (method === 'POST' && path === `${gui}/artifacts/probe`) {
+      const { candidates } = body as { readonly candidates: readonly string[] };
+      return success({
+        artifacts: candidates.flatMap((candidate) => {
+          const artifact = artifactsByCandidate.get(candidate);
+          return artifact === undefined ? [] : [{ candidate, artifact }];
+        }),
+      });
+    }
+    if (method === 'POST' && path === `${gui}/artifacts/read`) {
+      const { key } = body as { readonly key: string };
+      const content = artifactContent.get(key);
+      if (content === undefined || content === null) {
+        return failure(404, 'artifact_not_found', 'The fixture has no such artifact.');
+      }
+      const descriptor = [...artifactsByCandidate.values()].find((item) => item.key === key);
+      return success({
+        content,
+        format: descriptor?.format ?? 'markdown',
+        byteSize: content.length,
+      });
+    }
+    if (method === 'POST' && path === `${gui}/artifacts/open`) {
+      // As the runtime does: dedupe by key in place, stamp new entries, broadcast the list.
+      const { artifact } = body as { readonly artifact: ArtifactDescriptorWire };
+      const current = snapshot.openedArtifacts ?? [];
+      const artifacts = current.some((item) => item.key === artifact.key)
+        ? current
+        : [...current, { ...artifact, openedAt: T0 }];
+      push({ _tag: 'OpenedArtifactsChanged', artifacts });
+      return success({ artifacts });
+    }
+
     unmatched.push(`${method} ${path}`);
     console.error('[gui-chat test support] no route for', method, path);
     return failure(404, 'api_route_not_found', `No fixture route for ${method} ${path}`);
@@ -370,6 +419,8 @@ function fold(snapshot: LiveSdkSnapshotWire, event: LiveSdkEventWire): LiveSdkSn
       return { ...snapshot, settings: event.settings };
     case 'Settled':
       return { ...snapshot, busy: false };
+    case 'OpenedArtifactsChanged':
+      return { ...snapshot, openedArtifacts: event.artifacts };
     default:
       return snapshot;
   }

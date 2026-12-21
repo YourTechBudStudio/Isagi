@@ -74,3 +74,47 @@ test('a sandboxed srcdoc preview loads under the runtime content security policy
   );
   expect(escaped).toBe(false);
 });
+
+test('a base target keeps link clicks from navigating the sandboxed preview', async ({ page }) => {
+  // What `staticPreviewDocument` adds: a `<base>` with a target and no `href`, which `base-uri
+  // 'none'` does not refuse. Each link then asks for a new browsing context, which the empty
+  // sandbox refuses, so the preview stays put.
+  const preview = [
+    '<base target="_blank">',
+    '<h1 id="kept">captured html</h1>',
+    '<a id="ext" href="https://example.com/">ext</a>',
+    '<a id="rel" href="page2.html">rel</a>',
+    '<a id="anchor" href="#kept">anchor</a>',
+  ].join('');
+  const escaped = preview
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;');
+  await page.route('**/csp-links', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      headers: { 'Content-Security-Policy': runtimePolicy },
+      body: `<!doctype html><html><body><script>
+  window.cspViolations = [];
+  document.addEventListener('securitypolicyviolation', (event) => {
+    window.cspViolations.push(event.violatedDirective);
+  });
+</script><iframe id="preview" sandbox="" referrerpolicy="no-referrer" srcdoc="${escaped}"></iframe></body></html>`,
+    }),
+  );
+  const popups: string[] = [];
+  page.on('popup', (popup) => popups.push(popup.url()));
+  await page.goto('http://127.0.0.1:1/csp-links');
+  const frame = page.frameLocator('#preview');
+  await expect(frame.locator('#kept')).toHaveText('captured html');
+  for (const id of ['ext', 'rel', 'anchor']) {
+    await frame.locator(`#${id}`).click();
+    await expect(frame.locator('#kept')).toHaveText('captured html');
+  }
+  expect(popups).toEqual([]);
+  const violations = await page.evaluate(() => [
+    ...((window as never as Record<string, string[]>).cspViolations ?? []),
+  ]);
+  expect(violations).toEqual([]);
+});

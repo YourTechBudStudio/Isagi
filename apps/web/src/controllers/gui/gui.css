@@ -5882,3 +5882,291 @@
   font-family: var(--font-mono);
   font-size: 11px;
 }
+
+/* ── Chat artifacts: chips under a reply, verified links, the sidebar viewer ── */
+
+/* Only a link the runtime verified as an artifact looks and acts clickable. */
+.gui-pane .md .md-file-link[data-artifact='true'] {
+  cursor: pointer;
+  text-decoration-style: solid;
+}
+.gui-pane .md a[data-artifact='true'] {
+  cursor: pointer;
+}
+
+.gui-pane .art-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--color-fg-muted);
+}
+.gui-pane .art-ic[data-tone='md'] {
+  color: var(--color-blue);
+}
+.gui-pane .art-ic[data-tone='html'] {
+  color: var(--color-amber);
+}
+.gui-pane .art-ic[data-tone='url'] {
+  color: var(--color-cyan);
+}
+
+.gui-pane .art-badge {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--color-fg-muted);
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 5%, transparent);
+}
+.gui-pane .art-badge[data-tone='md'] {
+  color: var(--color-blue);
+  border-color: color-mix(in srgb, var(--color-blue) 28%, transparent);
+  background: color-mix(in srgb, var(--color-blue) 10%, transparent);
+}
+.gui-pane .art-badge[data-tone='html'] {
+  color: var(--color-amber);
+  border-color: color-mix(in srgb, var(--color-amber) 28%, transparent);
+  background: color-mix(in srgb, var(--color-amber) 10%, transparent);
+}
+.gui-pane .art-badge[data-tone='url'] {
+  color: var(--color-cyan);
+  border-color: color-mix(in srgb, var(--color-cyan) 28%, transparent);
+  background: color-mix(in srgb, var(--color-cyan) 10%, transparent);
+}
+
+/* Variant A: chips sit under the reply text, aligned past the gutter dot. */
+.gui-pane .art-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 0 26px;
+}
+
+.gui-pane .art-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 280px;
+  padding: 5px 9px 5px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--color-line) 20%, transparent);
+  background: color-mix(in srgb, var(--color-tint) 3.8%, transparent);
+  color: var(--color-fg);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    border-color var(--duration-micro) var(--ease-expo),
+    transform var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .art-chip:hover {
+  background: color-mix(in srgb, var(--color-tint) 7.5%, transparent);
+  border-color: color-mix(in srgb, var(--color-line) 36%, transparent);
+  transform: translateY(-1px);
+}
+.gui-pane .art-chip.active {
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-blue) 36%, transparent);
+}
+
+.gui-pane .art-chip-name {
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .art-chip-dir {
+  min-width: 0;
+  max-width: 110px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .art-more-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px dashed color-mix(in srgb, var(--color-line) 32%, transparent);
+  background: transparent;
+  color: var(--color-fg-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .art-more-chip:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 5%, transparent);
+  border-style: solid;
+}
+
+/* Sidebar viewer. */
+.gui-pane .side-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.gui-pane .side-head-actions .side-close:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.gui-pane .art-panel .side-head-title {
+  min-width: 0;
+}
+
+.gui-pane .art-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gui-pane .art-meta-path {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gui-pane .art-copy-btn {
+  appearance: none;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-micro) var(--ease-expo),
+    color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .art-copy-btn:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 7%, transparent);
+}
+
+.gui-pane .art-raw {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+.gui-pane .art-raw-line {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 10px;
+}
+.gui-pane .art-raw-ln {
+  text-align: right;
+  color: var(--color-fg-subtle);
+  opacity: 0.65;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.gui-pane .art-html-body {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.gui-pane .art-html-note {
+  margin: 0;
+  flex: none;
+  padding: 5px 12px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
+}
+/* A page assumes a light canvas: the frame paints the system light canvas behind it in both themes. */
+.gui-pane .art-html-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  color-scheme: light;
+  background: Canvas;
+}
+
+.gui-pane .art-recovery {
+  margin: auto;
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 24px 16px;
+  text-align: center;
+}
+.gui-pane .art-recovery-ic {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-amber);
+  background: color-mix(in srgb, var(--color-amber) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-amber) 24%, transparent);
+}
+.gui-pane .art-recovery-title {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.gui-pane .art-recovery-body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-fg-muted);
+}
+
+.gui-pane .art-spin {
+  animation: art-spin 0.9s linear infinite;
+}
+@keyframes art-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .art-chip,
+  .gui-pane .art-more-chip,
+  .gui-pane .art-copy-btn {
+    transition: none;
+  }
+  .gui-pane .art-chip:hover {
+    transform: none;
+  }
+  .gui-pane .art-spin {
+    animation: none;
+  }
+}

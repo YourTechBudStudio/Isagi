@@ -90,11 +90,11 @@ export const markdown = new MarkdownIt({
   .disable('image');
 
 /** `file:` URLs and scheme-less hrefs (`src/a.ts`, `/tmp/a.ts`) name local files, not pages. */
-const isFileReference = (href: string) =>
+export const isFileReference = (href: string) =>
   /^file:/i.test(href) || (!/^[a-z][a-z\d+.-]*:/i.test(href) && !/^(#|\/\/)/.test(href));
 
 /** The path a file reference names, for its title: `file:///tmp/a%20b.ts` → `/tmp/a b.ts`. */
-function fileReferencePath(href: string): string {
+export function fileReferencePath(href: string): string {
   const path = href.replace(/^file:\/\//i, '');
   try {
     return decodeURIComponent(path);

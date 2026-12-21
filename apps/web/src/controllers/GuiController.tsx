@@ -62,10 +62,11 @@ import { buildModeOption, focusPaneKeyboardHome } from './gui/shelf-model.js';
 import { useSidebarResize } from './gui/sidebar-resize.js';
 import { SpawnRow } from './gui/SpawnRow.js';
 import { TodoStrip } from './gui/TodoStrip.js';
-import { TranscriptStream } from './gui/TranscriptStream.js';
+import { TranscriptStream, type TranscriptArtifacts } from './gui/TranscriptStream.js';
 import { useEffortCycling } from './gui/useEffortCycling.js';
 import { useEmptyStageMotion } from './gui/useEmptyStageMotion.js';
-import { useGuiActivity } from './gui/useGuiActivity.js';
+import { activeArtifactKey, activeSpawnId, useGuiActivity } from './gui/useGuiActivity.js';
+import { useGuiArtifacts } from './gui/useGuiArtifacts.js';
 import { useGuiRewind } from './gui/useGuiRewind.js';
 import { useGuiSession } from './gui/useGuiSession.js';
 import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
@@ -269,6 +270,16 @@ export function GuiController({
     paneRef: shellRef,
     onInterrupt: session.interrupt,
   });
+  const artifacts = useGuiArtifacts({
+    agentSessionId: agentSession.id,
+    transcript,
+    onOpen: activity.openArtifact,
+  });
+  const activeArtifact = activeArtifactKey(activity.activeTarget);
+  const transcriptArtifacts = useMemo<TranscriptArtifacts>(
+    () => ({ byReply: artifacts.byReply, activeKey: activeArtifact, onOpen: artifacts.open }),
+    [artifacts.byReply, artifacts.open, activeArtifact],
+  );
   const rewind = useGuiRewind({
     agentSessionId: agentSession.id,
     executionId: interaction.executionId,
@@ -501,10 +512,13 @@ export function GuiController({
                 <OverviewPopover
                   open={activity.overviewOpen}
                   spawns={chatSession.spawns}
-                  activeId={activity.activeTarget?.spawn.id ?? null}
+                  activeId={activeSpawnId(activity.activeTarget)}
                   models={chatSession.capabilities.models}
+                  artifacts={chatSession.openedArtifacts}
+                  activeArtifactKey={activeArtifact}
                   onToggle={activity.setOverviewOpen}
                   onOpenSpawn={activity.openSpawn}
+                  onOpenArtifact={artifacts.open}
                 />
                 {emptyMotion.showEmptyStage ? (
                   <ChatEmptyStage
@@ -526,10 +540,11 @@ export function GuiController({
                       canRewind={rewind.supported}
                       rewindTargetPromptId={rewind.targetPromptId}
                       onRewindSelect={rewind.openAt}
+                      artifacts={transcriptArtifacts}
                       renderSpawn={(spawnId) => (
                         <SpawnRow
                           spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}
-                          selected={activity.activeTarget?.spawn.id === spawnId}
+                          selected={activeSpawnId(activity.activeTarget) === spawnId}
                           models={chatSession.capabilities.models}
                           onOpen={activity.openSpawn}
                         />
@@ -685,6 +700,7 @@ export function GuiController({
               messageSpawn={session.messageSpawn}
               stopSpawn={session.stopSpawn}
               readAgentTranscript={session.readAgentTranscript}
+              readArtifact={artifacts.read}
             />
           ) : null}
         </div>,

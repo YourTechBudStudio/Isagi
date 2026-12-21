@@ -9,7 +9,11 @@ import {
   nextOverviewPreferenceOnToggle,
   resolveSidebarTarget,
   type OverviewPreference,
+  type SidebarSelection,
 } from './useGuiActivity.js';
+
+const spawnSelection = (spawnId: string | null): SidebarSelection | null =>
+  spawnId === null ? null : { kind: 'spawn', spawnId };
 
 const spawn = (overrides: Partial<SpawnRecordWire> = {}): SpawnRecordWire => ({
   id: 'sub-1',
@@ -33,36 +37,36 @@ describe('resolveSidebarTarget', () => {
   ];
 
   test('resolves subagent, shell, and workflow spawns into flat SidebarTarget variants', () => {
-    const subagent = resolveSidebarTarget(spawns, 'sub-1');
+    const subagent = resolveSidebarTarget(spawns, spawnSelection('sub-1'));
     assert.deepEqual(subagent, { kind: 'subagent', spawn: spawns[0] });
 
-    const shell = resolveSidebarTarget(spawns, 'sh-1');
+    const shell = resolveSidebarTarget(spawns, spawnSelection('sh-1'));
     assert.deepEqual(shell, { kind: 'shell', spawn: spawns[1] });
 
-    const workflow = resolveSidebarTarget(spawns, 'wf-1');
+    const workflow = resolveSidebarTarget(spawns, spawnSelection('wf-1'));
     assert.deepEqual(workflow, { kind: 'workflow', spawn: spawns[2] });
   });
 
   test('returns null when closed or when the active id is missing from spawns', () => {
-    assert.equal(resolveSidebarTarget(spawns, null), null);
-    assert.equal(resolveSidebarTarget(spawns, 'unknown-id'), null);
+    assert.equal(resolveSidebarTarget(spawns, spawnSelection(null)), null);
+    assert.equal(resolveSidebarTarget(spawns, spawnSelection('unknown-id')), null);
   });
 
   test('switches cleanly between spawn kinds and clears when spawns reset', () => {
     let activeId: string | null = 'sub-1';
-    assert.equal(resolveSidebarTarget(spawns, activeId)?.kind, 'subagent');
+    assert.equal(resolveSidebarTarget(spawns, spawnSelection(activeId))?.kind, 'subagent');
 
     activeId = 'sh-1';
-    assert.equal(resolveSidebarTarget(spawns, activeId)?.kind, 'shell');
+    assert.equal(resolveSidebarTarget(spawns, spawnSelection(activeId))?.kind, 'shell');
 
     activeId = 'wf-1';
-    assert.equal(resolveSidebarTarget(spawns, activeId)?.kind, 'workflow');
+    assert.equal(resolveSidebarTarget(spawns, spawnSelection(activeId))?.kind, 'workflow');
 
     // Resetting spawns (e.g. /new) resolves activeTarget to null even before activeId is cleared.
-    assert.equal(resolveSidebarTarget([], activeId), null);
+    assert.equal(resolveSidebarTarget([], spawnSelection(activeId)), null);
 
     activeId = null;
-    assert.equal(resolveSidebarTarget(spawns, activeId), null);
+    assert.equal(resolveSidebarTarget(spawns, spawnSelection(activeId)), null);
   });
 });
 
@@ -80,7 +84,7 @@ describe('Overview and sidebar interaction', () => {
       isOverviewOpen(
         preference,
         overviewFits,
-        resolveSidebarTarget(currentSpawns, activeId) !== null,
+        resolveSidebarTarget(currentSpawns, spawnSelection(activeId)) !== null,
       );
 
     assert.equal(overviewOpen(spawns, true), true);
@@ -102,13 +106,21 @@ describe('Overview and sidebar interaction', () => {
 
     // While the spawn exists, the sidebar is open so Overview stays hidden.
     assert.equal(
-      isOverviewOpen(preference, true, resolveSidebarTarget(spawns, staleActiveId) !== null),
+      isOverviewOpen(
+        preference,
+        true,
+        resolveSidebarTarget(spawns, spawnSelection(staleActiveId)) !== null,
+      ),
       false,
     );
 
     // Once spawns clears (e.g. /new), activeTarget becomes null so Overview opens again in auto mode.
     assert.equal(
-      isOverviewOpen(preference, true, resolveSidebarTarget([], staleActiveId) !== null),
+      isOverviewOpen(
+        preference,
+        true,
+        resolveSidebarTarget([], spawnSelection(staleActiveId)) !== null,
+      ),
       true,
     );
   });
@@ -127,7 +139,11 @@ describe('Overview and sidebar interaction', () => {
     preference = nextOverviewPreferenceOnSidebarOpen(preference);
     assert.equal(preference, 'auto');
     assert.equal(
-      isOverviewOpen(preference, true, resolveSidebarTarget(spawns, activeId) !== null),
+      isOverviewOpen(
+        preference,
+        true,
+        resolveSidebarTarget(spawns, spawnSelection(activeId)) !== null,
+      ),
       false,
     );
   });

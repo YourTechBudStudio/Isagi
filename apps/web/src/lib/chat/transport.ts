@@ -10,6 +10,7 @@ import { Effect, Schema, Stream } from 'effect';
 
 import {
   liveSdkObservationSchema,
+  type ArtifactDescriptorWire,
   type GuiModifier,
   type InteractionResponseWire,
   type LiveSdkObservationWire,
@@ -157,6 +158,25 @@ export const readWorkflowAgentTranscript = (
   spawnId: string,
   agentId: string,
 ) => RuntimeApi.use((api) => api.workflowAgentTranscript(agentSessionId, spawnId, agentId));
+
+/** Verifies a batch of candidate paths and URLs. A pure read, so it is interrupted freely. */
+export const probeGuiArtifacts = (agentSessionId: number, candidates: readonly string[]) =>
+  RuntimeApi.use((api) => api.probeGuiArtifacts(agentSessionId, { candidates }));
+
+/** Reads an artifact's current content. A pure read; a late answer for a closed panel is ignored. */
+export const readGuiArtifact = (agentSessionId: number, artifact: ArtifactDescriptorWire) =>
+  RuntimeApi.use((api) =>
+    api.readGuiArtifact(agentSessionId, { key: artifact.key, source: artifact.source }),
+  );
+
+/**
+ * Records an opened artifact in the native session's Overview list. The list itself arrives on the
+ * observation stream (`OpenedArtifactsChanged`), so callers ignore the response body.
+ */
+export const openGuiArtifact = (agentSessionId: number, artifact: ArtifactDescriptorWire) =>
+  RuntimeApi.use((api) =>
+    Effect.uninterruptible(api.openGuiArtifact(agentSessionId, { artifact })),
+  );
 
 /** Uploads one image's bytes; the runtime checks type and size again. */
 export const uploadGuiAttachment = (agentSessionId: number, file: Blob, filename: string) =>

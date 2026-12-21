@@ -72,6 +72,12 @@ import {
   type ClientSettingsOutput,
   type UpdateClientSettingsInput,
   type AttachmentRefWire,
+  type OpenGuiArtifactInput,
+  type OpenGuiArtifactOutput,
+  type ProbeGuiArtifactsInput,
+  type ProbeGuiArtifactsOutput,
+  type ReadGuiArtifactInput,
+  type ReadGuiArtifactOutput,
   type InteractionResponseWire,
   type ListResumableGuiSessionsOutput,
   type OpenGuiSessionInput,
@@ -656,6 +662,24 @@ export interface RuntimeApiShape {
     WorkflowAgentTranscriptOutput,
     RuntimeCallError<typeof apiEndpoints.gui.workflowAgentTranscript>
   >;
+  /** Verifies which candidate paths and URLs from a reply are readable artifacts. */
+  readonly probeGuiArtifacts: (
+    agentSessionId: number,
+    input: ProbeGuiArtifactsInput,
+  ) => Effect.Effect<
+    ProbeGuiArtifactsOutput,
+    RuntimeCallError<typeof apiEndpoints.gui.probeArtifacts>
+  >;
+  /** Reads one artifact's current content (a local file or a URL) through the runtime. */
+  readonly readGuiArtifact: (
+    agentSessionId: number,
+    input: ReadGuiArtifactInput,
+  ) => Effect.Effect<ReadGuiArtifactOutput, RuntimeCallError<typeof apiEndpoints.gui.readArtifact>>;
+  /** Records an artifact the user opened in the native session's Overview list. */
+  readonly openGuiArtifact: (
+    agentSessionId: number,
+    input: OpenGuiArtifactInput,
+  ) => Effect.Effect<OpenGuiArtifactOutput, RuntimeCallError<typeof apiEndpoints.gui.openArtifact>>;
   /**
    * The session's observation stream: one `Snapshot`, then every live event. A pure read: it never
    * starts a session. Frames are undecoded; `lib/chat/transport.ts` decodes them.
@@ -912,6 +936,12 @@ export function makeRuntimeApi(
       request(apiEndpoints.gui.stopSpawn, { agentSessionId, spawnId }),
     workflowAgentTranscript: (agentSessionId, spawnId, agentId) =>
       request(apiEndpoints.gui.workflowAgentTranscript, { agentSessionId, spawnId, agentId }),
+    probeGuiArtifacts: (agentSessionId, input) =>
+      request(apiEndpoints.gui.probeArtifacts, { agentSessionId }, input),
+    readGuiArtifact: (agentSessionId, input) =>
+      request(apiEndpoints.gui.readArtifact, { agentSessionId }, input),
+    openGuiArtifact: (agentSessionId, input) =>
+      request(apiEndpoints.gui.openArtifact, { agentSessionId }, input),
     guiEvents: (agentSessionId) =>
       Stream.unwrap(
         currentRuntimeUrl.pipe(

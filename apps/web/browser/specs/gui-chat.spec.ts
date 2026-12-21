@@ -1990,3 +1990,156 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
       .toEqual([{ effort: 'high' }, { effort: 'low' }]);
   });
 });
+
+test.describe('chat artifacts', () => {
+  const plan = {
+    key: '/work/repo/docs/plan.md',
+    source: 'file',
+    format: 'markdown',
+    name: 'plan.md',
+    displayPath: 'docs/plan.md',
+    location: '/work/repo/docs/plan.md',
+  } as const;
+  const report = {
+    key: '/work/repo/out/report.html',
+    source: 'file',
+    format: 'html',
+    name: 'report.html',
+    displayPath: 'out/report.html',
+    location: '/work/repo/out/report.html',
+  } as const;
+
+  const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Activity sidebar' });
+  const probes = (page: Page) => bodiesOf(page, 'POST', /\/gui\/artifacts\/probe$/);
+  const reads = (page: Page) => bodiesOf(page, 'POST', /\/gui\/artifacts\/read$/);
+  const opens = (page: Page) => bodiesOf(page, 'POST', /\/gui\/artifacts\/open$/);
+
+  async function pushReply(page: Page, value: string) {
+    await page.evaluate(
+      (reply) =>
+        window.guiChat!.push({
+          _tag: 'Entry',
+          entry: { _tag: 'text', parentToolUseId: null, text: reply, createdAt: Date.now() },
+        } as never),
+      value,
+    );
+  }
+
+  async function setArtifact(
+    page: Page,
+    candidates: readonly string[],
+    artifact: typeof plan | typeof report,
+    content: string | null,
+  ) {
+    await page.evaluate(
+      ([names, descriptor, body]) =>
+        window.guiChat!.setArtifact(names as never, descriptor as never, body as never),
+      [candidates, artifact, content] as const,
+    );
+  }
+
+  test('a file named before it exists gets its chip once a later reply names it again', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 860 });
+    await open(page);
+    await pushReply(page, "I'll write the plan to `docs/plan.md`.");
+    await expect.poll(() => probes(page)).toEqual([{ candidates: ['docs/plan.md'] }]);
+    await expect(page.locator('.art-chip')).toHaveCount(0);
+
+    await setArtifact(page, ['docs/plan.md'], plan, '# Plan');
+    await pushReply(page, 'Done, see [the plan](docs/plan.md).');
+    await expect
+      .poll(() => probes(page))
+      .toEqual([{ candidates: ['docs/plan.md'] }, { candidates: ['docs/plan.md'] }]);
+    // Both replies name the file that now exists, so both show it.
+    await expect(page.locator('.art-chip')).toHaveCount(2);
+    await expect(page.locator('.md-file-link[data-artifact="true"]')).toHaveCount(1);
+  });
+
+  test('a chip or a verified link opens the viewer; a modified click does not; Overview lists it once', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 860 });
+    await open(page);
+    await setArtifact(page, ['docs/plan.md'], plan, '# Plan\n\nStep one.');
+    await pushReply(page, 'Wrote docs/plan.md.');
+    await pushReply(page, 'Again: [the plan](docs/plan.md).');
+    await expect(page.locator('.art-chip')).toHaveCount(2);
+    const link = page.locator('.md-file-link[data-artifact="true"]');
+
+    await link.click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+    expect(await opens(page)).toEqual([]);
+
+    await page.locator('.art-chip').first().click();
+    await expect(sidebar(page).locator('.side-head-title')).toHaveText('plan.md');
+    await expect(sidebar(page).locator('.md h1')).toHaveText('Plan');
+    await link.click();
+    await expect.poll(() => opens(page)).toHaveLength(2);
+
+    await sidebar(page).getByRole('button', { name: 'Close (Esc)' }).click();
+    const overview = page.getByRole('region', { name: 'Pane activity overview' });
+    await expect(overview).toBeVisible();
+    const rows = overview.locator('[data-overview-artifacts] .ov-row');
+    await expect(rows).toHaveCount(1);
+    await rows.click();
+    await expect(sidebar(page).locator('.side-head-title')).toHaveText('plan.md');
+  });
+
+  test('Refresh reads the file again, and a deleted file says so until it is back', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 860 });
+    await open(page);
+    await setArtifact(page, ['docs/plan.md'], plan, '# Plan v1');
+    await pushReply(page, 'See docs/plan.md.');
+    await page.locator('.art-chip').click();
+    const panel = sidebar(page);
+    await expect(panel.locator('.md h1')).toHaveText('Plan v1');
+
+    await setArtifact(page, ['docs/plan.md'], plan, '# Plan v2');
+    await panel.getByRole('button', { name: 'Refresh' }).click();
+    await expect(panel.locator('.md h1')).toHaveText('Plan v2');
+    await panel.getByRole('button', { name: 'Raw' }).click();
+    await expect(panel.locator('[data-artifact-raw]')).toContainText('# Plan v2');
+
+    await setArtifact(page, ['docs/plan.md'], plan, null);
+    await panel.getByRole('button', { name: 'Refresh' }).click();
+    await expect(panel.getByRole('alert')).toContainText('File no longer exists');
+    await setArtifact(page, ['docs/plan.md'], plan, '# Plan v3');
+    await panel.getByRole('button', { name: 'Check again' }).click();
+    await expect(panel.locator('[data-artifact-raw]')).toContainText('# Plan v3');
+    expect(await reads(page)).toHaveLength(4);
+  });
+
+  test('clicking links in an HTML preview leaves the preview in place', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 860 });
+    await open(page);
+    const popups: string[] = [];
+    page.on('popup', (popup) => popups.push(popup.url()));
+    await setArtifact(
+      page,
+      ['out/report.html'],
+      report,
+      [
+        '<!doctype html><html><head><title>r</title></head><body>',
+        '<h1 id="top">Report</h1>',
+        '<a id="ext" href="https://example.com/">ext</a>',
+        '<a id="rel" href="page2.html">rel</a>',
+        '<a id="anchor" href="#top">anchor</a>',
+        '<a id="self" target="_self" href="page3.html">self</a>',
+        '</body></html>',
+      ].join(''),
+    );
+    await pushReply(page, 'Report at out/report.html.');
+    await page.locator('.art-chip').click();
+    const frame = sidebar(page).frameLocator('iframe.art-html-frame');
+    await expect(frame.locator('h1')).toHaveText('Report');
+    for (const id of ['ext', 'rel', 'anchor', 'self']) {
+      await frame.locator(`#${id}`).click();
+      await expect(frame.locator('h1')).toHaveText('Report');
+    }
+    expect(popups).toEqual([]);
+  });
+});

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
-import type { SpawnRecordWire } from '@isagi/shared/contracts';
+import type { ArtifactDescriptorWire, SpawnRecordWire } from '@isagi/shared/contracts';
 
 import type { ChatSession } from '../../lib/chat/reducer.js';
 import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
@@ -21,7 +21,27 @@ export type OverviewPreference = 'auto' | 'open' | 'closed';
 export type SidebarTarget =
   | { readonly kind: 'subagent'; readonly spawn: SpawnRecordWire }
   | { readonly kind: 'shell'; readonly spawn: SpawnRecordWire }
-  | { readonly kind: 'workflow'; readonly spawn: SpawnRecordWire };
+  | { readonly kind: 'workflow'; readonly spawn: SpawnRecordWire }
+  | { readonly kind: 'artifact'; readonly artifact: ArtifactDescriptorWire };
+
+/**
+ * What the user picked for the sidebar. A spawn is named by id and resolved against the live list,
+ * so it closes when the spawn goes; an artifact carries its descriptor, so it opens at once, before
+ * the runtime's Overview list confirms it, and stays open across a new native session.
+ */
+export type SidebarSelection =
+  | { readonly kind: 'spawn'; readonly spawnId: string }
+  | { readonly kind: 'artifact'; readonly artifact: ArtifactDescriptorWire };
+
+/** The spawn id the sidebar shows, for highlighting spawn rows. */
+export function activeSpawnId(target: SidebarTarget | null): string | null {
+  return target !== null && target.kind !== 'artifact' ? target.spawn.id : null;
+}
+
+/** The artifact key the sidebar shows, for highlighting chips and Overview rows. */
+export function activeArtifactKey(target: SidebarTarget | null): string | null {
+  return target?.kind === 'artifact' ? target.artifact.key : null;
+}
 
 export function sidebarTargetForSpawn(spawn: SpawnRecordWire): SidebarTarget {
   switch (spawn.kind) {
@@ -36,10 +56,11 @@ export function sidebarTargetForSpawn(spawn: SpawnRecordWire): SidebarTarget {
 
 export function resolveSidebarTarget(
   spawns: readonly SpawnRecordWire[],
-  activeId: string | null,
+  selection: SidebarSelection | null,
 ): SidebarTarget | null {
-  if (activeId === null) return null;
-  const spawn = spawns.find((item) => item.id === activeId);
+  if (selection === null) return null;
+  if (selection.kind === 'artifact') return { kind: 'artifact', artifact: selection.artifact };
+  const spawn = spawns.find((item) => item.id === selection.spawnId);
   return spawn !== undefined ? sidebarTargetForSpawn(spawn) : null;
 }
 
@@ -77,6 +98,7 @@ export interface GuiActivity {
   readonly setOverviewOpen: (open: boolean) => void;
   readonly activeTarget: SidebarTarget | null;
   readonly openSpawn: (spawnId: string) => void;
+  readonly openArtifact: (artifact: ArtifactDescriptorWire) => void;
   readonly closeSidebar: () => void;
   readonly reader: {
     readonly open: boolean;
@@ -119,8 +141,8 @@ export function useGuiActivity({
   // 'auto': open by default whenever the pane has a clear right gutter (`overviewFits`) and the
   // sidebar is closed; hidden on smaller/split panes so Overview never floats over the text.
   const [overviewPreference, setOverviewPreference] = useState<OverviewPreference>('auto');
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const activeTarget = resolveSidebarTarget(spawns, activeId);
+  const [selection, setSelection] = useState<SidebarSelection | null>(null);
+  const activeTarget = resolveSidebarTarget(spawns, selection);
   const hasActiveTarget = activeTarget !== null;
 
   const overviewOpen = isOverviewOpen(overviewPreference, overviewFits, hasActiveTarget);
@@ -147,10 +169,14 @@ export function useGuiActivity({
   // Opening a sidebar target closes the Overview: in overlay mode the sheet covers it; in inline
   // mode the sidebar takes the right edge the popover sits on.
   const openSpawn = useCallback((spawnId: string) => {
-    setActiveId(spawnId);
+    setSelection({ kind: 'spawn', spawnId });
     setOverviewPreference(nextOverviewPreferenceOnSidebarOpen);
   }, []);
-  const closeSidebar = useCallback(() => setActiveId(null), []);
+  const openArtifact = useCallback((artifact: ArtifactDescriptorWire) => {
+    setSelection({ kind: 'artifact', artifact });
+    setOverviewPreference(nextOverviewPreferenceOnSidebarOpen);
+  }, []);
+  const closeSidebar = useCallback(() => setSelection(null), []);
 
   const registry = useRegistry();
   const [readerOpen, setReaderOpen] = useState<PlanReaderOpen | null>(null);
@@ -220,7 +246,7 @@ export function useGuiActivity({
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !paneFocusAllowed(registry)) return;
       if (hasActiveTarget) {
-        setActiveId(null);
+        setSelection(null);
         event.preventDefault();
       } else if (overviewOpen && (!overviewFits || !canInterrupt)) {
         setOverviewOpen(false);
@@ -259,6 +285,7 @@ export function useGuiActivity({
     setOverviewOpen,
     activeTarget,
     openSpawn,
+    openArtifact,
     closeSidebar,
     reader: { open: mode !== null && plan !== null, at: readerOpen?.at ?? null, plan, mode },
     openPlan: (at) => setReaderOpen({ source: 'review', at }),

@@ -13,7 +13,11 @@ import {
   type ReactNode,
 } from 'react';
 
-import type { AgentHarness, AttachmentRefWire } from '@isagi/shared/contracts';
+import type {
+  AgentHarness,
+  ArtifactDescriptorWire,
+  AttachmentRefWire,
+} from '@isagi/shared/contracts';
 
 import {
   chatMessageActionsCopy,
@@ -23,6 +27,7 @@ import {
   noticeCopy,
   quotasCopy,
 } from '../../copy/index.js';
+import { linkCandidate, type ReplyArtifacts } from '../../lib/chat/artifacts.js';
 import { formatClock, formatCost, formatMessageTime, formatTokens } from '../../lib/chat/format.js';
 import {
   handleMarkdownCodeCopyClick,
@@ -40,6 +45,8 @@ import {
 } from '../../lib/chat/transcript.js';
 import { quotasAtom } from '../../lib/quotas/queries.js';
 import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
+import { ArtifactChips } from './artifact-presentation.js';
+import { findMarkdownLinkTarget } from './markdown-link-menu.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 import { buildModeOption } from './shelf-model.js';
 import { StepRow } from './StepRow.js';
@@ -64,6 +71,15 @@ export interface TranscriptStreamProps {
   /** The prompt currently selected for rewind preview (stays bright; later rows dim). */
   readonly rewindTargetPromptId?: string | null | undefined;
   readonly onRewindSelect?: ((promptId: string) => void) | undefined;
+  /** Artifact chips and clickable links for settled replies; the main thread passes it, sub-agent threads never do. */
+  readonly artifacts?: TranscriptArtifacts | undefined;
+}
+
+/** The main thread's verified artifacts per reply, and how to open one. */
+export interface TranscriptArtifacts {
+  readonly byReply: ReadonlyMap<string, ReplyArtifacts>;
+  readonly activeKey: string | null;
+  readonly onOpen: (artifact: ArtifactDescriptorWire) => void;
 }
 
 /**
@@ -83,6 +99,7 @@ export function TranscriptStream({
   canRewind = false,
   rewindTargetPromptId = null,
   onRewindSelect,
+  artifacts,
 }: TranscriptStreamProps) {
   // Local cards made after this mount were just typed; older ones are only being redrawn.
   const [mountedAt] = useState(() => Date.now());
@@ -116,6 +133,7 @@ export function TranscriptStream({
               canRewind={canRewind}
               isRewindTarget={isRewindTarget}
               onRewindSelect={onRewindSelect}
+              artifacts={artifacts}
             />
           </div>
         );
@@ -139,6 +157,7 @@ export function TranscriptRow({
   canRewind = false,
   isRewindTarget = false,
   onRewindSelect,
+  artifacts,
 }: {
   readonly item: TranscriptItem;
   readonly session: ChatSession;
@@ -150,6 +169,7 @@ export function TranscriptRow({
   readonly canRewind?: boolean | undefined;
   readonly isRewindTarget?: boolean | undefined;
   readonly onRewindSelect?: ((promptId: string) => void) | undefined;
+  readonly artifacts?: TranscriptArtifacts | undefined;
 }) {
   switch (item.kind) {
     case 'user': {
@@ -191,6 +211,9 @@ export function TranscriptRow({
           streaming={item.streaming}
           createdAt={item.createdAt}
           turnDurationMs={item.turnDurationMs}
+          artifacts={item.streaming ? undefined : artifacts?.byReply.get(item.key)}
+          activeArtifactKey={artifacts?.activeKey ?? null}
+          onOpenArtifact={artifacts?.onOpen}
         />
       );
     case 'status':
@@ -489,17 +512,44 @@ function Reply({
   streaming,
   createdAt = null,
   turnDurationMs = null,
+  artifacts,
+  activeArtifactKey = null,
+  onOpenArtifact,
 }: {
   readonly text: string;
   readonly streaming: boolean;
   readonly createdAt?: number | null;
   readonly turnDurationMs?: number | null;
+  readonly artifacts?: ReplyArtifacts | undefined;
+  readonly activeArtifactKey?: string | null;
+  readonly onOpenArtifact?: ((artifact: ArtifactDescriptorWire) => void) | undefined;
 }) {
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
   const { clipRef, mdRef } = useStreamingReveal(blocks, streaming);
-  const onClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
-    handleMarkdownCodeCopyClick(event);
-  }, []);
+  // Only links the runtime verified look and act clickable; every other file label stays inert.
+  useEffect(() => {
+    const root = mdRef.current;
+    if (root === null) return;
+    for (const link of root.querySelectorAll<HTMLElement>('a[href], .md-file-link')) {
+      if (verifiedLinkArtifact(link, artifacts) !== null) link.dataset.artifact = 'true';
+      else delete link.dataset.artifact;
+    }
+  }, [mdRef, artifacts, blocks]);
+  const onClick = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      handleMarkdownCodeCopyClick(event);
+      // A plain primary click opens the sidebar; a modified or middle click keeps the browser's way.
+      if (onOpenArtifact === undefined || artifacts === undefined) return;
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const artifact = verifiedLinkArtifact(event.target, artifacts);
+      if (artifact === null) return;
+      event.preventDefault();
+      onOpenArtifact(artifact);
+    },
+    [artifacts, onOpenArtifact],
+  );
   return (
     <div className="reply-wrap" onClick={onClick}>
       <div className="gutter">
@@ -512,6 +562,13 @@ function Reply({
           </div>
         </div>
       </div>
+      {artifacts !== undefined && onOpenArtifact !== undefined ? (
+        <ArtifactChips
+          artifacts={artifacts.artifacts}
+          activeKey={activeArtifactKey}
+          onOpen={onOpenArtifact}
+        />
+      ) : null}
       {!streaming ? (
         <div className="msg-meta">
           {turnDurationMs !== null ? (
@@ -534,6 +591,17 @@ function Reply({
       ) : null}
     </div>
   );
+}
+
+/** The verified artifact a rendered link (or a node inside one) names, if any. */
+function verifiedLinkArtifact(
+  target: EventTarget | null,
+  artifacts: ReplyArtifacts | undefined,
+): ArtifactDescriptorWire | null {
+  if (artifacts === undefined) return null;
+  const link = findMarkdownLinkTarget(target);
+  const candidate = link === null ? null : linkCandidate(link);
+  return candidate === null ? null : (artifacts.byCandidate.get(candidate) ?? null);
 }
 
 function StepList({ steps }: { readonly steps: readonly StatusStep[] }) {

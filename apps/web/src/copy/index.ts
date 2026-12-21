@@ -42,6 +42,7 @@ export {
   chatRewindCopy,
   chatScreenCopy,
   activityCopy,
+  artifactCopy,
   chatToggleCopy,
   chatTranscriptCopy,
   checklistCopy,

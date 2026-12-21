@@ -85,6 +85,7 @@ const renderSidebar = ({
       messageSpawn={never}
       stopSpawn={never}
       readAgentTranscript={never}
+      readArtifact={never}
       {...overrides}
     />,
   );
@@ -569,6 +570,9 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
 
     const overviewStopped = renderToStaticMarkup(
       <OverviewPopover
+        artifacts={[]}
+        activeArtifactKey={null}
+        onOpenArtifact={() => undefined}
         open
         spawns={[stoppedSpawn]}
         models={models}
@@ -584,6 +588,9 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
 
     const allGroupsOpen = renderToStaticMarkup(
       <OverviewPopover
+        artifacts={[]}
+        activeArtifactKey={null}
+        onOpenArtifact={() => undefined}
         open
         spawns={[
           spawn({ id: 'sub-1', kind: 'subagent', title: 'Agent' }),
@@ -607,6 +614,9 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
 
     const recentOverview = renderToStaticMarkup(
       <OverviewPopover
+        artifacts={[]}
+        activeArtifactKey={null}
+        onOpenArtifact={() => undefined}
         open
         spawns={[
           spawn({
@@ -641,6 +651,9 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
 
     const busyShells = renderToStaticMarkup(
       <OverviewPopover
+        artifacts={[]}
+        activeArtifactKey={null}
+        onOpenArtifact={() => undefined}
         open
         spawns={[
           spawn({

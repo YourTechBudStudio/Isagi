@@ -573,6 +573,7 @@ export const activityCopy = {
       workflow: 'Dynamic Workflow',
       shell: 'Background Shells',
     },
+    artifacts: 'Artifacts',
   },
   sidebar: {
     label: 'Activity sidebar',
@@ -676,6 +677,54 @@ export const chatMessageActionsCopy = {
     todayAt: (time: string) => `today at ${time}`,
     yesterdayAt: (time: string) => `yesterday at ${time}`,
     dateAt: (date: string, time: string) => `${date} at ${time}`,
+  },
+} as const;
+
+/** Documents and pages an agent reply points to: chips under the reply and the sidebar viewer. */
+export const artifactCopy = {
+  badge: { md: 'md', html: 'html', url: 'url' },
+  chipTitle: (location: string) => `Open ${location}`,
+  more: (count: number) => `+${count} more`,
+  fewer: 'Show fewer',
+  stripLabel: 'Artifacts in this reply',
+  viewLabel: 'View',
+  rendered: 'Rendered',
+  raw: 'Raw',
+  refresh: 'Refresh',
+  openExternal: 'Open in browser',
+  copyPath: 'Copy path',
+  copyUrl: 'Copy URL',
+  copy: 'Copy',
+  copied: 'Copied',
+  loading: 'Loading…',
+  htmlStatic: "Static preview: scripts, external resources and links don't work here.",
+  previewTitle: (name: string) => `Preview of ${name}`,
+  missing: {
+    fileTitle: 'File no longer exists',
+    fileBody:
+      'Nothing is at that path now. It was likely moved or deleted since the reply mentioned it.',
+    urlTitle: 'Page no longer exists',
+    urlBody: 'The address answers "not found" now.',
+    action: 'Check again',
+  },
+  tooLarge: {
+    title: 'Too large to show',
+    body: (limit: string) => `Anything over ${limit} stays out of the viewer.`,
+  },
+  unreadable: {
+    title: "Couldn't read it",
+    reasons: {
+      unsupported_format: "It isn't Markdown or HTML anymore.",
+      read_failed: 'Reading the file failed.',
+      fetch_failed: "The page didn't answer with something to show.",
+      timeout: 'The page took too long to answer.',
+    },
+    action: 'Retry',
+  },
+  failed: {
+    title: "Couldn't load it",
+    body: (message: string) => message,
+    action: 'Retry',
   },
 } as const;
 

@@ -2,9 +2,14 @@ import { Layers } from 'lucide-react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useId, useState } from 'react';
 
-import type { ModelCapabilityWire, SpawnKindWire, SpawnRecordWire } from '@isagi/shared/contracts';
+import type {
+  ArtifactDescriptorWire,
+  ModelCapabilityWire,
+  SpawnKindWire,
+  SpawnRecordWire,
+} from '@isagi/shared/contracts';
 
-import { activityCopy as copy, formatRelativeAge } from '../../copy/index.js';
+import { artifactCopy, activityCopy as copy, formatRelativeAge } from '../../copy/index.js';
 import {
   runningCount,
   spawnGroups,
@@ -12,6 +17,8 @@ import {
   type SpawnGroup,
 } from '../../lib/chat/activity.js';
 import { surfaceTransition, uiTransition } from '../../lib/motion.js';
+import { artifactTone } from './artifact-model.js';
+import { ArtifactIcon } from './artifact-presentation.js';
 import { spawnKindIcon, spawnStatusLine } from './spawn-presentation.js';
 
 /**
@@ -20,7 +27,8 @@ import { spawnKindIcon, spawnStatusLine } from './spawn-presentation.js';
  * Within each section, running spawns lead (newest started first) followed by finished spawns
  * (most recently active first). Once a section exceeds five items, finished spawns tuck into a
  * collapsible `Finished` sub-group while all running items stay visible. Picking a row opens it in
- * the right sidebar.
+ * the right sidebar. Above them, the artifacts opened in this native session (the runtime's list,
+ * oldest first), shown only once one has been opened.
  *
  * Rows share one pane-scoped `LayoutGroup` with `layout="position"` and stable `layoutId`s on
  * `surfaceTransition` (no `AnimatePresence` exit on `layoutId` rows, matching `Rail.tsx`), so a
@@ -32,15 +40,22 @@ export function OverviewPopover({
   spawns,
   activeId,
   models,
+  artifacts,
+  activeArtifactKey,
   onToggle,
   onOpenSpawn,
+  onOpenArtifact,
 }: {
   readonly open: boolean;
   readonly spawns: readonly SpawnRecordWire[];
   readonly activeId: string | null;
   readonly models?: readonly ModelCapabilityWire[] | undefined;
+  /** `ChatSession.openedArtifacts`: deduplicated and reset per native session by the runtime. */
+  readonly artifacts: readonly ArtifactDescriptorWire[];
+  readonly activeArtifactKey: string | null;
   readonly onToggle: (open: boolean) => void;
   readonly onOpenSpawn: (spawnId: string) => void;
+  readonly onOpenArtifact: (artifact: ArtifactDescriptorWire) => void;
 }) {
   const layoutScope = useId();
   const reducedMotion = useReducedMotion() ?? false;
@@ -50,6 +65,7 @@ export function OverviewPopover({
   const [expandedFinished, setExpandedFinished] = useState<ReadonlySet<SpawnKindWire>>(
     () => new Set(),
   );
+  const [artifactsOpen, setArtifactsOpen] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!open) return;
@@ -58,6 +74,7 @@ export function OverviewPopover({
     return () => window.clearInterval(id);
   }, [open]);
   const active = runningCount(spawns);
+  const total = spawns.length + artifacts.length;
   const groups = spawnGroups(spawns);
   const toggleGroup = (kind: SpawnKindWire) =>
     setCollapsedGroups((current) => {
@@ -80,15 +97,15 @@ export function OverviewPopover({
         type="button"
         className={`ov-trigger ${open ? 'hidden' : ''}`}
         aria-expanded={open}
-        aria-label={copy.overview.open(active, spawns.length)}
-        title={copy.overview.open(active, spawns.length)}
+        aria-label={copy.overview.open(active, total)}
+        title={copy.overview.open(active, total)}
         onClick={(event) => {
           event.stopPropagation();
           onToggle(!open);
         }}
       >
         <Layers size={15} strokeWidth={1.8} />
-        {spawns.length > 0 ? <span className={`ov-dot ${active > 0 ? '' : 'done'}`} /> : null}
+        {total > 0 ? <span className={`ov-dot ${active > 0 ? '' : 'done'}`} /> : null}
       </button>
       {open ? (
         <div className="ov-pop" role="region" aria-label={copy.overview.label}>
@@ -104,8 +121,19 @@ export function OverviewPopover({
               ×
             </button>
           </div>
+          {artifacts.length > 0 ? (
+            <OverviewArtifacts
+              artifacts={artifacts}
+              isOpen={artifactsOpen}
+              activeKey={activeArtifactKey}
+              onToggle={() => setArtifactsOpen((current) => !current)}
+              onOpen={onOpenArtifact}
+            />
+          ) : null}
           {groups.length === 0 ? (
-            <div className="ov-empty">{copy.overview.empty}</div>
+            artifacts.length === 0 ? (
+              <div className="ov-empty">{copy.overview.empty}</div>
+            ) : null
           ) : (
             <LayoutGroup id={layoutScope}>
               {groups.map((group) => (
@@ -129,6 +157,60 @@ export function OverviewPopover({
         </div>
       ) : null}
     </>
+  );
+}
+
+function OverviewArtifacts({
+  artifacts,
+  isOpen,
+  activeKey,
+  onToggle,
+  onOpen,
+}: {
+  readonly artifacts: readonly ArtifactDescriptorWire[];
+  readonly isOpen: boolean;
+  readonly activeKey: string | null;
+  readonly onToggle: () => void;
+  readonly onOpen: (artifact: ArtifactDescriptorWire) => void;
+}) {
+  return (
+    <div className="ov-group" data-open={isOpen} data-overview-artifacts="true">
+      <button type="button" className="ov-sec" aria-expanded={isOpen} onClick={onToggle}>
+        <span className="ov-sec-title">{copy.overview.artifacts}</span>
+        <span className="ov-sec-count">{artifacts.length}</span>
+        <span className="ov-sec-caret">▸</span>
+      </button>
+      <div className="ov-group-wrap">
+        <div className="ov-group-inner">
+          {artifacts.map((artifact) => {
+            const tone = artifactTone(artifact);
+            return (
+              <button
+                key={artifact.key}
+                type="button"
+                className={`ov-row ${activeKey === artifact.key ? 'active' : ''}`}
+                tabIndex={isOpen ? undefined : -1}
+                title={artifact.location}
+                onClick={() => onOpen(artifact)}
+              >
+                <span className="ov-row-ic">
+                  <ArtifactIcon artifact={artifact} />
+                </span>
+                <span className="ov-row-meta">
+                  <span className="ov-row-head">
+                    <span className="ov-row-title">{artifact.name}</span>
+                  </span>
+                  <span className="ov-row-sub">{artifact.displayPath}</span>
+                </span>
+                <span className="art-badge" data-tone={tone}>
+                  {artifactCopy.badge[tone]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
   );
 }
 

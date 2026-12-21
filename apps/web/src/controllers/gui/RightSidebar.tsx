@@ -1,9 +1,15 @@
 import type { CSSProperties, ReactNode } from 'react';
 
-import type { AgentHarness, LiveSdkEntryWire } from '@isagi/shared/contracts';
+import type {
+  AgentHarness,
+  ArtifactDescriptorWire,
+  LiveSdkEntryWire,
+  ReadGuiArtifactOutput,
+} from '@isagi/shared/contracts';
 
 import { activityCopy } from '../../copy/index.js';
 import type { ChatSession, ChatState } from '../../lib/chat/reducer.js';
+import { ArtifactPanel } from './ArtifactPanel.js';
 import { ShellPanel } from './ShellPanel.js';
 import type { SidebarResizeHandlers } from './sidebar-resize.js';
 import { SubagentPanel } from './SubagentPanel.js';
@@ -27,6 +33,7 @@ export interface RightSidebarProps {
     spawnId: string,
     agentId: string,
   ) => Promise<readonly LiveSdkEntryWire[]>;
+  readonly readArtifact: (artifact: ArtifactDescriptorWire) => Promise<ReadGuiArtifactOutput>;
 }
 
 /**
@@ -92,6 +99,15 @@ function renderSidebarPanel(props: RightSidebarProps): ReactNode {
           onClose={props.onClose}
           stopSpawn={props.stopSpawn}
           readAgentTranscript={props.readAgentTranscript}
+        />
+      );
+    case 'artifact':
+      return (
+        <ArtifactPanel
+          key={target.artifact.key}
+          artifact={target.artifact}
+          onClose={props.onClose}
+          readArtifact={props.readArtifact}
         />
       );
   }
