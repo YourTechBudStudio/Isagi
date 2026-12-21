@@ -93,6 +93,11 @@ describe('Markdown', () => {
       '<span class="md-inline">add <code>subtract</code> to <em>math.js</em> [x](https://e.x) &lt;b&gt;</span>',
     );
   });
+
+  test('fenced mermaid blocks emit a diagram mount slot', () => {
+    const html = render('```mermaid\ngraph LR\n  A --> B\n```');
+    assert.match(html, /<div class="md-mermaid-slot" data-mermaid-index="0"><\/div>/);
+  });
 });
 
 describe('plan titles', () => {

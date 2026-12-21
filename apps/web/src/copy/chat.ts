@@ -763,3 +763,29 @@ export const markdownLinkMenuCopy = {
   copyPath: 'Copy path',
   copyLinkText: 'Copy link text',
 } as const;
+
+/** Copy for Mermaid diagram blocks inside rendered Markdown. */
+export const mermaidDiagramCopy = {
+  badge: 'mermaid',
+  title: 'Mermaid diagram',
+  writing: 'writing diagram…',
+  rendering: 'drawing diagram…',
+  preview: 'Preview',
+  source: 'Source',
+  viewSource: 'View source',
+  copySource: 'Copy source',
+  copyFailed: "Couldn't copy",
+  zoomOut: 'Zoom out',
+  zoomIn: 'Zoom in',
+  fitAll: 'Fit all',
+  fullView: 'Full view',
+  exitFullView: 'Exit full view',
+  closeFullView: 'Close full view',
+  toolbarLabel: 'Diagram controls',
+  scrollZoomHint: (modifier: string) => `${modifier} + scroll to zoom`,
+  fullViewHint: 'Drag to pan · scroll to zoom · Esc to close',
+  renderFailedLabel: "Couldn't render",
+  renderFailedFallback: 'showing source instead.',
+  viewportAriaLabel: (inFullView: boolean) =>
+    `Mermaid diagram. Drag or use the arrow keys to pan, plus and minus to zoom, 0 to fit, F ${inFullView ? 'to exit full view' : 'for full view'}.`,
+} as const;

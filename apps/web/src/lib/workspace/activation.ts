@@ -23,6 +23,7 @@ import { setWorktreeEnvironmentFocus } from './runtime-data.js';
 import {
   activePaneBySurfaceAtom,
   activeSurfaceByWorktreeAtom,
+  diagramFullViewOpenAtom,
   drawerAtom,
   selectionAtom,
   selectWorktree,
@@ -324,11 +325,10 @@ export function restoreWorkbenchFocus(
  * focus-owning overlay is open and no outside focus request is holding keyboard
  * focus back (`keyboardHeld`). The command palette owns focus while open (its
  * focus effect asserts it in every view, the busy panel included); the commands
- * drawer owns it when open with the palette closed; the workflow inspector owns
- * it while open, even after a click on the bar below it dropped focus to the
- * body (a disabled-while-pending control), because a terminal that took focus
- * then would swallow the Escape that closes the inspector and receive keys typed
- * at it.
+ * drawer owns it when open with the palette closed; the workflow inspector and
+ * diagram full-view modal own it while open, even after a click on chrome below
+ * drops focus to the body, because a terminal or plan reader that took focus or
+ * keys then would swallow Escape or trigger hidden actions behind the overlay.
  *
  * One fact, two enforcement points: the focus scheduler below, and the terminal
  * presentation controller's self-asserting focus calls. Read at focus time,
@@ -339,7 +339,8 @@ export function paneFocusAllowed(registry: Registry): boolean {
     !focusOf(registry).keyboardHeld &&
     !isPaletteOpen(registry) &&
     !registry.get(drawerAtom).open &&
-    !registry.get(workflowInspectorOpenAtom)
+    !registry.get(workflowInspectorOpenAtom) &&
+    !registry.get(diagramFullViewOpenAtom)
   );
 }
 

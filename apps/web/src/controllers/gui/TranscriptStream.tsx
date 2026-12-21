@@ -29,11 +29,7 @@ import {
 } from '../../copy/index.js';
 import { linkCandidate, type ReplyArtifacts } from '../../lib/chat/artifacts.js';
 import { formatClock, formatCost, formatMessageTime, formatTokens } from '../../lib/chat/format.js';
-import {
-  handleMarkdownCodeCopyClick,
-  renderMarkdown,
-  splitMarkdownBlocks,
-} from '../../lib/chat/markdown.js';
+import { splitMarkdownBlocks } from '../../lib/chat/markdown.js';
 import type { OutboxItem } from '../../lib/chat/outbox.js';
 import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/reducer.js';
 import {
@@ -46,6 +42,7 @@ import {
 import { quotasAtom } from '../../lib/quotas/queries.js';
 import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
 import { ArtifactChips } from './artifact-presentation.js';
+import { Markdown } from './Markdown.js';
 import { findMarkdownLinkTarget } from './markdown-link-menu.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 import { buildModeOption } from './shelf-model.js';
@@ -496,9 +493,7 @@ export function ThinkingLine({
 
 /** One markdown block, rendered once per change of its own source. */
 const MarkdownBlock = memo(function MarkdownBlock({ source }: { readonly source: string }) {
-  // Safe by construction: markdown-it runs with `html: false` and a link validator (see markdown.ts).
-  const html = useMemo(() => renderMarkdown(source), [source]);
-  return <div className="md-block" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <Markdown className="md-block" source={source} />;
 });
 
 /**
@@ -537,7 +532,6 @@ function Reply({
   }, [mdRef, artifacts, blocks]);
   const onClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
-      handleMarkdownCodeCopyClick(event);
       // A plain primary click opens the sidebar; a modified or middle click keeps the browser's way.
       if (onOpenArtifact === undefined || artifacts === undefined) return;
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {

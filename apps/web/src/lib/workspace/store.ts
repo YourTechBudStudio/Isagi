@@ -52,6 +52,14 @@ export const zenAtom = Atom.make(false).pipe(Atom.keepAlive);
  */
 export const workflowInspectorOpenAtom = Atom.make(false).pipe(Atom.keepAlive);
 
+/**
+ * Whether a Mermaid diagram's full-view modal is open.
+ *
+ * Registry state rather than local component state so `paneFocusAllowed` sees it: the plan reader,
+ * chat interrupts, and focus scheduler all yield keyboard ownership while the modal is open.
+ */
+export const diagramFullViewOpenAtom = Atom.make(false).pipe(Atom.keepAlive);
+
 type Registry = AtomRegistry.AtomRegistry;
 
 export function setSelection(registry: Registry, selection: WorkspaceSelection): void {
@@ -164,6 +172,10 @@ export function toggleZen(registry: Registry): void {
 
 export function setWorkflowInspectorOpen(registry: Registry, open: boolean): void {
   registry.set(workflowInspectorOpenAtom, open);
+}
+
+export function setDiagramFullViewOpen(registry: Registry, open: boolean): void {
+  registry.set(diagramFullViewOpenAtom, open);
 }
 
 /** Opens the drawer, selecting `commandId` when given and keeping the selection otherwise. */

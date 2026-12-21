@@ -21,6 +21,7 @@ import {
   selectWorktree,
   setActivePane,
   setActiveSurface,
+  setDiagramFullViewOpen,
   setWorkflowInspectorOpen,
 } from '../store.js';
 import { project, snapshotOf, surface, workspace, worktree } from './test-support.js';
@@ -251,6 +252,14 @@ describe('paneFocusAllowed', () => {
     assert.equal(paneFocusAllowed(registry), false);
 
     setWorkflowInspectorOpen(registry, false);
+    assert.equal(paneFocusAllowed(registry), true);
+  });
+
+  it('is false while a diagram full-view modal is open, and true again once it closes', () => {
+    setDiagramFullViewOpen(registry, true);
+    assert.equal(paneFocusAllowed(registry), false);
+
+    setDiagramFullViewOpen(registry, false);
     assert.equal(paneFocusAllowed(registry), true);
   });
 

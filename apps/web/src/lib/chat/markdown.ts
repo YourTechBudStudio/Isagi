@@ -145,10 +145,44 @@ function codeHeadHtml(language: string): string {
   return `<div class="code-head">${label}<button type="button" class="ghost-icon-btn code-copy-btn" data-code-copy="true" title="${copyLabel}" aria-label="${copyLabel}"><span class="code-copy-icon">${CODE_COPY_ICON_SVG}</span><span class="code-check-icon">${CODE_CHECK_ICON_SVG}</span></button></div>`;
 }
 
-markdown.renderer.rules.fence = (tokens, index) => {
+/** One fenced `mermaid` block extracted from rendered Markdown for interactive mounting. */
+export interface MermaidBlockSpec {
+  readonly source: string;
+  /** False while a streaming reply has opened the fence without closing it yet. */
+  readonly complete: boolean;
+}
+
+interface MarkdownRenderEnv {
+  readonly mermaidDiagrams: MermaidBlockSpec[];
+  readonly sourceLines: readonly string[];
+}
+
+function isFenceClosed(
+  lines: readonly string[],
+  token: { readonly markup: string; readonly map: [number, number] | null },
+): boolean {
+  if (token.map === null) return true;
+  const [startLine, endLine] = token.map;
+  if (endLine <= startLine + 1) return false;
+  const closingLine = lines[endLine - 1] ?? '';
+  const stripped = closingLine.replace(/^[\s>]+/, '').trimEnd();
+  const markerChar = token.markup[0];
+  if (markerChar !== '`' && markerChar !== '~') return true;
+  return stripped.length >= token.markup.length && [...stripped].every((ch) => ch === markerChar);
+}
+
+markdown.renderer.rules.fence = (tokens, index, _options, env) => {
   const token = tokens[index];
   if (token === undefined) return '';
   const language = fenceLanguage(token.info);
+  const renderEnv = env as Partial<MarkdownRenderEnv> | undefined;
+  if (language.toLowerCase() === 'mermaid' && renderEnv?.mermaidDiagrams !== undefined) {
+    const diagramIndex = renderEnv.mermaidDiagrams.length;
+    const complete =
+      renderEnv.sourceLines === undefined ? true : isFenceClosed(renderEnv.sourceLines, token);
+    renderEnv.mermaidDiagrams.push({ source: token.content, complete });
+    return `<div class="md-mermaid-slot" data-mermaid-index="${diagramIndex}"></div>`;
+  }
   return `<div class="code-block">${codeHeadHtml(language)}<pre><code class="hljs">${highlightCode(token.content, language)}</code></pre></div>`;
 };
 markdown.renderer.rules.code_block = (tokens, index) => {
@@ -157,9 +191,21 @@ markdown.renderer.rules.code_block = (tokens, index) => {
     ? ''
     : `<div class="code-block">${codeHeadHtml('')}<pre><code>${escapeHtml(token.content)}</code></pre></div>`;
 };
-/** Safe HTML for one reply (or one block of a streaming reply). */
-export function renderMarkdown(source: string): string {
-  return markdown.render(source);
+
+/**
+ * Safe HTML for one Markdown block, with fenced `mermaid` blocks extracted into placeholder slots
+ * (`[data-mermaid-index]`) so `<Markdown>` can portal interactive diagram viewers into them.
+ */
+export function renderMarkdown(source: string): {
+  readonly html: string;
+  readonly diagrams: readonly MermaidBlockSpec[];
+} {
+  const mermaidDiagrams: MermaidBlockSpec[] = [];
+  const html = markdown.render(source, {
+    mermaidDiagrams,
+    sourceLines: source.split('\n'),
+  } satisfies MarkdownRenderEnv);
+  return { html, diagrams: mermaidDiagrams };
 }
 
 /** Shared delegated click handler for the subtle copy button inside `.code-block` headers. */
