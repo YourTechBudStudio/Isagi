@@ -459,7 +459,7 @@ export function GuiController({
           ref={splitRef}
           className={`pane-split ${sidebar.resizing ? 'resizing' : ''}`}
           data-side={
-            activity.activeSpawn !== null && chatSession !== null && shown === null
+            activity.activeTarget !== null && chatSession !== null && shown === null
               ? 'open'
               : 'closed'
           }
@@ -501,7 +501,7 @@ export function GuiController({
                 <OverviewPopover
                   open={activity.overviewOpen}
                   spawns={chatSession.spawns}
-                  activeId={activity.activeSpawn?.id ?? null}
+                  activeId={activity.activeTarget?.spawn.id ?? null}
                   models={chatSession.capabilities.models}
                   onToggle={activity.setOverviewOpen}
                   onOpenSpawn={activity.openSpawn}
@@ -529,7 +529,7 @@ export function GuiController({
                       renderSpawn={(spawnId) => (
                         <SpawnRow
                           spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}
-                          selected={activity.activeSpawn?.id === spawnId}
+                          selected={activity.activeTarget?.spawn.id === spawnId}
                           models={chatSession.capabilities.models}
                           onOpen={activity.openSpawn}
                         />
@@ -674,14 +674,14 @@ export function GuiController({
           </div>
           {chatSession !== null && shown === null ? (
             <RightSidebar
-              spawn={activity.activeSpawn}
+              target={activity.activeTarget}
               chat={session.chat}
               session={chatSession}
               harness={agentSession.harness}
               harnessName={harnessName}
               width={sidebarWidth}
               resize={sidebar.handlers}
-              onClose={activity.closeSpawn}
+              onClose={activity.closeSidebar}
               messageSpawn={session.messageSpawn}
               stopSpawn={session.stopSpawn}
               readAgentTranscript={session.readAgentTranscript}

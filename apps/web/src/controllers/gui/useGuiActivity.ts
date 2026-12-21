@@ -13,12 +13,71 @@ import type { InteractionAnswer } from './useInteractionAnswer.js';
 
 type PlanReaderOpen = { readonly source: 'review' | 'approved'; readonly at: string | null };
 
+export type OverviewPreference = 'auto' | 'open' | 'closed';
+
+/**
+ * Flat discriminated union for whatever is currently shown in `RightSidebar`.
+ */
+export type SidebarTarget =
+  | { readonly kind: 'subagent'; readonly spawn: SpawnRecordWire }
+  | { readonly kind: 'shell'; readonly spawn: SpawnRecordWire }
+  | { readonly kind: 'workflow'; readonly spawn: SpawnRecordWire };
+
+export function sidebarTargetForSpawn(spawn: SpawnRecordWire): SidebarTarget {
+  switch (spawn.kind) {
+    case 'subagent':
+      return { kind: 'subagent', spawn };
+    case 'shell':
+      return { kind: 'shell', spawn };
+    case 'workflow':
+      return { kind: 'workflow', spawn };
+  }
+}
+
+export function resolveSidebarTarget(
+  spawns: readonly SpawnRecordWire[],
+  activeId: string | null,
+): SidebarTarget | null {
+  if (activeId === null) return null;
+  const spawn = spawns.find((item) => item.id === activeId);
+  return spawn !== undefined ? sidebarTargetForSpawn(spawn) : null;
+}
+
+export function isOverviewOpen(
+  preference: OverviewPreference,
+  overviewFits: boolean,
+  hasActiveTarget: boolean,
+): boolean {
+  return preference === 'open'
+    ? true
+    : preference === 'closed'
+      ? false
+      : overviewFits && !hasActiveTarget;
+}
+
+export function nextOverviewPreferenceOnToggle(
+  open: boolean,
+  overviewFits: boolean,
+  hasActiveTarget: boolean,
+): OverviewPreference {
+  if (open) {
+    return overviewFits && !hasActiveTarget ? 'auto' : 'open';
+  }
+  return overviewFits && !hasActiveTarget ? 'closed' : 'auto';
+}
+
+export function nextOverviewPreferenceOnSidebarOpen(
+  current: OverviewPreference,
+): OverviewPreference {
+  return current === 'open' ? 'auto' : current;
+}
+
 export interface GuiActivity {
   readonly overviewOpen: boolean;
   readonly setOverviewOpen: (open: boolean) => void;
-  readonly activeSpawn: SpawnRecordWire | null;
+  readonly activeTarget: SidebarTarget | null;
   readonly openSpawn: (spawnId: string) => void;
-  readonly closeSpawn: () => void;
+  readonly closeSidebar: () => void;
   readonly reader: {
     readonly open: boolean;
     readonly at: string | null;
@@ -33,9 +92,9 @@ export interface GuiActivity {
 }
 
 /**
- * The pane-local view state around the chat: which spawn the sidebar shows, whether the Overview is
- * open, and the plan reader. None of it is session state, so none of it reaches the runtime; the
- * session only decides what is there to show.
+ * The pane-local view state around the chat: which target the sidebar shows, whether the Overview
+ * is open, and the plan reader. None of it is session state, so none of it reaches the runtime;
+ * the session only decides what is there to show.
  */
 export function useGuiActivity({
   answer,
@@ -59,27 +118,19 @@ export function useGuiActivity({
   const spawns = chatSession?.spawns ?? [];
   // 'auto': open by default whenever the pane has a clear right gutter (`overviewFits`) and the
   // sidebar is closed; hidden on smaller/split panes so Overview never floats over the text.
-  const [overviewPreference, setOverviewPreference] = useState<'auto' | 'open' | 'closed'>('auto');
+  const [overviewPreference, setOverviewPreference] = useState<OverviewPreference>('auto');
   const [activeId, setActiveId] = useState<string | null>(null);
-  const activeSpawn = spawns.find((spawn) => spawn.id === activeId) ?? null;
+  const activeTarget = resolveSidebarTarget(spawns, activeId);
+  const hasActiveTarget = activeTarget !== null;
 
-  const overviewOpen =
-    overviewPreference === 'open'
-      ? true
-      : overviewPreference === 'closed'
-        ? false
-        : overviewFits && activeId === null;
+  const overviewOpen = isOverviewOpen(overviewPreference, overviewFits, hasActiveTarget);
 
   // Store an override only when the requested state differs from what `'auto'` shows here.
   const setOverviewOpen = useCallback(
     (open: boolean) => {
-      if (open) {
-        setOverviewPreference(overviewFits && activeId === null ? 'auto' : 'open');
-      } else {
-        setOverviewPreference(overviewFits && activeId === null ? 'closed' : 'auto');
-      }
+      setOverviewPreference(nextOverviewPreferenceOnToggle(open, overviewFits, hasActiveTarget));
     },
-    [overviewFits, activeId],
+    [overviewFits, hasActiveTarget],
   );
 
   // Shrinking out of the clear-gutter breakpoint (e.g. entering split-screen) or into narrow mode
@@ -93,13 +144,13 @@ export function useGuiActivity({
     }
   }, [overviewFits, narrow]);
 
-  // Opening a spawn closes the Overview: in overlay mode the sheet covers it; in inline mode the
-  // sidebar takes the right edge the popover sits on.
+  // Opening a sidebar target closes the Overview: in overlay mode the sheet covers it; in inline
+  // mode the sidebar takes the right edge the popover sits on.
   const openSpawn = useCallback((spawnId: string) => {
     setActiveId(spawnId);
-    setOverviewPreference((current) => (current === 'open' ? 'auto' : current));
+    setOverviewPreference(nextOverviewPreferenceOnSidebarOpen);
   }, []);
-  const closeSpawn = useCallback(() => setActiveId(null), []);
+  const closeSidebar = useCallback(() => setActiveId(null), []);
 
   const registry = useRegistry();
   const [readerOpen, setReaderOpen] = useState<PlanReaderOpen | null>(null);
@@ -165,10 +216,10 @@ export function useGuiActivity({
   // Overview sits open by default in the right gutter (`overviewFits`), Escape interrupts a busy
   // turn directly instead of hiding the margin panel first.
   useEffect(() => {
-    if (!focused || (activeId === null && !overviewOpen)) return;
+    if (!focused || (!hasActiveTarget && !overviewOpen)) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !paneFocusAllowed(registry)) return;
-      if (activeId !== null) {
+      if (hasActiveTarget) {
         setActiveId(null);
         event.preventDefault();
       } else if (overviewOpen && (!overviewFits || !canInterrupt)) {
@@ -178,13 +229,21 @@ export function useGuiActivity({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [focused, activeId, overviewOpen, overviewFits, canInterrupt, setOverviewOpen, registry]);
+  }, [
+    focused,
+    hasActiveTarget,
+    overviewOpen,
+    overviewFits,
+    canInterrupt,
+    setOverviewOpen,
+    registry,
+  ]);
 
   useShortcut('interrupt-active-chat', {
     enabled: (event) =>
       focused &&
       canInterrupt &&
-      activeId === null &&
+      !hasActiveTarget &&
       !overviewBlocksInterrupt &&
       paneFocusAllowed(registry) &&
       (!isEditableEventTarget(event.target) || event.target === composerIn(paneRef.current)),
@@ -198,9 +257,9 @@ export function useGuiActivity({
   return {
     overviewOpen,
     setOverviewOpen,
-    activeSpawn,
+    activeTarget,
     openSpawn,
-    closeSpawn,
+    closeSidebar,
     reader: { open: mode !== null && plan !== null, at: readerOpen?.at ?? null, plan, mode },
     openPlan: (at) => setReaderOpen({ source: 'review', at }),
     openApprovedPlan: () => setReaderOpen({ source: 'approved', at: null }),

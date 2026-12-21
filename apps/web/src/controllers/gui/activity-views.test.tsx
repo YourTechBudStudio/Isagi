@@ -16,6 +16,7 @@ import { PlanShelf } from './PlanShelf.js';
 import { PlanStrip } from './PlanStrip.js';
 import { RightSidebar, type RightSidebarProps } from './RightSidebar.js';
 import { SpawnRow } from './SpawnRow.js';
+import { sidebarTargetForSpawn } from './useGuiActivity.js';
 import { WorkflowVisualizer } from './WorkflowVisualizer.js';
 
 const never = () => new Promise<never>(() => undefined);
@@ -53,9 +54,12 @@ const workflow = (
   summary: null,
 });
 
-const renderSidebar = (
-  overrides: Partial<RightSidebarProps> & Pick<RightSidebarProps, 'spawn'>,
-) => {
+const renderSidebar = ({
+  spawn: spawnRecord,
+  ...overrides
+}: Partial<Omit<RightSidebarProps, 'target'>> & {
+  readonly spawn: SpawnRecordWire | null;
+}) => {
   const chat = foldObservation(
     initialChatState,
     snapshot({ history: [text('Reading the driver', 'task-1'), text('main thread')] }),
@@ -64,6 +68,7 @@ const renderSidebar = (
   assert.ok(session);
   return renderToStaticMarkup(
     <RightSidebar
+      target={spawnRecord !== null ? sidebarTargetForSpawn(spawnRecord) : null}
       chat={chat}
       session={session}
       harness="claude"
