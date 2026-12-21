@@ -8,6 +8,10 @@ import { expect, test } from '@playwright/test';
 
 import { launchDesktop, windowUrl, type LaunchedDesktop } from './harness.js';
 
+/** Explicit theme + harness interface satisfies required-fields onboarding detection. */
+const ONBOARDED_CONFIG =
+  'appearance:\n  theme: light\nharnesses:\n  claude:\n    enabled: false\n    interface: terminal\n';
+
 /** The palette's focusable panel inside its scrim, as the production tree renders it. */
 const PALETTE = 'div.fixed.inset-0.z-50 > div[tabindex="-1"]';
 
@@ -45,8 +49,8 @@ function gitRepository() {
 
 test('Mod+K with focus in a real terminal pane opens the palette', async () => {
   repository = gitRepository();
-  // An explicit empty harness policy completes onboarding, so the workspace opens directly.
-  desktop = await launchDesktop({ config: 'harnesses: {}\n' });
+  // An explicitly onboarded config bypasses onboarding so the workspace opens directly.
+  desktop = await launchDesktop({ config: ONBOARDED_CONFIG });
   const page = await runtimePage(desktop);
 
   // The project and a terminal surface are set up through the runtime's own API, from the page,
@@ -89,8 +93,10 @@ test('Mod+K with focus in a real terminal pane opens the palette', async () => {
       });
     });
   }
-  // The new worktree opens on its only surface, the terminal.
+  // Reload so the Linux platform override applies before xterm mounts, then select the terminal
+  // surface explicitly so the test does not race scheduled active-context persistence across reload.
   await page.reload();
+  await page.getByRole('button', { name: /Terminal/u }).click();
   const terminal = page.getByRole('region', { name: 'Terminal' }).locator('.xterm');
   await expect(terminal).toBeVisible();
   await terminal.click();
@@ -107,7 +113,7 @@ test('Mod+K with focus in a real terminal pane opens the palette', async () => {
 });
 
 test('the editor route is same-origin with the UI, so the page can read keys from an editor frame', async () => {
-  desktop = await launchDesktop({ config: 'harnesses: {}\n' });
+  desktop = await launchDesktop({ config: ONBOARDED_CONFIG });
   const page = await runtimePage(desktop);
   // The pane resolves the projection's `/editor/<id>/` path against the page's origin; whatever the
   // runtime answers there (no editor runs in this test), a frame from that route must be readable

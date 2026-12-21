@@ -4,7 +4,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { Cause, Effect, Exit, ManagedRuntime, Redacted, SubscriptionRef } from 'effect';
-import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, session, shell } from 'electron';
 
 import {
   HOST_RUNTIME_STATUS_PROTOCOL_VERSION,
@@ -32,6 +32,7 @@ import {
   DesktopUpdaterConfig,
   dispatchDesktopUpdateIntent,
 } from './updater/index.js';
+import { initialWindowBounds, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH } from './window-bounds.js';
 import {
   allowedExternalUrl,
   isAllowedWindowNavigation,
@@ -215,11 +216,14 @@ function createWindow() {
     }`,
   );
 
+  const bounds = initialWindowBounds(
+    screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
+  );
   const window = new BrowserWindow({
+    ...bounds,
     backgroundColor: windowBackgroundColor(windowBackgrounds, theme),
-    height: 900,
-    minHeight: 600,
-    minWidth: 900,
+    minHeight: MIN_WINDOW_HEIGHT,
+    minWidth: MIN_WINDOW_WIDTH,
     show: false,
     title: isDev ? 'Isagi · dev' : 'Isagi',
     ...(isDev && !isMac ? { icon: DEVELOPMENT_ICON_PATH } : {}),
@@ -241,7 +245,6 @@ function createWindow() {
       webviewTag: false,
       preload: join(currentDirectory, '../preload/index.js'),
     },
-    width: 1280,
   });
   mainWindow = window;
   shownUrl = undefined;

@@ -92,8 +92,13 @@ body::after {
   max-width: 672px;
 }
 
-/* BootMark: font-display font-semibold leading-none tracking-[-0.035em] text-[38px] | [21px] */
+/* BootMark: inline-flex items-center gap-3 (8px compact); 44px logo (26px compact) + 38px wordmark (21px compact).
+   Keep the 107px loading stack (44px mark + 26px gap + 3px track + 16px gap + 18px status) in step with
+   `.boot-col`'s loading transform in apps/web/src/routes/startup/onboarding.css. */
 .mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
   font-family: var(--font-display);
   font-size: 38px;
   font-weight: 600;
@@ -103,8 +108,27 @@ body::after {
   transition: all var(--duration-surface) var(--ease-expo);
 }
 
+.mark-logo {
+  display: block;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  object-fit: contain;
+}
+
 .column[data-compact] .mark {
   font-size: 21px;
+  gap: 8px;
+}
+
+.column[data-compact] .mark-logo {
+  width: 26px;
+  height: 26px;
+}
+
+/* The pastel mark reads a touch faint on Latte; deepen it slightly there, matching onboarding.css. */
+:root[data-theme='light'] .mark-logo {
+  filter: saturate(1.25) contrast(1.08) brightness(0.94);
 }
 
 /* BootTrack: h-0.75 rounded-full mt-6.5 w-[190px]. Only the loading states show it. */
