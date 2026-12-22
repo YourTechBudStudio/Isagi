@@ -233,10 +233,12 @@ export function GuiController({
   const [screenPending, setScreenPending] = useState<'reconnect' | 'terminal' | null>(null);
   const [resumeOpen, setResumeOpen] = useState(false);
   const [openControlPopover, setOpenControlPopover] = useState<FooterPopover>(null);
+  const [composerError, setComposerError] = useState<string | null>(null);
 
   useEffect(() => {
     setResumeOpen(false);
     setOpenControlPopover(null);
+    setComposerError(null);
   }, [agentSession.id, interaction.executionId]);
 
   useEffect(() => {
@@ -576,6 +578,12 @@ export function GuiController({
                   supportsImages={chatSession.capabilities.supportsImages}
                   planSupported={chatSession.capabilities.plan.supported}
                   resumeSupported={chatSession.capabilities.supportsResume === true}
+                  compactSupported={chatSession.capabilities.compact?.supported === true}
+                  compactSupportsInstructions={
+                    chatSession.capabilities.compact?.supportsInstructions === true
+                  }
+                  composerError={composerError}
+                  onClearComposerError={() => setComposerError(null)}
                   busy={chatSession.busy}
                   replacing={
                     session.lifecycle.phase === 'resetting' ? session.lifecycle.intent : undefined
@@ -587,9 +595,29 @@ export function GuiController({
                   onSend={session.send}
                   onInterrupt={session.interrupt}
                   onCycleEffort={canCycleEffort ? effortCycling.cycle : undefined}
-                  onLocalCommand={(command) => {
+                  onLocalCommand={(command, argument) => {
                     if (command === 'new' || command === 'clear') {
                       session.reset();
+                    } else if (command === 'compact') {
+                      setComposerError(null);
+                      const restoreText = argument ? `/compact ${argument}` : '/compact';
+                      void session.compact(argument).then((result) => {
+                        if (result.ok) return;
+                        session.updateDraft((current) =>
+                          current.text.trim() === '' ? { ...current, text: restoreText } : current,
+                        );
+                        if (result.reason === 'instructions_unsupported') {
+                          setComposerError(
+                            composerCopy.compact.instructionsUnsupported(harnessName),
+                          );
+                        } else if (result.reason === 'empty_session') {
+                          setComposerError(composerCopy.compact.emptySession);
+                        } else if (result.reason === 'unsupported') {
+                          setComposerError(composerCopy.compact.unsupported(harnessName));
+                        } else {
+                          setComposerError(result.diagnostic);
+                        }
+                      });
                     } else if (command === 'model') {
                       if (!chrome.locked && !switchPending) {
                         setResumeOpen(false);

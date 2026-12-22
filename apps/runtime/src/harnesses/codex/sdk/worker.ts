@@ -233,6 +233,7 @@ export const codexWorkerSource = (
       optionGroups: [buildCodexApprovalModeGroup(approvalModes)],
       plan: { supported: false, applies: 'next-turn' },
       rewind: { conversation: true, files: false },
+      compact: { supported: true, supportsInstructions: false },
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
@@ -314,6 +315,16 @@ export const codexWorkerSource = (
     ): Effect.Effect<void, ToolFault> =>
       Effect.gen(function* () {
         if (!threadId) return;
+
+        if (command.kind === 'compact') {
+          const compactRes = yield* client
+            .request('thread/compact/start', { threadId })
+            .pipe(Effect.result);
+          if (compactRes._tag === 'Success') return;
+          if (compactRes.failure._tag === 'RpcClosed') return;
+          yield* emitSideEvent({ _tag: 'CompactionState', compacting: false });
+          return yield* new ToolFault({ reason: 'CompactionFailed' });
+        }
 
         // Resolve any pending Codex 0.177.3 async question before dispatching a user message
         if (pendingAsyncQuestion !== null) {
@@ -462,7 +473,9 @@ export const codexWorkerSource = (
         Effect.gen(function* () {
           if (turnBusy || queuedCommands.length === 0) return;
           const next = queuedCommands.shift()!;
-          yield* dispatchCommandLocked(client, { ...next, delivery: 'send' }).pipe(
+          const nextCommand: LiveSdkSourceCommand =
+            next.kind === 'compact' ? next : { ...next, delivery: 'send' };
+          yield* dispatchCommandLocked(client, nextCommand).pipe(
             Effect.catch(handleCommandRejection),
           );
         }),

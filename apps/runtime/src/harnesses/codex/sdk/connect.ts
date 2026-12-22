@@ -5,7 +5,7 @@ import { type Modifier, modifierName } from '@yourtechbudstudio/fluidcast-tool-a
 
 import {
   type ApprovalOption,
-  type LiveSdkSourceCommand,
+  type LiveSdkPromptCommand,
   type ModelCapability,
   type PendingInteraction,
   type QuestionItem,
@@ -74,7 +74,7 @@ export const threadRequest = (
 export interface CodexTurnStartOptions {
   readonly threadId: string;
   readonly cwd: string;
-  readonly command: LiveSdkSourceCommand;
+  readonly command: LiveSdkPromptCommand;
   readonly model: string;
   readonly effort: string | null;
   readonly approvalMode: CodexApprovalModeId | null;
@@ -88,7 +88,7 @@ export interface CodexTurnStartOptions {
  * `{ type: 'localImage', path }` for image attachments, and `{ type: 'text', text, text_elements: [] }`.
  */
 export function buildCodexUserInput(
-  command: LiveSdkSourceCommand,
+  command: LiveSdkPromptCommand,
   skillPaths?: ReadonlyMap<string, string>,
 ): Array<Readonly<Record<string, unknown>>> {
   const parts: Array<Readonly<Record<string, unknown>>> = [];

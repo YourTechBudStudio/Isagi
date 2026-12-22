@@ -36,6 +36,7 @@ function stubClient(overrides: Partial<OpenCodeClient> = {}): OpenCodeClient {
     listMessages: () => Effect.succeed({ data: [], nextCursor: null, previousCursor: null }),
     prompt: unimpl,
     interrupt: () => Effect.void,
+    compact: () => Effect.void,
     setAgent: () => Effect.void,
     setModel: () => Effect.void,
     listPermissions: () => Effect.succeed([]),

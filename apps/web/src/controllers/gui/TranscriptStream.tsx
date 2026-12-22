@@ -675,6 +675,12 @@ function noticeLine(
     case 'set_effort_failed':
     case 'AntigravityPromptRejected':
     case 'AntigravityPromptFailed':
+    case 'ClaudeCompactionFailed':
+    case 'PiCompactionFailed':
+    case 'PiCompactionSkipped':
+    case 'OpenCodeCompactionFailed':
+    case 'OpenCodeCompactionUnavailable':
+    case 'CompactionFailed':
       return noticeCopy[code](harnessName);
     default:
       return tone === 'info'

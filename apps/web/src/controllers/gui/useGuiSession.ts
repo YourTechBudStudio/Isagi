@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import type {
   AgentSessionInteractionOrigin,
+  GuiCompactRefusalReason,
   InteractionResponseWire,
   LiveSdkEntryWire,
   ResumableGuiSessionWire,
@@ -32,6 +33,8 @@ import {
 import type { ChatState } from '../../lib/chat/reducer.js';
 import {
   apiErrorCode,
+  compactGui,
+  compactRefusalReason,
   deleteGuiQueuedPrompt,
   interruptGui,
   listResumableGuiSessions,
@@ -66,6 +69,14 @@ export interface GuiSession {
   readonly localCard: (card: 'usage' | 'context') => void;
   readonly reset: () => void;
   readonly interrupt: () => void;
+  readonly compact: (instructions?: string | null) => Promise<
+    | { readonly ok: true; readonly queued: boolean }
+    | {
+        readonly ok: false;
+        readonly reason: GuiCompactRefusalReason | null;
+        readonly diagnostic: string;
+      }
+  >;
   readonly updateSettings: (input: UpdateGuiSettingsInput) => Promise<boolean>;
   readonly reconnect: () => void;
   readonly retryNow: () => void;
@@ -307,6 +318,27 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     };
   }, [registry, agentSessionId, driver]);
 
+  const compact = useCallback(
+    (instructions?: string | null) => {
+      const trimmed = instructions?.trim();
+      return runApp(
+        registry,
+        compactGui(agentSessionId, {
+          id: newPromptId(),
+          ...(trimmed && trimmed.length > 0 ? { instructions: trimmed } : {}),
+        }),
+      ).then(
+        (output) => ({ ok: true as const, queued: output.queued }),
+        (error: unknown) => ({
+          ok: false as const,
+          reason: compactRefusalReason(error),
+          diagnostic: formatRuntimeError(error),
+        }),
+      );
+    },
+    [registry, agentSessionId],
+  );
+
   const reset = useCallback(() => {
     setControlError(null);
     driver.reset();
@@ -326,6 +358,7 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     localCard: driver.localCard,
     reset,
     interrupt,
+    compact,
     updateSettings: settings,
     reconnect: driver.reconnect,
     retryNow: driver.retryNow,

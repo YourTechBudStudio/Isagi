@@ -1411,12 +1411,18 @@ function stepSseEvent(
     }
 
     case 'session.compaction.started': {
+      events.push({ _tag: 'CompactionState', compacting: true, startedAt: nowMs });
+      return next;
+    }
+
+    case 'session.compaction.ended': {
+      events.push({ _tag: 'CompactionState', compacting: false });
       return emitRootEntryGuarded(
         next,
         {
           _tag: 'status',
           parentToolUseId: null,
-          text: 'Compacting conversation…',
+          text: 'Context compacted.',
           createdAt: nowMs,
         },
         events,
@@ -1424,6 +1430,7 @@ function stepSseEvent(
     }
 
     case 'session.compaction.failed': {
+      events.push({ _tag: 'CompactionState', compacting: false });
       const rawErr = isRecord(data['error']) ? data['error'] : null;
       const msg = asNonEmptyString(rawErr?.['message']) ?? 'Compaction failed.';
       events.push({

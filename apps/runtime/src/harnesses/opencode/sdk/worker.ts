@@ -12,6 +12,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, type Scope, Stream
 
 import type {
   DriverCapabilities,
+  LiveSdkPromptCommand,
   LiveSdkSessionSource,
   LiveSdkSettingsUpdate,
   LiveSdkSourceCommand,
@@ -111,7 +112,7 @@ function encodeAttachmentsToDataUris(
   });
 }
 
-function formatPromptWithModifiers(cmd: LiveSdkSourceCommand): {
+function formatPromptWithModifiers(cmd: LiveSdkPromptCommand): {
   readonly text: string;
   readonly skills: readonly string[];
 } {
@@ -980,6 +981,26 @@ export function openCodeWorkerSource(
                 }
 
                 const targetSessionId = rootSessionId;
+                if (cmd.kind === 'compact') {
+                  const compactRes = yield* client.compact(targetSessionId).pipe(Effect.result);
+                  if (compactRes._tag === 'Failure') {
+                    const err = compactRes.failure;
+                    const code =
+                      err._tag === 'OpenCodeHttpError' && err.status === 503
+                        ? 'OpenCodeCompactionUnavailable'
+                        : 'OpenCodeCompactionFailed';
+                    yield* offerOut({
+                      _tag: 'Notice',
+                      tone: 'warn',
+                      code,
+                      text: err.message,
+                      at: Date.now(),
+                    });
+                    yield* offerOut({ _tag: 'CompactionState', compacting: false });
+                    yield* offerOut({ _tag: 'Settled' });
+                  }
+                  return;
+                }
                 const { text, skills } = formatPromptWithModifiers(cmd);
                 const filesResult = yield* encodeAttachmentsToDataUris(cmd.attachments).pipe(
                   Effect.result,

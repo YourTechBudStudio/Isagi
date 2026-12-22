@@ -73,6 +73,11 @@ export const rewindCapabilitySchema = Schema.Struct({
   files: Schema.Boolean,
 });
 
+export const compactCapabilitySchema = Schema.Struct({
+  supported: Schema.Boolean,
+  supportsInstructions: Schema.Boolean,
+});
+
 export const harnessCapabilitiesSchema = Schema.Struct({
   harness: agentHarnessSchema,
   protocolLabel: Schema.String,
@@ -80,6 +85,7 @@ export const harnessCapabilitiesSchema = Schema.Struct({
   optionGroups: Schema.Array(composerOptionGroupSchema),
   plan: planCapabilitySchema,
   rewind: Schema.optional(rewindCapabilitySchema),
+  compact: Schema.optional(compactCapabilitySchema),
   supportsSteer: Schema.Boolean,
   supportsInterrupt: Schema.Boolean,
   supportsImages: Schema.Boolean,
@@ -465,6 +471,7 @@ export type BackgroundTaskBreakdownWire = typeof backgroundTaskBreakdownSchema.T
 
 export const queuedPromptSchema = Schema.Struct({
   id: Schema.String,
+  kind: Schema.optional(Schema.Literals(['prompt', 'compact'])),
   prompt: Schema.String,
   modifiers: Schema.Array(guiModifierSchema),
   attachments: Schema.Array(attachmentRefSchema),
@@ -510,6 +517,7 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   sessionCostUsd: Schema.NullOr(Schema.Number),
   cacheHitRate: Schema.NullOr(Schema.Number),
   thinkingStartedAt: Schema.NullOr(Schema.Number),
+  compactingStartedAt: Schema.optional(Schema.NullOr(Schema.Number)),
   threadThinkingStartedAt: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   approvedPlan: Schema.NullOr(approvedPlanSchema),
   openedArtifacts: Schema.optional(Schema.Array(artifactDescriptorSchema)),
@@ -595,6 +603,11 @@ export const liveSdkEventSchema = Schema.Union([
     code: Schema.String,
     text: Schema.String,
     at: Schema.Number,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('CompactionState'),
+    compacting: Schema.Boolean,
+    startedAt: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
     _tag: Schema.Literal('QueuedPromptsChanged'),
@@ -693,6 +706,23 @@ export const sendNextQueuedPromptOutputSchema = Schema.Struct({
 
 export const interruptGuiSessionOutputSchema = Schema.Struct({
   interruptedAt: Schema.String,
+});
+
+export const guiCompactRefusalReasonSchema = Schema.Literals([
+  'unsupported',
+  'instructions_unsupported',
+  'empty_session',
+]);
+
+export const compactGuiSessionInputSchema = Schema.Struct({
+  id: Schema.optional(nonEmptyString),
+  instructions: Schema.optional(Schema.String),
+});
+
+export const compactGuiSessionOutputSchema = Schema.Struct({
+  id: Schema.String,
+  acceptedAt: Schema.String,
+  queued: Schema.Boolean,
 });
 
 export const respondGuiInteractionOutputSchema = Schema.Struct({
@@ -831,6 +861,7 @@ export type ComposerOptionGroupWire = typeof composerOptionGroupSchema.Type;
 export type QuestionVisibilityConditionWire = typeof questionVisibilityConditionSchema.Type;
 export type PlanCapabilityWire = typeof planCapabilitySchema.Type;
 export type RewindCapabilityWire = typeof rewindCapabilitySchema.Type;
+export type CompactCapabilityWire = typeof compactCapabilitySchema.Type;
 export type HarnessCapabilitiesWire = typeof harnessCapabilitiesSchema.Type;
 export type SessionSettingsWire = typeof sessionSettingsSchema.Type;
 export type SessionContextUsageWire = typeof sessionContextUsageSchema.Type;
@@ -879,6 +910,9 @@ export type UpdateQueuedPromptOutput = typeof updateQueuedPromptOutputSchema.Typ
 export type DeleteQueuedPromptOutput = typeof deleteQueuedPromptOutputSchema.Type;
 export type SendNextQueuedPromptOutput = typeof sendNextQueuedPromptOutputSchema.Type;
 export type InterruptGuiSessionOutput = typeof interruptGuiSessionOutputSchema.Type;
+export type GuiCompactRefusalReason = typeof guiCompactRefusalReasonSchema.Type;
+export type CompactGuiSessionInput = typeof compactGuiSessionInputSchema.Type;
+export type CompactGuiSessionOutput = typeof compactGuiSessionOutputSchema.Type;
 export type RespondGuiInteractionOutput = typeof respondGuiInteractionOutputSchema.Type;
 export type UpdateGuiSettingsInput = typeof updateGuiSettingsInputSchema.Type;
 export type UpdateGuiSettingsOutput = typeof updateGuiSettingsOutputSchema.Type;

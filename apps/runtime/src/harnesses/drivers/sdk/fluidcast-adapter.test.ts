@@ -84,12 +84,14 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
         // Send a prompt via Fluidcast worker (idle -> 'send')
         yield* worker.send({ id: 'fc-1', prompt: 'Inspect repo', modifiers: [] });
         const cmd1 = yield* Queue.take(receivedCommands);
-        assert.equal(cmd1.delivery, 'send');
+        assert.notEqual(cmd1.kind, 'compact');
+        if (cmd1.kind !== 'compact') assert.equal(cmd1.delivery, 'send');
 
         // Send while busy -> 'steer' (since supportsSteer is true)
         yield* worker.send({ id: 'fc-2', prompt: 'Focus on src/', modifiers: [] });
         const cmd2 = yield* Queue.take(receivedCommands);
-        assert.equal(cmd2.delivery, 'steer');
+        assert.notEqual(cmd2.kind, 'compact');
+        if (cmd2.kind !== 'compact') assert.equal(cmd2.delivery, 'steer');
 
         // Start a live observer to wait deterministically for Settled after emitting events.
         const settledWaiter = yield* liveStream.pipe(

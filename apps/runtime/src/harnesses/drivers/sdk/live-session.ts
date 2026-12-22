@@ -45,11 +45,14 @@ import {
   writeChosenSettings,
 } from './chosen-settings.js';
 import {
+  CompactRefusedError,
   QueuedPromptNotFoundError,
   RewindRefusedError,
   type ApprovedPlan,
   type AttachmentRef,
   type BackgroundTaskBreakdown,
+  type CompactSdkInput,
+  type CompactSdkReceipt,
   type ComposerOptionGroup,
   type DriverCapabilities,
   type HarnessCapabilities,
@@ -149,13 +152,22 @@ type HandshakeState =
   | { readonly _tag: 'Loaded' }
   | { readonly _tag: 'Failed' };
 
-interface StoredQueuedPrompt {
-  readonly id: string;
-  readonly prompt: string;
-  readonly modifiers: SendSdkPromptInput['modifiers'];
-  readonly attachments: readonly ResolvedAttachment[];
-  readonly queuedAt: number;
-}
+type StoredQueuedPrompt =
+  | {
+      readonly kind: 'prompt';
+      readonly id: string;
+      readonly prompt: string;
+      readonly modifiers: SendSdkPromptInput['modifiers'];
+      readonly attachments: readonly ResolvedAttachment[];
+      readonly queuedAt: number;
+    }
+  | {
+      readonly kind: 'compact';
+      readonly id: string;
+      readonly prompt: string;
+      readonly instructions?: string | undefined;
+      readonly queuedAt: number;
+    };
 
 interface LiveSessionState {
   sessionId: string | null;
@@ -182,6 +194,7 @@ interface LiveSessionState {
   sessionCostUsd: number | null;
   cacheHitRate: number | null;
   thinkingStartedAt: number | null;
+  compactingStartedAt: number | null;
   threadThinkingStartedAt: Record<string, number>;
   approvedPlan: ApprovedPlan | null;
   openedArtifacts: ArtifactDescriptorWire[];
@@ -211,6 +224,7 @@ function emptyDriverCapabilities(harness: AgentHarness): DriverCapabilities {
     optionGroups: [],
     plan: { supported: false, applies: 'now' },
     rewind: { conversation: false, files: false },
+    compact: { supported: false, supportsInstructions: false },
     supportsSteer: false,
     supportsInterrupt: true,
     supportsImages: false,
@@ -565,6 +579,7 @@ export const makeLiveSdkSession = (
       sessionCostUsd: null,
       cacheHitRate: null,
       thinkingStartedAt: null,
+      compactingStartedAt: null,
       threadThinkingStartedAt: {},
       approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
       openedArtifacts: [
@@ -594,13 +609,25 @@ export const makeLiveSdkSession = (
     });
 
     const wireQueuedPrompts = (queued: readonly StoredQueuedPrompt[]): QueuedPromptWire[] =>
-      queued.map((item) => ({
-        id: item.id,
-        prompt: item.prompt,
-        modifiers: [...item.modifiers],
-        attachments: [...(stripDiskPaths(item.attachments) ?? [])],
-        queuedAt: item.queuedAt,
-      }));
+      queued.map((item) =>
+        item.kind === 'compact'
+          ? {
+              id: item.id,
+              kind: 'compact',
+              prompt: item.prompt,
+              modifiers: [],
+              attachments: [],
+              queuedAt: item.queuedAt,
+            }
+          : {
+              id: item.id,
+              kind: 'prompt',
+              prompt: item.prompt,
+              modifiers: [...item.modifiers],
+              attachments: [...(stripDiskPaths(item.attachments) ?? [])],
+              queuedAt: item.queuedAt,
+            },
+      );
 
     const emitQueueChanged = () =>
       emitEvent({
@@ -630,6 +657,7 @@ export const makeLiveSdkSession = (
       sessionCostUsd: state.sessionCostUsd,
       cacheHitRate: state.cacheHitRate,
       thinkingStartedAt: state.thinkingStartedAt,
+      compactingStartedAt: state.compactingStartedAt,
       threadThinkingStartedAt: { ...state.threadThinkingStartedAt },
       approvedPlan: state.approvedPlan,
       openedArtifacts: [...state.openedArtifacts],
@@ -1212,8 +1240,24 @@ export const makeLiveSdkSession = (
               case 'Settled':
                 state.busy = false;
                 state.thinkingStartedAt = null;
+                state.compactingStartedAt = null;
                 if (input.source.skillRefresh === 'pull') {
                   shouldPullRefreshSkills = true;
+                }
+                break;
+              case 'CompactionState':
+                if (event.compacting) {
+                  state.busy = true;
+                  if (state.compactingStartedAt === null) {
+                    state.compactingStartedAt = event.startedAt ?? Date.now();
+                  }
+                  broadcastEvent = {
+                    _tag: 'CompactionState',
+                    compacting: true,
+                    startedAt: state.compactingStartedAt,
+                  };
+                } else {
+                  state.compactingStartedAt = null;
                 }
                 break;
               case 'SpawnUpserted': {
@@ -1345,7 +1389,11 @@ export const makeLiveSdkSession = (
               if (nextQueued !== undefined) {
                 state.queuedPrompts = restQueued;
                 yield* emitQueueChanged();
-                yield* dispatchPromptLocked(nextQueued, 'send', false, Date.now());
+                if (nextQueued.kind === 'compact') {
+                  yield* dispatchCompactLocked(nextQueued.id, nextQueued.instructions, Date.now());
+                } else {
+                  yield* dispatchPromptLocked(nextQueued, 'send', false, Date.now());
+                }
               }
             }
           }),
@@ -1367,6 +1415,7 @@ export const makeLiveSdkSession = (
         state.backgroundTasks = 0;
         state.backgroundTasksByKind = undefined;
         state.thinkingStartedAt = null;
+        state.compactingStartedAt = null;
         state.threadThinkingStartedAt = {};
         state.lastError = { code: fault.reason, diagnostic: fault.reason };
         const faultFrame: LiveSdkEvent = {
@@ -1588,6 +1637,29 @@ export const makeLiveSdkSession = (
         });
       });
 
+    const dispatchCompactLocked = (
+      id: string,
+      instructions: string | undefined,
+      nowMs: number,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        yield* ensureConnected;
+        state.busy = true;
+        state.lastOutcome = null;
+        state.thinkingStartedAt = null;
+        state.compactingStartedAt = nowMs;
+        yield* emitEvent({
+          _tag: 'CompactionState',
+          compacting: true,
+          startedAt: nowMs,
+        });
+        yield* Queue.offer(inbox, {
+          kind: 'compact',
+          id,
+          ...(instructions !== undefined ? { instructions } : {}),
+        });
+      });
+
     const sendPrompt = (
       cmd: SendSdkPromptInput,
       autoDelivery: boolean,
@@ -1652,13 +1724,18 @@ export const makeLiveSdkSession = (
                 });
               }
 
-              const delivery = autoDelivery
+              const requestedDelivery = autoDelivery
                 ? state.busy
                   ? state.driverCapabilities.supportsSteer
                     ? 'steer'
                     : 'queue'
                   : 'send'
                 : cmd.delivery;
+              // Never steer into an active compaction; queue so compaction can finish cleanly.
+              const delivery =
+                state.compactingStartedAt !== null && requestedDelivery === 'steer'
+                  ? 'queue'
+                  : requestedDelivery;
 
               const nowMs = Date.now();
               const acceptedAt = new Date(nowMs).toISOString();
@@ -1668,6 +1745,7 @@ export const makeLiveSdkSession = (
                 state.queuedPrompts = [
                   ...state.queuedPrompts,
                   {
+                    kind: 'prompt',
                     id: cmd.id,
                     prompt: cmd.prompt,
                     modifiers: cmd.modifiers,
@@ -1723,6 +1801,9 @@ export const makeLiveSdkSession = (
             const index = state.queuedPrompts.findIndex((item) => item.id === promptId);
             if (index < 0) return yield* new QueuedPromptNotFoundError({ promptId });
             const existing = state.queuedPrompts[index]!;
+            if (existing.kind === 'compact') {
+              return yield* new QueuedPromptNotFoundError({ promptId });
+            }
             state.queuedPrompts = [
               ...state.queuedPrompts.slice(0, index),
               { ...existing, prompt },
@@ -1760,7 +1841,11 @@ export const makeLiveSdkSession = (
           state.queuedPrompts = restQueued;
           yield* emitQueueChanged();
           const nowMs = Date.now();
-          yield* dispatchPromptLocked(nextQueued, 'send', false, nowMs);
+          if (nextQueued.kind === 'compact') {
+            yield* dispatchCompactLocked(nextQueued.id, nextQueued.instructions, nowMs);
+          } else {
+            yield* dispatchPromptLocked(nextQueued, 'send', false, nowMs);
+          }
           return { id: nextQueued.id, dispatchedAt: new Date(nowMs).toISOString() };
         }),
       ),
@@ -1770,6 +1855,74 @@ export const makeLiveSdkSession = (
           yield* input.source.interrupt;
         }),
       ),
+      compact: (
+        compactInput?: CompactSdkInput,
+      ): Effect.Effect<CompactSdkReceipt, CompactRefusedError | ToolFault> =>
+        withSendTurn(
+          Effect.gen(function* () {
+            yield* awaitFreshConnectGate;
+            return yield* lock.withPermits(1)(
+              Effect.gen(function* () {
+                if (state.fault !== undefined) return yield* state.fault;
+                if (state.closing) return yield* new ToolFault({ reason: 'SessionClosed' });
+                const compactCap = currentCapabilities().compact;
+                if (!compactCap?.supported) {
+                  return yield* new CompactRefusedError({
+                    reason: 'unsupported',
+                    diagnostic: `Harness ${input.harness} does not support /compact.`,
+                  });
+                }
+                const trimmed = compactInput?.instructions?.trim();
+                const instructions = trimmed && trimmed.length > 0 ? trimmed : undefined;
+                if (instructions !== undefined && !compactCap.supportsInstructions) {
+                  return yield* new CompactRefusedError({
+                    reason: 'instructions_unsupported',
+                    diagnostic: `Harness ${input.harness} does not accept instructions for /compact.`,
+                  });
+                }
+                const hasConversation =
+                  state.history.length > 0 || state.sessionId !== null || state.busy;
+                if (!hasConversation) {
+                  return yield* new CompactRefusedError({
+                    reason: 'empty_session',
+                    diagnostic: 'Nothing to compact yet.',
+                  });
+                }
+                const nowMs = Date.now();
+                const acceptedAt = new Date(nowMs).toISOString();
+                const id =
+                  compactInput?.id ?? `compact-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
+                const existingAcceptedAt = state.acceptedPrompts.get(id);
+                if (existingAcceptedAt !== undefined) {
+                  return { id, acceptedAt: existingAcceptedAt, queued: false };
+                }
+                recordAcceptedPrompt(state.acceptedPrompts, id, acceptedAt);
+
+                if (
+                  state.busy ||
+                  state.activeInteraction !== null ||
+                  state.queuedPrompts.length > 0
+                ) {
+                  state.queuedPrompts = [
+                    ...state.queuedPrompts,
+                    {
+                      kind: 'compact',
+                      id,
+                      prompt: instructions ? `/compact ${instructions}` : '/compact',
+                      ...(instructions !== undefined ? { instructions } : {}),
+                      queuedAt: nowMs,
+                    },
+                  ];
+                  yield* emitQueueChanged();
+                  return { id, acceptedAt, queued: true };
+                }
+
+                yield* dispatchCompactLocked(id, instructions, nowMs);
+                return { id, acceptedAt, queued: false };
+              }),
+            );
+          }),
+        ),
       respondToPrompt: (requestId, response) =>
         lock.withPermits(1)(
           Effect.gen(function* () {

@@ -820,4 +820,47 @@ describe('TranscriptStream thinking indicator', () => {
     });
     assert.match(earlierStillRunning, /class="g-dot run" style="line-height:30px"/);
   });
+
+  test('renders compaction notice codes using dedicated noticeCopy lines', () => {
+    const state: ChatState = {
+      ...makeState({ busy: false, history: [] }),
+      extras: [
+        {
+          anchor: 0,
+          extra: {
+            kind: 'notice',
+            id: 'n1',
+            tone: 'warn',
+            code: 'PiCompactionSkipped',
+            text: 'Nothing to compact',
+            at: 100,
+          },
+        },
+        {
+          anchor: 0,
+          extra: {
+            kind: 'notice',
+            id: 'n2',
+            tone: 'warn',
+            code: 'OpenCodeCompactionUnavailable',
+            text: '503 Service Unavailable',
+            at: 200,
+          },
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <TranscriptStream
+        state={state}
+        items={transcriptItems(state)}
+        harness="opencode"
+        harnessName="OpenCode"
+        outbox={[]}
+        onKeepAsDraft={() => undefined}
+      />,
+    );
+    assert.match(html, /had nothing to compact\./);
+    assert.match(html, /doesn&#x27;t support manual compaction in this version\./);
+    assert.doesNotMatch(html, /reported a problem\./);
+  });
 });

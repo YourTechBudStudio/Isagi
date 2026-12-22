@@ -287,6 +287,7 @@ export function buildPiDriverCapabilities(
     optionGroups: [],
     plan: { supported: false, applies: 'now' },
     rewind: { conversation: true, files: false },
+    compact: { supported: true, supportsInstructions: true },
     supportsSteer: true,
     supportsInterrupt: true,
     supportsImages: models.some((m) => m.supportsImages),

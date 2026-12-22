@@ -17,6 +17,7 @@ function sameComposerStatus(a: ComposerStatus | null, b: ComposerStatus | null):
   if (a === null || b === null || a.kind !== b.kind || a.since !== b.since) return false;
   switch (a.kind) {
     case 'thinking':
+    case 'compacting':
     case 'reply':
       return true;
     case 'tool': {
@@ -90,7 +91,12 @@ export function reconcileLiveStatusDisplay(
 ): LiveStatusDisplayState {
   let next: LiveStatusDisplayState;
 
-  if (incoming === null || incoming.kind === 'reply' || incoming.kind === 'background') {
+  if (
+    incoming === null ||
+    incoming.kind === 'compacting' ||
+    incoming.kind === 'reply' ||
+    incoming.kind === 'background'
+  ) {
     next = { shown: incoming, toolShownAt: null, pendingTool: null, nextCheckAt: null };
   } else if (
     incoming.kind === 'tool' &&
@@ -142,14 +148,23 @@ export function reconcileLiveStatusDisplay(
   return sameDisplayState(prev, next) ? prev : next;
 }
 
+export function rotatingVerbIndex(
+  since: number | null,
+  elapsedMs: number,
+  fallbackStep: number,
+  count: number,
+): number {
+  if (count <= 0) return 0;
+  if (since === null) return Math.abs(fallbackStep) % count;
+  const base = Math.floor(since / VERB_ROTATE_MS);
+  const steps = Math.floor(Math.max(0, elapsedMs) / VERB_ROTATE_MS);
+  return Math.abs(base + steps) % count;
+}
+
 export function thinkingVerbIndex(
   since: number | null,
   elapsedMs: number,
   fallbackStep: number,
 ): number {
-  const count = chatTranscriptCopy.thinkingVerbs.length;
-  if (since === null) return Math.abs(fallbackStep) % count;
-  const base = Math.floor(since / VERB_ROTATE_MS);
-  const steps = Math.floor(Math.max(0, elapsedMs) / VERB_ROTATE_MS);
-  return Math.abs(base + steps) % count;
+  return rotatingVerbIndex(since, elapsedMs, fallbackStep, chatTranscriptCopy.thinkingVerbs.length);
 }

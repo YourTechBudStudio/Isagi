@@ -39,6 +39,8 @@ export interface TurnState {
   readonly backgroundByKind: BackgroundTaskBreakdown | undefined;
   /** The main agent is in a thinking stretch that already has its marker. */
   readonly thinking: boolean;
+  /** The session is currently compacting context. */
+  readonly compacting: boolean;
   /** A result arrived since the latest turn start. */
   readonly resultSeen: boolean;
   /** The pending grace timer's identity; 0: none. */
@@ -59,6 +61,7 @@ export const initialTurnState = (newSession: boolean): TurnState => ({
   background: new Set(),
   backgroundByKind: undefined,
   thinking: false,
+  compacting: false,
   resultSeen: false,
   grace: 0,
   graces: 0,
@@ -258,6 +261,47 @@ const onFrame = (state: TurnState, frame: SDKMessage): Step => {
                   },
                 ],
               ];
+        case 'status': {
+          if (frame.status === 'compacting') {
+            return [
+              { ...state, compacting: true },
+              [{ _tag: 'CompactionState', compacting: true }],
+            ];
+          }
+          if (
+            frame.status === null &&
+            (frame.compact_result !== undefined ||
+              (state.compacting && frame.permissionMode === undefined))
+          ) {
+            const outputs: TrackerOutput[] = [{ _tag: 'CompactionState', compacting: false }];
+            if (frame.compact_result === 'failed') {
+              const compactError =
+                typeof frame.compact_error === 'string' && frame.compact_error.trim().length > 0
+                  ? frame.compact_error.trim()
+                  : 'Context compaction failed.';
+              outputs.push({
+                _tag: 'Notice',
+                tone: 'warn',
+                code: 'ClaudeCompactionFailed',
+                text: compactError,
+                at: Date.now(),
+              });
+            }
+            return [{ ...state, compacting: false }, outputs];
+          }
+          return [state, []];
+        }
+        case 'compact_boundary':
+          return [
+            { ...state, compacting: false },
+            [
+              { _tag: 'CompactionState', compacting: false },
+              {
+                _tag: 'Entry',
+                entry: { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
+              },
+            ],
+          ];
         case 'init':
           return state.reportSession
             ? [

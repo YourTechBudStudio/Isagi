@@ -44,6 +44,8 @@ export function sanitizeEventForRecording(event: LiveSdkEvent): unknown | null {
       return { _tag: 'Settled' };
     case 'BackgroundTasks':
       return { _tag: 'BackgroundTasks', count: event.count };
+    case 'CompactionState':
+      return { _tag: 'CompactionState', compacting: event.compacting };
     case 'SessionStarted':
       return { _tag: 'SessionStarted', sessionId: event.sessionId };
     case 'InteractionRequested':

@@ -494,3 +494,15 @@ test('BackgroundTasks fold trusts the runtime startedAt across 0 -> 1 -> 2 -> 1 
   const s4 = foldObservation(s3, { _tag: 'BackgroundTasks', count: 0 });
   assert.equal(s4.session?.backgroundTasksStartedAt, null);
 });
+
+test('CompactionState updates busy and compactingStartedAt, and Settled clears both', () => {
+  const s0 = foldObservation(initialChatState, snapshot());
+  const s1 = foldObservation(s0, { _tag: 'CompactionState', compacting: true, startedAt: 5000 });
+  assert.equal(s1.session?.busy, true);
+  assert.equal(s1.session?.compactingStartedAt, 5000);
+  const s2 = foldObservation(s1, { _tag: 'CompactionState', compacting: false });
+  assert.equal(s2.session?.compactingStartedAt, null);
+  const s3 = foldObservation(s2, { _tag: 'Settled' });
+  assert.equal(s3.session?.busy, false);
+  assert.equal(s3.session?.compactingStartedAt, null);
+});

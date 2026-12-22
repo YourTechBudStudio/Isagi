@@ -23,6 +23,7 @@ export const sdkEventsSource = 'sdk-events.jsonl';
 type DecodedEvent =
   | { readonly _tag: 'TurnStart' }
   | { readonly _tag: 'TurnEnd'; readonly outcome: string }
+  | { readonly _tag: 'CompactionState'; readonly compacting: boolean }
   | { readonly _tag: 'Settled' }
   | { readonly _tag: 'SessionStarted'; readonly sessionId: string }
   | { readonly _tag: 'SessionResumed'; readonly sessionId: string }
@@ -44,10 +45,15 @@ function decode(event: unknown): DecodedEvent {
       const fields = entry as Record<string, unknown>;
       // Child entries (a subagent's) are not the main agent's turn.
       if (fields.parentToolUseId !== null) return { _tag: 'Ignored' };
+      if (fields._tag === 'status') return { _tag: 'Ignored' };
       return fields._tag === 'turnEnd'
         ? { _tag: 'TurnEnd', outcome: typeof fields.outcome === 'string' ? fields.outcome : '' }
         : { _tag: 'TurnStart' };
     }
+    case 'CompactionState':
+      return typeof value.compacting === 'boolean'
+        ? { _tag: 'CompactionState', compacting: value.compacting }
+        : { _tag: 'Unrecognised' };
     case 'Settled':
       return { _tag: 'Settled' };
     case 'BackgroundTasks':
@@ -92,10 +98,12 @@ export function sdkObservations(lines: readonly RecordedSdkLine[]): {
   const observations: Observation[] = [];
   const degraded: Degraded[] = [];
   let open = false;
+  let compactSpan = false;
   let turnEnd: string | null = null;
   for (const { receivedAt: at, line } of lines) {
     if (line._tag === 'Gap') {
       open = false;
+      compactSpan = false;
       turnEnd = null;
       observations.push({ _tag: 'Gap', at, lost: line.lost });
       continue;
@@ -104,14 +112,24 @@ export function sdkObservations(lines: readonly RecordedSdkLine[]): {
     switch (event._tag) {
       case 'TurnStart':
       case 'TurnEnd':
+        if (compactSpan) break;
         if (!open) {
           open = true;
           observations.push({ _tag: 'Activity', at, state: 'working', turnStart: 'eligible' });
         }
         if (event._tag === 'TurnEnd') turnEnd = event.outcome;
         break;
+      case 'CompactionState':
+        if (event.compacting && !open && !compactSpan) {
+          compactSpan = true;
+          observations.push({ _tag: 'Activity', at, state: 'working', turnStart: 'ineligible' });
+        }
+        break;
       case 'Settled':
-        if (open) {
+        if (compactSpan) {
+          compactSpan = false;
+          observations.push({ _tag: 'Activity', at, state: 'idle' });
+        } else if (open) {
           // A period with no `turnEnd` completes successfully, as Fluidcast decides.
           const failed = turnEnd !== null && turnEnd !== 'success';
           observations.push({ _tag: 'Activity', at, state: failed ? 'error' : 'done' });

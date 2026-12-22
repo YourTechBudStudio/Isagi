@@ -28,8 +28,8 @@ import { Effect, FiberHandle, Queue, Stream } from 'effect';
 
 import {
   type ApprovalOption,
+  type LiveSdkPromptCommand,
   type LiveSdkSourceEvent,
-  type LiveSdkSourceCommand,
   type ModelCapability,
   type PendingInteraction,
   type QuestionItem,
@@ -208,7 +208,7 @@ type AnthropicContentBlock =
  * (never `'now'`; `'queue'` is held by `makeLiveSdkSession`) and optional base64
  * `ImageBlockParam` attachments read from `diskPath`.
  */
-export function encodeClaudeUserMessage(cmd: LiveSdkSourceCommand): SDKUserMessage {
+export function encodeClaudeUserMessage(cmd: LiveSdkPromptCommand): SDKUserMessage {
   const text = composeClaudeMessage(cmd.prompt, cmd.modifiers);
   const priority = 'next' as const;
 
@@ -252,7 +252,7 @@ export function encodeClaudeUserMessage(cmd: LiveSdkSourceCommand): SDKUserMessa
 
 /** Effectful wrapper that catches attachment read errors as a structured `ToolFault`. */
 export function encodeClaudeUserMessageEffect(
-  cmd: LiveSdkSourceCommand,
+  cmd: LiveSdkPromptCommand,
 ): Effect.Effect<SDKUserMessage, ToolFault> {
   return Effect.try({
     try: () => encodeClaudeUserMessage(cmd),

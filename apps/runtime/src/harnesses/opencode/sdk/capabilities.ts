@@ -152,6 +152,7 @@ export function buildOpenCodeDriverCapabilities(
     optionGroups: [agentGroup],
     plan: { supported: false, applies: 'now' },
     rewind: { conversation: true, files: true },
+    compact: { supported: true, supportsInstructions: false },
     supportsSteer: true,
     supportsInterrupt: true,
     supportsImages: models.some((m) => m.supportsImages),

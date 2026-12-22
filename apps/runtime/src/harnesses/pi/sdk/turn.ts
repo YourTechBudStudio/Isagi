@@ -55,6 +55,8 @@ export interface PiTurnState {
   readonly sessionStartedEmitted: boolean;
   readonly piStreaming: boolean;
   readonly turnOpen: boolean;
+  readonly manualCompactionActive: boolean;
+  readonly manualCompactionOutcomeReported: boolean;
   readonly thinkingActive: boolean;
   readonly activeToolMeta: ReadonlyMap<
     string,
@@ -118,6 +120,13 @@ export type PiTurnAction =
       readonly cmdId?: string | undefined;
       readonly code: string;
       readonly text: string;
+      readonly nowMs: number;
+    }
+  | { readonly _tag: 'ManualCompactionStarted' }
+  | {
+      readonly _tag: 'ManualCompactionFinished';
+      readonly ok: boolean;
+      readonly errorMessage?: string | undefined;
       readonly nowMs: number;
     }
   | { readonly _tag: 'StatsFetched'; readonly stats: PiSessionStats }
@@ -200,6 +209,8 @@ export function createInitialPiTurnState(input: {
     sessionStartedEmitted: input.isResume,
     piStreaming: false,
     turnOpen: false,
+    manualCompactionActive: false,
+    manualCompactionOutcomeReported: false,
     thinkingActive: false,
     activeToolMeta: new Map(),
     streamingTools: new Map(),
@@ -481,6 +492,77 @@ export function stepPiTurn(state: PiTurnState, action: PiTurnAction): PiTurnStep
       };
     }
 
+    case 'ManualCompactionStarted': {
+      events.push({ _tag: 'CompactionState', compacting: true });
+      return {
+        state: {
+          ...state,
+          manualCompactionActive: true,
+          manualCompactionOutcomeReported: false,
+          finalSettledEmitted: false,
+        },
+        events,
+        effects,
+      };
+    }
+
+    case 'ManualCompactionFinished': {
+      if (!state.manualCompactionActive) {
+        return { state, events, effects };
+      }
+      if (!state.manualCompactionOutcomeReported) {
+        events.push({ _tag: 'CompactionState', compacting: false });
+        if (action.ok) {
+          pushRootEntry(
+            events,
+            { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
+            state.finalSettledEmitted,
+          );
+          effects.push({ _tag: 'FetchStats' });
+        } else {
+          const msg =
+            action.errorMessage && action.errorMessage.trim().length > 0
+              ? action.errorMessage.trim()
+              : 'Context compaction failed.';
+          if (/cancel|abort/i.test(msg)) {
+            pushRootEntry(
+              events,
+              {
+                _tag: 'status',
+                parentToolUseId: null,
+                text: 'Context compaction cancelled.',
+              },
+              state.finalSettledEmitted,
+            );
+            pushRootEntry(
+              events,
+              { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+              state.finalSettledEmitted,
+            );
+          } else {
+            events.push({
+              _tag: 'Notice',
+              tone: 'warn',
+              code: /nothing to compact/i.test(msg) ? 'PiCompactionSkipped' : 'PiCompactionFailed',
+              text: msg,
+              at: action.nowMs,
+            });
+          }
+        }
+      }
+      events.push({ _tag: 'Settled' });
+      return {
+        state: {
+          ...state,
+          manualCompactionActive: false,
+          manualCompactionOutcomeReported: false,
+          finalSettledEmitted: true,
+        },
+        events,
+        effects,
+      };
+    }
+
     case 'StatsFetched': {
       const payload = contextFromPiSessionStats(action.stats, state.activeModelContextWindow);
       if (payload) {
@@ -575,7 +657,7 @@ export function stepPiTurn(state: PiTurnState, action: PiTurnAction): PiTurnStep
     }
 
     case 'InterruptRequested': {
-      if (state.piStreaming) {
+      if (state.piStreaming || state.manualCompactionActive) {
         effects.push({
           _tag: 'ResolveInterrupt',
           reply: action.reply,
@@ -1125,25 +1207,51 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
     }
 
     case 'compaction_start': {
-      emitRootEntry(
-        { _tag: 'status', parentToolUseId: null, text: 'Compacting conversation context...' },
-        state.finalSettledEmitted,
-      );
+      events.push({ _tag: 'CompactionState', compacting: true });
       return { state, events, effects };
     }
 
     case 'compaction_end': {
+      events.push({ _tag: 'CompactionState', compacting: false });
       const aborted = event.aborted === true;
-      emitRootEntry(
-        {
-          _tag: 'status',
-          parentToolUseId: null,
-          text: aborted ? 'Context compaction cancelled.' : 'Context compacted.',
-        },
-        state.finalSettledEmitted,
-      );
+      const errorMessage =
+        typeof event.errorMessage === 'string' && event.errorMessage.trim().length > 0
+          ? event.errorMessage.trim()
+          : null;
+      if (errorMessage !== null && !aborted) {
+        events.push({
+          _tag: 'Notice',
+          tone: 'warn',
+          code: /nothing to compact/i.test(errorMessage)
+            ? 'PiCompactionSkipped'
+            : 'PiCompactionFailed',
+          text: errorMessage,
+          at: Date.now(),
+        });
+      } else {
+        emitRootEntry(
+          {
+            _tag: 'status',
+            parentToolUseId: null,
+            text: aborted ? 'Context compaction cancelled.' : 'Context compacted.',
+          },
+          state.finalSettledEmitted,
+        );
+        if (aborted && state.manualCompactionActive) {
+          emitRootEntry(
+            { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+            state.finalSettledEmitted,
+          );
+        }
+      }
       effects.push({ _tag: 'FetchStats' });
-      return { state, events, effects };
+      return {
+        state: state.manualCompactionActive
+          ? { ...state, manualCompactionOutcomeReported: true }
+          : state,
+        events,
+        effects,
+      };
     }
 
     case 'auto_retry_start': {

@@ -24,10 +24,13 @@ import { agentSessionRouteParamsSchema, composerOptionKeySchema } from '../surfa
 import {
   artifactUnreadableReasonSchema,
   attachmentRefSchema,
+  compactGuiSessionInputSchema,
+  compactGuiSessionOutputSchema,
   deleteQueuedPromptOutputSchema,
   guiAttachmentAllowedMediaTypes,
   guiAttachmentMaxBytes,
   guiAttachmentRouteParamsSchema,
+  guiCompactRefusalReasonSchema,
   guiInteractionRouteParamsSchema,
   guiQueuedPromptRouteParamsSchema,
   guiSpawnRouteParamsSchema,
@@ -227,6 +230,15 @@ export const guiRewindRefusedErrorSchema = Schema.Struct({
   }),
 });
 
+export const guiCompactRefusedErrorSchema = Schema.Struct({
+  code: Schema.Literal('gui_compact_refused'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: guiCompactRefusalReasonSchema,
+  }),
+});
+
 export const artifactNotFoundErrorSchema = Schema.Struct({
   code: Schema.Literal('artifact_not_found'),
   status: Schema.Literal(404),
@@ -320,6 +332,16 @@ export const interruptGuiSessionApiErrorSchema = Schema.Union([
   guiModeRequiredErrorSchema,
   guiSessionNotLiveErrorSchema,
   guiSessionFaultedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
+export const compactGuiSessionApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  guiCompactRefusedErrorSchema,
   guiActionFailedErrorSchema,
 ]);
 
@@ -499,6 +521,15 @@ export const guiEndpoints = {
     output: interruptGuiSessionOutputSchema,
     errors: interruptGuiSessionApiErrorSchema,
   },
+  compact: {
+    id: 'gui.compact',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/compact',
+    params: agentSessionRouteParamsSchema,
+    body: compactGuiSessionInputSchema,
+    output: compactGuiSessionOutputSchema,
+    errors: compactGuiSessionApiErrorSchema,
+  },
   respond: {
     id: 'gui.respond',
     method: 'POST',
@@ -652,6 +683,12 @@ export const guiEndpoints = {
     undefined,
     typeof interruptGuiSessionOutputSchema,
     typeof interruptGuiSessionApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
+  >;
+  readonly compact: ApiEndpoint<
+    typeof compactGuiSessionInputSchema,
+    typeof compactGuiSessionOutputSchema,
+    typeof compactGuiSessionApiErrorSchema,
     typeof agentSessionRouteParamsSchema
   >;
   readonly respond: ApiEndpoint<
