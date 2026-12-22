@@ -15,6 +15,8 @@ import {
   runtimeEventsWebSocketEndpoint,
   type AuthLoginInput,
   type AuthSessionOutput,
+  type CompactGuiSessionInput,
+  type CompactGuiSessionOutput,
   type SetAgentSessionInteractionModeInput,
   type SetAgentSessionInteractionModeOutput,
   type PatchConfigInput,
@@ -619,6 +621,10 @@ export interface RuntimeApiShape {
   readonly interruptGuiSession: (
     agentSessionId: number,
   ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.interrupt>>;
+  readonly compactGuiSession: (
+    agentSessionId: number,
+    input: CompactGuiSessionInput,
+  ) => Effect.Effect<CompactGuiSessionOutput, RuntimeCallError<typeof apiEndpoints.gui.compact>>;
   readonly previewGuiRewind: (
     agentSessionId: number,
     input: PreviewGuiRewindInput,
@@ -922,6 +928,8 @@ export function makeRuntimeApi(
       request(apiEndpoints.gui.sendNextQueuedPrompt, { agentSessionId }),
     interruptGuiSession: (agentSessionId) =>
       request(apiEndpoints.gui.interrupt, { agentSessionId }),
+    compactGuiSession: (agentSessionId, input) =>
+      request(apiEndpoints.gui.compact, { agentSessionId }, input),
     previewGuiRewind: (agentSessionId, input) =>
       request(apiEndpoints.gui.previewRewind, { agentSessionId }, input),
     rewindGuiSession: (agentSessionId, input) =>

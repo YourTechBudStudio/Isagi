@@ -906,3 +906,88 @@ test('SSE reconnect subscribes and buffers live events during hydration, drainin
     await fake.close();
   }
 });
+
+test('OpenCode worker: 503 on POST /api/session/:id/compact emits Notice(OpenCodeCompactionUnavailable), CompactionState(false), and Settled', async () => {
+  const fake = await startFakeOpenCodeServer();
+  try {
+    const { handle } = makeFakeServerHandle(fake);
+    fake.setHandler((method, path) => {
+      if (method === 'GET' && path === '/api/session/ses_cmp') {
+        return { status: 200, body: { data: { id: 'ses_cmp', directory: '/work' } } };
+      }
+      if (method === 'GET' && path === '/api/session/ses_cmp/message') {
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                id: 'msg_1',
+                sessionID: 'ses_cmp',
+                role: 'user',
+                time: { created: 100 },
+                parts: [{ id: 'p1', type: 'text', text: 'hello' }],
+              },
+            ],
+            nextCursor: null,
+            previousCursor: null,
+          },
+        };
+      }
+      if (method === 'POST' && path === '/api/session/ses_cmp/compact') {
+        return { status: 503, body: { message: 'Session compact is not available yet' } };
+      }
+      return null;
+    });
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = yield* openCodeWorkerSource({
+            cwd: '/work',
+            executable: 'opencode',
+            environment: {},
+            server: handle,
+            sessionId: 'ses_cmp',
+            warmupDelaysMs: [1],
+            sseReconnectDelaysMs: [10],
+            onQuotaObserved: () => Effect.void,
+          });
+          const hs = yield* source.handshake;
+          const inputQ = yield* Queue.unbounded<LiveSdkSourceCommand>();
+          const received: LiveSdkSourceEvent[] = [];
+          const streamFiber = yield* source.connect(Stream.fromQueue(inputQ), hs.settings).pipe(
+            Stream.runForEach((ev) =>
+              Effect.sync(() => {
+                received.push(ev);
+              }),
+            ),
+            Effect.forkScoped,
+          );
+
+          yield* Effect.sleep('40 millis');
+          yield* Queue.offer(inputQ, { kind: 'compact', id: 'cmp-503' });
+          for (let i = 0; i < 40; i++) {
+            if (received.some((e) => e._tag === 'Settled')) break;
+            yield* Effect.sleep('10 millis');
+          }
+
+          assert.equal(
+            received.some((e) => e._tag === 'Notice' && e.code === 'OpenCodeCompactionUnavailable'),
+            true,
+          );
+          assert.equal(
+            received.some((e) => e._tag === 'CompactionState' && e.compacting === false),
+            true,
+          );
+          assert.equal(
+            received.some((e) => e._tag === 'Settled'),
+            true,
+          );
+
+          yield* Fiber.interrupt(streamFiber);
+        }),
+      ),
+    );
+  } finally {
+    await fake.close();
+  }
+});

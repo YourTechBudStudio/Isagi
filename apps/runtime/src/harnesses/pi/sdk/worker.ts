@@ -16,6 +16,7 @@ import type {
   DriverCapabilities,
   InteractionResponse,
   LiveSdkEntry,
+  LiveSdkPromptCommand,
   LiveSdkSessionSource,
   LiveSdkSettingsUpdate,
   LiveSdkSourceCommand,
@@ -122,7 +123,7 @@ function encodeImageAttachments(
   });
 }
 
-function formatPiPromptMessage(cmd: LiveSdkSourceCommand): string {
+function formatPiPromptMessage(cmd: LiveSdkPromptCommand): string {
   const prefixes = cmd.modifiers.map((mod) => `/skill:${mod.name}`);
   if (prefixes.length === 0) return cmd.prompt;
   const trimmed = cmd.prompt.trim();
@@ -567,6 +568,31 @@ export function piWorkerSource(
           // Prompt input fiber.
           const inputFiber = yield* Stream.runForEach(input, (cmd) =>
             Effect.gen(function* () {
+              if (cmd.kind === 'compact') {
+                Queue.offerUnsafe(actionQueue, { _tag: 'ManualCompactionStarted' });
+                const payload =
+                  cmd.instructions !== undefined && cmd.instructions.length > 0
+                    ? { customInstructions: cmd.instructions }
+                    : undefined;
+                // Pi answers `compact` only after summarization finishes, so disable the 15s RPC timeout.
+                const compactRes = yield* rpc.request('compact', payload, null).pipe(
+                  Effect.match({
+                    onSuccess: () => ({ ok: true as const }),
+                    onFailure: (fault) => ({ ok: false as const, fault }),
+                  }),
+                );
+                if (!compactRes.ok && compactRes.fault.reason === 'PiExited') {
+                  Queue.failCauseUnsafe(queue, Cause.fail(compactRes.fault));
+                  return;
+                }
+                Queue.offerUnsafe(actionQueue, {
+                  _tag: 'ManualCompactionFinished',
+                  ok: compactRes.ok,
+                  ...(compactRes.ok ? {} : { errorMessage: compactRes.fault.reason }),
+                  nowMs: Date.now(),
+                });
+                return;
+              }
               const images =
                 cmd.attachments.length > 0 ? yield* encodeImageAttachments(cmd.attachments) : [];
               const message = formatPiPromptMessage(cmd);

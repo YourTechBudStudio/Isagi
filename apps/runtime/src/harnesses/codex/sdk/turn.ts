@@ -348,6 +348,18 @@ const onItem = (
     return [next, []];
   }
   if (!isToolItem(item)) {
+    if (item.type === 'contextCompaction' && parent === null) {
+      if (!completed) {
+        return [next, [{ _tag: 'CompactionState', compacting: true }]];
+      }
+      return [
+        next,
+        [
+          { _tag: 'CompactionState', compacting: false },
+          ...completedEntries(item, parent, false).map(entry),
+        ],
+      ];
+    }
     if (item.type === 'agentMessage') {
       const [promoted, promoOutputs] = promoteOpenCommands(
         next,

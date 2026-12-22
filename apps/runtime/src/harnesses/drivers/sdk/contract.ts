@@ -21,7 +21,9 @@ import type {
   ComposerOptionKey,
   ComposerOptionTone,
   ComposerOptionWire,
+  CompactCapabilityWire,
   DynamicWorkflowStateWire,
+  GuiCompactRefusalReason,
   GuiRewindRefusalReason,
   HarnessCapabilitiesWire,
   InteractionResponseWire,
@@ -66,9 +68,11 @@ export type ComposerOptionGroup = ComposerOptionGroupWire;
 export type { ComposerOptionApplies, ComposerOptionId, ComposerOptionKey, ComposerOptionTone };
 export type PlanCapability = PlanCapabilityWire;
 export type RewindCapability = RewindCapabilityWire;
+export type CompactCapability = CompactCapabilityWire;
 export type RewindFilesPreview = RewindFilesPreviewWire;
 export type RewindPreview = PreviewGuiRewindOutput;
 export type RewindRefusalReason = GuiRewindRefusalReason;
+export type CompactRefusalReason = GuiCompactRefusalReason;
 export type SessionSettings = SessionSettingsWire;
 export type SessionContextUsage = SessionContextUsageWire;
 export type AttachmentRef = AttachmentRefWire;
@@ -137,6 +141,22 @@ export class RewindRefusedError extends Data.TaggedError('RewindRefused')<{
   readonly diagnostic: string;
 }> {}
 
+export class CompactRefusedError extends Data.TaggedError('CompactRefused')<{
+  readonly reason: CompactRefusalReason;
+  readonly diagnostic: string;
+}> {}
+
+export interface CompactSdkInput {
+  readonly id?: string | undefined;
+  readonly instructions?: string | undefined;
+}
+
+export interface CompactSdkReceipt {
+  readonly id: string;
+  readonly acceptedAt: string;
+  readonly queued: boolean;
+}
+
 export class QueuedPromptNotFoundError extends Data.TaggedError('QueuedPromptNotFound')<{
   readonly promptId: string;
 }> {}
@@ -185,6 +205,9 @@ export interface LiveSdkSession {
     QueuedPromptNotFoundError | ToolFault
   >;
   readonly interrupt: Effect.Effect<void, ToolFault>;
+  readonly compact: (
+    input?: CompactSdkInput,
+  ) => Effect.Effect<CompactSdkReceipt, CompactRefusedError | ToolFault>;
   readonly respondToPrompt: (
     requestId: string,
     response: InteractionResponse,
@@ -218,7 +241,8 @@ export interface LiveSdkSession {
   readonly fault: Effect.Effect<ToolFault>;
 }
 
-export interface LiveSdkSourceCommand {
+export interface LiveSdkPromptCommand {
+  readonly kind?: 'prompt' | undefined;
   readonly id: string;
   readonly prompt: string;
   readonly modifiers: readonly Modifier[];
@@ -226,6 +250,14 @@ export interface LiveSdkSourceCommand {
   /** Runtime owns `'queue'`; drivers only receive immediate `'send'` or `'steer'` commands. */
   readonly delivery: Exclude<PromptDeliveryMode, 'queue'>;
 }
+
+export interface LiveSdkCompactCommand {
+  readonly kind: 'compact';
+  readonly id: string;
+  readonly instructions?: string | undefined;
+}
+
+export type LiveSdkSourceCommand = LiveSdkPromptCommand | LiveSdkCompactCommand;
 
 export interface LiveSdkSettingsUpdate {
   readonly settings: SessionSettings;

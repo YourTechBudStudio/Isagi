@@ -612,6 +612,7 @@ export function activeTurnStartedAt(session: ChatSession): number | null {
 
 export type ComposerStatus =
   | { readonly kind: 'thinking'; readonly since: number | null }
+  | { readonly kind: 'compacting'; readonly since: number | null }
   | { readonly kind: 'reply'; readonly since: number | null }
   | {
       readonly kind: 'tool';
@@ -732,6 +733,9 @@ export function composerStatus(
   session: ChatSession,
   items: readonly TranscriptItem[],
 ): ComposerStatus | null {
+  if (session.compactingStartedAt != null) {
+    return { kind: 'compacting', since: session.compactingStartedAt };
+  }
   const resolved = resolveThreadActivity({
     session,
     parentToolUseId: null,

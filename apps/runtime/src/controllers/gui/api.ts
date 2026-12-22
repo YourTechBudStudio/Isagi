@@ -246,6 +246,34 @@ export function registerGuiRoutes(
     }),
   );
 
+  registerApiEndpoint(fastify, runtime, guiEndpoints.compact, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      return yield* hosted
+        .compact({
+          id: request.body.id,
+          instructions: request.body.instructions,
+        })
+        .pipe(
+          Effect.catchTag('CompactRefused', (error) =>
+            request.reject({
+              code: 'gui_compact_refused',
+              status: 409,
+              message: error.diagnostic,
+              data: { reason: error.reason },
+            }),
+          ),
+          Effect.catchTag('ToolFault', (fault: ToolFault) =>
+            request.reject({
+              code: 'gui_action_failed',
+              status: 500,
+              message: `Compacting GUI session failed: ${fault.reason}.`,
+            }),
+          ),
+        );
+    }),
+  );
+
   registerApiEndpoint(fastify, runtime, guiEndpoints.previewRewind, (request) =>
     Effect.gen(function* () {
       const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);

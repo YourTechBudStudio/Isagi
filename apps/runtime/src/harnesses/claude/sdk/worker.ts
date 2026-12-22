@@ -274,6 +274,7 @@ export const claudeWorkerSource = (
       optionGroups: [buildClaudeApprovalModeGroup(approvalModes)],
       plan: { supported: true, applies: 'now' },
       rewind: { conversation: true, files: true },
+      compact: { supported: true, supportsInstructions: true },
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
@@ -706,8 +707,18 @@ export const claudeWorkerSource = (
           // Pipe incoming commands into the query's prompt queue; handle per-command encoding
           // errors (e.g. missing attachment) without killing the pump or inventing a turn end.
           yield* input.pipe(
-            Stream.runForEach((cmd) =>
-              encodeClaudeUserMessageEffect(cmd).pipe(
+            Stream.runForEach((cmd) => {
+              const promptCmd =
+                cmd.kind === 'compact'
+                  ? {
+                      id: cmd.id,
+                      prompt: cmd.instructions ? `/compact ${cmd.instructions}` : '/compact',
+                      modifiers: [] as const,
+                      attachments: [] as const,
+                      delivery: 'send' as const,
+                    }
+                  : cmd;
+              return encodeClaudeUserMessageEffect(promptCmd).pipe(
                 Effect.flatMap((msg) =>
                   Effect.gen(function* () {
                     turnBusy = true;
@@ -716,6 +727,9 @@ export const claudeWorkerSource = (
                 ),
                 Effect.catch((fault) =>
                   Effect.gen(function* () {
+                    if (cmd.kind === 'compact') {
+                      yield* emitSideEvent({ _tag: 'CompactionState', compacting: false });
+                    }
                     for (const ev of commandRejectionEvents({
                       turnRunning: turnBusy,
                       code: fault.reason,
@@ -725,8 +739,8 @@ export const claudeWorkerSource = (
                     }
                   }),
                 ),
-              ),
-            ),
+              );
+            }),
             Effect.forkScoped,
           );
 

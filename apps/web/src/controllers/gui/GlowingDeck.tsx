@@ -60,6 +60,10 @@ export interface GlowingDeckProps {
   readonly supportsImages: boolean;
   readonly planSupported: boolean;
   readonly resumeSupported: boolean;
+  readonly compactSupported?: boolean | undefined;
+  readonly compactSupportsInstructions?: boolean | undefined;
+  readonly composerError?: string | null | undefined;
+  readonly onClearComposerError?: (() => void) | undefined;
   readonly busy: boolean;
   /** `POST .../gui/reset` or `.../gui/resume` is in flight; blocks new sends until confirmed or refused. */
   readonly replacing?: 'reset' | 'resume' | undefined;
@@ -70,7 +74,7 @@ export interface GlowingDeckProps {
   readonly onDraft: (update: (draft: ChatDraft) => ChatDraft) => void;
   readonly onSend: (send: ComposerSend) => void;
   readonly onInterrupt: () => void;
-  readonly onLocalCommand: (command: LocalCommand) => void;
+  readonly onLocalCommand: (command: LocalCommand, argument?: string | null) => void;
   /** Cycles reasoning effort higher (`1`) or lower (`-1`) when the model supports multiple levels. */
   readonly onCycleEffort?: ((delta: 1 | -1) => void) | undefined;
   readonly onAddFiles: (files: readonly File[]) => void;
@@ -140,6 +144,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
     readonly start: number;
     readonly end: number;
   } | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [menuNav, setMenuNav] = useState<{
     readonly tokenKey: string;
     readonly index: number;
@@ -227,6 +232,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
           query,
           planSupported: props.planSupported,
           resumeSupported: props.resumeSupported,
+          compactSupported: props.compactSupported,
           skills: props.skills,
           localCommands: composerCopy.slash,
         });
@@ -307,15 +313,37 @@ export function GlowingDeck(props: GlowingDeckProps) {
     return removeSlashToken(draft.text, target, chosenName);
   };
 
-  const runLocal = (command: LocalCommand, match: SlashTokenMatch | null = tokenMatch) => {
+  const clearComposerErrors = () => {
+    if (localError !== null) setLocalError(null);
+    props.onClearComposerError?.();
+  };
+  const runLocal = (
+    command: LocalCommand,
+    match: SlashTokenMatch | null = tokenMatch,
+    argument: string | null = null,
+  ) => {
     if (props.replacing) return;
-    const stripped = stripTokenFromDraft(match, composerCopy.slash[command].name);
-    if (stripped !== null) {
-      pendingCaretRef.current = stripped.caret;
-      setSelection({ start: stripped.caret, end: stripped.caret });
-      onDraft((current) => ({ ...current, text: stripped.text }));
+    if (command === 'compact' && argument !== null && !props.compactSupportsInstructions) {
+      setLocalError(composerCopy.compact.instructionsUnsupported(harnessName));
+      setMenuNav(null);
+      setDismissedToken(null);
+      textarea.current?.focus();
+      return;
     }
-    props.onLocalCommand(command);
+    clearComposerErrors();
+    if (command === 'compact' && argument !== null) {
+      pendingCaretRef.current = 0;
+      setSelection({ start: 0, end: 0 });
+      onDraft((current) => ({ ...current, text: '' }));
+    } else {
+      const stripped = stripTokenFromDraft(match, composerCopy.slash[command].name);
+      if (stripped !== null) {
+        pendingCaretRef.current = stripped.caret;
+        setSelection({ start: stripped.caret, end: stripped.caret });
+        onDraft((current) => ({ ...current, text: stripped.text }));
+      }
+    }
+    props.onLocalCommand(command, argument);
     setMenuNav(null);
     setDismissedToken(null);
     if (command !== 'resume' && command !== 'model' && command !== 'delete') {
@@ -347,12 +375,14 @@ export function GlowingDeck(props: GlowingDeckProps) {
       text: draft.text,
       planSupported: props.planSupported,
       resumeSupported: props.resumeSupported,
+      compactSupported: props.compactSupported,
       localCommands: composerCopy.slash,
     });
     if (leadingLocal !== null) {
-      runLocal(leadingLocal.command, leadingLocal.match);
+      runLocal(leadingLocal.command, leadingLocal.match, leadingLocal.argument ?? null);
       return;
     }
+    clearComposerErrors();
     const trimmed = draft.text.trim();
     const chosen = sendMode({
       waiting: props.waiting,
@@ -460,6 +490,11 @@ export function GlowingDeck(props: GlowingDeckProps) {
             aria-hidden
           />
           {props.shelf}
+          {(localError ?? props.composerError ?? null) !== null ? (
+            <div className="composer-error" role="alert">
+              {localError ?? props.composerError}
+            </div>
+          ) : null}
           {draft.attachments.length > 0 ? (
             <div className="image-row">
               {draft.attachments.map((attachment) => (
@@ -506,6 +541,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
                   const start = event.target.selectionStart;
                   const end = event.target.selectionEnd;
                   setSelection({ start, end });
+                  clearComposerErrors();
                   const nextMatch = start === end ? findSlashToken(text, start) : null;
                   const nextKey =
                     nextMatch === null ? null : `${nextMatch.start}:${nextMatch.token}`;

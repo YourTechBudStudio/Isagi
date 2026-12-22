@@ -169,6 +169,19 @@ export const chatTranscriptCopy = {
     'Untangling…',
     'Mulling…',
   ] as readonly [string, ...string[]],
+  compacting: 'Compacting context…',
+  compactingVerbs: [
+    'Compacting context…',
+    'Squashing the history…',
+    'Vacuum-sealing the thread…',
+    'Folding the context…',
+    'Trimming the lore…',
+    'Distilling the plot…',
+    'Squeezing tokens…',
+    'Packing light…',
+    'Zipping up loose ends…',
+    'Marie Kondo-ing the thread…',
+  ] as readonly [string, ...string[]],
   writingReply: 'Writing reply…',
   interruptHint: 'esc to interrupt',
   backgroundRunning: {
@@ -253,6 +266,13 @@ export const noticeCopy = {
   set_effort_failed: (harness: string) => `${harness} didn't change its reasoning effort.`,
   AntigravityPromptRejected: (harness: string) => `${harness} couldn't run that message.`,
   AntigravityPromptFailed: (harness: string) => `${harness} couldn't run that message.`,
+  ClaudeCompactionFailed: (harness: string) => `${harness} couldn't compact this conversation.`,
+  PiCompactionFailed: (harness: string) => `${harness} couldn't compact this conversation.`,
+  PiCompactionSkipped: (harness: string) => `${harness} had nothing to compact.`,
+  OpenCodeCompactionFailed: (harness: string) => `${harness} couldn't compact this conversation.`,
+  OpenCodeCompactionUnavailable: (harness: string) =>
+    `${harness} doesn't support manual compaction in this version.`,
+  CompactionFailed: (harness: string) => `${harness} couldn't compact this conversation.`,
   /** A warning code this client has no line for. */
   fallback: (harness: string) => `${harness} reported a problem.`,
   /** An informational code this client has no line for. */
@@ -292,12 +312,19 @@ export const composerCopy = {
   slash: {
     new: { name: '/new', description: 'Clear this chat and start a fresh conversation' },
     clear: { name: '/clear', description: 'Alias for /new — clear this chat and start fresh' },
+    compact: { name: '/compact', description: 'Compact conversation context to free up space' },
     model: { name: '/model', description: 'Open the model and reasoning selector' },
     usage: { name: '/usage', description: 'Show model quota limits inline in chat' },
     context: { name: '/context', description: 'Show what is filling the context window' },
     plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
     resume: { name: '/resume', description: 'Clear this pane and resume an existing session' },
     delete: { name: '/delete', description: 'Close this pane' },
+  },
+  compact: {
+    unsupported: (harness: string) => `${harness} doesn't support /compact.`,
+    instructionsUnsupported: (harness: string) =>
+      `${harness} doesn't accept instructions for /compact. Run /compact on its own.`,
+    emptySession: 'Nothing to compact yet.',
   },
   slashSections: {
     commands: 'Commands',

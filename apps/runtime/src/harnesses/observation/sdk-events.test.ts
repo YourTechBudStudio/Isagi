@@ -277,3 +277,77 @@ test('InteractionRequested emits Blocked and InteractionResolved unblocks only w
     { _tag: 'Activity', at: at(6), state: 'done' },
   ]);
 });
+
+test('CompactionState records working (ineligible turn) and status completion settles to idle', () => {
+  const result = sdkObservations([
+    event(1, { _tag: 'CompactionState', compacting: true }),
+    event(2, { _tag: 'CompactionState', compacting: false }),
+    event(3, entry({ _tag: 'status', text: 'Context compacted.' })),
+    event(4, settled),
+  ]);
+  assert.deepEqual(result.degraded, []);
+  assert.deepEqual(result.observations, [
+    { _tag: 'Activity', at: at(1), state: 'working', turnStart: 'ineligible' },
+    { _tag: 'Activity', at: at(4), state: 'idle' },
+  ]);
+});
+
+test('standalone compaction span never opens a turn on Codex, Claude, or cancelled Pi sequences', () => {
+  // Codex successful compaction: CompactionState -> status -> turnEnd(success) -> Settled
+  const codex = sdkObservations([
+    event(1, { _tag: 'CompactionState', compacting: true }),
+    event(2, { _tag: 'CompactionState', compacting: false }),
+    event(3, entry({ _tag: 'status', text: 'Context compacted.' })),
+    event(4, entry({ _tag: 'turnEnd', outcome: 'success' })),
+    event(5, settled),
+  ]);
+  assert.deepEqual(codex.degraded, []);
+  assert.deepEqual(codex.observations, [
+    { _tag: 'Activity', at: at(1), state: 'working', turnStart: 'ineligible' },
+    { _tag: 'Activity', at: at(5), state: 'idle' },
+  ]);
+
+  // Claude successful compaction: CompactionState -> Consumed -> status -> turnEnd(success) -> Settled
+  const claude = sdkObservations([
+    event(1, { _tag: 'CompactionState', compacting: true }),
+    event(2, consumed),
+    event(3, { _tag: 'CompactionState', compacting: false }),
+    event(4, entry({ _tag: 'status', text: 'Context compacted.' })),
+    event(5, entry({ _tag: 'turnEnd', outcome: 'success' })),
+    event(6, settled),
+  ]);
+  assert.deepEqual(claude.degraded, []);
+  assert.deepEqual(claude.observations, [
+    { _tag: 'Activity', at: at(1), state: 'working', turnStart: 'ineligible' },
+    { _tag: 'Activity', at: at(6), state: 'idle' },
+  ]);
+
+  // Pi cancelled compaction: CompactionState -> status -> turnEnd(interrupted) -> Settled -> idle (not error)
+  const piCancelled = sdkObservations([
+    event(1, { _tag: 'CompactionState', compacting: true }),
+    event(2, { _tag: 'CompactionState', compacting: false }),
+    event(3, entry({ _tag: 'status', text: 'Context compaction cancelled.' })),
+    event(4, entry({ _tag: 'turnEnd', outcome: 'interrupted' })),
+    event(5, settled),
+  ]);
+  assert.deepEqual(piCancelled.degraded, []);
+  assert.deepEqual(piCancelled.observations, [
+    { _tag: 'Activity', at: at(1), state: 'working', turnStart: 'ineligible' },
+    { _tag: 'Activity', at: at(5), state: 'idle' },
+  ]);
+
+  // Auto-compaction inside an already-open turn keeps the turn intact and ends as done
+  const inTurn = sdkObservations([
+    event(1, consumed),
+    event(2, { _tag: 'CompactionState', compacting: true }),
+    event(3, { _tag: 'CompactionState', compacting: false }),
+    event(4, entry({ _tag: 'status', text: 'Context compacted.' })),
+    event(5, entry({ _tag: 'turnEnd', outcome: 'success' })),
+    event(6, settled),
+  ]);
+  assert.deepEqual(inTurn.degraded, []);
+  assert.deepEqual(inTurn.observations, [
+    { _tag: 'Activity', at: at(1), state: 'working', turnStart: 'eligible' },
+    { _tag: 'Activity', at: at(6), state: 'done' },
+  ]);
+});

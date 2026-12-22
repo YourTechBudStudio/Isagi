@@ -82,6 +82,7 @@ export interface ChatSession {
   readonly sessionCostUsd: number | null;
   readonly cacheHitRate: number | null;
   readonly thinkingStartedAt: number | null;
+  readonly compactingStartedAt: number | null;
   readonly threadThinkingStartedAt: Readonly<Record<string, number>>;
   readonly approvedPlan: ApprovedPlanWire | null;
   readonly openedArtifacts: readonly ArtifactDescriptorWire[];
@@ -213,6 +214,7 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     sessionCostUsd: snapshot.sessionCostUsd,
     cacheHitRate: snapshot.cacheHitRate,
     thinkingStartedAt: snapshot.thinkingStartedAt,
+    compactingStartedAt: snapshot.compactingStartedAt ?? null,
     threadThinkingStartedAt: snapshot.threadThinkingStartedAt ?? {},
     approvedPlan: snapshot.approvedPlan,
     openedArtifacts: snapshot.openedArtifacts ?? [],
@@ -387,7 +389,12 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
       // (an interrupted reply) goes with it, as the runtime's history has no entry for it.
       return {
         ...state,
-        session: { ...session, busy: false, thinkingStartedAt: null },
+        session: {
+          ...session,
+          busy: false,
+          thinkingStartedAt: null,
+          compactingStartedAt: null,
+        },
         streaming: {},
         streamingTools: {},
         toolOutput: {},
@@ -501,6 +508,13 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         text: event.text,
         at: event.at,
       }));
+    case 'CompactionState':
+      return withSession({
+        busy: event.compacting ? true : session.busy,
+        compactingStartedAt: event.compacting
+          ? (event.startedAt ?? session.compactingStartedAt ?? Date.now())
+          : null,
+      });
     case 'QueuedPromptsChanged':
       return withSession({ queuedPrompts: event.queuedPrompts });
     case 'OpenedArtifactsChanged':
@@ -516,6 +530,7 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
           backgroundTasks: 0,
           backgroundTasksByKind: null,
           thinkingStartedAt: null,
+          compactingStartedAt: null,
           threadThinkingStartedAt: {},
         },
         streamingTools: {},

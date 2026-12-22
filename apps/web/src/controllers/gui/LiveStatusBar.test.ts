@@ -177,4 +177,11 @@ describe('thinkingVerbIndex', () => {
     assert.equal(almostNext, start);
     assert.notEqual(next, start);
   });
+
+  test('applies compacting status immediately without tool hysteresis', () => {
+    const initial = initialLiveStatusDisplay({ kind: 'thinking', since: 1000 }, 1000);
+    const next = reconcileLiveStatusDisplay(initial, { kind: 'compacting', since: 2000 }, 2000);
+    assert.deepEqual(next.shown, { kind: 'compacting', since: 2000 });
+    assert.equal(next.nextCheckAt, null);
+  });
 });

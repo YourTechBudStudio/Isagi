@@ -229,6 +229,7 @@ export interface OpenCodeClient {
     },
   ) => Effect.Effect<{ readonly id: string }, OpenCodeClientError>;
   readonly interrupt: (sessionId: string) => Effect.Effect<void, OpenCodeClientError>;
+  readonly compact: (sessionId: string) => Effect.Effect<void, OpenCodeClientError>;
   readonly setAgent: (
     sessionId: string,
     agentId: string,
@@ -874,6 +875,12 @@ export function createOpenCodeClient(options: {
 
     interrupt: (sessionId) =>
       request('POST', `/api/session/${encodeURIComponent(sessionId)}/interrupt`, {
+        expectNoContent: true,
+      }).pipe(Effect.asVoid),
+
+    compact: (sessionId) =>
+      request('POST', `/api/session/${encodeURIComponent(sessionId)}/compact`, {
+        body: {},
         expectNoContent: true,
       }).pipe(Effect.asVoid),
 

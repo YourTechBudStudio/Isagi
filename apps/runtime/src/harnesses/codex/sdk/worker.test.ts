@@ -1008,4 +1008,82 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
       ),
     );
   });
+
+  it('rejected thread/compact/start emits CompactionState(false), Notice(CompactionFailed), and Settled', async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const server = yield* fakeServer((request) => {
+            switch (request.method) {
+              case 'initialize':
+                return { result: { userAgent: 'codex-test' } };
+              case 'model/list':
+              case 'skills/list':
+                return { result: { data: [] } };
+              case 'configRequirements/read':
+                return { result: { requirements: null } };
+              case 'thread/read':
+              case 'thread/resume':
+                return { result: { thread: { id: 'thread-cmp', cwd: '/work' } } };
+              case 'thread/turns/list':
+                return { result: { data: [], nextCursor: null } };
+              case 'thread/compact/start':
+                return { error: { code: -32000, message: 'cannot compact' } };
+              default:
+                return { result: {} };
+            }
+          });
+          const source = yield* codexWorkerSource({
+            cwd: '/work',
+            executable: 'codex',
+            environment: {},
+            sessionId: 'thread-cmp',
+            openTransport: server.open,
+          });
+          const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+          const events: LiveSdkSourceEvent[] = [];
+          const fiber = yield* source
+            .connect(Stream.fromQueue(inbox), {
+              model: null,
+              effort: null,
+              options: {},
+              effectiveOptions: {},
+              pendingOptions: {},
+              plan: false,
+              pendingPlan: null,
+            })
+            .pipe(
+              Stream.runForEach((ev) =>
+                Effect.sync(() => {
+                  events.push(ev);
+                }),
+              ),
+              Effect.forkScoped,
+            );
+
+          yield* Effect.sleep('25 millis');
+          yield* Queue.offer(inbox, { kind: 'compact', id: 'cmp-fail-1' });
+          for (let i = 0; i < 40; i++) {
+            if (events.some((e) => e._tag === 'Settled')) break;
+            yield* Effect.sleep('10 millis');
+          }
+
+          assert.equal(
+            events.some((e) => e._tag === 'CompactionState' && e.compacting === false),
+            true,
+          );
+          assert.equal(
+            events.some((e) => e._tag === 'Notice' && e.code === 'CompactionFailed'),
+            true,
+          );
+          assert.equal(
+            events.some((e) => e._tag === 'Settled'),
+            true,
+          );
+
+          yield* Fiber.interrupt(fiber);
+        }),
+      ),
+    );
+  });
 });

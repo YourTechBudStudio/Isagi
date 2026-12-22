@@ -6,7 +6,7 @@ import {
   VERB_ROTATE_MS,
   initialLiveStatusDisplay,
   reconcileLiveStatusDisplay,
-  thinkingVerbIndex,
+  rotatingVerbIndex,
   type LiveStatusDisplayState,
 } from './live-status-model.js';
 
@@ -22,11 +22,22 @@ export interface LiveStatusBarProps {
   readonly supportsInterrupt: boolean;
 }
 
-function composerStatusLabel(status: ComposerStatus, verbIndex: number): string {
+function composerStatusLabel(
+  status: ComposerStatus,
+  since: number | null,
+  elapsedMs: number,
+  fallbackStep: number,
+): string {
   switch (status.kind) {
     case 'thinking': {
       const verbs = chatTranscriptCopy.thinkingVerbs;
-      return verbs[Math.abs(verbIndex) % verbs.length] ?? chatTranscriptCopy.thinking;
+      const idx = rotatingVerbIndex(since, elapsedMs, fallbackStep, verbs.length);
+      return verbs[idx] ?? chatTranscriptCopy.thinking;
+    }
+    case 'compacting': {
+      const verbs = chatTranscriptCopy.compactingVerbs;
+      const idx = rotatingVerbIndex(since, elapsedMs, fallbackStep, verbs.length);
+      return verbs[idx] ?? chatTranscriptCopy.compacting;
     }
     case 'reply':
       return chatTranscriptCopy.writingReply;
@@ -88,8 +99,7 @@ export function LiveStatusBar({ status, dockTier, supportsInterrupt }: LiveStatu
 
   const elapsedMs = since === null ? 0 : Math.max(0, now - since);
   const showElapsed = active && since !== null && elapsedMs >= 400;
-  const verbIndex = thinkingVerbIndex(since, elapsedMs, fallbackStep);
-  const label = shown === null ? '' : composerStatusLabel(shown, verbIndex);
+  const label = shown === null ? '' : composerStatusLabel(shown, since, elapsedMs, fallbackStep);
 
   return (
     <div

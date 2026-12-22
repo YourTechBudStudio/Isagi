@@ -9,8 +9,10 @@
 import { Effect, Schema, Stream } from 'effect';
 
 import {
+  guiCompactRefusalReasonSchema,
   liveSdkObservationSchema,
   type ArtifactDescriptorWire,
+  type GuiCompactRefusalReason,
   type GuiModifier,
   type InteractionResponseWire,
   type LiveSdkObservationWire,
@@ -30,10 +32,21 @@ import { RuntimeApi } from '../runtime/client.js';
 import type { StreamEnd } from './lifecycle.js';
 
 const decodeObservation = Schema.decodeUnknownEffect(liveSdkObservationSchema);
+const decodeCompactRefusalReason = Schema.decodeUnknownExit(guiCompactRefusalReasonSchema);
 
 /** The code a failed runtime call carries, or `null` for a transport or client failure. */
 export function apiErrorCode(error: unknown): string | null {
   return error instanceof RuntimeApiError ? error.apiError.code : null;
+}
+
+/** Extracts the refusal reason when `POST .../gui/compact` returns `gui_compact_refused`. */
+export function compactRefusalReason(error: unknown): GuiCompactRefusalReason | null {
+  if (!(error instanceof RuntimeApiError) || error.apiError.code !== 'gui_compact_refused') {
+    return null;
+  }
+  const data = (error.apiError as { readonly data?: { readonly reason?: unknown } }).data;
+  const decoded = decodeCompactRefusalReason(data?.reason);
+  return decoded._tag === 'Success' ? decoded.value : null;
 }
 
 /**
@@ -122,6 +135,11 @@ export const sendNextGuiQueuedPrompt = (agentSessionId: number) =>
 
 export const interruptGui = (agentSessionId: number) =>
   RuntimeApi.use((api) => Effect.uninterruptible(api.interruptGuiSession(agentSessionId)));
+
+export const compactGui = (
+  agentSessionId: number,
+  input: { readonly id?: string; readonly instructions?: string } = {},
+) => RuntimeApi.use((api) => Effect.uninterruptible(api.compactGuiSession(agentSessionId, input)));
 
 export const previewGuiRewind = (agentSessionId: number, input: PreviewGuiRewindInput) =>
   RuntimeApi.use((api) => api.previewGuiRewind(agentSessionId, input));

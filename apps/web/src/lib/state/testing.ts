@@ -101,6 +101,7 @@ const runtimeApiMembers = {
   deleteQueuedPrompt: true,
   sendNextQueuedPrompt: true,
   interruptGuiSession: true,
+  compactGuiSession: true,
   previewGuiRewind: true,
   rewindGuiSession: true,
   respondGuiInteraction: true,

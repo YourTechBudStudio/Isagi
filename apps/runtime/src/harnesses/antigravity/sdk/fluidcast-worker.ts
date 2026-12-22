@@ -23,6 +23,7 @@ import {
   type InteractionResponse,
   type LastUsedSettings,
   type LiveSdkEntry,
+  type LiveSdkPromptCommand,
   type LiveSdkSessionSource,
   type LiveSdkSourceCommand,
   type LiveSdkSourceEvent,
@@ -437,6 +438,7 @@ export const antigravityWorkerSource = (
       optionGroups: [buildAntigravityApprovalModeGroup(approvalModes)],
       plan: { supported: true, applies: 'now' },
       rewind: { conversation: false, files: false },
+      compact: { supported: true, supportsInstructions: false },
       supportsSteer: true,
       supportsInterrupt: true,
       supportsImages: true,
@@ -1180,7 +1182,7 @@ export const antigravityWorkerSource = (
           const sendPromptOnConnection = (
             targetConn: AcpConnection,
             sessionId: string,
-            command: LiveSdkSourceCommand,
+            command: LiveSdkPromptCommand,
           ): Effect.Effect<void, ToolFault> =>
             Effect.gen(function* () {
               const text = composeAntigravityMessage(command.prompt, command.modifiers);
@@ -1313,7 +1315,17 @@ export const antigravityWorkerSource = (
                 }
                 yield* emitSideEvent({ _tag: 'SessionStarted', sessionId: fresh.sessionId });
               }
-              yield* sendPromptOnConnection(activeConn, currentSessionId, command).pipe(
+              const promptCommand: LiveSdkPromptCommand =
+                command.kind === 'compact'
+                  ? {
+                      id: command.id,
+                      prompt: '/compact',
+                      modifiers: [],
+                      attachments: [],
+                      delivery: 'send',
+                    }
+                  : command;
+              yield* sendPromptOnConnection(activeConn, currentSessionId, promptCommand).pipe(
                 Effect.catch(handlePromptCommandError),
               );
             });
@@ -1355,7 +1367,9 @@ export const antigravityWorkerSource = (
                   currentSessionId
                 ) {
                   const nextCmd = queuedCommands.shift()!;
-                  yield* dispatchCommand({ ...nextCmd, delivery: 'send' });
+                  const nextToRun: LiveSdkSourceCommand =
+                    nextCmd.kind === 'compact' ? nextCmd : { ...nextCmd, delivery: 'send' };
+                  yield* dispatchCommand(nextToRun);
                 }
               }),
             );

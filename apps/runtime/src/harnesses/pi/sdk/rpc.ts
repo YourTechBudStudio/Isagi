@@ -26,7 +26,7 @@ export interface PiRpcClient {
   readonly request: <T = unknown>(
     command: string,
     params?: Readonly<Record<string, unknown>>,
-    timeoutMs?: number,
+    timeoutMs?: number | null,
   ) => Effect.Effect<T, ToolFault>;
   readonly sendExtensionUiResponse: (
     response: PiExtensionUiResponse,
@@ -151,7 +151,7 @@ export function createPiRpcClient(
     const request = <T = unknown>(
       command: string,
       params?: Readonly<Record<string, unknown>>,
-      timeoutMs: number = defaultTimeoutMs,
+      timeoutMs: number | null = defaultTimeoutMs,
     ): Effect.Effect<T, ToolFault> =>
       Effect.gen(function* () {
         if (terminalError !== null) {
@@ -181,12 +181,16 @@ export function createPiRpcClient(
               : new ToolFault({ reason: 'PiExited' });
           }
 
-          const result = yield* Deferred.await(deferred).pipe(
-            Effect.timeout(timeoutMs),
-            Effect.catchTag('TimeoutError', () =>
-              Effect.fail(new ToolFault({ reason: `PiRpcTimeout(${command})` })),
-            ),
-          );
+          const awaited = Deferred.await(deferred);
+          const result =
+            timeoutMs === null
+              ? yield* awaited
+              : yield* awaited.pipe(
+                  Effect.timeout(timeoutMs),
+                  Effect.catchTag('TimeoutError', () =>
+                    Effect.fail(new ToolFault({ reason: `PiRpcTimeout(${command})` })),
+                  ),
+                );
 
           return result as T;
         }).pipe(

@@ -555,4 +555,45 @@ describe('slash-menu', () => {
       { type: 'move', delta: -1 },
     );
   });
+
+  test('matches /compact with optional instructions only when compactSupported is true', () => {
+    const withCompact = {
+      ...localCommands,
+      compact: { name: '/compact', description: 'Compact conversation context' },
+    };
+    assert.equal(
+      matchLeadingLocalCommand({
+        text: '/compact focus on auth',
+        planSupported: false,
+        resumeSupported: false,
+        compactSupported: false,
+        localCommands: withCompact,
+      }),
+      null,
+    );
+    assert.deepEqual(
+      matchLeadingLocalCommand({
+        text: '/compact',
+        planSupported: false,
+        resumeSupported: false,
+        compactSupported: true,
+        localCommands: withCompact,
+      }),
+      { command: 'compact', match: { token: '/compact', start: 0, end: 8 } },
+    );
+    assert.deepEqual(
+      matchLeadingLocalCommand({
+        text: '/compact focus on auth',
+        planSupported: false,
+        resumeSupported: false,
+        compactSupported: true,
+        localCommands: withCompact,
+      }),
+      {
+        command: 'compact',
+        match: { token: '/compact', start: 0, end: 8 },
+        argument: 'focus on auth',
+      },
+    );
+  });
 });

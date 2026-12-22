@@ -10,7 +10,11 @@ export {
   type ClassifyToolCallInput,
   type ExtractToolResultDetailInput,
 } from './classifier.js';
-export { ResumableSessionsUnavailableError, RewindRefusedError } from './contract.js';
+export {
+  CompactRefusedError,
+  ResumableSessionsUnavailableError,
+  RewindRefusedError,
+} from './contract.js';
 export type {
   ApprovalOption,
   ApprovedPlan,
@@ -29,9 +33,11 @@ export type {
   HarnessCapabilities,
   InteractionResponse,
   ListResumableSessionsContext,
+  LiveSdkCompactCommand,
   LiveSdkEntry,
   LiveSdkEvent,
   LiveSdkObservation,
+  LiveSdkPromptCommand,
   LiveSdkSession,
   LiveSdkSessionSource,
   LiveSdkSettingsUpdate,

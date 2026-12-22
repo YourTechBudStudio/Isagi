@@ -216,16 +216,18 @@ export function QueueStrip({ items, paused, onUpdate, onDelete, onSendNext }: Qu
                     <>
                       <div className="queue-strip-text">{previewText(item)}</div>
                       <span className="queue-strip-actions">
-                        <button
-                          type="button"
-                          className="queue-strip-icon-btn"
-                          aria-label={copy.edit}
-                          title={copy.edit}
-                          disabled={isBusy}
-                          onClick={() => startEdit(item)}
-                        >
-                          <Pencil size={12} aria-hidden="true" />
-                        </button>
+                        {item.kind !== 'compact' ? (
+                          <button
+                            type="button"
+                            className="queue-strip-icon-btn"
+                            aria-label={copy.edit}
+                            title={copy.edit}
+                            disabled={isBusy}
+                            onClick={() => startEdit(item)}
+                          >
+                            <Pencil size={12} aria-hidden="true" />
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="queue-strip-icon-btn is-danger"

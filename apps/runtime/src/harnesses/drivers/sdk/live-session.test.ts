@@ -2516,9 +2516,11 @@ test('runtime-owned queued prompts stay out of history until Settled, support ed
         assert.equal(snapAfterSettle.queuedPrompts?.length, 0);
         assert.equal(snapAfterSettle.busy, true);
         assert.equal(sentCommands.length, 2);
-        assert.equal(sentCommands[1]?.id, 'q-1');
-        assert.equal(sentCommands[1]?.prompt, 'Second edited');
-        assert.equal(sentCommands[1]?.delivery, 'send');
+        const secondCmd = sentCommands[1];
+        assert.equal(secondCmd?.id, 'q-1');
+        assert.ok(secondCmd && secondCmd.kind !== 'compact');
+        assert.equal(secondCmd.prompt, 'Second edited');
+        assert.equal(secondCmd.delivery, 'send');
         assert.equal(snapAfterSettle.history.length, 2);
 
         // Queue q-3, then end turn 2 with 'interrupted': q-3 stays queued instead of auto-firing.
@@ -2551,8 +2553,10 @@ test('runtime-owned queued prompts stay out of history until Settled, support ed
         assert.equal(snapResumed.busy, true);
         assert.equal(snapResumed.queuedPrompts?.length, 0);
         assert.equal(sentCommands.length, 3);
-        assert.equal(sentCommands[2]?.id, 'q-3');
-        assert.equal(sentCommands[2]?.delivery, 'send');
+        const thirdCmd = sentCommands[2];
+        assert.equal(thirdCmd?.id, 'q-3');
+        assert.ok(thirdCmd && thirdCmd.kind !== 'compact');
+        assert.equal(thirdCmd.delivery, 'send');
         assert.ok(recordedQueueSnapshots.length >= 5);
       }),
     ),
@@ -3565,3 +3569,124 @@ test('Timed-out fresh connect gate wakes all waiting sends together so prompts s
     ),
   );
 });
+
+test('compacts via command stream, queues in runtime when busy, and refuses invalid compact requests', () =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, Cause.Done>();
+        const compactCalls: Array<{ readonly id: string; readonly instructions?: string }> = [];
+
+        const source = stubSource({
+          handshake: Effect.succeed({
+            capabilities: {
+              ...baseCaps(),
+              compact: { supported: true, supportsInstructions: false },
+              supportsSteer: true,
+            },
+            settings: {
+              model: 'm1',
+              effort: null,
+              options: {},
+              effectiveOptions: {},
+              pendingOptions: {},
+              plan: false,
+              pendingPlan: null,
+            },
+            context: null,
+          }),
+          connect: (input) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                yield* input.pipe(
+                  Stream.runForEach((cmd) =>
+                    Effect.sync(() => {
+                      if (cmd.kind === 'compact') {
+                        compactCalls.push({
+                          id: cmd.id,
+                          ...(cmd.instructions !== undefined
+                            ? { instructions: cmd.instructions }
+                            : {}),
+                        });
+                        return;
+                      }
+                      Queue.offerUnsafe(eventQueue, { _tag: 'Consumed', ids: [cmd.id] });
+                    }),
+                  ),
+                  Effect.forkScoped,
+                );
+                return Stream.fromQueue(eventQueue);
+              }),
+            ),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-compact-queue',
+          harness: 'codex',
+          source,
+        });
+
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).capabilities.compact?.supported) break;
+          yield* Effect.sleep('10 millis');
+        }
+
+        // Refuses on an empty session.
+        const emptyRes = yield* session.compact().pipe(Effect.result);
+        assert.equal(emptyRes._tag, 'Failure');
+        assert.equal(emptyRes.failure._tag, 'CompactRefused');
+        if (emptyRes.failure._tag === 'CompactRefused') {
+          assert.equal(emptyRes.failure.reason, 'empty_session');
+        }
+
+        // Refuses instructions when harness does not support them.
+        const instrRes = yield* session
+          .compact({ instructions: 'keep auth details' })
+          .pipe(Effect.result);
+        assert.equal(instrRes._tag, 'Failure');
+        assert.equal(instrRes.failure._tag, 'CompactRefused');
+        if (instrRes.failure._tag === 'CompactRefused') {
+          assert.equal(instrRes.failure.reason, 'instructions_unsupported');
+        }
+
+        // Start a turn -> busy.
+        yield* session.send({ id: 'turn-1', prompt: 'hello', modifiers: [], delivery: 'send' });
+        assert.equal((yield* session.snapshot).busy, true);
+
+        // Compact while busy -> queued in runtime!
+        const queuedReceipt = yield* session.compact({ id: 'cmp-1' });
+        assert.equal(queuedReceipt.queued, true);
+        assert.equal(compactCalls.length, 0);
+        assert.equal((yield* session.snapshot).queuedPrompts?.length, 1);
+        assert.equal((yield* session.snapshot).queuedPrompts?.[0]?.kind, 'compact');
+
+        // Settling the turn drains the queued compact automatically via the command stream.
+        Queue.offerUnsafe(eventQueue, { _tag: 'Settled' });
+        for (let i = 0; i < 40; i++) {
+          if (compactCalls.length > 0) break;
+          yield* Effect.sleep('10 millis');
+        }
+        assert.equal(compactCalls.length, 1);
+        assert.equal(compactCalls[0]?.id, 'cmp-1');
+        assert.equal((yield* session.snapshot).compactingStartedAt !== null, true);
+
+        // Sending a steer prompt while compacting queues instead of steering.
+        yield* session.send({
+          id: 'after-compact',
+          prompt: 'continue',
+          modifiers: [],
+          delivery: 'steer',
+        });
+        assert.equal((yield* session.snapshot).queuedPrompts?.length, 1);
+
+        // Settling compaction clears compactingStartedAt and drains the queued prompt.
+        Queue.offerUnsafe(eventQueue, { _tag: 'CompactionState', compacting: false });
+        Queue.offerUnsafe(eventQueue, { _tag: 'Settled' });
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).compactingStartedAt === null) break;
+          yield* Effect.sleep('10 millis');
+        }
+        assert.equal((yield* session.snapshot).compactingStartedAt, null);
+      }),
+    ),
+  ));

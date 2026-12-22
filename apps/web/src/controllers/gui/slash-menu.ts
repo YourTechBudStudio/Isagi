@@ -13,6 +13,7 @@ export const MAX_SLASH_OPTIONS = 10;
 export type LocalCommand =
   | 'new'
   | 'clear'
+  | 'compact'
   | 'model'
   | 'usage'
   | 'context'
@@ -32,6 +33,7 @@ export interface LocalCommandCopy {
 export interface LocalCommandCatalog {
   readonly new: LocalCommandCopy;
   readonly clear: LocalCommandCopy;
+  readonly compact?: LocalCommandCopy | undefined;
   readonly model: LocalCommandCopy;
   readonly usage: LocalCommandCopy;
   readonly context: LocalCommandCopy;
@@ -49,6 +51,8 @@ export interface SlashTokenMatch {
 export interface LeadingLocalCommandMatch {
   readonly command: LocalCommand;
   readonly match: SlashTokenMatch;
+  /** Optional trailing text consumed as an argument (used by `/compact [instructions]`). */
+  readonly argument?: string | undefined;
 }
 
 export interface SlashOption {
@@ -142,11 +146,18 @@ export function removeSlashToken(
 
 function enabledLocalCommands(
   localCommands: LocalCommandCatalog,
-  flags: { readonly planSupported: boolean; readonly resumeSupported: boolean },
+  flags: {
+    readonly planSupported: boolean;
+    readonly resumeSupported: boolean;
+    readonly compactSupported?: boolean | undefined;
+  },
 ): ReadonlyArray<readonly [LocalCommand, LocalCommandCopy]> {
   return [
     ['new', localCommands.new],
     ['clear', localCommands.clear],
+    ...(flags.compactSupported && localCommands.compact
+      ? ([['compact', localCommands.compact]] as const)
+      : []),
     ['model', localCommands.model],
     ['usage', localCommands.usage],
     ['context', localCommands.context],
@@ -170,6 +181,7 @@ export function matchLeadingLocalCommand(input: {
   readonly text: string;
   readonly planSupported: boolean;
   readonly resumeSupported: boolean;
+  readonly compactSupported?: boolean | undefined;
   readonly localCommands: LocalCommandCatalog;
 }): LeadingLocalCommandMatch | null {
   const leading = /^([ \t]*)(\/\S+)(?=$|\s)/.exec(input.text);
@@ -181,10 +193,16 @@ export function matchLeadingLocalCommand(input: {
   for (const [command, copy] of enabledLocalCommands(input.localCommands, input)) {
     const name = normalizeSlashName(copy.name);
     if (name !== null && name.toLowerCase() === needle) {
-      if (isDestructiveLocalCommand(command) && input.text.slice(end).trim() !== '') {
+      const trailing = input.text.slice(end).trim();
+      if (isDestructiveLocalCommand(command) && trailing !== '') {
         return null;
       }
-      return { command, match: { token, start, end } };
+      const argument = command === 'compact' && trailing !== '' ? trailing : undefined;
+      return {
+        command,
+        match: { token, start, end },
+        ...(argument !== undefined ? { argument } : {}),
+      };
     }
   }
   return null;
@@ -402,6 +420,7 @@ export function buildSlashOptions(input: {
   readonly query: string;
   readonly planSupported: boolean;
   readonly resumeSupported: boolean;
+  readonly compactSupported?: boolean | undefined;
   readonly skills: readonly GuiSkill[];
   readonly localCommands: LocalCommandCatalog;
   readonly limit?: number;

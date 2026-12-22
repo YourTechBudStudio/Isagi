@@ -88,19 +88,20 @@ test('empty system messages, idle custom messages, compaction/retry status, and 
   });
   assert.equal(inc.events.length, 0);
 
-  // Compaction start/end emit status entries
+  // Compaction start/end emit CompactionState and completion status entry
   const compStart = stepPiTurn(inc.state, {
     _tag: 'RpcEvent',
     event: { type: 'compaction_start' },
     nowMs: 130,
   });
-  assert.equal(compStart.events[0]?._tag, 'Entry');
+  assert.deepEqual(compStart.events[0], { _tag: 'CompactionState', compacting: true });
   const compEnd = stepPiTurn(compStart.state, {
     _tag: 'RpcEvent',
     event: { type: 'compaction_end', aborted: false },
     nowMs: 140,
   });
-  assert.equal(compEnd.events[0]?._tag, 'Entry');
+  assert.deepEqual(compEnd.events[0], { _tag: 'CompactionState', compacting: false });
+  assert.equal(compEnd.events[1]?._tag, 'Entry');
   assert.equal(compEnd.effects[0]?._tag, 'FetchStats');
 
   // Settle turn
@@ -491,4 +492,79 @@ test('stale GraceElapsed with mismatched graceId does not settle a newer turn', 
   const stale = stepPiTurn(state, { _tag: 'GraceElapsed', graceId: 1 });
   assert.equal(stale.events.length, 0);
   assert.equal(stale.state.turnOpen, true);
+});
+
+test('manual compaction after a settled turn emits Context compacted and Settled, and can be interrupted', () => {
+  const base = createInitialPiTurnState({ sessionId: 's1', isResume: true });
+  const afterTurn = { ...base, finalSettledEmitted: true };
+
+  // Start manual compaction -> clears finalSettledEmitted and marks manualCompactionActive
+  const started = stepPiTurn(afterTurn, { _tag: 'ManualCompactionStarted' });
+  assert.deepEqual(started.events, [{ _tag: 'CompactionState', compacting: true }]);
+  assert.equal(started.state.manualCompactionActive, true);
+  assert.equal(started.state.finalSettledEmitted, false);
+
+  // Interrupt during manual compaction resolves to active_execution
+  const interruptReply = Deferred.makeUnsafe<PiInterruptDecision>();
+  const interrupted = stepPiTurn(started.state, {
+    _tag: 'InterruptRequested',
+    reply: interruptReply,
+  });
+  assert.equal(interrupted.effects[0]?._tag, 'ResolveInterrupt');
+  if (interrupted.effects[0]?._tag === 'ResolveInterrupt') {
+    assert.equal(interrupted.effects[0].decision, 'active_execution');
+  }
+
+  // Successful compaction_end after a previously settled turn emits Context compacted.
+  const ended = stepPiTurn(started.state, {
+    _tag: 'RpcEvent',
+    event: { type: 'compaction_end', aborted: false },
+    nowMs: 200,
+  });
+  assert.deepEqual(ended.events[0], { _tag: 'CompactionState', compacting: false });
+  assert.equal(ended.events[1]?._tag, 'Entry');
+  if (ended.events[1]?._tag === 'Entry' && ended.events[1].entry._tag === 'status') {
+    assert.equal(ended.events[1].entry.text, 'Context compacted.');
+  }
+
+  // RPC finishing emits Settled with no duplicate notice
+  const finished = stepPiTurn(ended.state, {
+    _tag: 'ManualCompactionFinished',
+    ok: true,
+    nowMs: 210,
+  });
+  assert.deepEqual(finished.events, [{ _tag: 'Settled' }]);
+  assert.equal(finished.state.manualCompactionActive, false);
+
+  // Aborted compaction emits turnEnd('interrupted') and RPC rejection does not emit a duplicate notice
+  const abortedEnd = stepPiTurn(started.state, {
+    _tag: 'RpcEvent',
+    event: { type: 'compaction_end', aborted: true },
+    nowMs: 300,
+  });
+  assert.equal(abortedEnd.events[2]?._tag, 'Entry');
+  if (abortedEnd.events[2]?._tag === 'Entry' && abortedEnd.events[2].entry._tag === 'turnEnd') {
+    assert.equal(abortedEnd.events[2].entry.outcome, 'interrupted');
+  }
+  const abortedFinished = stepPiTurn(abortedEnd.state, {
+    _tag: 'ManualCompactionFinished',
+    ok: false,
+    errorMessage: 'Compaction cancelled',
+    nowMs: 310,
+  });
+  assert.deepEqual(abortedFinished.events, [{ _tag: 'Settled' }]);
+
+  // RPC rejection before compaction_end with "Nothing to compact" emits single PiCompactionSkipped + Settled
+  const skippedFinished = stepPiTurn(started.state, {
+    _tag: 'ManualCompactionFinished',
+    ok: false,
+    errorMessage: 'PiRpcError(compact): Nothing to compact (session too small)',
+    nowMs: 400,
+  });
+  assert.equal(skippedFinished.events[0]?._tag, 'CompactionState');
+  assert.equal(skippedFinished.events[1]?._tag, 'Notice');
+  if (skippedFinished.events[1]?._tag === 'Notice') {
+    assert.equal(skippedFinished.events[1].code, 'PiCompactionSkipped');
+  }
+  assert.deepEqual(skippedFinished.events[2], { _tag: 'Settled' });
 });

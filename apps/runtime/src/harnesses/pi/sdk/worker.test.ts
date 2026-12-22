@@ -14,7 +14,12 @@ import {
 } from '../../drivers/sdk/contract.js';
 import { piSessionFolderName } from '../session-files.js';
 import { listPiResumableSessions } from './resumable-sessions.js';
-import type { PiExtensionUiResponse, PiRpcClient, PiRpcEvent } from './rpc.js';
+import {
+  createPiRpcClient,
+  type PiExtensionUiResponse,
+  type PiRpcClient,
+  type PiRpcEvent,
+} from './rpc.js';
 import {
   PI_SUBAGENT_ASYNC_PREFIX,
   PI_SUBAGENT_ASYNC_WIDGET_KEY,
@@ -990,6 +995,146 @@ test('live prompt-to-entry linking, steer while busy, dialog timeout cleanup, an
               e.requestId === 'dlg-timeout' &&
               e.outcome === 'cancelled',
           ),
+          true,
+        );
+
+        yield* Fiber.interrupt(streamFiber);
+      }),
+    ),
+  );
+});
+
+test('Pi worker: compact RPC disables the default timeout and settles after compaction_end', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const lineQueue = yield* Queue.unbounded<string, Cause.Done>();
+        const exitDeferred = yield* Deferred.make<{
+          readonly code: number | null;
+          readonly signal: NodeJS.Signals | null;
+        }>();
+
+        const proc = {
+          lines: Stream.fromQueue(lineQueue),
+          endStdin: Effect.void,
+          writeLine: (line: string) =>
+            Effect.sync(() => {
+              const parsed = JSON.parse(line) as { readonly id?: string; readonly type?: string };
+              const id = parsed.id;
+              if (parsed.type === 'get_available_models') {
+                Queue.offerUnsafe(
+                  lineQueue,
+                  JSON.stringify({
+                    type: 'response',
+                    id,
+                    command: 'get_available_models',
+                    success: true,
+                    data: { models: [] },
+                  }),
+                );
+              } else if (parsed.type === 'get_state') {
+                Queue.offerUnsafe(
+                  lineQueue,
+                  JSON.stringify({
+                    type: 'response',
+                    id,
+                    command: 'get_state',
+                    success: true,
+                    data: { sessionId: 'pi-slow-cmp' },
+                  }),
+                );
+              } else if (parsed.type === 'get_session_stats') {
+                Queue.offerUnsafe(
+                  lineQueue,
+                  JSON.stringify({
+                    type: 'response',
+                    id,
+                    command: 'get_session_stats',
+                    success: true,
+                    data: {
+                      sessionId: 'pi-slow-cmp',
+                      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                      cost: 0,
+                      contextUsage: { tokens: null, contextWindow: 100000, percent: null },
+                    },
+                  }),
+                );
+              } else if (parsed.type === 'compact') {
+                Queue.offerUnsafe(
+                  lineQueue,
+                  JSON.stringify({ type: 'compaction_start', reason: 'manual' }),
+                );
+                // Respond AFTER the 40ms defaultTimeoutMs to verify timeout is disabled for compact.
+                setTimeout(() => {
+                  Queue.offerUnsafe(
+                    lineQueue,
+                    JSON.stringify({ type: 'compaction_end', reason: 'manual', aborted: false }),
+                  );
+                  Queue.offerUnsafe(
+                    lineQueue,
+                    JSON.stringify({
+                      type: 'response',
+                      id,
+                      command: 'compact',
+                      success: true,
+                      data: { summary: 'done', firstKeptEntryId: 'e1', tokensBefore: 5000 },
+                    }),
+                  );
+                }, 80);
+              }
+            }),
+          exit: exitDeferred,
+          isExited: () => false,
+          stderrTail: () => '',
+        };
+
+        const rpc = yield* createPiRpcClient(proc, { defaultTimeoutMs: 40 });
+        const source = yield* piWorkerSource({
+          cwd: '/work/repo',
+          executable: 'pi',
+          environment: {},
+          onQuotaObserved: () => Effect.void,
+          rpc,
+        });
+
+        const hs = yield* source.handshake;
+        const inputQueue = yield* Queue.unbounded<LiveSdkSourceCommand>();
+        const events: LiveSdkSourceEvent[] = [];
+        const streamFiber = yield* source.connect(Stream.fromQueue(inputQueue), hs.settings).pipe(
+          Stream.runForEach((ev) =>
+            Effect.sync(() => {
+              events.push(ev);
+            }),
+          ),
+          Effect.forkScoped,
+        );
+
+        yield* Effect.sleep('20 millis');
+        yield* Queue.offer(inputQueue, {
+          kind: 'compact',
+          id: 'cmp-slow',
+          instructions: 'keep tests',
+        });
+        for (let i = 0; i < 40; i++) {
+          if (events.some((e) => e._tag === 'Settled')) break;
+          yield* Effect.sleep('15 millis');
+        }
+
+        assert.equal(
+          events.some((e) => e._tag === 'Notice'),
+          false,
+        );
+        assert.equal(
+          events.some(
+            (e) =>
+              e._tag === 'Entry' &&
+              e.entry._tag === 'status' &&
+              e.entry.text === 'Context compacted.',
+          ),
+          true,
+        );
+        assert.equal(
+          events.some((e) => e._tag === 'Settled'),
           true,
         );
 
