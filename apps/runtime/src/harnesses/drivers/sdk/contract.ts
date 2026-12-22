@@ -267,6 +267,11 @@ export type LiveSdkSourceEvent =
  * - `'push'`: the harness emits `SkillsUpdated` events on `connect` when skills change mid-session.
  * - `'pull'`: `makeLiveSdkSession` re-invokes `discoverSkills` after completed turns (and emits
  *   `SettingsChanged` only when the skill list changes).
+ *
+ * Sub-agent spawns: spawns are durable entities with a cyclic lifecycle
+ * (`running <-> completed|failed|stopped`, clearing `endedAt` to `null` on revival). Drivers must
+ * preserve native-ID-to-spawn bindings across settlement and session hydration (attach and rewind)
+ * so follow-up turns revive and settle the original spawn instead of creating duplicates.
  */
 export interface LiveSdkSessionSource {
   readonly initialSessionId: string | null;

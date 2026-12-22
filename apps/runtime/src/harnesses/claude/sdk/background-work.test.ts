@@ -427,4 +427,148 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
       }
     }
   });
+
+  test('SendMessage revival reuses and revives the original spawn instead of creating a duplicate', () => {
+    const h = harness();
+    h.frame(
+      assistant([
+        toolUse('toolu_agent_1', 'Agent', {
+          description: 'Research auth',
+          run_in_background: true,
+        }),
+      ]),
+    );
+    h.intercepted({
+      ...spawnOf('toolu_agent_1', 'subagent'),
+      title: 'Research auth',
+    });
+    h.frame(taskStarted('a_sub', 'toolu_agent_1', 'local_agent'));
+    h.frame(
+      userResult(
+        [toolResult('toolu_agent_1', 'Async agent launched successfully.\nagentId: a_sub')],
+        { status: 'async_launched', isAsync: true, agentId: 'a_sub' },
+      ),
+    );
+    h.frame(
+      frame({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'a_sub',
+        tool_use_id: 'toolu_agent_1',
+        status: 'completed',
+        summary: 'Turn 1 complete',
+      }),
+    );
+
+    assert.equal(h.spawns.size, 1);
+    assert.equal(h.spawns.get('toolu_agent_1')?.status, 'completed');
+    assert.equal(h.spawns.get('toolu_agent_1')?.endedAt, 1_000);
+
+    // Turn 2: SendMessage resumes the same subagent task_id with a new tool_use_id.
+    h.frame(assistant([toolUse('toolu_send_2', 'SendMessage', { to: 'a_sub', message: 'More' })]));
+    const revived = h.frame(taskStarted('a_sub', 'toolu_send_2', 'local_agent'));
+
+    assert.equal(revived.length, 1);
+    assert.equal(revived[0]?._tag, 'SpawnUpserted');
+    assert.equal(h.spawns.size, 1);
+    assert.equal(h.spawns.has('toolu_send_2'), false);
+    assert.equal(h.spawns.get('toolu_agent_1')?.status, 'running');
+    assert.equal(h.spawns.get('toolu_agent_1')?.endedAt, null);
+    assert.equal(h.work.taskIdForSpawn('toolu_agent_1'), 'a_sub');
+
+    h.frame(
+      userResult([toolResult('toolu_send_2', '{"success":true,"resumedAgentId":"a_sub"}')], {
+        success: true,
+        resumedAgentId: 'a_sub',
+      }),
+    );
+    assert.equal(h.spawns.get('toolu_agent_1')?.status, 'running');
+
+    // Turn 2 completion notification carries SendMessage's tool_use_id, but settles the original spawn.
+    const settled = h.work.onFrame(
+      frame({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'a_sub',
+        tool_use_id: 'toolu_send_2',
+        status: 'completed',
+        summary: 'Turn 2 complete',
+      }),
+      () => null,
+      2_000,
+    );
+    assert.equal(settled.length, 1);
+    assert.equal(settled[0]?._tag, 'SpawnUpserted');
+    if (settled[0]?._tag === 'SpawnUpserted') {
+      assert.equal(settled[0].spawn.id, 'toolu_agent_1');
+      assert.equal(settled[0].spawn.status, 'completed');
+      assert.equal(settled[0].spawn.endedAt, 2_000);
+    }
+    assert.equal(h.spawns.size, 1);
+  });
+
+  test('hydrated task bindings from attach/rewind route Turn 2 revival and settlement to the original spawn', () => {
+    const work = new ClaudeBackgroundWork();
+    work.register({
+      ...spawnOf('toolu_agent_1', 'subagent'),
+      title: 'Restored worker',
+      status: 'completed',
+      endedAt: 500,
+    });
+    work.hydrateTaskBindings(new Map([['a_sub', 'toolu_agent_1']]));
+    assert.equal(work.taskIdForSpawn('toolu_agent_1'), 'a_sub');
+
+    const revived = work.onFrame(
+      taskStarted('a_sub', 'toolu_send_2', 'local_agent'),
+      () => null,
+      1_500,
+    );
+    assert.equal(revived.length, 1);
+    assert.equal(revived[0]?._tag, 'SpawnUpserted');
+    if (revived[0]?._tag === 'SpawnUpserted') {
+      assert.equal(revived[0].spawn.id, 'toolu_agent_1');
+      assert.equal(revived[0].spawn.status, 'running');
+      assert.equal(revived[0].spawn.endedAt, null);
+    }
+
+    const failed = work.onFrame(
+      frame({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'a_sub',
+        tool_use_id: 'toolu_send_2',
+        status: 'failed',
+        summary: 'Turn 2 failed',
+      }),
+      () => null,
+      2_500,
+    );
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0]?._tag, 'SpawnUpserted');
+    if (failed[0]?._tag === 'SpawnUpserted') {
+      assert.equal(failed[0].spawn.id, 'toolu_agent_1');
+      assert.equal(failed[0].spawn.status, 'failed');
+      assert.equal(failed[0].spawn.endedAt, 2_500);
+    }
+  });
+
+  test('resumedAgentId and revivedAgentId tool_results are treated as async launches', () => {
+    const h = harness();
+    h.intercepted(spawnOf('agent_resumed', 'subagent'));
+    h.intercepted(spawnOf('agent_revived', 'subagent'));
+
+    h.frame(
+      userResult([toolResult('agent_resumed', 'Resumed')], {
+        resumedAgentId: 'a_1',
+      }),
+    );
+    h.frame(
+      userResult([toolResult('agent_revived', 'Revived')], {
+        revivedAgentId: 'a_2',
+      }),
+    );
+
+    assert.equal(h.spawns.get('agent_resumed')?.status, 'running');
+    assert.equal(h.spawns.get('agent_revived')?.status, 'running');
+  });
 });

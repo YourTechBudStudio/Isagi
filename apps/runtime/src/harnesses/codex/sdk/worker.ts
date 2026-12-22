@@ -70,6 +70,7 @@ import {
   type ServerRequest,
   type ServerRequestReply,
 } from './rpc.js';
+import { emptyCodexSubagentHydration, type CodexSubagentHydration } from './transcript.js';
 import { initialTurnState, step, type TurnState } from './turn.js';
 
 export type { AttachedCodexThread } from './attach.js';
@@ -176,8 +177,16 @@ export const codexWorkerSource = (
       openAppServer(options.environment ?? process.env, options.executable);
     const attached =
       options.sessionId === undefined
-        ? { cwd: options.cwd, model: undefined, effort: undefined, history: [], spawns: [] }
+        ? {
+            cwd: options.cwd,
+            model: undefined,
+            effort: undefined,
+            history: [],
+            spawns: [],
+            hydration: emptyCodexSubagentHydration(),
+          }
         : yield* attachWith(open)(options.sessionId);
+    let resetTrackerOnRewind: ((hydration: CodexSubagentHydration) => void) | null = null;
 
     const skillPaths = new Map<string, string>();
     const blockingRequests = new Map<string, PendingBlockingServerRequest>();
@@ -704,7 +713,10 @@ export const codexWorkerSource = (
           );
 
           const exited = new ToolFault({ reason: 'CodexExited' });
-          let trackerState: TurnState = initialTurnState(thread.id);
+          let trackerState: TurnState = initialTurnState(thread.id, attached.hydration);
+          resetTrackerOnRewind = (hydration) => {
+            trackerState = initialTurnState(thread.id, hydration);
+          };
 
           const processNotification = (
             notification: Notification,
@@ -1238,9 +1250,11 @@ export const codexWorkerSource = (
             );
             // `thread/revert` has already committed on Codex. Any failure re-reading history
             // leaves the client out of sync and MUST fault rather than look like a refusal (B4).
-            const { history, spawns } = yield* readCodexThreadHistory(rpc, threadId).pipe(
-              Effect.mapError(() => new ToolFault({ reason: 'CodexRewindResyncFailed' })),
-            );
+            const { history, spawns, hydration } = yield* readCodexThreadHistory(
+              rpc,
+              threadId,
+            ).pipe(Effect.mapError(() => new ToolFault({ reason: 'CodexRewindResyncFailed' })));
+            resetTrackerOnRewind?.(hydration);
             // Clear stale queued/pending turn state from discarded turns (R2).
             queuedCommands.length = 0;
             pendingPlan = null;

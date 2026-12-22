@@ -467,4 +467,35 @@ describe('historyEntries', () => {
     assert.equal(spawns[0]?.command, 'pnpm test');
     assert.equal(spawns[0]?.outputTail, 'running...');
   });
+
+  it('returns subagent hydration maps for single, multi-child, and nested spawns', () => {
+    const threads = new Map([
+      [main, [spawn('call-multi', ['thread-a', 'thread-b'])].map(item)],
+      ['thread-a', [spawn('call-nested', ['thread-c'])].map(item)],
+      ['thread-b', [agentMessage('B.')].map(item)],
+      ['thread-c', [agentMessage('C.')].map(item)],
+    ]);
+    const turnIds = new Map([
+      ['call-multi', 'turn-0'],
+      ['call-nested', 'turn-a-0'],
+    ]);
+    const { spawns, hydration } = historyWithSpawns(main, threads, turnIds);
+    assert.equal(spawns.length, 2);
+    const multiSpawn = spawns[0]!;
+    const nestedSpawn = spawns[1]!;
+
+    assert.equal(hydration.spawnedBy.get('thread-a'), 'call-multi');
+    assert.equal(hydration.spawnedBy.get('thread-b'), 'call-multi');
+    assert.equal(hydration.spawnedBy.get('thread-c'), 'call-nested');
+    assert.equal(hydration.spawnByItemId.get('call-multi')?.id, multiSpawn.id);
+    assert.equal(hydration.spawnByItemId.get('call-nested')?.id, nestedSpawn.id);
+    assert.equal(hydration.spawnByChildThread.get('thread-a')?.id, multiSpawn.id);
+    assert.equal(hydration.spawnByChildThread.get('thread-b')?.id, multiSpawn.id);
+    assert.equal(hydration.spawnByChildThread.get('thread-c')?.id, nestedSpawn.id);
+    assert.deepEqual(
+      [...(hydration.childrenBySpawn.get(multiSpawn.id) ?? [])],
+      ['thread-a', 'thread-b'],
+    );
+    assert.deepEqual([...(hydration.childrenBySpawn.get(nestedSpawn.id) ?? [])], ['thread-c']);
+  });
 });

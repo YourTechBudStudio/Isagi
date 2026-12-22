@@ -290,7 +290,9 @@ export function projectOpenCodeMessagesToEntries(
           null;
         if (metaChildId !== null) {
           referencedChildIds.add(metaChildId);
-          childToolUseIds.set(metaChildId, partId);
+          if (!childToolUseIds.has(metaChildId)) {
+            childToolUseIds.set(metaChildId, partId);
+          }
         }
 
         const resultEntry = projectOpenCodeToolResultEntry({

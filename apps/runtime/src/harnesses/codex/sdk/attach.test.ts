@@ -14,6 +14,7 @@ import {
   subagentStarted,
   userMessage,
 } from './frames-testing.js';
+import { emptyCodexSubagentHydration } from './transcript.js';
 
 const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect);
 
@@ -93,6 +94,16 @@ describe('attachWith', () => {
           attached.spawns.map((s) => s.id),
           ['codex:thread-main:turn-0:0', 'codex:thread-main:turn-1:0'],
         );
+        assert.equal(attached.hydration.spawnedBy.get('thread-a'), 'call-a');
+        assert.equal(attached.hydration.spawnedBy.get('thread-b'), 'call-b');
+        assert.equal(
+          attached.hydration.spawnByChildThread.get('thread-a')?.id,
+          'codex:thread-main:turn-0:0',
+        );
+        assert.equal(
+          attached.hydration.spawnByChildThread.get('thread-b')?.id,
+          'codex:thread-main:turn-1:0',
+        );
         assert.deepEqual(server.requests('thread/turns/list')[0]?.['params'], {
           threadId: main,
           itemsView: 'full',
@@ -116,6 +127,7 @@ describe('attachWith', () => {
           effort: 'high',
           history: [],
           spawns: [],
+          hydration: emptyCodexSubagentHydration(),
         });
       }),
     ));

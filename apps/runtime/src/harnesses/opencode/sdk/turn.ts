@@ -789,6 +789,13 @@ function stepChildSseEvent(
       });
       return { ...state, pendingForms: nextForms };
     }
+    case 'session.execution.started': {
+      if (child.status !== 'running' || child.endedAt !== null) {
+        updated = { ...child, status: 'running', endedAt: null };
+        changed = true;
+      }
+      break;
+    }
     case 'session.execution.succeeded': {
       updated = { ...child, status: 'completed', endedAt: nowMs };
       changed = true;
@@ -1336,7 +1343,7 @@ function stepSseEvent(
       const childSessionId = asNonEmptyString(metadata['sessionID']);
       if (childSessionId !== null) {
         const existingChild = next.children.get(childSessionId);
-        if (existingChild && existingChild.toolUseId !== id) {
+        if (existingChild && existingChild.toolUseId === null) {
           const updated: OpenCodeChildState = { ...existingChild, toolUseId: id };
           const nextChildren = new Map(next.children);
           nextChildren.set(childSessionId, updated);
@@ -1381,7 +1388,7 @@ function stepSseEvent(
         null;
       if (linkedChildId !== null) {
         const existingChild = next.children.get(linkedChildId);
-        if (existingChild && existingChild.toolUseId !== id) {
+        if (existingChild && existingChild.toolUseId === null) {
           const updated: OpenCodeChildState = { ...existingChild, toolUseId: id };
           const nextChildren = new Map(next.children);
           nextChildren.set(linkedChildId, updated);

@@ -760,4 +760,198 @@ describe('step', () => {
       ['cmd-bg:running', 'cmd-bg:completed'],
     );
   });
+
+  it('revives a completed subagent on a subsequent TurnStarted and settles on both completed and failed', () => {
+    const turn1 = run([
+      turnStarted(),
+      itemStarted(spawn('call-spawn', ['thread-child'], 'inProgress')),
+      itemCompleted(spawn('call-spawn', ['thread-child'])),
+      turnStarted('thread-child'),
+      itemCompleted(agentMessage('Turn 1 reply.', 'msg-1'), 'thread-child'),
+      turnCompleted('thread-child', 'completed'),
+      status('idle'),
+      turnCompleted(),
+    ]);
+    const turn1Spawns = turn1.outputs.flatMap((o) => (o._tag === 'SpawnUpserted' ? [o.spawn] : []));
+    assert.deepEqual(
+      turn1Spawns.map((s) => s.status),
+      ['running', 'completed'],
+    );
+    const spawnId = turn1Spawns[0]!.id;
+    assert.ok(turn1Spawns[1]!.endedAt !== null);
+
+    // Turn 2: revive and complete
+    const [afterRevive2, revive2Out] = step(turn1.state, turnStarted('thread-child'));
+    const revived2 = revive2Out.find((o) => o._tag === 'SpawnUpserted');
+    assert.equal(revived2?._tag, 'SpawnUpserted');
+    if (revived2?._tag === 'SpawnUpserted') {
+      assert.equal(revived2.spawn.id, spawnId);
+      assert.equal(revived2.spawn.status, 'running');
+      assert.equal(revived2.spawn.endedAt, null);
+    }
+    assert.equal(afterRevive2.spawnByChildThread.get('thread-child')?.status, 'running');
+    assert.equal(afterRevive2.spawnByItemId.get('call-spawn')?.status, 'running');
+
+    const [afterMsg2, msg2Out] = step(
+      afterRevive2,
+      itemCompleted(agentMessage('Turn 2 reply.', 'msg-2'), 'thread-child'),
+    );
+    assert.deepEqual(msg2Out, [
+      {
+        _tag: 'Entry',
+        entry: { _tag: 'text', parentToolUseId: 'call-spawn', text: 'Turn 2 reply.' },
+      },
+    ]);
+
+    const [afterComplete2, complete2Out] = step(
+      afterMsg2,
+      turnCompleted('thread-child', 'completed'),
+    );
+    const settled2 = complete2Out.find((o) => o._tag === 'SpawnUpserted');
+    assert.equal(settled2?._tag, 'SpawnUpserted');
+    if (settled2?._tag === 'SpawnUpserted') {
+      assert.equal(settled2.spawn.id, spawnId);
+      assert.equal(settled2.spawn.status, 'completed');
+      assert.ok(settled2.spawn.endedAt !== null);
+    }
+
+    // Turn 3: revive and fail
+    const [afterRevive3, revive3Out] = step(afterComplete2, turnStarted('thread-child'));
+    assert.equal(
+      revive3Out.some((o) => o._tag === 'SpawnUpserted' && o.spawn.status === 'running'),
+      true,
+    );
+    const [afterFail3, fail3Out] = step(afterRevive3, turnCompleted('thread-child', 'failed'));
+    const settled3 = fail3Out.find((o) => o._tag === 'SpawnUpserted');
+    assert.equal(settled3?._tag, 'SpawnUpserted');
+    if (settled3?._tag === 'SpawnUpserted') {
+      assert.equal(settled3.spawn.id, spawnId);
+      assert.equal(settled3.spawn.status, 'failed');
+      assert.ok(settled3.spawn.endedAt !== null);
+    }
+
+    // Turn 4: revive after failure and complete cleanly (no stale failure leak)
+    const [afterRevive4] = step(afterFail3, turnStarted('thread-child'));
+    const [, complete4Out] = step(afterRevive4, turnCompleted('thread-child', 'completed'));
+    const settled4 = complete4Out.find((o) => o._tag === 'SpawnUpserted');
+    assert.equal(settled4?._tag, 'SpawnUpserted');
+    if (settled4?._tag === 'SpawnUpserted') {
+      assert.equal(settled4.spawn.status, 'completed');
+    }
+  });
+
+  it('retains child mappings when collabAgentToolCall completes with no busy child so later turns revive it', () => {
+    const first = run([
+      turnStarted(),
+      turnStarted('thread-child'),
+      turnCompleted('thread-child', 'completed'),
+      itemCompleted(spawn('call-spawn', ['thread-child'])),
+      status('idle'),
+      turnCompleted(),
+    ]);
+    assert.equal(first.state.spawnByChildThread.get('thread-child')?.status, 'completed');
+
+    const [revivedState, reviveOut] = step(first.state, turnStarted('thread-child'));
+    const revived = reviveOut.find((o) => o._tag === 'SpawnUpserted');
+    assert.equal(revived?._tag, 'SpawnUpserted');
+    if (revived?._tag === 'SpawnUpserted') {
+      assert.equal(revived.spawn.status, 'running');
+      assert.equal(revived.spawn.endedAt, null);
+    }
+
+    const [, doneOut] = step(revivedState, turnCompleted('thread-child', 'completed'));
+    const settled = doneOut.find((o) => o._tag === 'SpawnUpserted');
+    assert.equal(settled?._tag, 'SpawnUpserted');
+    if (settled?._tag === 'SpawnUpserted') {
+      assert.equal(settled.spawn.status, 'completed');
+    }
+  });
+
+  it('hydrates initialTurnState from historyWithSpawns to revive pre-existing subagents and preserve parentToolUseId', () => {
+    const toItem = (raw: unknown): Item => {
+      const decoded = itemOf(raw);
+      assert.ok(decoded !== undefined);
+      return decoded;
+    };
+    const threads = new Map<string, ReadonlyArray<Item>>([
+      [main, [toItem(spawn('call-spawn', ['thread-child']))]],
+      ['thread-child', [toItem(agentMessage('From before resume.', 'm-old'))]],
+    ]);
+    const turnIdsByItemId = new Map<string, string>([['call-spawn', 'turn-0']]);
+    const { spawns, hydration } = historyWithSpawns(main, threads, turnIdsByItemId);
+    assert.equal(spawns.length, 1);
+    const expectedSpawnId = spawns[0]!.id;
+
+    let state = initialTurnState(main, hydration);
+    const outputs: Array<TrackerOutput> = [];
+    for (const notification of [
+      turnStarted('thread-child'),
+      itemCompleted(agentMessage('After resume.', 'm-new'), 'thread-child'),
+      turnCompleted('thread-child', 'completed'),
+    ]) {
+      const [next, out] = step(state, notification);
+      state = next;
+      outputs.push(...out);
+    }
+
+    const upserts = outputs.flatMap((o) => (o._tag === 'SpawnUpserted' ? [o.spawn] : []));
+    assert.equal(upserts.length, 2);
+    assert.equal(upserts[0]?.id, expectedSpawnId);
+    assert.equal(upserts[0]?.status, 'running');
+    assert.equal(upserts[0]?.endedAt, null);
+    assert.equal(upserts[1]?.id, expectedSpawnId);
+    assert.equal(upserts[1]?.status, 'completed');
+    assert.ok(upserts[1]?.endedAt !== null);
+
+    const entries = outputs.flatMap((o) => (o._tag === 'Entry' ? [o.entry] : []));
+    assert.deepEqual(entries, [
+      { _tag: 'text', parentToolUseId: 'call-spawn', text: 'After resume.' },
+    ]);
+  });
+
+  it('hydrated child whose launch prompt was already in history does not drop a repeated follow-up prompt', () => {
+    const spawnItem: Item = {
+      type: 'collabAgentToolCall',
+      id: 'call-spawn',
+      tool: 'spawnAgent',
+      status: 'completed',
+      prompt: 'Explore.',
+      receiverThreadIds: ['thread-child'],
+    };
+    const threads = new Map<string, ReadonlyArray<Item>>([
+      [main, [spawnItem]],
+      [
+        'thread-child',
+        [
+          { type: 'userMessage', id: 'u-1', content: [{ type: 'text', text: 'Explore.' }] },
+          agentMessage('Initial findings.', 'm-1'),
+        ],
+      ],
+    ]);
+    const turnIdsByItemId = new Map<string, string>([['call-spawn', 'turn-0']]);
+    const { hydration } = historyWithSpawns(main, threads, turnIdsByItemId);
+    assert.equal(hydration.initialPromptSkipped.has('thread-child'), true);
+
+    let state = initialTurnState(main, hydration);
+    const outputs: Array<TrackerOutput> = [];
+    for (const notification of [
+      turnStarted('thread-child'),
+      itemCompleted(
+        { type: 'userMessage', id: 'u-2', content: [{ type: 'text', text: 'Explore.' }] },
+        'thread-child',
+      ),
+      itemCompleted(agentMessage('Second pass.', 'm-2'), 'thread-child'),
+      turnCompleted('thread-child', 'completed'),
+    ]) {
+      const [next, out] = step(state, notification);
+      state = next;
+      outputs.push(...out);
+    }
+
+    const entries = outputs.flatMap((o) => (o._tag === 'Entry' ? [o.entry] : []));
+    assert.deepEqual(entries, [
+      { _tag: 'prompt', parentToolUseId: 'call-spawn', text: 'Explore.', isMeta: false },
+      { _tag: 'text', parentToolUseId: 'call-spawn', text: 'Second pass.' },
+    ]);
+  });
 });
