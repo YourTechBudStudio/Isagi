@@ -25,6 +25,7 @@ export interface AttachedClaudeSession {
   readonly cwd: string;
   readonly history: ReadonlyArray<LiveSdkEntry>;
   readonly spawns: ReadonlyArray<SpawnRecord>;
+  readonly spawnIdByTaskId: ReadonlyMap<string, string>;
   readonly workflowMeta: ReadonlyArray<RestoredWorkflowMeta>;
   readonly tasks: ClaudeTaskTracker;
   /** True when a persisted rewind point was superseded by newer native transcript entries. */
@@ -59,7 +60,7 @@ export const projectClaudeSession = (
         Effect.map((messages) => ({ agentId, messages })),
       ),
     );
-    const { history, spawns, tasks } = historyWithSpawns(mainMessages, subagents);
+    const { history, spawns, tasks, spawnIdByTaskId } = historyWithSpawns(mainMessages, subagents);
     const workflows = restoreClaudeWorkflowSpawnsWithMeta({
       sessionId,
       cwd: dir,
@@ -70,6 +71,7 @@ export const projectClaudeSession = (
       cwd: dir,
       history,
       spawns: [...spawns, ...workflows.spawns],
+      spawnIdByTaskId,
       workflowMeta: workflows.meta,
       tasks,
     };

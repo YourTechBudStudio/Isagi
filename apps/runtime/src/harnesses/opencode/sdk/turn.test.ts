@@ -643,3 +643,178 @@ test('InterruptRequested returns active_execution when root is running and idle 
   assert.ok(rejIdle.events.some((e) => e._tag === 'Notice' && e.code === 'AttachmentUnreadable'));
   assert.ok(rejIdle.events.some((e) => e._tag === 'Settled'));
 });
+
+test('resumed child session revives to running, preserves original toolUseId, and completes with updated endedAt', () => {
+  let s = makeState();
+
+  // Turn 1: create child session and link initial toolUseId via session.tool.progress
+  s = apply(s, {
+    _tag: 'SseEvent',
+    event: {
+      type: 'session.created',
+      data: { sessionID: 'ses_child', parentID: 'ses_root', title: 'Research', agent: 'explore' },
+      created: 100,
+    },
+    nowMs: 100,
+  }).state;
+  const rLink = apply(s, {
+    _tag: 'SseEvent',
+    event: {
+      type: 'session.tool.progress',
+      data: { sessionID: 'ses_root', id: 'call_turn1', metadata: { sessionID: 'ses_child' } },
+      created: 101,
+    },
+    nowMs: 101,
+  });
+  s = rLink.state;
+  assert.equal(s.children.get('ses_child')?.toolUseId, 'call_turn1');
+  assert.equal(rLink.events.length, 1);
+  assert.equal(rLink.events[0]?._tag, 'SpawnUpserted');
+
+  // Turn 1: child completes
+  const rDone1 = apply(s, {
+    _tag: 'SseEvent',
+    event: { type: 'session.execution.succeeded', data: { sessionID: 'ses_child' }, created: 200 },
+    nowMs: 200,
+  });
+  s = rDone1.state;
+  assert.equal(s.children.get('ses_child')?.status, 'completed');
+  assert.equal(s.children.get('ses_child')?.endedAt, 200);
+  const done1Spawn = rDone1.events.find((e) => e._tag === 'SpawnUpserted');
+  assert.ok(done1Spawn && done1Spawn._tag === 'SpawnUpserted');
+  assert.equal(done1Spawn.spawn.canStop, false);
+
+  // Turn 2: session.tool.progress with a new toolUseId preserves call_turn1 and does not revive on its own
+  const rProgress2 = apply(s, {
+    _tag: 'SseEvent',
+    event: {
+      type: 'session.tool.progress',
+      data: { sessionID: 'ses_root', id: 'call_turn2', metadata: { sessionID: 'ses_child' } },
+      created: 300,
+    },
+    nowMs: 300,
+  });
+  s = rProgress2.state;
+  assert.equal(s.children.get('ses_child')?.toolUseId, 'call_turn1');
+  assert.equal(s.children.get('ses_child')?.status, 'completed');
+  assert.equal(rProgress2.events.length, 0);
+
+  // Turn 2: child session.execution.started revives the spawn while keeping call_turn1
+  const rStart2 = apply(s, {
+    _tag: 'SseEvent',
+    event: { type: 'session.execution.started', data: { sessionID: 'ses_child' }, created: 301 },
+    nowMs: 301,
+  });
+  s = rStart2.state;
+  assert.equal(s.children.get('ses_child')?.toolUseId, 'call_turn1');
+  assert.equal(s.children.get('ses_child')?.status, 'running');
+  assert.equal(s.children.get('ses_child')?.endedAt, null);
+  const reviveSpawn = rStart2.events.find((e) => e._tag === 'SpawnUpserted');
+  assert.ok(reviveSpawn && reviveSpawn._tag === 'SpawnUpserted');
+  assert.equal(reviveSpawn.spawn.toolUseId, 'call_turn1');
+  assert.equal(reviveSpawn.spawn.status, 'running');
+  assert.equal(reviveSpawn.spawn.endedAt, null);
+  assert.equal(reviveSpawn.spawn.canStop, true);
+
+  // Duplicate session.execution.started while already running is a no-op
+  const rAlreadyRunning = apply(s, {
+    _tag: 'SseEvent',
+    event: { type: 'session.execution.started', data: { sessionID: 'ses_child' }, created: 302 },
+    nowMs: 302,
+  });
+  s = rAlreadyRunning.state;
+  assert.equal(rAlreadyRunning.events.length, 0);
+
+  // Turn 2: child completes again with updated endedAt
+  const rDone2 = apply(s, {
+    _tag: 'SseEvent',
+    event: { type: 'session.execution.succeeded', data: { sessionID: 'ses_child' }, created: 400 },
+    nowMs: 400,
+  });
+  s = rDone2.state;
+  assert.equal(s.children.get('ses_child')?.status, 'completed');
+  assert.equal(s.children.get('ses_child')?.endedAt, 400);
+
+  // Late session.tool.progress arriving after completion must not flip the child back to running
+  const rLateProgress = apply(s, {
+    _tag: 'SseEvent',
+    event: {
+      type: 'session.tool.progress',
+      data: { sessionID: 'ses_root', id: 'call_turn2', metadata: { sessionID: 'ses_child' } },
+      created: 400,
+    },
+    nowMs: 400,
+  });
+  s = rLateProgress.state;
+  assert.equal(s.children.get('ses_child')?.status, 'completed');
+  assert.equal(s.children.get('ses_child')?.endedAt, 400);
+  assert.equal(rLateProgress.events.length, 0);
+
+  // Turn 2: root session.tool.success for call_turn2 must not overwrite toolUseId
+  const rToolSuccess2 = apply(s, {
+    _tag: 'SseEvent',
+    event: {
+      type: 'session.tool.success',
+      data: {
+        sessionID: 'ses_root',
+        id: 'call_turn2',
+        content: [{ type: 'text', text: 'Done (sessionID: ses_child)' }],
+        metadata: { sessionID: 'ses_child' },
+      },
+      created: 401,
+    },
+    nowMs: 401,
+  });
+  assert.equal(rToolSuccess2.state.children.get('ses_child')?.toolUseId, 'call_turn1');
+  assert.equal(
+    rToolSuccess2.events.some((e) => e._tag === 'SpawnUpserted'),
+    false,
+  );
+});
+
+test('hydrated completed or stopped child revives cleanly on session.execution.started', () => {
+  for (const initialStatus of ['completed', 'stopped'] as const) {
+    const s = createInitialOpenCodeTurnState({
+      rootSessionId: 'ses_root',
+      settings: BASE_SETTINGS,
+      activeModelLimitContext: 100_000,
+      children: new Map([
+        [
+          'ses_hydrated',
+          {
+            childSessionId: 'ses_hydrated',
+            toolUseId: 'call_orig',
+            title: 'Hydrated sub-agent',
+            agent: 'explore',
+            prompt: null,
+            status: initialStatus,
+            startedAt: 100,
+            endedAt: 200,
+            entries: [],
+            streamingText: null,
+            toolMeta: new Map(),
+          },
+        ],
+      ]),
+    });
+
+    const rStart = apply(s, {
+      _tag: 'SseEvent',
+      event: {
+        type: 'session.execution.started',
+        data: { sessionID: 'ses_hydrated' },
+        created: 500,
+      },
+      nowMs: 500,
+    });
+    assert.equal(rStart.state.children.get('ses_hydrated')?.status, 'running');
+    assert.equal(rStart.state.children.get('ses_hydrated')?.endedAt, null);
+    assert.equal(rStart.state.children.get('ses_hydrated')?.toolUseId, 'call_orig');
+    const upserted = rStart.events.find((e) => e._tag === 'SpawnUpserted');
+    assert.ok(upserted && upserted._tag === 'SpawnUpserted');
+    assert.equal(upserted.spawn.status, 'running');
+    assert.equal(upserted.spawn.endedAt, null);
+    assert.equal(upserted.spawn.canStop, true);
+    assert.equal(upserted.spawn.toolUseId, 'call_orig');
+  }
+});

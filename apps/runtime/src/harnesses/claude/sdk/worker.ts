@@ -182,6 +182,7 @@ export const claudeWorkerSource = (
             cwd: options.cwd,
             history: [],
             spawns: [],
+            spawnIdByTaskId: new Map<string, string>(),
             workflowMeta: [],
             tasks: makeClaudeTaskTracker(),
           }
@@ -220,6 +221,7 @@ export const claudeWorkerSource = (
     let workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
     let backgroundWork = new ClaudeBackgroundWork();
     for (const spawn of attached.spawns) backgroundWork.register(spawn);
+    backgroundWork.hydrateTaskBindings(attached.spawnIdByTaskId);
     const toolMeta = new Map<string, TrackedToolCallMeta>();
     let tasks = attached.tasks;
     const seedToolMeta = (entries: readonly { readonly _tag: string }[]) => {
@@ -1257,6 +1259,7 @@ export const claudeWorkerSource = (
                   cwd: attached.cwd,
                   history: [],
                   spawns: [],
+                  spawnIdByTaskId: new Map<string, string>(),
                   workflowMeta: [],
                   tasks: makeClaudeTaskTracker(),
                 }
@@ -1476,6 +1479,7 @@ export const claudeWorkerSource = (
               workflowTracker = new ClaudeWorkflowTracker(rebuilt.spawns, rebuilt.workflowMeta);
               backgroundWork = new ClaudeBackgroundWork();
               for (const spawn of rebuilt.spawns) backgroundWork.register(spawn);
+              backgroundWork.hydrateTaskBindings(rebuilt.spawnIdByTaskId);
               tasks = rebuilt.tasks;
               seedToolMeta(rebuilt.history);
               interruptedCurrentTurn = false;

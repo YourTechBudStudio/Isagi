@@ -756,4 +756,123 @@ describe('restored background task status', () => {
     assert.ok(syncSpawn);
     assert.equal(syncSpawn.status, 'stopped');
   });
+
+  it('projects Turn 2 SendMessage task-notification onto the original Agent spawn and returns spawnIdByTaskId', () => {
+    const mainMessages: SessionMessage[] = [
+      stored('assistant', [
+        toolUse('toolu_agent_1', 'Agent', {
+          description: 'Research auth',
+          prompt: 'Inspect auth',
+          run_in_background: true,
+        }),
+      ]),
+      stored('user', [
+        toolResult(
+          'toolu_agent_1',
+          'Async agent launched successfully.\nagentId: sub-1 (internal)',
+        ),
+      ]),
+      stored(
+        'user',
+        '<task-notification>\n<task-id>sub-1</task-id>\n<tool-use-id>toolu_agent_1</tool-use-id>\n<status>completed</status>\n<summary>Turn 1 done</summary>\n</task-notification>',
+      ),
+      stored('assistant', [
+        toolUse('toolu_send_2', 'SendMessage', { to: 'sub-1', message: 'Follow up' }),
+      ]),
+      {
+        ...stored('user', [
+          toolResult('toolu_send_2', '{"success":true,"resumedAgentId":"sub-1"}'),
+        ]),
+        toolUseResult: { success: true, resumedAgentId: 'sub-1' },
+      } as SessionMessage,
+      stored(
+        'user',
+        '<task-notification>\n<task-id>sub-1</task-id>\n<tool-use-id>toolu_send_2</tool-use-id>\n<status>failed</status>\n<summary>Turn 2 failed</summary>\n</task-notification>',
+      ),
+    ];
+
+    const { spawns, spawnIdByTaskId } = historyWithSpawns(mainMessages, []);
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0]?.id, 'toolu_agent_1');
+    assert.equal(spawns[0]?.status, 'failed');
+    assert.equal(spawnIdByTaskId.get('sub-1'), 'toolu_agent_1');
+  });
+
+  it('restores an interrupted Turn 2 SendMessage resumption as stopped instead of Turn 1 completed', () => {
+    const mainMessages: SessionMessage[] = [
+      stored('assistant', [
+        toolUse('toolu_agent_1', 'Agent', {
+          description: 'Worker 1',
+          prompt: 'Task 1',
+          run_in_background: true,
+        }),
+        toolUse('toolu_agent_2', 'Agent', {
+          description: 'Worker 2',
+          prompt: 'Task 2',
+          run_in_background: true,
+        }),
+      ]),
+      stored('user', [
+        toolResult('toolu_agent_1', 'Async agent launched successfully.\nagentId: sub-1'),
+        toolResult('toolu_agent_2', 'Async agent launched successfully.\nagentId: sub-2'),
+      ]),
+      stored(
+        'user',
+        '<task-notification>\n<task-id>sub-1</task-id>\n<tool-use-id>toolu_agent_1</tool-use-id>\n<status>completed</status>\n<summary>Worker 1 done</summary>\n</task-notification>',
+      ),
+      stored(
+        'user',
+        '<task-notification>\n<task-id>sub-2</task-id>\n<tool-use-id>toolu_agent_2</tool-use-id>\n<status>completed</status>\n<summary>Worker 2 done</summary>\n</task-notification>',
+      ),
+      stored('assistant', [
+        toolUse('toolu_send_1', 'SendMessage', { to: 'sub-1', message: 'Continue 1' }),
+        toolUse('toolu_send_2', 'SendMessage', { to: 'sub-2', message: 'Continue 2' }),
+      ]),
+      {
+        ...stored('user', [toolResult('toolu_send_1', 'Resumed')]),
+        toolUseResult: { resumedAgentId: 'sub-1' },
+      } as SessionMessage,
+      stored('user', [toolResult('toolu_send_2', '{"success":true,"revivedAgentId":"sub-2"}')]),
+    ];
+
+    const { spawns, spawnIdByTaskId } = historyWithSpawns(mainMessages, []);
+    const status = Object.fromEntries(spawns.map((s) => [s.id, s.status]));
+    assert.deepEqual(status, {
+      toolu_agent_1: 'stopped',
+      toolu_agent_2: 'stopped',
+    });
+    assert.equal(spawnIdByTaskId.get('sub-1'), 'toolu_agent_1');
+    assert.equal(spawnIdByTaskId.get('sub-2'), 'toolu_agent_2');
+  });
+
+  it('restores a resumed foreground Agent as stopped when cut off after an interim task-notification', () => {
+    const mainMessages: SessionMessage[] = [
+      stored('assistant', [
+        toolUse('toolu_agent_fg', 'Agent', {
+          description: 'Foreground worker',
+          prompt: 'Inspect repo',
+          run_in_background: false,
+        }),
+      ]),
+      stored('user', [toolResult('toolu_agent_fg', 'Done.\nagentId: sub-fg')]),
+      stored('assistant', [
+        toolUse('toolu_send_fg', 'SendMessage', { to: 'sub-fg', message: 'Run background build' }),
+      ]),
+      {
+        ...stored('user', [
+          toolResult('toolu_send_fg', '{"success":true,"resumedAgentId":"sub-fg"}'),
+        ]),
+        toolUseResult: { success: true, resumedAgentId: 'sub-fg' },
+      } as SessionMessage,
+      stored(
+        'user',
+        '<task-notification>\n<task-id>sub-fg</task-id>\n<tool-use-id>toolu_send_fg</tool-use-id>\n<status>completed</status>\n<note>This agent has background work of its own still running.</note>\n</task-notification>',
+      ),
+    ];
+
+    const { spawns } = historyWithSpawns(mainMessages, []);
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0]?.id, 'toolu_agent_fg');
+    assert.equal(spawns[0]?.status, 'stopped');
+  });
 });

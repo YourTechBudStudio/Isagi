@@ -101,6 +101,18 @@ export class ClaudeBackgroundWork {
     this.spawns.set(spawn.id, merged);
   }
 
+  /** Seeds `taskId <-> spawnId` bindings from stored history (on attach or rewind). */
+  hydrateTaskBindings(spawnIdByTaskId: ReadonlyMap<string, string>): void {
+    for (const [taskId, spawnId] of spawnIdByTaskId) {
+      if (!this.toolUseOfTask.has(taskId)) {
+        this.toolUseOfTask.set(taskId, spawnId);
+      }
+      if (!this.taskIdBySpawnId.has(spawnId)) {
+        this.taskIdBySpawnId.set(spawnId, taskId);
+      }
+    }
+  }
+
   /** Returns the Claude task ID for a tracked sub-agent or background-shell spawn, if known. */
   taskIdForSpawn(spawnId: string): string | null {
     return this.taskIdBySpawnId.get(spawnId) ?? null;
@@ -126,14 +138,20 @@ export class ClaudeBackgroundWork {
     if (frame.subtype === 'task_started') {
       const taskId = asString(raw['task_id']);
       const toolUseId = asString(raw['tool_use_id']);
-      if (taskId !== undefined && toolUseId !== undefined) {
-        this.toolUseOfTask.set(taskId, toolUseId);
+      const canonicalSpawnId =
+        (taskId === undefined ? undefined : this.toolUseOfTask.get(taskId)) ?? toolUseId;
+      if (
+        taskId !== undefined &&
+        canonicalSpawnId !== undefined &&
+        !this.toolUseOfTask.has(taskId)
+      ) {
+        this.toolUseOfTask.set(taskId, canonicalSpawnId);
       }
       const taskKind = claudeTaskKind(asString(raw['task_type']));
       const isTracked = taskKind === 'shell' || taskKind === 'subagent';
-      if (!isTracked || taskId === undefined || toolUseId === undefined) return [];
-      this.taskIdBySpawnId.set(toolUseId, taskId);
-      const existing = this.spawns.get(toolUseId);
+      if (!isTracked || taskId === undefined || canonicalSpawnId === undefined) return [];
+      this.taskIdBySpawnId.set(canonicalSpawnId, taskId);
+      const existing = this.spawns.get(canonicalSpawnId);
       if (existing !== undefined) {
         const taskSubtitle =
           existing.kind === 'subagent' ? asString(raw['subagent_type']) : undefined;
@@ -141,21 +159,25 @@ export class ClaudeBackgroundWork {
         const nextSubtitle = existing.subtitle ?? taskSubtitle ?? null;
         const nextPrompt =
           existing.prompt !== undefined && existing.prompt !== null ? existing.prompt : taskPrompt;
-        const changed = nextSubtitle !== existing.subtitle || nextPrompt !== existing.prompt;
+        const needsRevival = existing.status !== 'running' || existing.endedAt !== null;
+        const changed =
+          needsRevival || nextSubtitle !== existing.subtitle || nextPrompt !== existing.prompt;
         if (!changed) return [];
         const updated: SpawnRecord = {
           ...existing,
+          status: 'running',
+          endedAt: null,
           subtitle: nextSubtitle,
           ...(nextPrompt !== undefined ? { prompt: nextPrompt } : {}),
         };
-        this.spawns.set(toolUseId, updated);
+        this.spawns.set(canonicalSpawnId, updated);
         return [{ _tag: 'SpawnUpserted', spawn: updated }];
       }
       const kind = taskKind;
       const subtitle = kind === 'subagent' ? (asString(raw['subagent_type']) ?? null) : null;
       const prompt = asString(raw['prompt']);
       const spawn: SpawnRecord = {
-        id: toolUseId,
+        id: canonicalSpawnId,
         kind,
         title:
           asString(raw['description']) ?? (kind === 'shell' ? 'Background shell' : 'Sub-agent'),
@@ -168,7 +190,7 @@ export class ClaudeBackgroundWork {
         canStop: true,
         ...(prompt !== undefined ? { prompt } : {}),
       };
-      this.spawns.set(toolUseId, spawn);
+      this.spawns.set(canonicalSpawnId, spawn);
       return [{ _tag: 'SpawnUpserted', spawn }];
     }
 
@@ -180,8 +202,8 @@ export class ClaudeBackgroundWork {
     if (frame.subtype === 'task_notification') {
       const taskId = asString(raw['task_id']);
       const toolUseId =
-        asString(raw['tool_use_id']) ??
-        (taskId === undefined ? undefined : this.toolUseOfTask.get(taskId));
+        (taskId === undefined ? undefined : this.toolUseOfTask.get(taskId)) ??
+        asString(raw['tool_use_id']);
       const existing = toolUseId === undefined ? undefined : this.spawns.get(toolUseId);
       if (existing === undefined) return [];
 
@@ -253,11 +275,18 @@ export class ClaudeBackgroundWork {
       }
       if (tracked?.kind === 'subagent') {
         const text = blockText(block);
+        const agentId = asString(structured?.['agentId']);
+        if (agentId !== undefined && !this.toolUseOfTask.has(agentId)) {
+          this.toolUseOfTask.set(agentId, toolUseId);
+          this.taskIdBySpawnId.set(toolUseId, agentId);
+        }
         const resolvedModel = asString(structured?.['resolvedModel']);
         const resultPrompt = asString(structured?.['prompt']);
         const isAsyncLaunch =
           structured?.['status'] === 'async_launched' ||
           structured?.['isAsync'] === true ||
+          structured?.['resumedAgentId'] !== undefined ||
+          structured?.['revivedAgentId'] !== undefined ||
           isAsyncAgentLaunchText(text);
 
         let updated = tracked;

@@ -25,6 +25,7 @@ import {
   toolCall,
   toolResult,
   turnEnd,
+  type CodexSubagentHydration,
 } from './transcript.js';
 
 interface OpenCommand {
@@ -62,21 +63,28 @@ export interface TurnState {
   readonly resetsAt: number | undefined;
 }
 
-export const initialTurnState = (mainThreadId: string): TurnState => ({
+export const initialTurnState = (
+  mainThreadId: string,
+  hydration?: CodexSubagentHydration,
+): TurnState => ({
   mainThreadId,
   activeTurnId: null,
   mainIdle: true,
   turnCompleted: false,
   settled: false,
   subagents: new Map(),
-  spawnedBy: new Map(),
+  spawnedBy: hydration ? new Map(hydration.spawnedBy) : new Map(),
   subagentOrdinalByTurn: new Map(),
   spawnKeyByItemId: new Map(),
-  spawnByItemId: new Map(),
-  spawnByChildThread: new Map(),
-  childrenBySpawn: new Map(),
+  spawnByItemId: hydration ? new Map(hydration.spawnByItemId) : new Map(),
+  spawnByChildThread: hydration ? new Map(hydration.spawnByChildThread) : new Map(),
+  childrenBySpawn: hydration
+    ? new Map(
+        [...hydration.childrenBySpawn].map(([spawnId, children]) => [spawnId, new Set(children)]),
+      )
+    : new Map(),
   failedSpawns: new Set(),
-  initialPromptSkipped: new Set(),
+  initialPromptSkipped: hydration ? new Set(hydration.initialPromptSkipped) : new Set(),
   thinking: new Map(),
   openCalls: new Set(),
   openCommands: new Map(),
@@ -219,10 +227,31 @@ const setSubagent = (state: TurnState, threadId: string, busy: boolean): TurnSta
   subagents: new Map(state.subagents).set(threadId, busy),
 });
 
+const replaceSpawn = (
+  state: Pick<TurnState, 'spawnByChildThread' | 'childrenBySpawn' | 'spawnByItemId'>,
+  spawn: SpawnRecord,
+  fallbackChildThreadId?: string,
+): Pick<TurnState, 'spawnByChildThread' | 'spawnByItemId'> => {
+  const siblings = state.childrenBySpawn.get(spawn.id);
+  const spawnByChildThread = new Map(state.spawnByChildThread);
+  if (siblings) {
+    for (const sibling of siblings) spawnByChildThread.set(sibling, spawn);
+  } else if (fallbackChildThreadId !== undefined) {
+    spawnByChildThread.set(fallbackChildThreadId, spawn);
+  }
+  const spawnByItemId = new Map(state.spawnByItemId);
+  for (const [itemId, tracked] of spawnByItemId) {
+    if (tracked.id === spawn.id) {
+      spawnByItemId.set(itemId, spawn);
+    }
+  }
+  return { spawnByChildThread, spawnByItemId };
+};
+
 const settleChildThread = (state: TurnState, childThreadId: string, failed: boolean): Step => {
   const nextState = setSubagent(state, childThreadId, false);
   const childSpawn = nextState.spawnByChildThread.get(childThreadId);
-  if (!childSpawn) return [nextState, []];
+  if (!childSpawn || childSpawn.status !== 'running') return [nextState, []];
 
   const failedSpawns = failed
     ? new Set([...nextState.failedSpawns, childSpawn.id])
@@ -236,14 +265,6 @@ const settleChildThread = (state: TurnState, childThreadId: string, failed: bool
     return [{ ...nextState, failedSpawns }, []];
   }
 
-  const spawnByChildThread = new Map(nextState.spawnByChildThread);
-  if (siblings) {
-    for (const sibling of siblings) spawnByChildThread.delete(sibling);
-  } else {
-    spawnByChildThread.delete(childThreadId);
-  }
-  const childrenBySpawn = new Map(nextState.childrenBySpawn);
-  childrenBySpawn.delete(childSpawn.id);
   const nextFailedSpawns = new Set(failedSpawns);
   const spawnFailed = nextFailedSpawns.delete(childSpawn.id);
   const settled: SpawnRecord = {
@@ -251,19 +272,11 @@ const settleChildThread = (state: TurnState, childThreadId: string, failed: bool
     status: spawnFailed ? 'failed' : 'completed',
     endedAt: Date.now(),
   };
-  const spawnByItemId = new Map(nextState.spawnByItemId);
-  for (const [itemId, tracked] of spawnByItemId) {
-    if (tracked.id === childSpawn.id) {
-      spawnByItemId.set(itemId, settled);
-    }
-  }
 
   return [
     {
       ...nextState,
-      spawnByItemId,
-      spawnByChildThread,
-      childrenBySpawn,
+      ...replaceSpawn(nextState, settled, childThreadId),
       failedSpawns: nextFailedSpawns,
     },
     [{ _tag: 'SpawnUpserted', spawn: settled }],
@@ -468,12 +481,6 @@ const onItem = (
         outputs.push({ _tag: 'SpawnUpserted', spawn: mapped.spawn });
       }
     } else {
-      const nextSpawnByChild = new Map(spawnByChildThread);
-      for (const child of bound.allChildren) nextSpawnByChild.delete(child);
-      spawnByChildThread = nextSpawnByChild;
-      const nextChildrenBySpawn = new Map(childrenBySpawn);
-      nextChildrenBySpawn.delete(mapped.spawn.id);
-      childrenBySpawn = nextChildrenBySpawn;
       const nextFailedSpawns = new Set(failedSpawns);
       const childFailed = nextFailedSpawns.delete(mapped.spawn.id);
       failedSpawns = nextFailedSpawns;
@@ -492,7 +499,17 @@ const onItem = (
               status: failed || childFailed ? 'failed' : 'completed',
               endedAt: Date.now(),
             };
-      spawnByItemId = new Map(spawnByItemId).set(item.id, settledSpawn);
+      const replaced = replaceSpawn(
+        {
+          spawnByChildThread: bound.spawnByChildThread,
+          childrenBySpawn: bound.childrenBySpawn,
+          spawnByItemId: new Map(spawnByItemId).set(item.id, settledSpawn),
+        },
+        settledSpawn,
+      );
+      spawnByChildThread = replaced.spawnByChildThread;
+      childrenBySpawn = bound.childrenBySpawn;
+      spawnByItemId = replaced.spawnByItemId;
       if (
         prevSpawn === undefined ||
         prevSpawn.status === 'running' ||
@@ -526,18 +543,43 @@ const onItem = (
 const onFrame = (state: TurnState, frame: Frame): Step => {
   const main = 'threadId' in frame && frame.threadId === state.mainThreadId;
   switch (frame._tag) {
-    case 'TurnStarted':
-      return main
-        ? [
-            {
-              ...state,
-              activeTurnId: frame.turnId ?? state.activeTurnId,
-              turnCompleted: false,
-              settled: false,
-            },
-            [],
-          ]
-        : [{ ...setSubagent(state, frame.threadId, true), settled: false }, []];
+    case 'TurnStarted': {
+      if (main) {
+        return [
+          {
+            ...state,
+            activeTurnId: frame.turnId ?? state.activeTurnId,
+            turnCompleted: false,
+            settled: false,
+          },
+          [],
+        ];
+      }
+      const busyState: TurnState = { ...setSubagent(state, frame.threadId, true), settled: false };
+      const existingSpawn = busyState.spawnByChildThread.get(frame.threadId);
+      if (existingSpawn === undefined || existingSpawn.status === 'running') {
+        return [busyState, []];
+      }
+      const revived: SpawnRecord = {
+        ...existingSpawn,
+        status: 'running',
+        endedAt: null,
+      };
+      let failedSpawns = busyState.failedSpawns;
+      if (failedSpawns.has(existingSpawn.id)) {
+        const nextFailed = new Set(failedSpawns);
+        nextFailed.delete(existingSpawn.id);
+        failedSpawns = nextFailed;
+      }
+      return [
+        {
+          ...busyState,
+          ...replaceSpawn(busyState, revived, frame.threadId),
+          failedSpawns,
+        },
+        [{ _tag: 'SpawnUpserted', spawn: revived }],
+      ];
+    }
     case 'TurnCompleted': {
       const [afterCmds, promoOutputs] =
         frame.status === 'completed'

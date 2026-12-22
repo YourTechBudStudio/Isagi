@@ -294,42 +294,81 @@ type Owner = string | null;
 const tagText = (text: string, tag: string) =>
   new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(text)?.[1]?.trim();
 
+const resumedAgentIdFromResult = (
+  text: string,
+  structured: UnknownRecord | undefined,
+): string | undefined => {
+  const fromStructured =
+    asString(structured?.['resumedAgentId']) ?? asString(structured?.['revivedAgentId']);
+  if (fromStructured !== undefined) return fromStructured;
+  return /"(?:resumedAgentId|revivedAgentId)"\s*:\s*"([\w-]+)"/.exec(text)?.[1];
+};
+
 /**
  * The final status of each background task the stored main chain was notified about, keyed by the
  * tool use that started it. An interim notification (an agent still waiting on its own background
  * work) is not final, and a later notification for the same tool use replaces an earlier one.
+ * A `SendMessage` resumption payload (`resumedAgentId` / `revivedAgentId`) without a subsequent
+ * final notification clears the prior settled status so the interrupted turn restores as `stopped`.
  */
 const settledBackgroundTasks = (
   messages: ReadonlyArray<SessionMessage>,
-): ReadonlyMap<string, SpawnRecord['status']> => {
+  initialBindings?: ReadonlyMap<string, string>,
+): {
+  readonly settled: ReadonlyMap<string, SpawnRecord['status']>;
+  readonly toolUseOfTask: ReadonlyMap<string, string>;
+} => {
   const settled = new Map<string, SpawnRecord['status']>();
   // A later notification may name only its task id, so remember which tool use started each task:
-  // from the launch result (`agentId: …`, `… with ID: …`) and from notifications that name both.
-  const toolUseOfTask = new Map<string, string>();
+  // from anchored subagents, launch results (`agentId: …`, `… with ID: …`), and notifications that
+  // name both. Once bound, keep the original tool use so follow-up `SendMessage` notifications
+  // settle the original spawn.
+  const toolUseOfTask = new Map<string, string>(initialBindings);
   for (const message of messages) {
     if (message.type !== 'user' || !isRecord(message.message)) continue;
+    const raw = message as unknown as UnknownRecord;
     const content = message.message['content'];
-    for (const block of blocksOf(content)) {
+    const resultBlocks = blocksOf(content).filter((block) => block['type'] === 'tool_result');
+    const structured =
+      resultBlocks.length === 1
+        ? isRecord(raw['toolUseResult'])
+          ? raw['toolUseResult']
+          : isRecord(raw['tool_use_result'])
+            ? raw['tool_use_result']
+            : undefined
+        : undefined;
+    for (const block of resultBlocks) {
       const answered = stringField(block, 'tool_use_id');
-      if (block['type'] !== 'tool_result' || answered === undefined) continue;
-      const launched = /(?:^agentId: |background with ID: )([\w-]+)/m.exec(blockText(block));
-      if (launched?.[1] !== undefined) toolUseOfTask.set(launched[1], answered);
+      if (answered === undefined) continue;
+      const resultText = blockText(block);
+      const launched = /(?:^agentId: |background with ID: )([\w-]+)/m.exec(resultText);
+      if (launched?.[1] !== undefined && !toolUseOfTask.has(launched[1])) {
+        toolUseOfTask.set(launched[1], answered);
+      }
+      const resumedId = resumedAgentIdFromResult(resultText, structured);
+      if (resumedId !== undefined) {
+        const resumedToolUse = toolUseOfTask.get(resumedId);
+        if (resumedToolUse !== undefined) settled.set(resumedToolUse, 'stopped');
+      }
     }
     const text = blockText({ content });
     if (!text.includes('<task-notification>')) continue;
     const taskId = tagText(text, 'task-id');
     const named = tagText(text, 'tool-use-id');
-    if (named !== undefined && taskId !== undefined) toolUseOfTask.set(taskId, named);
-    const toolUseId = named ?? (taskId === undefined ? undefined : toolUseOfTask.get(taskId));
+    const existingToolUse = taskId === undefined ? undefined : toolUseOfTask.get(taskId);
+    if (existingToolUse === undefined && named !== undefined && taskId !== undefined) {
+      toolUseOfTask.set(taskId, named);
+    }
+    const toolUseId = existingToolUse ?? named;
     const status = tagText(text, 'status');
     if (toolUseId === undefined || status === undefined) continue;
     if (tagText(text, 'note')?.includes('background work of its own still running')) {
-      settled.delete(toolUseId);
+      settled.set(toolUseId, 'stopped');
       continue;
     }
     settled.set(toolUseId, settledTaskStatus(status, tagText(text, 'summary')));
   }
-  return settled;
+  return { settled, toolUseOfTask };
 };
 
 export const historyWithSpawns = (
@@ -342,6 +381,7 @@ export const historyWithSpawns = (
   readonly history: ReadonlyArray<LiveSdkEntry>;
   readonly spawns: ReadonlyArray<SpawnRecord>;
   readonly tasks: ClaudeTaskTracker;
+  readonly spawnIdByTaskId: ReadonlyMap<string, string>;
 } => {
   const lists: ReadonlyArray<{
     readonly owner: Owner;
@@ -456,7 +496,7 @@ export const historyWithSpawns = (
       ...(prompt !== undefined ? { prompt } : {}),
     };
   };
-  const settled = settledBackgroundTasks(mainMessages);
+  const { settled, toolUseOfTask } = settledBackgroundTasks(mainMessages, anchors);
   const spawns = collectedSpawns
     .filter((s) => s.kind !== 'workflow') // Workflows are restored with full disk state by restoreClaudeWorkflows
     .map((rawSpawn): SpawnRecord => {
@@ -501,7 +541,18 @@ export const historyWithSpawns = (
       return s;
     });
 
-  return { history, spawns, tasks };
+  const spawnIds = new Set(spawns.map((s) => s.id));
+  const spawnIdByTaskId = new Map<string, string>();
+  for (const [agentId, anchor] of anchors) {
+    if (spawnIds.has(anchor)) spawnIdByTaskId.set(agentId, anchor);
+  }
+  for (const [taskId, toolUseId] of toolUseOfTask) {
+    if (!spawnIdByTaskId.has(taskId) && spawnIds.has(toolUseId)) {
+      spawnIdByTaskId.set(taskId, toolUseId);
+    }
+  }
+
+  return { history, spawns, tasks, spawnIdByTaskId };
 };
 
 export const historyEntries = (

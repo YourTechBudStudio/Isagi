@@ -519,6 +519,22 @@ export const turnEnd = (
   };
 };
 
+export interface CodexSubagentHydration {
+  readonly spawnedBy: ReadonlyMap<string, string>;
+  readonly spawnByChildThread: ReadonlyMap<string, SpawnRecord>;
+  readonly childrenBySpawn: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly spawnByItemId: ReadonlyMap<string, SpawnRecord>;
+  readonly initialPromptSkipped: ReadonlySet<string>;
+}
+
+export const emptyCodexSubagentHydration = (): CodexSubagentHydration => ({
+  spawnedBy: new Map(),
+  spawnByChildThread: new Map(),
+  childrenBySpawn: new Map(),
+  spawnByItemId: new Map(),
+  initialPromptSkipped: new Set(),
+});
+
 export const historyWithSpawns = (
   mainThreadId: string,
   threads: ReadonlyMap<string, ReadonlyArray<Item>>,
@@ -526,9 +542,15 @@ export const historyWithSpawns = (
 ): {
   readonly history: ReadonlyArray<LiveSdkEntry>;
   readonly spawns: ReadonlyArray<SpawnRecord>;
+  readonly hydration: CodexSubagentHydration;
 } => {
   const rendered = new Set<string>();
   const spawns: SpawnRecord[] = [];
+  const spawnedBy = new Map<string, string>();
+  const spawnByChildThread = new Map<string, SpawnRecord>();
+  const childrenBySpawn = new Map<string, Set<string>>();
+  const spawnByItemId = new Map<string, SpawnRecord>();
+  const initialPromptSkipped = new Set<string>();
   const ordinalByTurn = new Map<string, number>();
   const seenTurnOpener = new Set<string>();
 
@@ -550,6 +572,7 @@ export const historyWithSpawns = (
           promptText(item).trim() === initialPrompt.trim()
         ) {
           skippedInitialPrompt = true;
+          initialPromptSkipped.add(threadId);
           return [];
         }
         let promptTurnId: string | undefined;
@@ -582,18 +605,45 @@ export const historyWithSpawns = (
         );
         return [mapped.entry];
       }
+      const children = spawnedThreads(item);
+      for (const child of children) {
+        spawnedBy.set(child, item.id);
+      }
       if (mapped.spawn) {
         const failed = item.status === 'failed' || item.status === 'declined';
-        spawns.push({ ...mapped.spawn, status: failed ? 'failed' : 'completed' });
+        const settledSpawn: SpawnRecord = {
+          ...mapped.spawn,
+          status: failed ? 'failed' : 'completed',
+        };
+        spawns.push(settledSpawn);
+        spawnByItemId.set(item.id, settledSpawn);
+        if (children.length > 0) {
+          const siblingSet = childrenBySpawn.get(settledSpawn.id) ?? new Set<string>();
+          for (const child of children) {
+            siblingSet.add(child);
+            spawnByChildThread.set(child, settledSpawn);
+          }
+          childrenBySpawn.set(settledSpawn.id, siblingSet);
+        }
       }
       return [
         mapped.entry,
-        ...spawnedThreads(item).flatMap((child) => render(child, item.id, mapped.spawn?.prompt)),
+        ...children.flatMap((child) => render(child, item.id, mapped.spawn?.prompt)),
         toolResult(item, parentToolUseId),
       ];
     });
   };
-  return { history: oneThinkingPerStretch(render(mainThreadId, null)), spawns };
+  return {
+    history: oneThinkingPerStretch(render(mainThreadId, null)),
+    spawns,
+    hydration: {
+      spawnedBy,
+      spawnByChildThread,
+      childrenBySpawn,
+      spawnByItemId,
+      initialPromptSkipped,
+    },
+  };
 };
 
 export const historyEntries = (

@@ -8,7 +8,7 @@ import { WorkerSetupError, type LiveSdkEntry, type SpawnRecord } from '../../dri
 import type { OpenTransport } from './process.js';
 import { itemOf, ThreadReadResponse, TurnsPage, type Item } from './protocol.js';
 import { failureAnnotations, shortLived, type Rpc } from './rpc.js';
-import { historyWithSpawns, spawnedThreads } from './transcript.js';
+import { historyWithSpawns, spawnedThreads, type CodexSubagentHydration } from './transcript.js';
 
 const noTurnsCode = -32601;
 
@@ -72,6 +72,7 @@ export interface AttachedCodexThread {
   readonly effort: string | undefined;
   readonly history: ReadonlyArray<LiveSdkEntry>;
   readonly spawns: ReadonlyArray<SpawnRecord>;
+  readonly hydration: CodexSubagentHydration;
 }
 
 export const readCodexThreadHistory = (rpc: Rpc, sessionId: string) =>
@@ -95,13 +96,14 @@ export const attachWith =
     readThread(open, sessionId, (rpc) =>
       Effect.gen(function* () {
         const thread = yield* threadRecord(rpc, sessionId);
-        const { history, spawns } = yield* readCodexThreadHistory(rpc, sessionId);
+        const { history, spawns, hydration } = yield* readCodexThreadHistory(rpc, sessionId);
         return {
           cwd: thread.cwd,
           model: thread.model ?? undefined,
           effort: thread.reasoningEffort ?? undefined,
           history,
           spawns,
+          hydration,
         };
       }),
     );
