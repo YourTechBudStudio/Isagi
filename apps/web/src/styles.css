@@ -668,14 +668,6 @@ body::after {
     scale: 2.6;
   }
 }
-@keyframes chat-q-load {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(250%);
-  }
-}
 @keyframes chat-strip-dock {
   from {
     transform: translateY(100%);

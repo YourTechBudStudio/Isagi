@@ -3,7 +3,8 @@ import { describe, test } from 'node:test';
 
 import type { CompactionEntryWire, LiveSdkSnapshotWire } from '@isagi/shared/contracts';
 
-import { formatCompactionLine, formatContextSize } from './compaction.js';
+import { compactionScale, compactionWording, formatContextSize } from './compaction.js';
+import { formatClock } from './format.js';
 import { initialChatState, foldObservation } from './reducer.js';
 import { transcriptItems } from './transcript.js';
 
@@ -63,52 +64,49 @@ const minimalSnapshot = (history: LiveSdkSnapshotWire['history']): LiveSdkSnapsh
 
 describe('compaction formatting', () => {
   test('formats exact vs estimated sizes using shared formatTokens', () => {
-    assert.equal(formatContextSize({ tokens: 850, estimated: false, groups: null }), '850');
-    assert.equal(formatContextSize({ tokens: 31_885, estimated: false, groups: null }), '32k');
-    assert.equal(formatContextSize({ tokens: 184_000, estimated: false, groups: null }), '184k');
-    assert.equal(formatContextSize({ tokens: 47_000, estimated: true, groups: null }), '≈47k');
+    assert.equal(formatContextSize({ tokens: 850, estimated: false }), '850');
+    assert.equal(formatContextSize({ tokens: 31_885, estimated: false }), '32k');
+    assert.equal(formatContextSize({ tokens: 184_000, estimated: false }), '184k');
+    assert.equal(formatContextSize({ tokens: 47_000, estimated: true }), '≈47k');
   });
 
-  test('follows all compaction size rules', () => {
-    assert.equal(
-      formatCompactionLine({
-        before: { tokens: 184_000, estimated: false, groups: null },
-        after: { tokens: 47_000, estimated: false, groups: null },
-      }),
-      'Compacted · 184k → 47k',
-    );
-    assert.equal(
-      formatCompactionLine({
-        before: { tokens: 184_000, estimated: false, groups: null },
-        after: { tokens: 47_000, estimated: true, groups: null },
-      }),
-      'Compacted · 184k → ≈47k',
-    );
-    // Equal or larger -> "Compacted, but no smaller" with no arrow
-    assert.equal(
-      formatCompactionLine({
-        before: { tokens: 31_000, estimated: false, groups: null },
-        after: { tokens: 31_000, estimated: false, groups: null },
-      }),
+  test('says what is known: both sizes, one, none, no smaller, who asked and for what', () => {
+    const size = (tokens: number, estimated = false) => ({ tokens, estimated, groups: null });
+    const clock = formatClock(1_700_000_000_000);
+    const wording = (overrides: Partial<CompactionEntryWire>) =>
+      Object.values(compactionWording(compaction(overrides)));
+    const before = size(184_000);
+    assert.deepEqual(wording({ before, after: size(47_000) }), ['Compacted', '184k → 47k', clock]);
+    assert.deepEqual(wording({ before, after: size(47_000, true) }), [
+      'Compacted',
+      '184k → ≈47k',
+      clock,
+    ]);
+    assert.deepEqual(wording({ before }), ['Compacted', 'from 184k', clock]);
+    assert.deepEqual(wording({ completedAt: null }), ['Compacted', null, null]);
+    assert.deepEqual(wording({ before: size(8_000), after: size(8_000) }), [
       'Compacted, but no smaller',
-    );
+      null,
+      '8k',
+    ]);
+    assert.deepEqual(wording({ trigger: 'auto', before, after: size(47_000) }), [
+      'Auto-compacted',
+      '184k → 47k',
+      clock,
+    ]);
+    // Nothing proves who asked, so nothing claims it was automatic.
+    assert.equal(wording({ trigger: null })[0], 'Compacted');
     assert.equal(
-      formatCompactionLine({
-        before: { tokens: 12_800, estimated: false, groups: null },
-        after: { tokens: 15_300, estimated: true, groups: null },
-      }),
-      'Compacted, but no smaller',
+      wording({ before, after: size(47_000), instructions: 'the auth decisions' })[2],
+      'asked to keep: the auth decisions',
     );
-    // Before only -> "from X"
-    assert.equal(
-      formatCompactionLine({
-        before: { tokens: 184_000, estimated: false, groups: null },
-        after: null,
-      }),
-      'Compacted · from 184k',
-    );
-    // Neither known -> plain label
-    assert.equal(formatCompactionLine({ before: null, after: null }), 'Compacted');
+  });
+
+  test('both trays of a seam share the larger of the window and the old size', () => {
+    const before = { tokens: 184_000, estimated: false, groups: null };
+    assert.equal(compactionScale(before, 200_000), 200_000);
+    assert.equal(compactionScale(before, 100_000), 184_000);
+    assert.equal(compactionScale(before, null), 184_000);
   });
 });
 
@@ -146,7 +144,7 @@ describe('compaction reducer and transcript projection', () => {
     assert.equal(items.length, 1);
     assert.equal(items[0]?.kind, 'compaction');
     if (items[0]?.kind === 'compaction') {
-      assert.equal(formatCompactionLine(items[0].entry), 'Compacted · 184k → 47k');
+      assert.equal(compactionWording(items[0].entry).sizes, '184k → 47k');
     }
   });
 });

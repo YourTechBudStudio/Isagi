@@ -11,6 +11,7 @@ import {
   recordedPromptIds,
   type ChatState,
 } from './reducer.js';
+import { contextSnapshot } from './snapshots.js';
 import { prompt, snapshot, text, toolCall, toolResult } from './test-support.js';
 
 const fold = (...observations: readonly LiveSdkObservationWire[]): ChatState =>
@@ -327,21 +328,43 @@ describe('foldObservation', () => {
 });
 
 describe('chatReducer', () => {
-  test('local cards get distinct ids and never reach the session', () => {
-    const base = fold(snapshot());
-    const state = chatReducer(chatReducer(base, { type: 'localCard', card: 'usage', at: 1 }), {
-      type: 'localCard',
-      card: 'context',
-      at: 2,
+  test('snapshots get distinct ids, keep their numbers and never reach the session', () => {
+    const context = {
+      usedTokens: 184_000,
+      estimated: false,
+      maxTokens: 200_000,
+      percentage: 92,
+      groups: null,
+      autoCompactAtTokens: null,
+      mayCompactSooner: false,
+      inputTokens: null,
+      cachedTokens: null,
+      outputTokens: null,
+    };
+    const base = fold(snapshot({ context }));
+    const first = contextSnapshot(base.session?.context ?? null, 1)!;
+    const second = contextSnapshot(base.session?.context ?? null, 2)!;
+    let state = chatReducer(chatReducer(base, { type: 'keepSnapshot', snapshot: first }), {
+      type: 'keepSnapshot',
+      snapshot: second,
     });
+    assert.equal(state.session, base.session);
+    state = foldObservation(state, {
+      _tag: 'ContextUpdated',
+      context: { ...context, usedTokens: 47_000, percentage: 23.5 },
+      sessionCostUsd: null,
+      cacheHitRate: null,
+    });
+    assert.equal(state.session?.context?.usedTokens, 47_000);
     assert.deepEqual(
-      state.extras.map((item) => [item.extra.kind, item.extra.id]),
+      state.extras.map(({ extra }) => extra),
       [
-        ['usage', 'local-1'],
-        ['context', 'local-2'],
+        { kind: 'snapshot', id: 'local-1', snapshot: first },
+        { kind: 'snapshot', id: 'local-2', snapshot: second },
       ],
     );
-    assert.equal(state.session, base.session);
+    assert.equal(first.headline, '16k left');
+    assert.equal(first.detail, '/context · 184k of 200k used');
   });
 });
 

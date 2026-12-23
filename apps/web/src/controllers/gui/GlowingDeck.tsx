@@ -95,6 +95,10 @@ export interface GlowingDeckProps {
   readonly liveStatus?: ReactNode | undefined;
   /** Optional overlay popover anchored above the deck (e.g. `/resume` session picker). */
   readonly popover?: ReactNode | undefined;
+  /** The `/context`, `/usage` and `/compact` panel, tucked behind the deck's top edge. */
+  readonly peek?: ReactNode | undefined;
+  /** Reports the slash menu opening and closing, since it goes in front of the peek. */
+  readonly onSlashOpenChange?: ((open: boolean) => void) | undefined;
   /** The footer: Model · Reasoning, Approval Mode, Context Ring. */
   readonly controls: ReactNode;
 }
@@ -244,6 +248,8 @@ export function GlowingDeck(props: GlowingDeckProps) {
         });
   const slashOpen =
     props.popover == null && tokenKey !== null && tokenKey !== dismissedToken && options.length > 0;
+  const { onSlashOpenChange } = props;
+  useLayoutEffect(() => onSlashOpenChange?.(slashOpen), [onSlashOpenChange, slashOpen]);
   const navMatchesToken = tokenKey !== null && menuNav !== null && menuNav.tokenKey === tokenKey;
   const resolvedActiveIndex = slashOpen
     ? Math.min(navMatchesToken ? menuNav.index : 0, options.length - 1)
@@ -485,6 +491,7 @@ export function GlowingDeck(props: GlowingDeckProps) {
         ) : null)}
 
       {props.liveStatus}
+      {props.peek}
       {props.strip}
       <div
         className="deck-outer"

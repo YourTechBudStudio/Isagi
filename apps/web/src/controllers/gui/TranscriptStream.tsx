@@ -1,11 +1,7 @@
-import { useAtomValue } from '@effect/atom-react';
-import { Option } from 'effect';
-import { AsyncResult } from 'effect/reactivity';
 import {
   memo,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,25 +9,20 @@ import {
   type ReactNode,
 } from 'react';
 
-import type {
-  AgentHarness,
-  ArtifactDescriptorWire,
-  AttachmentRefWire,
-} from '@isagi/shared/contracts';
+import type { ArtifactDescriptorWire, AttachmentRefWire } from '@isagi/shared/contracts';
 
 import {
   chatMessageActionsCopy,
   chatRewindCopy,
   chatTranscriptCopy,
-  composerControlsCopy,
+  compactionCopy,
   noticeCopy,
-  quotasCopy,
   swarmWorkingCopy,
 } from '../../copy/index.js';
 import { replacementBlock, type ReplacementBlock } from '../../lib/chat/activity.js';
 import { linkCandidate, type ReplyArtifacts } from '../../lib/chat/artifacts.js';
-import { formatCompactionLine } from '../../lib/chat/compaction.js';
-import { formatClock, formatCost, formatMessageTime, formatTokens } from '../../lib/chat/format.js';
+import { isCompactionNotice, type CompactionNoticeCode } from '../../lib/chat/compaction-run.js';
+import { formatClock, formatMessageTime } from '../../lib/chat/format.js';
 import { splitMarkdownBlocks } from '../../lib/chat/markdown.js';
 import type { OutboxItem } from '../../lib/chat/outbox.js';
 import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/reducer.js';
@@ -43,13 +34,13 @@ import {
   type StatusStep,
   type TranscriptItem,
 } from '../../lib/chat/transcript.js';
-import { quotasAtom } from '../../lib/quotas/queries.js';
-import { QuotaGroups } from '../../routes/workspace/QuotaPills.js';
 import { ArtifactChips } from './artifact-presentation.js';
+import { CompactionSeam, PlainSeam } from './CompactionSeam.js';
 import { findMarkdownLinkTarget } from './markdown-link-menu.js';
 import { Markdown } from './Markdown.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 import { buildModeOption } from './shelf-model.js';
+import { SnapshotCard } from './SnapshotCard.js';
 import { StepRow } from './StepRow.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
@@ -60,7 +51,6 @@ export interface TranscriptStreamProps {
   readonly state: ChatState;
   /** Pre-derived main-thread items from `transcriptItems(state)`. */
   readonly items: readonly TranscriptItem[];
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   /** Prompts handed over but not recorded yet, drawn as dimmed bands after the transcript. */
   readonly outbox: readonly OutboxItem[];
@@ -76,6 +66,10 @@ export interface TranscriptStreamProps {
   readonly onRewindSelect?: ((promptId: string) => void) | undefined;
   /** Artifact chips and clickable links for settled replies; the main thread passes it, sub-agent threads never do. */
   readonly artifacts?: TranscriptArtifacts | undefined;
+  /** The compaction whose result the peek is showing; its seam waits so nothing is said twice. */
+  readonly shownCompactionId?: string | null | undefined;
+  /** Runs a failed compaction again; absent while one can't start. */
+  readonly onRetryCompact?: ((instructions: string | null) => void) | undefined;
 }
 
 /** The main thread's verified artifacts per reply, and how to open one. */
@@ -87,14 +81,13 @@ export interface TranscriptArtifacts {
 
 /**
  * The conversation, top to bottom: user bands, tool runs, the agent's replies (markdown, swept in
- * left to right as they stream), turn notes and the client's own cards. Everything here is the
+ * left to right as they stream), turn notes and the client's own snapshots. Everything here is the
  * runtime's history except the anchored extras and the outbox bands, so a reconnect redraws it
  * exactly.
  */
 export function TranscriptStream({
   state,
   items,
-  harness,
   harnessName,
   outbox,
   onKeepAsDraft,
@@ -104,8 +97,10 @@ export function TranscriptStream({
   rewindTargetPromptId = null,
   onRewindSelect,
   artifacts,
+  shownCompactionId = null,
+  onRetryCompact,
 }: TranscriptStreamProps) {
-  // Local cards made after this mount were just typed; older ones are only being redrawn.
+  // Snapshots kept after this mount are new; older ones are only being redrawn.
   const [mountedAt] = useState(() => Date.now());
   const session = state.session;
   const rewindCutIndex = useMemo(() => {
@@ -130,7 +125,6 @@ export function TranscriptStream({
             <TranscriptRow
               item={item}
               session={session}
-              harness={harness}
               harnessName={harnessName}
               renderSpawn={renderSpawn}
               renderSwarm={renderSwarm}
@@ -139,6 +133,17 @@ export function TranscriptStream({
               isRewindTarget={isRewindTarget}
               onRewindSelect={onRewindSelect}
               artifacts={artifacts}
+              compaction={
+                item.kind === 'compaction'
+                  ? {
+                      live: state.liveCompactionIds.includes(item.entry.id),
+                      hidden: item.entry.id === shownCompactionId,
+                    }
+                  : undefined
+              }
+              // An older line is about a conversation that has moved on.
+              onRetryCompact={index === items.length - 1 ? onRetryCompact : undefined}
+              isLast={index === items.length - 1}
             />
           </div>
         );
@@ -155,7 +160,6 @@ export function TranscriptStream({
 export function TranscriptRow({
   item,
   session,
-  harness,
   harnessName,
   renderSpawn,
   renderSwarm,
@@ -165,21 +169,26 @@ export function TranscriptRow({
   isRewindTarget = false,
   onRewindSelect,
   artifacts,
+  compaction = { live: false, hidden: false },
+  onRetryCompact,
+  isLast = false,
 }: {
   readonly item: TranscriptItem;
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly renderSpawn: TranscriptStreamProps['renderSpawn'];
   readonly renderSwarm?: TranscriptStreamProps['renderSwarm'];
   /** Every duration in the row counts in whole seconds, and shorter ones are left out. */
   readonly wholeSeconds?: boolean | undefined;
-  /** A `/usage` or `/context` card made at or after this time scrolls itself into view. */
+  /** A snapshot kept at or after this time scrolls itself into view. */
   readonly revealLocalSince?: number | undefined;
   readonly canRewind?: boolean | undefined;
   readonly isRewindTarget?: boolean | undefined;
   readonly onRewindSelect?: ((promptId: string) => void) | undefined;
   readonly artifacts?: TranscriptArtifacts | undefined;
+  readonly compaction?: { readonly live: boolean; readonly hidden: boolean } | undefined;
+  readonly onRetryCompact?: TranscriptStreamProps['onRetryCompact'];
+  readonly isLast?: boolean | undefined;
 }) {
   switch (item.kind) {
     case 'user': {
@@ -227,7 +236,13 @@ export function TranscriptRow({
     case 'status':
       return <Note tone="info" text={item.text} />;
     case 'compaction':
-      return <Note tone="info" text={formatCompactionLine(item.entry)} />;
+      return (
+        <CompactionSeam
+          entry={item.entry}
+          windowTokens={session.context?.maxTokens ?? null}
+          {...compaction}
+        />
+      );
     case 'checklist':
       return <StepList steps={item.steps} />;
     case 'plan':
@@ -249,9 +264,10 @@ export function TranscriptRow({
         <Extra
           extra={item.extra}
           session={session}
-          harness={harness}
           harnessName={harnessName}
           revealLocalSince={revealLocalSince}
+          onRetryCompact={onRetryCompact}
+          isLast={isLast}
         />
       );
   }
@@ -702,9 +718,6 @@ function noticeLine(
     case 'set_effort_failed':
     case 'AntigravityPromptRejected':
     case 'AntigravityPromptFailed':
-    case 'compaction_interrupted':
-    case 'compaction_failed':
-    case 'compaction_nothing_to_compact':
       return noticeCopy[code](harnessName);
     default:
       return tone === 'info'
@@ -748,18 +761,34 @@ function resolvedNote(extra: Extract<TranscriptExtra, { kind: 'resolved' }>): {
 function Extra({
   extra,
   session,
-  harness,
   harnessName,
   revealLocalSince,
+  onRetryCompact,
+  isLast,
 }: {
   readonly extra: TranscriptExtra;
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly revealLocalSince: number | undefined;
+  readonly onRetryCompact: TranscriptStreamProps['onRetryCompact'];
+  readonly isLast: boolean;
 }) {
   switch (extra.kind) {
     case 'notice':
+      if (isCompactionNotice(extra.code)) {
+        return (
+          <CompactionNotice
+            code={extra.code}
+            harnessName={harnessName}
+            queued={isLast ? (session.queuedPrompts?.length ?? 0) : 0}
+            onRetry={
+              extra.retryCompact === undefined || onRetryCompact === undefined
+                ? undefined
+                : () => onRetryCompact(extra.retryCompact?.instructions ?? null)
+            }
+          />
+        );
+      }
       return (
         <Note
           tone={extra.tone === 'warn' ? 'warn' : 'info'}
@@ -791,174 +820,52 @@ function Extra({
           <span>{chatTranscriptCopy.restartDivider(harnessName, formatClock(extra.at))}</span>
         </div>
       );
-    case 'usage':
-    case 'context': {
-      const reveal = revealLocalSince !== undefined && extra.at >= revealLocalSince;
-      return extra.kind === 'usage' ? (
-        <UsageCard harness={harness} session={session} reveal={reveal} />
-      ) : (
-        <ContextCard session={session} reveal={reveal} />
+    case 'snapshot':
+      return (
+        <SnapshotCard
+          snapshot={extra.snapshot}
+          reveal={revealLocalSince !== undefined && extra.snapshot.at >= revealLocalSince}
+        />
       );
-    }
   }
 }
 
-/**
- * A just-typed `/usage` or `/context` card lands at the transcript's end, often below the fold; the
- * transcript's stick-to-bottom follows the runtime's observations, not local cards. So the card
- * brings itself into view once, when it mounts: smoothly, or instantly under reduced motion.
- */
-function useRevealOnMount(reveal: boolean) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!reveal) return;
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-    ref.current?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
-  }, [reveal]);
-  return ref;
-}
-
-function sessionLine(session: ChatSession): string | null {
-  const cost = session.sessionCostUsd === null ? null : formatCost(session.sessionCostUsd);
-  const cache =
-    session.cacheHitRate === null
-      ? null
-      : composerControlsCopy.context.cached(session.cacheHitRate);
-  return cost === null && cache === null ? null : quotasCopy.usageCard.session(cost, cache);
-}
-
-/** `/usage`: the account quotas for this pane's harness, inline. Local; never sent to the agent. */
-function UsageCard({
-  harness,
-  session,
-  reveal,
+/** A compaction that changed nothing: stopped, failed, or with nothing to do. */
+function CompactionNotice({
+  code,
+  harnessName,
+  queued,
+  onRetry,
 }: {
-  readonly harness: AgentHarness;
-  readonly session: ChatSession;
-  readonly reveal: boolean;
+  readonly code: CompactionNoticeCode;
+  readonly harnessName: string;
+  /** Messages still queued behind it, once it is the last word in the chat. */
+  readonly queued: number;
+  readonly onRetry: (() => void) | undefined;
 }) {
-  const ref = useRevealOnMount(reveal);
-  const result = useAtomValue(quotasAtom);
-  const snapshot = Option.getOrUndefined(AsyncResult.value(result))?.harnesses.find(
-    (candidate) => candidate.harness === harness,
-  );
-  const now = Date.now();
-  const sessionSummary = sessionLine(session);
+  const text = noticeCopy[code](harnessName);
+  if (code !== 'compaction_failed') {
+    return (
+      <PlainSeam
+        text={
+          code === 'compaction_interrupted' && queued > 0
+            ? `${text} ${compactionCopy.stillQueued(queued)}`
+            : text
+        }
+      />
+    );
+  }
   return (
-    <div ref={ref} className="gutter">
-      <span className="g-dot ok">⏺</span>
-      <div className="cmd-card">
-        <div className="cmd-card-head">
-          <span>
-            <strong>{quotasCopy.usageCard.command}</strong>
-            {snapshot?.planLabel ? ` · ${snapshot.planLabel}` : ''}
-          </span>
-          {sessionSummary !== null ? <span>{sessionSummary}</span> : null}
-        </div>
-        {snapshot !== undefined && snapshot.status === 'ok' && snapshot.groups.length > 0 ? (
-          <div className="cmd-grid">
-            <QuotaGroups snapshot={snapshot} now={now} />
-          </div>
-        ) : (
-          <div className="usage-foot">
-            <span>{quotasCopy.usageCard.noQuota(harness)}</span>
-          </div>
+    <div className="gutter note-row">
+      <span className="g-dot note-warn">!</span>
+      <span className="compact-failed">
+        <span className="note-text note-warn">{text}</span>
+        {onRetry === undefined ? null : (
+          <button type="button" className="peek-lead" onClick={onRetry}>
+            {compactionCopy.tryAgain}
+          </button>
         )}
-      </div>
-    </div>
-  );
-}
-
-/** `/context`: the context window as the runtime reports it (totals; no per-category split). */
-function ContextCard({
-  session,
-  reveal,
-}: {
-  readonly session: ChatSession;
-  readonly reveal: boolean;
-}) {
-  const ref = useRevealOnMount(reveal);
-  const copy = composerControlsCopy.context;
-  const context = session.context;
-  const model = session.capabilities.models.find(
-    (candidate) => candidate.id === session.settings.model,
-  );
-  const sessionSummary = sessionLine(session);
-  return (
-    <div ref={ref} className="gutter">
-      <span className="g-dot ok">⏺</span>
-      <div className="cmd-card">
-        <div className="cmd-card-head">
-          <span>
-            <strong>{copy.cardCommand}</strong>
-            {model ? ` · ${model.displayName}` : ''}
-          </span>
-          {sessionSummary !== null ? <span>{sessionSummary}</span> : null}
-        </div>
-        {context === null || context.usedTokens === null || context.percentage === null ? (
-          <div className="usage-foot">
-            <span>{copy.unknown}</span>
-          </div>
-        ) : (
-          <>
-            {(() => {
-              const autoCompactPercent =
-                context.autoCompactAtTokens !== null && context.maxTokens > 0
-                  ? Math.round((context.autoCompactAtTokens / context.maxTokens) * 100)
-                  : null;
-              return (
-                <>
-                  <div className="usage-row">
-                    <div className="usage-lbl">
-                      <span>{copy.cardWindow}</span>
-                      <strong>
-                        {copy.usedValue(
-                          `${context.estimated ? '≈' : ''}${formatTokens(context.usedTokens)}`,
-                          formatTokens(context.maxTokens),
-                          Math.round(context.percentage),
-                        )}
-                      </strong>
-                    </div>
-                    <div className="ctx-stack" role="img" aria-label={copy.dialogLabel}>
-                      <i
-                        data-cat="used"
-                        style={{ width: `${Math.min(100, context.percentage)}%` }}
-                      />
-                      {autoCompactPercent !== null ? (
-                        <span
-                          className="ctx-stack-compact"
-                          style={{ left: `${autoCompactPercent}%` }}
-                          title={`${copy.autoCompact} ${autoCompactPercent}%`}
-                        />
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="usage-foot">
-                    <span>
-                      {[
-                        copy.breakdown(
-                          context.inputTokens === null ? null : formatTokens(context.inputTokens),
-                          context.cachedTokens === null ? null : formatTokens(context.cachedTokens),
-                        ),
-                        context.outputTokens === null
-                          ? null
-                          : copy.output(formatTokens(context.outputTokens)),
-                      ]
-                        .filter((part) => part !== null && part !== '')
-                        .join(' · ')}
-                    </span>
-                    {autoCompactPercent !== null ? (
-                      <span>
-                        {copy.autoCompact} {autoCompactPercent}%
-                      </span>
-                    ) : null}
-                  </div>
-                </>
-              );
-            })()}
-          </>
-        )}
-      </div>
+      </span>
     </div>
   );
 }

@@ -119,6 +119,8 @@ export interface GuiActivity {
   /** Opens the swarm panel, or one agent's log over it. */
   readonly openSwarm: (agentId: string | null) => void;
   readonly closeSidebar: () => void;
+  /** The next Escape would interrupt the turn, so a hint may say so. */
+  readonly escInterrupts: boolean;
   readonly reader: {
     readonly open: boolean;
     readonly at: string | null;
@@ -144,6 +146,9 @@ export function useGuiActivity({
   overviewFits,
   focused,
   paneRef,
+  peekDismissible,
+  popoverOpen,
+  onDismissPeek,
   onInterrupt,
 }: {
   /** The active interaction's one answer state, shared with the shelf. */
@@ -154,6 +159,11 @@ export function useGuiActivity({
   readonly overviewFits: boolean;
   readonly focused: boolean;
   readonly paneRef: RefObject<HTMLElement | null>;
+  /** The peek is open, in front, and showing something Escape can close. */
+  readonly peekDismissible: boolean;
+  /** A composer popover is open and takes the next Escape itself. */
+  readonly popoverOpen: boolean;
+  readonly onDismissPeek: () => void;
   readonly onInterrupt: () => void;
 }): GuiActivity {
   const spawns = chatSession?.spawns ?? [];
@@ -268,15 +278,18 @@ export function useGuiActivity({
     chatSession.activeInteraction === null;
   const overviewBlocksInterrupt = overviewOpen && !overviewFits;
 
-  // Escape-to-dismiss for local overlays (sidebar, then Overview) belongs to this component
+  // Escape-to-dismiss for local overlays (peek, sidebar, then Overview) belongs to this component
   // (ADR 0003); interrupting a busy turn is an app shortcut in `lib/shortcuts/keymap.ts`. When
   // Overview sits open by default in the right gutter (`overviewFits`), Escape interrupts a busy
   // turn directly instead of hiding the margin panel first.
   useEffect(() => {
-    if (!focused || (activeTarget === null && !overviewOpen)) return;
+    if (!focused || (!peekDismissible && activeTarget === null && !overviewOpen)) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !paneFocusAllowed(registry)) return;
-      if (activeTarget !== null) {
+      if (peekDismissible) {
+        onDismissPeek();
+        event.preventDefault();
+      } else if (activeTarget !== null) {
         setSelection(selectionAfterEscape(activeTarget));
         event.preventDefault();
       } else if (overviewOpen && (!overviewFits || !canInterrupt)) {
@@ -286,14 +299,24 @@ export function useGuiActivity({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [focused, activeTarget, overviewOpen, overviewFits, canInterrupt, setOverviewOpen, registry]);
+  }, [
+    focused,
+    peekDismissible,
+    onDismissPeek,
+    activeTarget,
+    overviewOpen,
+    overviewFits,
+    canInterrupt,
+    setOverviewOpen,
+    registry,
+  ]);
+
+  const escReachesInterrupt =
+    focused && canInterrupt && !peekDismissible && !hasActiveTarget && !overviewBlocksInterrupt;
 
   useShortcut('interrupt-active-chat', {
     enabled: (event) =>
-      focused &&
-      canInterrupt &&
-      !hasActiveTarget &&
-      !overviewBlocksInterrupt &&
+      escReachesInterrupt &&
       paneFocusAllowed(registry) &&
       (!isEditableEventTarget(event.target) || event.target === composerIn(paneRef.current)),
     run: () => onInterrupt(),
@@ -311,6 +334,7 @@ export function useGuiActivity({
     openArtifact,
     openSwarm,
     closeSidebar,
+    escInterrupts: escReachesInterrupt && !popoverOpen,
     reader: { open: mode !== null && plan !== null, at: readerOpen?.at ?? null, plan, mode },
     openPlan: (at) => setReaderOpen({ source: 'review', at }),
     openApprovedPlan: () => setReaderOpen({ source: 'approved', at: null }),

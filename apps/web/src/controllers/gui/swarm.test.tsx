@@ -203,7 +203,6 @@ describe('whole seconds in the agent log', () => {
         modelLabel={null}
         thread={{ prompt: null, items: turn(ms, isError), workingSince: null }}
         session={session}
-        harness="antigravity"
         harnessName="Antigravity"
         onBack={noop}
         onClose={noop}
@@ -211,12 +210,7 @@ describe('whole seconds in the agent log', () => {
     );
   const elsewhere = (ms: number, isError = false) =>
     renderToStaticMarkup(
-      <SidebarTranscript
-        items={turn(ms, isError)}
-        session={session}
-        harness="claude"
-        harnessName="Claude"
-      />,
+      <SidebarTranscript items={turn(ms, isError)} session={session} harnessName="Claude" />,
     );
   const rowTimes = (html: string) =>
     [...html.matchAll(/class="t-dur">([^<]*)</g)].map((match) => match[1]);

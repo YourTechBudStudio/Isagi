@@ -11,6 +11,7 @@ import type {
   SdkSessionContext,
   SessionContextUsage,
   SessionSettings,
+  SessionTokens,
 } from '../../drivers/sdk/contract.js';
 import type { LastUsedSettings } from '../../drivers/sdk/last-used-settings.js';
 import { normalizeSkills, scaleContextGroups } from '../../drivers/sdk/shared.js';
@@ -367,6 +368,7 @@ function computeCacheHitRate(cacheRead: number, input: number): number | null {
 export interface PiContextUpdatePayload {
   readonly context: SessionContextUsage;
   readonly sessionCostUsd: number | null;
+  readonly sessionTokens: SessionTokens | null;
   readonly cacheHitRate: number | null;
 }
 
@@ -515,6 +517,11 @@ export function contextFromPiSessionStats(
       cachedTokens: stats.tokens.cacheRead,
     },
     sessionCostUsd: stats.cost,
+    sessionTokens: {
+      input: stats.tokens.input + stats.tokens.cacheWrite,
+      cached: stats.tokens.cacheRead,
+      output: stats.tokens.output,
+    },
     cacheHitRate: computeCacheHitRate(stats.tokens.cacheRead, stats.tokens.input),
   };
 }
@@ -529,6 +536,8 @@ export function contextFromPiUsage(input: {
   };
   readonly maxTokens: number;
   readonly sessionCostUsd: number | null;
+  /** The last session total: one message's usage never replaces it. */
+  readonly sessionTokens: SessionTokens | null;
   readonly cacheHitRate: number | null;
 }): PiContextUpdatePayload | null {
   const usedTokens = input.usage.input + input.usage.cacheRead;
@@ -549,6 +558,7 @@ export function contextFromPiUsage(input: {
       cachedTokens: input.usage.cacheRead,
     },
     sessionCostUsd: input.sessionCostUsd,
+    sessionTokens: input.sessionTokens,
     cacheHitRate:
       input.cacheHitRate ?? computeCacheHitRate(input.usage.cacheRead, input.usage.input),
   };

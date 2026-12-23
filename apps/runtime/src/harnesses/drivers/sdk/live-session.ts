@@ -77,6 +77,7 @@ import {
   type SendSdkPromptInput,
   type SendSdkPromptReceipt,
   type SessionContextUsage,
+  type SessionTokens,
   type SessionSettings,
   type SpawnRecord,
   type Swarm,
@@ -216,6 +217,7 @@ interface LiveSessionState {
   lastError: { readonly code: string; readonly diagnostic: string } | null;
   usageLimitResetsAt: number | null;
   sessionCostUsd: number | null;
+  sessionTokens: SessionTokens | null;
   cacheHitRate: number | null;
   thinkingStartedAt: number | null;
   compactingStartedAt: number | null;
@@ -608,6 +610,7 @@ export const makeLiveSdkSession = (
       lastError: null,
       usageLimitResetsAt: null,
       sessionCostUsd: null,
+      sessionTokens: null,
       cacheHitRate: null,
       thinkingStartedAt: null,
       compactingStartedAt: null,
@@ -693,9 +696,16 @@ export const makeLiveSdkSession = (
       lastError: state.lastError,
       usageLimitResetsAt: state.usageLimitResetsAt,
       sessionCostUsd: state.sessionCostUsd,
+      sessionTokens: state.sessionTokens,
       cacheHitRate: state.cacheHitRate,
       thinkingStartedAt: state.thinkingStartedAt,
       compactingStartedAt: state.compactingStartedAt,
+      ...(state.compactingStartedAt !== null
+        ? {
+            compactingTrigger: state.pendingCompaction?.trigger ?? null,
+            compactingInstructions: state.pendingCompaction?.instructions ?? null,
+          }
+        : {}),
       threadThinkingStartedAt: { ...state.threadThinkingStartedAt },
       approvedPlan: state.approvedPlan,
       openedArtifacts: [...state.openedArtifacts],
@@ -1088,6 +1098,11 @@ export const makeLiveSdkSession = (
                   };
                   if (result.context !== null && state.context === null) {
                     state.context = result.context;
+                  }
+                  if (result.sessionUsage !== undefined) {
+                    state.sessionCostUsd ??= result.sessionUsage.costUsd;
+                    state.sessionTokens ??= result.sessionUsage.tokens;
+                    state.cacheHitRate ??= result.sessionUsage.cacheHitRate;
                   }
                   // Keep handshake-resolved startup settings in this session's `gui-settings.json`
                   // so a later terminal↔GUI switch or runtime restart preserves them (and keeps
@@ -1519,6 +1534,8 @@ export const makeLiveSdkSession = (
                     _tag: 'CompactionState',
                     compacting: true,
                     startedAt: state.compactingStartedAt,
+                    trigger: state.pendingCompaction?.trigger ?? null,
+                    instructions: state.pendingCompaction?.instructions ?? null,
                   };
                 } else {
                   state.compactingStartedAt = null;
@@ -1628,6 +1645,7 @@ export const makeLiveSdkSession = (
               case 'ContextUpdated':
                 state.context = event.context;
                 state.sessionCostUsd = event.sessionCostUsd;
+                state.sessionTokens = event.sessionTokens ?? null;
                 state.cacheHitRate = event.cacheHitRate;
                 break;
               case 'PlanApproved': {
@@ -1977,6 +1995,8 @@ export const makeLiveSdkSession = (
           _tag: 'CompactionState',
           compacting: true,
           startedAt: nowMs,
+          trigger: 'manual',
+          instructions: instructions ?? null,
         });
         yield* Queue.offer(inbox, {
           kind: 'compact',

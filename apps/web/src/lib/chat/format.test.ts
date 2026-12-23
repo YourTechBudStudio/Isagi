@@ -4,10 +4,12 @@ import { test } from 'node:test';
 import { formatCost, formatMessageTime, formatTokens } from './format.js';
 
 test('formatTokens', () => {
-  assert.deepEqual([812, 1_234, 12_345, 1_234_567].map(formatTokens), [
+  assert.deepEqual([812, 1_234, 6_000, 12_345, 1_000_000, 1_234_567].map(formatTokens), [
     '812',
     '1.2k',
+    '6k',
     '12k',
+    '1M',
     '1.2M',
   ]);
 });

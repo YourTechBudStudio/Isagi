@@ -158,6 +158,10 @@ export function capabilitiesFor(harness: AgentHarness): HarnessCapabilitiesWire 
     supportsInterrupt: true,
     supportsImages: true,
     supportsResume: true,
+    compact: {
+      supported: true,
+      supportsInstructions: harness === 'claude' || harness === 'pi',
+    },
     ...(harness === 'antigravity' ? { rewind: { conversation: true, files: false } } : {}),
     skills: [
       { name: 'review', description: 'Review the current diff' },

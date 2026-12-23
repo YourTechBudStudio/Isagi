@@ -49,6 +49,7 @@ import type {
   RewindCapabilityWire,
   RewindFilesPreviewWire,
   SessionContextUsageWire,
+  SessionTokensWire,
   SessionSettingsWire,
   SpawnKindWire,
   SpawnRecordWire,
@@ -88,6 +89,7 @@ export type RewindRefusalReason = GuiRewindRefusalReason;
 export type CompactRefusalReason = GuiCompactRefusalReason;
 export type SessionSettings = SessionSettingsWire;
 export type SessionContextUsage = SessionContextUsageWire;
+export type SessionTokens = SessionTokensWire;
 export type AttachmentRef = AttachmentRefWire;
 export type PromptDeliveryMode = PromptDeliveryModeWire;
 export type ToolCategory = ToolCategoryWire;
@@ -299,10 +301,19 @@ export interface LiveSdkSettingsUpdate {
   readonly capabilities?: DriverCapabilities | undefined;
 }
 
+/** What a session has spent so far, for harnesses that report session totals. */
+export interface SessionUsageTotals {
+  readonly costUsd: number | null;
+  readonly tokens: SessionTokens | null;
+  readonly cacheHitRate: number | null;
+}
+
 export interface SdkHandshakeResult {
   readonly capabilities: DriverCapabilities;
   readonly settings: SessionSettings;
   readonly context: SessionContextUsage | null;
+  /** What a resumed session has already spent, when the harness reports session totals. */
+  readonly sessionUsage?: SessionUsageTotals | undefined;
 }
 
 /**

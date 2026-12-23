@@ -71,7 +71,6 @@ const renderRow = (session: ChatSession, item: TranscriptItem, artifacts?: Trans
     <TranscriptRow
       item={item}
       session={session}
-      harness="claude"
       harnessName="Claude"
       renderSpawn={undefined}
       artifacts={artifacts}
@@ -94,12 +93,7 @@ describe('reply artifact chips', () => {
     assert.doesNotMatch(renderRow(session, reply(true), transcriptArtifacts([plan])), /art-strip/);
     assert.doesNotMatch(renderRow(session, reply(false)), /art-strip/);
     const thread = renderToStaticMarkup(
-      <SidebarTranscript
-        items={[reply(false)]}
-        session={session}
-        harness="claude"
-        harnessName="C"
-      />,
+      <SidebarTranscript items={[reply(false)]} session={session} harnessName="C" />,
     );
     assert.doesNotMatch(thread, /art-strip/);
   });

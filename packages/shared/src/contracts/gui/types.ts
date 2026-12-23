@@ -137,6 +137,16 @@ export const sessionContextUsageSchema = Schema.Struct({
   outputTokens: Schema.NullOr(Schema.Number),
 });
 
+/**
+ * Tokens the whole session has spent, for harnesses that report a session total. `input` leaves out
+ * cache reads (`cached`) and includes cache writes, so everything read in is `input + cached`.
+ */
+export const sessionTokensSchema = Schema.Struct({
+  input: Schema.Number,
+  cached: Schema.Number,
+  output: Schema.Number,
+});
+
 export const attachmentRefSchema = Schema.Struct({
   id: Schema.String,
   filename: Schema.String,
@@ -601,9 +611,13 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   lastError: Schema.NullOr(Schema.Struct({ code: Schema.String, diagnostic: Schema.String })),
   usageLimitResetsAt: Schema.NullOr(Schema.Number),
   sessionCostUsd: Schema.NullOr(Schema.Number),
+  sessionTokens: Schema.optional(Schema.NullOr(sessionTokensSchema)),
   cacheHitRate: Schema.NullOr(Schema.Number),
   thinkingStartedAt: Schema.NullOr(Schema.Number),
   compactingStartedAt: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** `manual` when Isagi asked for the running compaction; `null` when nothing proves who did. */
+  compactingTrigger: Schema.optional(Schema.NullOr(compactionTriggerSchema)),
+  compactingInstructions: Schema.optional(Schema.NullOr(Schema.String)),
   threadThinkingStartedAt: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   approvedPlan: Schema.NullOr(approvedPlanSchema),
   openedArtifacts: Schema.optional(Schema.Array(artifactDescriptorSchema)),
@@ -687,6 +701,7 @@ export const liveSdkEventSchema = Schema.Union([
     _tag: Schema.Literal('ContextUpdated'),
     context: sessionContextUsageSchema,
     sessionCostUsd: Schema.NullOr(Schema.Number),
+    sessionTokens: Schema.optional(Schema.NullOr(sessionTokensSchema)),
     cacheHitRate: Schema.NullOr(Schema.Number),
   }),
   Schema.Struct({
@@ -706,6 +721,9 @@ export const liveSdkEventSchema = Schema.Union([
     _tag: Schema.Literal('CompactionState'),
     compacting: Schema.Boolean,
     startedAt: Schema.optional(Schema.Number),
+    /** `manual` when Isagi asked for this run; `null` when nothing proves who did. */
+    trigger: Schema.optional(Schema.NullOr(compactionTriggerSchema)),
+    instructions: Schema.optional(Schema.NullOr(Schema.String)),
   }),
   Schema.Struct({
     _tag: Schema.Literal('CompactionUpdated'),
@@ -970,6 +988,7 @@ export type RewindCapabilityWire = typeof rewindCapabilitySchema.Type;
 export type CompactCapabilityWire = typeof compactCapabilitySchema.Type;
 export type HarnessCapabilitiesWire = typeof harnessCapabilitiesSchema.Type;
 export type SessionSettingsWire = typeof sessionSettingsSchema.Type;
+export type SessionTokensWire = typeof sessionTokensSchema.Type;
 export type SessionContextUsageWire = typeof sessionContextUsageSchema.Type;
 export type AttachmentRefWire = typeof attachmentRefSchema.Type;
 export type PromptDeliveryModeWire = typeof promptDeliveryModeSchema.Type;

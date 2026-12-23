@@ -4,8 +4,8 @@ import { expect, test, type Page } from '@playwright/test';
  * Chat UI panes over a scripted hosted SDK session: what only a browser can show. The shelf's
  * keyboard state machine and its coexistence with app shortcuts, the plan reader's scroll-spy and
  * keys, the sidebar's two layouts either side of 540px, the capability-driven workflow views, the
- * quota pills, and both themes. The rest of the story (lifecycle screens, kept work, local cards,
- * delivery) gets a smoke pass; unit tests own their rules.
+ * quota pills, the command panel, and both themes. The rest of the story (lifecycle screens, kept
+ * work, delivery) gets a smoke pass; unit tests own their rules.
  *
  * Every answer is read back from the requests the fake runtime recorded, so a test says what the
  * runtime would have received. Every test fails on a route the fake does not answer.
@@ -1118,20 +1118,6 @@ test.describe('composer and lifecycle smoke', () => {
     await expect(composer(page)).toHaveValue('this one fails');
   });
 
-  test('/usage and /context draw their cards in the transcript', async ({ page }) => {
-    await open(page);
-    await composer(page).fill('/context');
-    await composer(page).press('Enter');
-    const cards = pane(page).locator('.cmd-card');
-    await expect(cards.first()).toContainText('/context');
-    await expect(composer(page)).toHaveValue('');
-    await composer(page).fill('/usage');
-    await composer(page).press('Enter');
-    await expect(cards.nth(1)).toContainText('/usage');
-    await expect(cards.nth(1).locator('.usage-row').first()).toBeVisible();
-    expect(await bodiesOf(page, 'POST', /\/gui\/messages$/)).toEqual([]);
-  });
-
   test('pasted images: a valid one uploads, the wrong type or an oversized one blocks the send', async ({
     page,
   }) => {
@@ -1243,11 +1229,15 @@ test.describe('global status bar quotas', () => {
 
     await pill(page, 'Codex').click();
     const popover = page.locator('.quota-pop');
-    await expect(popover.locator('.q-stale-note')).toContainText('the last 2 probes failed');
-    await expect(popover.locator('.q-problem[data-quota="unavailable"]')).toContainText(
+    await expect(popover.locator('.quota-stale-note')).toContainText('The last 2 probes failed.');
+    // Only the opened harness is shown in full; its neighbours are rows until they are picked.
+    await popover.locator('.q-row', { hasText: 'Antigravity' }).click();
+    await expect(popover.locator('.quota-stale-note')).toHaveCount(0);
+    await expect(popover.locator('.quota-problem[data-quota="unavailable"]')).toContainText(
       'Quota unavailable',
     );
-    await expect(popover.locator('.q-harness', { hasText: 'Claude' })).toContainText('Max');
+    await popover.locator('.q-row', { hasText: 'Claude' }).click();
+    await expect(popover.locator('.q-harness[data-open]')).toContainText('Max');
     await page.keyboard.press('Escape');
     await expect(popover).toHaveCount(0);
   });
@@ -1259,7 +1249,7 @@ test.describe('global status bar quotas', () => {
     await pill(page, 'Codex').click();
     await page.evaluate(() => window.guiChat!.holdQuotas());
     const card = page.locator('.quota-pop .q-harness', { hasText: 'Codex' });
-    await expect(card.locator('.q-problem[data-quota="error"]')).toContainText(
+    await expect(card.locator('.quota-problem[data-quota="error"]')).toContainText(
       'quota_probe_failed',
     );
     await card.getByRole('button', { name: 'Refresh' }).click();
@@ -1356,6 +1346,449 @@ test.describe('global status bar quotas', () => {
     await expect(popover).toContainText('OpenCode Go');
     await expect(popover).toContainText('Budgets');
     await expect(popover).toContainText('Weekly');
+  });
+});
+
+const HOUR = 3_600_000;
+const inHours = (hours: number) => new Date(Date.now() + hours * HOUR).toISOString();
+const windowOf = (
+  id: string,
+  label: string,
+  window: string,
+  windowMinutes: number | null,
+  usedPercent: number,
+  resetsAt: string | null,
+) => ({ id, label, window, windowMinutes, usedPercent, resetsAt });
+const fiveHour = (used: number) => windowOf('5h', '5-hour', '5h', 300, used, inHours(2));
+const weekly = (used: number) => windowOf('w', 'Weekly', 'weekly', 10_080, used, inHours(42));
+const monthly = (used: number) => windowOf('m', 'Monthly', 'monthly', 43_200, used, inHours(300));
+const grouped = (...buckets: unknown[]) => ({
+  planLabel: 'Max',
+  groups: [{ id: 'all', label: 'All models', buckets }],
+});
+
+const push = (page: Page, event: unknown) =>
+  page.evaluate((value) => window.guiChat!.push(value as never), event);
+const peek = (page: Page) => page.locator('.gui-pane').first().locator('.peek-panel');
+const runCommand = async (page: Page, text: string) => {
+  await composer(page).first().fill(text);
+  await composer(page).first().press('Enter');
+};
+const usage = (usedTokens: number) => ({
+  _tag: 'ContextUpdated',
+  context: {
+    usedTokens,
+    estimated: false,
+    maxTokens: 200_000,
+    percentage: usedTokens / 2_000,
+    groups: null,
+    autoCompactAtTokens: null,
+    mayCompactSooner: false,
+    inputTokens: null,
+    cachedTokens: null,
+    outputTokens: null,
+  },
+  sessionCostUsd: 1.84,
+  sessionTokens: { input: 40_000, cached: 372_000, output: 18_000 },
+  cacheHitRate: 0.9,
+});
+const compacted = (id = 'compaction-1', trigger = 'manual') => ({
+  _tag: 'Entry',
+  entry: {
+    _tag: 'compaction',
+    parentToolUseId: null,
+    id,
+    trigger,
+    before: { tokens: 184_000, estimated: false, groups: null },
+    after: { tokens: 47_000, estimated: false, groups: null },
+    durationMs: 38_000,
+    instructions: null,
+    completedAt: Date.now(),
+  },
+});
+const compacting = (trigger: 'manual' | null = 'manual') => ({
+  _tag: 'CompactionState',
+  compacting: true,
+  startedAt: Date.now(),
+  trigger,
+  instructions: null,
+});
+const stopped = { _tag: 'CompactionState', compacting: false };
+const settled = { _tag: 'Settled' };
+const notice = (code: string) => ({ _tag: 'Notice', tone: 'info', code, text: '', at: Date.now() });
+const finish = async (page: Page, entry: unknown = compacted()) => {
+  await push(page, stopped);
+  await push(page, entry);
+  await push(page, settled);
+};
+const interrupts = (page: Page) => bodiesOf(page, 'POST', /\/gui\/interrupt$/);
+const compacts = (page: Page) => bodiesOf(page, 'POST', /\/gui\/compact$/);
+
+test.describe('command panel', () => {
+  test('/context, /usage and /compact share one panel and send no message', async ({ page }) => {
+    await open(page);
+    await runCommand(page, '/context');
+    await expect(peek(page)).toContainText('158k left');
+    await expect(composer(page)).toHaveValue('');
+    await expect(composer(page)).toBeFocused();
+    await runCommand(page, '/usage');
+    await expect(peek(page)).toHaveCount(1);
+    await expect(peek(page)).toContainText('64%');
+    await runCommand(page, '/usage');
+    await expect(peek(page)).toHaveCount(0);
+    await runCommand(page, '/compact the auth decisions');
+    await expect(peek(page)).toContainText('Compacting the conversation');
+    await expect(peek(page)).toContainText('the auth decisions');
+    expect(await compacts(page)).toMatchObject([{ instructions: 'the auth decisions' }]);
+    expect(await bodiesOf(page, 'POST', /\/gui\/messages$/)).toEqual([]);
+    await expect(pane(page).locator('.user-band')).toHaveCount(1);
+  });
+
+  test('Compact now turns the open tray into the compaction, then hands over to the seam', async ({
+    page,
+  }) => {
+    await open(page);
+    await push(page, usage(184_000));
+    await runCommand(page, '/context');
+    const button = peek(page).getByRole('button', { name: 'Compact now' });
+    await expect(button).toHaveClass(/peek-lead/);
+    const tray = await peek(page).locator('.ctx-tray').elementHandle();
+    await button.click();
+    await expect(peek(page)).toContainText('Compacting the conversation');
+    await expect(composer(page)).toBeFocused();
+    expect(await tray!.evaluate((node) => node.isConnected)).toBe(true);
+    await expect(page.locator('.gui-pane [role="status"].sr-only').first()).toHaveText(
+      'Compacting the conversation.',
+    );
+
+    await push(page, usage(47_000));
+    await finish(page);
+    const seam = pane(page).locator('.seam-wrap');
+    await expect(peek(page)).toContainText('done in 38s');
+    await expect(peek(page)).toContainText('137k back');
+    await expect(seam).toHaveCSS('visibility', 'hidden');
+    expect(await tray!.evaluate((node) => node.isConnected)).toBe(true);
+    await expect(peek(page)).toHaveCount(0);
+    await expect(seam).toHaveCSS('visibility', 'visible');
+    await seam.getByRole('button').click();
+    await expect(seam.getByRole('img', { name: 'Before compacting: 184k tokens' })).toBeVisible();
+    await expect(seam.getByRole('img', { name: 'After compacting: 47k tokens' })).toBeVisible();
+  });
+
+  test('a result the user closes or covers moves to the seam at once', async ({ page }) => {
+    await open(page);
+    const seams = pane(page).locator('.seam-wrap');
+    await runCommand(page, '/compact');
+    await finish(page);
+    await expect(seams.first()).toHaveCSS('visibility', 'hidden');
+    await page.keyboard.press('Escape');
+    await expect(seams.first()).toHaveCSS('visibility', 'visible');
+    expect(await interrupts(page)).toEqual([]);
+
+    await runCommand(page, '/compact');
+    await finish(page, compacted('compaction-2'));
+    await expect(seams.nth(1)).toHaveCSS('visibility', 'hidden');
+    await composer(page).fill('/');
+    await expect(seams.nth(1)).toHaveCSS('visibility', 'visible');
+    await composer(page).fill('');
+    await expect(peek(page)).toHaveCount(0);
+  });
+
+  test('the slash menu and a question cover the panel, which then comes back', async ({ page }) => {
+    await open(page);
+    await runCommand(page, '/usage');
+    await expect(peek(page)).toBeVisible();
+    await composer(page).fill('/');
+    await expect(peek(page)).toBeHidden();
+    await expect(pane(page).locator('.peek')).toHaveJSProperty('inert', true);
+    await composer(page).fill('');
+    await expect(peek(page)).toBeVisible();
+    await play(page, 'approval');
+    await expect(peek(page)).toBeHidden();
+    await page.locator('.wait-head').click();
+    await page.keyboard.press('1');
+    await expect(peek(page)).toBeVisible();
+  });
+
+  test('Escape closes the panel before it interrupts a busy turn', async ({ page }) => {
+    await open(page);
+    await play(page, 'busy');
+    await runCommand(page, '/usage');
+    await expect(peek(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(peek(page)).toHaveCount(0);
+    expect(await interrupts(page)).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => (await interrupts(page)).length).toBe(1);
+  });
+
+  test('Escape closes /usage, then the sidebar, then interrupts the compaction', async ({
+    page,
+  }) => {
+    await open(page);
+    await play(page, 'spawns');
+    await page.locator('.spawn-btn', { hasText: 'Audit driver handoff' }).click();
+    const split = page.locator('.pane-split');
+    await expect(split).toHaveAttribute('data-side', 'open');
+    await runCommand(page, '/compact');
+    // The sidebar takes the next Escape, so the panel must not promise an interrupt.
+    await expect(peek(page)).toContainText('Compacting the conversation');
+    await expect(peek(page)).not.toContainText('esc to interrupt');
+    await runCommand(page, '/usage');
+    await expect(peek(page)).toContainText('/usage');
+
+    await page.keyboard.press('Escape');
+    await expect(peek(page)).toContainText('Compacting the conversation');
+    await expect(split).toHaveAttribute('data-side', 'open');
+    await page.keyboard.press('Escape');
+    await expect(split).not.toHaveAttribute('data-side', 'open');
+    await expect(peek(page)).toContainText('esc to interrupt');
+    expect(await interrupts(page)).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => (await interrupts(page)).length).toBe(1);
+  });
+
+  test('Escape on the quota popover leaves the pane alone', async ({ page }) => {
+    await open(page);
+    await runCommand(page, '/context');
+    await pill(page, 'Claude').click();
+    await expect(page.locator('.quota-pop')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.quota-pop')).toHaveCount(0);
+    await expect(peek(page)).toBeVisible();
+  });
+
+  test('each pane has its own panel, and Escape reaches only the focused one', async ({ page }) => {
+    await page.goto('./?panes=2');
+    const panes = page.locator('.gui-pane');
+    await expect(panes).toHaveCount(2);
+    for (const index of [0, 1]) {
+      const input = panes.nth(index).locator('.prompt-ta');
+      await input.click();
+      await input.fill('/context');
+      await input.press('Enter');
+      await expect(panes.nth(index).locator('.peek-panel')).toBeVisible();
+    }
+    await page.keyboard.press('Escape');
+    await expect(panes.nth(1).locator('.peek-panel')).toHaveCount(0);
+    await expect(panes.nth(0).locator('.peek-panel')).toBeVisible();
+  });
+
+  test('closing from inside the panel puts focus back in the composer', async ({ page }) => {
+    await open(page);
+    await runCommand(page, '/context');
+    await peek(page).getByRole('button', { name: 'Keep in chat' }).focus();
+    await page.keyboard.press('Escape');
+    await expect(peek(page)).toHaveCount(0);
+    await expect(composer(page)).toBeFocused();
+  });
+
+  test('a compaction Isagi did not start leaves /usage open and /context follows it', async ({
+    page,
+  }) => {
+    await open(page);
+    await runCommand(page, '/usage');
+    await push(page, compacting(null));
+    await expect(peek(page)).toContainText('/usage');
+    await finish(page, compacted('compaction-1', 'auto'));
+    await expect(pane(page).locator('.seam-wrap')).toContainText('Auto-compacted');
+    await expect(pane(page).locator('.seam-wrap')).toHaveCSS('visibility', 'visible');
+    await expect(peek(page)).toContainText('/usage');
+    await runCommand(page, '/context');
+    await push(page, compacting(null));
+    await expect(peek(page)).toContainText('Compacting the conversation');
+  });
+
+  test('stopped, failed and pointless compactions leave one plain line', async ({ page }) => {
+    await open(page);
+    const chat = pane(page).locator('.chat-scroll');
+    const end = async (code: string) => {
+      await runCommand(page, '/compact');
+      await expect(peek(page)).toContainText('Compacting the conversation');
+      await push(page, stopped);
+      await push(page, notice(code));
+      await push(page, settled);
+      await expect(peek(page)).toHaveCount(0);
+    };
+    await end('compaction_nothing_to_compact');
+    await expect(chat).toContainText('Nothing to compact yet.');
+    await end('compaction_interrupted');
+    await expect(chat).toContainText('Compaction stopped. Nothing changed.');
+    await end('compaction_failed');
+    await expect(chat).toContainText("Claude Code couldn't compact this conversation.");
+    await chat.getByRole('button', { name: 'Try again' }).click();
+    await expect(peek(page)).toContainText('Compacting the conversation');
+    await expect(chat.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    expect(await compacts(page)).toHaveLength(4);
+    await expect(pane(page).locator('.seam-wrap')).toHaveCount(0);
+  });
+
+  test('nothing to compact in an empty chat is a note, and a queued one closes the panel', async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() => window.guiChat!.onCompact('empty_session'));
+    await runCommand(page, '/compact');
+    await expect(pane(page).locator('.deck-wrap')).toContainText('Nothing to compact yet.');
+    await expect(composer(page)).toHaveValue('');
+    await expect(peek(page)).toHaveCount(0);
+
+    await page.evaluate(() => window.guiChat!.onCompact('queue'));
+    await runCommand(page, '/context');
+    await peek(page).getByRole('button', { name: 'Compact now' }).click();
+    await expect(peek(page)).toHaveCount(0);
+    await expect(pane(page).locator('.deck-strip-stack')).toContainText('/compact');
+  });
+
+  test('a reconnect mid-compaction keeps the panel, and one after it does not replay the result', async ({
+    page,
+  }) => {
+    await open(page);
+    await runCommand(page, '/compact');
+    await page.evaluate(() => window.guiChat!.dropStreams());
+    await expect(peek(page)).toContainText('Compacting the conversation');
+    await expect
+      .poll(async () => (await requests(page)).filter((r) => r.path.endsWith('/events')).length)
+      .toBeGreaterThan(1);
+    await finish(page);
+    await expect(peek(page)).toContainText('done in 38s');
+    await page.evaluate(() => window.guiChat!.dropStreams());
+    await expect(peek(page)).toHaveCount(0);
+    await expect(pane(page).locator('.seam-wrap')).toHaveCSS('visibility', 'visible');
+  });
+
+  test('kept readings stay as they were when the numbers move on', async ({ page }) => {
+    await open(page, '?quotas=hold');
+    await setQuotas(page, [quota('claude', grouped(fiveHour(10), weekly(81)))]);
+    await page.evaluate(() => window.guiChat!.releaseQuotas());
+    await push(page, usage(184_000));
+    await runCommand(page, '/context');
+    await peek(page).getByRole('button', { name: 'Keep in chat' }).click();
+    await expect(peek(page)).toHaveCount(0);
+    await runCommand(page, '/usage');
+    await peek(page).getByRole('button', { name: 'Keep in chat' }).click();
+    const kept = pane(page).locator('.snap');
+    await expect(kept).toHaveCount(2);
+    const before = await kept.allTextContents();
+    expect(before[0]).toContain('16k left');
+    expect(before[1]).toContain('Weekly runs out around');
+
+    await push(page, usage(47_000));
+    await setQuotas(page, [quota('claude', grouped(fiveHour(99), weekly(99)))]);
+    await pill(page, 'Claude').click();
+    await page.keyboard.press('Escape');
+    await runCommand(page, '/context');
+    await expect(peek(page)).toContainText('153k left');
+    expect(await kept.allTextContents()).toEqual(before);
+  });
+
+  test('a kept stale reading carries its own time and outlives a refresh', async ({ page }) => {
+    await open(page, '?quotas=hold');
+    const fetched = new Date(Date.now() - 3 * HOUR);
+    await setQuotas(page, [
+      quota('claude', {
+        ...grouped(fiveHour(20), weekly(81)),
+        fetchedAt: fetched.toISOString(),
+        consecutiveFailures: 2,
+      }),
+    ]);
+    await page.evaluate(() => window.guiChat!.releaseQuotas());
+    await runCommand(page, '/usage');
+    await peek(page).getByRole('button', { name: 'Keep in chat' }).click();
+    const kept = pane(page).locator('.snap');
+    // Read in the page: Node and Chromium can carry different time zone data.
+    const clock = await page.evaluate((time) => {
+      const date = new Date(time);
+      return [date.getHours(), date.getMinutes()]
+        .map((part) => String(part).padStart(2, '0'))
+        .join(':');
+    }, fetched.getTime());
+    await expect(kept.locator('time')).toContainText(clock);
+    const before = await kept.textContent();
+
+    await runCommand(page, '/usage');
+    await setQuotas(page, [quota('claude', grouped(fiveHour(98), weekly(99)))]);
+    await peek(page).getByRole('button', { name: 'Refresh' }).click();
+    await expect(peek(page)).toContainText('99%');
+    expect(await kept.textContent()).toBe(before);
+  });
+
+  test('refused instructions stay in the draft', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => window.guiChat!.onCompact('instructions_unsupported'));
+    await runCommand(page, '/compact the auth decisions');
+    await expect(pane(page).locator('.deck-wrap')).toContainText("doesn't accept instructions");
+    await expect(composer(page)).toHaveValue('/compact the auth decisions');
+  });
+
+  test('a compaction lost to a dropped stream gives Compact now back', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => window.guiChat!.onCompact('lost'));
+    await runCommand(page, '/context');
+    await peek(page).getByRole('button', { name: 'Compact now' }).click();
+    await expect.poll(async () => (await compacts(page)).length).toBe(1);
+    await expect(peek(page).getByRole('button', { name: 'Compact now' })).toBeEnabled();
+  });
+
+  test('keeping a reading in an empty chat does not offer to compact it', async ({ page }) => {
+    await page.goto('./?empty=1');
+    await composer(page).waitFor();
+    await push(page, usage(42_000));
+    await runCommand(page, '/context');
+    await peek(page).getByRole('button', { name: 'Keep in chat' }).click();
+    await runCommand(page, '/context');
+    await expect(peek(page)).toContainText('158k left');
+    await expect(peek(page).getByRole('button', { name: 'Compact now' })).toHaveCount(0);
+  });
+
+  test('/usage draws whichever windows the harness reports', async ({ page }) => {
+    const layouts = [
+      { buckets: [monthly(37)], slots: 30 },
+      { buckets: [fiveHour(20), weekly(30)], slots: 12 },
+      { buckets: [fiveHour(20), weekly(30), monthly(40)], slots: 42 },
+      { buckets: [windowOf('t', 'Team', 'other', null, 95, null)], slots: 1 },
+    ];
+    for (const { buckets, slots } of layouts) {
+      await page.goto('./?quotas=hold');
+      await composer(page).waitFor();
+      await setQuotas(page, [quota('claude', grouped(...buckets))]);
+      await page.evaluate(() => window.guiChat!.releaseQuotas());
+      await runCommand(page, '/usage');
+      await expect(peek(page).locator('.quota-tape')).toHaveCount(buckets.length);
+      await expect(peek(page).locator('.quota-slot')).toHaveCount(slots);
+      await expect(pill(page, 'Claude').locator('.quota-tape')).toHaveCount(
+        Math.min(2, buckets.length),
+      );
+    }
+    await expect(peek(page)).toContainText('Only 5% left.');
+  });
+
+  test('windows stack in one column in a narrow pane and the last one can be reached', async ({
+    page,
+  }) => {
+    await page.goto('./?quotas=hold&width=420');
+    await composer(page).waitFor();
+    await setQuotas(page, [quota('claude', grouped(fiveHour(20), weekly(30), monthly(40)))]);
+    await page.evaluate(() => window.guiChat!.releaseQuotas());
+    await runCommand(page, '/usage');
+    const tapes = peek(page).locator('.quota-tape');
+    await expect(tapes).toHaveCount(3);
+    const boxes = await Promise.all([0, 1, 2].map((index) => tapes.nth(index).boundingBox()));
+    expect(new Set(boxes.map((box) => Math.round(box!.x))).size).toBe(1);
+    const keep = peek(page).getByRole('button', { name: 'Keep in chat' });
+    // A real click: it fails if the composer sits over the button after scrolling.
+    await keep.click();
+    await expect(pane(page).locator('.snap')).toHaveCount(1);
+  });
+
+  test('a harness without plan limits shows what the session cost', async ({ page }) => {
+    await open(page, '?harness=pi');
+    await push(page, usage(42_000));
+    await runCommand(page, '/usage');
+    await expect(peek(page)).toContainText('$1.84 this session');
+    await expect(peek(page)).toContainText('412k tokens in');
+    await expect(peek(page)).toContainText("Pi doesn't report plan limits.");
+    await expect(peek(page).getByRole('button', { name: 'Keep in chat' })).toHaveCount(0);
   });
 });
 
@@ -1494,7 +1927,7 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
       .toBe(true);
   });
 
-  test('a /usage card typed below the fold scrolls into view', async ({ page }) => {
+  test('a kept snapshot below the fold scrolls into view', async ({ page }) => {
     await open(page);
     await page.evaluate(() => {
       for (let index = 0; index < 30; index += 1) {
@@ -1512,13 +1945,13 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
     await expect
       .poll(() => scroller.evaluate((node) => node.scrollHeight > node.clientHeight * 1.5))
       .toBe(true);
-    // Scroll up away from the bottom, then type the local command.
+    // Scroll up away from the bottom, then keep a reading.
     await scroller.evaluate((node) => {
       node.scrollTop = 0;
     });
-    await composer(page).fill('/usage');
-    await composer(page).press('Enter');
-    await expect(pane(page).locator('.cmd-card').last()).toBeInViewport();
+    await runCommand(page, '/usage');
+    await peek(page).getByRole('button', { name: 'Keep in chat' }).click();
+    await expect(pane(page).locator('.snap')).toBeInViewport();
   });
 });
 

@@ -4,6 +4,7 @@ import { describe, test } from 'node:test';
 import { COMPACTION_NOTICE_CODES } from '../../drivers/sdk/index.js';
 import {
   contextFromPiSessionStats,
+  contextFromPiUsage,
   estimatePiMessagesContext,
   parsePiSessionStats,
 } from './capabilities.js';
@@ -123,5 +124,54 @@ describe('Pi live compaction deduplication, late start, and context estimates (P
       payload.context.groups.items.reduce((sum, g) => sum + g.tokens, 0),
       messagesEstimate.totalTokens,
     );
+  });
+
+  test('session totals start from the resumed stats, survive a streaming message and follow new stats', () => {
+    const stats = (input: number, cacheRead: number, cacheWrite: number, output: number) => {
+      const parsed = parsePiSessionStats({
+        sessionId: 's1',
+        tokens: { input, output, cacheRead, cacheWrite, total: input + output },
+        cost: 1.84,
+        contextUsage: { tokens: 50_000, contextWindow: 200_000, percent: 25 },
+      });
+      assert.ok(parsed !== null);
+      return parsed;
+    };
+    const resumed = contextFromPiSessionStats(stats(30_000, 372_000, 10_000, 18_000), 200_000);
+    assert.ok(resumed !== null);
+    const total = { input: 40_000, cached: 372_000, output: 18_000 };
+    assert.deepEqual(resumed.sessionTokens, total);
+
+    const initial = createInitialPiTurnState({
+      sessionId: 's1',
+      isResume: true,
+      activeModelContextWindow: 200_000,
+      initialSessionUsage: {
+        costUsd: resumed.sessionCostUsd,
+        tokens: resumed.sessionTokens,
+        cacheHitRate: resumed.cacheHitRate,
+      },
+    });
+    const streaming = contextFromPiUsage({
+      usage: { input: 900, output: 40, cacheRead: 100 },
+      maxTokens: 200_000,
+      sessionCostUsd: initial.cumulativeCostUsd,
+      sessionTokens: initial.sessionTokens,
+      cacheHitRate: initial.cacheHitRate,
+    });
+    assert.equal(streaming?.context.usedTokens, 1_000);
+    assert.deepEqual(streaming?.sessionTokens, total, 'one message is not the session');
+    assert.equal(streaming?.sessionCostUsd, 1.84);
+
+    const refreshed = stepPiTurn(initial, {
+      _tag: 'StatsFetched',
+      stats: stats(50_000, 400_000, 10_000, 20_000),
+    });
+    const update = refreshed.events.find((event) => event._tag === 'ContextUpdated');
+    assert.deepEqual(update?._tag === 'ContextUpdated' && update.sessionTokens, {
+      input: 60_000,
+      cached: 400_000,
+      output: 20_000,
+    });
   });
 });

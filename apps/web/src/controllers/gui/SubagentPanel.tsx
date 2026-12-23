@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 
-import type { AgentHarness, SpawnRecordWire } from '@isagi/shared/contracts';
+import type { SpawnRecordWire } from '@isagi/shared/contracts';
 
 import { activityCopy } from '../../copy/index.js';
 import { spawnThreadParent } from '../../lib/chat/activity.js';
@@ -29,7 +29,6 @@ export interface SubagentPanelProps {
   readonly spawn: SpawnRecordWire;
   readonly chat: ChatState;
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly onClose: () => void;
   readonly messageSpawn: (spawnId: string, text: string) => Promise<void>;
@@ -44,7 +43,6 @@ export function SubagentPanel({
   spawn,
   chat,
   session,
-  harness,
   harnessName,
   onClose,
   messageSpawn,
@@ -62,12 +60,7 @@ export function SubagentPanel({
   const metaLine = spawnMetaLine(spawn, session.capabilities.models);
 
   const renderItems = (items: readonly TranscriptItem[]) => (
-    <SidebarTranscript
-      items={items}
-      session={session}
-      harness={harness}
-      harnessName={harnessName}
-    />
+    <SidebarTranscript items={items} session={session} harnessName={harnessName} />
   );
 
   return (

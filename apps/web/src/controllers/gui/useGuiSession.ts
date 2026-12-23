@@ -31,6 +31,7 @@ import {
   type OutboxItem,
 } from '../../lib/chat/outbox.js';
 import type { ChatState } from '../../lib/chat/reducer.js';
+import type { ChatSnapshot } from '../../lib/chat/snapshots.js';
 import {
   apiErrorCode,
   compactGui,
@@ -67,7 +68,8 @@ export interface GuiSession {
   readonly keepAsDraft: (id: string) => void;
   readonly addFiles: (files: readonly File[]) => void;
   readonly removeAttachment: (localId: string) => void;
-  readonly localCard: (card: 'usage' | 'context') => void;
+  /** "Keep in chat": copies numbers into this client's transcript, until a reload. */
+  readonly keepSnapshot: (snapshot: ChatSnapshot) => void;
   readonly reset: () => void;
   readonly interrupt: () => void;
   readonly compact: (instructions?: string | null) => Promise<
@@ -358,7 +360,7 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
     keepAsDraft: keep,
     addFiles,
     removeAttachment,
-    localCard: driver.localCard,
+    keepSnapshot: driver.keepSnapshot,
     reset,
     interrupt,
     compact,

@@ -438,7 +438,7 @@ export function ContextRing({ percent }: { readonly percent: number }) {
 
 function FootRow({ label, value }: { readonly label: ReactNode; readonly value: ReactNode }) {
   return (
-    <div className="usage-foot">
+    <div className="ctx-pop-foot">
       <span>{label}</span>
       <span>{value}</span>
     </div>
@@ -478,13 +478,13 @@ function ContextPill({
       {open ? (
         <div className="ctrl-pop right open" role="dialog" aria-label={copy.dialogLabel}>
           <div className="ctrl-pop-head">{copy.head}</div>
-          <div className="usage-card">
+          <div className="ctx-pop-card">
             {context === null || context.usedTokens === null || percent === null ? (
               <FootRow label={copy.unknown} value="" />
             ) : (
               <>
-                <div className="usage-row">
-                  <div className="usage-lbl">
+                <div className="ctx-pop-row">
+                  <div className="ctx-pop-lbl">
                     <span>{copy.used}</span>
                     <strong>
                       {copy.usedValue(
@@ -494,7 +494,7 @@ function ContextPill({
                       )}
                     </strong>
                   </div>
-                  <div className="usage-bar">
+                  <div className="ctx-pop-bar">
                     <i style={{ width: `${Math.min(100, context.percentage ?? 0)}%` }} />
                   </div>
                 </div>
@@ -510,7 +510,7 @@ function ContextPill({
                   }
                 />
                 {autoCompactPercent !== null ? (
-                  <div className="usage-foot" style={{ borderTop: 0, paddingTop: 0 }}>
+                  <div className="ctx-pop-foot" style={{ borderTop: 0, paddingTop: 0 }}>
                     <span>{copy.autoCompact}</span>
                     <span>{autoCompactPercent}%</span>
                   </div>

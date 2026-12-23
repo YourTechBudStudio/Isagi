@@ -4,7 +4,7 @@ import { describe, test } from 'node:test';
 import type { HarnessQuotaSnapshot, QuotaGroup } from '@isagi/shared/contracts';
 
 import { formatQuotaAge, formatQuotaReset, quotasCopy } from '../../copy/quotas.js';
-import { hottestGroup, quotaView, quotaViews } from './queries.js';
+import { hottestGroup, quotaView, quotaViews, type QuotaReadingView } from './queries.js';
 
 const FETCHED_AT = '2026-12-01T10:00:00.000Z';
 const NOW = Date.parse(FETCHED_AT);
@@ -45,6 +45,9 @@ const snapshot = (overrides: Partial<HarnessQuotaSnapshot> = {}): HarnessQuotaSn
   ...overrides,
 });
 
+const percents = (view: QuotaReadingView) =>
+  view.pill.windows.map((window) => window.displayPercent);
+
 describe('quotaView', () => {
   test('ok: the hottest group sets the numbers and the tone', () => {
     const view = quotaView(
@@ -54,8 +57,7 @@ describe('quotaView', () => {
       NOW,
     );
     assert.equal(view.state, 'ok');
-    assert.equal(view.state === 'ok' && view.shortPercent, 30);
-    assert.equal(view.state === 'ok' && view.longPercent, 100);
+    assert.deepEqual(view.state === 'ok' && percents(view), [30, 100]);
     assert.equal(view.state === 'ok' && view.tone, 'danger');
   });
 
@@ -152,7 +154,7 @@ test('quota copy formats age and reset', () => {
   assert.equal(formatQuotaAge(14 * 60_000), '14m');
   assert.equal(formatQuotaAge(3 * 3_600_000), '3h');
   const now = Date.parse('2026-12-01T00:00:00.000Z');
-  assert.equal(formatQuotaReset('2026-12-01T02:14:00.000Z', now), 'resets 2h 14m');
+  assert.equal(formatQuotaReset('2026-12-01T02:14:00.000Z', now), 'resets in 2h 14m');
   assert.equal(formatQuotaReset(null, now), null);
 });
 
@@ -166,17 +168,19 @@ test('Antigravity: the pill names the pool and windows its numbers come from, an
   });
   const view = quotaView('antigravity', antigravity, false, NOW);
   assert.ok(view.state === 'ok');
-  assert.equal(view.group.id, 'claude_gpt');
-  assert.equal(view.grouped, true);
-  assert.deepEqual([view.shortPercent, view.longPercent], [0, 29]);
-
-  const title = quotasCopy.pillTitle('antigravity', {
-    group: quotasCopy.groupLabel(view.group),
-    shortPercent: view.shortPercent,
-    longPercent: view.longPercent,
-  });
-  assert.match(title, /Claude & GPT Models/);
-  assert.ok(title.indexOf('5-hour 0%') < title.indexOf('weekly 29%'), title);
+  assert.equal(view.pill.group.id, 'claude_gpt');
+  assert.deepEqual(percents(view), [0, 29]);
+  assert.deepEqual(
+    view.groups.map((item) => item.label),
+    ['Gemini Models', 'Claude & GPT Models'],
+  );
+  assert.equal(
+    quotasCopy.pillTitle('antigravity', view.pill.group.label, [
+      { label: '5-hour', percent: 0 },
+      { label: 'Weekly', percent: 29 },
+    ]),
+    'Antigravity account quotas · Claude & GPT Models · 5-hour 0% · Weekly 29%',
+  );
 
   assert.equal(
     quotasCopy.groupLabel({ id: 'claude_gpt', label: 'Claude and GPT models' }),
@@ -186,10 +190,10 @@ test('Antigravity: the pill names the pool and windows its numbers come from, an
   assert.equal(quotasCopy.groupLabel({ id: 'other', label: 'Other pool' }), 'Other pool');
 
   const single = quotaView('claude', snapshot(), false, NOW);
-  assert.equal(single.state === 'ok' && single.grouped, false);
+  assert.equal(single.state === 'ok' && single.pill.group.label, null);
 });
 
-test('quotaView carries the fallback bucket label for a 30-day-only account instead of calling it 5-hour', () => {
+test('a 30-day-only account shows its one window under its own name', () => {
   const monthlyOnly = snapshot({
     harness: 'codex',
     groups: [
@@ -211,17 +215,9 @@ test('quotaView carries the fallback bucket label for a 30-day-only account inst
   });
   const view = quotaView('codex', monthlyOnly, false, NOW);
   assert.equal(view.state, 'ok');
-  if (view.state === 'ok') {
-    assert.equal(view.shortPercent, 42);
-    assert.equal(view.shortLabel, '30-day');
-    assert.equal(view.longPercent, null);
-    const title = quotasCopy.pillTitle('codex', {
-      group: view.grouped ? quotasCopy.groupLabel(view.group) : null,
-      shortPercent: view.shortPercent,
-      shortLabel: view.shortLabel,
-      longPercent: view.longPercent,
-    });
-    assert.match(title, /30-day 42%/);
-    assert.doesNotMatch(title, /5-hour/);
-  }
+  assert.ok(view.state === 'ok');
+  assert.deepEqual(
+    view.pill.windows.map((window) => [window.label, window.displayPercent, window.slots?.length]),
+    [['30-day', 42, 30]],
+  );
 });

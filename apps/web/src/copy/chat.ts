@@ -249,6 +249,8 @@ export const chatTranscriptCopy = {
     `Isagi restarted · ${name} relaunched and resumed this conversation · ${time}`,
 } as const;
 
+const nothingToCompact = 'Nothing to compact yet.';
+
 /**
  * What a runtime `Notice` says to the user, by its code. The runtime's own `text` carries raw
  * failure detail, so it is shown beneath as the diagnostic, never as the line itself. A mode or
@@ -266,9 +268,10 @@ export const noticeCopy = {
   set_effort_failed: (harness: string) => `${harness} didn't change its reasoning effort.`,
   AntigravityPromptRejected: (harness: string) => `${harness} couldn't run that message.`,
   AntigravityPromptFailed: (harness: string) => `${harness} couldn't run that message.`,
-  compaction_interrupted: () => 'Compaction interrupted.',
-  compaction_failed: (harness: string) => `${harness} couldn't compact this conversation.`,
-  compaction_nothing_to_compact: (harness: string) => `${harness} had nothing to compact.`,
+  compaction_interrupted: () => 'Compaction stopped. Nothing changed.',
+  compaction_failed: (harness: string) =>
+    `${harness} couldn't compact this conversation. Nothing changed.`,
+  compaction_nothing_to_compact: () => nothingToCompact,
   /** A warning code this client has no line for. */
   fallback: (harness: string) => `${harness} reported a problem.`,
   /** An informational code this client has no line for. */
@@ -278,6 +281,89 @@ export const noticeCopy = {
 /** Why rewind and `/resume` wait while the chat itself is idle. */
 export const swarmWorkingCopy =
   'Agents in the swarm are still working. Stop the swarm or wait for them to finish.';
+
+/** A finished compaction's line in the transcript. */
+export const compactionCopy = {
+  done: (auto: boolean) => (auto ? 'Auto-compacted' : 'Compacted'),
+  noSmaller: (auto: boolean) => `${auto ? 'Auto-compacted' : 'Compacted'}, but no smaller`,
+  from: (size: string) => `from ${size}`,
+  asked: (instructions: string) => `asked to keep: ${instructions}`,
+  before: 'Before',
+  after: 'After',
+  trayLabel: (when: string, size: string) => `${when} compacting: ${size} tokens`,
+  tryAgain: 'Try again',
+  /** Beside a stopped compaction, while messages queued behind it still wait. */
+  stillQueued: (count: number) =>
+    count === 1
+      ? 'Your queued message is still waiting to be sent.'
+      : `Your ${count} queued messages are still waiting to be sent.`,
+} as const;
+
+/** The panel `/context`, `/usage` and `/compact` open above the composer. Status text: no jokes. */
+export const peekCopy = {
+  context: {
+    command: '/context',
+    label: 'Context window',
+    left: (size: string) => `${size} left`,
+    used: (used: string, max: string) => `${used} of ${max} used`,
+    unknown: 'No context reported yet.',
+    tray: (used: string, max: string) =>
+      `Context window: ${used} of ${max} tokens used, one tile per percent`,
+    trayUsed: (used: string) => `Context window: ${used} tokens used`,
+    trayUnknown: 'Context window, size not reported',
+    autoCompact: (percent: number) => `Auto-compact starts at ${percent}%`,
+    compactNow: 'Compact now',
+    starting: 'Starting…',
+    groups: {
+      system: 'System prompt',
+      tools: 'Tools',
+      memory: 'Memory files',
+      conversation: 'Conversation',
+      summary: 'Summary',
+      fixed: 'Fixed context',
+      other: 'Other',
+      used: 'In use',
+    },
+  },
+  compact: {
+    command: '/compact',
+    label: 'Compacting',
+    running: 'Compacting the conversation',
+    why: (keepsFixedParts: boolean) =>
+      `The conversation becomes a summary.${
+        keepsFixedParts ? ' System prompt, tools and memory stay.' : ''
+      } Messages you send now wait until it's done.`,
+    asked: 'asked to keep:',
+    escHint: 'esc to interrupt',
+    doneIn: (duration: string) => `done in ${duration}`,
+    done: 'done',
+    back: (size: string) => `${size} back`,
+    noSmaller: 'no smaller than before',
+    beforeSize: 'before compacting',
+    afterSize: 'after compacting',
+    summary: (size: string | null) =>
+      size === null
+        ? 'The conversation above is now a summary.'
+        : `The conversation above is now a ${size} summary.`,
+    sizeLater: (harness: string) =>
+      `Compacted. ${harness} reports the new size with your next message.`,
+    announceRunning: 'Compacting the conversation.',
+  },
+  usage: {
+    command: '/usage',
+    label: 'Plan limits',
+    plan: (label: string) => `${label} plan`,
+    sessionCost: (cost: string) => `${cost} this session`,
+    tokens: (input: string, output: string) => `${input} tokens in · ${output} out`,
+    cached: (percent: number) => `${percent}% cached`,
+    noLimits: (harness: string) => `${harness} doesn't report plan limits.`,
+    costEstimate: 'The cost is an estimate, not a bill.',
+    nothingYet: 'No usage reported yet.',
+  },
+  escKey: 'esc',
+  keep: 'Keep in chat',
+  asOf: (time: string) => `as of ${time}`,
+} as const;
 
 /** The composer: placeholders, the Send/Steer/Queue/Skip button, the `/` menu, image chips. */
 export const composerCopy = {
@@ -314,7 +400,7 @@ export const composerCopy = {
     clear: { name: '/clear', description: 'Alias for /new — clear this chat and start fresh' },
     compact: { name: '/compact', description: 'Compact conversation context to free up space' },
     model: { name: '/model', description: 'Open the model and reasoning selector' },
-    usage: { name: '/usage', description: 'Show model quota limits inline in chat' },
+    usage: { name: '/usage', description: 'Show how much of your plan limits is used' },
     context: { name: '/context', description: 'Show what is filling the context window' },
     plan: { name: '/plan', description: 'Toggle Plan: research and propose, nothing runs' },
     resume: { name: '/resume', description: 'Clear this pane and resume an existing session' },
@@ -324,7 +410,7 @@ export const composerCopy = {
     unsupported: (harness: string) => `${harness} doesn't support /compact.`,
     instructionsUnsupported: (harness: string) =>
       `${harness} doesn't accept instructions for /compact. Run /compact on its own.`,
-    emptySession: 'Nothing to compact yet.',
+    emptySession: nothingToCompact,
   },
   swarmBoard: {
     noSwarm: 'No swarm in this chat yet. Start one with /swarm and a task.',
@@ -444,9 +530,6 @@ export const composerControlsCopy = {
     session: 'Session',
     cached: (rate: number) => `${Math.round(rate * 100)}% cached`,
     unknown: 'No context reported yet.',
-    cardCommand: '/context',
-    cardWindow: 'Context window',
-    totalsOnly: (name: string) => `${name} reports totals only.`,
   },
 } as const;
 

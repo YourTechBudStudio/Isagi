@@ -75,6 +75,8 @@ export type {
   SendSdkPromptInput,
   SendSdkPromptReceipt,
   SessionContextUsage,
+  SessionTokens,
+  SessionUsageTotals,
   SessionSettings,
   SkillRefreshMode,
   SpawnKind,

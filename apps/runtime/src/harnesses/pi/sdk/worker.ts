@@ -26,6 +26,7 @@ import type {
   SdkHandshakeResult,
   SdkSessionContext,
   SessionContextUsage,
+  SessionUsageTotals,
   SessionSettings,
 } from '../../drivers/sdk/contract.js';
 import type { LastUsedSettings } from '../../drivers/sdk/last-used-settings.js';
@@ -148,6 +149,7 @@ export function piWorkerSource(
       }).pipe(Effect.flatMap((proc) => createPiRpcClient(proc))));
 
     let resumeContext: SessionContextUsage | null = null;
+    let resumeUsage: SessionUsageTotals | null = null;
     let initialHistory: readonly LiveSdkEntry[] = [];
     let initialSpawns: readonly import('../../drivers/sdk/contract.js').SpawnRecord[] = [];
     let initialPromptEntryIds: ReadonlySet<string> = new Set();
@@ -162,6 +164,7 @@ export function piWorkerSource(
       initialPromptEntryIds = hydrated.promptEntryIds;
       initialLastSeenEntryId = hydrated.lastSeenEntryId;
       resumeContext = hydrated.context;
+      resumeUsage = hydrated.sessionUsage;
       initialSubagentsDetected = hydrated.piSubagentsDetected;
       for (const [spawnId, map] of hydrated.foregroundTranscripts) {
         foregroundTranscripts.set(spawnId, map);
@@ -172,6 +175,7 @@ export function piWorkerSource(
       sessionId: options.sessionId ?? null,
       isResume,
       initialContext: resumeContext,
+      initialSessionUsage: resumeUsage,
       initialSpawns,
       promptEntryIds: initialPromptEntryIds,
       lastSeenEntryId: initialLastSeenEntryId,
@@ -498,6 +502,7 @@ export function piWorkerSource(
         capabilities: currentCapabilities,
         settings: currentSettings,
         context: resumeContext,
+        ...(resumeUsage !== null ? { sessionUsage: resumeUsage } : {}),
       };
     });
 

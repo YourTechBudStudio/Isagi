@@ -1,7 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react';
 
 import type {
-  AgentHarness,
   ArtifactDescriptorWire,
   LiveSdkEntryWire,
   ReadGuiArtifactOutput,
@@ -23,7 +22,6 @@ export interface RightSidebarProps {
   readonly target: SidebarTarget | null;
   readonly chat: ChatState;
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly width: number;
   readonly resize: SidebarResizeHandlers;
@@ -74,7 +72,6 @@ function renderSidebarPanel(props: RightSidebarProps): ReactNode {
           spawn={target.spawn}
           chat={props.chat}
           session={props.session}
-          harness={props.harness}
           harnessName={props.harnessName}
           onClose={props.onClose}
           messageSpawn={props.messageSpawn}
@@ -97,7 +94,6 @@ function renderSidebarPanel(props: RightSidebarProps): ReactNode {
           key={target.spawn.id}
           spawn={target.spawn}
           session={props.session}
-          harness={props.harness}
           harnessName={props.harnessName}
           onClose={props.onClose}
           stopSpawn={props.stopSpawn}
@@ -112,7 +108,6 @@ function renderSidebarPanel(props: RightSidebarProps): ReactNode {
           agentId={target.agentId}
           chat={props.chat}
           session={props.session}
-          harness={props.harness}
           harnessName={props.harnessName}
           onOpenAgent={props.onOpenSwarmAgent}
           onClose={props.onClose}

@@ -54,6 +54,8 @@ describe('activeChecklist and main-thread transcript suppression', () => {
     streaming: {},
     streamingTools: {},
     extras: [],
+    compactionRun: null,
+    liveCompactionIds: [],
     toolOutput: {},
     nextLocalId: 1,
     revision: 1,
@@ -134,7 +136,6 @@ describe('TranscriptRow status and checklist rendering', () => {
           createdAt: null,
         }}
         session={sessionStub}
-        harness="antigravity"
         harnessName="Antigravity"
         renderSpawn={undefined}
       />,
@@ -153,7 +154,6 @@ describe('TranscriptRow status and checklist rendering', () => {
       <TranscriptRow
         item={{ kind: 'status', key: 's-2', text: 'Compacting conversation…', createdAt: null }}
         session={sessionStub}
-        harness="antigravity"
         harnessName="Antigravity"
         renderSpawn={undefined}
       />,
@@ -178,7 +178,6 @@ describe('TranscriptRow status and checklist rendering', () => {
           createdAt: null,
         }}
         session={sessionStub}
-        harness="antigravity"
         harnessName="Antigravity"
         renderSpawn={undefined}
       />,
@@ -214,7 +213,6 @@ describe('TranscriptRow status and checklist rendering', () => {
           createdAt: Date.now(),
         }}
         session={sessionStub}
-        harness="claude"
         harnessName="Claude Code"
         renderSpawn={undefined}
         canRewind
@@ -285,7 +283,6 @@ describe('TranscriptRow notices and plan markers read the option groups', () => 
       <TranscriptRow
         item={{ kind: 'extra', key: extra.id, extra }}
         session={groupedSession}
-        harness="claude"
         harnessName="Claude Code"
         renderSpawn={undefined}
       />,
@@ -359,6 +356,8 @@ describe('TranscriptStream thinking indicator', () => {
     streaming,
     streamingTools,
     extras: [],
+    compactionRun: null,
+    liveCompactionIds: [],
     toolOutput: {},
     nextLocalId: 1,
     revision: 1,
@@ -374,7 +373,6 @@ describe('TranscriptStream thinking indicator', () => {
       <TranscriptStream
         state={state}
         items={transcriptItems(state)}
-        harness="antigravity"
         harnessName="Antigravity"
         outbox={[]}
         onKeepAsDraft={() => undefined}
@@ -864,15 +862,14 @@ describe('TranscriptStream thinking indicator', () => {
       <TranscriptStream
         state={state}
         items={transcriptItems(state)}
-        harness="opencode"
         harnessName="OpenCode"
         outbox={[]}
         onKeepAsDraft={() => undefined}
       />,
     );
-    assert.match(html, /had nothing to compact\./);
-    assert.match(html, /couldn&#x27;t compact this conversation\./);
-    assert.match(html, /Compaction interrupted\./);
+    assert.match(html, /Nothing to compact yet\./);
+    assert.match(html, /couldn&#x27;t compact this conversation\. Nothing changed\./);
+    assert.match(html, /Compaction stopped\. Nothing changed\./);
     assert.doesNotMatch(html, /reported a problem\./);
   });
 });

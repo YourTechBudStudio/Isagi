@@ -13,6 +13,7 @@ import type {
   CompactionEntry,
   LiveSdkEntry,
   SessionContextUsage,
+  SessionUsageTotals,
   SpawnRecord,
   ToolCategory,
 } from '../../drivers/sdk/contract.js';
@@ -66,6 +67,7 @@ export interface HydratedPiSession {
   readonly promptEntryIds: ReadonlySet<string>;
   readonly lastSeenEntryId: string | null;
   readonly context: SessionContextUsage | null;
+  readonly sessionUsage: SessionUsageTotals | null;
   readonly piSubagentsDetected: boolean;
 }
 
@@ -476,9 +478,8 @@ export function hydratePiSession(
       .request('get_messages')
       .pipe(Effect.catch(() => Effect.succeed(null)));
     const messagesEstimate = estimatePiMessagesContext(rawMessages);
-    const context = stats
-      ? (contextFromPiSessionStats(stats, activeModelContextWindow, { messagesEstimate })
-          ?.context ?? null)
+    const usage = stats
+      ? contextFromPiSessionStats(stats, activeModelContextWindow, { messagesEstimate })
       : null;
 
     return {
@@ -487,7 +488,15 @@ export function hydratePiSession(
       foregroundTranscripts: projected.foregroundTranscripts,
       promptEntryIds: projected.promptEntryIds,
       lastSeenEntryId: projected.lastSeenEntryId,
-      context,
+      context: usage?.context ?? null,
+      sessionUsage:
+        usage === null
+          ? null
+          : {
+              costUsd: usage.sessionCostUsd,
+              tokens: usage.sessionTokens,
+              cacheHitRate: usage.cacheHitRate,
+            },
       piSubagentsDetected: projected.piSubagentsDetected,
     };
   });

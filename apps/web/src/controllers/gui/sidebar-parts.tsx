@@ -1,7 +1,7 @@
 import { Square } from 'lucide-react';
 import type { ReactNode } from 'react';
 
-import type { AgentHarness, SpawnKindWire } from '@isagi/shared/contracts';
+import type { SpawnKindWire } from '@isagi/shared/contracts';
 
 import { activityCopy } from '../../copy/index.js';
 import type { ChatSession } from '../../lib/chat/reducer.js';
@@ -96,13 +96,11 @@ export function SidebarErrorBanner({ error }: { readonly error: string | null })
 export function SidebarTranscript({
   items,
   session,
-  harness,
   harnessName,
   wholeSeconds,
 }: {
   readonly items: readonly TranscriptItem[];
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   /** For a harness whose log records times only to the second. */
   readonly wholeSeconds?: boolean | undefined;
@@ -114,7 +112,6 @@ export function SidebarTranscript({
           key={item.key}
           item={item}
           session={session}
-          harness={harness}
           harnessName={harnessName}
           renderSpawn={undefined}
           wholeSeconds={wholeSeconds}

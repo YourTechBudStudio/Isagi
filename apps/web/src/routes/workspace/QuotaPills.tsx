@@ -1,121 +1,69 @@
 import { useAtomValue } from '@effect/atom-react';
 import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
-import { RotateCw } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import type { AgentHarness, HarnessQuotaSnapshot, QuotaBucket } from '@isagi/shared/contracts';
+import type { AgentHarness } from '@isagi/shared/contracts';
 
-import { formatQuotaAge, formatQuotaReset, quotasCopy } from '../../copy/index.js';
+import { QuotaProblem, QuotaStaleNote } from '../../components/QuotaNotice.js';
+import { QuotaTape, QuotaWindow } from '../../components/QuotaWindow.js';
+import { quotasCopy } from '../../copy/index.js';
 import { harnessLabel } from '../../lib/harness-labels.js';
-import { evaluateQuotaPace, formatQuotaDisplayPercent } from '../../lib/quotas/pace.js';
+import { useQuotaClock } from '../../lib/quotas/clock.js';
 import {
+  isQuotaReading,
+  quotaAge,
   quotasAtom,
   quotaViews,
   refreshQuotas,
   useQuotaRefreshes,
   type QuotaReadingView,
-  type QuotaTone,
   type QuotaView,
 } from '../../lib/quotas/queries.js';
 import { useAppRun } from '../../lib/state/registry.js';
 
-/** The bar fill class a tone takes (`.usage-bar i.amber`, `.q-mini-bar i.red`). */
-const toneClass = (tone: QuotaTone): string =>
-  tone === 'danger' ? 'red' : tone === 'caution' ? 'amber' : '';
-
-const ageOf = (snapshot: HarnessQuotaSnapshot, now: number) =>
-  formatQuotaAge(Math.max(0, now - Date.parse(snapshot.fetchedAt)));
-
-/** One labelled usage bar: the popover's bucket rows and the Chat UI's `/usage` card share it. */
-export function UsageRow({
-  bucket,
-  fetchedAt,
-  now,
-}: {
-  readonly bucket: QuotaBucket;
-  readonly fetchedAt: string;
-  readonly now: number;
-}) {
-  const pace = evaluateQuotaPace(bucket, fetchedAt, now);
-  const reset = formatQuotaReset(bucket.resetsAt, now);
-  return (
-    <div className="usage-row">
-      <div className="usage-lbl">
-        <span>{bucket.label}</span>
-        <strong>
-          {pace.displayPercent}%{reset === null ? '' : ` · ${reset}`}
-        </strong>
-      </div>
-      <div className="usage-bar">
-        <i
-          className={toneClass(pace.tone)}
-          style={{ width: `${Math.min(100, Math.max(0, bucket.usedPercent))}%` }}
-        />
-      </div>
-    </div>
-  );
-}
-
-/** A harness's buckets, grouped when it reports more than one group (Antigravity's model pools). */
-export function QuotaGroups({
-  snapshot,
-  now,
-}: {
-  readonly snapshot: HarnessQuotaSnapshot;
-  readonly now: number;
-}) {
-  const grouped = snapshot.groups.length > 1;
-  return snapshot.groups.map((group) => (
-    <Fragment key={group.id}>
-      {grouped ? <div className="q-subgrp">{quotasCopy.groupLabel(group)}</div> : null}
-      {group.buckets.map((bucket) => (
-        <UsageRow key={bucket.id} bucket={bucket} fetchedAt={snapshot.fetchedAt} now={now} />
-      ))}
-    </Fragment>
-  ));
-}
-
 /**
- * The Global Status Bar's account-quota pills, one per harness with a reader, each showing its
- * hottest group's 5-hour and weekly use. A click opens the upward Account Quotas popover, focused
- * on that harness. Quotas are account-wide, so they live here once rather than in every pane.
+ * The Global Status Bar's account-quota pills, one per harness with a reader, each carrying up to
+ * two tapes from its hottest group. A click opens the popover with that harness in full and the
+ * others as rows. Quotas are account-wide, so they live here once rather than in every pane.
  */
 export function QuotaPills() {
   const result = useAtomValue(quotasAtom);
   const refreshing = useQuotaRefreshes();
   const run = useAppRun();
-  const [focused, setFocused] = useState<AgentHarness | null>(null);
+  const now = useQuotaClock();
+  const [opened, setOpened] = useState<AgentHarness | null>(null);
   const strip = useRef<HTMLDivElement>(null);
-  const cards = useRef<Partial<Record<AgentHarness, HTMLDivElement | null>>>({});
-  const now = Date.now();
+  const popoverOpen = opened !== null;
 
   const read = Option.getOrUndefined(AsyncResult.value(result));
   const views = quotaViews(read?.harnesses, refreshing, now);
 
   useEffect(() => {
-    if (focused === null) return;
-    cards.current[focused]?.scrollIntoView({ block: 'nearest' });
+    if (!popoverOpen) return;
     const onPointer = (event: PointerEvent) => {
-      if (!strip.current?.contains(event.target as Node)) setFocused(null);
+      if (!strip.current?.contains(event.target as Node)) setOpened(null);
     };
+    // Claimed in the capture phase, so the same press can't also close a pane's panel or interrupt.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setFocused(null);
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setOpened(null);
     };
     document.addEventListener('pointerdown', onPointer);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onPointer);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
     };
-  }, [focused]);
+  }, [popoverOpen]);
 
   if (views === 'loading') {
     // Nothing read yet, so no harness to name: one quiet placeholder, not invented pills.
     return (
       <div className="quota-strip">
         <span className="q-pill" data-quota="loading" title={quotasCopy.loadingAll}>
-          <span className="q-mini-bar q-loading" aria-label={quotasCopy.loadingAll} />
+          <LoadingTapes label={quotasCopy.loadingAll} />
         </span>
       </div>
     );
@@ -129,16 +77,33 @@ export function QuotaPills() {
   return (
     <div ref={strip} className="quota-strip">
       {views.map((view) => (
-        <QuotaPill
+        <button
           key={view.harness}
-          view={view}
-          now={now}
-          expanded={focused === view.harness}
-          onToggle={() => setFocused((current) => (current === view.harness ? null : view.harness))}
-        />
+          type="button"
+          className="q-pill"
+          data-quota={view.state}
+          aria-expanded={opened === view.harness}
+          title={pillTitle(view, now)}
+          onClick={() => setOpened((current) => (current === view.harness ? null : view.harness))}
+        >
+          <span>{harnessLabel(view.harness)}</span>
+          {view.state === 'loading' ? (
+            <LoadingTapes label={quotasCopy.pillLoadingTitle(view.harness)} />
+          ) : isQuotaReading(view) ? (
+            <>
+              <PillTapes view={view} />
+              <span className="q-nums">{pillNumbers(view)}</span>
+              {view.state === 'stale' ? (
+                <span className="q-age">{quotaAge(view.snapshot, now)}</span>
+              ) : null}
+            </>
+          ) : (
+            <span className="q-dash">—</span>
+          )}
+        </button>
       ))}
-      {focused !== null ? (
-        <div className="quota-pop open" role="dialog" aria-label={quotasCopy.popoverTitle}>
+      {popoverOpen ? (
+        <div className="quota-pop" role="dialog" aria-label={quotasCopy.popoverTitle}>
           <div className="q-pop-head">
             {quotasCopy.popoverTitle}
             <span>{quotasCopy.popoverAside}</span>
@@ -146,18 +111,22 @@ export function QuotaPills() {
           {views.map((view) => (
             <div
               key={view.harness}
-              ref={(element) => {
-                cards.current[view.harness] = element;
-              }}
-              className={`q-harness ${focused === view.harness ? 'focus' : ''}`}
+              className="q-harness"
+              data-open={opened === view.harness ? 'true' : undefined}
+              data-tone={'tone' in view ? view.tone : undefined}
             >
-              <div className="q-h-title">
-                {harnessLabel(view.harness)}{' '}
-                {view.state !== 'loading' && view.snapshot.planLabel !== null ? (
-                  <small>{view.snapshot.planLabel}</small>
-                ) : null}
-              </div>
-              <QuotaCardBody view={view} now={now} onRefresh={() => refresh(view.harness)} />
+              <button
+                type="button"
+                className="q-row"
+                aria-expanded={opened === view.harness}
+                onClick={() => setOpened(view.harness)}
+              >
+                <b>{harnessLabel(view.harness)}</b>
+                <RowSummary view={view} open={opened === view.harness} />
+              </button>
+              {opened === view.harness ? (
+                <HarnessBody view={view} now={now} onRefresh={() => refresh(view.harness)} />
+              ) : null}
             </div>
           ))}
         </div>
@@ -166,75 +135,77 @@ export function QuotaPills() {
   );
 }
 
-function QuotaPill({
-  view,
-  now,
-  expanded,
-  onToggle,
-}: {
-  readonly view: QuotaView;
-  readonly now: number;
-  readonly expanded: boolean;
-  readonly onToggle: () => void;
-}) {
-  const title =
-    view.state === 'loading'
-      ? quotasCopy.pillLoadingTitle(view.harness)
-      : view.state === 'stale'
-        ? quotasCopy.pillStaleTitle(view.harness, ageOf(view.snapshot, now))
-        : view.state === 'ok'
-          ? quotasCopy.pillTitle(view.harness, {
-              group: view.grouped ? quotasCopy.groupLabel(view.group) : null,
-              shortPercent: view.shortPercent,
-              shortLabel: view.shortLabel,
-              longPercent: view.longPercent,
-            })
-          : quotasCopy.pillProblemTitle(view.harness);
+function pillTitle(view: QuotaView, now: number): string {
+  switch (view.state) {
+    case 'loading':
+      return quotasCopy.pillLoadingTitle(view.harness);
+    case 'stale':
+      return quotasCopy.pillStaleTitle(view.harness, quotaAge(view.snapshot, now));
+    case 'ok':
+      return quotasCopy.pillTitle(
+        view.harness,
+        view.pill.group.label,
+        view.pill.windows.map((window) => ({
+          label: window.label,
+          percent: window.displayPercent,
+        })),
+      );
+    case 'unavailable':
+    case 'error':
+      return quotasCopy.pillProblemTitle(view.harness);
+  }
+}
+
+const pillNumbers = (view: QuotaReadingView) =>
+  view.pill.windows.map((window) => `${window.displayPercent}%`).join(' · ');
+
+function PillTapes({ view }: { readonly view: QuotaReadingView }) {
   return (
-    <button
-      type="button"
-      className="q-pill"
-      data-quota={view.state}
-      aria-expanded={expanded}
-      title={title}
-      onClick={onToggle}
-    >
-      <span>{harnessLabel(view.harness)}</span>
-      {view.state === 'unavailable' || view.state === 'error' ? (
-        <span className="q-dash">—</span>
-      ) : view.state === 'loading' ? (
-        <span className="q-mini-bar q-loading" aria-label={title} />
-      ) : view.state === 'ok' || view.state === 'stale' ? (
-        <QuotaPillNumbers view={view} now={now} />
-      ) : null}
-    </button>
+    <span className="q-tapes">
+      {view.pill.windows.map((window) => (
+        <QuotaTape key={window.id} window={window} mini />
+      ))}
+    </span>
   );
 }
 
-function QuotaPillNumbers({
-  view,
-  now,
-}: {
-  readonly view: QuotaReadingView;
-  readonly now: number;
-}) {
+function LoadingTapes({ label }: { readonly label: string }) {
   return (
-    <>
-      <span className="q-mini-bar">
-        <i className={toneClass(view.tone)} style={{ width: `${Math.min(100, view.peak)}%` }} />
-      </span>
-      <span>
-        {[view.shortPercent, view.longPercent]
-          .filter((value): value is number => value !== null)
-          .map((value) => `${formatQuotaDisplayPercent(value)}%`)
-          .join(' · ')}
-      </span>
-      {view.state === 'stale' ? <span className="q-age">{ageOf(view.snapshot, now)}</span> : null}
-    </>
+    <span className="q-tapes q-loading" role="img" aria-label={label}>
+      <i />
+      <i />
+    </span>
   );
 }
 
-function QuotaCardBody({
+function RowSummary({ view, open }: { readonly view: QuotaView; readonly open: boolean }) {
+  if (open) {
+    const plan = view.state === 'loading' ? null : view.snapshot.planLabel;
+    return <span className="q-plan">{plan}</span>;
+  }
+  switch (view.state) {
+    case 'loading':
+      return (
+        <>
+          <LoadingTapes label={quotasCopy.pillLoadingTitle(view.harness)} />
+          <span>{quotasCopy.rowLoading}</span>
+        </>
+      );
+    case 'unavailable':
+    case 'error':
+      return <span className="q-plan">{quotasCopy.rowUnavailable}</span>;
+    case 'ok':
+    case 'stale':
+      return (
+        <>
+          <PillTapes view={view} />
+          <span className="q-nums">{pillNumbers(view)}</span>
+        </>
+      );
+  }
+}
+
+function HarnessBody({
   view,
   now,
   onRefresh,
@@ -243,44 +214,36 @@ function QuotaCardBody({
   readonly now: number;
   readonly onRefresh: () => void;
 }) {
-  const refreshButton = (
-    <button type="button" className="q-refresh" onClick={onRefresh}>
-      <RotateCw size={11} aria-hidden /> {quotasCopy.refresh}
-    </button>
-  );
-  switch (view.state) {
-    case 'loading':
-      return (
-        <div className="q-problem">
-          <p className="shimmer">{quotasCopy.loadingFirst(view.harness)}</p>
-        </div>
-      );
-    case 'unavailable':
-    case 'error': {
-      const problem = quotasCopy.problem[view.state](view.harness);
-      return (
-        <div className="q-problem" data-quota={view.state}>
-          <strong>{problem.title}</strong>
-          <p>{problem.body}</p>
-          <code>
-            {problem.code}
-            {view.snapshot.diagnostic === null ? '' : ` · ${view.snapshot.diagnostic}`}
-          </code>
-          {refreshButton}
-        </div>
-      );
-    }
-    case 'stale':
-      return (
-        <>
-          <div className="q-stale-note">
-            {quotasCopy.stale(ageOf(view.snapshot, now), view.snapshot.consecutiveFailures)}{' '}
-            {refreshButton}
-          </div>
-          <QuotaGroups snapshot={view.snapshot} now={now} />
-        </>
-      );
-    case 'ok':
-      return <QuotaGroups snapshot={view.snapshot} now={now} />;
+  if (view.state === 'loading') {
+    return <p className="q-body quota-sentence">{quotasCopy.pillLoadingTitle(view.harness)}</p>;
   }
+  if (!isQuotaReading(view)) {
+    return (
+      <div className="q-body">
+        <QuotaProblem
+          state={view.state}
+          harness={view.harness}
+          diagnostic={view.snapshot.diagnostic}
+          onRefresh={onRefresh}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="q-body">
+      {view.state === 'stale' ? (
+        <QuotaStaleNote snapshot={view.snapshot} now={now} onRefresh={onRefresh} />
+      ) : null}
+      <div className={view.state === 'stale' ? 'quota-dimmed' : undefined}>
+        {view.groups.map((group) => (
+          <div key={group.id} className="q-pool">
+            {group.label === null ? null : <span className="q-pool-name">{group.label}</span>}
+            {group.windows.map((window) => (
+              <QuotaWindow key={window.id} window={window} />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }

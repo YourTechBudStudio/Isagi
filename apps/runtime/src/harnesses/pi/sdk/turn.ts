@@ -20,6 +20,8 @@ import type {
   LiveSdkSourceEvent,
   LiveSdkTurnOutcome,
   SessionContextUsage,
+  SessionTokens,
+  SessionUsageTotals,
   SpawnRecord,
   ToolCategory,
 } from '../../drivers/sdk/contract.js';
@@ -96,6 +98,7 @@ export interface PiTurnState {
   readonly lastAssistantError: string | null;
   readonly activeModelContextWindow: number;
   readonly cumulativeCostUsd: number;
+  readonly sessionTokens: SessionTokens | null;
   readonly lastContext: SessionContextUsage | null;
   readonly cacheHitRate: number | null;
   readonly piSubagentsDetected: boolean;
@@ -226,6 +229,7 @@ export function createInitialPiTurnState(input: {
   readonly isResume: boolean;
   readonly activeModelContextWindow?: number | undefined;
   readonly initialContext?: SessionContextUsage | null | undefined;
+  readonly initialSessionUsage?: SessionUsageTotals | null | undefined;
   readonly initialSpawns?: readonly SpawnRecord[] | undefined;
   readonly promptEntryIds?: ReadonlySet<string> | undefined;
   readonly lastSeenEntryId?: string | null | undefined;
@@ -254,9 +258,10 @@ export function createInitialPiTurnState(input: {
     lastAssistantStopReason: null,
     lastAssistantError: null,
     activeModelContextWindow: input.activeModelContextWindow ?? 0,
-    cumulativeCostUsd: 0,
+    cumulativeCostUsd: input.initialSessionUsage?.costUsd ?? 0,
+    sessionTokens: input.initialSessionUsage?.tokens ?? null,
     lastContext: input.initialContext ?? null,
-    cacheHitRate: null,
+    cacheHitRate: input.initialSessionUsage?.cacheHitRate ?? null,
     piSubagentsDetected: input.piSubagentsDetected ?? false,
     trackedAsyncRuns: new Set(),
     detachedAsyncIds: new Set(),
@@ -753,6 +758,7 @@ function stepPiTurnInner(
           _tag: 'ContextUpdated',
           context: payload.context,
           sessionCostUsd: payload.sessionCostUsd,
+          sessionTokens: payload.sessionTokens,
           cacheHitRate: payload.cacheHitRate,
         });
       }
@@ -760,6 +766,7 @@ function stepPiTurnInner(
         state: {
           ...state,
           cumulativeCostUsd: action.stats.cost,
+          sessionTokens: payload?.sessionTokens ?? state.sessionTokens,
           lastContext: payload?.context ?? state.lastContext,
           cacheHitRate: payload?.cacheHitRate ?? state.cacheHitRate,
           lastEstimatedAfterTokens: hasRealTokens ? null : state.lastEstimatedAfterTokens,
@@ -1036,6 +1043,7 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
             usage,
             maxTokens: nextState.activeModelContextWindow,
             sessionCostUsd: nextState.cumulativeCostUsd,
+            sessionTokens: nextState.sessionTokens,
             cacheHitRate: nextState.cacheHitRate,
           });
           if (payload) {
@@ -1048,6 +1056,7 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
               _tag: 'ContextUpdated',
               context: payload.context,
               sessionCostUsd: payload.sessionCostUsd,
+              sessionTokens: payload.sessionTokens,
               cacheHitRate: payload.cacheHitRate,
             });
           }
@@ -1206,6 +1215,7 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
             usage,
             maxTokens: nextState.activeModelContextWindow,
             sessionCostUsd: nextCost,
+            sessionTokens: nextState.sessionTokens,
             cacheHitRate: nextState.cacheHitRate,
           });
           if (payload) {
@@ -1219,6 +1229,7 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
               _tag: 'ContextUpdated',
               context: payload.context,
               sessionCostUsd: payload.sessionCostUsd,
+              sessionTokens: payload.sessionTokens,
               cacheHitRate: payload.cacheHitRate,
             });
           } else if (nextCost !== nextState.cumulativeCostUsd) {

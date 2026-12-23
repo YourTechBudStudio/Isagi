@@ -47,12 +47,14 @@ export {
   chatTranscriptCopy,
   checklistCopy,
   composerControlsCopy,
+  compactionCopy,
   composerCopy,
   formatRelativeAge,
   guiErrorCodeCopy,
   interactionShelfCopy,
   markdownLinkMenuCopy,
   noticeCopy,
+  peekCopy,
   planReaderCopy,
   queueStripCopy,
   swarmCopy,
@@ -62,7 +64,7 @@ export {
   type BackgroundActivityCounts,
   type ChatEmptyPrompt,
 } from './chat.js';
-export { formatQuotaAge, formatQuotaReset, quotasCopy } from './quotas.js';
+export { quotasCopy } from './quotas.js';
 export { docsResultCopy, onboardingCopy, startupCopy } from './startup.js';
 export { toastCopy } from './toasts.js';
 export { updateCopy } from './updates.js';

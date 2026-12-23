@@ -691,4 +691,55 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
       }
     }
   });
+
+  test('says who asked for a running compaction, on the event and to a reconnecting client', async () => {
+    const recorded: LiveSdkEvent[] = [];
+    const [manual, unasked] = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = makeTestSource((commands, emit) =>
+            commands.pipe(
+              Stream.runForEach((cmd) =>
+                cmd.kind === 'compact'
+                  ? Effect.void
+                  : // The harness compacts on its own while it works on a prompt.
+                    emit({ _tag: 'CompactionState', compacting: true }),
+              ),
+            ),
+          );
+          const open = (executionId: string) =>
+            makeLiveSdkSession({
+              executionId,
+              harness: 'claude',
+              source,
+              onEvent: (ev) => Effect.sync(() => void recorded.push(ev)),
+            });
+          const asked = yield* open('exec-asked');
+          yield* Effect.sleep('25 millis');
+          yield* asked.compact({ id: 'cmp-1', instructions: 'keep auth' });
+          yield* Effect.sleep('25 millis');
+          const auto = yield* open('exec-auto');
+          yield* Effect.sleep('25 millis');
+          yield* auto.send({ id: 'p-2', prompt: 'go on', modifiers: [], delivery: 'send' });
+          yield* Effect.sleep('25 millis');
+          return [yield* asked.snapshot, yield* auto.snapshot] as const;
+        }),
+      ),
+    );
+    assert.equal(manual.compactingTrigger, 'manual');
+    assert.equal(manual.compactingInstructions, 'keep auth');
+    assert.notEqual(unasked.compactingStartedAt ?? null, null);
+    // No request of ours is not proof that the harness decided on its own.
+    assert.equal(unasked.compactingTrigger, null);
+    assert.equal(unasked.compactingInstructions, null);
+    assert.deepEqual(
+      recorded.flatMap((ev) =>
+        ev._tag === 'CompactionState' && ev.compacting ? [[ev.trigger, ev.instructions]] : [],
+      ),
+      [
+        ['manual', 'keep auth'],
+        [null, null],
+      ],
+    );
+  });
 });

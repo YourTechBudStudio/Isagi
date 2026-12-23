@@ -1,6 +1,6 @@
 /**
  * The transcript the Chat UI draws, derived from the folded session: user bands, tool runs, replies,
- * notes and local cards, in order. Pure, so the grouping rules are tested without a DOM.
+ * notes and kept snapshots, in order. Pure, so the grouping rules are tested without a DOM.
  *
  * The pane's transcript is the main thread (`parentToolUseId === null`); a sub-agent's entries
  * belong to its spawn, which the sidebar draws with `threadItems` from the same history.
