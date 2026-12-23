@@ -984,7 +984,8 @@ const make = Effect.gen(function* () {
                 snap.busy ||
                 snap.activeInteraction !== null ||
                 snap.backgroundTasks > 0 ||
-                hasRunningSpawn
+                hasRunningSpawn ||
+                snap.swarm?.working === true
               ) {
                 return yield* new GuiResumeError(
                   'gui_session_busy',

@@ -101,6 +101,7 @@ function stubSource(
     setPlan: () => Effect.void,
     messageSubagent: () => Effect.void,
     stopSpawn: () => Effect.void,
+    stopSwarm: Effect.void,
     readWorkflowAgentTranscript: () => Effect.succeed([]),
     ...overrides,
   };
@@ -3690,3 +3691,336 @@ test('compacts via command stream, queues in runtime when busy, and refuses inva
       }),
     ),
   ));
+
+test('concurrent InteractionRequested events queue oldest-first instead of overwriting activeInteraction', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const responded: string[] = [];
+
+        const source = stubSource({
+          initialSessionId: 'native-queue-1',
+          connect: () => Stream.fromQueue(eventQueue),
+          respondToPrompt: (requestId) =>
+            Effect.sync(() => {
+              responded.push(requestId);
+              Queue.offerUnsafe(eventQueue, {
+                _tag: 'InteractionResolved',
+                requestId,
+                kind: 'approval',
+                outcome: 'approved',
+              });
+            }),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-queue-1',
+          harness: 'antigravity',
+          source,
+        });
+
+        const makeApproval = (requestId: string, title: string) => ({
+          kind: 'approval' as const,
+          requestId,
+          toolName: 'run_command',
+          title,
+          command: `echo ${requestId}`,
+          cwd: '/tmp',
+          detail: null,
+          options: [
+            {
+              id: 'allow',
+              label: 'Allow once',
+              kind: 'allow_once' as const,
+              shortcutDigit: 1 as const,
+            },
+            { id: 'deny', label: 'Deny', kind: 'deny' as const, shortcutDigit: 2 as const },
+          ],
+          requestedAt: 1000,
+        });
+
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'InteractionRequested',
+          interaction: makeApproval('req-1', 'First approval'),
+        });
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'InteractionRequested',
+          interaction: makeApproval('req-2', 'Second approval'),
+        });
+
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).activeInteraction !== null) break;
+          yield* Effect.sleep('10 millis');
+        }
+        // Allow both queued events to be processed
+        yield* Effect.sleep('50 millis');
+
+        const snap1 = yield* session.snapshot;
+        assert.equal(
+          snap1.activeInteraction?.requestId,
+          'req-1',
+          'oldest request should remain activeInteraction instead of being overwritten',
+        );
+
+        yield* session.respondToPrompt('req-1', { kind: 'approval', optionId: 'allow' });
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).activeInteraction?.requestId === 'req-2') break;
+          yield* Effect.sleep('10 millis');
+        }
+        assert.equal((yield* session.snapshot).activeInteraction?.requestId, 'req-2');
+
+        yield* session.respondToPrompt('req-2', { kind: 'approval', optionId: 'allow' });
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).activeInteraction === null) break;
+          yield* Effect.sleep('10 millis');
+        }
+        assert.deepEqual(responded, ['req-1', 'req-2']);
+      }),
+    ),
+  );
+});
+
+test('interaction queue emits waitingInteractions, InteractionQueueChanged, handles queued silent drop, skip promotion, secret registration, swarm working rewind guard, and non-busy swarm member entries', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
+        const broadcast: LiveSdkEvent[] = [];
+        let stopSwarmCalls = 0;
+
+        const source = stubSource({
+          initialSessionId: 'native-swarm-1',
+          connect: () => Stream.fromQueue(eventQueue),
+          stopSwarm: Effect.sync(() => {
+            stopSwarmCalls += 1;
+          }),
+          handshake: Effect.succeed({
+            capabilities: {
+              ...baseCaps(),
+              rewind: { conversation: true, files: false },
+            },
+            settings: baseSettings(),
+            context: null,
+          }),
+          previewRewind: () =>
+            Effect.succeed({ canRewind: true, filesStatus: 'unsupported', files: null }),
+          rewind: () =>
+            Effect.succeed({
+              sessionId: 'native-fork-1',
+              history: [],
+              spawns: [],
+              swarm: null,
+              filesReverted: 0,
+            }),
+        });
+
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-swarm-queue-1',
+          harness: 'antigravity',
+          source,
+          onEvent: (ev) => Effect.sync(() => void broadcast.push(ev)),
+        });
+
+        // Wait for handshake so rewind capability is loaded
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).capabilities.rewind?.conversation) break;
+          yield* Effect.sleep('10 millis');
+        }
+
+        // 1. Queue 3 interactions (including a secret question at position 2)
+        const approval = (requestId: string) => ({
+          kind: 'approval' as const,
+          requestId,
+          toolName: 'run_command',
+          title: requestId,
+          command: null,
+          cwd: null,
+          detail: null,
+          options: [
+            { id: 'allow', label: 'Allow', kind: 'allow_once' as const, shortcutDigit: 1 as const },
+          ],
+          requestedAt: 1000,
+          agentName: 'worker-1',
+        });
+        const secretQ = {
+          kind: 'question' as const,
+          requestId: 'q-secret',
+          toolUseId: 'tool-secret',
+          title: 'Token?',
+          questions: [
+            {
+              id: 'tok',
+              tabLabel: 'Q1',
+              question: 'API token',
+              multiSelect: false,
+              allowCustomAnswer: true,
+              isSecret: true,
+              options: [],
+            },
+          ],
+          requestedAt: 1001,
+        };
+
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'InteractionRequested',
+          interaction: approval('r1'),
+        });
+        Queue.offerUnsafe(eventQueue, { _tag: 'InteractionRequested', interaction: secretQ });
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'InteractionRequested',
+          interaction: approval('r3'),
+        });
+
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).waitingInteractions === 2) break;
+          yield* Effect.sleep('10 millis');
+        }
+        assert.equal((yield* session.snapshot).activeInteraction?.requestId, 'r1');
+        assert.equal((yield* session.snapshot).waitingInteractions, 2);
+        // Only r1 was broadcast as InteractionRequested
+        assert.deepEqual(
+          broadcast
+            .filter((e) => e._tag === 'InteractionRequested')
+            .map((e) => e.interaction.requestId),
+          ['r1'],
+        );
+
+        // 2. Resolving a queued item (r3) drops it silently with only InteractionQueueChanged
+        const beforeSilent = broadcast.length;
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'InteractionResolved',
+          requestId: 'r3',
+          kind: 'approval',
+          outcome: 'aborted',
+        });
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).waitingInteractions === 1) break;
+          yield* Effect.sleep('10 millis');
+        }
+        const silentSlice = broadcast.slice(beforeSilent);
+        assert.deepEqual(
+          silentSlice.map((e) => e._tag),
+          ['InteractionQueueChanged'],
+        );
+
+        // 3. Resolving head (r1) emits InteractionResolved(r1) -> InteractionRequested(q-secret) -> InteractionQueueChanged(0)
+        const beforePromote = broadcast.length;
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'InteractionResolved',
+          requestId: 'r1',
+          kind: 'approval',
+          outcome: 'approved',
+        });
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).activeInteraction?.requestId === 'q-secret') break;
+          yield* Effect.sleep('10 millis');
+        }
+        const promoteSlice = broadcast.slice(beforePromote);
+        assert.deepEqual(
+          promoteSlice.map((e) => e._tag),
+          ['InteractionResolved', 'InteractionRequested', 'InteractionQueueChanged'],
+        );
+
+        // 4. Secret question answer summary is redacted because secret was registered when queued
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'InteractionResolved',
+          requestId: 'q-secret',
+          kind: 'question',
+          outcome: 'answered',
+          summary: 'super-secret-value',
+        });
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).activeInteraction === null) break;
+          yield* Effect.sleep('10 millis');
+        }
+        const resolvedSecret = broadcast.find(
+          (e) => e._tag === 'InteractionResolved' && e.requestId === 'q-secret',
+        );
+        assert.ok(resolvedSecret && resolvedSecret._tag === 'InteractionResolved');
+        assert.equal(resolvedSecret.summary, '••••••••');
+
+        // 5. SwarmUpdated + SwarmMessages + worker Entry does NOT flip busy=true + rewind guard
+        const memberConv = '00000000-0000-4000-8000-000000000002';
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'SwarmUpdated',
+          swarm: {
+            title: 'Audit',
+            anchorToolUseId: 'call-swarm',
+            status: 'live',
+            working: true,
+            startedAt: 1000,
+            members: [
+              {
+                name: 'worker-1',
+                conversationId: memberConv,
+                role: 'agent',
+                job: null,
+                model: null,
+                state: 'working',
+                startedAt: 1000,
+              },
+            ],
+          },
+        });
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'SwarmMessages',
+          messages: [{ seq: 1, author: 'coordinator', text: 'Go', at: 1000 }],
+        });
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'SwarmMessages',
+          messages: [
+            { seq: 1, author: 'coordinator', text: 'Go', at: 1000 },
+            { seq: 2, author: 'worker-1', text: 'On it', at: 1005 },
+          ],
+        });
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'Entry',
+          entry: { _tag: 'text', parentToolUseId: memberConv, text: 'Worker log' },
+        });
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).swarm?.messages.length === 2) break;
+          yield* Effect.sleep('10 millis');
+        }
+        const snapWorking = yield* session.snapshot;
+        assert.equal(snapWorking.busy, false, 'swarm member entry must not set chat busy');
+        assert.equal(snapWorking.swarm?.working, true);
+        assert.deepEqual(
+          snapWorking.swarm?.messages.map((m) => m.seq),
+          [1, 2],
+        );
+
+        // Rewind refused while swarm.working === true
+        const rewindBusy = yield* session.previewRewind('p-1').pipe(Effect.result);
+        assert.equal(rewindBusy._tag, 'Failure');
+        assert.equal(rewindBusy.failure._tag, 'RewindRefused');
+        if (rewindBusy.failure._tag === 'RewindRefused') {
+          assert.equal(rewindBusy.failure.reason, 'busy');
+        }
+
+        // Stop swarm delegates to source
+        yield* session.stopSwarm;
+        assert.equal(stopSwarmCalls, 1);
+
+        // Once swarm goes idle, rewind succeeds and resets swarm to null
+        Queue.offerUnsafe(eventQueue, {
+          _tag: 'SwarmUpdated',
+          swarm: {
+            ...snapWorking.swarm!,
+            status: 'idle',
+            working: false,
+            members: snapWorking.swarm!.members.map((m) => ({ ...m, state: 'waiting' as const })),
+          },
+        });
+        for (let i = 0; i < 40; i++) {
+          if ((yield* session.snapshot).swarm?.working === false) break;
+          yield* Effect.sleep('10 millis');
+        }
+        yield* session.rewind({ targetPromptId: 'p-1', revertFiles: false });
+        const afterRewind = yield* session.snapshot;
+        assert.equal(afterRewind.swarm, undefined);
+        assert.equal(afterRewind.waitingInteractions, undefined);
+      }),
+    ),
+  );
+});

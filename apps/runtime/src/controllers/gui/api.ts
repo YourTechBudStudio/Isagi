@@ -539,6 +539,28 @@ export function registerGuiRoutes(
     }),
   );
 
+  registerApiEndpoint(fastify, runtime, guiEndpoints.stopSwarm, (request) =>
+    Effect.gen(function* () {
+      const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);
+      yield* hosted.stopSwarm.pipe(
+        Effect.catch((fault: ToolFault) =>
+          fault.reason === 'StopSwarmUnsupported'
+            ? request.reject({
+                code: 'swarm_action_unsupported',
+                status: 409,
+                message: 'This harness does not support stopping a swarm.',
+              })
+            : request.reject({
+                code: 'gui_action_failed',
+                status: 500,
+                message: `Stopping swarm failed: ${fault.reason}.`,
+              }),
+        ),
+      );
+      return { stoppedAt: yield* nowIso };
+    }),
+  );
+
   registerApiEndpoint(fastify, runtime, guiEndpoints.workflowAgentTranscript, (request) =>
     Effect.gen(function* () {
       const hosted = yield* requireLiveGuiSession(request.params.agentSessionId, request.reject);

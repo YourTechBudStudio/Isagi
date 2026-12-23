@@ -69,6 +69,7 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
           setPlan: () => Effect.void,
           messageSubagent: () => Effect.void,
           stopSpawn: () => Effect.void,
+          stopSwarm: Effect.void,
           readWorkflowAgentTranscript: () => Effect.succeed([]),
         };
         const session = yield* makeLiveSdkSession({

@@ -62,6 +62,7 @@ import {
   sendGuiMessageOutputSchema,
   sendNextQueuedPromptOutputSchema,
   stopGuiSpawnOutputSchema,
+  stopGuiSwarmOutputSchema,
   updateGuiSettingsInputSchema,
   updateGuiSettingsOutputSchema,
   updateQueuedPromptInputSchema,
@@ -184,6 +185,12 @@ export const spawnNotFoundErrorSchema = Schema.Struct({
 
 export const spawnActionUnsupportedErrorSchema = Schema.Struct({
   code: Schema.Literal('spawn_action_unsupported'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+});
+
+export const swarmActionUnsupportedErrorSchema = Schema.Struct({
+  code: Schema.Literal('swarm_action_unsupported'),
   status: Schema.Literal(409),
   ...errorEnvelopeFields,
 });
@@ -412,6 +419,16 @@ export const stopGuiSpawnApiErrorSchema = Schema.Union([
   guiActionFailedErrorSchema,
 ]);
 
+export const stopGuiSwarmApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  agentSessionNotFoundErrorSchema,
+  guiModeRequiredErrorSchema,
+  guiSessionNotLiveErrorSchema,
+  guiSessionFaultedErrorSchema,
+  swarmActionUnsupportedErrorSchema,
+  guiActionFailedErrorSchema,
+]);
+
 export const workflowAgentTranscriptApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   agentSessionNotFoundErrorSchema,
@@ -565,6 +582,14 @@ export const guiEndpoints = {
     output: stopGuiSpawnOutputSchema,
     errors: stopGuiSpawnApiErrorSchema,
   },
+  stopSwarm: {
+    id: 'gui.stop-swarm',
+    method: 'POST',
+    path: '/agent-sessions/:agentSessionId/gui/swarm/stop',
+    params: agentSessionRouteParamsSchema,
+    output: stopGuiSwarmOutputSchema,
+    errors: stopGuiSwarmApiErrorSchema,
+  },
   workflowAgentTranscript: {
     id: 'gui.workflow-agent-transcript',
     method: 'GET',
@@ -714,6 +739,12 @@ export const guiEndpoints = {
     typeof stopGuiSpawnOutputSchema,
     typeof stopGuiSpawnApiErrorSchema,
     typeof guiSpawnRouteParamsSchema
+  >;
+  readonly stopSwarm: ApiEndpoint<
+    undefined,
+    typeof stopGuiSwarmOutputSchema,
+    typeof stopGuiSwarmApiErrorSchema,
+    typeof agentSessionRouteParamsSchema
   >;
   readonly workflowAgentTranscript: ApiEndpoint<
     undefined,

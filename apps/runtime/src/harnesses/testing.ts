@@ -282,6 +282,7 @@ export function makeFakeLiveSdkSession(input: {
       setPlan: () => Effect.void,
       messageSubagent: () => Effect.void,
       stopSpawn: () => Effect.void,
+      stopSwarm: Effect.void,
       readWorkflowAgentTranscript: () => Effect.succeed([]),
     };
 

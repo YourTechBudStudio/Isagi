@@ -11,7 +11,17 @@ import process from 'node:process';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { type Skill, type SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import { Deferred, Effect, FiberHandle, Queue, Scope, Semaphore, Stream, type Cause } from 'effect';
+import {
+  Deferred,
+  Effect,
+  Exit,
+  FiberHandle,
+  Queue,
+  Scope,
+  Semaphore,
+  Stream,
+  type Cause,
+} from 'effect';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
@@ -33,6 +43,7 @@ import {
   type RewindSourceResult,
   type SessionSettings,
   type SpawnRecord,
+  type Swarm,
 } from '../../drivers/sdk/index.js';
 import {
   defaultAcpLaunch,
@@ -68,15 +79,19 @@ import {
   hasPendingHighPriorityWake,
   readAntigravitySubagents,
   readAntigravitySubagentStates,
+  readAntigravitySwarm,
   readBackgroundTaskRecords,
   readParentErrorAfterStep,
   subagentStepCursor,
+  swarmMemberStepCursor,
   watchAntigravityBrain,
+  type AgyBrainEvent,
   type AgySubagent,
 } from './brain-watch.js';
 import {
   childStepsToEntries,
   extractReplayTurnAnchors,
+  firstSwarmAnchorToolUseId,
   initialChildSteps,
   latestTranscriptModel,
   replayToHistory,
@@ -108,6 +123,7 @@ import {
   type AntigravityNativeLastUsed,
 } from './last-used.js';
 import { makeAntigravityConnectionManager } from './relaunch.js';
+import { swarmObservationToWire, type AgySwarmObservation } from './swarm.js';
 
 export {
   buildAgyElicitationAcceptContent,
@@ -159,7 +175,7 @@ export interface AntigravityWorkerOptions {
       }) => Effect.Effect<AcpLineTransport, AcpSpawnFailed, Scope.Scope>)
     | undefined;
   readonly listModelsTsv?: (() => Effect.Effect<string, unknown>) | undefined;
-  readonly timing?: TurnTiming | undefined;
+  readonly timing?: Partial<TurnTiming> | undefined;
   readonly readNativeLastUsed?: (() => AntigravityNativeLastUsed) | undefined;
 }
 
@@ -215,7 +231,7 @@ export const antigravityWorkerSource = (
     const env = options.environment ?? process.env;
     const executable = options.executable ?? defaultAcpLaunch.command;
     const brainRoot = options.brainRoot ?? env.HOME ?? homedir();
-    const timing = options.timing ?? defaultTurnTiming;
+    const timing: TurnTiming = { ...defaultTurnTiming, ...options.timing };
 
     const openTransport =
       options.openTransport ??
@@ -230,6 +246,12 @@ export const antigravityWorkerSource = (
     // For Resume, attach stored history up front via a short-lived ACP session/load
     let initialHistory: readonly LiveSdkEntry[] = [];
     let initialSpawns: readonly SpawnRecord[] = [];
+    let initialSwarm: Swarm | null = null;
+    let initialSwarmAnchor: string | null = null;
+    let initialSwarmObservation: AgySwarmObservation | null = null;
+    let initialSwarmMemberCursor: ReadonlyMap<string, number> = new Map();
+    let initialSwarmLastBoardSeq = -1;
+    let initialSwarmChildStepsMap: ReadonlyMap<string, ChildStepsState> = new Map();
     let initialReplayAnchors: readonly ReplayTurnAnchor[] = [];
     let initialSubagentCursor: ReadonlyMap<string, number> = new Map();
     let initialRootStepCursor: number | undefined;
@@ -256,6 +278,12 @@ export const antigravityWorkerSource = (
           const subagents = yield* readAntigravitySubagents(options.sessionId!, {
             home: brainRoot,
           });
+          const swarmAnchor = firstSwarmAnchorToolUseId(loaded.replay);
+          const swarmRead = yield* readAntigravitySwarm(options.sessionId!, {
+            home: brainRoot,
+            anchorToolUseId: swarmAnchor,
+            alive: false,
+          });
           const backgroundTasks = yield* readBackgroundTaskRecords(options.sessionId!, {
             home: brainRoot,
           });
@@ -263,6 +291,7 @@ export const antigravityWorkerSource = (
             rootSessionId: options.sessionId!,
             updates: loaded.replay,
             subagents,
+            ...(swarmRead !== null ? { swarmMembers: swarmRead.membersWithSteps } : {}),
           });
           const subagentCursor = subagentStepCursor(subagents);
           const childStepsMap = new Map<string, ChildStepsState>();
@@ -279,6 +308,21 @@ export const antigravityWorkerSource = (
               subagentModels.set(sub.conversationId, transcriptModel);
             }
           }
+          const swarmChildStepsMap = new Map<string, ChildStepsState>();
+          for (const member of swarmRead?.membersWithSteps ?? []) {
+            const [memberState] = childStepsToEntries(initialChildSteps, member.steps, {
+              conversationId: member.conversationId,
+              parentToolUseId: member.conversationId,
+            });
+            swarmChildStepsMap.set(member.conversationId, memberState);
+          }
+          const swarmMemberCursor = swarmRead
+            ? swarmMemberStepCursor(swarmRead.membersWithSteps)
+            : new Map<string, number>();
+          const swarmLastBoardSeq =
+            swarmRead && swarmRead.observation.messages.length > 0
+              ? swarmRead.observation.messages[swarmRead.observation.messages.length - 1]!.seq
+              : -1;
           const dormant = dormantSubagentCursors(subagents, subagentCursor);
           const loadedConfig = loaded.session.configOptions
             ? extractAgyConfigCapabilities(loaded.session.configOptions)
@@ -305,6 +349,12 @@ export const antigravityWorkerSource = (
             childStepsMap,
             subagentModels,
             dormant,
+            swarm: swarmRead ? swarmObservationToWire(swarmRead.observation) : null,
+            swarmAnchor,
+            swarmObservation: swarmRead?.observation ?? null,
+            swarmMemberCursor,
+            swarmLastBoardSeq,
+            swarmChildStepsMap,
           };
         }),
       ).pipe(
@@ -324,6 +374,12 @@ export const antigravityWorkerSource = (
       initialChildStepsMap = attached.childStepsMap;
       initialSubagentModels = attached.subagentModels;
       initialDormantSubagents = attached.dormant;
+      initialSwarm = attached.swarm;
+      initialSwarmAnchor = attached.swarmAnchor;
+      initialSwarmObservation = attached.swarmObservation;
+      initialSwarmMemberCursor = attached.swarmMemberCursor;
+      initialSwarmLastBoardSeq = attached.swarmLastBoardSeq;
+      initialSwarmChildStepsMap = attached.swarmChildStepsMap;
     }
 
     const idleDrainLock = yield* Semaphore.make(1);
@@ -339,9 +395,17 @@ export const antigravityWorkerSource = (
       null;
     let failOutEvents: ((fault: ToolFault) => Effect.Effect<void>) | null = null;
     let runIdleDrain: (() => Effect.Effect<void>) | null = null;
+    let brainWatcherPaused = false;
+    let bufferedBrainEvents: Array<{
+      readonly sessionId: string;
+      readonly event: AgyBrainEvent;
+    }> = [];
+    let releaseBrainWatcherPause: ((replay: boolean) => Effect.Effect<void>) | null = null;
+    let deferredPostRelaunchPrompt: LiveSdkSourceCommand | null = null;
     let resetAfterRewind:
       | ((nextSessionId: string | null, nextSpawns: readonly SpawnRecord[]) => Effect.Effect<void>)
       | null = null;
+    let currentProcessStartedAtMs = Date.now();
 
     let currentSessionId: string | null = options.sessionId ?? null;
     let supportsFork = false;
@@ -421,6 +485,10 @@ export const antigravityWorkerSource = (
         yield* Deferred.await(deferred);
       });
     let turnBusy = false;
+    let swarmWorking = false;
+    let hasSwarm = initialSwarm !== null;
+    let swarmMemberNames: ReadonlyMap<string, string> =
+      initialSwarmObservation?.memberNameByConversationId ?? new Map();
     const initialMode = parseAntigravityApprovalModeId(
       options.initialSettings?.options?.approvalMode,
     );
@@ -473,7 +541,8 @@ export const antigravityWorkerSource = (
 
     const abortPendingResponders = (): Effect.Effect<void> =>
       Effect.gen(function* () {
-        const snapshot = [...pendingResponders.values()];
+        // Resolve newest-first so queued requests leave without promotion and the active head goes last.
+        const snapshot = [...pendingResponders.values()].reverse();
         pendingResponders.clear();
         for (const pending of snapshot) {
           yield* Deferred.succeed(
@@ -496,7 +565,12 @@ export const antigravityWorkerSource = (
         const requestId = String(request.id);
 
         if (request.method === 'session/request_permission') {
-          const interaction = mapAgyPermissionRequest(requestId, request.params);
+          const interaction = mapAgyPermissionRequest(
+            requestId,
+            request.params,
+            Date.now(),
+            (convId) => swarmMemberNames.get(convId),
+          );
           const deferred = yield* Deferred.make<AcpServerReply>();
           pendingResponders.set(requestId, {
             requestId,
@@ -610,7 +684,9 @@ export const antigravityWorkerSource = (
           };
         }),
       onConnectionAttached: (conn) =>
-        attachConnUpdates !== null ? attachConnUpdates(conn) : Effect.void,
+        Effect.sync(() => {
+          currentProcessStartedAtMs = Date.now();
+        }).pipe(Effect.andThen(attachConnUpdates !== null ? attachConnUpdates(conn) : Effect.void)),
       onFatalDisconnect: (fault) => (failOutEvents !== null ? failOutEvents(fault) : Effect.void),
     });
 
@@ -1075,26 +1151,69 @@ export const antigravityWorkerSource = (
           const outEvents = yield* Queue.unbounded<LiveSdkSourceEvent, ToolFault | Cause.Done>();
           const brainHandle = yield* FiberHandle.make<void, never>();
           const graceHandle = yield* FiberHandle.make<void, never>();
+          const wakeGraceHandle = yield* FiberHandle.make<void, never>();
           const silenceHandle = yield* FiberHandle.make<void, never>();
           const closedHandle = yield* FiberHandle.make<void, never>();
+
+          const deliverBrainEvent = (
+            targetSessionId: string,
+            event: AgyBrainEvent,
+          ): Effect.Effect<void> => {
+            if (currentSessionId !== targetSessionId) return Effect.void;
+            if (event._tag === 'SwarmSnapshot') {
+              hasSwarm = event.observation !== null;
+              swarmMemberNames = event.observation?.memberNameByConversationId ?? new Map();
+            }
+            return Queue.offer(turnInputs, {
+              _tag: 'Brain',
+              sessionId: targetSessionId,
+              event,
+            });
+          };
+
+          releaseBrainWatcherPause = (replay: boolean): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              const pending = bufferedBrainEvents;
+              bufferedBrainEvents = [];
+              brainWatcherPaused = false;
+              if (!replay) return;
+              for (const item of pending) {
+                yield* deliverBrainEvent(item.sessionId, item.event);
+              }
+            });
 
           const startBrainWatcher = (
             targetSessionId: string,
             cursors?: {
               readonly resumeAfter?: ReadonlyMap<string, number> | undefined;
               readonly rootResumeAfter?: number | undefined;
+              readonly swarmResumeAfter?: ReadonlyMap<string, number> | undefined;
+              readonly swarmLastBoardSeq?: number | undefined;
             },
           ): Effect.Effect<void> =>
             FiberHandle.run(
               brainHandle,
               watchAntigravityBrain(targetSessionId, {
                 home: brainRoot,
+                getProcessStartedAtMs: () => currentProcessStartedAtMs,
                 ...(cursors?.resumeAfter !== undefined ? { resumeAfter: cursors.resumeAfter } : {}),
                 ...(cursors?.rootResumeAfter !== undefined
                   ? { rootResumeAfter: cursors.rootResumeAfter }
                   : {}),
+                ...(cursors?.swarmResumeAfter !== undefined
+                  ? { swarmResumeAfter: cursors.swarmResumeAfter }
+                  : {}),
+                ...(cursors?.swarmLastBoardSeq !== undefined
+                  ? { swarmLastBoardSeq: cursors.swarmLastBoardSeq }
+                  : {}),
               }).pipe(
-                Stream.runForEach((event) => Queue.offer(turnInputs, { _tag: 'Brain', event })),
+                Stream.runForEach((event) => {
+                  if (brainWatcherPaused) {
+                    bufferedBrainEvents.push({ sessionId: targetSessionId, event });
+                    return Effect.void;
+                  }
+                  return deliverBrainEvent(targetSessionId, event);
+                }),
                 Effect.catch((err) =>
                   Effect.logWarning('Antigravity brain watcher stopped').pipe(
                     Effect.annotateLogs({ sessionId: targetSessionId, error: String(err) }),
@@ -1332,29 +1451,46 @@ export const antigravityWorkerSource = (
 
           dispatchFollowUpPrompt = dispatchCommand;
 
-          // Serialized, decoupled idle drain: runs deferred Bypass relaunch when idle, then drains queued prompts.
+          // Serialized, decoupled idle drain: runs deferred Bypass relaunch when idle and swarm quiet,
+          // then drains queued prompts whenever chat is idle (never gating prompt queue on swarmWorking).
           const maybeRunDeferredIdleWork = (): Effect.Effect<void> =>
             idleDrainLock.withPermits(1)(
               Effect.gen(function* () {
-                if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) return;
+                if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) {
+                  return;
+                }
 
                 const pendingMode = parseAntigravityApprovalModeId(
                   settings.pendingOptions.approvalMode,
                 );
-                if (pendingMode !== null) {
-                  yield* connManager
+                if (pendingMode !== null && !swarmWorking) {
+                  const relaunchRes = yield* connManager
                     .performBypassRelaunch(pendingMode === 'bypass', pendingMode)
-                    .pipe(
-                      Effect.catch((err) =>
-                        Effect.logWarning('Deferred Antigravity Bypass relaunch failed').pipe(
-                          Effect.annotateLogs({
-                            sessionId: currentSessionId,
-                            target: pendingMode,
-                            reason: err.reason,
-                          }),
-                        ),
-                      ),
+                    .pipe(Effect.result);
+                  if (relaunchRes._tag === 'Failure') {
+                    yield* Effect.logWarning('Deferred Antigravity Bypass relaunch failed').pipe(
+                      Effect.annotateLogs({
+                        sessionId: currentSessionId,
+                        target: pendingMode,
+                        reason: relaunchRes.failure.reason,
+                      }),
                     );
+                    if (deferredPostRelaunchPrompt !== null) {
+                      deferredPostRelaunchPrompt = null;
+                      yield* emitSideEvent({
+                        _tag: 'Notice',
+                        tone: 'warn',
+                        code: 'plan_build_not_started',
+                        text: 'Approved plan build did not start because switching approval mode failed.',
+                        at: Date.now(),
+                      });
+                    }
+                  } else if (deferredPostRelaunchPrompt !== null) {
+                    const buildPrompt = deferredPostRelaunchPrompt;
+                    deferredPostRelaunchPrompt = null;
+                    yield* dispatchCommand(buildPrompt);
+                    return;
+                  }
                 }
 
                 const liveConn = connManager.getConnection();
@@ -1376,10 +1512,12 @@ export const antigravityWorkerSource = (
 
           runIdleDrain = maybeRunDeferredIdleWork;
 
-          // Watch brain/ for subagents and background command events (skipping steps already attached)
+          // Watch brain/ for subagents, swarm and background command events (skipping steps already attached)
           yield* startBrainWatcher(session.sessionId, {
             resumeAfter: initialSubagentCursor,
             rootResumeAfter: initialRootStepCursor,
+            swarmResumeAfter: initialSwarmMemberCursor,
+            swarmLastBoardSeq: initialSwarmLastBoardSeq,
           });
 
           // Pipe incoming commands without ever letting a single command failure kill the pump
@@ -1415,11 +1553,27 @@ export const antigravityWorkerSource = (
             parentSettings: { model: settings.model, effort: settings.effort },
             staleWake,
             settled: options.sessionId !== undefined,
+            swarmAnchorToolUseId: initialSwarmAnchor,
+            initialSwarmObservation,
+            swarmChildSteps: initialSwarmChildStepsMap,
           });
           resetAfterRewind = (nextSessionId, nextSpawns) =>
             Effect.gen(function* () {
               yield* FiberHandle.clear(graceHandle);
+              yield* FiberHandle.clear(wakeGraceHandle);
               yield* FiberHandle.clear(silenceHandle);
+              swarmWorking = false;
+              hasSwarm = false;
+              swarmMemberNames = new Map();
+              deferredPostRelaunchPrompt = null;
+              // Clear any stale `SwarmUpdated` already sitting in `outEvents` from before rewind.
+              yield* Queue.offer(outEvents, { _tag: 'SwarmUpdated', swarm: null });
+              if (releaseBrainWatcherPause !== null) {
+                yield* releaseBrainWatcherPause(false);
+              } else {
+                bufferedBrainEvents = [];
+                brainWatcherPaused = false;
+              }
               if (nextSessionId === null) {
                 trackerState = initialTurnState({
                   rootSessionId: '',
@@ -1574,6 +1728,21 @@ export const antigravityWorkerSource = (
                 );
               case 'CancelSilence':
                 return FiberHandle.clear(silenceHandle);
+              case 'StartWakeGrace':
+                return FiberHandle.run(
+                  wakeGraceHandle,
+                  Effect.sleep(`${cmd.delayMs} millis`).pipe(
+                    Effect.andThen(
+                      Queue.offer(turnInputs, {
+                        _tag: 'WakeGraceElapsed',
+                        wakeGrace: cmd.wakeGrace,
+                      }),
+                    ),
+                    Effect.asVoid,
+                  ),
+                );
+              case 'CancelWakeGrace':
+                return FiberHandle.clear(wakeGraceHandle);
             }
           };
 
@@ -1598,7 +1767,9 @@ export const antigravityWorkerSource = (
                     output._tag === 'StartGrace' ||
                     output._tag === 'CancelGrace' ||
                     output._tag === 'StartSilence' ||
-                    output._tag === 'CancelSilence'
+                    output._tag === 'CancelSilence' ||
+                    output._tag === 'StartWakeGrace' ||
+                    output._tag === 'CancelWakeGrace'
                   ) {
                     yield* runCommand(output);
                     continue;
@@ -1640,6 +1811,15 @@ export const antigravityWorkerSource = (
                   }
 
                   yield* Queue.offer(outEvents, output);
+
+                  if (output._tag === 'SwarmUpdated') {
+                    const wasWorking = swarmWorking;
+                    hasSwarm = output.swarm !== null;
+                    swarmWorking = output.swarm?.working ?? false;
+                    if (wasWorking && !swarmWorking) {
+                      yield* maybeRunDeferredIdleWork();
+                    }
+                  }
 
                   if (output._tag === 'Settled') {
                     turnBusy = false;
@@ -1784,7 +1964,43 @@ export const antigravityWorkerSource = (
                 reason: `InvalidInteractionResponse: Unknown build mode '${response.buildMode}'.`,
               });
             }
-            if (buildMode === 'bypass' && !bypassNow) {
+            const needsRelaunch =
+              (buildMode === 'bypass' && !bypassNow) || (buildMode !== 'bypass' && bypassNow);
+            let deferBuildUntilRelaunch = false;
+            if (needsRelaunch && swarmWorking) {
+              // Hold the Bypass relaunch until the working swarm goes quiet so we don't kill running agents.
+              // When leaving Bypass, also defer the build prompt until the non-Bypass relaunch completes so
+              // the build never runs without permission prompts.
+              if (buildMode !== 'bypass' && bypassNow) {
+                deferBuildUntilRelaunch = true;
+              }
+              if (activeConn && currentSessionId) {
+                const fallbackMode =
+                  !bypassNow && heldApprovalMode && heldApprovalMode !== 'bypass'
+                    ? antigravityNativeMode(heldApprovalMode)
+                    : 'default';
+                const nextOpts = yield* activeConn
+                  .setConfigOption({
+                    sessionId: currentSessionId,
+                    configId: 'mode',
+                    value: fallbackMode,
+                  })
+                  .pipe(
+                    Effect.mapError(() => new ToolFault({ reason: 'AntigravitySetModeFailed' })),
+                  );
+                if (nextOpts.length > 0) {
+                  yield* refreshCapabilitiesFromConfigOptions(nextOpts);
+                }
+              }
+              settings = {
+                ...settings,
+                options: { ...settings.options, approvalMode: buildMode },
+                pendingOptions: { ...settings.pendingOptions, approvalMode: buildMode },
+                plan: false,
+                pendingPlan: null,
+              };
+              yield* emitSideEvent({ _tag: 'SettingsChanged', settings });
+            } else if (buildMode === 'bypass' && !bypassNow) {
               yield* connManager.performBypassRelaunch(true, 'bypass', { exitPlan: true });
             } else if (buildMode === 'bypass' && bypassNow) {
               if (activeConn && currentSessionId) {
@@ -1862,14 +2078,17 @@ export const antigravityWorkerSource = (
               kind: 'plan',
               outcome: 'approved',
             });
-            if (dispatchFollowUpPrompt) {
-              yield* dispatchFollowUpPrompt({
-                id: `plan-build-${Date.now()}`,
-                prompt: 'Proceed with implementing the approved plan.',
-                modifiers: [],
-                attachments: [],
-                delivery: 'send',
-              });
+            const buildPrompt: LiveSdkSourceCommand = {
+              id: `plan-build-${Date.now()}`,
+              prompt: 'Proceed with implementing the approved plan.',
+              modifiers: [],
+              attachments: [],
+              delivery: 'send',
+            };
+            if (deferBuildUntilRelaunch) {
+              deferredPostRelaunchPrompt = buildPrompt;
+            } else if (dispatchFollowUpPrompt) {
+              yield* dispatchFollowUpPrompt(buildPrompt);
             }
             if (runIdleDrain) yield* runIdleDrain();
           } else {
@@ -1931,20 +2150,24 @@ export const antigravityWorkerSource = (
         }
       });
 
+    const cancelRootSession = Effect.gen(function* () {
+      yield* abortPendingResponders();
+      const activeConn = connManager.getConnection();
+      if (!activeConn || !currentSessionId) return;
+      yield* activeConn.cancel(currentSessionId);
+    });
+
     return {
       initialSessionId: options.sessionId ?? null,
       initialHistory,
       initialSpawns,
+      initialSwarm,
       handshake,
       skillRefresh: 'push',
       discoverSkills,
       connect,
-      interrupt: Effect.gen(function* () {
-        yield* abortPendingResponders();
-        const activeConn = connManager.getConnection();
-        if (!activeConn || !currentSessionId) return;
-        yield* activeConn.cancel(currentSessionId);
-      }),
+      interrupt: cancelRootSession,
+      stopSwarm: cancelRootSession,
       respondToPrompt,
       cancelActivePrompt,
       setModel: (modelId) =>
@@ -1988,7 +2211,7 @@ export const antigravityWorkerSource = (
           const needsRelaunch =
             (modeId === 'bypass' && !bypassNow) || (modeId !== 'bypass' && bypassNow);
           if (needsRelaunch) {
-            if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) {
+            if (turnBusy || swarmWorking || pendingResponders.size > 0 || pendingPlan !== null) {
               settings = {
                 ...settings,
                 options: { ...settings.options, approvalMode: modeId },
@@ -2028,6 +2251,15 @@ export const antigravityWorkerSource = (
             effectiveOptions: { ...settings.effectiveOptions, approvalMode: modeId },
             pendingOptions: restPending,
           };
+          // If the user switched back to Bypass while a leave-Bypass plan build was held,
+          // release the held build once in the Bypass mode they just explicitly chose.
+          if (modeId === 'bypass' && deferredPostRelaunchPrompt !== null) {
+            const buildPrompt = deferredPostRelaunchPrompt;
+            deferredPostRelaunchPrompt = null;
+            if (dispatchFollowUpPrompt) {
+              yield* dispatchFollowUpPrompt(buildPrompt);
+            }
+          }
           return { settings, capabilities };
         }),
       setPlan: (on) =>
@@ -2063,7 +2295,7 @@ export const antigravityWorkerSource = (
               diagnostic: 'Antigravity ACP server does not advertise session/fork.',
             });
           }
-          if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) {
+          if (turnBusy || swarmWorking || pendingResponders.size > 0 || pendingPlan !== null) {
             return yield* new RewindRefusedError({
               reason: 'busy',
               diagnostic: 'Antigravity session is busy.',
@@ -2101,7 +2333,7 @@ export const antigravityWorkerSource = (
               diagnostic: 'Antigravity session/fork only rewinds conversation history.',
             });
           }
-          if (turnBusy || pendingResponders.size > 0 || pendingPlan !== null) {
+          if (turnBusy || swarmWorking || pendingResponders.size > 0 || pendingPlan !== null) {
             return yield* new RewindRefusedError({
               reason: 'busy',
               diagnostic: 'Antigravity session is busy.',
@@ -2116,6 +2348,28 @@ export const antigravityWorkerSource = (
           }
 
           if (targetIndex === 0) {
+            // Pause & buffer the old watcher BEFORE cancelling; always release on failure/interruption.
+            brainWatcherPaused = true;
+            yield* Effect.gen(function* () {
+              if (hasSwarm) {
+                const prevConn = connManager.getConnection();
+                const prevId = currentSessionId;
+                if (prevConn && prevId) {
+                  yield* prevConn.cancel(prevId).pipe(Effect.ignore);
+                }
+              }
+            }).pipe(
+              Effect.onExit((exit) =>
+                Exit.isSuccess(exit)
+                  ? Effect.void
+                  : releaseBrainWatcherPause !== null
+                    ? releaseBrainWatcherPause(true)
+                    : Effect.sync(() => {
+                        bufferedBrainEvents = [];
+                        brainWatcherPaused = false;
+                      }),
+              ),
+            );
             currentSessionId = null;
             connManager.setOpenedSession(null);
             queuedCommands.length = 0;
@@ -2127,11 +2381,15 @@ export const antigravityWorkerSource = (
             trackedSpawns = [];
             if (resetAfterRewind !== null) {
               yield* resetAfterRewind(null, []);
+            } else {
+              bufferedBrainEvents = [];
+              brainWatcherPaused = false;
             }
             return {
               sessionId: null,
               history: [],
               spawns: [],
+              swarm: null,
               filesReverted: 0,
             };
           }
@@ -2153,29 +2411,45 @@ export const antigravityWorkerSource = (
             });
           }
 
-          const forked = yield* activeConn
-            .forkSession({
-              sessionId: currentSessionId,
+          const oldSessionId = currentSessionId;
+          // Pause & buffer watcher events before cancelling; replay them on refusal OR interruption.
+          brainWatcherPaused = true;
+          const forked = yield* Effect.gen(function* () {
+            if (hasSwarm) {
+              yield* activeConn.cancel(oldSessionId).pipe(Effect.ignore);
+            }
+            return yield* activeConn.forkSession({
+              sessionId: oldSessionId,
               cwd: resolvedCwd,
-              messageId: prevAnchor.lastAgentMessageId,
-            })
-            .pipe(
-              Effect.mapError((error): RewindRefusedError | ToolFault => {
-                if (error instanceof AcpSessionNotFound) {
-                  return new RewindRefusedError({
-                    reason: 'invalid_target',
-                    diagnostic: `Antigravity session ${currentSessionId} was not found.`,
-                  });
-                }
-                if (error instanceof AcpRpcFailure) {
-                  return new RewindRefusedError({
-                    reason: error.code === -32602 ? 'invalid_target' : 'provider_failed',
-                    diagnostic: `Antigravity session/fork rejected (code ${error.code}).`,
-                  });
-                }
-                return new ToolFault({ reason: 'AntigravityRewindOutcomeUnknown' });
-              }),
-            );
+              messageId: prevAnchor.lastAgentMessageId!,
+            });
+          }).pipe(
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit)
+                ? Effect.void
+                : releaseBrainWatcherPause !== null
+                  ? releaseBrainWatcherPause(true)
+                  : Effect.sync(() => {
+                      bufferedBrainEvents = [];
+                      brainWatcherPaused = false;
+                    }),
+            ),
+            Effect.mapError((error): RewindRefusedError | ToolFault => {
+              if (error instanceof AcpSessionNotFound) {
+                return new RewindRefusedError({
+                  reason: 'invalid_target',
+                  diagnostic: `Antigravity session ${currentSessionId} was not found.`,
+                });
+              }
+              if (error instanceof AcpRpcFailure) {
+                return new RewindRefusedError({
+                  reason: error.code === -32602 ? 'invalid_target' : 'provider_failed',
+                  diagnostic: `Antigravity session/fork rejected (code ${error.code}).`,
+                });
+              }
+              return new ToolFault({ reason: 'AntigravityRewindOutcomeUnknown' });
+            }),
+          );
 
           const targetAnchor = turnAnchors[targetIndex]!;
           const desiredSettings = settings;
@@ -2210,6 +2484,7 @@ export const antigravityWorkerSource = (
             sessionId: forked.sessionId,
             history: [...nextHistory],
             spawns: [...nextSpawns],
+            swarm: null,
             filesReverted: 0,
           };
         }),

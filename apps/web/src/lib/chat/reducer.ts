@@ -27,6 +27,7 @@ import type {
   SessionContextUsageWire,
   SessionSettingsWire,
   SpawnRecordWire,
+  SwarmWire,
   ToolCategoryWire,
   TranscriptMarkerWire,
 } from '@isagi/shared/contracts';
@@ -77,6 +78,8 @@ export interface ChatSession {
   readonly context: SessionContextUsageWire | null;
   readonly spawns: readonly SpawnRecordWire[];
   readonly activeInteraction: PendingInteractionWire | null;
+  readonly waitingInteractions: number;
+  readonly swarm: SwarmWire | null;
   readonly lastOutcome: LiveSdkTurnOutcomeWire | null;
   readonly usageLimitResetsAt: number | null;
   readonly sessionCostUsd: number | null;
@@ -209,6 +212,8 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     context: snapshot.context,
     spawns: snapshot.spawns,
     activeInteraction: snapshot.activeInteraction,
+    waitingInteractions: snapshot.waitingInteractions ?? 0,
+    swarm: snapshot.swarm ?? null,
     lastOutcome: snapshot.lastOutcome,
     usageLimitResetsAt: snapshot.usageLimitResetsAt,
     sessionCostUsd: snapshot.sessionCostUsd,
@@ -292,9 +297,13 @@ function foldEntry(state: ChatState, session: ChatSession, entry: LiveSdkEntryWi
     }
   }
   const turnEnd = entry._tag === 'turnEnd' && main;
+  const isSwarmMemberEntry =
+    entry.parentToolUseId !== null &&
+    session.swarm !== null &&
+    session.swarm.members.some((member) => member.conversationId === entry.parentToolUseId);
   const nextSession: ChatSession = {
     ...session,
-    busy: true,
+    busy: isSwarmMemberEntry ? session.busy : true,
     thinkingStartedAt,
     threadThinkingStartedAt,
     lastOutcome: turnEnd ? entry.outcome : session.lastOutcome,
@@ -481,6 +490,25 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         outcome: event.outcome,
         summary: event.summary ?? null,
       }));
+    }
+    case 'InteractionQueueChanged':
+      return withSession({ waitingInteractions: event.waiting });
+    case 'SwarmUpdated':
+      return withSession({
+        swarm:
+          event.swarm === null ? null : { ...event.swarm, messages: session.swarm?.messages ?? [] },
+      });
+    case 'SwarmMessages': {
+      if (session.swarm === null || event.messages.length === 0) return state;
+      const seen = new Set(session.swarm.messages.map((message) => message.seq));
+      const added = event.messages.filter((message) => !seen.has(message.seq));
+      if (added.length === 0) return state;
+      return withSession({
+        swarm: {
+          ...session.swarm,
+          messages: [...session.swarm.messages, ...added],
+        },
+      });
     }
     case 'ContextUpdated':
       return withSession({

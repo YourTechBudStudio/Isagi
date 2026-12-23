@@ -83,6 +83,7 @@ function makeTestSource(input: {
     setPlan: () => Effect.void,
     messageSubagent: () => Effect.void,
     stopSpawn: () => Effect.void,
+    stopSwarm: Effect.void,
     readWorkflowAgentTranscript: () => Effect.succeed([]),
     ...(input.onRewind
       ? {

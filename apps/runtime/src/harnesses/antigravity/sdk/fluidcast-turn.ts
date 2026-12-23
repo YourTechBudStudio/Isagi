@@ -24,6 +24,7 @@ import {
   type LiveSdkEvent,
   type LiveSdkTurnOutcome,
   type SpawnRecord,
+  type SwarmSummary,
 } from '../../drivers/sdk/index.js';
 import { splitAgyModelEffort } from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
@@ -41,6 +42,7 @@ import {
   isCommandCall,
   isStepsCall,
   isSubagentSpawnCall,
+  isSwarmToolCall,
   isTerminalStatus,
   latestTranscriptModel,
   matchBackgroundTaskCall,
@@ -59,9 +61,12 @@ import {
   type ChildStepsState,
   type ParentModelSettings,
 } from './fluidcast-transcript.js';
+import type { AgySwarmObservation } from './swarm.js';
 
 /** How long the tracker waits after background work or a wake reply ends before it settles. */
 export const graceMs = 1000;
+/** How long a swarm coordinator wake with no new transcript step waits before closing. */
+export const defaultWakeGraceMs = 2000;
 /** Extra reads of the root transcript for a hidden upstream error, when a turn ended without any output. */
 export const upstreamRetries = 3;
 export const upstreamRetryMs = 250;
@@ -73,7 +78,11 @@ export type TurnInput =
   /** A prompt is about to be written; `parentStep` is the root transcript's highest step index now. */
   | { readonly _tag: 'PromptSent'; readonly id: string; readonly parentStep: number }
   | { readonly _tag: 'PromptAnswered'; readonly stopReason: string | null }
-  | { readonly _tag: 'Brain'; readonly event: AgyBrainEvent }
+  | {
+      readonly _tag: 'Brain';
+      readonly event: AgyBrainEvent;
+      readonly sessionId?: string | undefined;
+    }
   | {
       readonly _tag: 'UpstreamChecked';
       readonly check: number;
@@ -90,7 +99,8 @@ export type TurnInput =
       readonly wakePending: boolean;
       readonly unfinishedSubagents: readonly string[];
     }
-  | { readonly _tag: 'SilenceElapsed'; readonly silence: number };
+  | { readonly _tag: 'SilenceElapsed'; readonly silence: number }
+  | { readonly _tag: 'WakeGraceElapsed'; readonly wakeGrace: number };
 
 export type TurnCommand =
   /** Read the root transcript's unrecovered upstream error after `afterStep`, `delayMs` from now. */
@@ -105,7 +115,9 @@ export type TurnCommand =
   | { readonly _tag: 'StartGrace'; readonly grace: number; readonly delayMs: number }
   | { readonly _tag: 'CancelGrace' }
   | { readonly _tag: 'StartSilence'; readonly silence: number; readonly delayMs: number }
-  | { readonly _tag: 'CancelSilence' };
+  | { readonly _tag: 'CancelSilence' }
+  | { readonly _tag: 'StartWakeGrace'; readonly wakeGrace: number; readonly delayMs: number }
+  | { readonly _tag: 'CancelWakeGrace' };
 
 export type TurnOutput = LiveSdkEvent | TurnCommand;
 
@@ -119,12 +131,14 @@ interface PendingCheck {
 /** The tracker's delays; tests shorten them. */
 export interface TurnTiming {
   readonly graceMs: number;
+  readonly wakeGraceMs: number;
   readonly upstreamRetryMs: number;
   readonly commandSilenceMs: number;
 }
 
 export const defaultTurnTiming: TurnTiming = {
   graceMs,
+  wakeGraceMs: defaultWakeGraceMs,
   upstreamRetryMs,
   commandSilenceMs: defaultCommandSilenceMs,
 };
@@ -190,6 +204,23 @@ export interface TurnState {
   /** The running command-silence timer's ID, or 0; `lastSilence` is the last one issued. */
   readonly activeSilence: number;
   readonly lastSilence: number;
+  /** Bounded grace timer for a swarm coordinator wake that produced no newer transcript step. */
+  readonly activeWakeGrace: number;
+  readonly lastWakeGrace: number;
+  /** First `swarm` tool call ID on the main chat (anchor for the chat row), or null. */
+  readonly swarmAnchorToolUseId: string | null;
+  /** Known swarm member conversation IDs (including coordinator). */
+  readonly swarmMemberIds: ReadonlySet<string>;
+  /** Latest swarm observation from `brain/`, or null when no swarm exists. */
+  readonly swarmObservation: AgySwarmObservation | null;
+  /** JSON signature of the last published `SwarmUpdated` summary, to suppress no-op updates. */
+  readonly publishedSwarmSignature: string | null;
+  /** Highest coordinator transcript step index already accounted for as a completed turn. */
+  readonly lastCoordinatorEndStep: number;
+  /** Epoch ms when the current coordinator `wakeReply` started, or null. */
+  readonly wakeReplyStartedAtMs: number | null;
+  /** Per-swarm-member pending tool-call state for `childStepsToEntries`. */
+  readonly swarmChildSteps: ReadonlyMap<string, ChildStepsState>;
 }
 
 export const initialTurnState = (input: {
@@ -211,6 +242,12 @@ export const initialTurnState = (input: {
   readonly staleWake?: boolean | undefined;
   /** Resumed sessions start settled so any late subagent entry settles cleanly instead of sticking busy. */
   readonly settled?: boolean | undefined;
+  /** Anchor `swarm` call ID restored on attach, if any. */
+  readonly swarmAnchorToolUseId?: string | null | undefined;
+  /** Swarm observation restored on attach, if any. */
+  readonly initialSwarmObservation?: AgySwarmObservation | null | undefined;
+  /** Per-swarm-member pending tool-call state folded from attached history. */
+  readonly swarmChildSteps?: ReadonlyMap<string, ChildStepsState> | undefined;
 }): TurnState => ({
   rootSessionId: input.rootSessionId,
   timing: { ...defaultTurnTiming, ...input.timing },
@@ -250,6 +287,19 @@ export const initialTurnState = (input: {
   lastGrace: 0,
   activeSilence: 0,
   lastSilence: 0,
+  activeWakeGrace: 0,
+  lastWakeGrace: 0,
+  swarmAnchorToolUseId: input.swarmAnchorToolUseId ?? null,
+  swarmMemberIds: input.initialSwarmObservation?.memberConversationIds ?? new Set(),
+  swarmObservation: input.initialSwarmObservation ?? null,
+  publishedSwarmSignature: input.initialSwarmObservation
+    ? JSON.stringify(input.initialSwarmObservation.summary)
+    : null,
+  lastCoordinatorEndStep: input.initialSwarmObservation?.coordinatorTurnEnded
+    ? input.initialSwarmObservation.coordinatorLatestStepIndex
+    : -1,
+  wakeReplyStartedAtMs: null,
+  swarmChildSteps: input.swarmChildSteps ?? new Map(),
 });
 
 /** A non-daemon command or a schedule: agy backgrounds these and wakes the agent when they finish. */
@@ -272,13 +322,15 @@ class Step {
     this.state = { ...this.state, ...patch };
   }
 
-  emit(entry: LiveSdkEntry) {
+  emit(entry: LiveSdkEntry, options?: { readonly countForSettle?: boolean }) {
     if (entry.parentToolUseId === null && entry._tag !== 'text') this.flush();
     const last = this.state.lastTag.get(entry.parentToolUseId);
     if (entry._tag === 'thinking' && last === 'thinking') return;
     this.set({ lastTag: new Map(this.state.lastTag).set(entry.parentToolUseId, entry._tag) });
     this.outputs.push({ _tag: 'Entry', entry });
-    this.entries++;
+    if (options?.countForSettle !== false) {
+      this.entries++;
+    }
   }
 
   flush() {
@@ -298,6 +350,18 @@ class Step {
     const grace = this.state.lastGrace + 1;
     this.set({ activeGrace: grace, lastGrace: grace });
     this.outputs.push({ _tag: 'StartGrace', grace, delayMs });
+  }
+
+  cancelWakeGrace() {
+    if (this.state.activeWakeGrace === 0) return;
+    this.set({ activeWakeGrace: 0 });
+    this.outputs.push({ _tag: 'CancelWakeGrace' });
+  }
+
+  startWakeGrace(delayMs: number) {
+    const wakeGrace = this.state.lastWakeGrace + 1;
+    this.set({ activeWakeGrace: wakeGrace, lastWakeGrace: wakeGrace });
+    this.outputs.push({ _tag: 'StartWakeGrace', wakeGrace, delayMs });
   }
 
   /** Recounts the subagents that hold the worker from the unfinished and dormant sets. */
@@ -432,35 +496,86 @@ const promoteOpenBackgroundCalls = (s: Step, nowMs: number) => {
   s.reportBackground();
 };
 
+const isSwarmWorkerCallId = (state: TurnState, toolCallId: string): boolean => {
+  const colonIdx = toolCallId.indexOf(':');
+  if (colonIdx <= 0) return false;
+  const prefix = toolCallId.slice(0, colonIdx);
+  return prefix !== state.rootSessionId && state.swarmMemberIds.has(prefix);
+};
+
+const publishSwarmSummary = (s: Step, observation: AgySwarmObservation | null): void => {
+  if (observation === null) {
+    if (s.state.publishedSwarmSignature !== null) {
+      s.set({ publishedSwarmSignature: null });
+      s.outputs.push({ _tag: 'SwarmUpdated', swarm: null });
+    }
+    return;
+  }
+  const coordinatorTurnOpen = s.state.inFlight > 0 || s.state.wakeReply;
+  const summary: SwarmSummary = {
+    ...observation.summary,
+    anchorToolUseId: s.state.swarmAnchorToolUseId,
+    status: coordinatorTurnOpen ? 'live' : observation.summary.status,
+  };
+  const signature = JSON.stringify(summary);
+  if (signature !== s.state.publishedSwarmSignature) {
+    s.set({ publishedSwarmSignature: signature });
+    s.outputs.push({ _tag: 'SwarmUpdated', swarm: summary });
+  }
+};
+
 const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
   const idle = s.state.inFlight === 0 && s.state.pendingCheck === null;
   const startsReply = () => {
     if (!idle || s.state.wakeReply) return;
     // agy replies on its own (a finished background command, timer or subagent woke it).
-    s.set({ wakeReply: true, settled: false, mainOutput: false });
+    s.set({ wakeReply: true, wakeReplyStartedAtMs: nowMs, settled: false, mainOutput: false });
     s.cancelGrace();
+    if (s.state.swarmObservation !== null) {
+      publishSwarmSummary(s, s.state.swarmObservation);
+    }
+  };
+  const armWakeGrace = () => {
+    if (
+      s.state.wakeReply &&
+      s.state.inFlight === 0 &&
+      s.state.swarmObservation !== null &&
+      s.state.swarmObservation.coordinatorState === 'waiting'
+    ) {
+      s.startWakeGrace(s.state.timing.wakeGraceMs);
+    }
   };
   switch (update.kind) {
     case 'agent_message_chunk':
       if (update.text === null || update.text === '') return;
       promoteOpenBackgroundCalls(s, nowMs);
       startsReply();
+      armWakeGrace();
       s.outputs.push({ _tag: 'TextDelta', parentToolUseId: null, delta: update.text });
       s.set({ text: s.state.text + update.text, mainOutput: true });
       return;
     case 'agent_thought_chunk':
       promoteOpenBackgroundCalls(s, nowMs);
       startsReply();
+      armWakeGrace();
       s.emit(thinkingMarker(null));
       return;
     case 'tool_call':
     case 'tool_call_update': {
       const id = update.toolCall.toolCallId;
+      if (isSwarmWorkerCallId(s.state, id)) return;
       if (s.state.done.has(id)) return;
       const call = mergeToolCall(s.state.calls.get(id), update.toolCall);
       s.set({ calls: new Map(s.state.calls).set(id, call) });
+      if (s.state.swarmAnchorToolUseId === null && isSwarmToolCall(call)) {
+        s.set({ swarmAnchorToolUseId: id });
+        if (s.state.swarmObservation !== null) {
+          publishSwarmSummary(s, s.state.swarmObservation);
+        }
+      }
       const known = s.state.shown.has(id);
       if (!known) startsReply();
+      armWakeGrace();
       if (isStepsCall(call)) {
         const status = stepsStatus(call, null);
         if (status === null) return;
@@ -599,7 +714,13 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
           cacheHitRate: null,
         });
       }
-      if (s.state.wakeReply && s.state.inFlight === 0) endWakeReply(s);
+      if (s.state.wakeReply && s.state.inFlight === 0) {
+        if (s.state.swarmObservation === null) {
+          endWakeReply(s);
+        } else {
+          armWakeGrace();
+        }
+      }
       return;
     case 'user_message_chunk':
       // agy may echo a prompt; Fluidcast records what it sends itself.
@@ -612,12 +733,17 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
 
 /** A reply agy started on its own ended: its `turnEnd` waits for one read of the root transcript. */
 const endWakeReply = (s: Step) => {
+  s.cancelWakeGrace();
   const check = s.state.lastCheck + 1;
   s.set({
     wakeReply: false,
+    wakeReplyStartedAtMs: null,
     lastCheck: check,
     pendingCheck: { check, reason: 'wake', retry: false },
   });
+  if (s.state.swarmObservation !== null) {
+    publishSwarmSummary(s, s.state.swarmObservation);
+  }
   s.outputs.push({
     _tag: 'CheckUpstream',
     check,
@@ -639,10 +765,15 @@ const promptSent = (s: Step, id: string, parentStep: number) => {
     // A newer prompt supersedes any result or reply still being finished.
     pendingCheck: null,
     wakeReply: false,
+    wakeReplyStartedAtMs: null,
     resultSeen: false,
     settled: false,
   });
+  if (s.state.swarmObservation !== null) {
+    publishSwarmSummary(s, s.state.swarmObservation);
+  }
   s.cancelGrace();
+  s.cancelWakeGrace();
   s.outputs.push({ _tag: 'Consumed', ids: [id] });
 };
 
@@ -653,6 +784,9 @@ const promptAnswered = (s: Step, stopReason: string | null, nowMs: number) => {
   s.flush();
   // Superseded: a newer prompt steers the turn and its answer ends it.
   if (inFlight > 0) return;
+  if (s.state.swarmObservation !== null) {
+    publishSwarmSummary(s, s.state.swarmObservation);
+  }
   // Calls still open now are dropped, except commands and schedules agy carries on in the background.
   promoteOpenBackgroundCalls(s, nowMs);
   if (s.state.open.size > 0) {
@@ -1010,6 +1144,74 @@ const silence = (s: Step, activity: boolean) => {
   s.outputs.push({ _tag: 'StartSilence', silence: next, delayMs: s.state.timing.commandSilenceMs });
 };
 
+const swarmSnapshotChanged = (s: Step, observation: AgySwarmObservation | null) => {
+  if (observation === null) {
+    s.set({
+      swarmObservation: null,
+      swarmMemberIds: new Set(),
+    });
+    publishSwarmSummary(s, null);
+    return;
+  }
+  s.set({
+    swarmObservation: observation,
+    swarmMemberIds: observation.memberConversationIds,
+  });
+  publishSwarmSummary(s, observation);
+
+  if (!s.state.wakeReply) {
+    if (
+      observation.coordinatorTurnEnded &&
+      observation.coordinatorLatestStepIndex > s.state.lastCoordinatorEndStep
+    ) {
+      s.set({ lastCoordinatorEndStep: observation.coordinatorLatestStepIndex });
+    }
+    return;
+  }
+
+  if (s.state.inFlight === 0) {
+    if (observation.coordinatorState === 'working') {
+      s.cancelWakeGrace();
+      return;
+    }
+    const sawNewStep = observation.coordinatorLatestStepIndex > s.state.lastCoordinatorEndStep;
+    const cancelledDuringWake =
+      observation.latestForceCancelMs !== null &&
+      s.state.wakeReplyStartedAtMs !== null &&
+      observation.latestForceCancelMs >= s.state.wakeReplyStartedAtMs;
+    if (sawNewStep || cancelledDuringWake) {
+      s.set({
+        lastCoordinatorEndStep: Math.max(
+          s.state.lastCoordinatorEndStep,
+          observation.coordinatorLatestStepIndex,
+        ),
+      });
+      endWakeReply(s);
+    } else if (s.state.activeWakeGrace === 0) {
+      s.startWakeGrace(s.state.timing.wakeGraceMs);
+    }
+  }
+};
+
+const swarmMemberSteps = (
+  s: Step,
+  event: Extract<AgyBrainEvent, { _tag: 'SwarmMemberSteps' }>,
+  nowMs: number,
+) => {
+  const known = event.rebased ? undefined : s.state.swarmChildSteps.get(event.conversationId);
+  const [next, entries] = childStepsToEntries(
+    known ?? initialChildSteps,
+    event.steps,
+    {
+      conversationId: event.conversationId,
+      parentToolUseId: event.conversationId,
+    },
+    nowMs,
+  );
+  s.set({ swarmChildSteps: new Map(s.state.swarmChildSteps).set(event.conversationId, next) });
+  for (const entry of entries) s.emit(entry, { countForSettle: false });
+};
+
 /**
  * One input: the next state and its outputs, in order. Entries first within each change; `Settled` only from a
  * grace that elapsed with nothing pending.
@@ -1037,6 +1239,9 @@ export function step(
       upstreamChecked(s, input);
       break;
     case 'Brain':
+      if (input.sessionId !== undefined && input.sessionId !== s.state.rootSessionId) {
+        break;
+      }
       activity = true;
       if (input.event._tag === 'Subagents') {
         subagentsChanged(s, input.event.subagents, nowMs);
@@ -1046,14 +1251,35 @@ export function step(
         backgroundTasksCompleted(s, input.event.tasks, nowMs);
       } else if (input.event._tag === 'BackgroundTasksStopped') {
         backgroundTasksStopped(s, nowMs);
+      } else if (input.event._tag === 'SwarmSnapshot') {
+        swarmSnapshotChanged(s, input.event.observation);
+      } else if (input.event._tag === 'SwarmMessages') {
+        if (input.event.messages.length > 0) {
+          s.outputs.push({ _tag: 'SwarmMessages', messages: input.event.messages });
+        }
+      } else if (input.event._tag === 'SwarmMemberSteps') {
+        swarmMemberSteps(s, input.event, nowMs);
       } else {
         subagentSteps(s, input.event, nowMs);
+      }
+      break;
+    case 'WakeGraceElapsed':
+      if (input.wakeGrace === 0 || input.wakeGrace !== s.state.activeWakeGrace) break;
+      s.set({ activeWakeGrace: 0 });
+      if (
+        s.state.wakeReply &&
+        s.state.inFlight === 0 &&
+        s.state.swarmObservation?.coordinatorState === 'waiting'
+      ) {
+        endWakeReply(s);
       }
       break;
     case 'GraceElapsed':
       if (input.grace === 0 || input.grace !== s.state.activeGrace) break;
       s.set({ activeGrace: 0 });
-      const unseen = input.unfinishedSubagents.filter((id) => !s.state.unfinishedSubagents.has(id));
+      const unseen = input.unfinishedSubagents.filter(
+        (id) => !s.state.unfinishedSubagents.has(id) && !s.state.swarmMemberIds.has(id),
+      );
       if (unseen.length > 0) {
         // Subagents the watcher has not reported yet: they hold the worker until it reports them finished.
         s.set({ unfinishedSubagents: new Set([...s.state.unfinishedSubagents, ...unseen]) });

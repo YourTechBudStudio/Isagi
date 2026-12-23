@@ -506,3 +506,52 @@ test('CompactionState updates busy and compactingStartedAt, and Settled clears b
   assert.equal(s3.session?.busy, false);
   assert.equal(s3.session?.compactingStartedAt, null);
 });
+
+test('SwarmUpdated, SwarmMessages deduplication, InteractionQueueChanged, and non-busy swarm member entries match Snapshot', () => {
+  const memberConv = '00000000-0000-4000-8000-000000000002';
+  const summary = {
+    title: 'Swarm',
+    anchorToolUseId: 'call-swarm-1',
+    status: 'live' as const,
+    working: true,
+    startedAt: 1000,
+    members: [
+      {
+        name: 'worker-1',
+        conversationId: memberConv,
+        role: 'agent' as const,
+        job: 'Check tests',
+        model: 'gemini-pro',
+        state: 'working' as const,
+        startedAt: 1000,
+      },
+    ],
+  };
+  const msg1 = { seq: 1, author: 'coordinator', text: '@worker-1 go', at: 1000 };
+  const msg2 = { seq: 2, author: 'worker-1', text: 'done', at: 2000 };
+
+  const folded = fold(
+    snapshot(),
+    { _tag: 'SwarmUpdated', swarm: summary },
+    { _tag: 'SwarmMessages', messages: [msg1] },
+    { _tag: 'SwarmMessages', messages: [msg1, msg2] },
+    { _tag: 'InteractionQueueChanged', waiting: 2 },
+    {
+      _tag: 'Entry',
+      entry: { _tag: 'text', parentToolUseId: memberConv, text: 'Worker step' },
+    },
+  );
+  assert.equal(folded.session?.busy, false);
+  assert.equal(folded.session?.waitingInteractions, 2);
+  assert.deepEqual(folded.session?.swarm, { ...summary, messages: [msg1, msg2] });
+
+  const fromSnap = fold(
+    snapshot({
+      waitingInteractions: 2,
+      swarm: { ...summary, messages: [msg1, msg2] },
+      history: [{ _tag: 'text', parentToolUseId: memberConv, text: 'Worker step' }],
+    }),
+  );
+  assert.deepEqual(folded.session?.swarm, fromSnap.session?.swarm);
+  assert.equal(folded.session?.waitingInteractions, fromSnap.session?.waitingInteractions);
+});

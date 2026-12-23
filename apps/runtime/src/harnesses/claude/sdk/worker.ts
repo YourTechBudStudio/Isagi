@@ -1165,6 +1165,7 @@ export const claudeWorkerSource = (
           return yield* applyPermissionModeWithFallback(openedQuery, heldApprovalMode ?? 'ask', on);
         }),
       messageSubagent: () => Effect.fail(new ToolFault({ reason: 'SubagentReplyUnsupported' })),
+      stopSwarm: Effect.fail(new ToolFault({ reason: 'StopSwarmUnsupported' })),
       stopSpawn: (spawnId) =>
         Effect.gen(function* () {
           if (!openedQuery?.stopTask) {

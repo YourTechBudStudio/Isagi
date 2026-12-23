@@ -1395,6 +1395,7 @@ export function openCodeWorkerSource(
       setPlan,
       messageSubagent,
       stopSpawn,
+      stopSwarm: Effect.fail(new ToolFault({ reason: 'StopSwarmUnsupported' })),
       readWorkflowAgentTranscript,
       previewRewind,
       rewind,

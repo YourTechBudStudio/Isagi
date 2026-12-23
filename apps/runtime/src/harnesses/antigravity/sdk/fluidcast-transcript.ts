@@ -40,7 +40,8 @@ export const unplacedSubagent =
 
 /** agy's plan tool: shown as a `status` line, not as a call. */
 const stepsToolName = 'update_steps';
-const subagentToolNames = new Set(['invoke_subagent', 'swarm']);
+const subagentToolNames = new Set(['invoke_subagent']);
+const swarmToolNames = new Set(['swarm', 'post_message', 'read_board', 'swarm_wait']);
 
 export interface ParentModelSettings {
   readonly model: string | null;
@@ -49,6 +50,83 @@ export interface ParentModelSettings {
 
 export const isSubagentSpawnCall = (call: AcpToolCallFields): boolean =>
   subagentToolNames.has(toolName(call));
+
+export const isSwarmToolCall = (call: AcpToolCallFields): boolean => toolName(call) === 'swarm';
+
+/** Plain, human-readable category and summary for Antigravity's native swarm tools. */
+export function formatAntigravitySwarmToolCall(
+  name: string,
+  rawInput: Readonly<Record<string, unknown>>,
+): { readonly category: ToolCategory; readonly summary: string } | null {
+  if (!swarmToolNames.has(name)) return null;
+  if (name === 'post_message') {
+    const body = typeof rawInput.text === 'string' ? rawInput.text.trim() : '';
+    const mention = /^(@[A-Za-z0-9_-]+)/.exec(body)?.[1];
+    return {
+      category: 'cmd',
+      summary: mention ? `Post to ${mention}` : 'Post to swarm board',
+    };
+  }
+  if (name === 'read_board') {
+    return { category: 'explore', summary: 'Read swarm board' };
+  }
+  if (name === 'swarm_wait') {
+    return { category: 'explore', summary: 'Wait for swarm' };
+  }
+  // `swarm` tool: decide by `action`
+  const action = typeof rawInput.action === 'string' ? rawInput.action.trim().toLowerCase() : '';
+  const targetName = typeof rawInput.name === 'string' ? rawInput.name.trim() : '';
+  const title = typeof rawInput.title === 'string' ? rawInput.title.trim() : '';
+  switch (action) {
+    case 'add': {
+      const count =
+        Array.isArray(rawInput.tasks) && rawInput.tasks.length > 0
+          ? rawInput.tasks.length
+          : typeof rawInput.n === 'number' && rawInput.n > 1
+            ? rawInput.n
+            : 1;
+      const summary =
+        count > 1 && targetName
+          ? `Add ${count} @${targetName} agents`
+          : targetName
+            ? `Add @${targetName}`
+            : 'Add swarm agent';
+      return { category: 'cmd', summary };
+    }
+    case 'title':
+      return {
+        category: 'cmd',
+        summary: title ? `Set swarm title: ${title}` : 'Set swarm title',
+      };
+    case 'status':
+      return { category: 'explore', summary: 'Check swarm status' };
+    case 'models':
+      return { category: 'explore', summary: 'List swarm models' };
+    case 'model':
+      return {
+        category: 'cmd',
+        summary: targetName ? `Switch @${targetName} model` : 'Switch swarm model',
+      };
+    case 'kill':
+      return {
+        category: 'cmd',
+        summary: targetName ? `Remove @${targetName}` : 'Remove swarm agent',
+      };
+    default:
+      return { category: 'cmd', summary: 'Swarm' };
+  }
+}
+
+/** First `swarm` tool call ID in replayed ACP updates (the anchor for the swarm row), or null. */
+export function firstSwarmAnchorToolUseId(updates: readonly AcpSessionUpdate[]): string | null {
+  const calls = mergedToolCalls(updates);
+  for (const update of updates) {
+    if (update.kind !== 'tool_call' && update.kind !== 'tool_call_update') continue;
+    const call = calls.get(update.toolCall.toolCallId);
+    if (call !== undefined && isSwarmToolCall(call)) return call.toolCallId;
+  }
+  return null;
+}
 
 /** Latest non-empty `PLANNER_RESPONSE.model` in a subagent's transcript steps, or null. */
 export function latestTranscriptModel(steps: readonly AgyTranscriptStep[]): string | null {
@@ -186,6 +264,7 @@ export const toolCallEntry = (
   const name = toolName(call);
   const rawInput = recordOf(call.rawInput);
   const inputText = stringify(call.rawInput ?? {});
+  const swarmFormat = formatAntigravitySwarmToolCall(name, rawInput);
   const classified = classifyToolCall({
     toolUseId: call.toolCallId,
     name,
@@ -202,8 +281,8 @@ export const toolCallEntry = (
     name,
     input: inputText,
     truncated: false,
-    category: classified.category,
-    summary: classified.summary,
+    category: swarmFormat?.category ?? classified.category,
+    summary: swarmFormat?.summary ?? classified.summary,
     startedAt: nowMs,
     ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
   };
@@ -389,6 +468,7 @@ export function childStepsToEntries(
             return;
           }
           const input = stringify(rawInput);
+          const swarmFormat = formatAntigravitySwarmToolCall(call.name, rawInput);
           const classified = classifyToolCall({
             toolUseId,
             name: call.name,
@@ -397,10 +477,12 @@ export function childStepsToEntries(
             parentToolUseId,
             startedAt,
           });
+          const category = swarmFormat?.category ?? classified.category;
+          const summary = swarmFormat?.summary ?? classified.summary;
           waiting.push({
             toolUseId,
             name: call.name,
-            category: classified.category,
+            category,
             rawInput,
           });
           entries.push({
@@ -410,8 +492,8 @@ export function childStepsToEntries(
             name: call.name,
             input,
             truncated: false,
-            category: classified.category,
-            summary: classified.summary,
+            category,
+            summary,
             startedAt,
             ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
           });
@@ -900,6 +982,12 @@ export function replayToHistory(input: {
   readonly rootSessionId: string;
   readonly updates: readonly AcpSessionUpdate[];
   readonly subagents: readonly AgySubagentWithSteps[];
+  readonly swarmMembers?:
+    | readonly {
+        readonly conversationId: string;
+        readonly steps: readonly AgyTranscriptStep[];
+      }[]
+    | undefined;
 }): ReadonlyArray<LiveSdkEntry> {
   const { rootSessionId } = input;
   const main = replayEntries(input.updates);
@@ -969,5 +1057,12 @@ export function replayToHistory(input: {
       ? [entry, ...(placedUnder.get(entry.toolUseId) ?? []).flatMap(render)]
       : [entry],
   );
-  return oneThinkingPerStretch([...nested, ...unplaced.flatMap(render)]);
+  const swarmEntries = (input.swarmMembers ?? []).flatMap((member) => {
+    const [, entries] = childStepsToEntries(initialChildSteps, member.steps, {
+      conversationId: member.conversationId,
+      parentToolUseId: member.conversationId,
+    });
+    return entries;
+  });
+  return oneThinkingPerStretch([...nested, ...unplaced.flatMap(render), ...swarmEntries]);
 }
