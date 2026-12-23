@@ -4,8 +4,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 /**
  * Keeps the transcript smoothly pinned to the bottom while new content arrives or cascades in,
  * unless the user scrolls up. Snaps immediately on initial mount and under reduced motion.
+ *
+ * `trackViewport` also keeps it pinned while the scroller itself is resized, for a list whose height
+ * the user drags. Read on mount.
  */
-export function useStickToBottom(revision: number, outboxLength: number) {
+export function useStickToBottom(revision: number, outboxLength: number, trackViewport = false) {
   const reducedMotion = useReducedMotion() ?? false;
   const reducedMotionRef = useRef(reducedMotion);
   reducedMotionRef.current = reducedMotion;
@@ -87,14 +90,17 @@ export function useStickToBottom(revision: number, outboxLength: number) {
       }
       const content = node.firstElementChild;
       if (content && typeof ResizeObserver !== 'undefined') {
-        const observer = new ResizeObserver(() => {
-          if (pinned.current) smoothScrollToBottom();
+        const observer = new ResizeObserver((entries) => {
+          if (!pinned.current) return;
+          if (entries.some((entry) => entry.target === node)) snapToBottom();
+          else smoothScrollToBottom();
         });
         observer.observe(content);
+        if (trackViewport) observer.observe(node);
         observerRef.current = observer;
       }
     },
-    [smoothScrollToBottom, stopSmoothScroll],
+    [smoothScrollToBottom, snapToBottom, stopSmoothScroll, trackViewport],
   );
 
   useLayoutEffect(() => {

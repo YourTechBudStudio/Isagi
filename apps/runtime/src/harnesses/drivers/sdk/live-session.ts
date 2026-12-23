@@ -77,6 +77,7 @@ import {
   type SessionContextUsage,
   type SessionSettings,
   type SpawnRecord,
+  type Swarm,
   type ToolResultDetail,
 } from './contract.js';
 import { readOpenedArtifacts, upsertOpenedArtifact } from './opened-artifacts.js';
@@ -188,6 +189,8 @@ interface LiveSessionState {
   context: SessionContextUsage | null;
   spawns: SpawnRecord[];
   activeInteraction: PendingInteraction | null;
+  interactionQueue: PendingInteraction[];
+  swarm: Swarm | null;
   lastOutcome: LiveSdkTurnOutcome | null;
   lastError: { readonly code: string; readonly diagnostic: string } | null;
   usageLimitResetsAt: number | null;
@@ -212,6 +215,7 @@ interface LiveSessionState {
   chosen: ChosenSettings;
   readonly acceptedPrompts: Map<string, string>;
   readonly secretRequestIds: Set<string>;
+  readonly skippedRequestIds: Set<string>;
   readonly redactedToolUseIds: Map<string, string>;
   readonly subscribers: Set<Subscriber>;
 }
@@ -573,6 +577,8 @@ export const makeLiveSdkSession = (
       context: null,
       spawns: input.source.initialSpawns.map(boundSpawn),
       activeInteraction: null,
+      interactionQueue: [],
+      swarm: input.source.initialSwarm ?? null,
       lastOutcome: null,
       lastError: null,
       usageLimitResetsAt: null,
@@ -598,6 +604,7 @@ export const makeLiveSdkSession = (
       chosen: input.chosenSettings ?? {},
       acceptedPrompts: initialAccepted,
       secretRequestIds: new Set(),
+      skippedRequestIds: new Set(),
       redactedToolUseIds: new Map(),
       subscribers: new Set(),
     };
@@ -651,6 +658,10 @@ export const makeLiveSdkSession = (
       context: state.context,
       spawns: [...state.spawns],
       activeInteraction: state.activeInteraction,
+      ...(state.interactionQueue.length > 0
+        ? { waitingInteractions: state.interactionQueue.length }
+        : {}),
+      ...(state.swarm !== null ? { swarm: state.swarm } : {}),
       lastOutcome: state.lastOutcome,
       lastError: state.lastError,
       usageLimitResetsAt: state.usageLimitResetsAt,
@@ -672,6 +683,98 @@ export const makeLiveSdkSession = (
         yield* Effect.forEach([...state.subscribers], (queue) => Queue.offer(queue, event), {
           discard: true,
         });
+      });
+
+    const registerInteractionSecrets = (interaction: PendingInteraction): void => {
+      if (interaction.kind === 'question' && interaction.questions.some((q) => q.isSecret)) {
+        state.secretRequestIds.add(interaction.requestId);
+        if (interaction.toolUseId) {
+          state.redactedToolUseIds.set(interaction.toolUseId, REDACTED_SECRET);
+        }
+      }
+    };
+
+    const resolveInteractionLocked = (params: {
+      readonly requestId: string;
+      readonly kind: PendingInteraction['kind'];
+      readonly outcome: Extract<LiveSdkEvent, { readonly _tag: 'InteractionResolved' }>['outcome'];
+      readonly summary?: string | undefined;
+    }): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        if (state.activeInteraction?.requestId === params.requestId) {
+          const sanitizedSummary =
+            state.secretRequestIds.has(params.requestId) && params.summary !== undefined
+              ? REDACTED_SECRET
+              : params.summary;
+          state.activeInteraction = null;
+          state.secretRequestIds.delete(params.requestId);
+          yield* recordMark({
+            kind: 'interactionResolved',
+            interaction: params.kind,
+            outcome: params.outcome,
+            summary: sanitizedSummary ?? null,
+          });
+          yield* emitEvent({
+            _tag: 'InteractionResolved',
+            requestId: params.requestId,
+            kind: params.kind,
+            outcome: params.outcome,
+            ...(sanitizedSummary !== undefined ? { summary: sanitizedSummary } : {}),
+          });
+          if (state.interactionQueue.length > 0) {
+            const [next, ...rest] = state.interactionQueue;
+            if (next !== undefined) {
+              state.interactionQueue = rest;
+              state.activeInteraction = next;
+              state.thinkingStartedAt = null;
+              yield* emitEvent({ _tag: 'InteractionRequested', interaction: next });
+              yield* emitEvent({
+                _tag: 'InteractionQueueChanged',
+                waiting: state.interactionQueue.length,
+              });
+            }
+          }
+          return true;
+        }
+        const queuedIndex = state.interactionQueue.findIndex(
+          (item) => item.requestId === params.requestId,
+        );
+        if (queuedIndex >= 0) {
+          state.interactionQueue = [
+            ...state.interactionQueue.slice(0, queuedIndex),
+            ...state.interactionQueue.slice(queuedIndex + 1),
+          ];
+          state.secretRequestIds.delete(params.requestId);
+          yield* emitEvent({
+            _tag: 'InteractionQueueChanged',
+            waiting: state.interactionQueue.length,
+          });
+          return true;
+        }
+        if (state.skippedRequestIds.delete(params.requestId)) {
+          return false;
+        }
+        // Unpaired resolution (e.g., synthetic or harness-emitted without a prior request):
+        // preserve existing marker/event behavior when not already handled by `skipActivePrompt`.
+        const sanitizedSummary =
+          state.secretRequestIds.has(params.requestId) && params.summary !== undefined
+            ? REDACTED_SECRET
+            : params.summary;
+        state.secretRequestIds.delete(params.requestId);
+        yield* recordMark({
+          kind: 'interactionResolved',
+          interaction: params.kind,
+          outcome: params.outcome,
+          summary: sanitizedSummary ?? null,
+        });
+        yield* emitEvent({
+          _tag: 'InteractionResolved',
+          requestId: params.requestId,
+          kind: params.kind,
+          outcome: params.outcome,
+          ...(sanitizedSummary !== undefined ? { summary: sanitizedSummary } : {}),
+        });
+        return false;
       });
 
     const sanitizeEvent = (event: LiveSdkEvent): LiveSdkEvent => {
@@ -1185,7 +1288,15 @@ export const makeLiveSdkSession = (
                 const now = Date.now();
                 const entry = stampEntry(event.entry, now);
                 broadcastEvent = { _tag: 'Entry', entry };
-                state.busy = true;
+                const isSwarmMemberEntry =
+                  entry.parentToolUseId !== null &&
+                  state.swarm !== null &&
+                  state.swarm.members.some(
+                    (member) => member.conversationId === entry.parentToolUseId,
+                  );
+                if (!isSwarmMemberEntry) {
+                  state.busy = true;
+                }
                 if (entry._tag === 'thinking') {
                   const startedAt = entry.startedAt ?? now;
                   if (entry.parentToolUseId === null) {
@@ -1320,31 +1431,47 @@ export const makeLiveSdkSession = (
                 break;
               }
               case 'InteractionRequested':
-                state.activeInteraction = event.interaction;
-                state.thinkingStartedAt = null;
-                if (
-                  event.interaction.kind === 'question' &&
-                  event.interaction.questions.some((q) => q.isSecret)
-                ) {
-                  state.secretRequestIds.add(event.interaction.requestId);
-                  if (event.interaction.toolUseId) {
-                    state.redactedToolUseIds.set(event.interaction.toolUseId, REDACTED_SECRET);
-                  }
+                registerInteractionSecrets(event.interaction);
+                if (state.activeInteraction === null) {
+                  state.activeInteraction = event.interaction;
+                  state.thinkingStartedAt = null;
+                } else {
+                  state.interactionQueue = [...state.interactionQueue, event.interaction];
+                  yield* emitEvent({
+                    _tag: 'InteractionQueueChanged',
+                    waiting: state.interactionQueue.length,
+                  });
+                  return;
                 }
                 break;
               case 'InteractionResolved':
-                if (state.activeInteraction?.requestId === event.requestId) {
-                  state.activeInteraction = null;
-                }
-                state.secretRequestIds.delete(event.requestId);
-                // `sanitizeEvent` already replaced a secret answer's summary.
-                yield* recordMark({
-                  kind: 'interactionResolved',
-                  interaction: event.kind,
+                yield* resolveInteractionLocked({
+                  requestId: event.requestId,
+                  kind: event.kind,
                   outcome: event.outcome,
-                  summary: event.summary ?? null,
+                  summary: event.summary,
                 });
+                return;
+              case 'InteractionQueueChanged':
                 break;
+              case 'SwarmUpdated':
+                state.swarm =
+                  event.swarm === null
+                    ? null
+                    : { ...event.swarm, messages: state.swarm?.messages ?? [] };
+                break;
+              case 'SwarmMessages': {
+                if (state.swarm === null || event.messages.length === 0) return;
+                const seen = new Set(state.swarm.messages.map((message) => message.seq));
+                const added = event.messages.filter((message) => !seen.has(message.seq));
+                if (added.length === 0) return;
+                state.swarm = {
+                  ...state.swarm,
+                  messages: [...state.swarm.messages, ...added],
+                };
+                broadcastEvent = { _tag: 'SwarmMessages', messages: added };
+                break;
+              }
               case 'ContextUpdated':
                 state.context = event.context;
                 state.sessionCostUsd = event.sessionCostUsd;
@@ -1439,7 +1566,8 @@ export const makeLiveSdkSession = (
       state.busy ||
       state.activeInteraction !== null ||
       state.backgroundTasks > 0 ||
-      state.spawns.some((spawn) => spawn.status === 'running');
+      state.spawns.some((spawn) => spawn.status === 'running') ||
+      state.swarm?.working === true;
 
     const ensureConnected = Effect.gen(function* () {
       if (state.connected) return;
@@ -1706,18 +1834,9 @@ export const makeLiveSdkSession = (
               let skippedPrompt = false;
               if (cmd.skipActivePrompt && state.activeInteraction !== null) {
                 const active = state.activeInteraction;
+                state.skippedRequestIds.add(active.requestId);
                 yield* input.source.cancelActivePrompt(active.requestId);
-                state.activeInteraction = null;
-                state.secretRequestIds.delete(active.requestId);
-                skippedPrompt = true;
-                yield* recordMark({
-                  kind: 'interactionResolved',
-                  interaction: active.kind,
-                  outcome: 'skipped',
-                  summary: null,
-                });
-                yield* emitEvent({
-                  _tag: 'InteractionResolved',
+                skippedPrompt = yield* resolveInteractionLocked({
                   requestId: active.requestId,
                   kind: active.kind,
                   outcome: 'skipped',
@@ -2021,6 +2140,12 @@ export const makeLiveSdkSession = (
         ),
       messageSubagent: (spawnId, text) => input.source.messageSubagent(spawnId, text),
       stopSpawn: (spawnId) => input.source.stopSpawn(spawnId),
+      stopSwarm: lock.withPermits(1)(
+        Effect.gen(function* () {
+          if (state.fault !== undefined) return yield* state.fault;
+          yield* input.source.stopSwarm;
+        }),
+      ),
       readWorkflowAgentTranscript: (spawnId, agentId) =>
         input.source.readWorkflowAgentTranscript(spawnId, agentId),
       previewRewind: (
@@ -2134,6 +2259,10 @@ export const makeLiveSdkSession = (
               ];
             }
             state.activeInteraction = null;
+            state.interactionQueue = [];
+            state.secretRequestIds.clear();
+            state.skippedRequestIds.clear();
+            state.swarm = result.swarm ?? null;
             state.lastOutcome = null;
             state.lastError = null;
             state.thinkingStartedAt = null;

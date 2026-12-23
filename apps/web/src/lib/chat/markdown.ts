@@ -31,6 +31,7 @@ import MarkdownIt from 'markdown-it';
 import type { ToolResultDetailWire } from '@isagi/shared/contracts';
 
 import { chatMessageActionsCopy } from '../../copy/chat.js';
+import { splitMentions } from './mentions.js';
 
 // A small, common set keeps the bundle lean; anything else renders escaped and unhighlighted.
 const languages = {
@@ -153,6 +154,8 @@ export interface MermaidBlockSpec {
 }
 
 interface MarkdownRenderEnv {
+  /** Agent names whose `@name` is marked in prose; code and link targets are left alone. */
+  readonly mentions?: readonly string[] | undefined;
   readonly mermaidDiagrams: MermaidBlockSpec[];
   readonly sourceLines: readonly string[];
 }
@@ -192,16 +195,36 @@ markdown.renderer.rules.code_block = (tokens, index) => {
     : `<div class="code-block">${codeHeadHtml('')}<pre><code>${escapeHtml(token.content)}</code></pre></div>`;
 };
 
+const renderText = markdown.renderer.rules.text;
+markdown.renderer.rules.text = (tokens, index, options, env, self) => {
+  const names = (env as Partial<MarkdownRenderEnv> | undefined)?.mentions;
+  const content = tokens[index]?.content ?? '';
+  if (names === undefined || names.length === 0 || !content.includes('@')) {
+    return renderText?.(tokens, index, options, env, self) ?? escapeHtml(content);
+  }
+  return splitMentions(content, names)
+    .map((part) =>
+      part.mention
+        ? `<span class="md-mention">${escapeHtml(part.text)}</span>`
+        : escapeHtml(part.text),
+    )
+    .join('');
+};
+
 /**
  * Safe HTML for one Markdown block, with fenced `mermaid` blocks extracted into placeholder slots
  * (`[data-mermaid-index]`) so `<Markdown>` can portal interactive diagram viewers into them.
  */
-export function renderMarkdown(source: string): {
+export function renderMarkdown(
+  source: string,
+  mentions?: readonly string[] | undefined,
+): {
   readonly html: string;
   readonly diagrams: readonly MermaidBlockSpec[];
 } {
   const mermaidDiagrams: MermaidBlockSpec[] = [];
   const html = markdown.render(source, {
+    mentions,
     mermaidDiagrams,
     sourceLines: source.split('\n'),
   } satisfies MarkdownRenderEnv);

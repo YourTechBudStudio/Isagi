@@ -55,6 +55,8 @@ export {
   noticeCopy,
   planReaderCopy,
   queueStripCopy,
+  swarmCopy,
+  swarmWorkingCopy,
   todoStripCopy,
   toolCategoryLabels,
   type BackgroundActivityCounts,

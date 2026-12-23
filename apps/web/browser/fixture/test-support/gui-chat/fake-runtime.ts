@@ -54,6 +54,8 @@ export interface GuiChatControls {
   readonly failOpens: (code: string | null) => void;
   /** While set, every prompt is refused with this code; `null` accepts them again. */
   readonly failMessages: (code: string | null) => void;
+  /** While true, a swarm Stop is refused. Either way the spec pushes what the swarm does next. */
+  readonly failSwarmStops: (fail: boolean) => void;
   /** What `GET /quotas` (and a refresh) answers from now on. */
   readonly setQuotas: (snapshots: readonly HarnessQuotaSnapshot[]) => void;
   /** Holds quota reads and refreshes unanswered until `releaseQuotas`. `?quotas=hold` starts held. */
@@ -97,6 +99,7 @@ export function installFakeRuntime(): GuiChatControls {
   let live = executionState === 'live';
   let openFailure: string | null = null;
   let messageFailure: string | null = null;
+  let swarmStopsFail = false;
   let quotas: readonly HarnessQuotaSnapshot[] = quotaSnapshots();
   let quotaGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
   const holdQuotas = () => {
@@ -134,6 +137,9 @@ export function installFakeRuntime(): GuiChatControls {
     },
     failMessages: (code) => {
       messageFailure = code;
+    },
+    failSwarmStops: (fail) => {
+      swarmStopsFail = fail;
     },
     setQuotas: (snapshots) => {
       quotas = snapshots;
@@ -287,6 +293,9 @@ export function installFakeRuntime(): GuiChatControls {
       live = true;
       return success({ executionId: 'exec-1', generation: 1 });
     }
+    // The next session starts from the scenario's own snapshot, swarm included.
+    if (method === 'POST' && path === `${gui}/reset`)
+      return success({ executionId: 'exec-2', generation: 2 });
     if (method === 'GET' && path === `${gui}/events`) {
       if (!live) return failure(409, 'gui_session_not_live', 'The session is not live.');
       return eventStream(snapshot, streams, init?.signal);
@@ -345,6 +354,11 @@ export function installFakeRuntime(): GuiChatControls {
       if (spawn === undefined) return failure(404, 'spawn_not_found', 'No such spawn.');
       push({ _tag: 'SpawnUpserted', spawn: { ...spawn, status: 'stopped', endedAt: T0 } });
       return success({ stoppedAt: new Date(T0).toISOString() });
+    }
+    if (method === 'POST' && path === `${gui}/swarm/stop`) {
+      return swarmStopsFail
+        ? failure(500, 'gui_action_failed', 'The fixture refused to stop the swarm.')
+        : success({ stoppedAt: new Date(T0).toISOString() });
     }
     if (method === 'POST' && new RegExp(`^${gui}/spawns/[^/]+/messages$`).test(path)) {
       return success({ sentAt: new Date(T0).toISOString() });
@@ -413,6 +427,26 @@ function fold(snapshot: LiveSdkSnapshotWire, event: LiveSdkEventWire): LiveSdkSn
       return snapshot.activeInteraction?.requestId === event.requestId
         ? { ...snapshot, activeInteraction: null }
         : snapshot;
+    case 'InteractionQueueChanged':
+      return { ...snapshot, waitingInteractions: event.waiting };
+    case 'SwarmUpdated':
+      return {
+        ...snapshot,
+        swarm:
+          event.swarm === null
+            ? null
+            : { ...event.swarm, messages: snapshot.swarm?.messages ?? [] },
+      };
+    case 'SwarmMessages':
+      return snapshot.swarm == null
+        ? snapshot
+        : {
+            ...snapshot,
+            swarm: {
+              ...snapshot.swarm,
+              messages: [...snapshot.swarm.messages, ...event.messages],
+            },
+          };
     case 'PlanApproved':
       return { ...snapshot, approvedPlan: event.plan };
     case 'SettingsChanged':

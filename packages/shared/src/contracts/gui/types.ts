@@ -382,6 +382,7 @@ export const pendingInteractionSchema = Schema.Union([
     detail: Schema.NullOr(Schema.String),
     options: Schema.Array(approvalOptionSchema),
     requestedAt: Schema.Number,
+    agentName: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     kind: Schema.Literal('question'),
@@ -497,6 +498,45 @@ export const artifactDescriptorSchema = Schema.Struct({
   openedAt: Schema.optional(Schema.Number),
 });
 
+export const swarmStatusSchema = Schema.Literals(['live', 'idle', 'finished', 'stopped']);
+export const swarmMemberRoleSchema = Schema.Literals(['agent', 'monitor', 'narrator']);
+export const swarmMemberStateSchema = Schema.Literals(['working', 'waiting', 'removed']);
+
+export const swarmMemberSchema = Schema.Struct({
+  name: Schema.String,
+  conversationId: Schema.String,
+  role: swarmMemberRoleSchema,
+  job: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  state: swarmMemberStateSchema,
+  startedAt: Schema.NullOr(Schema.Number),
+  /** `seq` of the board message that briefed this member; `null` when none names it. */
+  briefSeq: Schema.NullOr(nonNegativeInteger),
+  /** When the current stretch of work began; `null` unless `working`, or before any timed step. */
+  workingSince: Schema.NullOr(Schema.Number),
+});
+
+export const swarmMessageSchema = Schema.Struct({
+  seq: nonNegativeInteger,
+  author: Schema.String,
+  text: Schema.String,
+  at: Schema.Number,
+});
+
+export const swarmSummarySchema = Schema.Struct({
+  title: Schema.NullOr(Schema.String),
+  anchorToolUseId: Schema.NullOr(Schema.String),
+  status: swarmStatusSchema,
+  working: Schema.Boolean,
+  startedAt: Schema.NullOr(Schema.Number),
+  members: Schema.Array(swarmMemberSchema),
+});
+
+export const swarmSchema = Schema.Struct({
+  ...swarmSummarySchema.fields,
+  messages: Schema.Array(swarmMessageSchema),
+});
+
 export const liveSdkSnapshotSchema = Schema.Struct({
   _tag: Schema.Literal('Snapshot'),
   sessionId: Schema.NullOr(Schema.String),
@@ -511,6 +551,8 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   context: Schema.NullOr(sessionContextUsageSchema),
   spawns: Schema.Array(spawnRecordSchema),
   activeInteraction: Schema.NullOr(pendingInteractionSchema),
+  waitingInteractions: Schema.optional(nonNegativeInteger),
+  swarm: Schema.optional(Schema.NullOr(swarmSchema)),
   lastOutcome: Schema.NullOr(liveSdkTurnOutcomeSchema),
   lastError: Schema.NullOr(Schema.Struct({ code: Schema.String, diagnostic: Schema.String })),
   usageLimitResetsAt: Schema.NullOr(Schema.Number),
@@ -584,6 +626,18 @@ export const liveSdkEventSchema = Schema.Union([
     kind: interactionKindSchema,
     outcome: interactionOutcomeSchema,
     summary: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('InteractionQueueChanged'),
+    waiting: nonNegativeInteger,
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('SwarmUpdated'),
+    swarm: Schema.NullOr(swarmSummarySchema),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('SwarmMessages'),
+    messages: Schema.Array(swarmMessageSchema),
   }),
   Schema.Struct({
     _tag: Schema.Literal('ContextUpdated'),
@@ -749,6 +803,10 @@ export const messageGuiSubagentOutputSchema = Schema.Struct({
 });
 
 export const stopGuiSpawnOutputSchema = Schema.Struct({
+  stoppedAt: Schema.String,
+});
+
+export const stopGuiSwarmOutputSchema = Schema.Struct({
   stoppedAt: Schema.String,
 });
 
@@ -919,6 +977,14 @@ export type UpdateGuiSettingsOutput = typeof updateGuiSettingsOutputSchema.Type;
 export type MessageGuiSubagentInput = typeof messageGuiSubagentInputSchema.Type;
 export type MessageGuiSubagentOutput = typeof messageGuiSubagentOutputSchema.Type;
 export type StopGuiSpawnOutput = typeof stopGuiSpawnOutputSchema.Type;
+export type StopGuiSwarmOutput = typeof stopGuiSwarmOutputSchema.Type;
+export type SwarmStatusWire = typeof swarmStatusSchema.Type;
+export type SwarmMemberRoleWire = typeof swarmMemberRoleSchema.Type;
+export type SwarmMemberStateWire = typeof swarmMemberStateSchema.Type;
+export type SwarmMemberWire = typeof swarmMemberSchema.Type;
+export type SwarmMessageWire = typeof swarmMessageSchema.Type;
+export type SwarmSummaryWire = typeof swarmSummarySchema.Type;
+export type SwarmWire = typeof swarmSchema.Type;
 export type WorkflowAgentTranscriptOutput = typeof workflowAgentTranscriptOutputSchema.Type;
 export type ResumableGuiSessionWire = typeof resumableGuiSessionSchema.Type;
 export type ListResumableGuiSessionsOutput = typeof listResumableGuiSessionsOutputSchema.Type;

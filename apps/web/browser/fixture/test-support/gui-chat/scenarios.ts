@@ -6,6 +6,7 @@ import type {
   LiveSdkEventWire,
   LiveSdkSnapshotWire,
   SpawnRecordWire,
+  SwarmMemberWire,
 } from '@isagi/shared/contracts';
 
 /**
@@ -30,7 +31,9 @@ export type ScenarioName =
   | 'piSelect'
   | 'piInput'
   | 'piEditor'
-  | 'piWorkflow';
+  | 'piWorkflow'
+  | 'swarm'
+  | 'swarmLarge';
 
 type ComposerOption = HarnessCapabilitiesWire['optionGroups'][number]['options'][number];
 
@@ -112,7 +115,9 @@ const optionGroups = (harness: AgentHarness): HarnessCapabilitiesWire['optionGro
             option('ask', 'Ask', 'safe', { isHarnessDefault: true }),
             option('auto-edit', 'Auto-edit', 'caution'),
             option('auto', 'Auto', 'caution'),
-            option('bypass', 'Bypass', 'danger'),
+            option('bypass', 'Bypass', 'danger', {
+              applies: harness === 'antigravity' ? 'relaunch' : 'now',
+            }),
           ],
         },
       ];
@@ -153,7 +158,14 @@ export function capabilitiesFor(harness: AgentHarness): HarnessCapabilitiesWire 
     supportsInterrupt: true,
     supportsImages: true,
     supportsResume: true,
-    skills: [{ name: 'review', description: 'Review the current diff' }],
+    ...(harness === 'antigravity' ? { rewind: { conversation: true, files: false } } : {}),
+    skills: [
+      { name: 'review', description: 'Review the current diff' },
+      // agy reports its own `/swarm` as a skill, so the slash menu offers it as a chip.
+      ...(harness === 'antigravity'
+        ? [{ name: 'swarm', description: 'Several agents working on one task' }]
+        : []),
+    ],
     updatedAt: '2026-12-13T09:00:00.000Z',
   };
 }
@@ -468,12 +480,119 @@ function openCodeForm(): PendingInteraction {
   };
 }
 
+const swarmMember = (
+  name: string,
+  state: SwarmMemberWire['state'],
+  overrides: Partial<SwarmMemberWire> = {},
+): SwarmMemberWire => ({
+  name,
+  conversationId: `conv-${name}`,
+  role: 'agent',
+  job: null,
+  model: 'model-a',
+  state,
+  startedAt: T0,
+  briefSeq: null,
+  workingSince: state === 'working' ? T0 + 30_000 : null,
+  ...overrides,
+});
+
+/**
+ * A live swarm in a chat that has settled: the call that started it, a later one, three agents and
+ * a monitor, enough board to scroll, and one agent with a log.
+ */
+function swarmEvents(large: boolean): readonly LiveSdkEventWire[] {
+  const entry = (value: LiveSdkEntryWire): LiveSdkEventWire => ({
+    _tag: 'Entry',
+    entry: value,
+  });
+  const members = large
+    ? Array.from({ length: 12 }, (_, at) =>
+        swarmMember(`agent-${at + 1}`, at < 3 ? 'working' : 'waiting'),
+      )
+    : [
+        swarmMember('parser', 'working', {
+          job: 'Write the OFX parser',
+          briefSeq: 1,
+        }),
+        swarmMember('api', 'waiting', {
+          job: 'Add the import endpoint',
+          briefSeq: 2,
+        }),
+        swarmMember('verifier', 'waiting'),
+      ];
+  return [
+    entry(prompt('/swarm Import OFX files', 'p-swarm')),
+    entry(
+      call('swarm-1', 'Set swarm title: OFX import', {
+        name: 'swarm',
+        category: 'cmd',
+      }),
+    ),
+    entry(result('swarm-1')),
+    entry(call('swarm-2', 'Add @api', { name: 'swarm', category: 'cmd' })),
+    entry(result('swarm-2')),
+    entry(reply('The agents are on it.')),
+    entry({ _tag: 'turnEnd', parentToolUseId: null, outcome: 'success' }),
+    { _tag: 'Settled' },
+    {
+      _tag: 'SwarmUpdated',
+      swarm: {
+        title: 'OFX import',
+        anchorToolUseId: 'swarm-1',
+        status: 'live',
+        working: true,
+        startedAt: T0,
+        members: [...members, swarmMember('monitor', 'waiting', { role: 'monitor' })],
+      },
+    },
+    {
+      _tag: 'SwarmMessages',
+      messages: [
+        {
+          seq: 1,
+          author: 'coordinator',
+          text: '@parser Write an OFX parser.',
+          at: T0,
+        },
+        {
+          seq: 2,
+          author: 'coordinator',
+          text: '@api Add POST /imports/ofx.',
+          at: T0 + 1_000,
+        },
+        ...Array.from({ length: 24 }, (_, at) => ({
+          seq: at + 3,
+          author: at % 2 === 0 ? 'parser' : 'api',
+          text: `Update ${at + 1}: \`parseOfx\` handles case ${at + 1}.`,
+          at: T0 + 2_000 + at * 1_000,
+        })),
+      ],
+    },
+    ...(large
+      ? []
+      : [
+          entry(
+            call('conv-parser:1:0', 'Read src/import/types.ts', {
+              parentToolUseId: 'conv-parser',
+            }),
+          ),
+          entry(result('conv-parser:1:0', 'conv-parser')),
+          entry(reply('OFX 1.x is SGML, so both versions go into one tree.', 'conv-parser')),
+        ]),
+  ];
+}
+
 /** What a scenario pushes on top of the base snapshot. */
 export function scenarioEvents(
   name: ScenarioName,
   harness: AgentHarness,
 ): readonly LiveSdkEventWire[] {
   switch (name) {
+    case 'swarm':
+      return swarmEvents(false);
+    case 'swarmLarge':
+      return swarmEvents(true);
     case 'approval':
       return [
         {

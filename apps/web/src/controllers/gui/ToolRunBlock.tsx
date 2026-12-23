@@ -6,6 +6,7 @@ import {
   conveyorRows,
   conveyorWindow,
   formatDuration,
+  formatWholeSeconds,
   presentCategories,
   type ToolRowItem,
   type ToolRunGroupItem,
@@ -48,10 +49,14 @@ function rowLabel(row: ToolRowItem): { readonly verb: string; readonly arg: stri
   return { verb: row.name, arg: summary };
 }
 
-function rowDuration(row: ToolRowItem): string {
-  return row.startedAt !== null && row.finishedAt !== null
-    ? formatDuration(Math.max(0, row.finishedAt - row.startedAt))
-    : '';
+/** How long a finished row or group ran, or `null` when there is nothing to show. */
+function ranFor(
+  span: Pick<ToolRowItem, 'startedAt' | 'finishedAt'>,
+  wholeSeconds: boolean,
+): string | null {
+  if (span.startedAt === null || span.finishedAt === null) return null;
+  const ms = Math.max(0, span.finishedAt - span.startedAt);
+  return wholeSeconds ? formatWholeSeconds(ms) : formatDuration(ms);
 }
 
 /** What a row opens to: its structured result when the runtime gave one, else its raw output. */
@@ -129,15 +134,17 @@ function ToolRow({
   row,
   open,
   onToggle,
+  wholeSeconds,
   className = '',
 }: {
   readonly row: ToolRowItem;
   readonly open: boolean;
   readonly onToggle: () => void;
+  readonly wholeSeconds: boolean;
   readonly className?: string;
 }) {
   const { verb, arg } = rowLabel(row);
-  const duration = rowDuration(row);
+  const duration = ranFor(row, wholeSeconds);
   return (
     <div className={`t-item ${className}`.trim()} data-open={open}>
       <button
@@ -153,7 +160,7 @@ function ToolRow({
         >
           {arg}
         </span>
-        {duration ? <span className="t-dur">{duration}</span> : null}
+        {duration !== null ? <span className="t-dur">{duration}</span> : null}
       </button>
       <div className="t-detail-wrap">
         <div className="t-detail-inner">{open ? <ToolDetail row={row} /> : null}</div>
@@ -170,7 +177,13 @@ function ToolRow({
  * High verbosity shows every row. Both render, and the pane root's `data-verbosity` picks one, so
  * switching verbosity never remounts the transcript.
  */
-export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
+export function ToolRunBlock({
+  group,
+  wholeSeconds = false,
+}: {
+  readonly group: ToolRunGroupItem;
+  readonly wholeSeconds?: boolean | undefined;
+}) {
   const [open, setOpen] = useState(false);
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(new Set());
   const [leaving, setLeaving] = useState<ToolRowItem | null>(null);
@@ -204,10 +217,7 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
     });
   const hiddenRows = group.rows.slice(0, splitIndex);
   const tailRows = conveyorWindow(group);
-  const duration =
-    group.startedAt !== null && group.finishedAt !== null
-      ? formatDuration(Math.max(0, group.finishedAt - group.startedAt))
-      : null;
+  const duration = ranFor(group, wholeSeconds);
   // Derive all group-level live indicators strictly bottom-up from the individual rows.
   // Once no row is actively running or streaming, the leading dot reflects the latest tool call
   // in the group rather than staying red for earlier failures (the header still reports errorCount).
@@ -305,6 +315,7 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
                         <ToolRow
                           key={row.toolUseId}
                           row={row}
+                          wholeSeconds={wholeSeconds}
                           open={openRows.has(row.toolUseId)}
                           onToggle={() => toggleRow(row.toolUseId)}
                         />
@@ -316,6 +327,7 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
                   <ToolRow
                     key={`leaving-${leaving.toolUseId}`}
                     row={leaving}
+                    wholeSeconds={wholeSeconds}
                     open={false}
                     onToggle={() => undefined}
                     className="leaving"
@@ -335,6 +347,7 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
                     <ToolRow
                       key={row.toolUseId}
                       row={row}
+                      wholeSeconds={wholeSeconds}
                       open={openRows.has(row.toolUseId)}
                       onToggle={() => toggleRow(row.toolUseId)}
                       className={[enterClass, ageClass].filter(Boolean).join(' ')}
@@ -350,6 +363,7 @@ export function ToolRunBlock({ group }: { readonly group: ToolRunGroupItem }) {
             <ToolRow
               key={row.toolUseId}
               row={row}
+              wholeSeconds={wholeSeconds}
               open={openRows.has(row.toolUseId)}
               onToggle={() => toggleRow(row.toolUseId)}
             />

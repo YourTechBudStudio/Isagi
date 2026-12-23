@@ -703,3 +703,57 @@ test('POST /gui/interactions/:requestId/respond maps InvalidInteractionResponse 
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('POST /gui/swarm/stop succeeds and maps StopSwarmUnsupported to 409 swarm_action_unsupported', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-gui-stop-swarm-'));
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = yield* makeFakeLiveSdkSession({ executionId: 'exec-swarm' });
+          let unsupported = false;
+          let stopCalls = 0;
+          const wrappedSession = {
+            ...fake.session,
+            stopSwarm: Effect.suspend(() => {
+              if (unsupported)
+                return Effect.fail(new ToolFault({ reason: 'StopSwarmUnsupported' }));
+              stopCalls += 1;
+              return Effect.void;
+            }),
+          };
+          const layer = makeGuiTestLayer({
+            dataRoot,
+            hosted: () => ({
+              status: 'live',
+              executionId: 'exec-swarm',
+              since: new Date(0).toISOString(),
+              session: wrappedSession,
+            }),
+          });
+          yield* Effect.promise(() =>
+            withApiServer(layer, registerGuiRoutes, async (fastify) => {
+              const ok = await fastify.inject({
+                method: 'POST',
+                url: `${apiBasePath}/agent-sessions/7/gui/swarm/stop`,
+              });
+              assert.equal(ok.statusCode, 200);
+              assert.equal(typeof ok.json().data.stoppedAt, 'string');
+              assert.equal(stopCalls, 1);
+
+              unsupported = true;
+              const refused = await fastify.inject({
+                method: 'POST',
+                url: `${apiBasePath}/agent-sessions/7/gui/swarm/stop`,
+              });
+              assert.equal(refused.statusCode, 409);
+              assert.equal(refused.json().error.code, 'swarm_action_unsupported');
+            }),
+          );
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});

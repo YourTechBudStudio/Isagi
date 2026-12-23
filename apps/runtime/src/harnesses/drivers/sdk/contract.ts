@@ -47,6 +47,13 @@ import type {
   SpawnKindWire,
   SpawnRecordWire,
   SpawnStatusWire,
+  SwarmMemberRoleWire,
+  SwarmMemberStateWire,
+  SwarmMemberWire,
+  SwarmMessageWire,
+  SwarmStatusWire,
+  SwarmSummaryWire,
+  SwarmWire,
   ToolCategoryWire,
   ToolResultDetailWire,
   WorkflowAgentRecordWire,
@@ -84,6 +91,13 @@ export type ChecklistStepState = ChecklistStepStateWire;
 export type ChecklistStep = ChecklistStepWire;
 export type SpawnKind = SpawnKindWire;
 export type SpawnStatus = SpawnStatusWire;
+export type SwarmStatus = SwarmStatusWire;
+export type SwarmMemberRole = SwarmMemberRoleWire;
+export type SwarmMemberState = SwarmMemberStateWire;
+export type SwarmMember = SwarmMemberWire;
+export type SwarmMessage = SwarmMessageWire;
+export type SwarmSummary = SwarmSummaryWire;
+export type Swarm = SwarmWire;
 export type WorkflowViewTab = WorkflowViewTabWire;
 export type WorkflowAgentRecord = WorkflowAgentRecordWire;
 export type WorkflowPhaseRecord = WorkflowPhaseRecordWire;
@@ -170,6 +184,7 @@ export interface RewindSourceResult {
   readonly sessionId: string | null;
   readonly history: readonly LiveSdkEntry[];
   readonly spawns: readonly SpawnRecord[];
+  readonly swarm?: Swarm | null | undefined;
   readonly filesReverted: number;
 }
 
@@ -221,6 +236,7 @@ export interface LiveSdkSession {
   readonly setPlan: (on: boolean) => Effect.Effect<void, ToolFault>;
   readonly messageSubagent: (spawnId: string, text: string) => Effect.Effect<void, ToolFault>;
   readonly stopSpawn: (spawnId: string) => Effect.Effect<void, ToolFault>;
+  readonly stopSwarm: Effect.Effect<void, ToolFault>;
   readonly readWorkflowAgentTranscript: (
     spawnId: string,
     agentId: string,
@@ -309,6 +325,7 @@ export interface LiveSdkSessionSource {
   readonly initialSessionId: string | null;
   readonly initialHistory: readonly LiveSdkEntry[];
   readonly initialSpawns: readonly SpawnRecord[];
+  readonly initialSwarm?: Swarm | null | undefined;
   /** Phase 1 harness capability handshake (models, modes, plan, default settings, context; never emits SessionStarted). */
   readonly handshake: Effect.Effect<SdkHandshakeResult, ToolFault>;
   /** How this harness surfaces mid-session skill changes. */
@@ -345,6 +362,7 @@ export interface LiveSdkSessionSource {
   readonly setPlan: (on: boolean) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
   readonly messageSubagent: (spawnId: string, text: string) => Effect.Effect<void, ToolFault>;
   readonly stopSpawn: (spawnId: string) => Effect.Effect<void, ToolFault>;
+  readonly stopSwarm: Effect.Effect<void, ToolFault>;
   readonly readWorkflowAgentTranscript: (
     spawnId: string,
     agentId: string,

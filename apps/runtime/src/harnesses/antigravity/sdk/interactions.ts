@@ -114,9 +114,21 @@ export function mapAgyPermissionRequest(
   requestId: string,
   params: unknown,
   nowMs = Date.now(),
+  resolveAgentName?: (conversationId: string) => string | undefined,
 ): Extract<PendingInteraction, { readonly kind: 'approval' }> {
   const rec = isRecord(params) ? params : {};
   const toolCall = isRecord(rec['toolCall']) ? rec['toolCall'] : {};
+  const toolCallId =
+    typeof toolCall['toolCallId'] === 'string'
+      ? toolCall['toolCallId']
+      : typeof rec['toolCallId'] === 'string'
+        ? rec['toolCallId']
+        : null;
+  const colonIdx = toolCallId !== null ? toolCallId.indexOf(':') : -1;
+  const agentName =
+    colonIdx > 0 && resolveAgentName !== undefined
+      ? resolveAgentName(toolCallId!.slice(0, colonIdx))
+      : undefined;
   const toolName =
     (typeof toolCall['name'] === 'string' && toolCall['name']) ||
     (typeof toolCall['title'] === 'string' && toolCall['title']) ||
@@ -197,6 +209,7 @@ export function mapAgyPermissionRequest(
         : null,
     options,
     requestedAt: nowMs,
+    ...(agentName !== undefined ? { agentName } : {}),
   };
 }
 

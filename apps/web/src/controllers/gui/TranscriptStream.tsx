@@ -26,7 +26,9 @@ import {
   composerControlsCopy,
   noticeCopy,
   quotasCopy,
+  swarmWorkingCopy,
 } from '../../copy/index.js';
+import { replacementBlock, type ReplacementBlock } from '../../lib/chat/activity.js';
 import { linkCandidate, type ReplyArtifacts } from '../../lib/chat/artifacts.js';
 import { formatClock, formatCost, formatMessageTime, formatTokens } from '../../lib/chat/format.js';
 import { splitMarkdownBlocks } from '../../lib/chat/markdown.js';
@@ -35,6 +37,7 @@ import type { ChatSession, ChatState, TranscriptExtra } from '../../lib/chat/red
 import {
   checklistGlyph,
   formatDuration,
+  formatWholeSeconds,
   isChecklistComplete,
   type StatusStep,
   type TranscriptItem,
@@ -63,6 +66,8 @@ export interface TranscriptStreamProps {
   readonly onKeepAsDraft: (id: string) => void;
   /** An intercepted spawn row (sub-agent, workflow, background shell). */
   readonly renderSpawn?: ((spawnId: string, toolUseId: string) => ReactNode) | undefined;
+  /** The swarm's row, drawn where the call that started it was. */
+  readonly renderSwarm?: (() => ReactNode) | undefined;
   /** Whether the active harness supports conversation rewind. */
   readonly canRewind?: boolean | undefined;
   /** The prompt currently selected for rewind preview (stays bright; later rows dim). */
@@ -93,6 +98,7 @@ export function TranscriptStream({
   outbox,
   onKeepAsDraft,
   renderSpawn,
+  renderSwarm,
   canRewind = false,
   rewindTargetPromptId = null,
   onRewindSelect,
@@ -126,6 +132,7 @@ export function TranscriptStream({
               harness={harness}
               harnessName={harnessName}
               renderSpawn={renderSpawn}
+              renderSwarm={renderSwarm}
               revealLocalSince={mountedAt}
               canRewind={canRewind}
               isRewindTarget={isRewindTarget}
@@ -150,6 +157,8 @@ export function TranscriptRow({
   harness,
   harnessName,
   renderSpawn,
+  renderSwarm,
+  wholeSeconds = false,
   revealLocalSince,
   canRewind = false,
   isRewindTarget = false,
@@ -161,6 +170,9 @@ export function TranscriptRow({
   readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly renderSpawn: TranscriptStreamProps['renderSpawn'];
+  readonly renderSwarm?: TranscriptStreamProps['renderSwarm'];
+  /** Every duration in the row counts in whole seconds, and shorter ones are left out. */
+  readonly wholeSeconds?: boolean | undefined;
   /** A `/usage` or `/context` card made at or after this time scrolls itself into view. */
   readonly revealLocalSince?: number | undefined;
   readonly canRewind?: boolean | undefined;
@@ -172,11 +184,6 @@ export function TranscriptRow({
     case 'user': {
       const eligibleForRewind =
         canRewind && isRewindEligibleUserItem(item) && onRewindSelect !== undefined;
-      const busy =
-        session.busy ||
-        session.activeInteraction !== null ||
-        session.backgroundTasks > 0 ||
-        session.spawns.some((spawn) => spawn.status === 'running');
       return (
         <UserBand
           skills={item.skills}
@@ -186,7 +193,7 @@ export function TranscriptRow({
           showMeta
           rewindTarget={isRewindTarget}
           canRewind={eligibleForRewind}
-          rewindDisabled={busy}
+          rewindBlock={replacementBlock(session)}
           onRewind={
             eligibleForRewind && item.promptId !== null
               ? () => onRewindSelect(item.promptId!)
@@ -198,9 +205,11 @@ export function TranscriptRow({
       );
     }
     case 'tools':
-      return <ToolRunBlock group={item} />;
+      return <ToolRunBlock group={item} wholeSeconds={wholeSeconds} />;
     case 'spawn':
       return renderSpawn ? <>{renderSpawn(item.spawnId, item.toolUseId)}</> : null;
+    case 'swarm':
+      return renderSwarm ? <>{renderSwarm()}</> : null;
     case 'reply':
       return (
         <Reply
@@ -208,6 +217,7 @@ export function TranscriptRow({
           streaming={item.streaming}
           createdAt={item.createdAt}
           turnDurationMs={item.turnDurationMs}
+          wholeSeconds={wholeSeconds}
           artifacts={item.streaming ? undefined : artifacts?.byReply.get(item.key)}
           activeArtifactKey={artifacts?.activeKey ?? null}
           onOpenArtifact={artifacts?.onOpen}
@@ -324,7 +334,7 @@ export function UserBand({
   showMeta = false,
   rewindTarget = false,
   canRewind = false,
-  rewindDisabled = false,
+  rewindBlock = null,
   onRewind,
   children,
 }: {
@@ -335,7 +345,7 @@ export function UserBand({
   readonly showMeta?: boolean;
   readonly rewindTarget?: boolean;
   readonly canRewind?: boolean;
-  readonly rewindDisabled?: boolean;
+  readonly rewindBlock?: ReplacementBlock | null;
   readonly onRewind?: (() => void) | undefined;
   readonly children: string;
 }) {
@@ -395,12 +405,14 @@ export function UserBand({
             <button
               type="button"
               className="ghost-icon-btn"
-              disabled={rewindDisabled}
+              disabled={rewindBlock !== null}
               onClick={onRewind}
               title={
-                rewindDisabled
+                rewindBlock === 'busy'
                   ? chatMessageActionsCopy.editUnavailableWhileBusy
-                  : chatMessageActionsCopy.editFromHere
+                  : rewindBlock === 'swarm'
+                    ? swarmWorkingCopy
+                    : chatMessageActionsCopy.editFromHere
               }
               aria-label={chatMessageActionsCopy.editFromHere}
             >
@@ -461,19 +473,27 @@ export function ThinkingLine({
   visible,
   since,
   label = chatTranscriptCopy.thinking,
+  wholeSeconds = false,
 }: {
   readonly visible: boolean;
   readonly since: number | null;
   readonly label?: string | undefined;
+  /** Counts in whole seconds and minutes, for work whose start is only roughly known. */
+  readonly wholeSeconds?: boolean | undefined;
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!visible || since === null) return;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 100);
+    const timer = window.setInterval(() => setNow(Date.now()), wholeSeconds ? 1000 : 100);
     return () => window.clearInterval(timer);
-  }, [visible, since]);
-  const elapsed = since === null ? 0 : Math.max(0, (now - since) / 1000);
+  }, [visible, since, wholeSeconds]);
+  const elapsedMs = visible && since !== null ? Math.max(0, now - since) : 0;
+  const elapsed = wholeSeconds
+    ? formatWholeSeconds(elapsedMs)
+    : elapsedMs >= 400
+      ? `${(elapsedMs / 1000).toFixed(1)}s`
+      : null;
   return (
     <div className={`think-slot ${visible ? '' : 'collapsed'}`} aria-live="polite">
       <div className="think-inner">
@@ -481,9 +501,7 @@ export function ThinkingLine({
           <span className="g-dot run">⏺</span>
           <span className="think-text">
             <span className="shimmer">{label}</span>
-            <span className="think-sec">
-              {visible && since !== null && elapsed >= 0.4 ? `${elapsed.toFixed(1)}s` : ''}
-            </span>
+            <span className="think-sec">{elapsed}</span>
           </span>
         </div>
       </div>
@@ -507,6 +525,7 @@ function Reply({
   streaming,
   createdAt = null,
   turnDurationMs = null,
+  wholeSeconds = false,
   artifacts,
   activeArtifactKey = null,
   onOpenArtifact,
@@ -515,10 +534,17 @@ function Reply({
   readonly streaming: boolean;
   readonly createdAt?: number | null;
   readonly turnDurationMs?: number | null;
+  readonly wholeSeconds?: boolean;
   readonly artifacts?: ReplyArtifacts | undefined;
   readonly activeArtifactKey?: string | null;
   readonly onOpenArtifact?: ((artifact: ArtifactDescriptorWire) => void) | undefined;
 }) {
+  const duration =
+    turnDurationMs === null
+      ? null
+      : wholeSeconds
+        ? formatWholeSeconds(turnDurationMs)
+        : formatDuration(turnDurationMs);
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
   const { clipRef, mdRef } = useStreamingReveal(blocks, streaming);
   // Only links the runtime verified look and act clickable; every other file label stays inert.
@@ -565,12 +591,10 @@ function Reply({
       ) : null}
       {!streaming ? (
         <div className="msg-meta">
-          {turnDurationMs !== null ? (
-            <span className="msg-dur">
-              {chatMessageActionsCopy.workedFor(formatDuration(turnDurationMs))}
-            </span>
+          {duration !== null ? (
+            <span className="msg-dur">{chatMessageActionsCopy.workedFor(duration)}</span>
           ) : null}
-          {turnDurationMs !== null && createdAt !== null ? (
+          {duration !== null && createdAt !== null ? (
             <span className="msg-sep" aria-hidden="true">
               ·
             </span>

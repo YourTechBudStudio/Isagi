@@ -922,6 +922,7 @@ export function piWorkerSource(
       setPlan,
       messageSubagent,
       stopSpawn,
+      stopSwarm: Effect.fail(new ToolFault({ reason: 'StopSwarmUnsupported' })),
       readWorkflowAgentTranscript,
       previewRewind,
       rewind,

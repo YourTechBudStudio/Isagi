@@ -840,3 +840,42 @@ describe('composerStatus, activeTurnStartedAt, and settled turnDurationMs', () =
     assert.equal(replies[1]?.turnDurationMs, 9_200);
   });
 });
+
+describe('the swarm row', () => {
+  const at = (anchorToolUseId: string | null) =>
+    transcriptItems(
+      foldObservation(
+        initialChatState,
+        snapshot({
+          history: [
+            toolCall('read', 'explore', 1_000),
+            toolResult('read', false, 1_100),
+            toolCall('swarm-1', 'cmd', 2_000),
+            toolResult('swarm-1', false, 2_100),
+            toolCall('swarm-2', 'cmd', 3_000),
+            toolResult('swarm-2', false, 3_100),
+          ],
+          swarm: {
+            title: null,
+            anchorToolUseId,
+            status: 'idle',
+            working: false,
+            startedAt: null,
+            members: [],
+            messages: [],
+          },
+        }),
+      ),
+    ).map((item) =>
+      item.kind === 'tools' ? item.rows.map((row) => row.toolUseId).join('+') : item.kind,
+    );
+
+  test('replaces the anchor call alone; later swarm calls stay tool rows', () => {
+    assert.deepEqual(at('swarm-1'), ['read', 'swarm', 'swarm-2']);
+  });
+
+  test('without an anchor, or with one trimmed from the history, every call stays a tool row', () => {
+    assert.deepEqual(at(null), ['read+swarm-1+swarm-2']);
+    assert.deepEqual(at('gone'), ['read+swarm-1+swarm-2']);
+  });
+});

@@ -66,6 +66,7 @@ function makeHarness(options: {
   readonly startShouldFail?: boolean;
   readonly snapshotShouldFail?: boolean;
   readonly backgroundTasks?: number;
+  readonly swarmWorking?: boolean;
   readonly onList?: (inUse: readonly NativeRef[], env: NodeJS.ProcessEnv) => void;
   readonly onSdkStart?: (explicitResume: boolean | undefined) => void;
 }) {
@@ -122,12 +123,26 @@ function makeHarness(options: {
           };
         }
         const bg = startCount === 1 ? (options.backgroundTasks ?? 0) : 0;
-        if (bg === 0) return fake.session;
+        const swarmWorking = startCount === 1 && options.swarmWorking === true;
+        if (bg === 0 && !swarmWorking) return fake.session;
         return {
           ...fake.session,
           snapshot: Effect.map(fake.session.snapshot, (snap) => ({
             ...snap,
             backgroundTasks: bg,
+            ...(swarmWorking
+              ? {
+                  swarm: {
+                    title: 'Swarm',
+                    anchorToolUseId: null,
+                    status: 'live' as const,
+                    working: true,
+                    startedAt: 1,
+                    members: [],
+                    messages: [],
+                  },
+                }
+              : {}),
           })),
         };
       }),
@@ -350,6 +365,38 @@ test('resumeGuiSession refuses when backgroundTasks are running', async () => {
       assert.equal((err.error as { code?: string }).code, 'gui_session_busy');
     }
   }
+});
+
+test('resumeGuiSession refuses with gui_session_busy when swarm is working even if chat is idle', async () => {
+  const targetPlan = resumePlanForTest('ses-target');
+  assert.equal(targetPlan._tag, 'Resume');
+  const harness = makeHarness({
+    rows: [guiRow(1)],
+    identities: new Map([[1, 'ses-1']]),
+    swarmWorking: true,
+    prepareResult: Effect.succeed(targetPlan),
+  });
+
+  const exit = await harness.run(
+    Effect.gen(function* () {
+      const agents = yield* AgentSessionService;
+      const opened = yield* agents.openGuiSession({ agentSessionId: 1 });
+      return yield* Effect.exit(
+        agents.resumeGuiSession({
+          agentSessionId: 1,
+          token: 'tok',
+          from: {
+            generation: opened.generation,
+            fluidcastSessionId: null,
+            processIncarnation: null,
+          },
+          executionId: opened.executionId,
+        }),
+      );
+    }),
+  );
+
+  assertFailCode(exit, 'gui_session_busy');
 });
 
 test('resumeGuiSession passes user_switch plan origin and publishes controller ended on start failure', async () => {

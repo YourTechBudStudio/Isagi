@@ -208,6 +208,19 @@ export function matchLeadingLocalCommand(input: {
   return null;
 }
 
+/**
+ * Whether the draft is exactly `/swarm board`, which opens the swarm panel instead of going to the
+ * agent. `/swarm` is the agent's own command, so picking it from the menu leaves a chip and only
+ * `board` as text; both forms count. Anything else after `/swarm` is the agent's.
+ */
+export function isSwarmBoardCommand(draft: {
+  readonly text: string;
+  readonly skills: readonly string[];
+}): boolean {
+  const chips = draft.skills.map((skill) => normalizeSlashName(skill) ?? '');
+  return /^\/swarm\s+board$/i.test([...chips, draft.text.trim()].join(' ').trim());
+}
+
 const isWordBoundary = (text: string, index: number): boolean => {
   if (index === 0) return true;
   const prev = text[index - 1];

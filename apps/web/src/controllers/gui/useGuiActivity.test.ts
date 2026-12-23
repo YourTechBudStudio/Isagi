@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import type { SpawnRecordWire } from '@isagi/shared/contracts';
+import type { SpawnRecordWire, SwarmWire } from '@isagi/shared/contracts';
 
 import {
+  activeSpawnId,
   isOverviewOpen,
   nextOverviewPreferenceOnSidebarOpen,
   nextOverviewPreferenceOnToggle,
   resolveSidebarTarget,
+  selectionAfterEscape,
   type OverviewPreference,
   type SidebarSelection,
 } from './useGuiActivity.js';
@@ -67,6 +69,59 @@ describe('resolveSidebarTarget', () => {
 
     activeId = null;
     assert.equal(resolveSidebarTarget(spawns, spawnSelection(activeId)), null);
+  });
+});
+
+describe('the swarm in the sidebar', () => {
+  const swarm: SwarmWire = {
+    title: 'Ledger',
+    anchorToolUseId: null,
+    status: 'live',
+    working: true,
+    startedAt: null,
+    members: [
+      {
+        name: 'api',
+        conversationId: 'conv-api',
+        role: 'agent',
+        job: null,
+        model: null,
+        state: 'working',
+        startedAt: null,
+        briefSeq: null,
+        workingSince: null,
+      },
+    ],
+    messages: [],
+  };
+  const log: SidebarSelection = { kind: 'swarm', agentId: 'conv-api' };
+
+  test('an agent resolves by conversation id, a vanished one falls back to the panel', () => {
+    assert.deepEqual(resolveSidebarTarget([], log, swarm), {
+      kind: 'swarm',
+      swarm,
+      agentId: 'conv-api',
+    });
+    const without = { ...swarm, members: [] };
+    assert.deepEqual(resolveSidebarTarget([], log, without), {
+      kind: 'swarm',
+      swarm: without,
+      agentId: null,
+    });
+    assert.equal(resolveSidebarTarget([], log, null), null);
+    assert.equal(activeSpawnId(resolveSidebarTarget([], log, swarm)), null);
+  });
+
+  test('Escape steps from an agent to the panel, then closes; anything else closes at once', () => {
+    const agent = resolveSidebarTarget([], log, swarm)!;
+    const panel = selectionAfterEscape(agent);
+    assert.deepEqual(panel, { kind: 'swarm', agentId: null });
+    assert.equal(selectionAfterEscape(resolveSidebarTarget([], panel, swarm)!), null);
+    const spawns = [spawn()];
+    assert.equal(
+      selectionAfterEscape(resolveSidebarTarget(spawns, spawnSelection('sub-1'))!),
+      null,
+    );
   });
 });
 

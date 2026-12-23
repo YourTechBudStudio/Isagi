@@ -9,6 +9,7 @@ import {
   approvedPlanBuilding,
   clearedOutputStart,
   formatElapsed,
+  replacementBlock,
   spawnGroups,
   spawnLastActivityAt,
   spawnRunView,
@@ -18,7 +19,9 @@ import {
   workflowTracksAgents,
   type WorkflowAgent,
 } from './activity.js';
-import { prompt } from './test-support.js';
+import { foldObservation, initialChatState } from './reducer.js';
+import { prompt, snapshot } from './test-support.js';
+import { composerStatus } from './transcript.js';
 
 const spawn = (
   id: string,
@@ -364,5 +367,57 @@ describe('clearedOutputStart', () => {
     const elapsedMs = performance.now() - t0;
     assert.equal(log.slice(start), tail);
     assert.ok(elapsedMs < 200, `expected linear time, took ${elapsedMs.toFixed(1)}ms`);
+  });
+});
+
+describe('a working swarm', () => {
+  const workingSwarm = {
+    title: null,
+    anchorToolUseId: null,
+    status: 'live' as const,
+    working: true,
+    startedAt: null,
+    members: [
+      {
+        name: 'api',
+        conversationId: 'conv-api',
+        role: 'agent' as const,
+        job: null,
+        model: null,
+        state: 'working' as const,
+        startedAt: null,
+        briefSeq: null,
+        workingSince: null,
+      },
+    ],
+    messages: [],
+  };
+  const session = (overrides: Parameters<typeof snapshot>[0]) =>
+    foldObservation(initialChatState, snapshot(overrides)).session!;
+
+  test('blocks replacing the conversation, and says so only when nothing else does', () => {
+    assert.equal(replacementBlock(session({})), null);
+    assert.equal(replacementBlock(session({ swarm: workingSwarm })), 'swarm');
+    assert.equal(replacementBlock(session({ swarm: { ...workingSwarm, working: false } })), null);
+    assert.equal(replacementBlock(session({ swarm: workingSwarm, busy: true })), 'busy');
+    assert.equal(replacementBlock(session({ backgroundTasks: 1 })), 'busy');
+    assert.equal(replacementBlock(session({ spawns: [spawn('s', 'subagent')] })), 'busy');
+  });
+
+  test('its agents are not in "Waiting on N agents" or the Sub-agents section', () => {
+    assert.equal(composerStatus(session({ swarm: workingSwarm }), []), null);
+    const mixed = session({
+      swarm: workingSwarm,
+      busy: true,
+      backgroundTasks: 1,
+      spawns: [spawn('task-1', 'subagent')],
+    });
+    const status = composerStatus(mixed, []);
+    assert.ok(status?.kind === 'background');
+    assert.equal(status.byKind.subagent, 1);
+    assert.deepEqual(
+      spawnGroups(mixed.spawns).map((group) => [group.kind, group.running.length]),
+      [['subagent', 1]],
+    );
   });
 });

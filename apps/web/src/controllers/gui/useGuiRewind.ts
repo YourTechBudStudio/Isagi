@@ -9,6 +9,7 @@ import type {
 import { RuntimeApiError } from '@isagi/shared/runtime-client';
 
 import { chatRewindCopy } from '../../copy/index.js';
+import { replacementBlock } from '../../lib/chat/activity.js';
 import type { ChatDraft, DraftAttachment } from '../../lib/chat/draft-store.js';
 import type { ChatSession } from '../../lib/chat/reducer.js';
 import type { TranscriptItem } from '../../lib/chat/transcript.js';
@@ -143,6 +144,7 @@ export function useGuiRewind({
   blockedByOverlay,
   onRestoreDraft,
   onFocusComposer,
+  onSwarmBlocked,
 }: {
   readonly agentSessionId: number;
   readonly executionId: string | null;
@@ -153,18 +155,16 @@ export function useGuiRewind({
   readonly blockedByOverlay: boolean;
   readonly onRestoreDraft: (updater: (current: ChatDraft) => ChatDraft) => void;
   readonly onFocusComposer: () => void;
+  /** The rewind gesture was refused only because the swarm still works, in a chat that looks idle. */
+  readonly onSwarmBlocked: () => void;
 }): GuiRewindController {
   const run = useAppRun();
   const registry = useRegistry();
   const rewindCap = chatSession?.capabilities.rewind;
   const supported = rewindCap?.conversation === true;
   const supportsFiles = rewindCap?.files === true;
-  const busy =
-    chatSession !== null &&
-    (chatSession.busy ||
-      chatSession.activeInteraction !== null ||
-      chatSession.backgroundTasks > 0 ||
-      chatSession.spawns.some((spawn) => spawn.status === 'running'));
+  const block = chatSession === null ? null : replacementBlock(chatSession);
+  const busy = block !== null;
 
   const eligible = useMemo(() => transcript.filter(isRewindEligibleUserItem), [transcript]);
 
@@ -333,7 +333,7 @@ export function useGuiRewind({
     enabled: (event) => {
       if (!focused || !targetAllowed(event)) return false;
       if (active) return true;
-      if (chatSession === null || busy || blockedByOverlay) return false;
+      if (chatSession === null || block === 'busy' || blockedByOverlay) return false;
       if (supported && eligible.length === 0) return false;
       const now = Date.now();
       if (now - lastEscAtRef.current <= DOUBLE_ESC_WINDOW_MS) {
@@ -355,6 +355,10 @@ export function useGuiRewind({
           title: chatRewindCopy.refused.unsupported,
           lifetime: { autoDismiss: true, durationMs: 3500 },
         });
+        return;
+      }
+      if (block === 'swarm') {
+        onSwarmBlocked();
         return;
       }
       const lastEligible = eligible[eligible.length - 1];

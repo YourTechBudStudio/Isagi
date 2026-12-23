@@ -33,11 +33,17 @@ export function agyBrainPaths(conversation: string, home: string = homedir()) {
     '.system_generated',
   );
   const messages = join(generated, 'messages');
+  const swarm = join(generated, 'swarm');
   return {
     subagents: join(generated, 'subagents'),
     messages,
+    undelivered: join(messages, 'undelivered'),
     readMarkers: join(messages, 'read.json'),
     logs: join(generated, 'logs'),
+    swarm,
+    swarmMembers: join(swarm, 'members.json'),
+    swarmBoard: join(swarm, 'board.jsonl'),
+    swarmPlan: join(swarm, 'plan.json'),
   };
 }
 

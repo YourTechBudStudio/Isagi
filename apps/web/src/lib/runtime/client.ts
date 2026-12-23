@@ -659,6 +659,10 @@ export interface RuntimeApiShape {
     agentSessionId: number,
     spawnId: string,
   ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.stopSpawn>>;
+  /** Stops the session's swarm, whether or not the chat itself is busy. */
+  readonly stopGuiSwarm: (
+    agentSessionId: number,
+  ) => Effect.Effect<unknown, RuntimeCallError<typeof apiEndpoints.gui.stopSwarm>>;
   /** One dynamic-workflow agent's transcript, read when the user drills into it. */
   readonly workflowAgentTranscript: (
     agentSessionId: number,
@@ -942,6 +946,7 @@ export function makeRuntimeApi(
       request(apiEndpoints.gui.messageSubagent, { agentSessionId, spawnId }, { text }),
     stopGuiSpawn: (agentSessionId, spawnId) =>
       request(apiEndpoints.gui.stopSpawn, { agentSessionId, spawnId }),
+    stopGuiSwarm: (agentSessionId) => request(apiEndpoints.gui.stopSwarm, { agentSessionId }),
     workflowAgentTranscript: (agentSessionId, spawnId, agentId) =>
       request(apiEndpoints.gui.workflowAgentTranscript, { agentSessionId, spawnId, agentId }),
     probeGuiArtifacts: (agentSessionId, input) =>

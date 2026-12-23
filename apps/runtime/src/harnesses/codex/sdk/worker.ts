@@ -1185,6 +1185,7 @@ export const codexWorkerSource = (
         }),
       messageSubagent: () => Effect.fail(new ToolFault({ reason: 'SubagentReplyUnsupported' })),
       stopSpawn: () => Effect.fail(new ToolFault({ reason: 'StopSpawnUnsupported' })),
+      stopSwarm: Effect.fail(new ToolFault({ reason: 'StopSwarmUnsupported' })),
       readWorkflowAgentTranscript: () =>
         Effect.fail(new ToolFault({ reason: 'WorkflowTranscriptUnsupported' })),
       previewRewind: (targetPromptId): Effect.Effect<RewindPreview, RewindRefusedError> =>

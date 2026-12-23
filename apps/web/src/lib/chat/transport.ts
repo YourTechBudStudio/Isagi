@@ -167,6 +167,10 @@ export const messageGuiSubagent = (agentSessionId: number, spawnId: string, text
 export const stopGuiSpawn = (agentSessionId: number, spawnId: string) =>
   RuntimeApi.use((api) => Effect.uninterruptible(api.stopGuiSpawn(agentSessionId, spawnId)));
 
+/** Stops the session's swarm: every agent, and the chat's own turn if one runs. */
+export const stopGuiSwarm = (agentSessionId: number) =>
+  RuntimeApi.use((api) => Effect.uninterruptible(api.stopGuiSwarm(agentSessionId)));
+
 /**
  * A pure read, so unlike the writes it is not made uninterruptible. The drill-down does not cancel
  * it on close; it ignores a late answer, which costs one small read.

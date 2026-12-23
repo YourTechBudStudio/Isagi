@@ -34,6 +34,7 @@ import { useRuntimeAssetUrl } from './runtime-assets.js';
 import {
   buildSlashOptions,
   findSlashToken,
+  isSwarmBoardCommand,
   highlightIndices,
   matchLeadingLocalCommand,
   removeSlashToken,
@@ -63,6 +64,9 @@ export interface GlowingDeckProps {
   readonly compactSupported?: boolean | undefined;
   readonly compactSupportsInstructions?: boolean | undefined;
   readonly composerError?: string | null | undefined;
+  /** Something worth saying beside the composer that is not a failure. */
+  readonly composerNote?: string | null | undefined;
+  /** Clears both the error and the note. */
   readonly onClearComposerError?: (() => void) | undefined;
   readonly busy: boolean;
   /** `POST .../gui/reset` or `.../gui/resume` is in flight; blocks new sends until confirmed or refused. */
@@ -74,6 +78,8 @@ export interface GlowingDeckProps {
   readonly onDraft: (update: (draft: ChatDraft) => ChatDraft) => void;
   readonly onSend: (send: ComposerSend) => void;
   readonly onInterrupt: () => void;
+  /** `/swarm board`, for a harness with swarms; absent, the text goes to the agent. */
+  readonly onSwarmBoard?: (() => void) | undefined;
   readonly onLocalCommand: (command: LocalCommand, argument?: string | null) => void;
   /** Cycles reasoning effort higher (`1`) or lower (`-1`) when the model supports multiple levels. */
   readonly onCycleEffort?: ((delta: 1 | -1) => void) | undefined;
@@ -371,6 +377,15 @@ export function GlowingDeck(props: GlowingDeckProps) {
   };
   const send = (queue: boolean) => {
     if (blockedReason !== null || isDraftEmpty(draft)) return;
+    if (props.onSwarmBoard !== undefined && isSwarmBoardCommand(draft)) {
+      clearComposerErrors();
+      onDraft((current) => ({ ...current, text: '', skills: [] }));
+      setSelection(null);
+      setMenuNav(null);
+      setDismissedToken(null);
+      props.onSwarmBoard();
+      return;
+    }
     const leadingLocal = matchLeadingLocalCommand({
       text: draft.text,
       planSupported: props.planSupported,
@@ -493,6 +508,10 @@ export function GlowingDeck(props: GlowingDeckProps) {
           {(localError ?? props.composerError ?? null) !== null ? (
             <div className="composer-error" role="alert">
               {localError ?? props.composerError}
+            </div>
+          ) : (props.composerNote ?? null) !== null ? (
+            <div className="composer-note" role="status">
+              {props.composerNote}
             </div>
           ) : null}
           {draft.attachments.length > 0 ? (

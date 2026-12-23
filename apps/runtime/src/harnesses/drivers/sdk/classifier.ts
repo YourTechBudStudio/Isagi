@@ -420,8 +420,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
   if (
     call.name === 'collabAgentToolCall' ||
     call.name === 'subAgentActivity' ||
-    call.name === 'invoke_subagent' ||
-    call.name === 'swarm'
+    call.name === 'invoke_subagent'
   ) {
     const meta = call.subagentMeta;
     const title =

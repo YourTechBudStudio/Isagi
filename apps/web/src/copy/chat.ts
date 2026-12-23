@@ -279,6 +279,10 @@ export const noticeCopy = {
   fallbackInfo: (harness: string) => `${harness} sent an update.`,
 } as const;
 
+/** Why rewind and `/resume` wait while the chat itself is idle. */
+export const swarmWorkingCopy =
+  'Agents in the swarm are still working. Stop the swarm or wait for them to finish.';
+
 /** The composer: placeholders, the Send/Steer/Queue/Skip button, the `/` menu, image chips. */
 export const composerCopy = {
   placeholder: {
@@ -326,6 +330,9 @@ export const composerCopy = {
       `${harness} doesn't accept instructions for /compact. Run /compact on its own.`,
     emptySession: 'Nothing to compact yet.',
   },
+  swarmBoard: {
+    noSwarm: 'No swarm in this chat yet. Start one with /swarm and a task.',
+  },
   slashSections: {
     commands: 'Commands',
     skills: 'Skills',
@@ -342,6 +349,8 @@ export const composerCopy = {
     busyTitle: 'Wait for the current turn to finish',
     busyBody: (harnessName: string) =>
       `Interrupt or let ${harnessName} settle before switching this pane to another session.`,
+    swarmTitle: 'The swarm is still working',
+    swarmBody: swarmWorkingCopy,
     resuming: 'Resuming session…',
     footerWhisper: '// clears this pane · previous session stays on disk',
     scopeTag: 'this worktree',
@@ -414,8 +423,11 @@ export const composerControlsCopy = {
     unavailable: (reason: string | null) =>
       reason === null ? 'Unavailable' : `Unavailable · ${reason}`,
     /** When a picked option takes over, beside the pill while it is pending. */
-    whisper: (applies: ComposerOptionApplies, busy: boolean) =>
-      applies === 'relaunch' ? (busy ? 'after this turn · relaunch' : 'relaunching…') : 'next turn',
+    whisper: (applies: ComposerOptionApplies, busy: boolean, swarmWorking = false) => {
+      if (applies !== 'relaunch') return 'next turn';
+      if (busy) return 'after this turn · relaunch';
+      return swarmWorking ? 'when the swarm is quiet · relaunch' : 'relaunching…';
+    },
     /** When a `/plan` toggle takes over next turn, beside the mode pill while it is pending. */
     planWhisper: (nextPlan: boolean) => (nextPlan ? 'Plan next turn' : 'Plan off next turn'),
     planDims: (label: string) => `Plan is on; ${label} resumes when you approve a plan`,
@@ -463,6 +475,13 @@ export const interactionShelfCopy = {
   approval: {
     head: (title: string) => `Needs approval · ${title}`,
     collapsed: 'Needs approval',
+    /** The same, asked by a swarm agent instead of the chat's own agent. */
+    agentHead: (agent: string, title: string) => `@${agent} needs approval · ${title}`,
+    agentCommand: (agent: string) => `@${agent} wants to run a command`,
+    agentEdit: (agent: string) => `@${agent} wants to edit a file`,
+    agentWrite: (agent: string) => `@${agent} wants to write a file`,
+    agentCollapsed: (agent: string) => `@${agent} needs approval`,
+    moreRequests: (count: number) => plural(count, 'more request'),
     /** What an edit or write preview leaves out past its limit. */
     moreChanged: (count: number) => `… ${plural(count, 'more changed line')}`,
     moreLines: (count: number) => `… ${plural(count, 'more line')}`,
@@ -637,6 +656,50 @@ export const activityCopy = {
     noAgents: 'No agents yet.',
     queued: 'queued',
   },
+} as const;
+
+/** The swarm's row, panel, agent log and Overview section. */
+export const swarmCopy = {
+  kind: 'Swarm',
+  untitled: 'Untitled swarm',
+  status: { live: 'live', idle: 'idle', finished: 'finished', stopped: 'stopped' },
+  state: { working: 'working', waiting: 'waiting', removed: 'removed' },
+  agentCount: (count: number) => plural(count, 'agent'),
+  /** `6 working · 6 waiting`, leaving out zeros. */
+  summary: (counts: {
+    readonly working: number;
+    readonly waiting: number;
+    readonly removed: number;
+  }) =>
+    [
+      counts.working > 0 ? `${counts.working} working` : null,
+      counts.waiting > 0 ? `${counts.waiting} waiting` : null,
+      counts.removed > 0 ? `${counts.removed} removed` : null,
+    ]
+      .filter((part) => part !== null)
+      .join(' · '),
+  open: 'Open the swarm',
+  openAgent: (name: string) => `Open @${name}'s log`,
+  showAgents: 'Show the agents',
+  hideAgents: 'Hide the agents',
+  /** The chat row's fold line; `rest` names anyone folded who is not a waiting agent. */
+  moreWaiting: (count: number) => `${count} more waiting`,
+  moreHelpers: (names: readonly string[]) => names.map((name) => `@${name}`).join(', '),
+  moreRemoved: (count: number) => `${count} removed`,
+  showLess: 'show only working agents',
+  agents: 'Agents',
+  messages: 'Messages',
+  resize: 'Resize agents and messages',
+  resizeTitle: 'Drag to resize. Double-click to reset.',
+  stopping: 'Stopping…',
+  stopTitle: 'Stops every agent. A later message can wake them again.',
+  noAgents: 'No agents yet.',
+  noMessages: 'Nothing on the board yet.',
+  showMessage: 'show all',
+  collapseMessage: 'show less',
+  back: '← Back to swarm',
+  agentKind: 'swarm agent',
+  working: 'Working…',
 } as const;
 
 export const chatCopy = {

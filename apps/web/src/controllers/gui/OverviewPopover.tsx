@@ -1,4 +1,4 @@
-import { Layers } from 'lucide-react';
+import { Layers, Users } from 'lucide-react';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useId, useState } from 'react';
 
@@ -9,7 +9,12 @@ import type {
   SpawnRecordWire,
 } from '@isagi/shared/contracts';
 
-import { artifactCopy, activityCopy as copy, formatRelativeAge } from '../../copy/index.js';
+import {
+  artifactCopy,
+  activityCopy as copy,
+  formatRelativeAge,
+  swarmCopy,
+} from '../../copy/index.js';
 import {
   runningCount,
   spawnGroups,
@@ -20,6 +25,7 @@ import { surfaceTransition, uiTransition } from '../../lib/motion.js';
 import { artifactTone } from './artifact-model.js';
 import { ArtifactIcon } from './artifact-presentation.js';
 import { spawnKindIcon, spawnStatusLine } from './spawn-presentation.js';
+import { swarmCounts, type SwarmStatus, type SwarmView, swarmTitle } from './swarm-model.js';
 
 /**
  * The pane's top-right activity switcher: a flat Layers trigger (pulsing while anything runs) that
@@ -42,9 +48,12 @@ export function OverviewPopover({
   models,
   artifacts,
   activeArtifactKey,
+  swarm = null,
+  swarmActive = false,
   onToggle,
   onOpenSpawn,
   onOpenArtifact,
+  onOpenSwarm,
 }: {
   readonly open: boolean;
   readonly spawns: readonly SpawnRecordWire[];
@@ -53,9 +62,13 @@ export function OverviewPopover({
   /** `ChatSession.openedArtifacts`: deduplicated and reset per native session by the runtime. */
   readonly artifacts: readonly ArtifactDescriptorWire[];
   readonly activeArtifactKey: string | null;
+  /** The session's swarm; its agents are not repeated under Sub-agents. */
+  readonly swarm?: SwarmView | null | undefined;
+  readonly swarmActive?: boolean | undefined;
   readonly onToggle: (open: boolean) => void;
   readonly onOpenSpawn: (spawnId: string) => void;
   readonly onOpenArtifact: (artifact: ArtifactDescriptorWire) => void;
+  readonly onOpenSwarm?: (() => void) | undefined;
 }) {
   const layoutScope = useId();
   const reducedMotion = useReducedMotion() ?? false;
@@ -73,8 +86,9 @@ export function OverviewPopover({
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, [open]);
-  const active = runningCount(spawns);
-  const total = spawns.length + artifacts.length;
+  const [swarmOpen, setSwarmOpen] = useState(true);
+  const active = runningCount(spawns) + (swarm?.status === 'live' ? 1 : 0);
+  const total = spawns.length + artifacts.length + (swarm === null ? 0 : 1);
   const groups = spawnGroups(spawns);
   const toggleGroup = (kind: SpawnKindWire) =>
     setCollapsedGroups((current) => {
@@ -130,8 +144,17 @@ export function OverviewPopover({
               onOpen={onOpenArtifact}
             />
           ) : null}
+          {swarm !== null ? (
+            <OverviewSwarm
+              swarm={swarm}
+              isOpen={swarmOpen}
+              active={swarmActive}
+              onToggle={() => setSwarmOpen((current) => !current)}
+              onOpen={() => onOpenSwarm?.()}
+            />
+          ) : null}
           {groups.length === 0 ? (
-            artifacts.length === 0 ? (
+            artifacts.length === 0 && swarm === null ? (
               <div className="ov-empty">{copy.overview.empty}</div>
             ) : null
           ) : (
@@ -157,6 +180,68 @@ export function OverviewPopover({
         </div>
       ) : null}
     </>
+  );
+}
+
+const swarmDotState: Readonly<Record<SwarmStatus, 'running' | 'completed' | 'stopped'>> = {
+  live: 'running',
+  idle: 'stopped',
+  finished: 'completed',
+  stopped: 'stopped',
+};
+
+function OverviewSwarm({
+  swarm,
+  isOpen,
+  active,
+  onToggle,
+  onOpen,
+}: {
+  readonly swarm: SwarmView;
+  readonly isOpen: boolean;
+  readonly active: boolean;
+  readonly onToggle: () => void;
+  readonly onOpen: () => void;
+}) {
+  const live = swarm.status === 'live';
+  const status = swarmCopy.status[swarm.status];
+  const counts = swarmCounts(swarm.members);
+  return (
+    <div className="ov-group" data-open={isOpen} data-overview-swarm="true">
+      <button type="button" className="ov-sec" aria-expanded={isOpen} onClick={onToggle}>
+        <span className="ov-sec-title">{swarmCopy.kind}</span>
+        {live ? <span className="ov-sec-live">{status}</span> : null}
+        <span className="ov-sec-caret">▸</span>
+      </button>
+      <div className="ov-group-wrap">
+        <div className="ov-group-inner">
+          <button
+            type="button"
+            className={`ov-row ${active ? 'active' : ''}`}
+            tabIndex={isOpen ? undefined : -1}
+            title={swarmTitle(swarm)}
+            onClick={onOpen}
+          >
+            <span className="ov-row-ic">
+              <Users size={13} strokeWidth={2} />
+            </span>
+            <span className="ov-row-meta">
+              <span className="ov-row-head">
+                <span className="ov-row-title">{swarmTitle(swarm)}</span>
+              </span>
+              <span className="ov-row-sub">{swarmCopy.summary(counts) || swarmCopy.noAgents}</span>
+            </span>
+            <span
+              className={`ov-state-dot ${live ? 'run' : ''}`}
+              data-state={swarmDotState[swarm.status]}
+              role="img"
+              aria-label={status}
+              title={status}
+            />
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

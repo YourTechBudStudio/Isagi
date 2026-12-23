@@ -18,12 +18,13 @@
  * Reads are synchronous and bounded, like the shared JSONL tailer they build on: small JSON files and appended byte
  * ranges, repeated every poll.
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { Effect, Stream } from 'effect';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
+import type { SwarmMessage } from '../../drivers/sdk/index.js';
 import { HarnessSourceUnreadable, jsonlTail, type JsonlTail } from '../../jsonl-tailer.js';
 import { agyBrainPaths, agyTranscriptPaths, isAgyConversationId } from '../paths.js';
 import {
@@ -53,6 +54,19 @@ import {
   subagentNativeStatus,
   unrecoveredUpstreamError,
 } from './brain-records.js';
+import {
+  buildSwarmObservation,
+  defaultSwarmWaitingHoldMs,
+  isSwarmBoardNotice,
+  parseSwarmBoard,
+  parseSwarmMembers,
+  parseSwarmPlan,
+  SwarmWaitingHold,
+  type AgySwarmBoardPost,
+  type AgySwarmObservation,
+  type AgySwarmPlan,
+  type AgySwarmRoster,
+} from './swarm.js';
 
 export interface BrainReadOptions {
   /** Test seam; defaults to the runtime host's home directory. */
@@ -70,6 +84,28 @@ export interface AgySubagent extends AgySubagentRecord {
 
 export interface AgySubagentWithSteps extends AgySubagent {
   readonly steps: readonly AgyTranscriptStep[];
+}
+
+export interface AgySwarmMemberWithSteps {
+  readonly conversationId: string;
+  readonly steps: readonly AgyTranscriptStep[];
+}
+
+export interface AgySwarmReadResult {
+  readonly observation: AgySwarmObservation;
+  readonly membersWithSteps: readonly AgySwarmMemberWithSteps[];
+}
+
+function latestTerminalStepTimestamp(steps: readonly AgyTranscriptStep[]): number | null {
+  let latest: number | null = null;
+  for (const step of steps) {
+    const isTerminal =
+      (step.type === 'PLANNER_RESPONSE' && step.status === 'DONE' && step.toolCalls.length === 0) ||
+      step.type === 'ERROR_MESSAGE';
+    if (!isTerminal || step.createdAt === null) continue;
+    if (latest === null || step.createdAt > latest) latest = step.createdAt;
+  }
+  return latest;
 }
 
 /** Subagents read past this many are ignored: a guard against a runaway tree, not an expected limit. */
@@ -170,11 +206,90 @@ function makeBrainReader(root: string, options: BrainReadOptions) {
       return records;
     });
 
-  /** Every subagent under the root, breadth first; a conversation seen twice (a cycle) is skipped. */
-  const subagents = (latestTerminalStepByChild?: ReadonlyMap<string, number>) =>
+  const fileNames = (directory: string) =>
+    Effect.try({
+      try: () => {
+        try {
+          return readdirSync(directory, { withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => entry.name)
+            .sort();
+        } catch (error) {
+          if (isMissing(error)) return [];
+          throw error;
+        }
+      },
+      catch: (cause) => new HarnessSourceUnreadable({ path: directory, reason: 'io', cause }),
+    }).pipe(degrade<readonly string[]>([]));
+
+  const undeliveredMessages = (conversation: string, messages: readonly AgyAgentMessage[]) =>
+    Effect.gen(function* () {
+      const directory = agyBrainPaths(conversation, options.home).undelivered;
+      const names = yield* fileNames(directory);
+      if (names.length === 0) return [] as readonly AgyAgentMessage[];
+      const ids = new Set(names);
+      return messages.filter((message) => ids.has(message.id));
+    });
+
+  const warnOnce = (key: string, message: string, annotations: Readonly<Record<string, unknown>>) =>
+    Effect.gen(function* () {
+      if (reported.has(key)) return;
+      reported.add(key);
+      yield* Effect.logWarning(message).pipe(
+        Effect.annotateLogs({ conversation: root, ...annotations }),
+      );
+    });
+
+  const swarmRoster = () =>
+    Effect.gen(function* () {
+      if (!isAgyConversationId(root)) return null;
+      const path = agyBrainPaths(root, options.home).swarmMembers;
+      const raw = yield* text(path);
+      if (raw === null) return null;
+      const parsed = parseSwarmMembers(raw);
+      if (parsed === null) {
+        yield* warnOnce(`${path}:malformed`, 'Antigravity swarm members.json could not be parsed', {
+          path,
+        });
+      }
+      return parsed;
+    });
+
+  const swarmBoard = () =>
+    Effect.gen(function* () {
+      if (!isAgyConversationId(root)) return null;
+      const path = agyBrainPaths(root, options.home).swarmBoard;
+      const raw = yield* text(path);
+      if (raw === null) return null;
+      return parseSwarmBoard(raw);
+    });
+
+  const swarmPlan = () =>
+    Effect.gen(function* () {
+      if (!isAgyConversationId(root)) return null;
+      const path = agyBrainPaths(root, options.home).swarmPlan;
+      const raw = yield* text(path);
+      if (raw === null) return null;
+      const parsed = parseSwarmPlan(raw);
+      if (parsed === null) {
+        yield* warnOnce(`${path}:malformed`, 'Antigravity swarm plan.json could not be parsed', {
+          path,
+        });
+      }
+      return parsed;
+    });
+
+  /** Every subagent under the root, breadth first; swarm members and their descendants are excluded. */
+  const subagents = (
+    latestTerminalStepByChild?: ReadonlyMap<string, number>,
+    excludedConversationIds?: ReadonlySet<string>,
+  ) =>
     Effect.gen(function* () {
       const found: AgySubagent[] = [];
       if (!isAgyConversationId(root)) return found;
+      const excluded =
+        excludedConversationIds ??
+        new Set((yield* swarmRoster())?.members.map((member) => member.conversationId) ?? []);
       const seen = new Set([root]);
       const parents = [root];
       const rootInbox = yield* inbox(root);
@@ -184,19 +299,51 @@ function makeBrainReader(root: string, options: BrainReadOptions) {
         if (records.length === 0) continue;
         const parentInbox = parent === root ? rootInbox : yield* inbox(parent);
         for (const record of records) {
-          if (seen.has(record.conversationId) || found.length >= subagentCap) continue;
+          if (
+            seen.has(record.conversationId) ||
+            excluded.has(record.conversationId) ||
+            found.length >= subagentCap
+          ) {
+            continue;
+          }
           seen.add(record.conversationId);
           const childInbox = yield* inbox(record.conversationId);
-          const status = subagentNativeStatus({
+          let latestChildTerminalStepAt =
+            latestTerminalStepByChild?.get(record.conversationId) ?? null;
+          let status = subagentNativeStatus({
             state: record.state,
             parentInbox,
             rootInbox: parent === root ? undefined : rootInbox,
             childInbox,
             parentConversationId: parent,
             childConversationId: record.conversationId,
-            latestChildTerminalStepAt:
-              latestTerminalStepByChild?.get(record.conversationId) ?? null,
+            latestChildTerminalStepAt,
           });
+          // When caller did not supply transcript terminal timestamps (e.g. `readAntigravitySubagentStates`
+          // during grace checks) and a child previously replied before a follow-up dispatch, check its
+          // transcript so a finished ordinary subagent is never re-added as running.
+          if (
+            status === 'running' &&
+            latestTerminalStepByChild === undefined &&
+            parentInbox.some((message) => message.sender === record.conversationId)
+          ) {
+            const childSteps = yield* readAgyTranscript({
+              conversation: record.conversationId,
+              home: options.home,
+            });
+            latestChildTerminalStepAt = latestTerminalStepTimestamp(childSteps);
+            if (latestChildTerminalStepAt !== null) {
+              status = subagentNativeStatus({
+                state: record.state,
+                parentInbox,
+                rootInbox: parent === root ? undefined : rootInbox,
+                childInbox,
+                parentConversationId: parent,
+                childConversationId: record.conversationId,
+                latestChildTerminalStepAt,
+              });
+            }
+          }
           found.push({
             ...record,
             parentConversationId: parent,
@@ -209,7 +356,16 @@ function makeBrainReader(root: string, options: BrainReadOptions) {
       return found;
     });
 
-  return { subagents, inbox, readMarkers, degrade };
+  return {
+    subagents,
+    inbox,
+    undeliveredMessages,
+    readMarkers,
+    swarmRoster,
+    swarmBoard,
+    swarmPlan,
+    degrade,
+  };
 }
 
 /**
@@ -242,6 +398,73 @@ export function readAntigravitySubagentStates(
 }
 
 /**
+ * Reads a conversation's native swarm (if any) plus each non-coordinator member's hydrated
+ * transcript steps, for session open / restart. Publishes waiting states immediately (`skipHold`).
+ */
+export function readAntigravitySwarm(
+  rootSessionId: string,
+  options: BrainReadOptions & {
+    readonly anchorToolUseId?: string | null | undefined;
+    readonly alive?: boolean | undefined;
+    readonly processStartedAtMs?: number | null | undefined;
+    readonly nowMs?: number | undefined;
+  } = {},
+): Effect.Effect<AgySwarmReadResult | null> {
+  return Effect.gen(function* () {
+    if (!isAgyConversationId(rootSessionId)) return null;
+    const reader = makeBrainReader(rootSessionId, options);
+    const roster = yield* reader.swarmRoster();
+    if (roster === null) return null;
+    const posts = (yield* reader.swarmBoard()) ?? [];
+    const plan = yield* reader.swarmPlan();
+    const rootInbox = yield* reader.inbox(rootSessionId);
+    const transcripts = new Map<string, readonly AgyTranscriptStep[] | null>();
+    const memberInboxes = new Map<string, readonly AgyAgentMessage[]>();
+    const undeliveredByConversation = new Map<string, readonly AgyAgentMessage[]>();
+    const membersWithSteps: AgySwarmMemberWithSteps[] = [];
+
+    for (const member of roster.members) {
+      const steps = yield* readAgyTranscript({
+        conversation: member.conversationId,
+        home: options.home,
+      });
+      const paths = agyTranscriptPaths(member.conversationId, options.home);
+      const hasTranscript = existsSync(paths.transcript) || existsSync(paths.full);
+      transcripts.set(member.conversationId, hasTranscript ? steps : null);
+      const msgList =
+        member.conversationId === rootSessionId
+          ? rootInbox
+          : yield* reader.inbox(member.conversationId);
+      memberInboxes.set(member.conversationId, msgList);
+      undeliveredByConversation.set(
+        member.conversationId,
+        yield* reader.undeliveredMessages(member.conversationId, msgList),
+      );
+      if (member.name !== 'coordinator') {
+        membersWithSteps.push({ conversationId: member.conversationId, steps });
+      }
+    }
+
+    const observation = buildSwarmObservation({
+      roster,
+      posts,
+      plan,
+      transcripts,
+      rootInbox,
+      memberInboxes,
+      undeliveredByConversation,
+      anchorToolUseId: options.anchorToolUseId ?? null,
+      alive: options.alive ?? false,
+      processStartedAtMs: options.processStartedAtMs ?? null,
+      nowMs: options.nowMs ?? Date.now(),
+      hold: new SwarmWaitingHold(0),
+      skipHold: true,
+    });
+    return { observation, membersWithSteps };
+  });
+}
+
+/**
  * Whether agy will wake the root conversation on its own: an undelivered high-priority message in its inbox, or a
  * delivered wake at the end of its transcript that no planner response has answered yet.
  */
@@ -256,6 +479,7 @@ export function hasPendingHighPriorityWake(
     const unread = (yield* reader.inbox(rootSessionId)).some(
       (message) =>
         message.priority === highMessagePriority &&
+        !isSwarmBoardNotice(message.content) &&
         (message.recipient === null || message.recipient === rootSessionId) &&
         !read.has(message.id),
     );
@@ -334,6 +558,23 @@ export type AgyBrainEvent =
   /** A root `SYSTEM_MESSAGE` notice reported that all subagents and background tasks were stopped. */
   | {
       readonly _tag: 'BackgroundTasksStopped';
+    }
+  /** The swarm's metadata, status, members or coordinator state changed (emitted before member steps). */
+  | {
+      readonly _tag: 'SwarmSnapshot';
+      readonly observation: AgySwarmObservation | null;
+    }
+  /** New swarm board messages appended since the last poll. */
+  | {
+      readonly _tag: 'SwarmMessages';
+      readonly messages: readonly SwarmMessage[];
+    }
+  /** Newly appended transcript steps for one non-coordinator swarm member. */
+  | {
+      readonly _tag: 'SwarmMemberSteps';
+      readonly conversationId: string;
+      readonly steps: readonly AgyTranscriptStep[];
+      readonly rebased: boolean;
     };
 
 export interface WatchBrainOptions extends BrainReadOptions {
@@ -351,6 +592,30 @@ export interface WatchBrainOptions extends BrainReadOptions {
    * cursor are not emitted again unless the root transcript is replaced (`rebased`).
    */
   readonly rootResumeAfter?: number | undefined;
+  /** Highest step index already attached for each swarm member on resume. */
+  readonly swarmResumeAfter?: ReadonlyMap<string, number> | undefined;
+  /** Highest board message `seq` already attached on resume. */
+  readonly swarmLastBoardSeq?: number | undefined;
+  /** Start time of the current agy process (epoch ms) for stale-turn detection. */
+  readonly processStartedAtMs?: number | undefined;
+  /** Dynamic reader for the current agy process start time (overrides `processStartedAtMs` across relaunches). */
+  readonly getProcessStartedAtMs?: (() => number) | undefined;
+  /** Hysteresis hold before publishing `working -> waiting` (default 1500 ms). */
+  readonly swarmWaitingHoldMs?: number | undefined;
+  /** Test seam for wall clock. */
+  readonly now?: (() => number) | undefined;
+}
+
+/** The resume cursor for `watchAntigravityBrain`: each swarm member's highest step index in what was read. */
+export function swarmMemberStepCursor(
+  members: readonly AgySwarmMemberWithSteps[],
+): ReadonlyMap<string, number> {
+  const cursor = new Map<string, number>();
+  for (const member of members) {
+    const highest = member.steps.reduce((max, step) => Math.max(max, step.stepIndex ?? -1), -1);
+    if (highest >= 0) cursor.set(member.conversationId, highest);
+  }
+  return cursor;
 }
 
 /** The resume cursor for `watchAntigravityBrain`: each subagent's highest step index in what was read. */
@@ -388,6 +653,59 @@ export function watchAntigravityBrain(
     const cursors = new Map(options.resumeAfter ?? []);
     let rootCursor = options.rootResumeAfter;
     const latestTerminalStepByChild = new Map<string, number>();
+
+    // Swarm state shared in this single poll loop
+    const swarmTails = new Map<string, { path: string; tail: JsonlTail }>();
+    const swarmStepsByConv = new Map<string, AgyTranscriptStep[]>();
+    const swarmMemberCursors = new Map(options.swarmResumeAfter ?? []);
+    const swarmHold = new SwarmWaitingHold(options.swarmWaitingHoldMs ?? defaultSwarmWaitingHoldMs);
+    let lastGoodRoster: AgySwarmRoster | null = null;
+    let lastGoodPosts: readonly AgySwarmBoardPost[] = [];
+    let lastGoodPlan: AgySwarmPlan | null = null;
+    let lastSwarmSignature: string | null = null;
+    let lastBoardSeq = options.swarmLastBoardSeq ?? -1;
+
+    const tailSwarmTranscript = (conversationId: string) =>
+      Effect.gen(function* () {
+        const paths = agyTranscriptPaths(conversationId, options.home);
+        const preferredPath = existsSync(paths.full)
+          ? paths.full
+          : existsSync(paths.transcript)
+            ? paths.transcript
+            : null;
+        if (preferredPath === null) {
+          return {
+            steps: null as readonly AgyTranscriptStep[] | null,
+            added: [] as AgyTranscriptStep[],
+            rebased: false,
+          };
+        }
+        let entry = swarmTails.get(conversationId);
+        if (entry === undefined || entry.path !== preferredPath) {
+          entry = { path: preferredPath, tail: jsonlTail(preferredPath) };
+          swarmTails.set(conversationId, entry);
+          swarmStepsByConv.delete(conversationId);
+        }
+        const read = yield* entry.tail.read.pipe(
+          reader.degrade({ lines: [], rebased: false, size: 0 }),
+        );
+        if (read.rebased) {
+          swarmStepsByConv.delete(conversationId);
+          swarmMemberCursors.delete(conversationId);
+        }
+        const parsed = read.lines.flatMap((line) => {
+          const step = parseAgyTranscriptLine(line.text);
+          return step === null ? [] : [step];
+        });
+        let all = swarmStepsByConv.get(conversationId);
+        if (all === undefined) {
+          all = [...parsed];
+          swarmStepsByConv.set(conversationId, all);
+        } else if (parsed.length > 0) {
+          all.push(...parsed);
+        }
+        return { steps: all as readonly AgyTranscriptStep[], added: parsed, rebased: read.rebased };
+      });
 
     const recordTerminalSteps = (conversationId: string, steps: readonly AgyTranscriptStep[]) => {
       for (const step of steps) {
@@ -431,12 +749,127 @@ export function watchAntigravityBrain(
       });
 
     const poll = Effect.gen(function* () {
-      const subagents = yield* reader.subagents(latestTerminalStepByChild);
       const events: AgyBrainEvent[] = [];
+
+      // 1. Poll swarm files first so swarm members are known and excluded from ordinary subagents,
+      //    and `SwarmSnapshot` always precedes any `SwarmMemberSteps` entries.
+      const rosterRead = yield* reader.swarmRoster();
+      const membersFileExists =
+        isAgyConversationId(rootSessionId) &&
+        existsSync(agyBrainPaths(rootSessionId, options.home).swarmMembers);
+      if (rosterRead !== null) {
+        lastGoodRoster = rosterRead;
+      } else if (!membersFileExists) {
+        lastGoodRoster = null;
+      }
+
+      const excludedForSubagents = new Set<string>();
+      if (lastGoodRoster !== null) {
+        for (const member of lastGoodRoster.members) {
+          excludedForSubagents.add(member.conversationId);
+        }
+        const boardRead = yield* reader.swarmBoard();
+        if (boardRead !== null) lastGoodPosts = boardRead;
+        const planRead = yield* reader.swarmPlan();
+        if (planRead !== null) lastGoodPlan = planRead;
+        else if (
+          isAgyConversationId(rootSessionId) &&
+          !existsSync(agyBrainPaths(rootSessionId, options.home).swarmPlan)
+        ) {
+          lastGoodPlan = null;
+        }
+
+        const rootInbox = yield* reader.inbox(rootSessionId);
+        const transcripts = new Map<string, readonly AgyTranscriptStep[] | null>();
+        const memberInboxes = new Map<string, readonly AgyAgentMessage[]>();
+        const undeliveredByConversation = new Map<string, readonly AgyAgentMessage[]>();
+        const memberStepEvents: AgyBrainEvent[] = [];
+
+        for (const member of lastGoodRoster.members) {
+          const tailed = yield* tailSwarmTranscript(member.conversationId);
+          transcripts.set(member.conversationId, tailed.steps);
+          const msgList =
+            member.conversationId === rootSessionId
+              ? rootInbox
+              : yield* reader.inbox(member.conversationId);
+          memberInboxes.set(member.conversationId, msgList);
+          undeliveredByConversation.set(
+            member.conversationId,
+            yield* reader.undeliveredMessages(member.conversationId, msgList),
+          );
+          if (member.name !== 'coordinator' && tailed.steps !== null) {
+            const after = swarmMemberCursors.get(member.conversationId);
+            const delta = tailed.added.filter(
+              (step) => after === undefined || step.stepIndex === null || step.stepIndex > after,
+            );
+            const highestAdded = delta.reduce(
+              (max, step) => Math.max(max, step.stepIndex ?? -1),
+              after ?? -1,
+            );
+            if (highestAdded >= 0) swarmMemberCursors.set(member.conversationId, highestAdded);
+            if (delta.length > 0 || tailed.rebased) {
+              memberStepEvents.push({
+                _tag: 'SwarmMemberSteps',
+                conversationId: member.conversationId,
+                steps: delta,
+                rebased: tailed.rebased,
+              });
+            }
+          }
+        }
+
+        const observation = buildSwarmObservation({
+          roster: lastGoodRoster,
+          posts: lastGoodPosts,
+          plan: lastGoodPlan,
+          transcripts,
+          rootInbox,
+          memberInboxes,
+          undeliveredByConversation,
+          anchorToolUseId: null,
+          alive: true,
+          processStartedAtMs:
+            options.getProcessStartedAtMs !== undefined
+              ? options.getProcessStartedAtMs()
+              : (options.processStartedAtMs ?? null),
+          nowMs: options.now ? options.now() : Date.now(),
+          hold: swarmHold,
+        });
+
+        const swarmSignature = JSON.stringify({
+          summary: observation.summary,
+          coordinatorState: observation.coordinatorState,
+          coordinatorTurnEnded: observation.coordinatorTurnEnded,
+          coordinatorLatestStepIndex: observation.coordinatorLatestStepIndex,
+          latestForceCancelMs: observation.latestForceCancelMs,
+        });
+        if (swarmSignature !== lastSwarmSignature) {
+          lastSwarmSignature = swarmSignature;
+          events.push({ _tag: 'SwarmSnapshot', observation });
+        }
+
+        const newMessages = observation.messages.filter((message) => message.seq > lastBoardSeq);
+        if (newMessages.length > 0) {
+          lastBoardSeq = newMessages[newMessages.length - 1]!.seq;
+          events.push({ _tag: 'SwarmMessages', messages: newMessages });
+        }
+
+        events.push(...memberStepEvents);
+      } else if (lastSwarmSignature !== null) {
+        lastSwarmSignature = null;
+        lastBoardSeq = -1;
+        swarmHold.reset();
+        events.push({ _tag: 'SwarmSnapshot', observation: null });
+      }
+
+      // 2. Poll ordinary subagents (excluding swarm members and their descendants).
+      const subagents = yield* reader.subagents(latestTerminalStepByChild, excludedForSubagents);
       const stepEvents: AgyBrainEvent[] = [];
       for (const subagent of subagents) stepEvents.push(...(yield* tailSteps(subagent)));
       const refreshed =
-        stepEvents.length > 0 ? yield* reader.subagents(latestTerminalStepByChild) : subagents;
+        stepEvents.length > 0
+          ? yield* reader.subagents(latestTerminalStepByChild, excludedForSubagents)
+          : subagents;
       const signature = JSON.stringify(refreshed);
       if (signature !== lastSignature) {
         lastSignature = signature;

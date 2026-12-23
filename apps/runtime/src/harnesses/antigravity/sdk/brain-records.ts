@@ -12,7 +12,7 @@ const systemStopNoticePattern = /All your subagents and background tasks have be
 export const highMessagePriority = 'MESSAGE_PRIORITY_HIGH';
 const lowMessagePriority = 'MESSAGE_PRIORITY_LOW';
 /** The tools whose call spawns a subagent; the child's first inbox message names the call. */
-const spawningTools = new Set(['invoke_subagent', 'swarm']);
+const spawningTools = new Set(['invoke_subagent']);
 
 export interface AgySubagentRecord {
   readonly conversationId: string;
@@ -45,10 +45,14 @@ export interface AgyAgentMessage {
   readonly priority: string | null;
   /** Epoch ms of the message's `timestamp`, or null when absent or unparseable. */
   readonly timestamp: number | null;
+  /** Message content when present. */
+  readonly content: string | null;
   /** The tool call that sent the message, when a tool did. */
   readonly toolCall: { readonly id: string; readonly name: string | null } | null;
   /** True when agy's system notice reports that all subagents and background tasks were stopped. */
   readonly isSystemStopNotice: boolean;
+  /** True when agy's system stop notice was caused by a user force cancellation. */
+  readonly isForceCancelNotice: boolean;
 }
 
 /** A `messages/<messageId>.json` record, or null when malformed. */
@@ -60,15 +64,18 @@ export function parseAgentMessage(raw: string): AgyAgentMessage | null {
     typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : Number.NaN;
   const sender = stringOrNull(record.sender);
   const content = stringOrNull(record.content);
+  const isSystemStopNotice =
+    sender === 'system' && content !== null && systemStopNoticePattern.test(content);
   return {
     id: record.id,
     sender,
     recipient: stringOrNull(record.recipient),
     priority: stringOrNull(record.priority),
     timestamp: Number.isNaN(parsedTimestamp) ? null : parsedTimestamp,
+    content,
     toolCall: typeof call.id === 'string' ? { id: call.id, name: stringOrNull(call.name) } : null,
-    isSystemStopNotice:
-      sender === 'system' && content !== null && systemStopNoticePattern.test(content),
+    isSystemStopNotice,
+    isForceCancelNotice: isSystemStopNotice && /force cancellation/i.test(content),
   };
 }
 
@@ -321,6 +328,7 @@ const priorityMarker = /priority=(MESSAGE_PRIORITY_[A-Z_]+)/g;
 export function endsOnPendingWake(steps: readonly AgyTranscriptStep[]): boolean {
   const last = steps.at(-1);
   if (last === undefined || last.type !== 'SYSTEM_MESSAGE' || last.content === null) return false;
+  if (/\[swarm\] new board message #\d+/.test(last.content)) return false;
   return [...last.content.matchAll(priorityMarker)].some(
     (match) => match[1] !== lowMessagePriority,
   );

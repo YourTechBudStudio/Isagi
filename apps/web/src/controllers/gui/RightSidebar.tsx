@@ -10,6 +10,7 @@ import type {
 import { activityCopy } from '../../copy/index.js';
 import type { ChatSession, ChatState } from '../../lib/chat/reducer.js';
 import { ArtifactPanel } from './ArtifactPanel.js';
+import { LiveSwarmSidebar } from './LiveSwarmSidebar.js';
 import { ShellPanel } from './ShellPanel.js';
 import type { SidebarResizeHandlers } from './sidebar-resize.js';
 import { SubagentPanel } from './SubagentPanel.js';
@@ -29,6 +30,8 @@ export interface RightSidebarProps {
   readonly onClose: () => void;
   readonly messageSpawn: (spawnId: string, text: string) => Promise<void>;
   readonly stopSpawn: (spawnId: string) => Promise<void>;
+  readonly onOpenSwarmAgent: (agentId: string | null) => void;
+  readonly stopSwarm: () => Promise<void>;
   readonly readAgentTranscript: (
     spawnId: string,
     agentId: string,
@@ -99,6 +102,21 @@ function renderSidebarPanel(props: RightSidebarProps): ReactNode {
           onClose={props.onClose}
           stopSpawn={props.stopSpawn}
           readAgentTranscript={props.readAgentTranscript}
+        />
+      );
+    case 'swarm':
+      return (
+        <LiveSwarmSidebar
+          key="swarm"
+          swarm={target.swarm}
+          agentId={target.agentId}
+          chat={props.chat}
+          session={props.session}
+          harness={props.harness}
+          harnessName={props.harnessName}
+          onOpenAgent={props.onOpenSwarmAgent}
+          onClose={props.onClose}
+          stopSwarm={props.stopSwarm}
         />
       );
     case 'artifact':

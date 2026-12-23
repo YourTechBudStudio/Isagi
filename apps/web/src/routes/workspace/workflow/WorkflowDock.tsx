@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import type { WorkflowExecutionDetailDto, WorkflowOperationDto } from '@isagi/shared/contracts';
 
+import { VerticalSplitter } from '../../../components/VerticalSplitter.js';
 import { inspectorCopy } from './copy.js';
 import {
   statusTone,
@@ -218,51 +219,18 @@ function DockGrip({
   readonly height: number;
   readonly onHeightChange: (height: number) => void;
 }) {
-  const [dragging, setDragging] = useState(false);
-
-  useEffect(() => {
-    if (!dragging) return;
-    const onMove = (event: PointerEvent) => {
-      onHeightChange(window.innerHeight - event.clientY);
-    };
-    const onUp = () => setDragging(false);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-  }, [dragging, onHeightChange]);
-
   return (
-    <div
-      role="slider"
-      tabIndex={0}
-      aria-label={inspectorCopy.dockResize}
-      aria-valuemin={dockMinHeight}
-      aria-valuemax={dockMaxHeight}
-      aria-valuenow={Math.round(height)}
-      aria-orientation="vertical"
-      onPointerDown={(event) => {
-        event.preventDefault();
-        setDragging(true);
-      }}
-      onKeyDown={(event) => {
-        const step = event.shiftKey ? 64 : 16;
-        if (event.key === 'ArrowUp') onHeightChange(height + step);
-        else if (event.key === 'ArrowDown') onHeightChange(height - step);
-        else if (event.key === 'Home') onHeightChange(dockMaxHeight);
-        else if (event.key === 'End') onHeightChange(dockMinHeight);
-        else return;
-        event.preventDefault();
-      }}
-      className="absolute -top-1 right-0 left-0 z-10 h-2 cursor-row-resize focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue"
-    >
-      <span
-        aria-hidden
-        className="absolute top-0.75 left-1/2 h-0.5 w-11 -translate-x-1/2 rounded-full bg-line/50"
-      />
-    </div>
+    <VerticalSplitter
+      label={inspectorCopy.dockResize}
+      value={height}
+      min={dockMinHeight}
+      max={dockMaxHeight}
+      grows="up"
+      valueAt={(clientY) => window.innerHeight - clientY}
+      onChange={onHeightChange}
+      className="absolute -top-1 right-0 left-0 z-10 h-2 cursor-row-resize touch-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue"
+      gripClassName="absolute top-0.75 left-1/2 h-0.5 w-11 -translate-x-1/2 rounded-full bg-line/50"
+    />
   );
 }
 

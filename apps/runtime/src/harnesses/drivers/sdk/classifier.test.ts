@@ -333,6 +333,15 @@ test('Stage 1 extracts structured model, effort, and prompt for subagents and St
     startedAt: 1,
   });
   assert.equal(codex.spawn?.model, 'gpt-6.2-sol');
+
+  const swarm = classifyToolCall({
+    toolUseId: 'swarm-1',
+    name: 'swarm',
+    rawInput: { action: 'add', name: 'worker-1', brief: 'Inspect tests' },
+    parentToolUseId: null,
+    startedAt: 1,
+  });
+  assert.equal(swarm.spawn, null);
   assert.equal(codex.spawn?.effort, 'high');
   assert.equal(codex.spawn?.prompt, 'Check types');
 
