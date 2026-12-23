@@ -1073,7 +1073,9 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             true,
           );
           assert.equal(
-            events.some((e) => e._tag === 'Notice' && e.code === 'CompactionFailed'),
+            events.some(
+              (e) => e._tag === 'Notice' && e.code === 'compaction_failed' && e.text === '',
+            ),
             true,
           );
           assert.equal(

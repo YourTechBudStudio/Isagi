@@ -51,17 +51,18 @@ test('normalizeOpenCodeUsageLimits maps Go (5h/weekly/monthly) and positive budg
   assert.equal(snap.groups.length, 2);
   assert.equal(snap.groups[0]?.id, 'opencode_go');
   assert.deepEqual(
-    snap.groups[0]?.buckets.map((b) => [b.window, b.usedPercent]),
+    snap.groups[0]?.buckets.map((b) => [b.window, b.windowMinutes, b.usedPercent]),
     [
-      ['5h', 42],
-      ['weekly', 79],
-      ['monthly', 15],
+      ['5h', 300, 42.4],
+      ['weekly', 10_080, 78.6],
+      ['monthly', 31 * 1_440, 15],
     ],
   );
   assert.equal(snap.groups[1]?.id, 'opencode_budgets');
   assert.equal(snap.groups[1]?.buckets.length, 1);
   assert.equal(snap.groups[1]?.buckets[0]?.window, 'other');
-  assert.equal(snap.groups[1]?.buckets[0]?.usedPercent, 25);
+  assert.equal(snap.groups[1]?.buckets[0]?.windowMinutes, null);
+  assert.equal(snap.groups[1]?.buckets[0]?.usedPercent, 25.4);
 });
 
 test('normalizeOpenCodeUsageLimits returns unavailable for data: null or empty meters', () => {

@@ -1,6 +1,7 @@
 import type { AgentHarness, QuotaGroup } from '@isagi/shared/contracts';
 
 import { harnessLabel } from '../lib/harness-labels.js';
+import { formatQuotaDisplayPercent } from '../lib/quotas/pace.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -39,10 +40,16 @@ const groupLabels: Readonly<Record<string, string>> = {
   claude_gpt: 'Claude & GPT Models',
 };
 
-const pillWindows = (shortPercent: number | null, longPercent: number | null) =>
+const pillWindows = (
+  shortPercent: number | null,
+  longPercent: number | null,
+  shortLabel?: string | null,
+) =>
   [
-    shortPercent === null ? null : `5-hour ${Math.round(shortPercent)}%`,
-    longPercent === null ? null : `weekly ${Math.round(longPercent)}%`,
+    shortPercent === null
+      ? null
+      : `${shortLabel ?? '5-hour'} ${formatQuotaDisplayPercent(shortPercent)}%`,
+    longPercent === null ? null : `weekly ${formatQuotaDisplayPercent(longPercent)}%`,
   ]
     .filter((part) => part !== null)
     .join(' · ');
@@ -60,13 +67,14 @@ export const quotasCopy = {
     numbers: {
       readonly group: string | null;
       readonly shortPercent: number | null;
+      readonly shortLabel?: string | null;
       readonly longPercent: number | null;
     },
   ) =>
     [
       `${harnessLabel(harness)} account quotas`,
       numbers.group,
-      pillWindows(numbers.shortPercent, numbers.longPercent),
+      pillWindows(numbers.shortPercent, numbers.longPercent, numbers.shortLabel),
     ]
       .filter((part) => part !== null && part !== '')
       .join(' · '),

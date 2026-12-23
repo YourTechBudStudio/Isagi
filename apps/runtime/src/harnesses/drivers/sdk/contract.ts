@@ -25,6 +25,7 @@ import type {
   CompactionEntryWire,
   CompactionTriggerWire,
   ContextGroupKindWire,
+  ContextGroupsWire,
   ContextGroupWire,
   ContextSizeWire,
   DynamicWorkflowStateWire,
@@ -96,6 +97,7 @@ export type ChecklistStepState = ChecklistStepStateWire;
 export type ChecklistStep = ChecklistStepWire;
 export type ContextGroupKind = ContextGroupKindWire;
 export type ContextGroup = ContextGroupWire;
+export type ContextGroups = ContextGroupsWire;
 export type ContextSize = ContextSizeWire;
 export type CompactionTrigger = CompactionTriggerWire;
 export type CompactionEntry = CompactionEntryWire;
@@ -173,6 +175,13 @@ export class CompactRefusedError extends Data.TaggedError('CompactRefused')<{
 export interface CompactSdkInput {
   readonly id?: string | undefined;
   readonly instructions?: string | undefined;
+  /**
+   * Runtime-internal flag set only by `AgentSessionService.sendPrompt` when a CLI or workflow
+   * prompt invokes a lone `compact` command. Causes the compaction to emit `Consumed` and a
+   * closing `turnEnd` so ADR 0009's latest-turn wait settles without making ordinary `/compact`
+   * runs count as agent turns. Never exposed on wire contracts or the Chat UI route.
+   */
+  readonly asPromptTurn?: boolean | undefined;
 }
 
 export interface CompactSdkReceipt {

@@ -1189,7 +1189,16 @@ const quota = (
     {
       id: 'all',
       label: 'All models',
-      buckets: [{ id: 's', label: 'Session', window: '5h', usedPercent: 30, resetsAt: null }],
+      buckets: [
+        {
+          id: 's',
+          label: 'Session',
+          window: '5h',
+          windowMinutes: 300,
+          usedPercent: 30,
+          resetsAt: null,
+        },
+      ],
     },
   ],
   fetchedAt: at(0),
@@ -1265,7 +1274,16 @@ test.describe('global status bar quotas', () => {
           {
             id: 'all',
             label: 'All',
-            buckets: [{ id: 's', label: 'Session', window: '5h', usedPercent: 12, resetsAt: null }],
+            buckets: [
+              {
+                id: 's',
+                label: 'Session',
+                window: '5h',
+                windowMinutes: 300,
+                usedPercent: 12,
+                resetsAt: null,
+              },
+            ],
           },
         ],
       }),
@@ -1293,10 +1311,23 @@ test.describe('global status bar quotas', () => {
 
   test('OpenCode: Go limits and budgets as grouped buckets, like Antigravity', async ({ page }) => {
     await open(page, '?quotas=hold');
-    const bucket = (id: string, label: string, window: string, usedPercent: number) => ({
+    const bucket = (
+      id: string,
+      label: string,
+      window: string,
+      usedPercent: number,
+      windowMinutes: number | null = window === '5h'
+        ? 300
+        : window === 'weekly'
+          ? 10_080
+          : window === 'monthly'
+            ? 43_200
+            : null,
+    ) => ({
       id,
       label,
       window,
+      windowMinutes,
       usedPercent,
       resetsAt: null,
     });

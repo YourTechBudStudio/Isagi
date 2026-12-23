@@ -971,7 +971,9 @@ test('OpenCode worker: 503 on POST /api/session/:id/compact emits Notice(OpenCod
           }
 
           assert.equal(
-            received.some((e) => e._tag === 'Notice' && e.code === 'OpenCodeCompactionUnavailable'),
+            received.some(
+              (e) => e._tag === 'Notice' && e.code === 'compaction_failed' && e.text === '',
+            ),
             true,
           );
           assert.equal(

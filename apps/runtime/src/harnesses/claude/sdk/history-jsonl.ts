@@ -475,8 +475,13 @@ export function stitchClaudeSessionJsonl(
 
   // Extract compaction entries from `system/compact_boundary` rows on the active chain.
   const compactionsByUuid = new Map<string, CompactionEntry>();
+  let sawAssistantSinceLastCompaction = true;
   for (let i = 0; i < chain.length; i += 1) {
     const row = chain[i]!;
+    if (row['type'] === 'assistant') {
+      sawAssistantSinceLastCompaction = true;
+      continue;
+    }
     if (row['type'] !== 'system' || row['subtype'] !== 'compact_boundary') continue;
     const uuid = stringField(row, 'uuid');
     if (!uuid) continue;
@@ -484,10 +489,16 @@ export function stitchClaudeSessionJsonl(
     const meta = isRecord(row['compactMetadata']) ? row['compactMetadata'] : null;
     const rawTrigger = meta ? stringField(meta, 'trigger') : undefined;
     const trigger = rawTrigger === 'manual' || rawTrigger === 'auto' ? rawTrigger : null;
+    // `preTokens` is far too low when nothing has run since the previous compaction; treat as null
+    // so Isagi's saved reading fills it and live/reloaded values stay identical.
     const preTokens =
-      meta && typeof meta['preTokens'] === 'number' && Number.isFinite(meta['preTokens'])
+      sawAssistantSinceLastCompaction &&
+      meta &&
+      typeof meta['preTokens'] === 'number' &&
+      Number.isFinite(meta['preTokens'])
         ? meta['preTokens']
         : null;
+    sawAssistantSinceLastCompaction = false;
     const durationMs =
       meta && typeof meta['durationMs'] === 'number' && Number.isFinite(meta['durationMs'])
         ? meta['durationMs']

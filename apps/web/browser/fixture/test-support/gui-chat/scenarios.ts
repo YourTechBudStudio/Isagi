@@ -235,9 +235,12 @@ export function baseSnapshot(harness: AgentHarness): LiveSdkSnapshotWire {
     },
     context: {
       usedTokens: 42_000,
+      estimated: false,
       maxTokens: 200_000,
       percentage: 21,
-      autoCompactAtPercent: 80,
+      groups: null,
+      autoCompactAtTokens: 160_000,
+      mayCompactSooner: false,
       inputTokens: 30_000,
       cachedTokens: 10_000,
       outputTokens: 2_000,
@@ -837,6 +840,7 @@ export function quotaSnapshots(): readonly HarnessQuotaSnapshot[] {
     id,
     label,
     window: '5h' as const,
+    windowMinutes: 300,
     usedPercent,
     resetsAt: new Date(T0 + 3_600_000).toISOString(),
   });

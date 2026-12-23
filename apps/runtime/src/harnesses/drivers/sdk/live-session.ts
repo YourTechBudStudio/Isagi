@@ -55,6 +55,7 @@ import {
   type CompactSdkReceipt,
   type CompactionEntry,
   type ComposerOptionGroup,
+  type ContextSize,
   type DriverCapabilities,
   type HarnessCapabilities,
   type LiveSdkEntry,
@@ -85,9 +86,12 @@ import { readOpenedArtifacts, upsertOpenedArtifact } from './opened-artifacts.js
 import {
   boundStart,
   boundTail,
+  COMPACTION_NOTICE_CODES,
+  isCompactionNoticeCode,
   maxPresentationBytes,
   maxSpawnOutputBytes,
   normalizeSkills,
+  scaleContextGroups,
   writeJsonFileAtomically,
 } from './shared.js';
 import {
@@ -170,8 +174,22 @@ type StoredQueuedPrompt =
       readonly id: string;
       readonly prompt: string;
       readonly instructions?: string | undefined;
+      readonly asPromptTurn?: boolean | undefined;
       readonly queuedAt: number;
     };
+
+interface PendingCompactionFacts {
+  readonly trigger: 'manual';
+  readonly instructions: string | null;
+  readonly startedAt: number;
+  readonly before: ContextSize | null;
+}
+
+interface PromptedCompactionState {
+  readonly id: string;
+  readonly outcome: LiveSdkTurnOutcome | null;
+  readonly sawTurnEnd: boolean;
+}
 
 interface LiveSessionState {
   sessionId: string | null;
@@ -201,6 +219,8 @@ interface LiveSessionState {
   cacheHitRate: number | null;
   thinkingStartedAt: number | null;
   compactingStartedAt: number | null;
+  pendingCompaction: PendingCompactionFacts | null;
+  promptedCompaction: PromptedCompactionState | null;
   threadThinkingStartedAt: Record<string, number>;
   approvedPlan: ApprovedPlan | null;
   openedArtifacts: ArtifactDescriptorWire[];
@@ -591,6 +611,8 @@ export const makeLiveSdkSession = (
       cacheHitRate: null,
       thinkingStartedAt: null,
       compactingStartedAt: null,
+      pendingCompaction: null,
+      promptedCompaction: null,
       threadThinkingStartedAt: {},
       approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
       openedArtifacts: [
@@ -1353,10 +1375,54 @@ export const makeLiveSdkSession = (
                   if (entry.resetsAt !== undefined) {
                     state.usageLimitResetsAt = entry.resetsAt;
                   }
+                  if (state.promptedCompaction !== null) {
+                    state.promptedCompaction = {
+                      ...state.promptedCompaction,
+                      sawTurnEnd: true,
+                    };
+                  }
                 }
-                state.history = [...state.history, entry];
                 if (entry._tag === 'compaction') {
-                  yield* recordCompactionMark(entry);
+                  const pending = state.pendingCompaction;
+                  const elapsed =
+                    pending !== null
+                      ? Math.max(0, now - pending.startedAt)
+                      : state.compactingStartedAt !== null
+                        ? Math.max(0, now - state.compactingStartedAt)
+                        : null;
+                  const mergedBefore =
+                    entry.before !== null
+                      ? entry.before.groups === null &&
+                        pending?.before?.groups !== null &&
+                        pending?.before?.groups !== undefined
+                        ? {
+                            ...entry.before,
+                            groups: scaleContextGroups(pending.before.groups, entry.before.tokens),
+                          }
+                        : entry.before
+                      : (pending?.before ?? null);
+                  const enriched: CompactionEntry = {
+                    ...entry,
+                    trigger: entry.trigger ?? pending?.trigger ?? null,
+                    before: mergedBefore,
+                    instructions: entry.instructions ?? pending?.instructions ?? null,
+                    durationMs: entry.durationMs ?? elapsed,
+                  };
+                  state.pendingCompaction = null;
+                  if (
+                    state.promptedCompaction !== null &&
+                    state.promptedCompaction.outcome === null
+                  ) {
+                    state.promptedCompaction = {
+                      ...state.promptedCompaction,
+                      outcome: 'success',
+                    };
+                  }
+                  broadcastEvent = { _tag: 'Entry', entry: enriched };
+                  state.history = [...state.history, enriched];
+                  yield* recordCompactionMark(enriched);
+                } else {
+                  state.history = [...state.history, entry];
                 }
                 break;
               }
@@ -1366,12 +1432,24 @@ export const makeLiveSdkSession = (
                     existing._tag === 'compaction' && existing.id === event.compaction.id,
                 );
                 if (idx < 0) return;
+                const existing = state.history[idx]!;
+                if (existing._tag !== 'compaction') return;
+                const merged: CompactionEntry = {
+                  ...event.compaction,
+                  trigger: event.compaction.trigger ?? existing.trigger,
+                  before: event.compaction.before ?? existing.before,
+                  after: event.compaction.after ?? existing.after,
+                  durationMs: event.compaction.durationMs ?? existing.durationMs,
+                  instructions: event.compaction.instructions ?? existing.instructions,
+                  completedAt: event.compaction.completedAt ?? existing.completedAt,
+                };
+                broadcastEvent = { _tag: 'CompactionUpdated', compaction: merged };
                 state.history = [
                   ...state.history.slice(0, idx),
-                  event.compaction,
+                  merged,
                   ...state.history.slice(idx + 1),
                 ];
-                yield* recordCompactionMark(event.compaction);
+                yield* recordCompactionMark(merged);
                 break;
               }
               case 'TextDelta':
@@ -1390,9 +1468,43 @@ export const makeLiveSdkSession = (
               case 'Consumed':
                 break;
               case 'Settled':
+                if (state.compactingStartedAt !== null) {
+                  state.compactingStartedAt = null;
+                  yield* emitEvent({ _tag: 'CompactionState', compacting: false });
+                }
+                state.pendingCompaction = null;
+                if (state.promptedCompaction !== null) {
+                  const prompted = state.promptedCompaction;
+                  state.promptedCompaction = null;
+                  if (!prompted.sawTurnEnd) {
+                    let outcome: LiveSdkTurnOutcome;
+                    if (prompted.outcome !== null) {
+                      outcome = prompted.outcome;
+                    } else {
+                      yield* Effect.logWarning(
+                        'Prompted compaction settled without a compaction entry or notice; treating as error',
+                      ).pipe(
+                        Effect.annotateLogs({
+                          executionId: input.executionId,
+                          harness: input.harness,
+                          promptId: prompted.id,
+                        }),
+                      );
+                      outcome = 'error';
+                    }
+                    const turnEndEntry: LiveSdkEntry = {
+                      _tag: 'turnEnd',
+                      parentToolUseId: null,
+                      outcome,
+                      createdAt: Date.now(),
+                    };
+                    state.lastOutcome = outcome;
+                    state.history = [...state.history, turnEndEntry];
+                    yield* emitEvent({ _tag: 'Entry', entry: turnEndEntry });
+                  }
+                }
                 state.busy = false;
                 state.thinkingStartedAt = null;
-                state.compactingStartedAt = null;
                 if (input.source.skillRefresh === 'pull') {
                   shouldPullRefreshSkills = true;
                 }
@@ -1534,6 +1646,25 @@ export const makeLiveSdkSession = (
                 break;
               }
               case 'Notice':
+                if (isCompactionNoticeCode(event.code)) {
+                  state.pendingCompaction = null;
+                  if (event.code === COMPACTION_NOTICE_CODES.interrupted) {
+                    state.lastOutcome = 'interrupted';
+                  }
+                  if (
+                    state.promptedCompaction !== null &&
+                    state.promptedCompaction.outcome === null
+                  ) {
+                    const outcome: LiveSdkTurnOutcome =
+                      event.code === COMPACTION_NOTICE_CODES.nothingToCompact
+                        ? 'success'
+                        : event.code === COMPACTION_NOTICE_CODES.interrupted
+                          ? 'interrupted'
+                          : 'error';
+                    state.promptedCompaction = { ...state.promptedCompaction, outcome };
+                  }
+                }
+                break;
               case 'ToolOutputDelta':
               case 'QueuedPromptsChanged':
               case 'OpenedArtifactsChanged':
@@ -1558,7 +1689,12 @@ export const makeLiveSdkSession = (
                 state.queuedPrompts = restQueued;
                 yield* emitQueueChanged();
                 if (nextQueued.kind === 'compact') {
-                  yield* dispatchCompactLocked(nextQueued.id, nextQueued.instructions, Date.now());
+                  yield* dispatchCompactLocked(
+                    nextQueued.id,
+                    nextQueued.instructions,
+                    nextQueued.asPromptTurn === true,
+                    Date.now(),
+                  );
                 } else {
                   yield* dispatchPromptLocked(nextQueued, 'send', false, Date.now());
                 }
@@ -1584,6 +1720,8 @@ export const makeLiveSdkSession = (
         state.backgroundTasksByKind = undefined;
         state.thinkingStartedAt = null;
         state.compactingStartedAt = null;
+        state.pendingCompaction = null;
+        state.promptedCompaction = null;
         state.threadThinkingStartedAt = {};
         state.lastError = { code: fault.reason, diagnostic: fault.reason };
         const faultFrame: LiveSdkEvent = {
@@ -1809,6 +1947,7 @@ export const makeLiveSdkSession = (
     const dispatchCompactLocked = (
       id: string,
       instructions: string | undefined,
+      asPromptTurn: boolean,
       nowMs: number,
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -1817,6 +1956,23 @@ export const makeLiveSdkSession = (
         state.lastOutcome = null;
         state.thinkingStartedAt = null;
         state.compactingStartedAt = nowMs;
+        state.pendingCompaction = {
+          trigger: 'manual',
+          instructions: instructions ?? null,
+          startedAt: nowMs,
+          before:
+            state.context !== null && state.context.usedTokens !== null
+              ? {
+                  tokens: state.context.usedTokens,
+                  estimated: state.context.estimated,
+                  groups: state.context.groups !== null ? [...state.context.groups.items] : null,
+                }
+              : null,
+        };
+        if (asPromptTurn) {
+          state.promptedCompaction = { id, outcome: null, sawTurnEnd: false };
+          yield* emitEvent({ _tag: 'Consumed', ids: [id] });
+        }
         yield* emitEvent({
           _tag: 'CompactionState',
           compacting: true,
@@ -2002,7 +2158,12 @@ export const makeLiveSdkSession = (
           yield* emitQueueChanged();
           const nowMs = Date.now();
           if (nextQueued.kind === 'compact') {
-            yield* dispatchCompactLocked(nextQueued.id, nextQueued.instructions, nowMs);
+            yield* dispatchCompactLocked(
+              nextQueued.id,
+              nextQueued.instructions,
+              nextQueued.asPromptTurn === true,
+              nowMs,
+            );
           } else {
             yield* dispatchPromptLocked(nextQueued, 'send', false, nowMs);
           }
@@ -2041,7 +2202,14 @@ export const makeLiveSdkSession = (
                   });
                 }
                 const hasConversation =
-                  state.history.length > 0 || state.sessionId !== null || state.busy;
+                  state.busy ||
+                  state.history.some(
+                    (entry) =>
+                      entry.parentToolUseId === null &&
+                      (entry._tag === 'prompt' ||
+                        entry._tag === 'text' ||
+                        entry._tag === 'compaction'),
+                  );
                 if (!hasConversation) {
                   return yield* new CompactRefusedError({
                     reason: 'empty_session',
@@ -2052,6 +2220,7 @@ export const makeLiveSdkSession = (
                 const acceptedAt = new Date(nowMs).toISOString();
                 const id =
                   compactInput?.id ?? `compact-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
+                const asPromptTurn = compactInput?.asPromptTurn === true;
                 const existingAcceptedAt = state.acceptedPrompts.get(id);
                 if (existingAcceptedAt !== undefined) {
                   return { id, acceptedAt: existingAcceptedAt, queued: false };
@@ -2070,6 +2239,7 @@ export const makeLiveSdkSession = (
                       id,
                       prompt: instructions ? `/compact ${instructions}` : '/compact',
                       ...(instructions !== undefined ? { instructions } : {}),
+                      ...(asPromptTurn ? { asPromptTurn: true } : {}),
                       queuedAt: nowMs,
                     },
                   ];
@@ -2077,7 +2247,7 @@ export const makeLiveSdkSession = (
                   return { id, acceptedAt, queued: true };
                 }
 
-                yield* dispatchCompactLocked(id, instructions, nowMs);
+                yield* dispatchCompactLocked(id, instructions, asPromptTurn, nowMs);
                 return { id, acceptedAt, queued: false };
               }),
             );

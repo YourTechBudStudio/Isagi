@@ -830,9 +830,9 @@ describe('TranscriptStream thinking indicator', () => {
           extra: {
             kind: 'notice',
             id: 'n1',
-            tone: 'warn',
-            code: 'PiCompactionSkipped',
-            text: 'Nothing to compact',
+            tone: 'info',
+            code: 'compaction_nothing_to_compact',
+            text: '',
             at: 100,
           },
         },
@@ -842,9 +842,20 @@ describe('TranscriptStream thinking indicator', () => {
             kind: 'notice',
             id: 'n2',
             tone: 'warn',
-            code: 'OpenCodeCompactionUnavailable',
-            text: '503 Service Unavailable',
+            code: 'compaction_failed',
+            text: '',
             at: 200,
+          },
+        },
+        {
+          anchor: 0,
+          extra: {
+            kind: 'notice',
+            id: 'n3',
+            tone: 'info',
+            code: 'compaction_interrupted',
+            text: '',
+            at: 300,
           },
         },
       ],
@@ -860,7 +871,8 @@ describe('TranscriptStream thinking indicator', () => {
       />,
     );
     assert.match(html, /had nothing to compact\./);
-    assert.match(html, /doesn&#x27;t support manual compaction in this version\./);
+    assert.match(html, /couldn&#x27;t compact this conversation\./);
+    assert.match(html, /Compaction interrupted\./);
     assert.doesNotMatch(html, /reported a problem\./);
   });
 });

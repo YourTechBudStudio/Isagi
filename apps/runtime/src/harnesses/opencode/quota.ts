@@ -16,6 +16,12 @@ import type {
 
 import { resolveExecutableOnPath } from '../../platform/process/index.js';
 import { QuotaUnavailable } from '../contract.js';
+import {
+  calendarMonthWindowMinutes,
+  clampQuotaPercent,
+  FIVE_HOUR_WINDOW_MINUTES,
+  WEEKLY_WINDOW_MINUTES,
+} from '../quota-window.js';
 import { runOpenCodeStandaloneApiRawWithExecutable } from './standalone-api.js';
 
 const OPENCODE_QUOTA_SOURCE_LABEL = 'OpenCode CLI';
@@ -29,11 +35,6 @@ function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function clampRound(percent: number): number {
-  if (!Number.isFinite(percent)) return 0;
-  return Math.round(Math.max(0, Math.min(100, percent)));
-}
-
 function epochMsToIso(value: unknown): string | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
   const date = new Date(value);
@@ -44,17 +45,20 @@ function goMeterToBucket(
   id: string,
   label: string,
   window: QuotaWindowKind,
+  windowMinutes: number | null | ((resetsAt: string | null) => number | null),
   raw: unknown,
 ): QuotaBucket | null {
   if (!isRecord(raw)) return null;
   const percent = raw['percent'];
   if (typeof percent !== 'number' || !Number.isFinite(percent)) return null;
+  const resetsAt = epochMsToIso(raw['resetsAt']);
   return {
     id,
     label,
     window,
-    usedPercent: clampRound(percent),
-    resetsAt: epochMsToIso(raw['resetsAt']),
+    windowMinutes: typeof windowMinutes === 'function' ? windowMinutes(resetsAt) : windowMinutes,
+    usedPercent: clampQuotaPercent(percent),
+    resetsAt,
   };
 }
 
@@ -106,9 +110,27 @@ export function normalizeOpenCodeUsageLimits(raw: unknown, nowIso: string): Harn
   const go = isRecord(data['go']) ? data['go'] : null;
   if (go !== null) {
     const goBuckets = [
-      goMeterToBucket('opencode_go_rolling', '5-hour', '5h', go['rolling']),
-      goMeterToBucket('opencode_go_weekly', 'Weekly', 'weekly', go['weekly']),
-      goMeterToBucket('opencode_go_monthly', 'Monthly', 'monthly', go['monthly']),
+      goMeterToBucket(
+        'opencode_go_rolling',
+        '5-hour',
+        '5h',
+        FIVE_HOUR_WINDOW_MINUTES,
+        go['rolling'],
+      ),
+      goMeterToBucket(
+        'opencode_go_weekly',
+        'Weekly',
+        'weekly',
+        WEEKLY_WINDOW_MINUTES,
+        go['weekly'],
+      ),
+      goMeterToBucket(
+        'opencode_go_monthly',
+        'Monthly',
+        'monthly',
+        calendarMonthWindowMinutes,
+        go['monthly'],
+      ),
     ].filter((bucket): bucket is QuotaBucket => bucket !== null);
 
     if (goBuckets.length > 0) {
@@ -137,7 +159,8 @@ export function normalizeOpenCodeUsageLimits(raw: unknown, nowIso: string): Harn
       id,
       label: budgetLabel(budget, i),
       window: 'other',
-      usedPercent: clampRound((Math.max(0, spent) / limit) * 100),
+      windowMinutes: null,
+      usedPercent: clampQuotaPercent((Math.max(0, spent) / limit) * 100),
       resetsAt: epochMsToIso(budget['resetsAt']),
     });
   }

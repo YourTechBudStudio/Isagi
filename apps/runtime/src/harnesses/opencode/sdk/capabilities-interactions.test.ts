@@ -222,23 +222,32 @@ test('normalizeStoredAliasModel strips @isagi-<n> and drops unrecognized variant
   assert.equal(nonAlias?.wasAlias, false);
 });
 
-test('context formulas compute input + cache.read and compactionTrigger percentage', () => {
+test('context formulas compute input + cache.read, scaled groups, and compactionTrigger tokens', () => {
   const stepCtx = contextFromStepEnded({
     inputTokens: 1_000,
     cacheReadTokens: 200,
     outputTokens: 50,
     maxTokens: 100_000,
-    autoCompactAtPercent: 80,
+    autoCompactAtTokens: 80_000,
   });
   assert.equal(stepCtx.usedTokens, 1_200);
   assert.equal(stepCtx.percentage, 1.2);
-  assert.equal(stepCtx.autoCompactAtPercent, 80);
+  assert.equal(stepCtx.autoCompactAtTokens, 80_000);
 
   const endpoint = contextFromUsageEndpoint(
     {
       windowMeasured: 15_000,
       windowLimit: 100_000,
+      estimatedTotal: 17_000,
+      compacted: false,
       compactionTrigger: 80_000,
+      promptSource: 'live',
+      promptToolsTokens: 4_000,
+      promptSystemTokens: 5_000,
+      buckets: [
+        { name: 'agents_global', tokens: 1_000 },
+        { name: 'chat', tokens: 7_000 },
+      ],
       lastOutput: 120,
       lastInput: 5_000,
       lastCacheRead: 10_000,
@@ -249,8 +258,40 @@ test('context formulas compute input + cache.read and compactionTrigger percenta
   );
   assert.equal(endpoint.context.usedTokens, 15_000);
   assert.equal(endpoint.context.percentage, 15);
-  assert.equal(endpoint.autoCompactAtPercent, 80);
+  assert.equal(endpoint.autoCompactAtTokens, 80_000);
   assert.equal(endpoint.cacheHitRate, 0.75);
+  assert.equal(
+    endpoint.context.groups?.items.reduce((sum, g) => sum + g.tokens, 0),
+    15_000,
+  );
+
+  // Straight after compaction: windowMeasured is 0 → scaled estimate (never 0!)
+  const afterCompact = contextFromUsageEndpoint(
+    {
+      windowMeasured: 0,
+      windowLimit: 100_000,
+      estimatedTotal: 10_155,
+      compacted: true,
+      compactionTrigger: 80_000,
+      promptSource: 'live',
+      promptToolsTokens: 3_323,
+      promptSystemTokens: 5_000,
+      buckets: [{ name: 'compaction', tokens: 1_832 }],
+      lastOutput: 0,
+      lastInput: 0,
+      lastCacheRead: 0,
+      sessionInput: 10_000,
+      sessionCacheRead: 30_000,
+    },
+    50_000,
+    { measuredBefore: 8_460, estimatedTotalBefore: 9_953 },
+  );
+  assert.equal(afterCompact.context.usedTokens, 8_632);
+  assert.equal(afterCompact.context.estimated, true);
+  assert.equal(
+    afterCompact.context.groups?.items.reduce((sum, g) => sum + g.tokens, 0),
+    8_632,
+  );
 });
 
 test('projectPermissionToInteraction joins rootToolMeta and includes Always allow only when save is non-empty', () => {

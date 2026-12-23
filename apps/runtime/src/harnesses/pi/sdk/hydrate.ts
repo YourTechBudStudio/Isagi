@@ -17,7 +17,11 @@ import type {
   ToolCategory,
 } from '../../drivers/sdk/contract.js';
 import { boundStart, oneThinkingPerStretch, WorkerSetupError } from '../../drivers/sdk/shared.js';
-import { contextFromPiSessionStats, parsePiSessionStats } from './capabilities.js';
+import {
+  contextFromPiSessionStats,
+  estimatePiMessagesContext,
+  parsePiSessionStats,
+} from './capabilities.js';
 import { asRecord, asString, extractTextFromContent } from './json.js';
 import type { PiRpcClient } from './rpc.js';
 import {
@@ -468,8 +472,13 @@ export function hydratePiSession(
         ),
       );
     const stats = parsePiSessionStats(rawStats);
+    const rawMessages = yield* rpc
+      .request('get_messages')
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const messagesEstimate = estimatePiMessagesContext(rawMessages);
     const context = stats
-      ? (contextFromPiSessionStats(stats, activeModelContextWindow)?.context ?? null)
+      ? (contextFromPiSessionStats(stats, activeModelContextWindow, { messagesEstimate })
+          ?.context ?? null)
       : null;
 
     return {

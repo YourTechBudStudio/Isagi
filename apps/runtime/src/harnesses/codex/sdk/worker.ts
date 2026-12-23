@@ -13,6 +13,7 @@ import { describeOperationalCause } from '../../../platform/diagnostics/index.js
 import {
   boundedListing,
   commandRejectionEvents,
+  COMPACTION_NOTICE_CODES,
   normalizeSkills,
   type DriverCapabilities,
   type InteractionResponse,
@@ -200,6 +201,7 @@ export const codexWorkerSource = (
     let activeTurnId: string | null = null;
     let turnBusy = false;
     let turnStartInFlight = false;
+    let compactStartInFlight = false;
     let pendingInterrupt = false;
     const completedTurnIds = new Set<string>();
     const turnIdByPromptId = new Map<string, string>();
@@ -317,13 +319,30 @@ export const codexWorkerSource = (
         if (!threadId) return;
 
         if (command.kind === 'compact') {
+          compactStartInFlight = true;
           const compactRes = yield* client
             .request('thread/compact/start', { threadId })
             .pipe(Effect.result);
           if (compactRes._tag === 'Success') return;
+          compactStartInFlight = false;
+          pendingInterrupt = false;
           if (compactRes.failure._tag === 'RpcClosed') return;
+          yield* Effect.logWarning('Codex thread/compact/start failed').pipe(
+            Effect.annotateLogs({
+              threadId,
+              error: compactRes.failure.message,
+            }),
+          );
           yield* emitSideEvent({ _tag: 'CompactionState', compacting: false });
-          return yield* new ToolFault({ reason: 'CompactionFailed' });
+          yield* emitSideEvent({
+            _tag: 'Notice',
+            tone: 'warn',
+            code: COMPACTION_NOTICE_CODES.failed,
+            text: '',
+            at: Date.now(),
+          });
+          yield* emitSideEvent({ _tag: 'Settled' });
+          return;
         }
 
         // Resolve any pending Codex 0.177.3 async question before dispatching a user message
@@ -726,9 +745,11 @@ export const codexWorkerSource = (
           );
 
           const exited = new ToolFault({ reason: 'CodexExited' });
-          let trackerState: TurnState = initialTurnState(thread.id, attached.hydration);
+          let trackerState: TurnState = initialTurnState(thread.id, attached.hydration, {
+            isNewThread: options.sessionId === undefined,
+          });
           resetTrackerOnRewind = (hydration) => {
-            trackerState = initialTurnState(thread.id, hydration);
+            trackerState = initialTurnState(thread.id, hydration, { isNewThread: false });
           };
 
           const processNotification = (
@@ -741,6 +762,7 @@ export const codexWorkerSource = (
 
               if (frame?._tag === 'TurnStarted' && frame.threadId === thread.id) {
                 turnBusy = true;
+                compactStartInFlight = false;
                 activeTurnId = frame.turnId ?? activeTurnId;
                 latestPlanMarkdownInTurn = null;
                 if (pendingInterrupt && activeTurnId !== null) {
@@ -842,6 +864,26 @@ export const codexWorkerSource = (
                 });
               }
 
+              if (
+                frame?._tag === 'TurnCompleted' &&
+                frame.threadId === thread.id &&
+                trackerState.compacting &&
+                frame.status === 'failed'
+              ) {
+                const paramsRec = isRecord(notification.params) ? notification.params : {};
+                const turnRec = isRecord(paramsRec['turn']) ? paramsRec['turn'] : {};
+                const errRec = isRecord(turnRec['error']) ? turnRec['error'] : null;
+                yield* Effect.logWarning('Codex compaction turn failed').pipe(
+                  Effect.annotateLogs({
+                    threadId: thread.id,
+                    turnId: frame.turnId ?? null,
+                    errorInfo: errorInfoName(frame.errorInfo) ?? null,
+                    errorMessage:
+                      typeof errRec?.['message'] === 'string' ? errRec['message'] : null,
+                  }),
+                );
+              }
+
               const [nextState, outputs] = step(trackerState, notification);
               trackerState = nextState;
 
@@ -854,6 +896,7 @@ export const codexWorkerSource = (
                     o.entry.outcome === 'success',
                 );
                 turnBusy = false;
+                compactStartInFlight = false;
                 activeTurnId = null;
                 yield* PubSub.publish(completions, undefined);
 
@@ -1120,7 +1163,7 @@ export const codexWorkerSource = (
         }
         if (!rpc || !threadId) return;
         if (activeTurnId === null) {
-          if (turnStartInFlight) {
+          if (turnStartInFlight || compactStartInFlight) {
             pendingInterrupt = true;
           }
           return;

@@ -1216,6 +1216,39 @@ const make = Effect.gen(function* () {
             message: `Cannot send a prompt into agent session ${input.agentSessionId}: the agent is working (working).`,
           });
         }
+        const isLoneCompactCommand =
+          normalized.success.modifiers.length === 1 &&
+          normalized.success.modifiers[0]?.kind === 'command' &&
+          normalized.success.modifiers[0]?.name === 'compact';
+        if (isLoneCompactCommand) {
+          const instructions = normalized.success.text;
+          const receipt = yield* liveSession
+            .compact({
+              id: randomUUID(),
+              ...(instructions !== undefined && instructions.length > 0 ? { instructions } : {}),
+              asPromptTurn: true,
+            })
+            .pipe(
+              Effect.catchTags({
+                CompactRefused: (error) =>
+                  Effect.fail(
+                    new PromptInputError({
+                      reason: 'invalid_modifier',
+                      message: error.diagnostic,
+                    }),
+                  ),
+                ToolFault: (fault: ToolFault) =>
+                  Effect.fail(
+                    new AgentInputWriteError({
+                      agentSessionId: input.agentSessionId,
+                      ptyProcessId: null,
+                      diagnostic: fault.reason,
+                    }),
+                  ),
+              }),
+            );
+          return { agentSessionId: input.agentSessionId, sentAt: receipt.acceptedAt };
+        }
         const receipt = yield* liveSession
           .send({
             id: randomUUID(),

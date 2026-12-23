@@ -103,10 +103,21 @@ export interface OpenCodeMessagePage {
   readonly previousCursor: string | null;
 }
 
+export interface OpenCodeContextBucket {
+  readonly name: string;
+  readonly tokens: number;
+}
+
 export interface OpenCodeContextUsageInfo {
   readonly windowMeasured: number;
   readonly windowLimit: number;
+  readonly estimatedTotal: number | null;
+  readonly compacted: boolean;
   readonly compactionTrigger: number | null;
+  readonly promptSource: string | null;
+  readonly promptToolsTokens: number;
+  readonly promptSystemTokens: number;
+  readonly buckets: readonly OpenCodeContextBucket[];
   readonly lastOutput: number | null;
   readonly lastInput: number | null;
   readonly lastCacheRead: number | null;
@@ -387,6 +398,17 @@ export function decodeSessionInfo(raw: unknown): OpenCodeSessionInfo | null {
   };
 }
 
+function sumTokenItems(raw: unknown): number {
+  if (!Array.isArray(raw)) return 0;
+  let total = 0;
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const tokens = asNumber(item['tokens']);
+    if (tokens !== null && tokens > 0) total += tokens;
+  }
+  return total;
+}
+
 export function decodeContextUsageInfo(raw: unknown): OpenCodeContextUsageInfo | null {
   if (!isRecord(raw)) return null;
   const win = isRecord(raw['window']) ? raw['window'] : null;
@@ -394,13 +416,30 @@ export function decodeContextUsageInfo(raw: unknown): OpenCodeContextUsageInfo |
   const windowMeasured = asNumber(win['measured']);
   const windowLimit = asNumber(win['limit']);
   if (windowMeasured === null || windowLimit === null) return null;
+  const prompt = isRecord(raw['prompt']) ? raw['prompt'] : null;
+  const rawBuckets = Array.isArray(raw['buckets']) ? raw['buckets'] : [];
+  const buckets: OpenCodeContextBucket[] = [];
+  for (const item of rawBuckets) {
+    if (!isRecord(item)) continue;
+    const name = asNonEmptyString(item['name']) ?? asNonEmptyString(item['id']);
+    const tokens = asNumber(item['tokens']);
+    if (name !== null && tokens !== null && tokens > 0) {
+      buckets.push({ name, tokens });
+    }
+  }
   const cache = isRecord(raw['cache']) ? raw['cache'] : null;
   const cacheLast = isRecord(cache?.['last']) ? cache['last'] : null;
   const cacheSession = isRecord(cache?.['session']) ? cache['session'] : null;
   return {
     windowMeasured,
     windowLimit,
+    estimatedTotal: asNumber(win['estimatedTotal']),
+    compacted: win['compacted'] === true,
     compactionTrigger: asNumber(win['compactionTrigger']),
+    promptSource: asNonEmptyString(prompt?.['source']),
+    promptToolsTokens: sumTokenItems(prompt?.['tools']),
+    promptSystemTokens: sumTokenItems(prompt?.['system']),
+    buckets,
     lastOutput: asNumber(win['lastOutput']),
     lastInput: asNumber(cacheLast?.['input']),
     lastCacheRead: asNumber(cacheLast?.['cacheRead']),

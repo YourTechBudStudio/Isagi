@@ -26,7 +26,11 @@ import type {
   SpawnStatus,
   ToolCategory,
 } from '../../drivers/sdk/contract.js';
-import { buildBackgroundBreakdown, commandRejectionEvents } from '../../drivers/sdk/shared.js';
+import {
+  buildBackgroundBreakdown,
+  commandRejectionEvents,
+  COMPACTION_NOTICE_CODES,
+} from '../../drivers/sdk/shared.js';
 import { computeCacheHitRate, contextFromStepEnded, toOpenCodeModelId } from './capabilities.js';
 import {
   asNonEmptyString,
@@ -89,7 +93,7 @@ export interface OpenCodeHydrationDiff {
   readonly pendingPermissions: readonly OpenCodePermissionRequest[];
   readonly pendingForms: readonly OpenCodeFormInfo[];
   readonly context: SessionContextUsage | null;
-  readonly autoCompactAtPercent: number | null;
+  readonly autoCompactAtTokens: number | null;
   readonly cacheHitRate: number | null;
   readonly rootExecuting: boolean;
 }
@@ -123,7 +127,7 @@ export interface OpenCodeTurnState {
   readonly lastStepError: OpenCodeStepError | null;
   readonly activeModelLimitContext: number;
   readonly lastContext: SessionContextUsage | null;
-  readonly lastAutoCompactAtPercent: number | null;
+  readonly lastAutoCompactAtTokens: number | null;
   readonly sessionCostUsd: number | null;
   readonly cacheHitRate: number | null;
   readonly fallbackId: number;
@@ -143,6 +147,8 @@ export interface OpenCodeTurnState {
   readonly lastEmittedBgCount: number;
   readonly lastEmittedBgKey: string;
   readonly activeCompaction: ActiveOpenCodeCompaction | null;
+  /** Most recent emitted compaction entry awaiting an after-size from `/context/usage`. */
+  readonly awaitingAfterCompaction: CompactionEntry | null;
   readonly nextCompactionLookupId: number;
   readonly heldEvents: readonly LiveSdkSourceEvent[];
 }
@@ -167,7 +173,7 @@ export type OpenCodeTurnAction =
   | {
       readonly _tag: 'ContextFetched';
       readonly usage: SessionContextUsage;
-      readonly autoCompactAtPercent: number | null;
+      readonly autoCompactAtTokens: number | null;
       readonly cacheHitRate: number | null;
     }
   | { readonly _tag: 'HydratedDiff'; readonly diff: OpenCodeHydrationDiff; readonly nowMs: number }
@@ -248,7 +254,7 @@ export function createInitialOpenCodeTurnState(input: {
   readonly shells?: ReadonlyMap<string, SpawnRecord> | undefined;
   readonly emittedEntryKeys?: ReadonlySet<string> | undefined;
   readonly lastContext?: SessionContextUsage | null | undefined;
-  readonly lastAutoCompactAtPercent?: number | null | undefined;
+  readonly lastAutoCompactAtTokens?: number | null | undefined;
   readonly cacheHitRate?: number | null | undefined;
   readonly pendingPermissions?: ReadonlyMap<string, OpenCodePermissionRequest> | undefined;
   readonly pendingForms?: ReadonlyMap<string, OpenCodeFormInfo> | undefined;
@@ -273,7 +279,7 @@ export function createInitialOpenCodeTurnState(input: {
     lastStepError: null,
     activeModelLimitContext: input.activeModelLimitContext ?? 0,
     lastContext: input.lastContext ?? null,
-    lastAutoCompactAtPercent: input.lastAutoCompactAtPercent ?? null,
+    lastAutoCompactAtTokens: input.lastAutoCompactAtTokens ?? null,
     sessionCostUsd: null,
     cacheHitRate: input.cacheHitRate ?? null,
     fallbackId: 0,
@@ -293,6 +299,7 @@ export function createInitialOpenCodeTurnState(input: {
     lastEmittedBgCount: 0,
     lastEmittedBgKey: '',
     activeCompaction: null,
+    awaitingAfterCompaction: null,
     nextCompactionLookupId: 1,
     heldEvents: [],
   };
@@ -1195,7 +1202,7 @@ function stepSseEvent(
         cacheReadTokens,
         outputTokens,
         maxTokens: next.activeModelLimitContext,
-        autoCompactAtPercent: next.lastAutoCompactAtPercent,
+        autoCompactAtTokens: next.lastAutoCompactAtTokens,
       });
       events.push({
         _tag: 'ContextUpdated',
@@ -1485,6 +1492,9 @@ function stepSseEvent(
           ? Math.max(0, endedAt - next.activeCompaction.startedAt)
           : null;
       const active = next.activeCompaction;
+      if (next.rootSessionId !== null) {
+        effects.push({ _tag: 'RefreshContext', rootSessionId: next.rootSessionId });
+      }
       if (active !== null && active.resolvedId !== null) {
         const entry: CompactionEntry = {
           _tag: 'compaction',
@@ -1498,7 +1508,7 @@ function stepSseEvent(
           completedAt: endedAt,
         };
         return emitRootEntryGuarded(
-          { ...next, activeCompaction: null },
+          { ...next, activeCompaction: null, awaitingAfterCompaction: entry },
           entry,
           events,
           `compaction:${entry.id}`,
@@ -1575,6 +1585,7 @@ function stepSseEvent(
         {
           ...next,
           activeCompaction: null,
+          awaitingAfterCompaction: entry,
           nextCompactionLookupId:
             active === null ? next.nextCompactionLookupId + 1 : next.nextCompactionLookupId,
         },
@@ -1588,15 +1599,33 @@ function stepSseEvent(
       next = flushPendingOpenCodeCompaction(next, events);
       events.push({ _tag: 'CompactionState', compacting: false });
       const rawErr = isRecord(data['error']) ? data['error'] : null;
-      const msg = asNonEmptyString(rawErr?.['message']) ?? 'Compaction failed.';
-      events.push({
-        _tag: 'Notice',
-        tone: 'warn',
-        code: 'OpenCodeCompactionFailed',
-        text: msg,
-        at: nowMs,
-      });
-      return { ...next, activeCompaction: null, heldEvents: [] };
+      const errType = asNonEmptyString(rawErr?.['type']);
+      if (errType === 'aborted') {
+        events.push({
+          _tag: 'Notice',
+          tone: 'info',
+          code: COMPACTION_NOTICE_CODES.interrupted,
+          text: '',
+          at: nowMs,
+        });
+      } else if (errType === 'compaction.unavailable') {
+        events.push({
+          _tag: 'Notice',
+          tone: 'info',
+          code: COMPACTION_NOTICE_CODES.nothingToCompact,
+          text: '',
+          at: nowMs,
+        });
+      } else {
+        events.push({
+          _tag: 'Notice',
+          tone: 'warn',
+          code: COMPACTION_NOTICE_CODES.failed,
+          text: '',
+          at: nowMs,
+        });
+      }
+      return { ...next, activeCompaction: null, awaitingAfterCompaction: null, heldEvents: [] };
     }
 
     case 'session.retry.scheduled': {
@@ -1829,7 +1858,7 @@ export function stepOpenCodeTurn(
     };
     const events: LiveSdkSourceEvent[] = [];
     const next = emitRootEntryGuarded(
-      { ...state, activeCompaction: null, heldEvents: [] },
+      { ...state, activeCompaction: null, awaitingAfterCompaction: finalEntry, heldEvents: [] },
       finalEntry,
       events,
       `compaction:${finalEntry.id}`,
@@ -1974,19 +2003,35 @@ function stepOpenCodeTurnInner(
 
     case 'ContextFetched': {
       const nextCacheHit = action.cacheHitRate ?? state.cacheHitRate;
-      const nextCompact = action.autoCompactAtPercent ?? state.lastAutoCompactAtPercent;
+      const nextCompact = action.autoCompactAtTokens ?? state.lastAutoCompactAtTokens;
       events.push({
         _tag: 'ContextUpdated',
         context: action.usage,
         sessionCostUsd: state.sessionCostUsd,
         cacheHitRate: nextCacheHit,
       });
+      let nextAwaitingAfter = state.awaitingAfterCompaction;
+      if (nextAwaitingAfter !== null && action.usage.usedTokens !== null) {
+        events.push({
+          _tag: 'CompactionUpdated',
+          compaction: {
+            ...nextAwaitingAfter,
+            after: {
+              tokens: action.usage.usedTokens,
+              estimated: action.usage.estimated,
+              groups: action.usage.groups !== null ? [...action.usage.groups.items] : null,
+            },
+          },
+        });
+        nextAwaitingAfter = null;
+      }
       return {
         state: {
           ...state,
           lastContext: action.usage,
-          lastAutoCompactAtPercent: nextCompact,
+          lastAutoCompactAtTokens: nextCompact,
           cacheHitRate: nextCacheHit,
+          awaitingAfterCompaction: nextAwaitingAfter,
         },
         events,
         effects,
@@ -2122,7 +2167,7 @@ function stepOpenCodeTurnInner(
         next = {
           ...next,
           lastContext: diff.context,
-          lastAutoCompactAtPercent: diff.autoCompactAtPercent ?? next.lastAutoCompactAtPercent,
+          lastAutoCompactAtTokens: diff.autoCompactAtTokens ?? next.lastAutoCompactAtTokens,
           cacheHitRate: cacheHit,
         };
       }

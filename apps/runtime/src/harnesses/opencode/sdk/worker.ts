@@ -24,7 +24,7 @@ import type {
   SessionSettings,
 } from '../../drivers/sdk/contract.js';
 import type { LastUsedSettings } from '../../drivers/sdk/last-used-settings.js';
-import type { WorkerSetupError } from '../../drivers/sdk/shared.js';
+import { COMPACTION_NOTICE_CODES, type WorkerSetupError } from '../../drivers/sdk/shared.js';
 import { HarnessAdapterError } from '../../types.js';
 import {
   buildAgentModelMap,
@@ -36,6 +36,7 @@ import {
   mapOpenCodeSkills,
   normalizeStoredAliasModel,
   OPENCODE_AGENT_OPTION_KEY,
+  type OpenCodeContextCalibration,
   pollOpenCodeCatalogWarmup,
   toOpenCodeModelId,
   toOpenCodeModelRef,
@@ -255,6 +256,9 @@ export function openCodeWorkerSource(
       pendingPlan: null,
     };
 
+    let lastContextCalibration: OpenCodeContextCalibration | null =
+      hydrated?.contextCalibration ?? null;
+
     let turnState: OpenCodeTurnState = createInitialOpenCodeTurnState({
       rootSessionId,
       settings: initialSessionSettings,
@@ -262,7 +266,7 @@ export function openCodeWorkerSource(
       shells: hydrated?.shells,
       emittedEntryKeys: hydrated?.emittedEntryKeys,
       lastContext: hydrated?.context ?? null,
-      lastAutoCompactAtPercent: hydrated?.autoCompactAtPercent ?? null,
+      lastAutoCompactAtTokens: hydrated?.autoCompactAtTokens ?? null,
       cacheHitRate: hydrated?.cacheHitRate ?? null,
       pendingPermissions: hydrated
         ? new Map(hydrated.pendingPermissions.map((p) => [p.id, p]))
@@ -389,11 +393,16 @@ export function openCodeWorkerSource(
               }
               const usageRaw = res.success;
               if (usageRaw === null) return Effect.void;
-              const derived = contextFromUsageEndpoint(usageRaw, turnState.activeModelLimitContext);
+              const derived = contextFromUsageEndpoint(
+                usageRaw,
+                turnState.activeModelLimitContext,
+                lastContextCalibration,
+              );
+              lastContextCalibration = derived.calibration;
               return Queue.offer(actionQueue, {
                 _tag: 'ContextFetched',
                 usage: derived.context,
-                autoCompactAtPercent: derived.autoCompactAtPercent,
+                autoCompactAtTokens: derived.autoCompactAtTokens,
                 cacheHitRate: derived.cacheHitRate,
               }).pipe(Effect.asVoid);
             }),
@@ -528,6 +537,24 @@ export function openCodeWorkerSource(
     yield* Effect.forever(
       Effect.gen(function* () {
         const action = yield* Queue.take(actionQueue);
+        if (action._tag === 'SseEvent' && action.event.type === 'session.compaction.failed') {
+          const data = action.event.data;
+          const rawErr =
+            typeof data['error'] === 'object' && data['error'] !== null
+              ? (data['error'] as Record<string, unknown>)
+              : null;
+          const errorType = typeof rawErr?.['type'] === 'string' ? rawErr['type'] : null;
+          if (errorType !== 'aborted' && errorType !== 'compaction.unavailable') {
+            yield* Effect.logWarning('OpenCode compaction failed').pipe(
+              Effect.annotateLogs({
+                sessionId:
+                  typeof data['sessionID'] === 'string' ? data['sessionID'] : rootSessionId,
+                errorType,
+                errorMessage: typeof rawErr?.['message'] === 'string' ? rawErr['message'] : null,
+              }),
+            );
+          }
+        }
         const result = stepOpenCodeTurn(turnState, action);
         turnState = result.state;
         for (const ev of result.events) {
@@ -1037,18 +1064,21 @@ export function openCodeWorkerSource(
                   const compactRes = yield* client.compact(targetSessionId).pipe(Effect.result);
                   if (compactRes._tag === 'Failure') {
                     const err = compactRes.failure;
-                    const code =
-                      err._tag === 'OpenCodeHttpError' && err.status === 503
-                        ? 'OpenCodeCompactionUnavailable'
-                        : 'OpenCodeCompactionFailed';
+                    yield* Effect.logWarning('OpenCode compact request failed').pipe(
+                      Effect.annotateLogs({
+                        harness: 'opencode',
+                        sessionId: targetSessionId,
+                        reason: err.message,
+                      }),
+                    );
+                    yield* offerOut({ _tag: 'CompactionState', compacting: false });
                     yield* offerOut({
                       _tag: 'Notice',
                       tone: 'warn',
-                      code,
-                      text: err.message,
+                      code: COMPACTION_NOTICE_CODES.failed,
+                      text: '',
                       at: Date.now(),
                     });
-                    yield* offerOut({ _tag: 'CompactionState', compacting: false });
                     yield* offerOut({ _tag: 'Settled' });
                   }
                   return;

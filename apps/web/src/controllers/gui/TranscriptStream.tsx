@@ -702,12 +702,9 @@ function noticeLine(
     case 'set_effort_failed':
     case 'AntigravityPromptRejected':
     case 'AntigravityPromptFailed':
-    case 'ClaudeCompactionFailed':
-    case 'PiCompactionFailed':
-    case 'PiCompactionSkipped':
-    case 'OpenCodeCompactionFailed':
-    case 'OpenCodeCompactionUnavailable':
-    case 'CompactionFailed':
+    case 'compaction_interrupted':
+    case 'compaction_failed':
+    case 'compaction_nothing_to_compact':
       return noticeCopy[code](harnessName);
     default:
       return tone === 'info'
@@ -898,54 +895,67 @@ function ContextCard({
           </span>
           {sessionSummary !== null ? <span>{sessionSummary}</span> : null}
         </div>
-        {context === null ? (
+        {context === null || context.usedTokens === null || context.percentage === null ? (
           <div className="usage-foot">
             <span>{copy.unknown}</span>
           </div>
         ) : (
           <>
-            <div className="usage-row">
-              <div className="usage-lbl">
-                <span>{copy.cardWindow}</span>
-                <strong>
-                  {copy.usedValue(
-                    formatTokens(context.usedTokens),
-                    formatTokens(context.maxTokens),
-                    Math.round(context.percentage),
-                  )}
-                </strong>
-              </div>
-              <div className="ctx-stack" role="img" aria-label={copy.dialogLabel}>
-                <i data-cat="used" style={{ width: `${Math.min(100, context.percentage)}%` }} />
-                {context.autoCompactAtPercent !== null ? (
-                  <span
-                    className="ctx-stack-compact"
-                    style={{ left: `${context.autoCompactAtPercent}%` }}
-                    title={`${copy.autoCompact} ${context.autoCompactAtPercent}%`}
-                  />
-                ) : null}
-              </div>
-            </div>
-            <div className="usage-foot">
-              <span>
-                {[
-                  copy.breakdown(
-                    context.inputTokens === null ? null : formatTokens(context.inputTokens),
-                    context.cachedTokens === null ? null : formatTokens(context.cachedTokens),
-                  ),
-                  context.outputTokens === null
-                    ? null
-                    : copy.output(formatTokens(context.outputTokens)),
-                ]
-                  .filter((part) => part !== null && part !== '')
-                  .join(' · ')}
-              </span>
-              {context.autoCompactAtPercent !== null ? (
-                <span>
-                  {copy.autoCompact} {context.autoCompactAtPercent}%
-                </span>
-              ) : null}
-            </div>
+            {(() => {
+              const autoCompactPercent =
+                context.autoCompactAtTokens !== null && context.maxTokens > 0
+                  ? Math.round((context.autoCompactAtTokens / context.maxTokens) * 100)
+                  : null;
+              return (
+                <>
+                  <div className="usage-row">
+                    <div className="usage-lbl">
+                      <span>{copy.cardWindow}</span>
+                      <strong>
+                        {copy.usedValue(
+                          `${context.estimated ? '≈' : ''}${formatTokens(context.usedTokens)}`,
+                          formatTokens(context.maxTokens),
+                          Math.round(context.percentage),
+                        )}
+                      </strong>
+                    </div>
+                    <div className="ctx-stack" role="img" aria-label={copy.dialogLabel}>
+                      <i
+                        data-cat="used"
+                        style={{ width: `${Math.min(100, context.percentage)}%` }}
+                      />
+                      {autoCompactPercent !== null ? (
+                        <span
+                          className="ctx-stack-compact"
+                          style={{ left: `${autoCompactPercent}%` }}
+                          title={`${copy.autoCompact} ${autoCompactPercent}%`}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="usage-foot">
+                    <span>
+                      {[
+                        copy.breakdown(
+                          context.inputTokens === null ? null : formatTokens(context.inputTokens),
+                          context.cachedTokens === null ? null : formatTokens(context.cachedTokens),
+                        ),
+                        context.outputTokens === null
+                          ? null
+                          : copy.output(formatTokens(context.outputTokens)),
+                      ]
+                        .filter((part) => part !== null && part !== '')
+                        .join(' · ')}
+                    </span>
+                    {autoCompactPercent !== null ? (
+                      <span>
+                        {copy.autoCompact} {autoCompactPercent}%
+                      </span>
+                    ) : null}
+                  </div>
+                </>
+              );
+            })()}
           </>
         )}
       </div>

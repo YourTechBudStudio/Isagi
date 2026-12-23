@@ -11,6 +11,7 @@ import {
   backgroundBreakdownEqual,
   buildBackgroundBreakdown,
   classifyStreamingToolCall,
+  COMPACTION_NOTICE_CODES,
   isSpawnToolName,
   type BackgroundTaskBreakdown,
   type LiveSdkEvent,
@@ -41,6 +42,10 @@ export interface TurnState {
   readonly thinking: boolean;
   /** The session is currently compacting context. */
   readonly compacting: boolean;
+  /** Whether a real assistant reply has run since the last compaction boundary (for `preTokens` validity). */
+  readonly ranTurnSinceLastCompaction: boolean;
+  /** Outcome recorded within the active compaction run (`'succeeded'`, `'failed'`, `'interrupted'`, `'nothing'`, or `null`). */
+  readonly compactRunOutcome: 'succeeded' | 'failed' | 'interrupted' | 'nothing' | null;
   /** A result arrived since the latest turn start. */
   readonly resultSeen: boolean;
   /** The pending grace timer's identity; 0: none. */
@@ -56,12 +61,17 @@ export interface TurnState {
 }
 
 /** The state of a connection; `newSession`: it reports the ID Claude Code chooses. */
-export const initialTurnState = (newSession: boolean): TurnState => ({
+export const initialTurnState = (
+  newSession: boolean,
+  ranTurnSinceLastCompaction = true,
+): TurnState => ({
   session: 'idle',
   background: new Set(),
   backgroundByKind: undefined,
   thinking: false,
   compacting: false,
+  ranTurnSinceLastCompaction,
+  compactRunOutcome: null,
   resultSeen: false,
   grace: 0,
   graces: 0,
@@ -227,10 +237,21 @@ const handleStreamEvent = (state: TurnState, frame: SDKMessage, nowMs: number): 
   return [state, []];
 };
 
-const onFrame = (state: TurnState, frame: SDKMessage): Step => {
+const onFrame = (
+  state: TurnState,
+  frame: SDKMessage,
+  options?: Pick<StepOptions, 'isManualCompactRun' | 'wasInterrupted' | 'nowMs'>,
+): Step => {
+  const nowMs = options?.nowMs ?? Date.now();
+  const isManualCompactRun = options?.isManualCompactRun === true;
   switch (frame.type) {
     case 'result':
-      return evaluate({ ...state, resultSeen: true, rateLimit: undefined });
+      return evaluate({
+        ...state,
+        resultSeen: true,
+        rateLimit: undefined,
+        compactRunOutcome: null,
+      });
     case 'rate_limit_event':
       return frame.rate_limit_info.status === 'rejected'
         ? [{ ...state, rateLimit: { resetsAt: frame.rate_limit_info.resetsAt } }, []]
@@ -244,6 +265,7 @@ const onFrame = (state: TurnState, frame: SDKMessage): Step => {
               session: 'running',
               resultSeen: false,
               rateLimit: undefined,
+              compactRunOutcome: null,
             });
           }
           const next = { ...state, session: frame.state };
@@ -274,20 +296,35 @@ const onFrame = (state: TurnState, frame: SDKMessage): Step => {
               (state.compacting && frame.permissionMode === undefined))
           ) {
             const outputs: TrackerOutput[] = [{ _tag: 'CompactionState', compacting: false }];
+            let compactRunOutcome = state.compactRunOutcome;
             if (frame.compact_result === 'failed') {
               const compactError =
-                typeof frame.compact_error === 'string' && frame.compact_error.trim().length > 0
-                  ? frame.compact_error.trim()
-                  : 'Context compaction failed.';
-              outputs.push({
-                _tag: 'Notice',
-                tone: 'warn',
-                code: 'ClaudeCompactionFailed',
-                text: compactError,
-                at: Date.now(),
-              });
+                typeof frame.compact_error === 'string' ? frame.compact_error.trim() : '';
+              if (!isManualCompactRun && compactError === 'too_few_groups') {
+                // Failed automatic compaction with `too_few_groups`: log in worker, show nothing to user.
+                return [{ ...state, compacting: false }, outputs];
+              }
+              if (options?.wasInterrupted === true) {
+                compactRunOutcome = 'interrupted';
+                outputs.push({
+                  _tag: 'Notice',
+                  tone: 'info',
+                  code: COMPACTION_NOTICE_CODES.interrupted,
+                  text: '',
+                  at: nowMs,
+                });
+              } else {
+                compactRunOutcome = 'failed';
+                outputs.push({
+                  _tag: 'Notice',
+                  tone: 'warn',
+                  code: COMPACTION_NOTICE_CODES.failed,
+                  text: '',
+                  at: nowMs,
+                });
+              }
             }
-            return [{ ...state, compacting: false }, outputs];
+            return [{ ...state, compacting: false, compactRunOutcome }, outputs];
           }
           return [state, []];
         }
@@ -299,21 +336,29 @@ const onFrame = (state: TurnState, frame: SDKMessage): Step => {
               : null;
           const rawTrigger = meta?.['trigger'];
           const trigger = rawTrigger === 'manual' || rawTrigger === 'auto' ? rawTrigger : null;
+          // `preTokens` is far too low when nothing has run since the previous compaction; leave
+          // `before: null` so `live-session.ts` fills it from the last known context reading.
           const preTokens =
-            typeof meta?.['pre_tokens'] === 'number' && Number.isFinite(meta['pre_tokens'])
+            state.ranTurnSinceLastCompaction &&
+            typeof meta?.['pre_tokens'] === 'number' &&
+            Number.isFinite(meta['pre_tokens'])
               ? meta['pre_tokens']
               : null;
           const durationMs =
             typeof meta?.['duration_ms'] === 'number' && Number.isFinite(meta['duration_ms'])
               ? meta['duration_ms']
               : null;
-          const nowMs = Date.now();
           const uuid =
             typeof raw['uuid'] === 'string' && raw['uuid'].length > 0
               ? raw['uuid']
               : `claude-compact-${nowMs}`;
           return [
-            { ...state, compacting: false },
+            {
+              ...state,
+              compacting: false,
+              ranTurnSinceLastCompaction: false,
+              compactRunOutcome: 'succeeded',
+            },
             [
               { _tag: 'CompactionState', compacting: false },
               {
@@ -378,6 +423,7 @@ export interface StepOptions {
   readonly toolMeta?: Map<string, TrackedToolCallMeta>;
   readonly tasks?: ClaudeTaskTracker;
   readonly wasInterrupted?: boolean;
+  readonly isManualCompactRun?: boolean;
   readonly nowMs?: number;
 }
 
@@ -393,18 +439,78 @@ export const step = (state: TurnState, input: TrackerInput, options?: StepOption
       : evaluate({ ...state, grace: 0 });
   }
   const { frame } = input;
-  const streamStep = handleStreamEvent(state, frame, options?.nowMs ?? Date.now());
+  const nowMs = options?.nowMs ?? Date.now();
+  const isManualCompactRun = options?.isManualCompactRun === true;
+
+  // Suppress synthetic text deltas and assistant replies emitted by Claude during a manual
+  // `/compact` run (e.g. "Compaction canceled." after interrupt, or "No messages to compact").
+  const suppressCompactAssistant = isManualCompactRun && state.compactRunOutcome !== 'succeeded';
+  if (
+    frame.type === 'stream_event' &&
+    suppressCompactAssistant &&
+    (frame.parent_tool_use_id ?? null) === null
+  ) {
+    return [state, []];
+  }
+  const streamStep = handleStreamEvent(state, frame, nowMs);
   if (streamStep !== null) {
     return streamStep;
   }
+  if (
+    frame.type === 'assistant' &&
+    (frame.parent_tool_use_id ?? null) === null &&
+    suppressCompactAssistant
+  ) {
+    const ids = consumedIds(frame);
+    const consumed: ReadonlyArray<TrackerOutput> =
+      ids.length === 0 ? [] : [{ _tag: 'Consumed', ids }];
+    if (state.compactRunOutcome === null) {
+      // Synchronous rejection with no `compacting` status or `compact_boundary` (e.g. empty/too small).
+      return [
+        { ...state, compacting: false, compactRunOutcome: 'nothing' },
+        [
+          ...consumed,
+          { _tag: 'CompactionState', compacting: false },
+          {
+            _tag: 'Notice',
+            tone: 'info',
+            code: COMPACTION_NOTICE_CODES.nothingToCompact,
+            text: '',
+            at: nowMs,
+          },
+        ],
+      ];
+    }
+    return [state, consumed];
+  }
+
   const spawns: SpawnRecord[] = [];
-  const found = frameEntries(frame, state.rateLimit, {
+  const rawFound = frameEntries(frame, state.rateLimit, {
     ...(options?.toolMeta ? { toolMeta: options.toolMeta } : {}),
     ...(options?.tasks ? { tasks: options.tasks } : {}),
     spawns,
     ...(options?.wasInterrupted !== undefined ? { wasInterrupted: options.wasInterrupted } : {}),
     ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
   });
+  // Claude's SDK emits `result/success` even after an interrupted or failed manual compaction;
+  // align the main-thread `turnEnd` outcome only for manual compaction runs so ordinary turns
+  // that recover after a failed automatic compaction keep Claude's own result.
+  const found =
+    frame.type === 'result' &&
+    isManualCompactRun &&
+    (state.compactRunOutcome === 'interrupted' || state.compactRunOutcome === 'failed')
+      ? rawFound.map((entry) =>
+          entry._tag === 'turnEnd' && entry.parentToolUseId === null
+            ? {
+                ...entry,
+                outcome:
+                  state.compactRunOutcome === 'interrupted'
+                    ? ('interrupted' as const)
+                    : ('error' as const),
+              }
+            : entry,
+        )
+      : rawFound;
   const entries: TrackerOutput[] = found.map((entry): TrackerOutput => ({ _tag: 'Entry', entry }));
   const spawnOutputs: TrackerOutput[] = spawns.map((spawn) => ({
     _tag: 'SpawnUpserted',
@@ -416,16 +522,22 @@ export const step = (state: TurnState, input: TrackerInput, options?: StepOption
   const consumed: ReadonlyArray<TrackerOutput> =
     ids.length === 0 ? [] : [{ _tag: 'Consumed', ids }];
   const ended = found.some((entry) => entry.parentToolUseId === null);
+  const sawRealAssistantReply =
+    frame.type === 'assistant' &&
+    (frame.parent_tool_use_id ?? null) === null &&
+    !isManualCompactRun &&
+    found.some((entry) => entry.parentToolUseId === null && entry._tag !== 'thinking');
   const clearStreams =
     (frame.type === 'assistant' || frame.type === 'result') && state.streamingBlocks.size > 0;
   const preFrameState: TurnState =
-    ended || clearStreams
+    ended || clearStreams || sawRealAssistantReply
       ? {
           ...state,
           ...(ended ? { thinking: false } : {}),
           ...(clearStreams ? { streamingBlocks: new Map() } : {}),
+          ...(sawRealAssistantReply ? { ranTurnSinceLastCompaction: true } : {}),
         }
       : state;
-  const [next, outputs] = onFrame(preFrameState, frame);
+  const [next, outputs] = onFrame(preFrameState, frame, options);
   return [next, [...entries, ...spawnOutputs, ...consumed, ...outputs]];
 };

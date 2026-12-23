@@ -588,7 +588,7 @@ test('manual compaction after a settled turn emits compaction entry before Settl
   });
   assert.deepEqual(abortedFinished.events, [{ _tag: 'Settled' }]);
 
-  // RPC rejection before compaction_end with "Nothing to compact" emits single PiCompactionSkipped + Settled
+  // RPC rejection before compaction_end with "Nothing to compact" emits single compaction_nothing_to_compact + Settled
   const skippedFinished = stepPiTurn(started.state, {
     _tag: 'ManualCompactionFinished',
     ok: false,
@@ -598,7 +598,8 @@ test('manual compaction after a settled turn emits compaction entry before Settl
   assert.equal(skippedFinished.events[0]?._tag, 'CompactionState');
   assert.equal(skippedFinished.events[1]?._tag, 'Notice');
   if (skippedFinished.events[1]?._tag === 'Notice') {
-    assert.equal(skippedFinished.events[1].code, 'PiCompactionSkipped');
+    assert.equal(skippedFinished.events[1].code, 'compaction_nothing_to_compact');
+    assert.equal(skippedFinished.events[1].text, '');
   }
   assert.deepEqual(skippedFinished.events[2], { _tag: 'Settled' });
 });

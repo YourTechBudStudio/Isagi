@@ -266,13 +266,9 @@ export const noticeCopy = {
   set_effort_failed: (harness: string) => `${harness} didn't change its reasoning effort.`,
   AntigravityPromptRejected: (harness: string) => `${harness} couldn't run that message.`,
   AntigravityPromptFailed: (harness: string) => `${harness} couldn't run that message.`,
-  ClaudeCompactionFailed: (harness: string) => `${harness} couldn't compact this conversation.`,
-  PiCompactionFailed: (harness: string) => `${harness} couldn't compact this conversation.`,
-  PiCompactionSkipped: (harness: string) => `${harness} had nothing to compact.`,
-  OpenCodeCompactionFailed: (harness: string) => `${harness} couldn't compact this conversation.`,
-  OpenCodeCompactionUnavailable: (harness: string) =>
-    `${harness} doesn't support manual compaction in this version.`,
-  CompactionFailed: (harness: string) => `${harness} couldn't compact this conversation.`,
+  compaction_interrupted: () => 'Compaction interrupted.',
+  compaction_failed: (harness: string) => `${harness} couldn't compact this conversation.`,
+  compaction_nothing_to_compact: (harness: string) => `${harness} had nothing to compact.`,
   /** A warning code this client has no line for. */
   fallback: (harness: string) => `${harness} reported a problem.`,
   /** An informational code this client has no line for. */

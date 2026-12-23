@@ -8,9 +8,9 @@ import type { AgentHarness, HarnessQuotaSnapshot, QuotaBucket } from '@isagi/sha
 
 import { formatQuotaAge, formatQuotaReset, quotasCopy } from '../../copy/index.js';
 import { harnessLabel } from '../../lib/harness-labels.js';
+import { evaluateQuotaPace, formatQuotaDisplayPercent } from '../../lib/quotas/pace.js';
 import {
   quotasAtom,
-  quotaTone,
   quotaViews,
   refreshQuotas,
   useQuotaRefreshes,
@@ -28,20 +28,28 @@ const ageOf = (snapshot: HarnessQuotaSnapshot, now: number) =>
   formatQuotaAge(Math.max(0, now - Date.parse(snapshot.fetchedAt)));
 
 /** One labelled usage bar: the popover's bucket rows and the Chat UI's `/usage` card share it. */
-export function UsageRow({ bucket, now }: { readonly bucket: QuotaBucket; readonly now: number }) {
-  const percent = Math.round(bucket.usedPercent);
+export function UsageRow({
+  bucket,
+  fetchedAt,
+  now,
+}: {
+  readonly bucket: QuotaBucket;
+  readonly fetchedAt: string;
+  readonly now: number;
+}) {
+  const pace = evaluateQuotaPace(bucket, fetchedAt, now);
   const reset = formatQuotaReset(bucket.resetsAt, now);
   return (
     <div className="usage-row">
       <div className="usage-lbl">
         <span>{bucket.label}</span>
         <strong>
-          {percent}%{reset === null ? '' : ` · ${reset}`}
+          {pace.displayPercent}%{reset === null ? '' : ` · ${reset}`}
         </strong>
       </div>
       <div className="usage-bar">
         <i
-          className={toneClass(quotaTone(bucket.usedPercent))}
+          className={toneClass(pace.tone)}
           style={{ width: `${Math.min(100, Math.max(0, bucket.usedPercent))}%` }}
         />
       </div>
@@ -62,7 +70,7 @@ export function QuotaGroups({
     <Fragment key={group.id}>
       {grouped ? <div className="q-subgrp">{quotasCopy.groupLabel(group)}</div> : null}
       {group.buckets.map((bucket) => (
-        <UsageRow key={bucket.id} bucket={bucket} now={now} />
+        <UsageRow key={bucket.id} bucket={bucket} fetchedAt={snapshot.fetchedAt} now={now} />
       ))}
     </Fragment>
   ));
@@ -83,7 +91,7 @@ export function QuotaPills() {
   const now = Date.now();
 
   const read = Option.getOrUndefined(AsyncResult.value(result));
-  const views = quotaViews(read?.harnesses, refreshing);
+  const views = quotaViews(read?.harnesses, refreshing, now);
 
   useEffect(() => {
     if (focused === null) return;
@@ -178,6 +186,7 @@ function QuotaPill({
           ? quotasCopy.pillTitle(view.harness, {
               group: view.grouped ? quotasCopy.groupLabel(view.group) : null,
               shortPercent: view.shortPercent,
+              shortLabel: view.shortLabel,
               longPercent: view.longPercent,
             })
           : quotasCopy.pillProblemTitle(view.harness);
@@ -217,7 +226,7 @@ function QuotaPillNumbers({
       <span>
         {[view.shortPercent, view.longPercent]
           .filter((value): value is number => value !== null)
-          .map((value) => `${Math.round(value)}%`)
+          .map((value) => `${formatQuotaDisplayPercent(value)}%`)
           .join(' · ')}
       </span>
       {view.state === 'stale' ? <span className="q-age">{ageOf(view.snapshot, now)}</span> : null}

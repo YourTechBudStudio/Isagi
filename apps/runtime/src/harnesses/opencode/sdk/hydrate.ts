@@ -22,6 +22,7 @@ import {
   contextFromUsageEndpoint,
   normalizeStoredAliasModel,
   toOpenCodeModelId,
+  type OpenCodeContextCalibration,
 } from './capabilities.js';
 import {
   asNonEmptyString,
@@ -393,7 +394,8 @@ export interface HydratedOpenCodeSession {
   readonly pendingForms: readonly OpenCodeFormInfo[];
   readonly runningJobIds: ReadonlySet<string>;
   readonly context: SessionContextUsage | null;
-  readonly autoCompactAtPercent: number | null;
+  readonly contextCalibration: OpenCodeContextCalibration | null;
+  readonly autoCompactAtTokens: number | null;
   readonly cacheHitRate: number | null;
   readonly normalizedModel: OpenCodeModelRef | null;
   readonly aliasNormalizationFailed: boolean;
@@ -603,7 +605,18 @@ export function hydrateOpenCodeSession(
         ? contextFromUsageEndpoint(contextUsageRaw, options.fallbackMaxTokens ?? 0)
         : null;
 
+    // A server killed mid-compaction leaves the compaction message `status: "running"` and
+    // `session.busy > session.idle` until the next prompt; don't restore it as compacting/busy.
+    const latestMessage =
+      rootMessages.length > 0 ? (rootMessages[rootMessages.length - 1] ?? null) : null;
+    const endedOnStaleRunningCompaction =
+      latestMessage !== null &&
+      asNonEmptyString(latestMessage['type']) === 'compaction' &&
+      asNonEmptyString(latestMessage['status']) === 'running' &&
+      runningJobIds.size === 0;
+
     const rootExecuting =
+      !endedOnStaleRunningCompaction &&
       sessionInfo.busy !== null &&
       (sessionInfo.idle === null || sessionInfo.busy > sessionInfo.idle);
 
@@ -627,7 +640,8 @@ export function hydrateOpenCodeSession(
       pendingForms,
       runningJobIds,
       context: contextDerived?.context ?? null,
-      autoCompactAtPercent: contextDerived?.autoCompactAtPercent ?? null,
+      contextCalibration: contextDerived?.calibration ?? null,
+      autoCompactAtTokens: contextDerived?.autoCompactAtTokens ?? null,
       cacheHitRate: contextDerived?.cacheHitRate ?? null,
       normalizedModel: normalizedModel ?? null,
       aliasNormalizationFailed,
@@ -642,7 +656,7 @@ export function hydrateOpenCodeSession(
         pendingPermissions,
         pendingForms,
         context: contextDerived?.context ?? null,
-        autoCompactAtPercent: contextDerived?.autoCompactAtPercent ?? null,
+        autoCompactAtTokens: contextDerived?.autoCompactAtTokens ?? null,
         cacheHitRate: contextDerived?.cacheHitRate ?? null,
         rootExecuting,
       },

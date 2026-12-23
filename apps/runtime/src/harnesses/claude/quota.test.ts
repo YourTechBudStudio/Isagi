@@ -38,9 +38,14 @@ describe('Claude quota reader', () => {
     assert.equal(snap.sourceLabel, 'Claude SDK');
     assert.equal(snap.groups.length, 3);
     assert.equal(snap.groups[0]?.buckets.length, 1);
-    assert.equal(snap.groups[0]?.buckets[0]?.window, '7d');
-    assert.equal(snap.groups[0]?.buckets[0]?.usedPercent, 42);
+    assert.equal(snap.groups[0]?.buckets[0]?.window, 'weekly');
+    assert.equal(snap.groups[0]?.buckets[0]?.windowMinutes, 10_080);
+    assert.equal(snap.groups[0]?.buckets[0]?.usedPercent, 42.4);
+    assert.equal(snap.groups[1]?.buckets[0]?.window, 'weekly');
+    assert.equal(snap.groups[1]?.buckets[0]?.windowMinutes, 10_080);
     assert.equal(snap.groups[2]?.label, 'Fable');
+    assert.equal(snap.groups[2]?.buckets[0]?.window, 'weekly');
+    assert.equal(snap.groups[2]?.buckets[0]?.windowMinutes, 10_080);
     assert.equal(snap.groups[2]?.buckets[0]?.usedPercent, 77);
   });
 

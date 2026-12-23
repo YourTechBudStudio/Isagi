@@ -50,10 +50,12 @@ describe('Antigravity quota reader', () => {
     assert.equal(snap.sourceLabel, 'Antigravity CLI');
     assert.equal(snap.groups.length, 2);
     assert.equal(snap.groups[0]?.id, 'gemini');
-    assert.equal(snap.groups[0]?.buckets[0]?.usedPercent, 28);
-    assert.equal(snap.groups[0]?.buckets[1]?.usedPercent, 60);
+    assert.ok(Math.abs((snap.groups[0]?.buckets[0]?.usedPercent ?? 0) - 28) < 1e-9);
+    assert.equal(snap.groups[0]?.buckets[0]?.windowMinutes, 300);
+    assert.ok(Math.abs((snap.groups[0]?.buckets[1]?.usedPercent ?? 0) - 60) < 1e-9);
+    assert.equal(snap.groups[0]?.buckets[1]?.windowMinutes, 10_080);
     assert.equal(snap.groups[1]?.id, 'claude_gpt');
-    assert.equal(snap.groups[1]?.buckets[0]?.usedPercent, 85);
+    assert.ok(Math.abs((snap.groups[1]?.buckets[0]?.usedPercent ?? 0) - 85) < 1e-9);
   });
 
   it('executes agy usage --json and parses stdout', async () => {
@@ -110,23 +112,54 @@ describe('Antigravity quota bucket order', () => {
       '2026-12-14T17:00:00.000Z',
     );
     assert.deepEqual(
-      snap.groups.map((group) => [group.id, group.buckets.map((b) => [b.window, b.usedPercent])]),
+      snap.groups.map((group) => [
+        group.id,
+        group.buckets.map((b) => [b.window, b.windowMinutes, Math.round(b.usedPercent)]),
+      ]),
       [
         [
           'gemini',
           [
-            ['5h', 1],
-            ['weekly', 16],
+            ['5h', 300, 1],
+            ['weekly', 10_080, 16],
           ],
         ],
         [
           'claude_gpt',
           [
-            ['5h', 0],
-            ['weekly', 29],
+            ['5h', 300, 0],
+            ['weekly', 10_080, 29],
           ],
         ],
       ],
     );
+  });
+
+  it('maps unknown window names to other with null windowMinutes and keeps missing reset_time null', () => {
+    const snap = normalizeAntigravityUsageJson(
+      {
+        command: {
+          data: {
+            groups: [
+              {
+                name: 'Gemini Models',
+                buckets: [
+                  { window: 'daily', remaining_fraction: 0.255 },
+                  { window: '5h', remaining_fraction: 0.9 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      '2026-12-14T17:00:00.000Z',
+    );
+    assert.equal(snap.groups[0]?.buckets.length, 2);
+    assert.equal(snap.groups[0]?.buckets[0]?.window, '5h');
+    assert.equal(snap.groups[0]?.buckets[0]?.resetsAt, null);
+    assert.equal(snap.groups[0]?.buckets[1]?.window, 'other');
+    assert.equal(snap.groups[0]?.buckets[1]?.windowMinutes, null);
+    assert.equal(snap.groups[0]?.buckets[1]?.label, 'daily');
+    assert.ok(Math.abs((snap.groups[0]?.buckets[1]?.usedPercent ?? 0) - 74.5) < 1e-9);
   });
 });

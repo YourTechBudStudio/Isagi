@@ -453,7 +453,12 @@ function ContextPill({
   onToggle,
 }: PickerBaseProps & Omit<PopoverProps, 'onClose'>) {
   const copy = composerControlsCopy.context;
-  const percent = context === null ? 0 : Math.round(context.percentage);
+  const percent =
+    context === null || context.percentage === null ? null : Math.round(context.percentage);
+  const autoCompactPercent =
+    context !== null && context.autoCompactAtTokens !== null && context.maxTokens > 0
+      ? Math.round((context.autoCompactAtTokens / context.maxTokens) * 100)
+      : null;
   const session = [
     sessionCostUsd === null ? null : formatCost(sessionCostUsd),
     cacheHitRate === null ? null : copy.cached(cacheHitRate),
@@ -467,14 +472,14 @@ function ContextPill({
         title={copy.title}
         onClick={onToggle}
       >
-        <ContextRing percent={percent} />
-        <span>{context === null ? '—' : `${percent}%`}</span>
+        <ContextRing percent={percent ?? 0} />
+        <span>{percent === null ? '—' : `${percent}%`}</span>
       </button>
       {open ? (
         <div className="ctrl-pop right open" role="dialog" aria-label={copy.dialogLabel}>
           <div className="ctrl-pop-head">{copy.head}</div>
           <div className="usage-card">
-            {context === null ? (
+            {context === null || context.usedTokens === null || percent === null ? (
               <FootRow label={copy.unknown} value="" />
             ) : (
               <>
@@ -483,14 +488,14 @@ function ContextPill({
                     <span>{copy.used}</span>
                     <strong>
                       {copy.usedValue(
-                        formatTokens(context.usedTokens),
+                        `${context.estimated ? '≈' : ''}${formatTokens(context.usedTokens)}`,
                         formatTokens(context.maxTokens),
                         percent,
                       )}
                     </strong>
                   </div>
                   <div className="usage-bar">
-                    <i style={{ width: `${Math.min(100, context.percentage)}%` }} />
+                    <i style={{ width: `${Math.min(100, context.percentage ?? 0)}%` }} />
                   </div>
                 </div>
                 <FootRow
@@ -504,10 +509,10 @@ function ContextPill({
                       : copy.output(formatTokens(context.outputTokens))
                   }
                 />
-                {context.autoCompactAtPercent !== null ? (
+                {autoCompactPercent !== null ? (
                   <div className="usage-foot" style={{ borderTop: 0, paddingTop: 0 }}>
                     <span>{copy.autoCompact}</span>
-                    <span>{context.autoCompactAtPercent}%</span>
+                    <span>{autoCompactPercent}%</span>
                   </div>
                 ) : null}
               </>

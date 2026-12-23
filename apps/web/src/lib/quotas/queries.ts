@@ -17,6 +17,9 @@ import type {
 import { RuntimeApi } from '../runtime/client.js';
 import { keys } from '../state/keys.js';
 import { query } from '../state/policy.js';
+import { evaluateQuotaPace, QUOTA_TONE_RANK, type QuotaTone } from './pace.js';
+
+export type { QuotaTone };
 
 /**
  * The last quota read per harness. A plain read that never probes; the runtime pushes
@@ -63,31 +66,52 @@ export const refreshQuotas = (harness: AgentHarness) =>
     Effect.ensuring(markRefreshing([harness], false)),
   );
 
-/** The tone of a used percentage: blue below 60%, amber from 60%, red from 85%. */
-export type QuotaTone = 'normal' | 'caution' | 'danger';
-
-export function quotaTone(usedPercent: number): QuotaTone {
-  return usedPercent >= 85 ? 'danger' : usedPercent >= 60 ? 'caution' : 'normal';
+function evaluateGroupHeat(
+  group: QuotaGroup,
+  fetchedAt: string,
+  now: number,
+): { readonly tone: QuotaTone; readonly peak: number } {
+  let tone: QuotaTone = 'normal';
+  let peak = 0;
+  for (const bucket of group.buckets) {
+    const pace = evaluateQuotaPace(bucket, fetchedAt, now);
+    if (QUOTA_TONE_RANK[pace.tone] > QUOTA_TONE_RANK[tone]) {
+      tone = pace.tone;
+    }
+    if (bucket.usedPercent > peak) {
+      peak = bucket.usedPercent;
+    }
+  }
+  return { tone, peak };
 }
 
-const peakOf = (group: QuotaGroup): number =>
-  group.buckets.reduce((peak, bucket) => Math.max(peak, bucket.usedPercent), 0);
-
-/** The group with the highest bucket; the first one wins a tie. `null` when there are no buckets. */
+/**
+ * The group with the most urgent tone first, then highest percent used; the first one wins a tie.
+ * `null` when there are no buckets.
+ */
 export function hottestGroup(
   groups: readonly QuotaGroup[],
-): { readonly group: QuotaGroup; readonly peak: number } | null {
-  let best: { readonly group: QuotaGroup; readonly peak: number } | null = null;
+  fetchedAt: string,
+  now: number,
+): { readonly group: QuotaGroup; readonly peak: number; readonly tone: QuotaTone } | null {
+  let best: { readonly group: QuotaGroup; readonly peak: number; readonly tone: QuotaTone } | null =
+    null;
   for (const group of groups) {
     if (group.buckets.length === 0) continue;
-    const peak = peakOf(group);
-    if (best === null || peak > best.peak) best = { group, peak };
+    const { tone, peak } = evaluateGroupHeat(group, fetchedAt, now);
+    if (
+      best === null ||
+      QUOTA_TONE_RANK[tone] > QUOTA_TONE_RANK[best.tone] ||
+      (tone === best.tone && peak > best.peak)
+    ) {
+      best = { group, peak, tone };
+    }
   }
   return best;
 }
 
 const shortWindow = (bucket: QuotaBucket) => bucket.window === '5h';
-const longWindow = (bucket: QuotaBucket) => bucket.window === '7d' || bucket.window === 'weekly';
+const longWindow = (bucket: QuotaBucket) => bucket.window === 'weekly';
 
 /**
  * What a harness's pill and popover card show.
@@ -107,6 +131,8 @@ export interface QuotaReadingView {
   readonly grouped: boolean;
   /** The hottest group's 5-hour and weekly numbers, either omitted when it has none. */
   readonly shortPercent: number | null;
+  /** Label for `shortPercent` when falling back to a non-5h window (e.g. a 30-day-only account). */
+  readonly shortLabel: string | null;
   readonly longPercent: number | null;
   readonly peak: number;
   readonly tone: QuotaTone;
@@ -125,25 +151,33 @@ export function quotaView(
   harness: AgentHarness,
   snapshot: HarnessQuotaSnapshot | undefined,
   refreshing: boolean,
+  now: number,
 ): QuotaView {
   if (snapshot === undefined || refreshing) return { state: 'loading', harness };
   if (snapshot.status !== 'ok') return { state: snapshot.status, harness, snapshot };
-  const hottest = hottestGroup(snapshot.groups);
+  const hottest = hottestGroup(snapshot.groups, snapshot.fetchedAt, now);
   if (hottest === null) return { state: 'error', harness, snapshot };
   const short = hottest.group.buckets.find(shortWindow);
   const long = hottest.group.buckets.find(longWindow);
-  // A group with neither window still reports its peak, so the pill is never blank.
-  const fallback = short === undefined && long === undefined ? hottest.peak : null;
+  // A group with neither window still reports its peak bucket and carries its own label.
+  const fallbackBucket =
+    short === undefined && long === undefined
+      ? (hottest.group.buckets.reduce<QuotaBucket | null>(
+          (best, b) => (best === null || b.usedPercent > best.usedPercent ? b : best),
+          null,
+        ) ?? null)
+      : null;
   return {
     state: snapshot.consecutiveFailures > 0 ? 'stale' : 'ok',
     harness,
     snapshot,
     group: hottest.group,
     grouped: snapshot.groups.filter((group) => group.buckets.length > 0).length > 1,
-    shortPercent: short?.usedPercent ?? fallback,
+    shortPercent: short?.usedPercent ?? fallbackBucket?.usedPercent ?? null,
+    shortLabel: short !== undefined ? null : (fallbackBucket?.label ?? null),
     longPercent: long?.usedPercent ?? null,
     peak: hottest.peak,
-    tone: quotaTone(hottest.peak),
+    tone: hottest.tone,
   };
 }
 
@@ -155,9 +189,10 @@ export function quotaView(
 export function quotaViews(
   snapshots: readonly HarnessQuotaSnapshot[] | undefined,
   refreshing: ReadonlySet<AgentHarness>,
+  now: number,
 ): readonly QuotaView[] | 'loading' {
   if (snapshots === undefined) return 'loading';
   return snapshots.map((snapshot) =>
-    quotaView(snapshot.harness, snapshot, refreshing.has(snapshot.harness)),
+    quotaView(snapshot.harness, snapshot, refreshing.has(snapshot.harness), now),
   );
 }

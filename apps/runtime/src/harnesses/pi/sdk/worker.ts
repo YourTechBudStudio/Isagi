@@ -33,6 +33,7 @@ import { boundedListing, type WorkerSetupError } from '../../drivers/sdk/shared.
 import type { HarnessAdapterError } from '../../types.js';
 import {
   buildPiDriverCapabilities,
+  estimatePiMessagesContext,
   isPlaceholderPiModel,
   mapPiModels,
   mapPiSkills,
@@ -256,15 +257,16 @@ export function piWorkerSource(
             );
           });
         case 'FetchStats':
-          return rpc.request('get_session_stats').pipe(
-            Effect.tap((raw) =>
-              Effect.sync(() => {
-                const stats = parsePiSessionStats(raw);
-                if (stats) {
-                  Queue.offerUnsafe(actionQueue, { _tag: 'StatsFetched', stats });
-                }
-              }),
-            ),
+          return Effect.gen(function* () {
+            const rawStats = yield* rpc.request('get_session_stats');
+            const stats = parsePiSessionStats(rawStats);
+            if (!stats) return;
+            const rawMessages = yield* rpc
+              .request('get_messages')
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+            const messagesEstimate = estimatePiMessagesContext(rawMessages);
+            Queue.offerUnsafe(actionQueue, { _tag: 'StatsFetched', stats, messagesEstimate });
+          }).pipe(
             Effect.catch((fault) =>
               Effect.logDebug('Pi post-turn get_session_stats failed').pipe(
                 Effect.annotateLogs({ harness: 'pi', reason: fault.reason }),
@@ -365,6 +367,22 @@ export function piWorkerSource(
       Queue.take(actionQueue).pipe(
         Effect.flatMap((action) =>
           Effect.gen(function* () {
+            if (
+              action._tag === 'RpcEvent' &&
+              action.event.type === 'compaction_end' &&
+              action.event.aborted !== true &&
+              action.event.result === undefined
+            ) {
+              yield* Effect.logWarning('Pi compaction failed').pipe(
+                Effect.annotateLogs({
+                  sessionId: turnState.sessionId ?? options.sessionId ?? null,
+                  errorMessage:
+                    typeof action.event.errorMessage === 'string'
+                      ? action.event.errorMessage
+                      : null,
+                }),
+              );
+            }
             const step = stepPiTurn(turnState, action);
             turnState = step.state;
             for (const event of step.events) {
@@ -637,6 +655,11 @@ export function piWorkerSource(
                 if (!compactRes.ok && compactRes.fault.reason === 'PiExited') {
                   Queue.failCauseUnsafe(queue, Cause.fail(compactRes.fault));
                   return;
+                }
+                if (!compactRes.ok) {
+                  yield* Effect.logWarning('Pi compact RPC failed').pipe(
+                    Effect.annotateLogs({ harness: 'pi', reason: compactRes.fault.reason }),
+                  );
                 }
                 Queue.offerUnsafe(actionQueue, {
                   _tag: 'ManualCompactionFinished',
