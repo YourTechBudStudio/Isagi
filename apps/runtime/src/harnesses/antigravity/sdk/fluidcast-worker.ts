@@ -313,6 +313,7 @@ export const antigravityWorkerSource = (
             const [memberState] = childStepsToEntries(initialChildSteps, member.steps, {
               conversationId: member.conversationId,
               parentToolUseId: member.conversationId,
+              swarmMember: true,
             });
             swarmChildStepsMap.set(member.conversationId, memberState);
           }
@@ -2157,6 +2158,13 @@ export const antigravityWorkerSource = (
       yield* activeConn.cancel(currentSessionId);
     });
 
+    /** Unlike an interrupt, a Stop that reached no agy says so: its agents may still be running. */
+    const stopSwarm = Effect.gen(function* () {
+      const reachable = connManager.getConnection() !== null && currentSessionId !== null;
+      yield* cancelRootSession;
+      if (!reachable) return yield* new ToolFault({ reason: 'AntigravityNotConnected' });
+    });
+
     return {
       initialSessionId: options.sessionId ?? null,
       initialHistory,
@@ -2167,7 +2175,7 @@ export const antigravityWorkerSource = (
       discoverSkills,
       connect,
       interrupt: cancelRootSession,
-      stopSwarm: cancelRootSession,
+      stopSwarm,
       respondToPrompt,
       cancelActivePrompt,
       setModel: (modelId) =>

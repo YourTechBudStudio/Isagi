@@ -44,6 +44,7 @@ import {
   sendNextGuiQueuedPrompt,
   skillModifiers,
   stopGuiSpawn,
+  stopGuiSwarm,
   updateGuiQueuedPrompt,
   updateGuiSettings,
   uploadGuiAttachment,
@@ -90,6 +91,7 @@ export interface GuiSession {
   readonly sendNextQueuedPrompt: () => Promise<void>;
   readonly messageSpawn: (spawnId: string, text: string) => Promise<void>;
   readonly stopSpawn: (spawnId: string) => Promise<void>;
+  readonly stopSwarm: () => Promise<void>;
   readonly readAgentTranscript: (
     spawnId: string,
     agentId: string,
@@ -298,6 +300,7 @@ export function useGuiSession(agentSessionId: number, projection: GuiProjection)
         call(messageGuiSubagent(agentSessionId, spawnId, text)).then(() => undefined),
       stopSpawn: (spawnId: string) =>
         call(stopGuiSpawn(agentSessionId, spawnId)).then(() => undefined),
+      stopSwarm: () => call(stopGuiSwarm(agentSessionId)).then(() => undefined),
       readAgentTranscript: (spawnId: string, agentId: string) =>
         call(readWorkflowAgentTranscript(agentSessionId, spawnId, agentId)).then(
           (output) => output.entries,

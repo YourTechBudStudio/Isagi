@@ -3,13 +3,15 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ResumableGuiSessionWire } from '@isagi/shared/contracts';
 
 import { composerCopy, formatRelativeAge } from '../../copy/index.js';
+import type { ReplacementBlock } from '../../lib/chat/activity.js';
 import type { ResumeActionResult } from './session-driver.js';
 
 export type { ResumeActionResult };
 
 export interface ResumeSessionPopoverProps {
   readonly harnessName: string;
-  readonly busy: boolean;
+  /** Why the pane can't switch now, or `null`. */
+  readonly block: ReplacementBlock | null;
   readonly loadSessions: () => Promise<ResumeActionResult<readonly ResumableGuiSessionWire[]>>;
   readonly onResume: (token: string) => Promise<ResumeActionResult>;
   readonly onClose: () => void;
@@ -17,12 +19,13 @@ export interface ResumeSessionPopoverProps {
 
 export function ResumeSessionPopover({
   harnessName,
-  busy,
+  block,
   loadSessions,
   onResume,
   onClose,
 }: ResumeSessionPopoverProps) {
   const copy = composerCopy.resume;
+  const busy = block !== null;
   const idPrefix = useId();
   const listboxId = `${idPrefix}-list`;
   const popRef = useRef<HTMLDivElement>(null);
@@ -187,8 +190,12 @@ export function ResumeSessionPopover({
 
       {busy ? (
         <div className="resume-pop-state">
-          <div className="resume-pop-busy-title">{copy.busyTitle}</div>
-          <div className="resume-pop-whisper">{copy.busyBody(harnessName)}</div>
+          <div className="resume-pop-busy-title">
+            {block === 'swarm' ? copy.swarmTitle : copy.busyTitle}
+          </div>
+          <div className="resume-pop-whisper">
+            {block === 'swarm' ? copy.swarmBody : copy.busyBody(harnessName)}
+          </div>
         </div>
       ) : loading ? (
         <div className="resume-pop-state">

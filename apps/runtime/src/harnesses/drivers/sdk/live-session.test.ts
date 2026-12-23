@@ -3959,6 +3959,8 @@ test('interaction queue emits waitingInteractions, InteractionQueueChanged, hand
                 model: null,
                 state: 'working',
                 startedAt: 1000,
+                briefSeq: null,
+                workingSince: null,
               },
             ],
           },

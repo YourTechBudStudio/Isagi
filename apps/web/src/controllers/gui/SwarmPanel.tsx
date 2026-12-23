@@ -56,7 +56,12 @@ export function SwarmPanel({
         }
         actions={
           swarm.status !== 'stopped' ? (
-            <SpawnStopButton stopping={stopping} stoppingLabel={copy.stopping} onStop={onStop} />
+            <SpawnStopButton
+              stopping={stopping}
+              stoppingLabel={copy.stopping}
+              title={copy.stopTitle}
+              onStop={onStop}
+            />
           ) : null
         }
         onClose={onClose}

@@ -524,6 +524,8 @@ test('SwarmUpdated, SwarmMessages deduplication, InteractionQueueChanged, and no
         model: 'gemini-pro',
         state: 'working' as const,
         startedAt: 1000,
+        briefSeq: 1,
+        workingSince: 1000,
       },
     ],
   };

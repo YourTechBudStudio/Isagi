@@ -27,6 +27,8 @@ export interface ComposerControlsProps {
   readonly sessionCostUsd: number | null;
   readonly cacheHitRate: number | null;
   readonly busy: boolean;
+  /** Agents in the swarm still work, which holds a relaunch even while the chat is idle. */
+  readonly swarmWorking?: boolean | undefined;
   /** The pane is locked or switching interface: the pills show but do not open. */
   readonly disabled: boolean;
   /** Which footer popover is open, owned by the pane controller so `/model` and pills share one state. */
@@ -293,6 +295,7 @@ function OptionPicker({
   harnessName,
   settings,
   busy,
+  swarmWorking,
   disabled,
   onOption,
   group,
@@ -319,7 +322,7 @@ function OptionPicker({
       : null;
   const planOn = carriesPlan && settings.plan;
   const whisperParts = [
-    pendingOption === null ? null : copy.whisper(pendingOption.applies, busy),
+    pendingOption === null ? null : copy.whisper(pendingOption.applies, busy, swarmWorking),
     pendingPlanChange === null ? null : copy.planWhisper(pendingPlanChange),
   ].filter((part) => part !== null);
   const whisper = whisperParts.length > 0 ? whisperParts.join(' · ') : null;

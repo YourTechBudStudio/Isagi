@@ -6,6 +6,7 @@ import {
   findSlashToken,
   fuzzyMatch,
   highlightIndices,
+  isSwarmBoardCommand,
   matchLeadingLocalCommand,
   MAX_SLASH_OPTIONS,
   removeSlashToken,
@@ -24,6 +25,28 @@ const localCommands = {
 };
 
 describe('slash-menu', () => {
+  test('`/swarm board` is local only when it is the whole draft, typed or with a menu chip', () => {
+    const is = (text: string, ...skills: readonly string[]) =>
+      isSwarmBoardCommand({ text, skills });
+    assert.equal(is('/swarm board'), true);
+    assert.equal(is('  /Swarm   Board \n'), true);
+    assert.equal(is('board', 'swarm'), true);
+    assert.equal(is('board', '/swarm'), true);
+    for (const text of [
+      '/swarm',
+      '/swarm boards',
+      '/swarm board game',
+      'see /swarm board',
+      'board',
+    ]) {
+      assert.equal(is(text), false, text);
+    }
+    assert.equal(is('board the plane', 'swarm'), false);
+    assert.equal(is('board', 'review'), false);
+    assert.equal(is('/swarm board', 'review'), false);
+    assert.equal(is('', 'swarm'), false);
+  });
+
   test('extracts and strips trailing, leading, and caret-positioned slash tokens while preserving surrounding text', () => {
     assert.deepEqual(findSlashToken('/'), { token: '/', start: 0, end: 1 });
     assert.deepEqual(findSlashToken('/pla'), { token: '/pla', start: 0, end: 4 });

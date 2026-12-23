@@ -57,6 +57,27 @@ export function spawnGroups(spawns: readonly SpawnRecordWire[]): readonly SpawnG
 export const runningCount = (spawns: readonly SpawnRecordWire[]) =>
   spawns.filter((spawn) => spawn.status === 'running').length;
 
+/** What stands in the way of an action that replaces the conversation; `swarm` when only that does. */
+export type ReplacementBlock = 'busy' | 'swarm';
+
+/**
+ * Why rewind and `/resume` are refused right now, matching the runtime's own guard; `null` when they
+ * are allowed. Not for sending: a chat whose swarm still works takes messages as usual.
+ */
+export function replacementBlock(
+  session: Pick<ChatSession, 'busy' | 'activeInteraction' | 'backgroundTasks' | 'spawns' | 'swarm'>,
+): ReplacementBlock | null {
+  if (
+    session.busy ||
+    session.activeInteraction !== null ||
+    session.backgroundTasks > 0 ||
+    runningCount(session.spawns) > 0
+  ) {
+    return 'busy';
+  }
+  return session.swarm?.working === true ? 'swarm' : null;
+}
+
 /** The timestamp of a spawn's most recent activity: when it ended, or when it started. */
 export function spawnLastActivityAt(spawn: SpawnRecordWire): number {
   return spawn.endedAt ?? spawn.workflow?.endedAt ?? spawn.startedAt;

@@ -1,38 +1,18 @@
+import type {
+  SwarmMemberWire,
+  SwarmMessageWire,
+  SwarmStatusWire,
+  SwarmWire,
+} from '@isagi/shared/contracts';
+
 import { swarmCopy as copy } from '../../copy/index.js';
 
-/**
- * What the swarm components draw. The shape follows the swarm the runtime will publish; agents are
- * identified by their conversation id, never by name or by the call that added them.
- */
-export type SwarmStatus = 'live' | 'idle' | 'finished' | 'stopped';
-export type SwarmAgentState = 'working' | 'waiting' | 'removed';
-
-export interface SwarmAgent {
-  readonly name: string;
-  readonly conversationId: string;
-  /** Helpers (`monitor`, `narrator`) are listed but never counted. */
-  readonly role: 'agent' | 'monitor' | 'narrator';
-  readonly job: string | null;
-  readonly model: string | null;
-  readonly state: SwarmAgentState;
-  readonly startedAt: number | null;
-}
-
-export interface SwarmMessage {
-  readonly seq: number;
-  readonly author: string;
-  readonly text: string;
-  readonly at: number;
-}
-
-export interface SwarmView {
-  readonly title: string | null;
-  readonly status: SwarmStatus;
-  /** Without the coordinator, which is the main chat; it can still author messages. */
-  readonly members: readonly SwarmAgent[];
-  /** Oldest first. */
-  readonly messages: readonly SwarmMessage[];
-}
+export type SwarmStatus = SwarmStatusWire;
+/** Identified by its conversation id, never by name or by the call that added it. */
+export type SwarmAgent = SwarmMemberWire;
+export type SwarmMessage = SwarmMessageWire;
+/** What the swarm components draw of the session's swarm. */
+export type SwarmView = Pick<SwarmWire, 'title' | 'status' | 'members' | 'messages'>;
 
 export interface SwarmCounts {
   readonly agents: number;

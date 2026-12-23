@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
-import type { ArtifactDescriptorWire, SpawnRecordWire } from '@isagi/shared/contracts';
+import type { ArtifactDescriptorWire, SpawnRecordWire, SwarmWire } from '@isagi/shared/contracts';
 
 import type { ChatSession } from '../../lib/chat/reducer.js';
 import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
@@ -22,20 +22,23 @@ export type SidebarTarget =
   | { readonly kind: 'subagent'; readonly spawn: SpawnRecordWire }
   | { readonly kind: 'shell'; readonly spawn: SpawnRecordWire }
   | { readonly kind: 'workflow'; readonly spawn: SpawnRecordWire }
+  | { readonly kind: 'swarm'; readonly swarm: SwarmWire; readonly agentId: string | null }
   | { readonly kind: 'artifact'; readonly artifact: ArtifactDescriptorWire };
 
 /**
  * What the user picked for the sidebar. A spawn is named by id and resolved against the live list,
  * so it closes when the spawn goes; an artifact carries its descriptor, so it opens at once, before
- * the runtime's Overview list confirms it, and stays open across a new native session.
+ * the runtime's Overview list confirms it, and stays open across a new native session. The swarm is
+ * the session's only one; `agentId` is the conversation id of the agent whose log is open.
  */
 export type SidebarSelection =
   | { readonly kind: 'spawn'; readonly spawnId: string }
+  | { readonly kind: 'swarm'; readonly agentId: string | null }
   | { readonly kind: 'artifact'; readonly artifact: ArtifactDescriptorWire };
 
 /** The spawn id the sidebar shows, for highlighting spawn rows. */
 export function activeSpawnId(target: SidebarTarget | null): string | null {
-  return target !== null && target.kind !== 'artifact' ? target.spawn.id : null;
+  return target !== null && 'spawn' in target ? target.spawn.id : null;
 }
 
 /** The artifact key the sidebar shows, for highlighting chips and Overview rows. */
@@ -57,11 +60,25 @@ export function sidebarTargetForSpawn(spawn: SpawnRecordWire): SidebarTarget {
 export function resolveSidebarTarget(
   spawns: readonly SpawnRecordWire[],
   selection: SidebarSelection | null,
+  swarm: SwarmWire | null = null,
 ): SidebarTarget | null {
   if (selection === null) return null;
   if (selection.kind === 'artifact') return { kind: 'artifact', artifact: selection.artifact };
+  if (selection.kind === 'swarm') {
+    if (swarm === null) return null;
+    // An agent that is gone falls back to the panel it was opened from.
+    const known = swarm.members.some((member) => member.conversationId === selection.agentId);
+    return { kind: 'swarm', swarm, agentId: known ? selection.agentId : null };
+  }
   const spawn = spawns.find((item) => item.id === selection.spawnId);
   return spawn !== undefined ? sidebarTargetForSpawn(spawn) : null;
+}
+
+/** What Escape leaves in the sidebar: an agent's log goes back to the swarm, anything else closes. */
+export function selectionAfterEscape(target: SidebarTarget): SidebarSelection | null {
+  return target.kind === 'swarm' && target.agentId !== null
+    ? { kind: 'swarm', agentId: null }
+    : null;
 }
 
 export function isOverviewOpen(
@@ -99,6 +116,8 @@ export interface GuiActivity {
   readonly activeTarget: SidebarTarget | null;
   readonly openSpawn: (spawnId: string) => void;
   readonly openArtifact: (artifact: ArtifactDescriptorWire) => void;
+  /** Opens the swarm panel, or one agent's log over it. */
+  readonly openSwarm: (agentId: string | null) => void;
   readonly closeSidebar: () => void;
   readonly reader: {
     readonly open: boolean;
@@ -142,7 +161,8 @@ export function useGuiActivity({
   // sidebar is closed; hidden on smaller/split panes so Overview never floats over the text.
   const [overviewPreference, setOverviewPreference] = useState<OverviewPreference>('auto');
   const [selection, setSelection] = useState<SidebarSelection | null>(null);
-  const activeTarget = resolveSidebarTarget(spawns, selection);
+  const swarm = chatSession?.swarm ?? null;
+  const activeTarget = resolveSidebarTarget(spawns, selection, swarm);
   const hasActiveTarget = activeTarget !== null;
 
   const overviewOpen = isOverviewOpen(overviewPreference, overviewFits, hasActiveTarget);
@@ -176,7 +196,18 @@ export function useGuiActivity({
     setSelection({ kind: 'artifact', artifact });
     setOverviewPreference(nextOverviewPreferenceOnSidebarOpen);
   }, []);
+  const openSwarm = useCallback((agentId: string | null) => {
+    setSelection({ kind: 'swarm', agentId });
+    setOverviewPreference(nextOverviewPreferenceOnSidebarOpen);
+  }, []);
   const closeSidebar = useCallback(() => setSelection(null), []);
+
+  // Every session has its own swarm, so a selection must not outlive one and open the next. No
+  // session counts too: `/resume` clears the chat before the next session arrives with its swarm.
+  const swarmGone = swarm === null;
+  useEffect(() => {
+    if (swarmGone) setSelection((current) => (current?.kind === 'swarm' ? null : current));
+  }, [swarmGone]);
 
   const registry = useRegistry();
   const [readerOpen, setReaderOpen] = useState<PlanReaderOpen | null>(null);
@@ -242,11 +273,11 @@ export function useGuiActivity({
   // Overview sits open by default in the right gutter (`overviewFits`), Escape interrupts a busy
   // turn directly instead of hiding the margin panel first.
   useEffect(() => {
-    if (!focused || (!hasActiveTarget && !overviewOpen)) return;
+    if (!focused || (activeTarget === null && !overviewOpen)) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !paneFocusAllowed(registry)) return;
-      if (hasActiveTarget) {
-        setSelection(null);
+      if (activeTarget !== null) {
+        setSelection(selectionAfterEscape(activeTarget));
         event.preventDefault();
       } else if (overviewOpen && (!overviewFits || !canInterrupt)) {
         setOverviewOpen(false);
@@ -255,15 +286,7 @@ export function useGuiActivity({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [
-    focused,
-    hasActiveTarget,
-    overviewOpen,
-    overviewFits,
-    canInterrupt,
-    setOverviewOpen,
-    registry,
-  ]);
+  }, [focused, activeTarget, overviewOpen, overviewFits, canInterrupt, setOverviewOpen, registry]);
 
   useShortcut('interrupt-active-chat', {
     enabled: (event) =>
@@ -286,6 +309,7 @@ export function useGuiActivity({
     activeTarget,
     openSpawn,
     openArtifact,
+    openSwarm,
     closeSidebar,
     reader: { open: mode !== null && plan !== null, at: readerOpen?.at ?? null, plan, mode },
     openPlan: (at) => setReaderOpen({ source: 'review', at }),

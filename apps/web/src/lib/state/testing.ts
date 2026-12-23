@@ -108,6 +108,7 @@ const runtimeApiMembers = {
   updateGuiSettings: true,
   messageGuiSubagent: true,
   stopGuiSpawn: true,
+  stopGuiSwarm: true,
   workflowAgentTranscript: true,
   probeGuiArtifacts: true,
   readGuiArtifact: true,

@@ -48,8 +48,6 @@ import type { InteractionAnswer } from './useInteractionAnswer.js';
 
 export interface InteractionShelfProps {
   readonly interaction: PendingInteractionWire | null;
-  /** The swarm agent an approval comes from; absent for the chat's own agent. */
-  readonly agentName?: string | undefined;
   /** Further requests queued behind this one. */
   readonly moreRequests?: number | undefined;
   readonly capabilities: HarnessCapabilitiesWire;
@@ -140,7 +138,6 @@ export function InteractionShelf(props: InteractionShelfProps) {
 
 function ShelfBody({
   interaction,
-  agentName,
   moreRequests = 0,
   live,
   capabilities,
@@ -258,7 +255,6 @@ function ShelfBody({
       {interaction.kind === 'approval' ? (
         <ApprovalBody
           interaction={interaction}
-          agentName={agentName}
           moreRequests={moreRequests}
           collapsed={collapsed}
           pending={pending}
@@ -299,7 +295,6 @@ function ShelfBody({
 
 function ApprovalBody({
   interaction,
-  agentName,
   moreRequests,
   collapsed,
   pending,
@@ -307,13 +302,14 @@ function ApprovalBody({
   onApprove,
 }: {
   readonly interaction: Extract<PendingInteractionWire, { kind: 'approval' }>;
-  readonly agentName: string | undefined;
   readonly moreRequests: number;
   readonly collapsed: boolean;
   readonly pending: boolean;
   readonly onToggle: () => void;
   readonly onApprove: (optionId: string) => void;
 }) {
+  /** The swarm agent asking; absent for the chat's own agent. */
+  const agentName = interaction.agentName;
   const preview = useMemo(
     () => approvalPreview(interaction.toolName, interaction.detail),
     [interaction.toolName, interaction.detail],

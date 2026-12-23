@@ -29,6 +29,8 @@ const donePostPattern =
   /^(@[A-Za-z0-9_-]+[\s,:–—-]*)*(?:\*\*|\*|_)?\[done\](?:\*\*|\*|_)?(?=\s|$)/i;
 const stoppedNoticePattern =
   /^\[Notice\] All your (?:subagents and )?background tasks have been stopped/;
+const messageStepPattern =
+  /\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=\S+ )?content=([\s\S]*)/;
 const swarmBoardNoticePattern = /\[swarm\] new board message #\d+/;
 
 export interface AgySwarmRosterMember {
@@ -262,7 +264,23 @@ export function parseSwarmPlan(raw: string): AgySwarmPlan | null {
   return { tasks };
 }
 
-const isUiOnlyStep = (step: AgyTranscriptStep): boolean =>
+/** The task a call's result was handed to, when the command went on in the background. */
+export const backgroundTaskId = (step: AgyTranscriptStep) =>
+  step.status === 'RUNNING'
+    ? /background task with task id: (\S+)/.exec(step.content ?? '')?.[1]
+    : undefined;
+
+/** Whether this message says the background task was cancelled, by itself or with all others. */
+export function isTaskCancelledMessage(step: AgyTranscriptStep, taskId: string): boolean {
+  if (step.type !== 'SYSTEM_MESSAGE') return false;
+  const content = messageStepPattern.exec(step.content ?? '')?.[2] ?? '';
+  return (
+    stoppedNoticePattern.test(content) || content.startsWith(`Task id "${taskId}" was canceled`)
+  );
+}
+
+/** A step agy writes for its own UI; it is no part of a turn. */
+export const isUiOnlyStep = (step: AgyTranscriptStep): boolean =>
   step.type === 'SYSTEM_MESSAGE' &&
   step.source === 'SYSTEM_SDK' &&
   step.status === 'DONE' &&
@@ -290,6 +308,44 @@ export function isSwarmTurnEnded(steps: readonly AgyTranscriptStep[]): boolean {
     );
   }
   return false;
+}
+
+/**
+ * When the newest stretch of work began: the first timed step of the newest turn, ended or not. A
+ * turn cut off by a cancellation or an agy restart never ends in the transcript, so a step after
+ * `stopMs` opens a new stretch as well. `null` when that stretch has no timed step after `stopMs`.
+ *
+ * One forward pass; its turn boundaries match `isSwarmTurnEnded`.
+ */
+export function latestSwarmStretchStart(
+  steps: readonly AgyTranscriptStep[],
+  stopMs: number,
+): number | null {
+  let start: number | null = null;
+  let ended = false;
+  let calls: AgyTranscriptStep['toolCalls'] | null = null;
+  let results: AgyTranscriptStep[] = [];
+  for (const step of steps) {
+    if (isUiOnlyStep(step)) continue;
+    const isResult = step.type === 'GENERIC';
+    // A result still belongs to the turn that made the call, even past its end.
+    if (ended && !isResult) start = null;
+    if (step.createdAt !== null && step.createdAt > stopMs) start ??= step.createdAt;
+
+    if (isResult) {
+      results.push(step);
+    } else {
+      calls = step.type === 'PLANNER_RESPONSE' ? step.toolCalls : null;
+      results = [];
+    }
+    if (calls === null) ended = false;
+    else if (calls.length === 0) ended = results.length === 0;
+    else {
+      const waitIdx = calls.findIndex((call) => call.name === 'swarm_wait');
+      ended = waitIdx >= 0 && results.length >= calls.length && results[waitIdx]?.status === 'DONE';
+    }
+  }
+  return start;
 }
 
 /**
@@ -329,10 +385,7 @@ export function runningSwarmBackgroundCommands(
           }
         }
       }
-      const bgId =
-        step.status === 'RUNNING'
-          ? /background task with task id: (\S+)/.exec(content)?.[1]
-          : undefined;
+      const bgId = backgroundTaskId(step);
       if (bgId && call?.name === 'run_command') {
         const args = unwrapAgyToolArgs(call.args);
         if (args.IsDaemon !== true && args.IsDaemon !== 'true') {
@@ -344,10 +397,7 @@ export function runningSwarmBackgroundCommands(
         }
       }
     } else if (step.type === 'SYSTEM_MESSAGE') {
-      const match =
-        /\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=\S+ )?content=([\s\S]*)/.exec(
-          content,
-        );
+      const match = messageStepPattern.exec(content);
       if (match) stop(match[1] ?? null, match[2] ?? '');
     }
   }
@@ -463,14 +513,15 @@ export class SwarmWaitingHold {
   }
 }
 
-function briefJoinSeq(name: string, posts: readonly AgySwarmBoardPost[]): number {
+/** The first brief that names this member or its group; also its place in the join order. */
+function findBriefSeq(name: string, posts: readonly AgySwarmBoardPost[]): number | null {
   const group = name.replace(/-\d+$/, '');
   const exact = new RegExp(`^@${escapeRegExp(name)}(?![\\w-])`);
   const grouped = new RegExp(`^@${escapeRegExp(group)}(?![\\w-])`);
   const post = posts.find(
     (p) => p.kind === 'brief' && (exact.test(p.rawText) || grouped.test(p.rawText)),
   );
-  return post?.seq ?? Number.MAX_SAFE_INTEGER;
+  return post?.seq ?? null;
 }
 
 function latestStepModel(steps: readonly AgyTranscriptStep[] | null): string | null {
@@ -545,9 +596,13 @@ export function buildSwarmObservation(input: {
     }
   }
 
+  const briefSeqs = new Map(
+    workerRosters.map((member) => [member.name, findBriefSeq(member.name, input.posts)]),
+  );
+  const joinSeq = (name: string) => briefSeqs.get(name) ?? Number.MAX_SAFE_INTEGER;
   workerRosters.sort(
     (a, b) =>
-      briefJoinSeq(a.name, input.posts) - briefJoinSeq(b.name, input.posts) ||
+      joinSeq(a.name) - joinSeq(b.name) ||
       a.name.localeCompare(b.name, undefined, { numeric: true }),
   );
 
@@ -629,6 +684,14 @@ export function buildSwarmObservation(input: {
       model,
       state,
       startedAt: firstStepTimestamp(steps),
+      briefSeq: briefSeqs.get(rosterMember.name) ?? null,
+      workingSince:
+        state === 'working' && steps !== null
+          ? latestSwarmStretchStart(
+              steps,
+              Math.max(input.processStartedAtMs ?? 0, effectiveCancelMs ?? 0),
+            )
+          : null,
     };
   });
 

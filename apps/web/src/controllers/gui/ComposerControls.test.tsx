@@ -79,8 +79,7 @@ describe('ComposerControls', () => {
     const base = snapshot();
     const [approval] = base.capabilities.optionGroups;
     assert.ok(approval);
-    const markup = render({
-      busy: true,
+    const held: Partial<ComposerControlsProps> = {
       capabilities: capabilities({
         optionGroups: [
           {
@@ -101,11 +100,18 @@ describe('ComposerControls', () => {
           },
         ],
       }),
-      settings: { ...base.settings, pendingOptions: { approvalMode: 'bypass' } },
-    });
+      settings: {
+        ...base.settings,
+        pendingOptions: { approvalMode: 'bypass' },
+      },
+    };
+    const markup = render({ ...held, busy: true });
     assert.match(markup, />Bypass</);
     assert.match(markup, /data-pending="true"/);
     assert.match(markup, /after this turn · relaunch/);
+    // An idle chat whose swarm still works holds the relaunch too, and says what it waits for.
+    assert.match(render({ ...held, swarmWorking: true }), /when the swarm is quiet · relaunch/);
+    assert.match(render(held), /relaunching…/);
   });
 
   test('a harness with no option groups gets no picker, not an invented one', () => {

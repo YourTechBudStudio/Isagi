@@ -26,7 +26,9 @@ import {
   composerControlsCopy,
   noticeCopy,
   quotasCopy,
+  swarmWorkingCopy,
 } from '../../copy/index.js';
+import { replacementBlock, type ReplacementBlock } from '../../lib/chat/activity.js';
 import { linkCandidate, type ReplyArtifacts } from '../../lib/chat/artifacts.js';
 import { formatClock, formatCost, formatMessageTime, formatTokens } from '../../lib/chat/format.js';
 import { splitMarkdownBlocks } from '../../lib/chat/markdown.js';
@@ -64,6 +66,8 @@ export interface TranscriptStreamProps {
   readonly onKeepAsDraft: (id: string) => void;
   /** An intercepted spawn row (sub-agent, workflow, background shell). */
   readonly renderSpawn?: ((spawnId: string, toolUseId: string) => ReactNode) | undefined;
+  /** The swarm's row, drawn where the call that started it was. */
+  readonly renderSwarm?: (() => ReactNode) | undefined;
   /** Whether the active harness supports conversation rewind. */
   readonly canRewind?: boolean | undefined;
   /** The prompt currently selected for rewind preview (stays bright; later rows dim). */
@@ -94,6 +98,7 @@ export function TranscriptStream({
   outbox,
   onKeepAsDraft,
   renderSpawn,
+  renderSwarm,
   canRewind = false,
   rewindTargetPromptId = null,
   onRewindSelect,
@@ -127,6 +132,7 @@ export function TranscriptStream({
               harness={harness}
               harnessName={harnessName}
               renderSpawn={renderSpawn}
+              renderSwarm={renderSwarm}
               revealLocalSince={mountedAt}
               canRewind={canRewind}
               isRewindTarget={isRewindTarget}
@@ -151,6 +157,7 @@ export function TranscriptRow({
   harness,
   harnessName,
   renderSpawn,
+  renderSwarm,
   wholeSeconds = false,
   revealLocalSince,
   canRewind = false,
@@ -163,6 +170,7 @@ export function TranscriptRow({
   readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly renderSpawn: TranscriptStreamProps['renderSpawn'];
+  readonly renderSwarm?: TranscriptStreamProps['renderSwarm'];
   /** Every duration in the row counts in whole seconds, and shorter ones are left out. */
   readonly wholeSeconds?: boolean | undefined;
   /** A `/usage` or `/context` card made at or after this time scrolls itself into view. */
@@ -176,11 +184,6 @@ export function TranscriptRow({
     case 'user': {
       const eligibleForRewind =
         canRewind && isRewindEligibleUserItem(item) && onRewindSelect !== undefined;
-      const busy =
-        session.busy ||
-        session.activeInteraction !== null ||
-        session.backgroundTasks > 0 ||
-        session.spawns.some((spawn) => spawn.status === 'running');
       return (
         <UserBand
           skills={item.skills}
@@ -190,7 +193,7 @@ export function TranscriptRow({
           showMeta
           rewindTarget={isRewindTarget}
           canRewind={eligibleForRewind}
-          rewindDisabled={busy}
+          rewindBlock={replacementBlock(session)}
           onRewind={
             eligibleForRewind && item.promptId !== null
               ? () => onRewindSelect(item.promptId!)
@@ -205,6 +208,8 @@ export function TranscriptRow({
       return <ToolRunBlock group={item} wholeSeconds={wholeSeconds} />;
     case 'spawn':
       return renderSpawn ? <>{renderSpawn(item.spawnId, item.toolUseId)}</> : null;
+    case 'swarm':
+      return renderSwarm ? <>{renderSwarm()}</> : null;
     case 'reply':
       return (
         <Reply
@@ -329,7 +334,7 @@ export function UserBand({
   showMeta = false,
   rewindTarget = false,
   canRewind = false,
-  rewindDisabled = false,
+  rewindBlock = null,
   onRewind,
   children,
 }: {
@@ -340,7 +345,7 @@ export function UserBand({
   readonly showMeta?: boolean;
   readonly rewindTarget?: boolean;
   readonly canRewind?: boolean;
-  readonly rewindDisabled?: boolean;
+  readonly rewindBlock?: ReplacementBlock | null;
   readonly onRewind?: (() => void) | undefined;
   readonly children: string;
 }) {
@@ -400,12 +405,14 @@ export function UserBand({
             <button
               type="button"
               className="ghost-icon-btn"
-              disabled={rewindDisabled}
+              disabled={rewindBlock !== null}
               onClick={onRewind}
               title={
-                rewindDisabled
+                rewindBlock === 'busy'
                   ? chatMessageActionsCopy.editUnavailableWhileBusy
-                  : chatMessageActionsCopy.editFromHere
+                  : rewindBlock === 'swarm'
+                    ? swarmWorkingCopy
+                    : chatMessageActionsCopy.editFromHere
               }
               aria-label={chatMessageActionsCopy.editFromHere}
             >

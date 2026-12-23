@@ -265,6 +265,18 @@ test('replay normal swarm recording through watchAntigravityBrain: chat settles,
   assert.equal(byName.get('monitor')?.role, 'monitor');
   assert.equal(result.memberStatesSeen.get('blue')?.has('working'), true);
   assert.equal(result.memberStatesSeen.get('blue')?.has('waiting'), true);
+
+  assert.equal(typeof byName.get('blue')?.briefSeq, 'number');
+  for (const summary of result.summaries) {
+    for (const member of summary.members) {
+      if (member.state !== 'working') assert.equal(member.workingSince, null);
+    }
+  }
+  assert.ok(
+    result.summaries.some((summary) =>
+      summary.members.some((member) => member.name === 'blue' && member.workingSince !== null),
+    ),
+  );
 });
 
 test('replay stopped swarm recording through watchAntigravityBrain: chat settles, zero ghost subagents, and killed/waiting member states match recording', async () => {

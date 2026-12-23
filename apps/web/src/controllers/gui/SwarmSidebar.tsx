@@ -9,9 +9,11 @@ import { SwarmPanel, type SwarmPanelProps } from './SwarmPanel.js';
 
 export interface SwarmSidebarProps extends SwarmPanelProps {
   /** The agent whose log is open, or `null` for the panel. */
-  readonly activeAgentId: string | null;
-  readonly readThread: (agent: SwarmAgent) => SwarmAgentThread;
-  readonly modelLabel: (agent: SwarmAgent) => string | null;
+  readonly openAgent: {
+    readonly agent: SwarmAgent;
+    readonly thread: SwarmAgentThread;
+    readonly modelLabel: string | null;
+  } | null;
   readonly session: ChatSession;
   readonly harness: AgentHarness;
   readonly harnessName: string;
@@ -24,9 +26,7 @@ export interface SwarmSidebarProps extends SwarmPanelProps {
  * were, and closing the sidebar drops them all.
  */
 export function SwarmSidebar({
-  activeAgentId,
-  readThread,
-  modelLabel,
+  openAgent,
   session,
   harness,
   harnessName,
@@ -34,9 +34,7 @@ export function SwarmSidebar({
   ...panel
 }: SwarmSidebarProps) {
   const root = useRef<HTMLDivElement>(null);
-  const agent =
-    panel.swarm.members.find((member) => member.conversationId === activeAgentId) ?? null;
-  const openId = agent?.conversationId ?? null;
+  const openId = openAgent?.agent.conversationId ?? null;
 
   // Keyboard focus follows the swap: to Back when a log opens from the panel, and to the agent's own
   // row on return, or the Agents heading while the list is folded. Focus elsewhere in the pane, such as the composer, is left alone.
@@ -59,15 +57,15 @@ export function SwarmSidebar({
 
   return (
     <div ref={root} className="side-main swarm-side" data-status={panel.swarm.status}>
-      <div className="swarm-layer" data-covered={agent !== null} inert={agent !== null}>
+      <div className="swarm-layer" data-covered={openId !== null} inert={openId !== null}>
         <SwarmPanel {...panel} />
       </div>
-      {agent !== null ? (
-        <div key={agent.conversationId} className="swarm-layer swarm-layer-log">
+      {openAgent !== null ? (
+        <div key={openId} className="swarm-layer swarm-layer-log">
           <SwarmAgentLog
-            agent={agent}
-            modelLabel={modelLabel(agent)}
-            thread={readThread(agent)}
+            agent={openAgent.agent}
+            modelLabel={openAgent.modelLabel}
+            thread={openAgent.thread}
             session={session}
             harness={harness}
             harnessName={harnessName}

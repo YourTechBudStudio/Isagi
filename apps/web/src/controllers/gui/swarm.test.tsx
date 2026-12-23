@@ -36,6 +36,8 @@ const agent = (
   model: null,
   state,
   startedAt: null,
+  briefSeq: null,
+  workingSince: null,
   ...overrides,
 });
 const monitor = agent('monitor', 'waiting', { role: 'monitor' });

@@ -89,6 +89,8 @@ export type TranscriptItem =
       readonly spawnId: string;
       readonly toolUseId: string;
     }
+  /** Where the swarm's own row goes, in place of the call that started it. */
+  | { readonly kind: 'swarm'; readonly key: string }
   | {
       readonly kind: 'reply';
       readonly key: string;
@@ -163,12 +165,13 @@ export function transcriptItems(state: ChatState): readonly TranscriptItem[] {
     toolOutput: state.toolOutput,
     busy: session.busy,
     spawnByToolUseId: spawnByToolUseIdOf(session.spawns),
+    swarmAnchor: session.swarm?.anchorToolUseId ?? null,
   });
 }
 
 /**
- * A sub-agent's thread: the entries whose parent is the tool call that spawned it, with its own
- * streaming text. `running` stands in for `busy`, so its last tool group settles when it ends.
+ * One agent's thread: a sub-agent's entries hang from the tool call that spawned it, a swarm
+ * agent's from its conversation id. With its own streaming text; `running` stands in for `busy`, so its last tool group settles when it ends.
  */
 export function threadItems(
   state: ChatState,
@@ -228,6 +231,7 @@ function buildItems({
   toolOutput,
   busy,
   spawnByToolUseId,
+  swarmAnchor = null,
 }: {
   readonly history: readonly LiveSdkEntryWire[];
   /** The thread drawn: the main thread (`null`), one parent tool use, or every entry. */
@@ -239,6 +243,8 @@ function buildItems({
   readonly busy: boolean;
   /** Explicit `toolUseId -> spawn.id` map for tool calls promoted dynamically (e.g. background shells). */
   readonly spawnByToolUseId?: ReadonlyMap<string, string> | undefined;
+  /** The tool call the swarm row replaces; only the main thread has one. */
+  readonly swarmAnchor?: string | null | undefined;
 }): readonly TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const extrasByAnchor = new Map<number, TranscriptExtra[]>();
@@ -310,6 +316,11 @@ function buildItems({
       case 'toolCall': {
         turnStartedAt ??= entry.startedAt ?? null;
         seenToolUseIds.add(entry.toolUseId);
+        if (entry.toolUseId === swarmAnchor) {
+          closeGroup(true);
+          items.push({ kind: 'swarm', key });
+          return;
+        }
         const spawnId = entry.spawnId ?? spawnByToolUseId?.get(entry.toolUseId);
         if (spawnId !== undefined) {
           closeGroup(true);

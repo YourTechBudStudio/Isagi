@@ -4,7 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
 import { PaneActionCluster } from '../components/PaneActionCluster.js';
-import { chatScreenCopy, composerCopy } from '../copy/index.js';
+import { chatScreenCopy, composerCopy, swarmWorkingCopy } from '../copy/index.js';
+import { replacementBlock } from '../lib/chat/activity.js';
 import { dismissedChecklistKeyAtom } from '../lib/chat/checklist-dismiss.js';
 import {
   paneScreenAttention,
@@ -61,6 +62,7 @@ import { RightSidebar } from './gui/RightSidebar.js';
 import { buildModeOption, focusPaneKeyboardHome } from './gui/shelf-model.js';
 import { useSidebarResize } from './gui/sidebar-resize.js';
 import { SpawnRow } from './gui/SpawnRow.js';
+import { SwarmRow } from './gui/SwarmRow.js';
 import { TodoStrip } from './gui/TodoStrip.js';
 import { TranscriptStream, type TranscriptArtifacts } from './gui/TranscriptStream.js';
 import { useEffortCycling } from './gui/useEffortCycling.js';
@@ -234,11 +236,13 @@ export function GuiController({
   const [resumeOpen, setResumeOpen] = useState(false);
   const [openControlPopover, setOpenControlPopover] = useState<FooterPopover>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
+  const [composerNote, setComposerNote] = useState<string | null>(null);
 
   useEffect(() => {
     setResumeOpen(false);
     setOpenControlPopover(null);
     setComposerError(null);
+    setComposerNote(null);
   }, [agentSession.id, interaction.executionId]);
 
   useEffect(() => {
@@ -251,6 +255,10 @@ export function GuiController({
   const harnessName = harnessLabel(agentSession.harness);
   const screen = paneScreenFor(session.lifecycle);
   const chatSession = session.chat.session;
+  const swarmWorking = chatSession?.swarm?.working === true;
+  useEffect(() => {
+    if (!swarmWorking) setComposerNote((note) => (note === swarmWorkingCopy ? null : note));
+  }, [swarmWorking]);
   const transcript = useMemo(() => transcriptItems(session.chat), [session.chat]);
   const [dismissedChecklistKey, setDismissedChecklistKey] = useAtom(
     dismissedChecklistKeyAtom(agentSession.id),
@@ -297,6 +305,7 @@ export function GuiController({
       chatSession?.activeInteraction !== null,
     onRestoreDraft: session.updateDraft,
     onFocusComposer: activity.focusComposer,
+    onSwarmBlocked: () => setComposerNote(swarmWorkingCopy),
   });
   const focusShell = usePaneClickFocus(shellRef, { skip: activity.reader.open });
   usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
@@ -518,6 +527,9 @@ export function GuiController({
                   models={chatSession.capabilities.models}
                   artifacts={chatSession.openedArtifacts}
                   activeArtifactKey={activeArtifact}
+                  swarm={chatSession.swarm}
+                  swarmActive={activity.activeTarget?.kind === 'swarm'}
+                  onOpenSwarm={() => activity.openSwarm(null)}
                   onToggle={activity.setOverviewOpen}
                   onOpenSpawn={activity.openSpawn}
                   onOpenArtifact={artifacts.open}
@@ -551,6 +563,24 @@ export function GuiController({
                           onOpen={activity.openSpawn}
                         />
                       )}
+                      renderSwarm={() =>
+                        chatSession.swarm === null ? null : (
+                          <SwarmRow
+                            swarm={chatSession.swarm}
+                            selected={
+                              activity.activeTarget?.kind === 'swarm' &&
+                              activity.activeTarget.agentId === null
+                            }
+                            activeAgentId={
+                              activity.activeTarget?.kind === 'swarm'
+                                ? activity.activeTarget.agentId
+                                : null
+                            }
+                            onOpen={() => activity.openSwarm(null)}
+                            onOpenAgent={activity.openSwarm}
+                          />
+                        )
+                      }
                     />
                     {session.lifecycle.phase === 'resetting' ? (
                       <div className="gutter note-row" role="status">
@@ -583,7 +613,19 @@ export function GuiController({
                     chatSession.capabilities.compact?.supportsInstructions === true
                   }
                   composerError={composerError}
-                  onClearComposerError={() => setComposerError(null)}
+                  composerNote={composerNote}
+                  onClearComposerError={() => {
+                    setComposerError(null);
+                    setComposerNote(null);
+                  }}
+                  onSwarmBoard={
+                    agentSession.harness === 'antigravity'
+                      ? () => {
+                          if (chatSession.swarm !== null) activity.openSwarm(null);
+                          else setComposerNote(composerCopy.swarmBoard.noSwarm);
+                        }
+                      : undefined
+                  }
                   busy={chatSession.busy}
                   replacing={
                     session.lifecycle.phase === 'resetting' ? session.lifecycle.intent : undefined
@@ -637,12 +679,7 @@ export function GuiController({
                     resumeOpen ? (
                       <ResumeSessionPopover
                         harnessName={harnessName}
-                        busy={
-                          chatSession.busy ||
-                          chatSession.activeInteraction !== null ||
-                          chatSession.backgroundTasks > 0 ||
-                          chatSession.spawns.some((spawn) => spawn.status === 'running')
-                        }
+                        block={replacementBlock(chatSession)}
                         loadSessions={session.listResumableSessions}
                         onResume={(token) =>
                           session.resumeSession(token, interactionOrigin(agentSession))
@@ -660,6 +697,7 @@ export function GuiController({
                   shelf={
                     <InteractionShelf
                       interaction={chatSession.activeInteraction}
+                      moreRequests={chatSession.waitingInteractions}
                       capabilities={chatSession.capabilities}
                       paneRef={shellRef}
                       focused={focused && !activity.reader.open}
@@ -685,6 +723,7 @@ export function GuiController({
                       sessionCostUsd={chatSession.sessionCostUsd}
                       cacheHitRate={chatSession.cacheHitRate}
                       busy={chatSession.busy}
+                      swarmWorking={swarmWorking}
                       disabled={chrome.locked || switchPending}
                       open={openControlPopover}
                       onOpenChange={setOpenControlPopover}
@@ -727,6 +766,8 @@ export function GuiController({
               onClose={activity.closeSidebar}
               messageSpawn={session.messageSpawn}
               stopSpawn={session.stopSpawn}
+              onOpenSwarmAgent={activity.openSwarm}
+              stopSwarm={session.stopSwarm}
               readAgentTranscript={session.readAgentTranscript}
               readArtifact={artifacts.read}
             />

@@ -5,6 +5,7 @@ import test from 'node:test';
 
 import { Effect, Stream } from 'effect';
 
+import type { LiveSdkEntry } from '../../drivers/sdk/index.js';
 import { agyBrainPaths } from '../paths.js';
 import type { AgyTranscriptStep } from '../transcript.js';
 import { message, spawned, steps as writeSteps, withHome, writeJson } from './brain-testing.js';
@@ -16,7 +17,9 @@ import {
   type AgyBrainEvent,
 } from './brain-watch.js';
 import {
+  childStepsToEntries,
   formatAntigravitySwarmToolCall,
+  initialChildSteps,
   replayToHistory,
   replayToSpawns,
 } from './fluidcast-transcript.js';
@@ -26,6 +29,7 @@ import {
   deriveSwarmMemberRawState,
   isDonePost,
   isSwarmTurnEnded,
+  latestSwarmStretchStart,
   parseSwarmBoard,
   parseSwarmBoardTime,
   parseSwarmMembers,
@@ -288,6 +292,293 @@ test('swarm working/waiting rules and precedence, background commands, and 1.5s 
   assert.equal(hold.resolve(W1, { state: 'waiting', immediate: false }, 5500), 'waiting');
   assert.equal(hold.resolve(W1, { state: 'working', immediate: false }, 6000), 'working');
   assert.equal(hold.resolve(W1, { state: 'waiting', immediate: true }, 6100), 'waiting');
+});
+
+const planner = (createdAt: number, calls: readonly string[] = []) =>
+  mkStep({
+    type: 'PLANNER_RESPONSE',
+    createdAt,
+    toolCalls: calls.map((name) => ({ name, args: {} })),
+  });
+const result = (createdAt: number, status = 'DONE') =>
+  mkStep({ type: 'GENERIC', createdAt, status });
+const wake = (createdAt: number) =>
+  mkStep({ type: 'SYSTEM_MESSAGE', source: 'SYSTEM', createdAt, content: 'new board message' });
+
+test('stretch start: a wake after a long sleep, an ended turn, a Stop or restart, and agreement with isSwarmTurnEnded', () => {
+  const asleep = [
+    planner(1000, ['read_file']),
+    result(2000),
+    planner(3000, ['swarm_wait']),
+    result(4000),
+  ];
+  // An ended turn still reports its own start: the hold and a background command both need it.
+  assert.equal(latestSwarmStretchStart(asleep, 0), 1000);
+  // A second result past the end stays with that turn.
+  assert.equal(latestSwarmStretchStart([...asleep, result(5000)], 0), 1000);
+  // Ten minutes later the board wakes it: the sleep is not work.
+  const woken = [...asleep, wake(604_000), planner(605_000, ['read_file'])];
+  assert.equal(latestSwarmStretchStart(woken, 0), 604_000);
+  // Stopped or restarted mid-turn: that turn never ended, so the next step opens a new stretch.
+  const cutOff = [planner(1000, ['read_file']), result(2000), planner(9000, ['read_file'])];
+  assert.equal(latestSwarmStretchStart(cutOff, 2000), 9000);
+  assert.equal(latestSwarmStretchStart(cutOff.slice(0, 2), 2000), null);
+  assert.equal(latestSwarmStretchStart([], 0), null);
+  assert.equal(latestSwarmStretchStart([mkStep({ type: 'USER_INPUT', createdAt: null })], 0), null);
+
+  // Every boundary the pass finds is one `isSwarmTurnEnded` finds on the same prefix.
+  const all = [...woken, result(606_000), planner(607_000), wake(700_000), planner(701_000)];
+  for (let length = 1; length <= all.length; length += 1) {
+    let expected = all[0]!.createdAt;
+    for (let at = 1; at < length; at += 1) {
+      if (all[at]!.type !== 'GENERIC' && isSwarmTurnEnded(all.slice(0, at))) {
+        expected = all[at]!.createdAt;
+      }
+    }
+    assert.equal(latestSwarmStretchStart(all.slice(0, length), 0), expected, `prefix ${length}`);
+  }
+});
+
+test('members publish the brief that names them and a start time only while working, steady through the hold', () => {
+  const roster = parseSwarmMembers(
+    JSON.stringify({
+      title: 'T',
+      members: {
+        coordinator: { conversation_id: ROOT },
+        'api-1': { conversation_id: W1 },
+        stray: { conversation_id: MON },
+      },
+    }),
+  )!;
+  const hold = new SwarmWaitingHold(1500);
+  const observe = (
+    steps: readonly AgyTranscriptStep[],
+    nowMs: number,
+    processStartedAtMs: number | null = null,
+  ) =>
+    buildSwarmObservation({
+      roster,
+      posts: [
+        {
+          seq: 3,
+          author: 'coordinator',
+          rawText: '@api split the work',
+          text: '@api split the work',
+          at: 900,
+          kind: 'brief',
+          channel: 'main',
+        },
+      ],
+      plan: null,
+      transcripts: new Map([[W1, steps]]),
+      rootInbox: [],
+      memberInboxes: new Map(),
+      undeliveredByConversation: new Map(),
+      anchorToolUseId: null,
+      alive: true,
+      processStartedAtMs,
+      nowMs,
+      hold,
+    }).summary.members;
+
+  const open = [planner(1000, ['read_file'])];
+  const ended = [...open, result(2000), planner(3000)];
+  const [api, stray] = observe(open, 1000);
+  assert.deepEqual([api!.name, api!.briefSeq, api!.workingSince], ['api-1', 3, 1000]);
+  // Starting, with no transcript: working, but no time to report.
+  assert.deepEqual([stray!.state, stray!.briefSeq, stray!.workingSince], ['working', null, null]);
+
+  const held = observe(ended, 3000)[0]!;
+  assert.deepEqual([held.state, held.workingSince], ['working', 1000]);
+  const settled = observe(ended, 4600)[0]!;
+  assert.deepEqual([settled.state, settled.workingSince], ['waiting', null]);
+  const resumed = observe([...ended, wake(9000)], 9000, 5000)[0]!;
+  assert.deepEqual([resumed.state, resumed.workingSince], ['working', 9000]);
+});
+
+test("a member's log keeps the call that started its own sub-agent as a tool row", () => {
+  const history = replayToHistory({
+    rootSessionId: ROOT,
+    updates: [],
+    subagents: [],
+    swarmMembers: [{ conversationId: W1, steps: [planner(1000, ['invoke_subagent'])] }],
+  });
+  const call = history.find((entry) => entry._tag === 'toolCall');
+  assert.ok(call?._tag === 'toolCall');
+  assert.equal(call.spawnId, undefined);
+});
+
+test("a member's log ends each turn, across batches, so its sleep is not read as work", () => {
+  const child = { conversationId: W1, parentToolUseId: W1, swarmMember: true };
+  const ends = (entries: readonly LiveSdkEntry[]) =>
+    entries.flatMap((entry) => (entry._tag === 'turnEnd' ? [entry.createdAt] : []));
+  // The wait's own result ends the turn, and only once every call beside it is answered.
+  const [state, opening] = childStepsToEntries(
+    initialChildSteps,
+    [planner(1000, ['swarm_wait', 'read_file']), result(2000)],
+    child,
+  );
+  assert.deepEqual(ends(opening), []);
+  const [after, rest] = childStepsToEntries(state, [result(3000)], child);
+  assert.deepEqual(rest.at(-1), {
+    _tag: 'turnEnd',
+    parentToolUseId: W1,
+    outcome: 'success',
+    createdAt: 3000,
+  });
+  // A failed wait, or work without one, goes on; a reply with no calls ends the turn.
+  const [, later] = childStepsToEntries(
+    after,
+    [
+      planner(9000, ['swarm_wait']),
+      result(9100, 'ERROR'),
+      planner(9200, []),
+      planner(9300, ['read_file']),
+    ],
+    child,
+  );
+  assert.deepEqual(ends(later), [9200]);
+  // An ordinary sub-agent's thread has no such ends.
+  const [, ordinary] = childStepsToEntries(initialChildSteps, [planner(1000, [])], {
+    conversationId: W1,
+    parentToolUseId: W1,
+  });
+  assert.deepEqual(ends(ordinary), []);
+});
+
+test('a call cut off by a Stop gets no later result, and its turn closes at its own last step', () => {
+  const child = { conversationId: W1, parentToolUseId: W1, swarmMember: true };
+  const at = (stepIndex: number, value: AgyTranscriptStep) => ({ ...value, stepIndex });
+  // The shape of a recorded worker: stopped inside a command, then woken 14 minutes later.
+  const steps = [
+    at(1, planner(1000, ['read_file'])),
+    at(2, result(2000)),
+    at(3, planner(3000, ['run_command'])),
+    at(5, wake(840_000)),
+    at(6, planner(841_000, ['read_board'])),
+    at(7, result(842_000)),
+    at(8, planner(843_000, ['post_message', 'swarm_wait'])),
+    at(9, result(844_000)),
+    at(10, result(845_000)),
+  ];
+  const outline = (entries: readonly LiveSdkEntry[]) =>
+    entries.flatMap((entry) =>
+      entry._tag === 'toolResult'
+        ? [`${entry.toolUseId.slice(W1.length + 1)} ${entry.finishedAt}`]
+        : entry._tag === 'turnEnd'
+          ? [`${entry.outcome} ${entry.createdAt}`]
+          : [],
+    );
+  const expected = [
+    '1:0 2000',
+    'interrupted 3000',
+    '6:0 842000',
+    '8:0 844000',
+    '8:1 845000',
+    'success 845000',
+  ];
+  const [, whole] = childStepsToEntries(initialChildSteps, steps, child);
+  assert.deepEqual(outline(whole), expected);
+  for (let cut = 1; cut < steps.length; cut += 1) {
+    const [state, before] = childStepsToEntries(initialChildSteps, steps.slice(0, cut), child);
+    const [, after] = childStepsToEntries(state, steps.slice(cut), child);
+    assert.deepEqual(outline([...before, ...after]), expected, `split at ${cut}`);
+  }
+  // An ordinary sub-agent's results stay with their calls too, without turn ends.
+  const [, ordinary] = childStepsToEntries(initialChildSteps, steps, {
+    conversationId: W1,
+    parentToolUseId: W1,
+  });
+  assert.deepEqual(
+    outline(ordinary),
+    expected.filter((line) => line.includes(':')),
+  );
+});
+
+test('a cancelled call never reads as done: a Stop cuts its turn off, and it failed if the agent carried on', () => {
+  const child = { conversationId: W1, parentToolUseId: W1, swarmMember: true };
+  const at = (stepIndex: number, value: AgyTranscriptStep) => ({ ...value, stepIndex });
+  const outline = (entries: readonly LiveSdkEntry[]) =>
+    entries.flatMap((entry) =>
+      entry._tag === 'toolResult'
+        ? [`${entry.toolUseId.slice(W1.length + 1)} ${entry.isError ? 'failed' : 'ok'}`]
+        : entry._tag === 'turnEnd'
+          ? [`${entry.outcome} ${entry.createdAt}`]
+          : [],
+    );
+  const check = (steps: readonly AgyTranscriptStep[], expected: readonly string[]) => {
+    for (let cut = 0; cut < steps.length; cut += 1) {
+      const [state, before] = childStepsToEntries(initialChildSteps, steps.slice(0, cut), child);
+      const [, after] = childStepsToEntries(state, steps.slice(cut), child);
+      assert.deepEqual(outline([...before, ...after]), expected, `split at ${cut}`);
+    }
+  };
+  // The recorded shape of a Stop: the running command gets a `CANCELED` result, then a later wake.
+  const stopped = [
+    at(1, planner(1000, ['read_board', 'run_command'])),
+    at(2, result(2000)),
+    at(3, result(3000, 'CANCELED')),
+  ];
+  check(stopped, ['1:0 ok']);
+  check(
+    [
+      ...stopped,
+      at(4, wake(50_000)),
+      at(5, planner(51_000, ['read_board'])),
+      at(6, result(52_000)),
+    ],
+    ['1:0 ok', 'interrupted 3000', '5:0 ok'],
+  );
+  // Only the command was cancelled: the model answers it in the same turn.
+  check(
+    [...stopped, at(4, planner(4000, ['swarm_wait'])), at(5, result(5000))],
+    ['1:0 ok', '1:1 failed', '4:0 ok', 'success 5000'],
+  );
+
+  // A command handed to the background, as every Stop during a longer command leaves it.
+  const systemMessage = (createdAt: number, sender: string, content: string) =>
+    mkStep({
+      type: 'SYSTEM_MESSAGE',
+      source: 'SYSTEM',
+      createdAt,
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=t sender=${sender} priority=MESSAGE_PRIORITY_LOW content=${content}\n</SYSTEM_MESSAGE>`,
+    });
+  const task = `${W1}/task-2`;
+  const handedOver = [
+    at(1, planner(1000, ['run_command'])),
+    at(2, {
+      ...result(2000, 'RUNNING'),
+      content: `Tool is running as a background task with task id: ${task}\nTask Description: x`,
+    }),
+  ];
+  const woken = [at(5, planner(51_000, ['read_board'])), at(6, result(52_000))];
+  const cancelled = `Task id "${task}" was canceled with result:\nTool execution was canceled`;
+  const restarted =
+    '[Notice] All your subagents and background tasks have been stopped due to server restart.';
+  for (const [sender, content] of [
+    [task, cancelled],
+    ['system', restarted],
+  ] as const) {
+    check(
+      [
+        ...handedOver,
+        at(3, systemMessage(50_000, 'system', '[swarm] new board message #3')),
+        at(4, systemMessage(50_000, sender, content)),
+        ...woken,
+      ],
+      ['interrupted 2000', '5:0 ok'],
+    );
+  }
+  // The agent went on while the command ran, so a later cancellation is not this turn's end.
+  check(
+    [
+      ...handedOver,
+      at(3, planner(3000, ['swarm_wait'])),
+      at(4, result(4000)),
+      at(5, systemMessage(50_000, task, cancelled)),
+    ],
+    ['1:0 ok', '3:0 ok', 'success 4000'],
+  );
 });
 
 test('swarm statuses: live, stopped (ignoring monitor step in same second), finished, and idle', () => {

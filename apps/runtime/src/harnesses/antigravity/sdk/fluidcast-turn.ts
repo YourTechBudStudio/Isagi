@@ -1205,6 +1205,7 @@ const swarmMemberSteps = (
     {
       conversationId: event.conversationId,
       parentToolUseId: event.conversationId,
+      swarmMember: true,
     },
     nowMs,
   );

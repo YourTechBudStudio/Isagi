@@ -61,15 +61,23 @@ export function SpawnHeaderSubtitle({
 export function SpawnStopButton({
   stopping,
   stoppingLabel,
+  title,
   onStop,
 }: {
   readonly stopping: boolean;
   /** Replaces "Stop" while stopping, for a stop slow enough to need saying. */
   readonly stoppingLabel?: string | undefined;
+  readonly title?: string | undefined;
   readonly onStop: () => void;
 }) {
   return (
-    <button type="button" className="shell-btn danger" disabled={stopping} onClick={onStop}>
+    <button
+      type="button"
+      className="shell-btn danger"
+      title={title}
+      disabled={stopping}
+      onClick={onStop}
+    >
       <Square size={10} /> {stopping && stoppingLabel !== undefined ? stoppingLabel : copy.stop}
     </button>
   );

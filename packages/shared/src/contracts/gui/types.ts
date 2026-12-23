@@ -510,6 +510,10 @@ export const swarmMemberSchema = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   state: swarmMemberStateSchema,
   startedAt: Schema.NullOr(Schema.Number),
+  /** `seq` of the board message that briefed this member; `null` when none names it. */
+  briefSeq: Schema.NullOr(nonNegativeInteger),
+  /** When the current stretch of work began; `null` unless `working`, or before any timed step. */
+  workingSince: Schema.NullOr(Schema.Number),
 });
 
 export const swarmMessageSchema = Schema.Struct({

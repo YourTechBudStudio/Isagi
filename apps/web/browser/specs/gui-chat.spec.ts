@@ -2143,3 +2143,418 @@ test.describe('chat artifacts', () => {
     expect(popups).toEqual([]);
   });
 });
+
+test.describe('swarm', () => {
+  const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Activity sidebar' });
+  const split = (page: Page) => page.locator('.pane-split');
+  const agents = (page: Page) => page.locator('.swarm-agents');
+  const messages = (page: Page) => page.locator('.swarm-messages');
+  const divider = (page: Page) => page.getByRole('slider', { name: 'Resize agents and messages' });
+  const height = (page: Page) => agents(page).evaluate((node: HTMLElement) => node.offsetHeight);
+  const scrollTop = (list: ReturnType<typeof agents>) => list.evaluate((node) => node.scrollTop);
+  /** How far the messages sit above their newest one. */
+  const gap = (page: Page) =>
+    messages(page).evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  const stops = (page: Page) => bodiesOf(page, 'POST', /\/gui\/swarm\/stop$/);
+
+  async function openSwarm(page: Page, scenario = 'swarm', query = '') {
+    await open(page, `?harness=antigravity${query}`);
+    await play(page, scenario);
+    await expect(page.locator('.swarm-row')).toBeVisible();
+  }
+  async function openPanel(page: Page, scenario = 'swarm', query = '') {
+    await openSwarm(page, scenario, query);
+    await page.locator('.swarm-top .spawn-btn').click();
+    await expect(page.locator('.swarm-panel')).toBeVisible();
+    // Measurements wait for the panel's slide to finish.
+    await expect(split(page)).toHaveAttribute('data-side', 'open');
+    await page.waitForTimeout(400);
+  }
+  /** Publishes the current swarm with some fields replaced, or `null` for none. */
+  const updateSwarm = (page: Page, patch: Record<string, unknown> | null) =>
+    page.evaluate((change) => {
+      const quiet = (name: string, role = 'agent') => ({
+        name,
+        conversationId: `conv-${name}`,
+        role,
+        job: null,
+        model: 'model-a',
+        state: 'waiting',
+        startedAt: Date.now(),
+        briefSeq: null,
+        workingSince: null,
+      });
+      window.guiChat!.push({
+        _tag: 'SwarmUpdated',
+        swarm:
+          change === null
+            ? null
+            : {
+                title: 'OFX import',
+                anchorToolUseId: 'swarm-1',
+                status: 'idle',
+                working: false,
+                startedAt: Date.now(),
+                members: [
+                  quiet('parser'),
+                  quiet('api'),
+                  quiet('verifier'),
+                  quiet('monitor', 'monitor'),
+                ],
+                ...change,
+              },
+      } as never);
+    }, patch);
+  const post = (page: Page, seq: number, text: string) =>
+    page.evaluate(
+      ([number, body]) =>
+        window.guiChat!.push({
+          _tag: 'SwarmMessages',
+          messages: [{ seq: number, author: 'api', text: body, at: Date.now() }],
+        } as never),
+      [seq, text] as const,
+    );
+  /** One approval as a swarm agent asks for it, with `waiting` more behind it. */
+  const agentApproval = (page: Page, agent: string, command: string, waiting: number) =>
+    page.evaluate(
+      ([name, run, count]) => {
+        window.guiChat!.push({
+          _tag: 'InteractionRequested',
+          interaction: {
+            kind: 'approval',
+            requestId: `req-${name}`,
+            toolName: 'run_command',
+            title: run,
+            command: run,
+            cwd: '/work/isagi',
+            detail: null,
+            agentName: name,
+            options: [
+              {
+                id: 'allow_once',
+                label: 'Allow once',
+                kind: 'allow_once',
+                shortcutDigit: 1,
+              },
+              { id: 'deny', label: 'Deny', kind: 'deny', shortcutDigit: 2 },
+            ],
+            requestedAt: Date.now(),
+          },
+        } as never);
+        window.guiChat!.push({
+          _tag: 'InteractionQueueChanged',
+          waiting: count,
+        } as never);
+      },
+      [agent, command, waiting] as const,
+    );
+
+  test('one row where the swarm started; its title opens the panel at the newest message', async ({
+    page,
+  }) => {
+    await openSwarm(page);
+    const row = page.locator('.swarm-row');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText('OFX import');
+    await expect(row).toContainText('1 working');
+    await expect(row.locator('.swarm-latest')).toContainText('#26');
+    // The prompt, the row, then the reply: the swarm sits where its first call was.
+    const top = async (locator: ReturnType<typeof agents>) => (await locator.boundingBox())!.y;
+    expect(await top(row)).toBeGreaterThan(await top(page.getByText('/swarm Import OFX files')));
+    expect(await top(row)).toBeLessThan(await top(page.getByText('The agents are on it.')));
+    // The chat has settled while an agent works.
+    await expect(page.locator('.send-icon-btn')).toHaveAttribute('data-mode', 'send');
+
+    await page.locator('.swarm-top .spawn-btn').click();
+    await expect(sidebar(page).locator('.side-head-title')).toHaveText('OFX import');
+    await expect(agents(page).locator('[data-agent-id]')).toHaveCount(4);
+    await expect(messages(page).locator('.swarm-message')).toHaveCount(26);
+    await expect.poll(() => gap(page)).toBeLessThan(2);
+  });
+
+  test('agents and messages scroll apart, and the divider moves by drag, keyboard and double-click', async ({
+    page,
+  }) => {
+    await openPanel(page, 'swarmLarge');
+    await expect(agents(page).locator('[data-agent-id]')).toHaveCount(13);
+    const start = await height(page);
+    const box = (await divider(page).boundingBox())!;
+    await page.mouse.move(box.x + 100, box.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 100, box.y - 95, { steps: 5 });
+    await page.mouse.up();
+    expect(Math.abs((await height(page)) - (start - 100))).toBeLessThan(8);
+    await expect.poll(() => gap(page)).toBeLessThan(2);
+    await divider(page).dblclick();
+    await expect.poll(() => height(page)).toBe(start);
+
+    await divider(page).focus();
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(() => height(page)).toBe(start - 16);
+    await page.keyboard.press('Shift+ArrowUp');
+    await expect.poll(() => height(page)).toBe(start - 80);
+    await page.keyboard.press('Home');
+    await expect.poll(() => height(page)).toBe(64);
+
+    const newest = await scrollTop(messages(page));
+    await agents(page).hover();
+    await page.mouse.wheel(0, 60);
+    await expect.poll(() => scrollTop(agents(page))).toBeGreaterThan(0);
+    expect(await scrollTop(messages(page))).toBe(newest);
+
+    // Collapsed, the agents leave their height to the messages, and the divider comes back as left.
+    const before = (await messages(page).boundingBox())!.height;
+    const heading = page.locator('button.swarm-section');
+    await heading.click();
+    await expect(agents(page)).toHaveCount(0);
+    expect((await messages(page).boundingBox())!.height).toBeGreaterThan(before);
+    await heading.click();
+    await expect.poll(() => height(page)).toBe(64);
+  });
+
+  test('an agent’s log shows its prompt and working time; Back and Escape return to the panel as it was', async ({
+    page,
+  }) => {
+    await openPanel(page);
+    await messages(page).hover();
+    await page.mouse.wheel(0, -400);
+    await expect.poll(() => gap(page)).toBeGreaterThan(100);
+    const read = await scrollTop(messages(page));
+    // Someone reading back is not moved by a new message.
+    await post(page, 27, 'Endpoint is ready.');
+    await expect(messages(page).locator('.swarm-message')).toHaveCount(27);
+    expect(await scrollTop(messages(page))).toBe(read);
+
+    await agents(page).locator('[data-agent-id="conv-parser"]').click();
+    const log = page.locator('.swarm-layer-log');
+    await expect(log.locator('.side-head-title')).toHaveText('@parser');
+    await expect(log).toContainText('Write an OFX parser.');
+    await expect(log).toContainText('OFX 1.x is SGML');
+    await expect(log.locator('.think-slot')).not.toHaveClass(/collapsed/);
+    await expect(log.locator('.think-row')).toContainText(/Working…\d+[smhd]/);
+    await expect(log).toContainText('Model A');
+    // The agent's calls stay out of the chat.
+    await expect(page.locator('.chat-scroll')).not.toContainText('Read src/import/types.ts');
+    await log.getByRole('button', { name: '← Back to swarm' }).click();
+    await expect(log).toHaveCount(0);
+    expect(await scrollTop(messages(page))).toBe(read);
+
+    // The verifier was never briefed, so its log makes no prompt up.
+    await agents(page).locator('[data-agent-id="conv-verifier"]').click();
+    await expect(log.locator('.side-head-title')).toHaveText('@verifier');
+    await expect(log.locator('.user-band')).toHaveCount(0);
+    await expect(log.locator('.think-slot')).toHaveClass(/collapsed/);
+    await page.keyboard.press('Escape');
+    await expect(log).toHaveCount(0);
+    expect(await scrollTop(messages(page))).toBe(read);
+  });
+
+  test('Escape steps back log, panel, then the chat, and never interrupts on the way', async ({
+    page,
+  }) => {
+    await openSwarm(page);
+    await play(page, 'busy');
+    await page.locator('.swarm-members [data-agent-id="conv-parser"]').click();
+    await expect(page.locator('.swarm-layer-log')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.swarm-layer-log')).toHaveCount(0);
+    await expect(page.locator('.swarm-panel')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(split(page)).toHaveAttribute('data-side', 'closed');
+    expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(1);
+  });
+
+  test('the Overview opens the swarm', async ({ page }) => {
+    await openSwarm(page, 'swarm', '&width=700');
+    await page.locator('.ov-trigger').click();
+    const overview = page.getByRole('region', {
+      name: 'Pane activity overview',
+    });
+    await expect(overview.locator('.ov-sec-title')).toHaveText(['Swarm']);
+    await overview.locator('[data-overview-swarm] .ov-row').click();
+    await expect(page.locator('.swarm-panel')).toBeVisible();
+  });
+
+  test('two agents’ approvals are answered in turn, each naming its agent', async ({ page }) => {
+    await openSwarm(page);
+    await agentApproval(page, 'parser', 'pnpm test parser', 1);
+    await expect(shelf(page)).toContainText('@parser');
+    await expect(shelf(page)).toContainText('pnpm test parser');
+    await expect(shelf(page).locator('.wait-more')).toHaveText('1 more request');
+    await page.keyboard.press('1');
+    await expect.poll(() => responses(page)).toHaveLength(1);
+    await agentApproval(page, 'api', 'pnpm test api', 0);
+    await expect(shelf(page)).toContainText('@api');
+    await expect(shelf(page).locator('.wait-more')).toHaveCount(0);
+    await page.keyboard.press('2');
+    await expect
+      .poll(async () =>
+        (await requests(page))
+          .filter((request) => request.path.endsWith('/respond'))
+          .map((request) => [request.path.split('/').at(-2), request.body]),
+      )
+      .toEqual([
+        ['req-parser', { kind: 'approval', optionId: 'allow_once' }],
+        ['req-api', { kind: 'approval', optionId: 'deny' }],
+      ]);
+  });
+
+  test('Stop says why it failed, reads Stopping… until the agents are quiet, and ends at once when idle', async ({
+    page,
+  }) => {
+    await openPanel(page);
+    const stop = sidebar(page).getByRole('button', {
+      name: 'Stop',
+      exact: true,
+    });
+    const stopping = sidebar(page).getByRole('button', { name: 'Stopping…' });
+    await page.evaluate(() => window.guiChat!.failSwarmStops(true));
+    await stop.click();
+    await expect(sidebar(page).locator('.swarm-error')).toBeVisible();
+    await expect(stop).toBeEnabled();
+
+    await page.evaluate(() => window.guiChat!.failSwarmStops(false));
+    await stop.click();
+    await expect(sidebar(page).locator('.swarm-error')).toHaveCount(0);
+    await expect.poll(() => stops(page)).toHaveLength(2);
+    await expect(stopping).toBeDisabled();
+    await updateSwarm(page, { status: 'stopped' });
+    await expect(stopping).toHaveCount(0);
+    await expect(stop).toHaveCount(0);
+
+    // Idle: accepted is all there is to wait for, whether or not the status changes.
+    await updateSwarm(page, { status: 'idle' });
+    await stop.click();
+    await expect.poll(() => stops(page)).toHaveLength(3);
+    await expect(stop).toBeEnabled();
+  });
+
+  test('/swarm board opens the panel, typed or with the chip, and says when there is no swarm', async ({
+    page,
+  }) => {
+    await open(page, '?harness=antigravity');
+    await composer(page).fill('/swarm board');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.composer-note')).toHaveText(
+      'No swarm in this chat yet. Start one with /swarm and a task.',
+    );
+    await expect(composer(page)).toHaveValue('');
+    await composer(page).pressSequentially('hi');
+    await expect(page.locator('.composer-note')).toHaveCount(0);
+    await composer(page).fill('');
+
+    await play(page, 'swarm');
+    await composer(page).fill('/swarm board');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.swarm-panel')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(split(page)).toHaveAttribute('data-side', 'closed');
+
+    await composer(page).click();
+    await page.keyboard.type('/swarm');
+    await expect(page.locator('.slash-pop.open')).toBeVisible();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('board');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.swarm-panel')).toBeVisible();
+    expect(await bodiesOf(page, 'POST', /\/gui\/messages$/)).toEqual([]);
+
+    // Anything else under /swarm is agy's.
+    await composer(page).fill('/swarm board the train');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => bodiesOf(page, 'POST', /\/gui\/messages$/)).toHaveLength(1);
+  });
+
+  test('while only the swarm works: messages send, but rewind and /resume wait and a relaunch is held', async ({
+    page,
+  }) => {
+    await openSwarm(page);
+    const note =
+      'Agents in the swarm are still working. Stop the swarm or wait for them to finish.';
+    await expect(
+      page.getByRole('button', { name: 'Edit from here', includeHidden: true }).first(),
+    ).toBeDisabled();
+    await composer(page).click();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.composer-note')).toHaveText(note);
+    await expect(page.locator('.rewind-strip')).toHaveCount(0);
+
+    await composer(page).fill('/resume');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.resume-pop-busy-title')).toBeVisible();
+    await expect(page.locator('.resume-pop-whisper').first()).toContainText('swarm');
+    await page.keyboard.press('Escape');
+
+    await page.evaluate(() =>
+      window.guiChat!.push({
+        _tag: 'SettingsChanged',
+        settings: {
+          model: 'model-a',
+          effort: 'medium',
+          options: { approvalMode: 'bypass' },
+          effectiveOptions: { approvalMode: 'ask' },
+          pendingOptions: { approvalMode: 'bypass' },
+          plan: false,
+          pendingPlan: null,
+        },
+      } as never),
+    );
+    await expect(page.locator('.mode-when')).toHaveText('· when the swarm is quiet · relaunch');
+
+    await composer(page).fill('How is it going?');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => bodiesOf(page, 'POST', /\/gui\/messages$/)).toHaveLength(1);
+  });
+
+  test('the rewind refusal goes away once the swarm is quiet', async ({ page }) => {
+    await openSwarm(page);
+    await composer(page).click();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.composer-note')).toContainText('still working');
+    await updateSwarm(page, { status: 'idle' });
+    await expect(page.locator('.composer-note')).toHaveCount(0);
+  });
+
+  test('narrow: the panel is a sheet that fits', async ({ page }) => {
+    await openPanel(page, 'swarmLarge', '&width=520');
+    await expect(page.locator('.side-scrim')).toBeVisible();
+    for (const part of ['.swarm-side', '.swarm-agents', '.swarm-messages', '.swarm-row']) {
+      expect(
+        await page.locator(part).evaluate((node) => node.scrollWidth - node.clientWidth),
+        part,
+      ).toBeLessThanOrEqual(1);
+    }
+    await page.locator('.side-scrim').click({ position: { x: 10, y: 200 } });
+    await expect(split(page)).toHaveAttribute('data-side', 'closed');
+  });
+
+  test('losing the swarm closes its view, and a later swarm does not reopen it', async ({
+    page,
+  }) => {
+    await openSwarm(page);
+    await page.locator('.swarm-members [data-agent-id="conv-parser"]').click();
+    await expect(page.locator('.swarm-layer-log')).toBeVisible();
+    await updateSwarm(page, null);
+    await expect(split(page)).toHaveAttribute('data-side', 'closed');
+    await expect(page.locator('.swarm-row')).toHaveCount(0);
+    await updateSwarm(page, { status: 'live' });
+    await expect(page.locator('.swarm-row')).toBeVisible();
+    await expect(split(page)).toHaveAttribute('data-side', 'closed');
+  });
+
+  test('a new session that starts with its own swarm does not open its panel', async ({ page }) => {
+    await openSwarm(page);
+    await updateSwarm(page, { status: 'idle' });
+    await page.locator('.swarm-members [data-agent-id="conv-parser"]').click();
+    await expect(page.locator('.swarm-layer-log')).toBeVisible();
+    await composer(page).fill('/new');
+    await page.keyboard.press('Enter');
+    await expect(split(page)).toHaveAttribute('data-side', 'closed');
+    await expect(page.locator('.swarm-row')).toBeVisible();
+    await expect(split(page)).toHaveAttribute('data-side', 'closed');
+  });
+});

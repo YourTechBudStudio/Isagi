@@ -5094,6 +5094,12 @@
   color: var(--color-error);
   border-bottom: 1px solid color-mix(in srgb, var(--color-error) 20%, transparent);
 }
+.gui-pane .composer-note {
+  padding: 6px 14px 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-muted);
+}
 .gui-pane .queue-strip-error {
   padding: 4px 10px;
   border-top: 1px solid color-mix(in srgb, var(--color-error) 24%, transparent);

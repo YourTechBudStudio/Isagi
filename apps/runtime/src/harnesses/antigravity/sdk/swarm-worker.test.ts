@@ -126,6 +126,13 @@ test('antigravityWorkerSource: worker approval agentName, newest-first abort, By
             true,
           );
 
+          // Before agy is connected there is nothing to cancel: Stop says so, an interrupt stays quiet.
+          const tooEarly = yield* source.stopSwarm.pipe(Effect.result);
+          assert.equal(tooEarly._tag, 'Failure');
+          assert.equal(tooEarly.failure.reason, 'AntigravityNotConnected');
+          yield* source.interrupt;
+          assert.deepEqual(cancelCalls, []);
+
           const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
           const events: LiveSdkSourceEvent[] = [];
           const fiber = yield* source

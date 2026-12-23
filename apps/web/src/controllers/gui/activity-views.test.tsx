@@ -84,6 +84,8 @@ const renderSidebar = ({
       onClose={() => undefined}
       messageSpawn={never}
       stopSpawn={never}
+      onOpenSwarmAgent={() => undefined}
+      stopSwarm={never}
       readAgentTranscript={never}
       readArtifact={never}
       {...overrides}
