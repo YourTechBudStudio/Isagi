@@ -21,13 +21,15 @@ import { Schema } from 'effect';
 
 import {
   approvedPlanSchema,
+  compactionTriggerSchema,
+  contextSizeSchema,
   interactionKindSchema,
   interactionOutcomeSchema,
   promptDeliveryModeSchema,
   type TranscriptMarkerWire,
 } from '@isagi/shared/contracts';
 
-import type { LiveSdkEntry } from './contract.js';
+import type { CompactionEntry, ContextSize, LiveSdkEntry } from './contract.js';
 
 export type TranscriptMarker = TranscriptMarkerWire;
 
@@ -45,10 +47,24 @@ const anchorKeySchema = Schema.Union([
     phase: Schema.Literals(['call', 'result']),
   }),
   Schema.Struct({ at: Schema.Literal('prompt'), text: Schema.String }),
+  Schema.Struct({ at: Schema.Literal('compaction'), compactionId: Schema.String }),
 ]);
 
 /** The entry a marker follows, by what a restored history still has. */
 type MarkerAnchorKey = typeof anchorKeySchema.Type;
+
+const compactionMarkSchema = Schema.Struct({
+  kind: Schema.Literal('compaction'),
+  compactionId: Schema.String,
+  trigger: Schema.NullOr(compactionTriggerSchema),
+  before: Schema.NullOr(contextSizeSchema),
+  after: Schema.NullOr(contextSizeSchema),
+  durationMs: Schema.NullOr(Schema.Number),
+  instructions: Schema.NullOr(Schema.String),
+  completedAt: Schema.NullOr(Schema.Number),
+});
+
+export type CompactionTranscriptMark = typeof compactionMarkSchema.Type;
 
 const markSchema = Schema.Union([
   Schema.Struct({
@@ -63,6 +79,7 @@ const markSchema = Schema.Union([
     delivery: promptDeliveryModeSchema,
     skippedPrompt: Schema.Boolean,
   }),
+  compactionMarkSchema,
 ]);
 
 export type TranscriptMark = typeof markSchema.Type;
@@ -103,6 +120,51 @@ export function anchorKeyAt(history: readonly LiveSdkEntry[], anchor: number): M
   return { at: 'start' };
 }
 
+export function compactionAnchorKey(compactionId: string): MarkerAnchorKey {
+  return { at: 'compaction', compactionId };
+}
+
+export function compactionMarkOf(entry: CompactionEntry): CompactionTranscriptMark {
+  return {
+    kind: 'compaction',
+    compactionId: entry.id,
+    trigger: entry.trigger,
+    before: entry.before,
+    after: entry.after,
+    durationMs: entry.durationMs,
+    instructions: entry.instructions,
+    completedAt: entry.completedAt,
+  };
+}
+
+function mergeContextSize(
+  harness: ContextSize | null,
+  saved: ContextSize | null,
+): ContextSize | null {
+  if (harness === null) return saved;
+  if (saved === null) return harness;
+  if (harness.estimated && !saved.estimated) return saved;
+  if (harness.groups === null && saved.groups !== null && harness.tokens === saved.tokens) {
+    return { ...harness, groups: saved.groups };
+  }
+  return harness;
+}
+
+function mergeCompactionFacts(
+  entry: CompactionEntry,
+  saved: CompactionTranscriptMark,
+): CompactionEntry {
+  return {
+    ...entry,
+    trigger: entry.trigger ?? saved.trigger,
+    before: mergeContextSize(entry.before, saved.before),
+    after: mergeContextSize(entry.after, saved.after),
+    durationMs: entry.durationMs ?? saved.durationMs,
+    instructions: entry.instructions ?? saved.instructions,
+    completedAt: entry.completedAt ?? saved.completedAt,
+  };
+}
+
 /**
  * Stateful anchor locator shared by both `restoreTranscriptMarks` and
  * `rewriteTranscriptMarksAfterRewind` so disk retention and live/load restore agree identically
@@ -137,15 +199,20 @@ function makeAnchorLocator(history: readonly LiveSdkEntry[]) {
         }
         return null;
       }
+      case 'compaction': {
+        const index = history.findIndex(
+          (entry) => entry._tag === 'compaction' && entry.id === key.compactionId,
+        );
+        return index < 0 ? null : index;
+      }
     }
   };
 }
 
 /**
  * Re-applies a native session's marks to its restored history: prompt tags go back onto their
- * prompts and the other marks become markers. A prompt key matches the next prompt (from the last
- * prompt matched) whose text holds it, a tool key the entry with its id; a mark whose entry is
- * gone follows the mark before it. Marks are applied in the order they were written.
+ * prompts, compaction marks enrich matching compaction entries (later marks supersede earlier
+ * ones, never creating entries or affecting `lastAnchor`), and the other marks become markers.
  */
 export function restoreTranscriptMarks(
   history: readonly LiveSdkEntry[],
@@ -154,13 +221,18 @@ export function restoreTranscriptMarks(
   const restored = [...history];
   const markers: TranscriptMarker[] = [];
   const locate = makeAnchorLocator(restored);
+  const latestCompactionMarks = new Map<string, CompactionTranscriptMark>();
   let lastAnchor = 0;
 
   for (const line of lines) {
+    const mark = line.mark;
+    if (mark.kind === 'compaction') {
+      latestCompactionMarks.set(mark.compactionId, mark);
+      continue;
+    }
     const index = locate(line.after);
     const anchor = index === null ? lastAnchor : index + 1;
     lastAnchor = anchor;
-    const mark = line.mark;
     if (mark.kind === 'promptTag') {
       const entry = index === null ? undefined : restored[index];
       if (entry?._tag === 'prompt') {
@@ -175,6 +247,18 @@ export function restoreTranscriptMarks(
     const marker = markerOf(mark, `m${markers.length}`, anchor);
     if (marker !== null) markers.push(marker);
   }
+
+  if (latestCompactionMarks.size > 0) {
+    for (let index = 0; index < restored.length; index += 1) {
+      const entry = restored[index]!;
+      if (entry._tag !== 'compaction') continue;
+      const saved = latestCompactionMarks.get(entry.id);
+      if (saved !== undefined) {
+        restored[index] = mergeCompactionFacts(entry, saved);
+      }
+    }
+  }
+
   const kept = markers.slice(-maxTranscriptMarkers).map((marker, index) => ({
     ...marker,
     id: `m${index}`,
@@ -182,7 +266,7 @@ export function restoreTranscriptMarks(
   return { history: restored, markers: kept };
 }
 
-/** The marker a mark becomes at `anchor`, or `null` for a prompt tag (which lives on its prompt). */
+/** The marker a mark becomes at `anchor`, or `null` for a prompt tag or compaction mark. */
 export function markerOf(
   mark: TranscriptMark,
   id: string,
@@ -201,6 +285,7 @@ export function markerOf(
     case 'planApproved':
       return { kind: 'planApproved', id, anchor, plan: mark.plan };
     case 'promptTag':
+    case 'compaction':
       return null;
   }
 }

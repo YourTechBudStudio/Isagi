@@ -354,7 +354,17 @@ describe('completedEntries', () => {
       [{ _tag: 'status', parentToolUseId: null, text: '1. Read' }],
     );
     assert.deepEqual(completedEntries(item({ type: 'contextCompaction', id: 'c' }), null, false), [
-      { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
+      {
+        _tag: 'compaction',
+        parentToolUseId: null,
+        id: 'c',
+        trigger: null,
+        before: null,
+        after: null,
+        durationMs: null,
+        instructions: null,
+        completedAt: null,
+      },
     ]);
     assert.deepEqual(
       completedEntries(

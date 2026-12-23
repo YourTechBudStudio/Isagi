@@ -22,6 +22,11 @@ import type {
   ComposerOptionTone,
   ComposerOptionWire,
   CompactCapabilityWire,
+  CompactionEntryWire,
+  CompactionTriggerWire,
+  ContextGroupKindWire,
+  ContextGroupWire,
+  ContextSizeWire,
   DynamicWorkflowStateWire,
   GuiCompactRefusalReason,
   GuiRewindRefusalReason,
@@ -89,6 +94,11 @@ export type ToolResultDetail = ToolResultDetailWire;
 export type LiveSdkTurnOutcome = LiveSdkTurnOutcomeWire;
 export type ChecklistStepState = ChecklistStepStateWire;
 export type ChecklistStep = ChecklistStepWire;
+export type ContextGroupKind = ContextGroupKindWire;
+export type ContextGroup = ContextGroupWire;
+export type ContextSize = ContextSizeWire;
+export type CompactionTrigger = CompactionTriggerWire;
+export type CompactionEntry = CompactionEntryWire;
 export type SpawnKind = SpawnKindWire;
 export type SpawnStatus = SpawnStatusWire;
 export type SwarmStatus = SwarmStatusWire;

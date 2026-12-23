@@ -30,6 +30,7 @@ import {
 } from '../../copy/index.js';
 import { replacementBlock, type ReplacementBlock } from '../../lib/chat/activity.js';
 import { linkCandidate, type ReplyArtifacts } from '../../lib/chat/artifacts.js';
+import { formatCompactionLine } from '../../lib/chat/compaction.js';
 import { formatClock, formatCost, formatMessageTime, formatTokens } from '../../lib/chat/format.js';
 import { splitMarkdownBlocks } from '../../lib/chat/markdown.js';
 import type { OutboxItem } from '../../lib/chat/outbox.js';
@@ -225,6 +226,8 @@ export function TranscriptRow({
       );
     case 'status':
       return <Note tone="info" text={item.text} />;
+    case 'compaction':
+      return <Note tone="info" text={formatCompactionLine(item.entry)} />;
     case 'checklist':
       return <StepList steps={item.steps} />;
     case 'plan':

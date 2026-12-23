@@ -69,7 +69,7 @@ describe('transcriptItems', () => {
               { state: 'pending', title: 'Test' },
             ],
           },
-          { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
+          { _tag: 'status', parentToolUseId: null, text: 'Retrying request.' },
         ],
       }),
     );

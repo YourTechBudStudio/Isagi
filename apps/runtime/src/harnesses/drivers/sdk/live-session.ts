@@ -53,6 +53,7 @@ import {
   type BackgroundTaskBreakdown,
   type CompactSdkInput,
   type CompactSdkReceipt,
+  type CompactionEntry,
   type ComposerOptionGroup,
   type DriverCapabilities,
   type HarnessCapabilities,
@@ -92,6 +93,8 @@ import {
 import {
   anchorKeyAt,
   appendTranscriptMark,
+  compactionAnchorKey,
+  compactionMarkOf,
   markerOf,
   maxTranscriptMarkers,
   readTranscriptMarks,
@@ -347,6 +350,8 @@ function stampEntry(entry: LiveSdkEntry, now: number): LiveSdkEntry {
       return entry.createdAt === undefined ? { ...entry, createdAt: now } : entry;
     case 'turnEnd':
       return entry.createdAt === undefined ? { ...entry, createdAt: now } : entry;
+    case 'compaction':
+      return entry.completedAt === null ? { ...entry, completedAt: now } : entry;
   }
 }
 
@@ -858,6 +863,25 @@ export const makeLiveSdkSession = (
         );
       });
 
+    /**
+     * Persists a compaction entry's observed facts anchored directly on its compaction id, without
+     * creating a `TranscriptMarker` or consuming a marker sequence number.
+     */
+    const recordCompactionMark = (entry: CompactionEntry) =>
+      Effect.gen(function* () {
+        if (!input.transcriptMarksPath || state.sessionId === null) return;
+        const path = input.transcriptMarksPath;
+        const line = {
+          schemaVersion: 1 as const,
+          nativeSessionId: state.sessionId,
+          after: compactionAnchorKey(entry.id),
+          mark: compactionMarkOf(entry),
+        };
+        yield* bestEffort('Failed to append compaction mark to transcript-markers.jsonl', () =>
+          appendTranscriptMark(path, line),
+        );
+      });
+
     /** Rewrites `gui-settings.json` with `field` set to its value in `settings`; other fields keep theirs. */
     const keepChosenSetting = (
       field: ChosenSettingField,
@@ -1331,6 +1355,23 @@ export const makeLiveSdkSession = (
                   }
                 }
                 state.history = [...state.history, entry];
+                if (entry._tag === 'compaction') {
+                  yield* recordCompactionMark(entry);
+                }
+                break;
+              }
+              case 'CompactionUpdated': {
+                const idx = state.history.findIndex(
+                  (existing) =>
+                    existing._tag === 'compaction' && existing.id === event.compaction.id,
+                );
+                if (idx < 0) return;
+                state.history = [
+                  ...state.history.slice(0, idx),
+                  event.compaction,
+                  ...state.history.slice(idx + 1),
+                ];
+                yield* recordCompactionMark(event.compaction);
                 break;
               }
               case 'TextDelta':

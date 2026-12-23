@@ -543,6 +543,19 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
           ? (event.startedAt ?? session.compactingStartedAt ?? Date.now())
           : null,
       });
+    case 'CompactionUpdated': {
+      const idx = session.history.findIndex(
+        (entry) => entry._tag === 'compaction' && entry.id === event.compaction.id,
+      );
+      if (idx < 0) return state;
+      return withSession({
+        history: [
+          ...session.history.slice(0, idx),
+          event.compaction,
+          ...session.history.slice(idx + 1),
+        ],
+      });
+    }
     case 'QueuedPromptsChanged':
       return withSession({ queuedPrompts: event.queuedPrompts });
     case 'OpenedArtifactsChanged':

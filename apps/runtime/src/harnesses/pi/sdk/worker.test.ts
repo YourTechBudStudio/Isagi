@@ -1125,12 +1125,7 @@ test('Pi worker: compact RPC disables the default timeout and settles after comp
           false,
         );
         assert.equal(
-          events.some(
-            (e) =>
-              e._tag === 'Entry' &&
-              e.entry._tag === 'status' &&
-              e.entry.text === 'Context compacted.',
-          ),
+          events.some((e) => e._tag === 'Entry' && e.entry._tag === 'compaction'),
           true,
         );
         assert.equal(

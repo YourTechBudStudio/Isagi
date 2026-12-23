@@ -15,6 +15,8 @@ import {
 } from '../../drivers/sdk/classifier.js';
 import type {
   BackgroundTaskBreakdown,
+  CompactionEntry,
+  CompactionTrigger,
   LiveSdkSourceEvent,
   LiveSdkTurnOutcome,
   SessionContextUsage,
@@ -49,6 +51,18 @@ import {
 } from './subagents.js';
 
 export type PiInterruptDecision = 'active_execution' | 'released_hold' | 'idle';
+
+export interface PiCompactionMatch {
+  readonly firstKeptEntryId: string | null;
+  readonly tokensBefore: number | null;
+  readonly summary: string | null;
+}
+
+export interface PendingPiCompaction {
+  readonly lookupId: number;
+  readonly entry: CompactionEntry;
+  readonly match: PiCompactionMatch;
+}
 
 export interface PiTurnState {
   readonly sessionId: string | null;
@@ -100,6 +114,11 @@ export interface PiTurnState {
   readonly promptIdToEntryId: ReadonlyMap<string, string>;
   readonly lastSeenEntryId: string | null;
   readonly finalSettledEmitted: boolean;
+  readonly compactionStartedAt: number | null;
+  readonly suppressNextManualCompactionEnd: boolean;
+  readonly pendingCompaction: PendingPiCompaction | null;
+  readonly nextCompactionLookupId: number;
+  readonly heldEvents: readonly LiveSdkSourceEvent[];
 }
 
 export type PiTurnAction =
@@ -122,12 +141,18 @@ export type PiTurnAction =
       readonly text: string;
       readonly nowMs: number;
     }
-  | { readonly _tag: 'ManualCompactionStarted' }
+  | { readonly _tag: 'ManualCompactionStarted'; readonly nowMs?: number | undefined }
   | {
       readonly _tag: 'ManualCompactionFinished';
       readonly ok: boolean;
+      readonly data?: unknown;
       readonly errorMessage?: string | undefined;
       readonly nowMs: number;
+    }
+  | {
+      readonly _tag: 'CompactionEntryIdResolved';
+      readonly lookupId: number;
+      readonly entryId: string | null;
     }
   | { readonly _tag: 'StatsFetched'; readonly stats: PiSessionStats }
   | {
@@ -166,6 +191,11 @@ export type PiTurnEffect =
       readonly _tag: 'FetchEntries';
       readonly since: string | null;
       readonly promptId: string | null;
+    }
+  | {
+      readonly _tag: 'LookupCompactionEntryId';
+      readonly lookupId: number;
+      readonly match: PiCompactionMatch;
     }
   | {
       readonly _tag: 'ResolveInterrupt';
@@ -235,6 +265,11 @@ export function createInitialPiTurnState(input: {
     promptIdToEntryId,
     lastSeenEntryId: input.lastSeenEntryId ?? null,
     finalSettledEmitted: false,
+    compactionStartedAt: null,
+    suppressNextManualCompactionEnd: false,
+    pendingCompaction: null,
+    nextCompactionLookupId: 1,
+    heldEvents: [],
   };
 }
 
@@ -323,8 +358,86 @@ function parseUsageFromMessage(message: Readonly<Record<string, unknown>>): {
   return { input, output, cacheRead, costTotal };
 }
 
+function extractPiCompactionPayload(
+  raw: unknown,
+  reason: unknown,
+  lookupId: number,
+  compactionStartedAt: number | null,
+  nowMs: number,
+): { readonly entry: CompactionEntry; readonly match: PiCompactionMatch } {
+  const rec = asRecord(raw);
+  const firstKeptEntryId = asString(rec?.firstKeptEntryId) ?? null;
+  const tokensBefore = asNumber(rec?.tokensBefore);
+  const summary = asString(rec?.summary) ?? null;
+  const trigger: CompactionTrigger | null =
+    reason === 'manual'
+      ? 'manual'
+      : reason === 'threshold' || reason === 'overflow'
+        ? 'auto'
+        : null;
+  const durationMs = compactionStartedAt !== null ? Math.max(0, nowMs - compactionStartedAt) : null;
+  return {
+    entry: {
+      _tag: 'compaction',
+      parentToolUseId: null,
+      id: `pi-compact-local-${lookupId}`,
+      trigger,
+      before:
+        tokensBefore !== null ? { tokens: tokensBefore, estimated: false, groups: null } : null,
+      after: null,
+      durationMs,
+      instructions: null,
+      completedAt: nowMs,
+    },
+    match: { firstKeptEntryId, tokensBefore, summary },
+  };
+}
+
 /** Pure transition function for Pi's single-actor turn reducer. */
 export function stepPiTurn(state: PiTurnState, action: PiTurnAction): PiTurnStepResult {
+  if (action._tag === 'CompactionEntryIdResolved') {
+    const pending = state.pendingCompaction;
+    if (pending === null || pending.lookupId !== action.lookupId) {
+      return { state, events: [], effects: [] };
+    }
+    const finalEntry: CompactionEntry = {
+      ...pending.entry,
+      id: action.entryId ?? pending.entry.id,
+    };
+    return {
+      state: {
+        ...state,
+        pendingCompaction: null,
+        heldEvents: [],
+      },
+      events: [{ _tag: 'Entry', entry: finalEntry }, ...state.heldEvents],
+      effects: [],
+    };
+  }
+
+  const prevLookupId = state.pendingCompaction !== null ? state.pendingCompaction.lookupId : null;
+  const inner = stepPiTurnInner(state, action);
+  const nextHoldingSame =
+    prevLookupId !== null &&
+    inner.state.pendingCompaction !== null &&
+    inner.state.pendingCompaction.lookupId === prevLookupId;
+  if (nextHoldingSame && inner.events.length > 0) {
+    return {
+      state: {
+        ...inner.state,
+        heldEvents: [...inner.state.heldEvents, ...inner.events],
+      },
+      events: [],
+      effects: inner.effects,
+    };
+  }
+  return inner;
+}
+
+function stepPiTurnInner(
+  state: PiTurnState,
+  action: Exclude<PiTurnAction, { readonly _tag: 'CompactionEntryIdResolved' }>,
+): PiTurnStepResult {
   const events: LiveSdkSourceEvent[] = [];
   const effects: PiTurnEffect[] = [];
 
@@ -499,6 +612,8 @@ export function stepPiTurn(state: PiTurnState, action: PiTurnAction): PiTurnStep
           ...state,
           manualCompactionActive: true,
           manualCompactionOutcomeReported: false,
+          suppressNextManualCompactionEnd: false,
+          compactionStartedAt: action.nowMs ?? state.compactionStartedAt ?? Date.now(),
           finalSettledEmitted: false,
         },
         events,
@@ -510,14 +625,30 @@ export function stepPiTurn(state: PiTurnState, action: PiTurnAction): PiTurnStep
       if (!state.manualCompactionActive) {
         return { state, events, effects };
       }
+      let nextPendingCompaction = state.pendingCompaction;
+      let nextLookupId = state.nextCompactionLookupId;
+      let nextHeldEvents = state.heldEvents;
+      let suppressNextManualCompactionEnd = state.suppressNextManualCompactionEnd;
       if (!state.manualCompactionOutcomeReported) {
+        if (nextPendingCompaction !== null) {
+          events.push({ _tag: 'Entry', entry: nextPendingCompaction.entry }, ...nextHeldEvents);
+          nextPendingCompaction = null;
+          nextHeldEvents = [];
+        }
         events.push({ _tag: 'CompactionState', compacting: false });
         if (action.ok) {
-          pushRootEntry(
-            events,
-            { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
-            state.finalSettledEmitted,
+          const lookupId = nextLookupId;
+          nextLookupId += 1;
+          const { entry, match } = extractPiCompactionPayload(
+            action.data,
+            'manual',
+            lookupId,
+            state.compactionStartedAt,
+            action.nowMs,
           );
+          nextPendingCompaction = { lookupId, entry, match };
+          suppressNextManualCompactionEnd = true;
+          effects.push({ _tag: 'LookupCompactionEntryId', lookupId, match });
           effects.push({ _tag: 'FetchStats' });
         } else {
           const msg =
@@ -550,12 +681,21 @@ export function stepPiTurn(state: PiTurnState, action: PiTurnAction): PiTurnStep
           }
         }
       }
-      events.push({ _tag: 'Settled' });
+      if (nextPendingCompaction !== null) {
+        nextHeldEvents = [...nextHeldEvents, { _tag: 'Settled' }];
+      } else {
+        events.push({ _tag: 'Settled' });
+      }
       return {
         state: {
           ...state,
           manualCompactionActive: false,
           manualCompactionOutcomeReported: false,
+          suppressNextManualCompactionEnd,
+          compactionStartedAt: null,
+          pendingCompaction: nextPendingCompaction,
+          nextCompactionLookupId: nextLookupId,
+          heldEvents: nextHeldEvents,
           finalSettledEmitted: true,
         },
         events,
@@ -1208,16 +1348,30 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
 
     case 'compaction_start': {
       events.push({ _tag: 'CompactionState', compacting: true });
-      return { state, events, effects };
+      return {
+        state: {
+          ...state,
+          compactionStartedAt: state.compactionStartedAt ?? nowMs,
+        },
+        events,
+        effects,
+      };
     }
 
     case 'compaction_end': {
-      events.push({ _tag: 'CompactionState', compacting: false });
       const aborted = event.aborted === true;
       const errorMessage =
         typeof event.errorMessage === 'string' && event.errorMessage.trim().length > 0
           ? event.errorMessage.trim()
           : null;
+      if (state.suppressNextManualCompactionEnd && !aborted && errorMessage === null) {
+        return {
+          state: { ...state, suppressNextManualCompactionEnd: false, compactionStartedAt: null },
+          events,
+          effects,
+        };
+      }
+      events.push({ _tag: 'CompactionState', compacting: false });
       if (errorMessage !== null && !aborted) {
         events.push({
           _tag: 'Notice',
@@ -1226,29 +1380,71 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
             ? 'PiCompactionSkipped'
             : 'PiCompactionFailed',
           text: errorMessage,
-          at: Date.now(),
+          at: nowMs,
         });
-      } else {
+        effects.push({ _tag: 'FetchStats' });
+        return {
+          state: {
+            ...state,
+            compactionStartedAt: null,
+            ...(state.manualCompactionActive ? { manualCompactionOutcomeReported: true } : {}),
+          },
+          events,
+          effects,
+        };
+      }
+      if (aborted) {
         emitRootEntry(
           {
             _tag: 'status',
             parentToolUseId: null,
-            text: aborted ? 'Context compaction cancelled.' : 'Context compacted.',
+            text: 'Context compaction cancelled.',
           },
           state.finalSettledEmitted,
         );
-        if (aborted && state.manualCompactionActive) {
+        if (state.manualCompactionActive) {
           emitRootEntry(
             { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
             state.finalSettledEmitted,
           );
         }
+        effects.push({ _tag: 'FetchStats' });
+        return {
+          state: {
+            ...state,
+            compactionStartedAt: null,
+            ...(state.manualCompactionActive ? { manualCompactionOutcomeReported: true } : {}),
+          },
+          events,
+          effects,
+        };
       }
+      // Successful compaction: flush any prior pending compaction first so overlapping compactions
+      // never overwrite entries or drop held events, then resolve the new stored entry id.
+      let heldToKeep = state.heldEvents;
+      if (state.pendingCompaction !== null) {
+        events.push({ _tag: 'Entry', entry: state.pendingCompaction.entry }, ...state.heldEvents);
+        heldToKeep = [];
+      }
+      const lookupId = state.nextCompactionLookupId;
+      const { entry, match } = extractPiCompactionPayload(
+        event.result,
+        event.reason,
+        lookupId,
+        state.compactionStartedAt,
+        nowMs,
+      );
+      effects.push({ _tag: 'LookupCompactionEntryId', lookupId, match });
       effects.push({ _tag: 'FetchStats' });
       return {
-        state: state.manualCompactionActive
-          ? { ...state, manualCompactionOutcomeReported: true }
-          : state,
+        state: {
+          ...state,
+          compactionStartedAt: null,
+          nextCompactionLookupId: lookupId + 1,
+          pendingCompaction: { lookupId, entry, match },
+          heldEvents: heldToKeep,
+          ...(state.manualCompactionActive ? { manualCompactionOutcomeReported: true } : {}),
+        },
         events,
         effects,
       };

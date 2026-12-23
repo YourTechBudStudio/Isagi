@@ -16,6 +16,8 @@ import {
   summarizeToolCall,
   type ChecklistStep,
   type ClassifyToolCallInput,
+  type CompactionTrigger,
+  type ContextSize,
   type LiveSdkEntry,
   type LiveSdkTurnOutcome,
   type SpawnRecord,
@@ -440,12 +442,20 @@ export const thinkingEntry = (
   ...(startedAtMs !== undefined ? { startedAt: startedAtMs } : {}),
 });
 
+export interface CodexCompactionMeta {
+  readonly trigger: CompactionTrigger | null;
+  readonly turnDurationMs: number | null;
+  readonly before: ContextSize | null;
+  readonly after: ContextSize | null;
+}
+
 export function completedEntries(
   item: Item,
   parentToolUseId: string | null,
   history: boolean,
   startedAtMs?: number,
   turnId?: string | undefined,
+  compactionMeta?: CodexCompactionMeta | undefined,
 ): ReadonlyArray<LiveSdkEntry> {
   switch (item.type) {
     case 'reasoning':
@@ -454,8 +464,28 @@ export function completedEntries(
       return item.text ? [{ _tag: 'text', parentToolUseId, text: item.text }] : [];
     case 'plan':
       return item.text ? [{ _tag: 'status', parentToolUseId, text: item.text }] : [];
-    case 'contextCompaction':
-      return [{ _tag: 'status', parentToolUseId, text: 'Context compacted.' }];
+    case 'contextCompaction': {
+      if (parentToolUseId !== null) return [];
+      const itemDurationMs =
+        typeof item.startedAtMs === 'number' && typeof item.completedAtMs === 'number'
+          ? Math.max(0, item.completedAtMs - item.startedAtMs)
+          : null;
+      const durationMs = itemDurationMs ?? compactionMeta?.turnDurationMs ?? null;
+      const completedAt = typeof item.completedAtMs === 'number' ? item.completedAtMs : null;
+      return [
+        {
+          _tag: 'compaction',
+          parentToolUseId: null,
+          id: item.id,
+          trigger: compactionMeta?.trigger ?? null,
+          before: compactionMeta?.before ?? null,
+          after: compactionMeta?.after ?? null,
+          durationMs,
+          instructions: null,
+          completedAt,
+        },
+      ];
+    }
     case 'userMessage': {
       const text = promptText(item);
       return history && text !== ''
@@ -539,6 +569,7 @@ export const historyWithSpawns = (
   mainThreadId: string,
   threads: ReadonlyMap<string, ReadonlyArray<Item>>,
   turnIdsByItemId?: ReadonlyMap<string, string>,
+  compactionMetaByItemId?: ReadonlyMap<string, CodexCompactionMeta>,
 ): {
   readonly history: ReadonlyArray<LiveSdkEntry>;
   readonly spawns: ReadonlyArray<SpawnRecord>;
@@ -583,7 +614,14 @@ export const historyWithSpawns = (
             promptTurnId = turnId;
           }
         }
-        return completedEntries(item, parentToolUseId, true, undefined, promptTurnId);
+        return completedEntries(
+          item,
+          parentToolUseId,
+          true,
+          undefined,
+          promptTurnId,
+          item.type === 'contextCompaction' ? compactionMetaByItemId?.get(item.id) : undefined,
+        );
       }
       let key: string | undefined;
       if (isSubagentSpawnItem(item)) {

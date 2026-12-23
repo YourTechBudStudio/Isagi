@@ -24,6 +24,10 @@ import type {
   AgySubagentNativeStatus,
 } from './brain-records.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
+import {
+  alignAntigravityReplayWithSteps,
+  renderAlignedAntigravityReplayWithAnchors,
+} from './compaction-align.js';
 import { backgroundTaskId, isTaskCancelledMessage, isUiOnlyStep } from './swarm.js';
 
 export const thinkingMarker = (parentToolUseId: string | null): LiveSdkEntry => ({
@@ -896,14 +900,31 @@ function replayEntriesWithAnchors(updates: readonly AcpSessionUpdate[]): {
   return { entries, anchors };
 }
 
+function alignedMainReplay(
+  updates: readonly AcpSessionUpdate[],
+  rootSteps?: readonly AgyTranscriptStep[] | undefined,
+): {
+  readonly entries: LiveSdkEntry[];
+  readonly anchors: readonly ReplayTurnAnchor[];
+} {
+  if (rootSteps && rootSteps.length > 0) {
+    const alignment = alignAntigravityReplayWithSteps(updates, rootSteps);
+    if (alignment.status === 'aligned') {
+      return renderAlignedAntigravityReplayWithAnchors(alignment.segments, replayEntries);
+    }
+  }
+  return replayEntriesWithAnchors(updates);
+}
+
 /**
- * Extracts per-turn rewind anchors from `session/load` replay updates, sharing `replayEntries`'
- * exact single-pass prompt grouping and stable `agy-replay-<n>` IDs.
+ * Extracts per-turn rewind anchors from `session/load` replay updates, sharing `replayToHistory`'s
+ * exact aligned prompt grouping and stable `agy-replay-<n>` IDs.
  */
 export function extractReplayTurnAnchors(
   updates: readonly AcpSessionUpdate[],
+  rootSteps?: readonly AgyTranscriptStep[] | undefined,
 ): readonly ReplayTurnAnchor[] {
-  return replayEntriesWithAnchors(updates).anchors;
+  return alignedMainReplay(updates, rootSteps).anchors;
 }
 
 /** The main agent's stored transcript, as `session/load` replays it, before subagents are nested into it. */
@@ -1069,6 +1090,7 @@ export function replayToHistory(input: {
   readonly rootSessionId: string;
   readonly updates: readonly AcpSessionUpdate[];
   readonly subagents: readonly AgySubagentWithSteps[];
+  readonly rootSteps?: readonly AgyTranscriptStep[] | undefined;
   readonly swarmMembers?:
     | readonly {
         readonly conversationId: string;
@@ -1077,7 +1099,7 @@ export function replayToHistory(input: {
     | undefined;
 }): ReadonlyArray<LiveSdkEntry> {
   const { rootSessionId } = input;
-  const main = replayEntries(input.updates);
+  const main = alignedMainReplay(input.updates, input.rootSteps).entries;
   const mainCalls = new Set(
     main.flatMap((entry) => (entry._tag === 'toolCall' ? [entry.toolUseId] : [])),
   );

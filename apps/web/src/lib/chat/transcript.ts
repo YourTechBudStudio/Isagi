@@ -9,6 +9,7 @@ import type {
   AttachmentRefWire,
   ChecklistStepStateWire,
   ChecklistStepWire,
+  CompactionEntryWire,
   GuiModifier,
   LiveSdkEntryWire,
   LiveSdkTurnOutcomeWire,
@@ -105,6 +106,11 @@ export type TranscriptItem =
       readonly key: string;
       readonly text: string;
       readonly createdAt: number | null;
+    }
+  | {
+      readonly kind: 'compaction';
+      readonly key: string;
+      readonly entry: CompactionEntryWire;
     }
   | {
       readonly kind: 'checklist';
@@ -407,6 +413,15 @@ function buildItems({
         );
         return;
       }
+      case 'compaction': {
+        closeGroup(true);
+        items.push({
+          kind: 'compaction',
+          key: `compaction-${entry.id}`,
+          entry,
+        });
+        return;
+      }
       case 'turnEnd':
         finalizeTurnDuration(entry.createdAt ?? null);
         turnStartedAt = null;
@@ -531,6 +546,8 @@ function entryTimestamp(entry: LiveSdkEntryWire): number | null {
       return entry.startedAt ?? null;
     case 'toolResult':
       return entry.finishedAt ?? null;
+    case 'compaction':
+      return entry.completedAt;
   }
 }
 

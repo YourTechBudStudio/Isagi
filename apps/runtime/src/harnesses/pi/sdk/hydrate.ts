@@ -10,6 +10,7 @@ import { Effect } from 'effect';
 
 import { classifyToolCall, extractToolResultDetail } from '../../drivers/sdk/classifier.js';
 import type {
+  CompactionEntry,
   LiveSdkEntry,
   SessionContextUsage,
   SpawnRecord,
@@ -31,6 +32,9 @@ export interface PiEntry {
   readonly type: string;
   readonly timestamp?: string | undefined;
   readonly message?: Readonly<Record<string, unknown>> | undefined;
+  readonly summary?: string | undefined;
+  readonly firstKeptEntryId?: string | undefined;
+  readonly tokensBefore?: number | undefined;
 }
 
 export interface ParsedGetEntries {
@@ -85,6 +89,13 @@ export function parseGetEntriesResponse(raw: unknown): ParsedGetEntries {
       type: obj.type,
       timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : undefined,
       message: msg,
+      ...(typeof obj.summary === 'string' ? { summary: obj.summary } : {}),
+      ...(typeof obj.firstKeptEntryId === 'string'
+        ? { firstKeptEntryId: obj.firstKeptEntryId }
+        : {}),
+      ...(typeof obj.tokensBefore === 'number' && Number.isFinite(obj.tokensBefore)
+        ? { tokensBefore: obj.tokensBefore }
+        : {}),
     });
   }
   const leafId = typeof rec?.leafId === 'string' && rec.leafId.length > 0 ? rec.leafId : null;
@@ -143,6 +154,11 @@ function serializeToolInput(rawInput: unknown): {
   }
 }
 
+export type PiHistoryInput =
+  | PiMessageInput
+  | { readonly compactionEntry: CompactionEntry }
+  | Readonly<Record<string, unknown>>;
+
 /**
  * Unified projector converting Pi `AgentMessage[]` into `LiveSdkEntry[]` (and optional spawns for
  * hydrated `pi-subagents` tool results).
@@ -151,7 +167,7 @@ function serializeToolInput(rawInput: unknown): {
  * foreground `pi-subagents` `details.results[].messages`.
  */
 export function projectPiMessagesToEntries(
-  messages: readonly (PiMessageInput | Readonly<Record<string, unknown>>)[],
+  messages: readonly PiHistoryInput[],
   options?: {
     readonly fallbackText?: string | undefined;
     readonly collectSpawns?: boolean | undefined;
@@ -172,6 +188,10 @@ export function projectPiMessagesToEntries(
   >();
 
   for (const item of messages) {
+    if ('compactionEntry' in item && item.compactionEntry !== undefined) {
+      rawEntries.push(item.compactionEntry as CompactionEntry);
+      continue;
+    }
     const wrapped = 'message' in item && asRecord(item.message) !== null;
     const message = wrapped
       ? (item as PiMessageInput).message
@@ -366,12 +386,33 @@ export function projectPiEntriesToHistory(
   readonly piSubagentsDetected: boolean;
 } {
   const branch = walkActivePiBranch(entries, leafId);
-  const messageInputs: PiMessageInput[] = [];
+  const historyInputs: PiHistoryInput[] = [];
   let lastSeenEntryId: string | null = leafId;
   let piSubagentsDetected = false;
 
-  for (const entry of branch) {
+  for (let i = 0; i < branch.length; i += 1) {
+    const entry = branch[i]!;
     if (entry.id) lastSeenEntryId = entry.id;
+    if (entry.type === 'compaction') {
+      const completedAt = parseTimestampMs(entry.timestamp) || null;
+      historyInputs.push({
+        compactionEntry: {
+          _tag: 'compaction',
+          parentToolUseId: null,
+          id: entry.id ?? `pi-compact-${i}`,
+          trigger: null,
+          before:
+            typeof entry.tokensBefore === 'number' && Number.isFinite(entry.tokensBefore)
+              ? { tokens: entry.tokensBefore, estimated: false, groups: null }
+              : null,
+          after: null,
+          durationMs: null,
+          instructions: null,
+          completedAt,
+        },
+      });
+      continue;
+    }
     if (entry.type !== 'message' || !entry.message) continue;
     const role = asString(entry.message.role);
     if (
@@ -380,14 +421,14 @@ export function projectPiEntriesToHistory(
     ) {
       piSubagentsDetected = true;
     }
-    messageInputs.push({
+    historyInputs.push({
       message: entry.message,
       entryId: entry.id,
       timestampMs: parseTimestampMs(entry.timestamp ?? entry.message.timestamp),
     });
   }
 
-  const projected = projectPiMessagesToEntries(messageInputs, {
+  const projected = projectPiMessagesToEntries(historyInputs, {
     collectSpawns: true,
   });
 

@@ -89,6 +89,8 @@ export interface OpenCodeWorkerSourceOptions {
   readonly sseReconnectDelaysMs?: readonly number[] | undefined;
   /** Test seam: override state dir for `model.json` native last-used reader. */
   readonly stateDir?: string | undefined;
+  /** Test seam: override auto-compaction stored-id lookup timeout (defaults to 2000ms). */
+  readonly compactionLookupTimeoutMs?: number | undefined;
 }
 
 function encodeAttachmentsToDataUris(
@@ -458,6 +460,56 @@ export function openCodeWorkerSource(
 
         case 'ResolveSettings':
           return Deferred.succeed(effect.reply, effect.settings).pipe(Effect.asVoid);
+
+        case 'LookupAutoCompactionId': {
+          const timeoutMs = options.compactionLookupTimeoutMs ?? 2_000;
+          return Effect.gen(function* () {
+            const lookupResult = yield* client
+              .listMessages(effect.rootSessionId, { limit: 20 })
+              .pipe(Effect.timeoutOption(`${timeoutMs} millis`), Effect.result);
+            let compactionId: string | null = null;
+            if (lookupResult._tag === 'Success' && lookupResult.success._tag === 'Some') {
+              const candidates = lookupResult.success.value.data.filter((msg) => {
+                if (msg['type'] !== 'compaction') return false;
+                if (msg['reason'] !== 'auto') return false;
+                const status = msg['status'];
+                if (status !== 'running' && status !== 'completed') return false;
+                const id = typeof msg['id'] === 'string' ? msg['id'] : '';
+                if (id.length === 0) return false;
+                return !turnState.emittedEntryKeys.has(`compaction:${id}`);
+              });
+              if (candidates.length === 1 && typeof candidates[0]?.['id'] === 'string') {
+                compactionId = candidates[0]['id'];
+              } else {
+                yield* Effect.logWarning(
+                  'OpenCode auto-compaction stored id lookup was not unique; using local id',
+                ).pipe(
+                  Effect.annotateLogs({
+                    harness: 'opencode',
+                    sessionId: effect.rootSessionId,
+                    candidateCount: candidates.length,
+                  }),
+                );
+              }
+            } else {
+              yield* Effect.logWarning(
+                'OpenCode auto-compaction stored id lookup failed or timed out; using local id',
+              ).pipe(
+                Effect.annotateLogs({
+                  harness: 'opencode',
+                  sessionId: effect.rootSessionId,
+                  timedOut: lookupResult._tag === 'Success',
+                }),
+              );
+            }
+            yield* Queue.offer(actionQueue, {
+              _tag: 'AutoCompactionIdResolved',
+              lookupId: effect.lookupId,
+              compactionId,
+              nowMs: Date.now(),
+            });
+          }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
+        }
 
         case 'LogFallbackSettled':
           return Effect.logWarning('OpenCode turn settled via undelivered-inbox fallback').pipe(

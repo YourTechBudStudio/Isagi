@@ -291,17 +291,51 @@ const onFrame = (state: TurnState, frame: SDKMessage): Step => {
           }
           return [state, []];
         }
-        case 'compact_boundary':
+        case 'compact_boundary': {
+          const raw = frame as unknown as Record<string, unknown>;
+          const meta =
+            raw['compact_metadata'] !== null && typeof raw['compact_metadata'] === 'object'
+              ? (raw['compact_metadata'] as Record<string, unknown>)
+              : null;
+          const rawTrigger = meta?.['trigger'];
+          const trigger = rawTrigger === 'manual' || rawTrigger === 'auto' ? rawTrigger : null;
+          const preTokens =
+            typeof meta?.['pre_tokens'] === 'number' && Number.isFinite(meta['pre_tokens'])
+              ? meta['pre_tokens']
+              : null;
+          const durationMs =
+            typeof meta?.['duration_ms'] === 'number' && Number.isFinite(meta['duration_ms'])
+              ? meta['duration_ms']
+              : null;
+          const nowMs = Date.now();
+          const uuid =
+            typeof raw['uuid'] === 'string' && raw['uuid'].length > 0
+              ? raw['uuid']
+              : `claude-compact-${nowMs}`;
           return [
             { ...state, compacting: false },
             [
               { _tag: 'CompactionState', compacting: false },
               {
                 _tag: 'Entry',
-                entry: { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
+                entry: {
+                  _tag: 'compaction',
+                  parentToolUseId: null,
+                  id: uuid,
+                  trigger,
+                  before:
+                    preTokens !== null
+                      ? { tokens: preTokens, estimated: false, groups: null }
+                      : null,
+                  after: null,
+                  durationMs,
+                  instructions: null,
+                  completedAt: nowMs,
+                },
               },
             ],
           ];
+        }
         case 'init':
           return state.reportSession
             ? [

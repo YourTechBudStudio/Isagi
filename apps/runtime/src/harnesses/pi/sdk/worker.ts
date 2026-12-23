@@ -95,6 +95,8 @@ export interface PiWorkerSourceOptions {
   readonly graceDelayMs?: number | undefined;
   /** Test seam: override `/subagents-inspect-rpc` timeout (default 5_000 ms). */
   readonly inspectTimeoutMs?: number | undefined;
+  /** Test seam: override compaction entry-id lookup timeout (default 2_000 ms). */
+  readonly compactionLookupTimeoutMs?: number | undefined;
 }
 
 interface PiImageAttachment {
@@ -299,6 +301,54 @@ export function piWorkerSource(
             Effect.forkScoped,
             Effect.asVoid,
           );
+        case 'LookupCompactionEntryId': {
+          const timeoutMs = options.compactionLookupTimeoutMs ?? 2_000;
+          return Effect.gen(function* () {
+            const rawRes = yield* rpc
+              .request('get_entries')
+              .pipe(Effect.timeoutOption(`${timeoutMs} millis`), Effect.result);
+            let entryId: string | null = null;
+            if (rawRes._tag === 'Success' && rawRes.success._tag === 'Some') {
+              const { entries } = parseGetEntriesResponse(rawRes.success.value);
+              const { firstKeptEntryId, tokensBefore, summary } = eff.match;
+              const matches = entries.filter((entry) => {
+                if (entry.type !== 'compaction' || !entry.id) return false;
+                if (firstKeptEntryId !== null && entry.firstKeptEntryId !== firstKeptEntryId) {
+                  return false;
+                }
+                if (tokensBefore !== null && entry.tokensBefore !== tokensBefore) return false;
+                if (summary !== null && entry.summary !== summary) return false;
+                return true;
+              });
+              if (matches.length === 1 && matches[0]?.id) {
+                entryId = matches[0].id;
+              } else {
+                yield* Effect.logWarning(
+                  'Pi compaction entry id lookup was not unique; using local id',
+                ).pipe(
+                  Effect.annotateLogs({
+                    harness: 'pi',
+                    candidateCount: matches.length,
+                  }),
+                );
+              }
+            } else {
+              yield* Effect.logWarning(
+                'Pi compaction entry id lookup failed or timed out; using local id',
+              ).pipe(
+                Effect.annotateLogs({
+                  harness: 'pi',
+                  timedOut: rawRes._tag === 'Success',
+                }),
+              );
+            }
+            Queue.offerUnsafe(actionQueue, {
+              _tag: 'CompactionEntryIdResolved',
+              lookupId: eff.lookupId,
+              entryId,
+            });
+          }).pipe(Effect.forkScoped, Effect.asVoid);
+        }
         case 'ResolveInterrupt':
           return Effect.sync(() => {
             Deferred.doneUnsafe(eff.reply, Exit.succeed(eff.decision));
@@ -569,7 +619,10 @@ export function piWorkerSource(
           const inputFiber = yield* Stream.runForEach(input, (cmd) =>
             Effect.gen(function* () {
               if (cmd.kind === 'compact') {
-                Queue.offerUnsafe(actionQueue, { _tag: 'ManualCompactionStarted' });
+                Queue.offerUnsafe(actionQueue, {
+                  _tag: 'ManualCompactionStarted',
+                  nowMs: Date.now(),
+                });
                 const payload =
                   cmd.instructions !== undefined && cmd.instructions.length > 0
                     ? { customInstructions: cmd.instructions }
@@ -577,7 +630,7 @@ export function piWorkerSource(
                 // Pi answers `compact` only after summarization finishes, so disable the 15s RPC timeout.
                 const compactRes = yield* rpc.request('compact', payload, null).pipe(
                   Effect.match({
-                    onSuccess: () => ({ ok: true as const }),
+                    onSuccess: (data) => ({ ok: true as const, data }),
                     onFailure: (fault) => ({ ok: false as const, fault }),
                   }),
                 );
@@ -588,7 +641,9 @@ export function piWorkerSource(
                 Queue.offerUnsafe(actionQueue, {
                   _tag: 'ManualCompactionFinished',
                   ok: compactRes.ok,
-                  ...(compactRes.ok ? {} : { errorMessage: compactRes.fault.reason }),
+                  ...(compactRes.ok
+                    ? { data: compactRes.data }
+                    : { errorMessage: compactRes.fault.reason }),
                   nowMs: Date.now(),
                 });
                 return;

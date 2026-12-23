@@ -15,6 +15,8 @@ import {
   extractToolResultDetail,
 } from '../../drivers/sdk/classifier.js';
 import type {
+  CompactionEntry,
+  CompactionTrigger,
   DriverCapabilities,
   LiveSdkEntry,
   LiveSdkSourceEvent,
@@ -92,6 +94,15 @@ export interface OpenCodeHydrationDiff {
   readonly rootExecuting: boolean;
 }
 
+export interface ActiveOpenCodeCompaction {
+  readonly lookupId: number;
+  readonly trigger: CompactionTrigger | null;
+  readonly startedAt: number;
+  readonly resolvedId: string | null;
+  readonly lookupPending: boolean;
+  readonly pendingEntry: CompactionEntry | null;
+}
+
 export interface OpenCodeTurnState {
   readonly rootSessionId: string | null;
   readonly rootExecuting: boolean;
@@ -131,6 +142,9 @@ export interface OpenCodeTurnState {
   readonly currentSettings: SessionSettings;
   readonly lastEmittedBgCount: number;
   readonly lastEmittedBgKey: string;
+  readonly activeCompaction: ActiveOpenCodeCompaction | null;
+  readonly nextCompactionLookupId: number;
+  readonly heldEvents: readonly LiveSdkSourceEvent[];
 }
 
 export type InterruptDecision = 'active_execution' | 'released_hold' | 'idle';
@@ -170,6 +184,12 @@ export type OpenCodeTurnAction =
       readonly text: string;
       readonly nowMs: number;
     }
+  | {
+      readonly _tag: 'AutoCompactionIdResolved';
+      readonly lookupId: number;
+      readonly compactionId: string | null;
+      readonly nowMs: number;
+    }
   | { readonly _tag: 'FallbackElapsed'; readonly fallbackId: number }
   | { readonly _tag: 'RewindStarted' }
   | {
@@ -201,6 +221,12 @@ export type OpenCodeTurnEffect =
       readonly _tag: 'ResolveSettings';
       readonly reply: Deferred.Deferred<SessionSettings>;
       readonly settings: SessionSettings;
+    }
+  | {
+      readonly _tag: 'LookupAutoCompactionId';
+      readonly rootSessionId: string;
+      readonly lookupId: number;
+      readonly startedAt: number;
     }
   | {
       readonly _tag: 'LogFallbackSettled';
@@ -266,6 +292,9 @@ export function createInitialOpenCodeTurnState(input: {
     currentSettings: input.settings,
     lastEmittedBgCount: 0,
     lastEmittedBgKey: '',
+    activeCompaction: null,
+    nextCompactionLookupId: 1,
+    heldEvents: [],
   };
 }
 
@@ -1411,25 +1440,152 @@ function stepSseEvent(
     }
 
     case 'session.compaction.started': {
-      events.push({ _tag: 'CompactionState', compacting: true, startedAt: nowMs });
-      return next;
+      next = flushPendingOpenCodeCompaction(next, events);
+      const rawReason = asNonEmptyString(data['reason']);
+      const trigger: CompactionTrigger | null =
+        rawReason === 'manual' || rawReason === 'auto' ? rawReason : null;
+      const inputId = asNonEmptyString(data['inputID']);
+      const startedAt = asNumber(event.created) ?? nowMs;
+      const lookupId = next.nextCompactionLookupId;
+      events.push({ _tag: 'CompactionState', compacting: true, startedAt });
+      const needsLookup = inputId === null && next.rootSessionId !== null;
+      if (needsLookup) {
+        effects.push({
+          _tag: 'LookupAutoCompactionId',
+          rootSessionId: next.rootSessionId!,
+          lookupId,
+          startedAt,
+        });
+      }
+      return {
+        ...next,
+        nextCompactionLookupId: lookupId + 1,
+        activeCompaction: {
+          lookupId,
+          trigger,
+          startedAt,
+          resolvedId: inputId,
+          lookupPending: needsLookup,
+          pendingEntry: null,
+        },
+      };
     }
 
     case 'session.compaction.ended': {
+      next = flushPendingOpenCodeCompaction(next, events);
       events.push({ _tag: 'CompactionState', compacting: false });
-      return emitRootEntryGuarded(
-        next,
-        {
-          _tag: 'status',
+      const rawReason = asNonEmptyString(data['reason']);
+      const trigger: CompactionTrigger | null =
+        rawReason === 'manual' || rawReason === 'auto'
+          ? rawReason
+          : (next.activeCompaction?.trigger ?? null);
+      const endedAt = asNumber(event.created) ?? nowMs;
+      const durationMs =
+        next.activeCompaction !== null
+          ? Math.max(0, endedAt - next.activeCompaction.startedAt)
+          : null;
+      const active = next.activeCompaction;
+      if (active !== null && active.resolvedId !== null) {
+        const entry: CompactionEntry = {
+          _tag: 'compaction',
           parentToolUseId: null,
-          text: 'Context compacted.',
-          createdAt: nowMs,
+          id: active.resolvedId,
+          trigger,
+          before: null,
+          after: null,
+          durationMs,
+          instructions: null,
+          completedAt: endedAt,
+        };
+        return emitRootEntryGuarded(
+          { ...next, activeCompaction: null },
+          entry,
+          events,
+          `compaction:${entry.id}`,
+        );
+      }
+      if (active !== null && active.lookupPending) {
+        const pendingEntry: CompactionEntry = {
+          _tag: 'compaction',
+          parentToolUseId: null,
+          id: `opencode-compact-local-${active.lookupId}`,
+          trigger,
+          before: null,
+          after: null,
+          durationMs,
+          instructions: null,
+          completedAt: endedAt,
+        };
+        return {
+          ...next,
+          activeCompaction: { ...active, pendingEntry },
+        };
+      }
+      // If the `started` lookup finished before the message was persisted (returning null),
+      // retry once at `ended` before falling back to a local id.
+      if (
+        active !== null &&
+        !active.lookupPending &&
+        active.resolvedId === null &&
+        next.rootSessionId !== null
+      ) {
+        const retryLookupId = next.nextCompactionLookupId;
+        const pendingEntry: CompactionEntry = {
+          _tag: 'compaction',
+          parentToolUseId: null,
+          id: `opencode-compact-local-${retryLookupId}`,
+          trigger,
+          before: null,
+          after: null,
+          durationMs,
+          instructions: null,
+          completedAt: endedAt,
+        };
+        effects.push({
+          _tag: 'LookupAutoCompactionId',
+          rootSessionId: next.rootSessionId,
+          lookupId: retryLookupId,
+          startedAt: active.startedAt,
+        });
+        return {
+          ...next,
+          nextCompactionLookupId: retryLookupId + 1,
+          activeCompaction: {
+            ...active,
+            lookupId: retryLookupId,
+            lookupPending: true,
+            pendingEntry,
+          },
+        };
+      }
+      // Fallback when `started` wasn't seen or rootSessionId is absent: emit with a local id.
+      const fallbackId = active?.lookupId ?? next.nextCompactionLookupId;
+      const entry: CompactionEntry = {
+        _tag: 'compaction',
+        parentToolUseId: null,
+        id: `opencode-compact-local-${fallbackId}`,
+        trigger,
+        before: null,
+        after: null,
+        durationMs,
+        instructions: null,
+        completedAt: endedAt,
+      };
+      return emitRootEntryGuarded(
+        {
+          ...next,
+          activeCompaction: null,
+          nextCompactionLookupId:
+            active === null ? next.nextCompactionLookupId + 1 : next.nextCompactionLookupId,
         },
+        entry,
         events,
+        `compaction:${entry.id}`,
       );
     }
 
     case 'session.compaction.failed': {
+      next = flushPendingOpenCodeCompaction(next, events);
       events.push({ _tag: 'CompactionState', compacting: false });
       const rawErr = isRecord(data['error']) ? data['error'] : null;
       const msg = asNonEmptyString(rawErr?.['message']) ?? 'Compaction failed.';
@@ -1440,7 +1596,7 @@ function stepSseEvent(
         text: msg,
         at: nowMs,
       });
-      return next;
+      return { ...next, activeCompaction: null, heldEvents: [] };
     }
 
     case 'session.retry.scheduled': {
@@ -1620,10 +1776,94 @@ function stepSseEvent(
   }
 }
 
+function flushPendingOpenCodeCompaction(
+  state: OpenCodeTurnState,
+  events: LiveSdkSourceEvent[],
+): OpenCodeTurnState {
+  if (state.activeCompaction !== null && state.activeCompaction.pendingEntry !== null) {
+    const prevEntry = state.activeCompaction.pendingEntry;
+    const prevHeld = state.heldEvents;
+    const next = emitRootEntryGuarded(
+      { ...state, activeCompaction: null, heldEvents: [] },
+      prevEntry,
+      events,
+      `compaction:${prevEntry.id}`,
+    );
+    events.push(...prevHeld);
+    return next;
+  }
+  if (state.heldEvents.length > 0) {
+    events.push(...state.heldEvents);
+    return { ...state, heldEvents: [] };
+  }
+  return state;
+}
+
 /** Pure state transition function for the single OpenCode reducer fiber. */
 export function stepOpenCodeTurn(
   state: OpenCodeTurnState,
   action: OpenCodeTurnAction,
+): OpenCodeTurnStepResult {
+  if (action._tag === 'AutoCompactionIdResolved') {
+    const active = state.activeCompaction;
+    if (active === null || active.lookupId !== action.lookupId) {
+      return { state, events: [], effects: [] };
+    }
+    if (active.pendingEntry === null) {
+      return {
+        state: {
+          ...state,
+          activeCompaction: {
+            ...active,
+            resolvedId: action.compactionId,
+            lookupPending: false,
+          },
+        },
+        events: [],
+        effects: [],
+      };
+    }
+    const finalEntry: CompactionEntry = {
+      ...active.pendingEntry,
+      id: action.compactionId ?? active.pendingEntry.id,
+    };
+    const events: LiveSdkSourceEvent[] = [];
+    const next = emitRootEntryGuarded(
+      { ...state, activeCompaction: null, heldEvents: [] },
+      finalEntry,
+      events,
+      `compaction:${finalEntry.id}`,
+    );
+    events.push(...state.heldEvents);
+    return { state: next, events, effects: [] };
+  }
+
+  const prevLookupId =
+    state.activeCompaction !== null && state.activeCompaction.pendingEntry !== null
+      ? state.activeCompaction.lookupId
+      : null;
+  const inner = stepOpenCodeTurnInner(state, action);
+  const nextHoldingSame =
+    prevLookupId !== null &&
+    inner.state.activeCompaction !== null &&
+    inner.state.activeCompaction.pendingEntry !== null &&
+    inner.state.activeCompaction.lookupId === prevLookupId;
+  if (nextHoldingSame && inner.events.length > 0) {
+    return {
+      state: {
+        ...inner.state,
+        heldEvents: [...inner.state.heldEvents, ...inner.events],
+      },
+      events: [],
+      effects: inner.effects,
+    };
+  }
+  return inner;
+}
+
+function stepOpenCodeTurnInner(
+  state: OpenCodeTurnState,
+  action: Exclude<OpenCodeTurnAction, { readonly _tag: 'AutoCompactionIdResolved' }>,
 ): OpenCodeTurnStepResult {
   const events: LiveSdkSourceEvent[] = [];
   const effects: OpenCodeTurnEffect[] = [];

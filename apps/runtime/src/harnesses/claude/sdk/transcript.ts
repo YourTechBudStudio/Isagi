@@ -11,6 +11,7 @@ import {
   classifyToolCall,
   extractToolResultDetail,
   oneThinkingPerStretch,
+  type CompactionEntry,
   type LiveSdkEntry,
   type SpawnRecord,
   type ToolCategory,
@@ -26,6 +27,12 @@ import {
   type UnknownRecord,
 } from './blocks.js';
 import { type RateLimit, turnOutcome } from './failure.js';
+import {
+  classifyClaudeSdkMessages,
+  extractClaudeSkillText,
+  isCompletedLocalCommandRow,
+  type ClaudeRowKind,
+} from './history-jsonl.js';
 import { makeClaudeTaskTracker, type ClaudeTaskTracker } from './tasks.js';
 
 type NonPromptEntry = Exclude<LiveSdkEntry, { readonly _tag: 'prompt' }>;
@@ -42,6 +49,8 @@ export interface ProjectionContext {
   readonly tasks?: ClaudeTaskTracker | undefined;
   readonly spawns?: SpawnRecord[] | undefined;
   readonly nowMs?: number | undefined;
+  readonly rowKinds?: ReadonlyMap<string, ClaudeRowKind> | undefined;
+  readonly compactionsByUuid?: ReadonlyMap<string, CompactionEntry> | undefined;
 }
 
 const assistantEntries = (
@@ -170,15 +179,28 @@ const storedUserEntries = (
 ): ReadonlyArray<LiveSdkEntry> => {
   const rawId =
     typeof message.uuid === 'string' && message.uuid.length > 0 ? message.uuid : undefined;
+  const rowKind =
+    parentToolUseId === null && rawId !== undefined ? ctx?.rowKinds?.get(rawId) : undefined;
+  if (
+    parentToolUseId === null &&
+    (rowKind === 'localCommand' ||
+      rowKind === 'bash' ||
+      rowKind === 'interrupt' ||
+      isCompletedLocalCommandRow(message))
+  ) {
+    return [];
+  }
   const createdAt = storedTimestampMs(message);
   if (typeof content === 'string') {
     const isMeta = isMetaUserMessage(message, content);
+    const text =
+      rowKind === 'skill' && !isMeta ? (extractClaudeSkillText(content) ?? content) : content;
     const id = parentToolUseId === null && !isMeta ? rawId : undefined;
     return [
       {
         _tag: 'prompt',
         parentToolUseId,
-        text: content,
+        text,
         isMeta,
         ...(id !== undefined ? { id } : {}),
         ...(createdAt !== undefined ? { createdAt } : {}),
@@ -186,13 +208,15 @@ const storedUserEntries = (
     ];
   }
   const blocks = blocksOf(content);
-  const text = blocks
+  const rawText = blocks
     .flatMap((block) => {
       const value = block['type'] === 'text' ? stringField(block, 'text') : undefined;
       return value === undefined ? [] : [value];
     })
     .join('\n\n');
-  const isMeta = text !== '' ? isMetaUserMessage(message, text) : false;
+  const isMeta = rawText !== '' ? isMetaUserMessage(message, rawText) : false;
+  const text =
+    rowKind === 'skill' && !isMeta ? (extractClaudeSkillText(rawText) ?? rawText) : rawText;
   const id = parentToolUseId === null && !isMeta ? rawId : undefined;
   const prompt: ReadonlyArray<LiveSdkEntry> =
     text !== ''
@@ -252,6 +276,16 @@ export const storedMessageEntries = (
   ctx?: ProjectionContext,
 ): ReadonlyArray<LiveSdkEntry> =>
   messages.flatMap((message) => {
+    const raw = message as unknown as UnknownRecord;
+    if (
+      parentToolUseId === null &&
+      raw['type'] === 'system' &&
+      raw['subtype'] === 'compact_boundary' &&
+      typeof message.uuid === 'string'
+    ) {
+      const compaction = ctx?.compactionsByUuid?.get(message.uuid);
+      return compaction ? [compaction] : [];
+    }
     if (!isRecord(message.message)) return [];
     const content = message.message['content'];
     switch (message.type) {
@@ -377,6 +411,10 @@ export const historyWithSpawns = (
     readonly agentId: string;
     readonly messages: ReadonlyArray<SessionMessage>;
   }>,
+  options?: {
+    readonly rowKinds?: ReadonlyMap<string, ClaudeRowKind> | undefined;
+    readonly compactionsByUuid?: ReadonlyMap<string, CompactionEntry> | undefined;
+  },
 ): {
   readonly history: ReadonlyArray<LiveSdkEntry>;
   readonly spawns: ReadonlyArray<SpawnRecord>;
@@ -442,7 +480,14 @@ export const historyWithSpawns = (
   const toolMeta = new Map<string, TrackedToolCallMeta>();
   const tasks = makeClaudeTaskTracker();
   const collectedSpawns: SpawnRecord[] = [];
-  const ctx: ProjectionContext = { toolMeta, spawns: collectedSpawns, tasks };
+  const rowKinds = options?.rowKinds ?? classifyClaudeSdkMessages(mainMessages);
+  const ctx: ProjectionContext = {
+    toolMeta,
+    spawns: collectedSpawns,
+    tasks,
+    rowKinds,
+    compactionsByUuid: options?.compactionsByUuid,
+  };
 
   const render = (
     messages: ReadonlyArray<SessionMessage>,

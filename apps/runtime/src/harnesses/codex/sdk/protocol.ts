@@ -96,6 +96,9 @@ export const Item = Schema.Struct({
   kind: maybe(Schema.String),
   agentThreadId: maybe(Schema.String),
   agentPath: maybe(Schema.String),
+  // contextCompaction
+  startedAtMs: maybe(Schema.Number),
+  completedAtMs: maybe(Schema.Number),
 });
 export type Item = typeof Item.Type;
 
@@ -417,13 +420,19 @@ export const ThreadReadResponse = Schema.Struct({
     cwd: Schema.String,
     model: maybe(Schema.String),
     reasoningEffort: maybe(Schema.String),
+    path: maybe(Schema.String),
   }),
 });
 
 /** `thread/turns/list` response: one page of turns, oldest first when asked `asc`. Items: `itemOf`. */
 export const TurnsPage = Schema.Struct({
   data: Schema.Array(
-    Schema.Struct({ id: maybe(Schema.String), items: Schema.Array(Schema.Unknown) }),
+    Schema.Struct({
+      id: maybe(Schema.String),
+      status: maybe(Schema.String),
+      durationMs: maybe(Schema.Number),
+      items: Schema.Array(Schema.Unknown),
+    }),
   ),
   nextCursor: maybe(Schema.String),
 });

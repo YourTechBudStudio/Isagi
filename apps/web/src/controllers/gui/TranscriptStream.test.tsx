@@ -76,7 +76,7 @@ describe('activeChecklist and main-thread transcript suppression', () => {
           { state: 'pending', title: 'Next' },
         ],
       },
-      { _tag: 'status', parentToolUseId: null, text: 'Context compacted.' },
+      { _tag: 'status', parentToolUseId: null, text: 'Retrying request.' },
     ]);
 
     assert.deepEqual(activeChecklist(state)?.steps, [
@@ -87,7 +87,7 @@ describe('activeChecklist and main-thread transcript suppression', () => {
     const items = transcriptItems(state);
     const statuses = items.filter((item) => item.kind === 'status');
     assert.equal(statuses.length, 1);
-    assert.equal(statuses[0]?.text, 'Context compacted.');
+    assert.equal(statuses[0]?.text, 'Retrying request.');
   });
 
   test('clears a completed activeChecklist when a newer user prompt has no task updates yet', () => {

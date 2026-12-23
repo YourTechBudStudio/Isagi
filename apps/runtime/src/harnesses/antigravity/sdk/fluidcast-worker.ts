@@ -45,6 +45,7 @@ import {
   type SpawnRecord,
   type Swarm,
 } from '../../drivers/sdk/index.js';
+import { readAgyTranscript } from '../transcript.js';
 import {
   defaultAcpLaunch,
   openAcpProcess,
@@ -88,6 +89,7 @@ import {
   type AgyBrainEvent,
   type AgySubagent,
 } from './brain-watch.js';
+import { alignAntigravityReplayWithSteps } from './compaction-align.js';
 import {
   childStepsToEntries,
   extractReplayTurnAnchors,
@@ -287,10 +289,29 @@ export const antigravityWorkerSource = (
           const backgroundTasks = yield* readBackgroundTaskRecords(options.sessionId!, {
             home: brainRoot,
           });
+          const rootSteps = yield* readAgyTranscript({
+            conversation: options.sessionId!,
+            home: brainRoot,
+            annotations: { harness: 'antigravity', phase: 'attach' },
+          });
+          const alignmentCheck =
+            rootSteps.length > 0 ? alignAntigravityReplayWithSteps(loaded.replay, rootSteps) : null;
+          if (alignmentCheck?.status === 'ambiguous') {
+            yield* Effect.logWarning(
+              'Antigravity replay could not be aligned with transcript.jsonl; falling back to unmodified replay',
+            ).pipe(
+              Effect.annotateLogs({
+                harness: 'antigravity',
+                sessionId: options.sessionId,
+                reason: alignmentCheck.reason,
+              }),
+            );
+          }
           const entries = replayToHistory({
             rootSessionId: options.sessionId!,
             updates: loaded.replay,
             subagents,
+            rootSteps,
             ...(swarmRead !== null ? { swarmMembers: swarmRead.membersWithSteps } : {}),
           });
           const subagentCursor = subagentStepCursor(subagents);
@@ -335,7 +356,7 @@ export const antigravityWorkerSource = (
           return {
             cwd,
             entries,
-            replayAnchors: extractReplayTurnAnchors(loaded.replay),
+            replayAnchors: extractReplayTurnAnchors(loaded.replay, rootSteps),
             spawns: replayToSpawns(loaded.replay, Date.now(), {
               rootSessionId: options.sessionId!,
               subagents,

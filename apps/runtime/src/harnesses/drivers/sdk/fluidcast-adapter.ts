@@ -87,6 +87,12 @@ export function projectEntryForFluidcast(entry: LiveSdkEntry): WorkerEntry {
         outcome: entry.outcome,
         ...(typeof entry.resetsAt === 'number' ? { resetsAt: entry.resetsAt } : {}),
       };
+    case 'compaction':
+      return {
+        _tag: 'status',
+        parentToolUseId: entry.parentToolUseId,
+        text: 'Conversation compacted.',
+      };
   }
 }
 

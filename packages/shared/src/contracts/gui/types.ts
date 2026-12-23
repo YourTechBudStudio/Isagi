@@ -171,6 +171,41 @@ export const checklistStepSchema = Schema.Struct({
   title: Schema.String,
 });
 
+export const contextGroupKindSchema = Schema.Literals([
+  'system',
+  'tools',
+  'memory',
+  'conversation',
+  'summary',
+  'fixed',
+  'other',
+]);
+
+export const contextGroupSchema = Schema.Struct({
+  kind: contextGroupKindSchema,
+  tokens: Schema.Number,
+});
+
+export const contextSizeSchema = Schema.Struct({
+  tokens: Schema.Number,
+  estimated: Schema.Boolean,
+  groups: Schema.NullOr(Schema.Array(contextGroupSchema)),
+});
+
+export const compactionTriggerSchema = Schema.Literals(['manual', 'auto']);
+
+export const compactionEntrySchema = Schema.Struct({
+  _tag: Schema.Literal('compaction'),
+  parentToolUseId: Schema.Null,
+  id: Schema.String,
+  trigger: Schema.NullOr(compactionTriggerSchema),
+  before: Schema.NullOr(contextSizeSchema),
+  after: Schema.NullOr(contextSizeSchema),
+  durationMs: Schema.NullOr(Schema.Number),
+  instructions: Schema.NullOr(Schema.String),
+  completedAt: Schema.NullOr(Schema.Number),
+});
+
 export const liveSdkEntrySchema = Schema.Union([
   Schema.Struct({
     _tag: Schema.Literal('prompt'),
@@ -240,6 +275,7 @@ export const liveSdkEntrySchema = Schema.Union([
     resetsAt: Schema.optional(Schema.NullOr(Schema.Number)),
     createdAt: Schema.optional(Schema.Number),
   }),
+  compactionEntrySchema,
 ]);
 
 export const spawnKindSchema = Schema.Literals(['subagent', 'workflow', 'shell']);
@@ -664,6 +700,10 @@ export const liveSdkEventSchema = Schema.Union([
     startedAt: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
+    _tag: Schema.Literal('CompactionUpdated'),
+    compaction: compactionEntrySchema,
+  }),
+  Schema.Struct({
     _tag: Schema.Literal('QueuedPromptsChanged'),
     queuedPrompts: Schema.Array(queuedPromptSchema),
   }),
@@ -930,6 +970,11 @@ export type ToolResultDetailWire = typeof toolResultDetailSchema.Type;
 export type LiveSdkTurnOutcomeWire = typeof liveSdkTurnOutcomeSchema.Type;
 export type ChecklistStepStateWire = typeof checklistStepStateSchema.Type;
 export type ChecklistStepWire = typeof checklistStepSchema.Type;
+export type ContextGroupKindWire = typeof contextGroupKindSchema.Type;
+export type ContextGroupWire = typeof contextGroupSchema.Type;
+export type ContextSizeWire = typeof contextSizeSchema.Type;
+export type CompactionTriggerWire = typeof compactionTriggerSchema.Type;
+export type CompactionEntryWire = typeof compactionEntrySchema.Type;
 export type LiveSdkEntryWire = typeof liveSdkEntrySchema.Type;
 export type SpawnKindWire = typeof spawnKindSchema.Type;
 export type SpawnStatusWire = typeof spawnStatusSchema.Type;

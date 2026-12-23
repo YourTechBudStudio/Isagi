@@ -54,7 +54,12 @@ import {
   parseClaudeApprovalModeId,
   type ClaudeApprovalModeId,
 } from './approval-modes.js';
-import { attachWith, projectClaudeSession, type SessionStore } from './attach.js';
+import {
+  attachWith,
+  projectClaudeSession,
+  readRawClaudeJsonl,
+  type SessionStore,
+} from './attach.js';
 import { ClaudeBackgroundWork, type ReadOutputTail } from './background-work.js';
 import {
   buildClaudeQuestionAllowResult,
@@ -71,6 +76,7 @@ import {
   rewritePermissionsToSessionOnly,
   runTracker,
 } from './connect.js';
+import { stitchClaudeSessionJsonl } from './history-jsonl.js';
 import {
   readClaudeNativeLastUsed,
   resolveClaudeStartupSettings,
@@ -1205,7 +1211,17 @@ export const claudeWorkerSource = (
                 diagnostic: error instanceof Error ? error.message : String(error),
               }),
           });
-          const cut = resolveClaudeRewindCut(allMessages, targetPromptId, activeResumeSessionAt);
+          const rawJsonl = yield* readRawClaudeJsonl(store, sessionId, attached.cwd, env);
+          const stitched =
+            rawJsonl !== null ? stitchClaudeSessionJsonl(rawJsonl, allMessages) : null;
+          const cut = resolveClaudeRewindCut(
+            allMessages,
+            targetPromptId,
+            activeResumeSessionAt,
+            stitched?.ok
+              ? { rowKinds: stitched.rowKinds, preBoundaryUuids: stitched.preBoundaryUuids }
+              : undefined,
+          );
           if (!cut.ok) {
             return yield* new RewindRefusedError({
               reason: 'invalid_target',
@@ -1258,7 +1274,17 @@ export const claudeWorkerSource = (
                 diagnostic: error instanceof Error ? error.message : String(error),
               }),
           });
-          const cut = resolveClaudeRewindCut(allMessages, targetPromptId, activeResumeSessionAt);
+          const rawJsonl = yield* readRawClaudeJsonl(store, sessionId, attached.cwd, env);
+          const stitched =
+            rawJsonl !== null ? stitchClaudeSessionJsonl(rawJsonl, allMessages) : null;
+          const cut = resolveClaudeRewindCut(
+            allMessages,
+            targetPromptId,
+            activeResumeSessionAt,
+            stitched?.ok
+              ? { rowKinds: stitched.rowKinds, preBoundaryUuids: stitched.preBoundaryUuids }
+              : undefined,
+          );
           if (!cut.ok) {
             return yield* new RewindRefusedError({
               reason: 'invalid_target',

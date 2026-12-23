@@ -282,7 +282,7 @@ test('CompactionState records working (ineligible turn) and status completion se
   const result = sdkObservations([
     event(1, { _tag: 'CompactionState', compacting: true }),
     event(2, { _tag: 'CompactionState', compacting: false }),
-    event(3, entry({ _tag: 'status', text: 'Context compacted.' })),
+    event(3, entry({ _tag: 'status', text: 'Conversation compacted.' })),
     event(4, settled),
   ]);
   assert.deepEqual(result.degraded, []);
@@ -297,7 +297,7 @@ test('standalone compaction span never opens a turn on Codex, Claude, or cancell
   const codex = sdkObservations([
     event(1, { _tag: 'CompactionState', compacting: true }),
     event(2, { _tag: 'CompactionState', compacting: false }),
-    event(3, entry({ _tag: 'status', text: 'Context compacted.' })),
+    event(3, entry({ _tag: 'status', text: 'Conversation compacted.' })),
     event(4, entry({ _tag: 'turnEnd', outcome: 'success' })),
     event(5, settled),
   ]);
@@ -312,7 +312,7 @@ test('standalone compaction span never opens a turn on Codex, Claude, or cancell
     event(1, { _tag: 'CompactionState', compacting: true }),
     event(2, consumed),
     event(3, { _tag: 'CompactionState', compacting: false }),
-    event(4, entry({ _tag: 'status', text: 'Context compacted.' })),
+    event(4, entry({ _tag: 'status', text: 'Conversation compacted.' })),
     event(5, entry({ _tag: 'turnEnd', outcome: 'success' })),
     event(6, settled),
   ]);
@@ -341,7 +341,7 @@ test('standalone compaction span never opens a turn on Codex, Claude, or cancell
     event(1, consumed),
     event(2, { _tag: 'CompactionState', compacting: true }),
     event(3, { _tag: 'CompactionState', compacting: false }),
-    event(4, entry({ _tag: 'status', text: 'Context compacted.' })),
+    event(4, entry({ _tag: 'status', text: 'Conversation compacted.' })),
     event(5, entry({ _tag: 'turnEnd', outcome: 'success' })),
     event(6, settled),
   ]);
