@@ -60,14 +60,17 @@ export function SpawnHeaderSubtitle({
 
 export function SpawnStopButton({
   stopping,
+  stoppingLabel,
   onStop,
 }: {
   readonly stopping: boolean;
+  /** Replaces "Stop" while stopping, for a stop slow enough to need saying. */
+  readonly stoppingLabel?: string | undefined;
   readonly onStop: () => void;
 }) {
   return (
     <button type="button" className="shell-btn danger" disabled={stopping} onClick={onStop}>
-      <Square size={10} /> {copy.stop}
+      <Square size={10} /> {stopping && stoppingLabel !== undefined ? stoppingLabel : copy.stop}
     </button>
   );
 }
@@ -87,11 +90,14 @@ export function SidebarTranscript({
   session,
   harness,
   harnessName,
+  wholeSeconds,
 }: {
   readonly items: readonly TranscriptItem[];
   readonly session: ChatSession;
   readonly harness: AgentHarness;
   readonly harnessName: string;
+  /** For a harness whose log records times only to the second. */
+  readonly wholeSeconds?: boolean | undefined;
 }) {
   return (
     <div className="side-thread">
@@ -103,6 +109,7 @@ export function SidebarTranscript({
           harness={harness}
           harnessName={harnessName}
           renderSpawn={undefined}
+          wholeSeconds={wholeSeconds}
         />
       ))}
     </div>

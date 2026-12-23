@@ -809,6 +809,18 @@ export function formatDuration(ms: number): string {
   return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
 }
 
+/**
+ * `42s`, `9m 04s`, for times recorded only to the second: tenths would claim precision they do not
+ * have. `null` below one second, where the duration is left out.
+ */
+export function formatWholeSeconds(ms: number): string | null {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 1) return null;
+  return seconds < 60
+    ? `${seconds}s`
+    : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+}
+
 export type StatusStepState = ChecklistStepStateWire;
 export type StatusStep = ChecklistStepWire;
 

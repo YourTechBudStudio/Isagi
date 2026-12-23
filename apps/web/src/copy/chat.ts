@@ -463,6 +463,13 @@ export const interactionShelfCopy = {
   approval: {
     head: (title: string) => `Needs approval · ${title}`,
     collapsed: 'Needs approval',
+    /** The same, asked by a swarm agent instead of the chat's own agent. */
+    agentHead: (agent: string, title: string) => `@${agent} needs approval · ${title}`,
+    agentCommand: (agent: string) => `@${agent} wants to run a command`,
+    agentEdit: (agent: string) => `@${agent} wants to edit a file`,
+    agentWrite: (agent: string) => `@${agent} wants to write a file`,
+    agentCollapsed: (agent: string) => `@${agent} needs approval`,
+    moreRequests: (count: number) => plural(count, 'more request'),
     /** What an edit or write preview leaves out past its limit. */
     moreChanged: (count: number) => `… ${plural(count, 'more changed line')}`,
     moreLines: (count: number) => `… ${plural(count, 'more line')}`,
@@ -637,6 +644,49 @@ export const activityCopy = {
     noAgents: 'No agents yet.',
     queued: 'queued',
   },
+} as const;
+
+/** The swarm's row, panel, agent log and Overview section. */
+export const swarmCopy = {
+  kind: 'Swarm',
+  untitled: 'Untitled swarm',
+  status: { live: 'live', idle: 'idle', finished: 'finished', stopped: 'stopped' },
+  state: { working: 'working', waiting: 'waiting', removed: 'removed' },
+  agentCount: (count: number) => plural(count, 'agent'),
+  /** `6 working · 6 waiting`, leaving out zeros. */
+  summary: (counts: {
+    readonly working: number;
+    readonly waiting: number;
+    readonly removed: number;
+  }) =>
+    [
+      counts.working > 0 ? `${counts.working} working` : null,
+      counts.waiting > 0 ? `${counts.waiting} waiting` : null,
+      counts.removed > 0 ? `${counts.removed} removed` : null,
+    ]
+      .filter((part) => part !== null)
+      .join(' · '),
+  open: 'Open the swarm',
+  openAgent: (name: string) => `Open @${name}'s log`,
+  showAgents: 'Show the agents',
+  hideAgents: 'Hide the agents',
+  /** The chat row's fold line; `rest` names anyone folded who is not a waiting agent. */
+  moreWaiting: (count: number) => `${count} more waiting`,
+  moreHelpers: (names: readonly string[]) => names.map((name) => `@${name}`).join(', '),
+  moreRemoved: (count: number) => `${count} removed`,
+  showLess: 'show only working agents',
+  agents: 'Agents',
+  messages: 'Messages',
+  resize: 'Resize agents and messages',
+  resizeTitle: 'Drag to resize. Double-click to reset.',
+  stopping: 'Stopping…',
+  noAgents: 'No agents yet.',
+  noMessages: 'Nothing on the board yet.',
+  showMessage: 'show all',
+  collapseMessage: 'show less',
+  back: '← Back to swarm',
+  agentKind: 'swarm agent',
+  working: 'Working…',
 } as const;
 
 export const chatCopy = {

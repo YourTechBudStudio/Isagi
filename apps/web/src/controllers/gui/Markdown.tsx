@@ -15,11 +15,14 @@ import { MermaidBlock } from './mermaid/MermaidBlock.js';
 export function Markdown({
   source,
   className = 'md',
+  mentions,
 }: {
   readonly source: string;
   readonly className?: string;
+  /** Agent names whose `@name` is highlighted; keep the array stable between renders. */
+  readonly mentions?: readonly string[] | undefined;
 }) {
-  const { html, diagrams } = useMemo(() => renderMarkdown(source), [source]);
+  const { html, diagrams } = useMemo(() => renderMarkdown(source, mentions), [source, mentions]);
   const rootRef = useRef<HTMLDivElement>(null);
   const [slots, setSlots] = useState<readonly HTMLElement[]>([]);
 

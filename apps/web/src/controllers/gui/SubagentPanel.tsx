@@ -11,6 +11,7 @@ import {
   threadItems,
   type TranscriptItem,
 } from '../../lib/chat/transcript.js';
+import { AgentThread } from './AgentThread.js';
 import {
   SidebarErrorBanner,
   SidebarHeader,
@@ -20,7 +21,6 @@ import {
 } from './sidebar-parts.js';
 import { spawnMetaLine, spawnStatusDotClass } from './spawn-presentation.js';
 import { useThreadActivity } from './thread-activity.js';
-import { ThinkingLine } from './TranscriptStream.js';
 import { useSpawnStopAction } from './useSpawnStopAction.js';
 
 const copy = activityCopy.sidebar;
@@ -112,35 +112,6 @@ export function SubagentPanel({
   );
 }
 
-const PROMPT_COLLAPSE_CHARS = 220;
-const PROMPT_COLLAPSE_LINES = 3;
-
-function SubagentPromptBand({ prompt }: { readonly prompt: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const collapsible =
-    prompt.length > PROMPT_COLLAPSE_CHARS || prompt.split('\n').length > PROMPT_COLLAPSE_LINES;
-  return (
-    <div className="user-band side-prompt">
-      <span className="chev">❯</span>
-      <div className="text">
-        <div className={collapsible && !expanded ? 'side-prompt-text clamped' : 'side-prompt-text'}>
-          {prompt}
-        </div>
-        {collapsible ? (
-          <button
-            type="button"
-            className="side-prompt-toggle"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            {expanded ? copy.collapsePrompt : copy.showFullPrompt}
-          </button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 function SubagentThread({
   spawn,
   chat,
@@ -172,14 +143,13 @@ function SubagentThread({
   const activity = threadActivity(session, parent, items, running, spawn.startedAt);
   const status = useThreadActivity(activity);
   return (
-    <>
-      {initialPrompt !== null ? <SubagentPromptBand prompt={initialPrompt} /> : null}
-      {items.length === 0 && initialPrompt === null && !running ? (
-        <div className="side-empty">{copy.emptyThread}</div>
-      ) : null}
-      {items.length > 0 ? render(items) : null}
-      <ThinkingLine visible={status.visible} since={status.since} label={status.label} />
-    </>
+    <AgentThread
+      prompt={initialPrompt}
+      items={items}
+      running={running}
+      status={status}
+      render={render}
+    />
   );
 }
 

@@ -6690,3 +6690,354 @@
     animation: none;
   }
 }
+
+/* ── Swarm: chat row, sidebar panel, agent log ─────────────────────────── */
+.gui-pane .md-mention {
+  color: var(--color-blue);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.gui-pane .g-dot.idle {
+  color: var(--color-idle);
+}
+
+.gui-pane .swarm-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  /* Hollow for an agent that is only asleep: `waiting` elsewhere means waiting on the user. */
+  box-shadow: inset 0 0 0 1.25px var(--color-idle);
+}
+.gui-pane .swarm-dot[data-state='working'] {
+  background: var(--color-working);
+  box-shadow: none;
+  animation: chat-breathe 1.8s var(--ease-expo) infinite;
+}
+
+.gui-pane .swarm-state {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .swarm-state[data-state='working'] {
+  color: var(--color-working);
+}
+.gui-pane .swarm-agent[data-state='removed'] > :not(.spawn-open) {
+  opacity: 0.55;
+}
+
+.gui-pane .swarm-caret {
+  flex: none;
+  opacity: 0.7;
+  transition: transform var(--duration-ui) var(--ease-expo);
+}
+.gui-pane [aria-expanded='true'] > .swarm-caret {
+  transform: rotate(90deg);
+}
+
+/* An agent's name wins over its job text, which takes the slack and is cut first. */
+.gui-pane .swarm-agent {
+  flex: none;
+  padding: 4px 8px;
+}
+.gui-pane .swarm-agent .spawn-title {
+  flex: none;
+  max-width: 60%;
+  font-size: 13px;
+}
+.gui-pane .swarm-agent .spawn-status {
+  flex: 1 1000 auto;
+  min-width: 0;
+  margin-left: 0;
+}
+
+.gui-pane .swarm-row {
+  align-items: start;
+}
+.gui-pane .swarm-row > .g-dot {
+  line-height: 36px;
+}
+.gui-pane .swarm-box {
+  min-width: 0;
+}
+.gui-pane .swarm-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gui-pane .swarm-top .spawn-btn {
+  flex: 1;
+  min-width: 0;
+}
+/* Unlike a spawn's status line, the counts are the point of the row, so the title gives way. */
+.gui-pane .swarm-top .spawn-status {
+  flex: none;
+}
+.gui-pane .swarm-fold {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--color-fg-subtle);
+  cursor: pointer;
+}
+.gui-pane .swarm-fold:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-tint) 7%, transparent);
+}
+.gui-pane .swarm-latest {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 11px 6px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13.5px;
+  color: var(--color-fg-muted);
+  cursor: pointer;
+  transition: background-color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .swarm-latest:hover {
+  background: color-mix(in srgb, var(--color-tint) 5%, transparent);
+}
+.gui-pane .swarm-latest strong {
+  flex: none;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.gui-pane .swarm-latest-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gui-pane .swarm-num {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .swarm-members {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: 14px;
+  padding-left: 6px;
+  border-left: 1px solid color-mix(in srgb, var(--color-line) 22%, transparent);
+}
+.gui-pane .swarm-more {
+  align-self: flex-start;
+  padding: 4px 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: left;
+  color: var(--color-fg-subtle);
+  cursor: pointer;
+  transition: color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane .swarm-members .swarm-more {
+  padding-inline: 9px;
+}
+.gui-pane .swarm-more:hover {
+  color: var(--color-fg);
+}
+.gui-pane[data-narrow='true'] .swarm-top .spawn-btn {
+  flex-wrap: wrap;
+}
+.gui-pane[data-narrow='true'] .swarm-top .spawn-title {
+  flex: 1 1 0;
+}
+.gui-pane[data-narrow='true'] .swarm-top .spawn-status {
+  order: 1;
+  flex: 1 0 100%;
+  margin-left: 0;
+}
+
+/* The log lies over the panel, which keeps its layout (and so its scroll) while hidden. */
+.gui-pane .swarm-side {
+  position: relative;
+}
+.gui-pane .swarm-layer {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.gui-pane .swarm-layer[data-covered='true'] {
+  /* Not `visibility`: the rows transition every property, so they could not take focus on return. */
+  opacity: 0;
+}
+.gui-pane .swarm-layer-log {
+  position: absolute;
+  inset: 0;
+  animation: chat-rise-in 240ms var(--ease-expo) both;
+}
+.gui-pane .swarm-side .side-head-sub,
+.gui-pane .swarm-side .shell-btn,
+.gui-pane .swarm-side .side-close {
+  flex: none;
+}
+.gui-pane .swarm-side .side-head-title {
+  min-width: 0;
+}
+.gui-pane .swarm-back {
+  flex: none;
+  padding: 7px 12px 0;
+}
+.gui-pane .swarm-error {
+  flex: none;
+  padding: 8px 12px;
+}
+.gui-pane .swarm-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.gui-pane .swarm-section {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 16px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--color-fg-muted);
+}
+.gui-pane button.swarm-section {
+  cursor: pointer;
+  transition: color var(--duration-micro) var(--ease-expo);
+}
+.gui-pane button.swarm-section:hover {
+  color: var(--color-fg);
+}
+.gui-pane button.swarm-section[aria-expanded='false'] {
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 24%, transparent);
+}
+.gui-pane .swarm-section .swarm-caret {
+  margin-left: auto;
+}
+.gui-pane .swarm-section-note {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .swarm-agents {
+  flex: none;
+  max-height: 38%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 8px 9px;
+}
+.gui-pane .swarm-agents .side-empty {
+  padding: 2px 8px;
+}
+.gui-pane .swarm-splitter {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  height: 11px;
+  margin: -5px 0;
+  cursor: row-resize;
+  touch-action: none;
+  outline: none;
+}
+.gui-pane .swarm-splitter::before {
+  content: '';
+  position: absolute;
+  inset: 5px 0 auto;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-line) 30%, transparent);
+  transition: background-color var(--duration-micro);
+}
+.gui-pane .swarm-splitter-grip {
+  position: absolute;
+  top: 4px;
+  left: calc(50% - 17px);
+  width: 34px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--color-line);
+  transition: background-color var(--duration-micro);
+}
+.gui-pane .swarm-splitter:is(:hover, :active, :focus-visible)::before,
+.gui-pane .swarm-splitter:is(:hover, :active, :focus-visible) .swarm-splitter-grip {
+  background: var(--color-blue);
+}
+.gui-pane .swarm-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: 0 16px 14px;
+}
+.gui-pane .swarm-messages:focus-visible {
+  outline: 2px solid var(--color-blue);
+  outline-offset: -2px;
+}
+.gui-pane .swarm-message {
+  padding: 11px 0;
+}
+.gui-pane .swarm-message + .swarm-message {
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 16%, transparent);
+}
+.gui-pane .swarm-message header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 3px;
+  font-size: 13px;
+}
+.gui-pane .swarm-message header :is(strong, button) {
+  min-width: 0;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.gui-pane .swarm-message header button {
+  cursor: pointer;
+}
+.gui-pane .swarm-message header button:hover {
+  color: var(--color-blue);
+}
+.gui-pane .swarm-message time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
+}
+.gui-pane .swarm-message-cut {
+  max-height: 132px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(black 60%, transparent);
+  mask-image: linear-gradient(black 60%, transparent);
+}
+.gui-pane .wait-more {
+  flex: none;
+  color: var(--color-fg-subtle);
+}
+@media (prefers-reduced-motion: reduce) {
+  .gui-pane .swarm-dot,
+  .gui-pane .swarm-layer-log {
+    animation: none !important;
+  }
+  .gui-pane .swarm-caret {
+    transition: none;
+  }
+}

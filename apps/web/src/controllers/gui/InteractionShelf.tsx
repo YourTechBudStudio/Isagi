@@ -48,6 +48,10 @@ import type { InteractionAnswer } from './useInteractionAnswer.js';
 
 export interface InteractionShelfProps {
   readonly interaction: PendingInteractionWire | null;
+  /** The swarm agent an approval comes from; absent for the chat's own agent. */
+  readonly agentName?: string | undefined;
+  /** Further requests queued behind this one. */
+  readonly moreRequests?: number | undefined;
   readonly capabilities: HarnessCapabilitiesWire;
   /** The pane root: shortcuts and focus moves stay inside it. */
   readonly paneRef: RefObject<HTMLElement | null>;
@@ -136,6 +140,8 @@ export function InteractionShelf(props: InteractionShelfProps) {
 
 function ShelfBody({
   interaction,
+  agentName,
+  moreRequests = 0,
   live,
   capabilities,
   paneRef,
@@ -252,6 +258,8 @@ function ShelfBody({
       {interaction.kind === 'approval' ? (
         <ApprovalBody
           interaction={interaction}
+          agentName={agentName}
+          moreRequests={moreRequests}
           collapsed={collapsed}
           pending={pending}
           onToggle={toggle}
@@ -291,12 +299,16 @@ function ShelfBody({
 
 function ApprovalBody({
   interaction,
+  agentName,
+  moreRequests,
   collapsed,
   pending,
   onToggle,
   onApprove,
 }: {
   readonly interaction: Extract<PendingInteractionWire, { kind: 'approval' }>;
+  readonly agentName: string | undefined;
+  readonly moreRequests: number;
   readonly collapsed: boolean;
   readonly pending: boolean;
   readonly onToggle: () => void;
@@ -311,14 +323,39 @@ function ApprovalBody({
     (preview !== null && preview.kind !== 'text'
       ? `${interaction.toolName} · ${preview.path}`
       : interaction.toolName);
+  const head =
+    agentName === undefined
+      ? copy.approval.head(interaction.title)
+      : interaction.command !== null
+        ? copy.approval.agentCommand(agentName)
+        : preview?.kind === 'diff'
+          ? copy.approval.agentEdit(agentName)
+          : preview?.kind === 'write'
+            ? copy.approval.agentWrite(agentName)
+            : copy.approval.agentHead(agentName, interaction.title);
   if (collapsed) {
-    return <CollapsedBar label={copy.approval.collapsed} detail={summary} onExpand={onToggle} />;
+    return (
+      <CollapsedBar
+        label={
+          agentName === undefined
+            ? copy.approval.collapsed
+            : copy.approval.agentCollapsed(agentName)
+        }
+        detail={
+          moreRequests > 0 ? `${summary} · ${copy.approval.moreRequests(moreRequests)}` : summary
+        }
+        onExpand={onToggle}
+      />
+    );
   }
   return (
     <>
       <div className="wait-head">
         <span className="wait-dot" />
-        <span>{copy.approval.head(interaction.title)}</span>
+        <span className={agentName === undefined ? undefined : 'wait-head-title'}>{head}</span>
+        {moreRequests > 0 ? (
+          <span className="wait-more">{copy.approval.moreRequests(moreRequests)}</span>
+        ) : null}
         <CollapseButton onClick={onToggle} />
       </div>
       {interaction.command !== null || interaction.cwd !== null || preview !== null ? (
