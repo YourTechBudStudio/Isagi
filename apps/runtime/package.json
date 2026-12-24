@@ -25,8 +25,8 @@
     "@effect/ai-openai": "catalog:",
     "@effect/ai-openai-compat": "catalog:",
     "@fastify/cors": "^11.2.0",
-    "@fastify/static": "^10.1.8",
-    "@fastify/websocket": "^11.2.0",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
     "@isagi/shared": "workspace:*",
     "@yourtechbudstudio/fluidcast-core": "catalog:",
     "@yourtechbudstudio/fluidcast-harness": "catalog:",
@@ -51,6 +51,6 @@
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5"
+    "vite": "^8.4.5"
   }
 }
