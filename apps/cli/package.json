@@ -33,7 +33,7 @@
     "typecheck:built": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@fastify/websocket": "^11.2.0",
+    "@fastify/websocket": "^11.3.8",
     "better-sqlite3": "^12.11.1",
     "node-pty": "1.2.0-beta.15"
   },
@@ -46,7 +46,7 @@
     "effect": "catalog:",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5"
+    "vite": "^8.4.5"
   },
   "engines": {
     "node": "^24 || ^26"

@@ -25,17 +25,17 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - '@yourtechbudstudio/fluidcast-*'
 # Security floors for transitive dependencies whose parents still pin vulnerable versions.
-# Each stays within its parent's major; drop an entry once `pnpm why` shows the parent has caught up.
+# Entries stay within their parent's major where possible; deliberate cross-major overrides are
+# noted below when no in-major fix exists. Drop an entry once `pnpm why` shows the parent has caught up.
 overrides:
-  # electron-builder, @electron/rebuild (node-gyp)
-  'tar@^7': ^7.5.22
-  # @electron/rebuild (node-gyp), electron (@electron/get)
-  'undici@^6': ^6.29.1
+  # Cross-major (no v7 fix for 23 advisories): electron-builder, @electron/rebuild; node-gyp@13 accompanies tar@8
+  'tar@^7': ^8.2.0
+  '@electron/rebuild>node-gyp': ^13.2.0
+  # electron (@electron/get)
   'undici@^7': ^7.30.1
   # minimatch via @electron/asar, @electron/universal, electron-builder
   'brace-expansion@^1': ^1.1.21
   'brace-expansion@^2': ^2.1.7
-  'brace-expansion@^5': ^5.0.12
   # electron-builder (electron-publish)
   'form-data@^4': ^4.0.6
   # ajv via fastify, @modelcontextprotocol/sdk, electron-builder
@@ -44,10 +44,29 @@ overrides:
   'js-yaml@^4': ^4.3.2
   # plist via electron-builder, @electron/osx-sign, @electron/universal
   '@xmldom/xmldom@~0.8': ~0.8.15
-  '@xmldom/xmldom@~0.9': ~0.9.12
   # got (cacheable-request) via electron-builder
   'http-cache-semantics@^4': ^4.3.0
   # postcss, @tailwindcss/node
   'source-map-js@^1': ^1.2.2
   # tsx, vite
   'esbuild@~0.28': ~0.28.2
+  # cross-env, electron-builder, @electron/rebuild
+  'cross-spawn@^7': ^7.1.2
+  # mermaid
+  'dompurify@^3': ^3.5.2
+  'es-toolkit@^1': ^1.54.0
+  # electron-builder, electron-updater, @electron/get, tiny-async-pool, fastify
+  'semver@>=5.0.0 <5.7.3': ^5.7.3
+  'semver@>=6.0.0 <6.3.2': ^6.3.2
+  'semver@>=7.0.0 <7.8.6': ^7.8.6
+  # @fastify/websocket
+  'ws@^8': ^8.23.4
+  # @modelcontextprotocol/sdk (via @anthropic-ai/claude-agent-sdk)
+  'body-parser@^2': ^2.4.0
+  'qs@^6': ^6.16.3
+  '@hono/node-server@^2': ^2.1.13
+  'hono@^4': ^4.13.28
+  # Cross-major (no v9/v10 fix): electron-builder (app-builder-lib, @electron/universal)
+  'minimatch@>=9.0.0 <11.0.8': ^11.0.22
+  # Cross-major (no 0.18 fix): drizzle-kit (@esbuild-kit/core-utils)
+  '@esbuild-kit/core-utils>esbuild': ^0.25.12
