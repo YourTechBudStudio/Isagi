@@ -38,6 +38,9 @@ export const WORKTREE_ID = 12;
 export const SURFACE_ID = 51;
 export const PANE_ID = 81;
 export const AGENT_SESSION_ID = 181;
+/** `?panes=2` adds a second, idle chat beside the scripted one. */
+const SECOND_PANE_ID = 82;
+const SECOND_SESSION_ID = 182;
 
 export interface RecordedRequest {
   readonly method: string;
@@ -76,6 +79,12 @@ export interface GuiChatControls {
     artifact: ArtifactDescriptorWire,
     content: string | null,
   ) => void;
+  /**
+   * What `POST .../gui/compact` does: `start` answers and begins compacting (the spec pushes how it
+   * ends), `queue` queues it behind the turn, `lost` accepts it as the stream drops so its events
+   * never arrive, a refusal reason refuses it.
+   */
+  readonly onCompact: (behavior: 'start' | 'queue' | 'lost' | (string & {})) => void;
   readonly requests: () => readonly RecordedRequest[];
   readonly unmatched: () => readonly string[];
 }
@@ -100,6 +109,8 @@ export function installFakeRuntime(): GuiChatControls {
   let openFailure: string | null = null;
   let messageFailure: string | null = null;
   let swarmStopsFail = false;
+  let compactBehavior = 'start';
+  const secondStreams = new Set<Stream>();
   let quotas: readonly HarnessQuotaSnapshot[] = quotaSnapshots();
   let quotaGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
   const holdQuotas = () => {
@@ -137,6 +148,9 @@ export function installFakeRuntime(): GuiChatControls {
     },
     failMessages: (code) => {
       messageFailure = code;
+    },
+    onCompact: (behavior) => {
+      compactBehavior = behavior;
     },
     failSwarmStops: (fail) => {
       swarmStopsFail = fail;
@@ -240,7 +254,9 @@ export function installFakeRuntime(): GuiChatControls {
       return success({ agentSessions: [], terminalSessions: [] });
     }
     if (method === 'GET' && path === `/surfaces/${SURFACE_ID}`) {
-      return success(surface(projection(harness, live ? 'live' : 'inactive')));
+      return success(
+        surface(projection(harness, live ? 'live' : 'inactive'), params.get('panes') === '2'),
+      );
     }
     if (method === 'PUT' && path === `/worktrees/${WORKTREE_ID}/environment-focus`) {
       return success({
@@ -320,6 +336,48 @@ export function installFakeRuntime(): GuiChatControls {
         });
       }
       return success({ id: message.id, acceptedAt: new Date(T0).toISOString() });
+    }
+    if (method === 'POST' && path === `${gui}/compact`) {
+      const { instructions = null } = body as { readonly instructions?: string };
+      const id = `compact-${requests.length}`;
+      const acceptedAt = new Date(T0).toISOString();
+      if (compactBehavior === 'queue') {
+        push({
+          _tag: 'QueuedPromptsChanged',
+          queuedPrompts: [
+            ...(snapshot.queuedPrompts ?? []),
+            {
+              id,
+              kind: 'compact',
+              prompt: '/compact',
+              modifiers: [],
+              attachments: [],
+              queuedAt: T0,
+            },
+          ],
+        });
+        return success({ id, acceptedAt, queued: true });
+      }
+      if (compactBehavior === 'lost') {
+        controls.dropStreams();
+        return success({ id, acceptedAt, queued: false });
+      }
+      if (compactBehavior !== 'start') {
+        return failure(409, 'gui_compact_refused', 'The fixture refused to compact.', {
+          reason: compactBehavior,
+        });
+      }
+      push({
+        _tag: 'CompactionState',
+        compacting: true,
+        startedAt: Date.now(),
+        trigger: 'manual',
+        instructions,
+      });
+      return success({ id, acceptedAt, queued: false });
+    }
+    if (method === 'GET' && path === `/agent-sessions/${SECOND_SESSION_ID}/gui/events`) {
+      return eventStream(baseSnapshot(harness), secondStreams, init?.signal);
     }
     if (method === 'POST' && path === `${gui}/interrupt`) {
       push({
@@ -453,6 +511,33 @@ function fold(snapshot: LiveSdkSnapshotWire, event: LiveSdkEventWire): LiveSdkSn
       return { ...snapshot, settings: event.settings };
     case 'Settled':
       return { ...snapshot, busy: false };
+    case 'CompactionState':
+      return {
+        ...snapshot,
+        busy: snapshot.busy || event.compacting,
+        compactingStartedAt: event.compacting ? (event.startedAt ?? T0) : null,
+        compactingTrigger: event.compacting ? (event.trigger ?? null) : null,
+        compactingInstructions: event.compacting ? (event.instructions ?? null) : null,
+      };
+    case 'CompactionUpdated':
+      return {
+        ...snapshot,
+        history: snapshot.history.map((entry) =>
+          entry._tag === 'compaction' && entry.id === event.compaction.id
+            ? event.compaction
+            : entry,
+        ),
+      };
+    case 'ContextUpdated':
+      return {
+        ...snapshot,
+        context: event.context,
+        sessionCostUsd: event.sessionCostUsd,
+        sessionTokens: event.sessionTokens ?? null,
+        cacheHitRate: event.cacheHitRate,
+      };
+    case 'QueuedPromptsChanged':
+      return { ...snapshot, queuedPrompts: event.queuedPrompts };
     case 'OpenedArtifactsChanged':
       return { ...snapshot, openedArtifacts: event.artifacts };
     default:
@@ -531,12 +616,28 @@ function projection(
   };
 }
 
-function surface(agentSession: AgentSessionMetadata): SurfaceDetail {
+const leaf = (nodeId: string, paneId: number) => ({
+  kind: 'leaf' as const,
+  nodeId,
+  paneId,
+  collapsed: false,
+});
+
+function surface(agentSession: AgentSessionMetadata, split: boolean): SurfaceDetail {
   return {
     id: SURFACE_ID,
     worktreeId: WORKTREE_ID,
     title: 'Chat',
-    layout: { kind: 'leaf', nodeId: 'only', paneId: PANE_ID, collapsed: false },
+    layout: split
+      ? {
+          kind: 'split',
+          nodeId: 'root',
+          axis: 'row',
+          sizing: 'manual',
+          children: [leaf('left', PANE_ID), leaf('right', SECOND_PANE_ID)],
+          weights: [50, 50],
+        }
+      : leaf('only', PANE_ID),
     activePaneId: PANE_ID,
     panes: [
       {
@@ -546,6 +647,20 @@ function surface(agentSession: AgentSessionMetadata): SurfaceDetail {
         sortOrder: 0,
         session: { kind: 'agent_session', agentSession },
       },
+      ...(split
+        ? [
+            {
+              id: SECOND_PANE_ID,
+              surfaceId: SURFACE_ID,
+              title: 'second · chat',
+              sortOrder: 1,
+              session: {
+                kind: 'agent_session' as const,
+                agentSession: { ...agentSession, id: SECOND_SESSION_ID, paneId: SECOND_PANE_ID },
+              },
+            },
+          ]
+        : []),
     ],
   };
 }
@@ -611,9 +726,9 @@ function success(data: unknown): Response {
   });
 }
 
-function failure(status: number, code: string, message: string): Response {
+function failure(status: number, code: string, message: string, data?: unknown): Response {
   return new Response(
-    JSON.stringify({ error: { code, status, message, requestId: 'req-gui-fixture' } }),
+    JSON.stringify({ error: { code, status, message, requestId: 'req-gui-fixture', data } }),
     { status, headers: { 'content-type': 'application/json' } },
   );
 }

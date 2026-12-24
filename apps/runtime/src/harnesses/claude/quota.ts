@@ -19,6 +19,11 @@ import type { HarnessQuotaSnapshot, QuotaBucket, QuotaGroup } from '@isagi/share
 
 import { resolveExecutableOnPath } from '../../platform/process/index.js';
 import { QuotaUnavailable } from '../contract.js';
+import {
+  clampQuotaPercent,
+  FIVE_HOUR_WINDOW_MINUTES,
+  WEEKLY_WINDOW_MINUTES,
+} from '../quota-window.js';
 import { spawnDetachedClaudeProcess } from './sdk/connect.js';
 import { claudeWorkerEnvironment } from './sdk/sdk.js';
 
@@ -35,10 +40,6 @@ export type ClaudeUsageQueryFunction = (params: {
 const noMessages: AsyncIterable<SDKUserMessage> = {
   [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }),
 };
-
-function clampPercent(value: number): number {
-  return Math.round(Math.max(0, Math.min(100, value)));
-}
 
 function formatPlanLabel(subscriptionType: string | null | undefined): string | null {
   if (!subscriptionType) return null;
@@ -83,16 +84,18 @@ export function normalizeClaudeUsageResponse(
       id: 'five_hour',
       label: '5-hour',
       window: '5h',
-      usedPercent: clampPercent(limits.five_hour.utilization),
+      windowMinutes: FIVE_HOUR_WINDOW_MINUTES,
+      usedPercent: clampQuotaPercent(limits.five_hour.utilization),
       resetsAt: limits.five_hour.resets_at ?? null,
     });
   }
   if (limits.seven_day && typeof limits.seven_day.utilization === 'number') {
     overallBuckets.push({
       id: 'seven_day',
-      label: '7-day',
-      window: '7d',
-      usedPercent: clampPercent(limits.seven_day.utilization),
+      label: 'Weekly',
+      window: 'weekly',
+      windowMinutes: WEEKLY_WINDOW_MINUTES,
+      usedPercent: clampQuotaPercent(limits.seven_day.utilization),
       resetsAt: limits.seven_day.resets_at ?? null,
     });
   }
@@ -109,9 +112,10 @@ export function normalizeClaudeUsageResponse(
       buckets: [
         {
           id: 'seven_day_opus',
-          label: '7-day',
-          window: '7d',
-          usedPercent: clampPercent(limits.seven_day_opus.utilization),
+          label: 'Weekly',
+          window: 'weekly',
+          windowMinutes: WEEKLY_WINDOW_MINUTES,
+          usedPercent: clampQuotaPercent(limits.seven_day_opus.utilization),
           resetsAt: limits.seven_day_opus.resets_at ?? null,
         },
       ],
@@ -125,9 +129,10 @@ export function normalizeClaudeUsageResponse(
       buckets: [
         {
           id: 'seven_day_sonnet',
-          label: '7-day',
-          window: '7d',
-          usedPercent: clampPercent(limits.seven_day_sonnet.utilization),
+          label: 'Weekly',
+          window: 'weekly',
+          windowMinutes: WEEKLY_WINDOW_MINUTES,
+          usedPercent: clampQuotaPercent(limits.seven_day_sonnet.utilization),
           resetsAt: limits.seven_day_sonnet.resets_at ?? null,
         },
       ],
@@ -144,9 +149,10 @@ export function normalizeClaudeUsageResponse(
         buckets: [
           {
             id: `seven_day_${slug}`,
-            label: '7-day',
-            window: '7d',
-            usedPercent: clampPercent(item.utilization),
+            label: 'Weekly',
+            window: 'weekly',
+            windowMinutes: WEEKLY_WINDOW_MINUTES,
+            usedPercent: clampQuotaPercent(item.utilization),
             resetsAt: item.resets_at ?? null,
           },
         ],

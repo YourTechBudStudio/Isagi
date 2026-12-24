@@ -438,7 +438,7 @@ export function ContextRing({ percent }: { readonly percent: number }) {
 
 function FootRow({ label, value }: { readonly label: ReactNode; readonly value: ReactNode }) {
   return (
-    <div className="usage-foot">
+    <div className="ctx-pop-foot">
       <span>{label}</span>
       <span>{value}</span>
     </div>
@@ -453,7 +453,16 @@ function ContextPill({
   onToggle,
 }: PickerBaseProps & Omit<PopoverProps, 'onClose'>) {
   const copy = composerControlsCopy.context;
-  const percent = context === null ? 0 : Math.round(context.percentage);
+  const percent =
+    context === null || context.percentage === null ? null : Math.round(context.percentage);
+  const subOnePercent =
+    percent === 0 && context !== null && context.usedTokens !== null && context.usedTokens > 0;
+  const percentLabel = percent === null ? '—' : subOnePercent ? '<1%' : `${percent}%`;
+  const ringPercent = percent === null ? 0 : subOnePercent ? 1 : percent;
+  const autoCompactPercent =
+    context !== null && context.autoCompactAtTokens !== null && context.maxTokens > 0
+      ? Math.round((context.autoCompactAtTokens / context.maxTokens) * 100)
+      : null;
   const session = [
     sessionCostUsd === null ? null : formatCost(sessionCostUsd),
     cacheHitRate === null ? null : copy.cached(cacheHitRate),
@@ -467,30 +476,30 @@ function ContextPill({
         title={copy.title}
         onClick={onToggle}
       >
-        <ContextRing percent={percent} />
-        <span>{context === null ? '—' : `${percent}%`}</span>
+        <ContextRing percent={ringPercent} />
+        <span>{percentLabel}</span>
       </button>
       {open ? (
         <div className="ctrl-pop right open" role="dialog" aria-label={copy.dialogLabel}>
           <div className="ctrl-pop-head">{copy.head}</div>
-          <div className="usage-card">
-            {context === null ? (
+          <div className="ctx-pop-card">
+            {context === null || context.usedTokens === null || percent === null ? (
               <FootRow label={copy.unknown} value="" />
             ) : (
               <>
-                <div className="usage-row">
-                  <div className="usage-lbl">
+                <div className="ctx-pop-row">
+                  <div className="ctx-pop-lbl">
                     <span>{copy.used}</span>
                     <strong>
                       {copy.usedValue(
-                        formatTokens(context.usedTokens),
+                        `${context.estimated ? '≈' : ''}${formatTokens(context.usedTokens)}`,
                         formatTokens(context.maxTokens),
-                        percent,
+                        percentLabel,
                       )}
                     </strong>
                   </div>
-                  <div className="usage-bar">
-                    <i style={{ width: `${Math.min(100, context.percentage)}%` }} />
+                  <div className="ctx-pop-bar">
+                    <i style={{ width: `${Math.min(100, context.percentage ?? 0)}%` }} />
                   </div>
                 </div>
                 <FootRow
@@ -504,10 +513,10 @@ function ContextPill({
                       : copy.output(formatTokens(context.outputTokens))
                   }
                 />
-                {context.autoCompactAtPercent !== null ? (
-                  <div className="usage-foot" style={{ borderTop: 0, paddingTop: 0 }}>
+                {autoCompactPercent !== null ? (
+                  <div className="ctx-pop-foot" style={{ borderTop: 0, paddingTop: 0 }}>
                     <span>{copy.autoCompact}</span>
-                    <span>{context.autoCompactAtPercent}%</span>
+                    <span>{autoCompactPercent}%</span>
                   </div>
                 ) : null}
               </>

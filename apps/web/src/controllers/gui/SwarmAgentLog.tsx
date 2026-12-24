@@ -1,5 +1,3 @@
-import type { AgentHarness } from '@isagi/shared/contracts';
-
 import { swarmCopy as copy } from '../../copy/index.js';
 import type { ChatSession } from '../../lib/chat/reducer.js';
 import type { TranscriptItem } from '../../lib/chat/transcript.js';
@@ -25,7 +23,6 @@ export function SwarmAgentLog({
   modelLabel,
   thread,
   session,
-  harness,
   harnessName,
   onBack,
   onClose,
@@ -34,7 +31,6 @@ export function SwarmAgentLog({
   readonly modelLabel: string | null;
   readonly thread: SwarmAgentThread;
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly onBack: () => void;
   readonly onClose: () => void;
@@ -77,7 +73,6 @@ export function SwarmAgentLog({
             <SidebarTranscript
               items={items}
               session={session}
-              harness={harness}
               harnessName={harnessName}
               wholeSeconds
             />

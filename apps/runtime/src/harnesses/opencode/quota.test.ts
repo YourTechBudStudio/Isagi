@@ -51,17 +51,18 @@ test('normalizeOpenCodeUsageLimits maps Go (5h/weekly/monthly) and positive budg
   assert.equal(snap.groups.length, 2);
   assert.equal(snap.groups[0]?.id, 'opencode_go');
   assert.deepEqual(
-    snap.groups[0]?.buckets.map((b) => [b.window, b.usedPercent]),
+    snap.groups[0]?.buckets.map((b) => [b.window, b.windowMinutes, b.usedPercent]),
     [
-      ['5h', 42],
-      ['weekly', 79],
-      ['monthly', 15],
+      ['5h', 300, 42.4],
+      ['weekly', 10_080, 78.6],
+      ['monthly', 31 * 1_440, 15],
     ],
   );
   assert.equal(snap.groups[1]?.id, 'opencode_budgets');
   assert.equal(snap.groups[1]?.buckets.length, 1);
   assert.equal(snap.groups[1]?.buckets[0]?.window, 'other');
-  assert.equal(snap.groups[1]?.buckets[0]?.usedPercent, 25);
+  assert.equal(snap.groups[1]?.buckets[0]?.windowMinutes, null);
+  assert.equal(snap.groups[1]?.buckets[0]?.usedPercent, 25.4);
 });
 
 test('normalizeOpenCodeUsageLimits returns unavailable for data: null or empty meters', () => {
@@ -75,8 +76,22 @@ test('normalizeOpenCodeUsageLimits returns unavailable for data: null or empty m
     NOW,
   );
   assert.equal(emptyMeters.status, 'unavailable');
-  assert.equal(emptyMeters.planLabel, 'Default');
+  assert.equal(emptyMeters.planLabel, null);
   assert.deepEqual(emptyMeters.groups, []);
+
+  // Workspace budgets without Go do not turn the workspace name into a plan label.
+  const workspaceOnly = normalizeOpenCodeUsageLimits(
+    {
+      data: {
+        workspace: { id: 'wrk_1', name: 'Default' },
+        budgets: [{ id: 'rule_1', limit: 100, spent: 0, coverage: 'all', models: [], vendors: [] }],
+      },
+    },
+    NOW,
+  );
+  assert.equal(workspaceOnly.status, 'ok');
+  assert.equal(workspaceOnly.planLabel, null);
+  assert.equal(workspaceOnly.groups[0]?.buckets[0]?.label, 'Workspace budget');
 });
 
 test('readOpenCodeQuotaWith handles executable_not_found, parse_failed, and probe_failed', async () => {

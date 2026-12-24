@@ -4,7 +4,10 @@
 import {
   boundTail,
   buildBackgroundBreakdown,
+  COMPACTION_NOTICE_CODES,
   maxSpawnOutputBytes,
+  type CompactionEntry,
+  type ContextGroup,
   type LiveSdkEntry,
   type LiveSdkEvent,
   type SpawnRecord,
@@ -61,11 +64,17 @@ export interface TurnState {
   readonly lastEmittedBgShellCount: number;
   readonly consumed: ReadonlySet<string>;
   readonly resetsAt: number | undefined;
+  readonly compacting: boolean;
+  readonly allowBaselineCapture: boolean;
+  readonly firstRealInputTokens: number | null;
+  readonly lastEstimatedAfter: number | null;
+  readonly pendingCompactionEstimate: CompactionEntry | null;
 }
 
 export const initialTurnState = (
   mainThreadId: string,
   hydration?: CodexSubagentHydration,
+  options?: { readonly isNewThread?: boolean },
 ): TurnState => ({
   mainThreadId,
   activeTurnId: null,
@@ -92,7 +101,29 @@ export const initialTurnState = (
   lastEmittedBgShellCount: 0,
   consumed: new Set(),
   resetsAt: undefined,
+  compacting: false,
+  allowBaselineCapture: options?.isNewThread ?? true,
+  firstRealInputTokens: null,
+  lastEstimatedAfter: null,
+  pendingCompactionEstimate: null,
 });
+
+function codexContextGroups(
+  usedTokens: number,
+  firstRealInputTokens: number | null,
+): { readonly items: readonly ContextGroup[]; readonly estimated: true } | null {
+  if (usedTokens <= 0 || firstRealInputTokens === null || firstRealInputTokens <= 0) return null;
+  if (usedTokens <= firstRealInputTokens) {
+    return { items: [{ kind: 'fixed', tokens: usedTokens }], estimated: true };
+  }
+  return {
+    items: [
+      { kind: 'fixed', tokens: firstRealInputTokens },
+      { kind: 'conversation', tokens: usedTokens - firstRealInputTokens },
+    ],
+    estimated: true,
+  };
+}
 
 export type TrackerOutput =
   | LiveSdkEvent
@@ -350,14 +381,42 @@ const onItem = (
   if (!isToolItem(item)) {
     if (item.type === 'contextCompaction' && parent === null) {
       if (!completed) {
-        return [next, [{ _tag: 'CompactionState', compacting: true }]];
+        return [
+          { ...next, compacting: true, lastEstimatedAfter: null },
+          [{ _tag: 'CompactionState', compacting: true }],
+        ];
       }
+      const entries = completedEntries(item, parent, false);
+      const estimatedAfter = next.lastEstimatedAfter;
+      let pendingCompactionEstimate = next.pendingCompactionEstimate;
+      const enrichedEntries = entries.map((e): LiveSdkEntry => {
+        if (e._tag !== 'compaction') return e;
+        const afterGroups =
+          estimatedAfter !== null
+            ? codexContextGroups(estimatedAfter, next.firstRealInputTokens)
+            : null;
+        const withAfter: CompactionEntry =
+          estimatedAfter !== null
+            ? {
+                ...e,
+                after: {
+                  tokens: estimatedAfter,
+                  estimated: true,
+                  groups: afterGroups !== null ? [...afterGroups.items] : null,
+                },
+              }
+            : e;
+        pendingCompactionEstimate = withAfter;
+        return withAfter;
+      });
       return [
-        next,
-        [
-          { _tag: 'CompactionState', compacting: false },
-          ...completedEntries(item, parent, false).map(entry),
-        ],
+        {
+          ...next,
+          compacting: false,
+          lastEstimatedAfter: null,
+          pendingCompactionEstimate,
+        },
+        [{ _tag: 'CompactionState', compacting: false }, ...enrichedEntries.map(entry)],
       ];
     }
     if (item.type === 'agentMessage') {
@@ -598,10 +657,38 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
           ? promoteOpenCommands(state, (cmd) => cmd.threadId === frame.threadId)
           : [dropOpenCommandsForThread(state, frame.threadId), [] as ReadonlyArray<TrackerOutput>];
       if (main) {
+        const compactionCloseOutputs: TrackerOutput[] = [];
+        if (afterCmds.compacting) {
+          compactionCloseOutputs.push({ _tag: 'CompactionState', compacting: false });
+          if (frame.status === 'interrupted') {
+            compactionCloseOutputs.push({
+              _tag: 'Notice',
+              tone: 'info',
+              code: COMPACTION_NOTICE_CODES.interrupted,
+              text: '',
+              at: Date.now(),
+            });
+          } else if (frame.status === 'failed') {
+            compactionCloseOutputs.push({
+              _tag: 'Notice',
+              tone: 'warn',
+              code: COMPACTION_NOTICE_CODES.failed,
+              text: '',
+              at: Date.now(),
+            });
+          }
+        }
         return [
-          { ...afterCmds, turnCompleted: true, activeTurnId: null },
+          {
+            ...afterCmds,
+            turnCompleted: true,
+            activeTurnId: null,
+            compacting: false,
+            lastEstimatedAfter: null,
+          },
           [
             ...promoOutputs,
+            ...compactionCloseOutputs,
             entry(turnEnd(frame.status, frame.errorInfo, afterCmds.resetsAt)),
             { _tag: 'MainTurnCompleted' },
           ],
@@ -675,31 +762,72 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
       }
       return [state, outputs];
     }
-    case 'TokenUsageUpdated':
-      return main
-        ? [
-            state,
-            [
-              {
-                _tag: 'ContextUpdated',
-                context: {
-                  usedTokens: frame.usedTokens,
-                  maxTokens: frame.maxTokens,
-                  percentage:
-                    frame.maxTokens > 0
-                      ? Math.min(100, Math.round((frame.usedTokens / frame.maxTokens) * 100))
-                      : 0,
-                  autoCompactAtPercent: null,
-                  inputTokens: frame.inputTokens,
-                  cachedTokens: frame.cachedTokens,
-                  outputTokens: frame.outputTokens,
-                },
-                sessionCostUsd: null,
-                cacheHitRate: frame.cacheHitRate,
-              },
-            ],
-          ]
-        : [state, []];
+    case 'TokenUsageUpdated': {
+      if (!main) return [state, []];
+      const isEstimate =
+        frame.usedTokens > 0 && (frame.inputTokens ?? 0) === 0 && (frame.outputTokens ?? 0) === 0;
+      const usedTokens = frame.usedTokens > 0 ? frame.usedTokens : null;
+      const inputTokens =
+        frame.inputTokens !== null && frame.inputTokens > 0 ? frame.inputTokens : null;
+      const nextFirstRealInput =
+        state.allowBaselineCapture &&
+        !isEstimate &&
+        inputTokens !== null &&
+        state.firstRealInputTokens === null
+          ? inputTokens
+          : state.firstRealInputTokens;
+      const groups =
+        usedTokens !== null ? codexContextGroups(usedTokens, nextFirstRealInput) : null;
+      const outputs: TrackerOutput[] = [
+        {
+          _tag: 'ContextUpdated',
+          context: {
+            usedTokens,
+            estimated: isEstimate,
+            maxTokens: frame.maxTokens,
+            percentage:
+              usedTokens !== null && frame.maxTokens > 0
+                ? Math.min(100, Math.round((usedTokens / frame.maxTokens) * 1000) / 10)
+                : null,
+            groups,
+            autoCompactAtTokens: null,
+            mayCompactSooner: false,
+            inputTokens: isEstimate ? null : frame.inputTokens,
+            cachedTokens: isEstimate ? null : frame.cachedTokens,
+            outputTokens: isEstimate ? null : frame.outputTokens,
+          },
+          sessionCostUsd: null,
+          cacheHitRate: isEstimate ? null : frame.cacheHitRate,
+        },
+      ];
+      let nextPendingEstimate = state.pendingCompactionEstimate;
+      if (!isEstimate && usedTokens !== null && nextPendingEstimate !== null) {
+        outputs.push({
+          _tag: 'CompactionUpdated',
+          compaction: {
+            ...nextPendingEstimate,
+            after: {
+              tokens: usedTokens,
+              estimated: false,
+              groups: groups !== null ? [...groups.items] : null,
+            },
+          },
+        });
+        nextPendingEstimate = null;
+      }
+      return [
+        {
+          ...state,
+          firstRealInputTokens: nextFirstRealInput,
+          lastEstimatedAfter:
+            isEstimate && state.compacting && usedTokens !== null
+              ? usedTokens
+              : state.lastEstimatedAfter,
+          pendingCompactionEstimate: nextPendingEstimate,
+        },
+        outputs,
+      ];
+    }
     case 'ServerRequestResolved':
       return [state, []];
     case 'PlanUpdated':

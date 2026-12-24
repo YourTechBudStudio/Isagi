@@ -5,14 +5,16 @@
 import type { Skill } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 
 import type {
+  ContextGroup,
   DriverCapabilities,
   ModelCapability,
   SdkSessionContext,
   SessionContextUsage,
   SessionSettings,
+  SessionTokens,
 } from '../../drivers/sdk/contract.js';
 import type { LastUsedSettings } from '../../drivers/sdk/last-used-settings.js';
-import { normalizeSkills } from '../../drivers/sdk/shared.js';
+import { normalizeSkills, scaleContextGroups } from '../../drivers/sdk/shared.js';
 import { asFiniteNumber, asNonEmptyString as asString, asRecord } from './json.js';
 
 export const PI_PROTOCOL_LABEL = 'Pi RPC';
@@ -366,41 +368,160 @@ function computeCacheHitRate(cacheRead: number, input: number): number | null {
 export interface PiContextUpdatePayload {
   readonly context: SessionContextUsage;
   readonly sessionCostUsd: number | null;
+  readonly sessionTokens: SessionTokens | null;
   readonly cacheHitRate: number | null;
+}
+
+export interface PiMessagesEstimate {
+  readonly totalTokens: number;
+  readonly systemTokens: number;
+  readonly toolsTokens: number;
+  readonly memoryTokens: number;
+}
+
+function estimateCharsTokens(value: unknown): number {
+  if (typeof value === 'string') return Math.ceil(value.length / 4);
+  if (value === null || value === undefined) return 0;
+  try {
+    return Math.ceil(JSON.stringify(value).length / 4);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Estimates total tokens and leading-system-message breakdown (`system`, `tools`, `memory`) from
+ * Pi's `get_messages` RPC response (`chars / 4`). Returns `null` when no messages are present.
+ */
+export function estimatePiMessagesContext(raw: unknown): PiMessagesEstimate | null {
+  const rec = asRecord(raw);
+  const messages = Array.isArray(raw)
+    ? raw
+    : Array.isArray(rec?.messages)
+      ? rec.messages
+      : Array.isArray(rec?.data)
+        ? rec.data
+        : null;
+  if (!messages || messages.length === 0) return null;
+
+  let totalTokens = 0;
+  let systemTokens = 0;
+  let toolsTokens = 0;
+  let memoryTokens = 0;
+
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = asRecord(messages[i]);
+    if (!msg) continue;
+    if (i === 0 && msg.role === 'system') {
+      const sections = asRecord(msg.sections);
+      if (sections) {
+        for (const [key, val] of Object.entries(sections)) {
+          const tokens = estimateCharsTokens(val);
+          if (key === 'project_context') memoryTokens += tokens;
+          else systemTokens += tokens;
+        }
+      } else if (typeof msg.content === 'string' && msg.content.length > 0) {
+        systemTokens += estimateCharsTokens(msg.content);
+      }
+      if (Array.isArray(msg.toolsAdded) && msg.toolsAdded.length > 0) {
+        toolsTokens += estimateCharsTokens(msg.toolsAdded);
+      }
+      totalTokens += systemTokens + toolsTokens + memoryTokens;
+    } else {
+      totalTokens += estimateCharsTokens(msg.content ?? msg);
+    }
+  }
+
+  return totalTokens > 0 ? { totalTokens, systemTokens, toolsTokens, memoryTokens } : null;
+}
+
+function buildPiContextGroups(
+  usedTokens: number,
+  estimate: PiMessagesEstimate | null | undefined,
+): SessionContextUsage['groups'] {
+  if (usedTokens <= 0 || !estimate) return null;
+  const fixedSum = estimate.systemTokens + estimate.toolsTokens + estimate.memoryTokens;
+  if (fixedSum <= 0) return null;
+  const rawGroups: ContextGroup[] = [];
+  if (estimate.systemTokens > 0) rawGroups.push({ kind: 'system', tokens: estimate.systemTokens });
+  if (estimate.toolsTokens > 0) rawGroups.push({ kind: 'tools', tokens: estimate.toolsTokens });
+  if (estimate.memoryTokens > 0) rawGroups.push({ kind: 'memory', tokens: estimate.memoryTokens });
+  const conversationRemainder = Math.max(0, usedTokens - fixedSum);
+  if (conversationRemainder > 0) {
+    rawGroups.push({ kind: 'conversation', tokens: conversationRemainder });
+  }
+  const scaled = scaleContextGroups(rawGroups, usedTokens);
+  return scaled !== null ? { items: [...scaled], estimated: true } : null;
 }
 
 /**
  * Projects `get_session_stats` into `SessionContextUsage` plus cost/cache-hit-rate metadata.
- * Handles post-compaction `contextUsage.tokens === null` as `usedTokens: 0, percentage: 0`.
+ * A `null` post-compaction reading never becomes 0: uses `fallbackEstimatedTokens` (e.g.
+ * `estimatedTokensAfter` or chars/4 over `get_messages`) marked estimated, else `null`.
  */
 export function contextFromPiSessionStats(
   stats: PiSessionStats,
   activeModelContextWindow: number,
+  options?: {
+    readonly fallbackEstimatedTokens?: number | null | undefined;
+    readonly messagesEstimate?: PiMessagesEstimate | null | undefined;
+  },
 ): PiContextUpdatePayload | null {
   const maxTokens = stats.contextUsage?.contextWindow || activeModelContextWindow;
   if (maxTokens <= 0 && stats.contextUsage === null) return null;
 
-  const isNullPostCompaction = stats.contextUsage !== null && stats.contextUsage.tokens === null;
-  const usedTokens = isNullPostCompaction ? 0 : (stats.contextUsage?.tokens ?? 0);
-  const percentage = isNullPostCompaction
-    ? 0
-    : stats.contextUsage?.percent !== null && stats.contextUsage?.percent !== undefined
-      ? clampRound1(stats.contextUsage.percent)
-      : maxTokens > 0
-        ? clampRound1((usedTokens / maxTokens) * 100)
-        : 0;
+  const rawTokens = stats.contextUsage?.tokens ?? null;
+  const isNullPostCompaction = stats.contextUsage !== null && rawTokens === null;
+  let usedTokens: number | null = null;
+  let estimated = false;
+
+  if (rawTokens !== null && rawTokens > 0) {
+    usedTokens = rawTokens;
+    estimated = false;
+  } else if (isNullPostCompaction) {
+    const fallback =
+      options?.fallbackEstimatedTokens && options.fallbackEstimatedTokens > 0
+        ? Math.round(options.fallbackEstimatedTokens)
+        : options?.messagesEstimate && options.messagesEstimate.totalTokens > 0
+          ? Math.round(options.messagesEstimate.totalTokens)
+          : null;
+    if (fallback !== null) {
+      usedTokens = fallback;
+      estimated = true;
+    }
+  }
+
+  const percentage =
+    usedTokens === null
+      ? null
+      : !estimated &&
+          stats.contextUsage?.percent !== null &&
+          stats.contextUsage?.percent !== undefined
+        ? clampRound1(stats.contextUsage.percent)
+        : maxTokens > 0
+          ? clampRound1((usedTokens / maxTokens) * 100)
+          : null;
 
   return {
     context: {
       usedTokens,
+      estimated,
       maxTokens,
       percentage,
-      autoCompactAtPercent: null,
+      groups:
+        usedTokens !== null ? buildPiContextGroups(usedTokens, options?.messagesEstimate) : null,
+      autoCompactAtTokens: null,
+      mayCompactSooner: false,
       inputTokens: stats.tokens.input,
       outputTokens: stats.tokens.output,
       cachedTokens: stats.tokens.cacheRead,
     },
     sessionCostUsd: stats.cost,
+    sessionTokens: {
+      input: stats.tokens.input + stats.tokens.cacheWrite,
+      cached: stats.tokens.cacheRead,
+      output: stats.tokens.output,
+    },
     cacheHitRate: computeCacheHitRate(stats.tokens.cacheRead, stats.tokens.input),
   };
 }
@@ -415,23 +536,29 @@ export function contextFromPiUsage(input: {
   };
   readonly maxTokens: number;
   readonly sessionCostUsd: number | null;
+  /** The last session total: one message's usage never replaces it. */
+  readonly sessionTokens: SessionTokens | null;
   readonly cacheHitRate: number | null;
 }): PiContextUpdatePayload | null {
   const usedTokens = input.usage.input + input.usage.cacheRead;
   if (usedTokens <= 0) return null;
   const maxTokens = input.maxTokens;
-  const percentage = maxTokens > 0 ? clampRound1((usedTokens / maxTokens) * 100) : 0;
+  const percentage = maxTokens > 0 ? clampRound1((usedTokens / maxTokens) * 100) : null;
   return {
     context: {
       usedTokens,
+      estimated: false,
       maxTokens,
       percentage,
-      autoCompactAtPercent: null,
+      groups: null,
+      autoCompactAtTokens: null,
+      mayCompactSooner: false,
       inputTokens: input.usage.input,
       outputTokens: input.usage.output,
       cachedTokens: input.usage.cacheRead,
     },
     sessionCostUsd: input.sessionCostUsd,
+    sessionTokens: input.sessionTokens,
     cacheHitRate:
       input.cacheHitRate ?? computeCacheHitRate(input.usage.cacheRead, input.usage.input),
   };

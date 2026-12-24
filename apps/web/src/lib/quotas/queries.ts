@@ -1,22 +1,21 @@
 /**
- * Account quotas for the Global Status Bar, the Account Quotas popover and the Chat UI's `/usage`
- * card. The runtime's `QuotaService` owns the reads (zero-token probes per harness, a 5-minute poll,
+ * Account quotas for the Global Status Bar, its popover and the Chat UI's `/usage` panel. The runtime's `QuotaService` owns the reads (zero-token probes per harness, a 5-minute poll,
  * stale retention); this module only reads them, asks for a refresh, and derives what a pill shows.
  */
 import { useAtomValue } from '@effect/atom-react';
 import { Duration, Effect } from 'effect';
 import { Atom, Reactivity } from 'effect/reactivity';
 
-import type {
-  AgentHarness,
-  HarnessQuotaSnapshot,
-  QuotaBucket,
-  QuotaGroup,
-} from '@isagi/shared/contracts';
+import type { AgentHarness, HarnessQuotaSnapshot, QuotaGroup } from '@isagi/shared/contracts';
 
+import { formatQuotaAge, quotasCopy } from '../../copy/quotas.js';
 import { RuntimeApi } from '../runtime/client.js';
 import { keys } from '../state/keys.js';
 import { query } from '../state/policy.js';
+import { evaluateQuotaPace, QUOTA_TONE_RANK, type QuotaTone } from './pace.js';
+import { pillWindows, quotaWindowView, type QuotaWindowView } from './window-view.js';
+
+export type { QuotaTone };
 
 /**
  * The last quota read per harness. A plain read that never probes; the runtime pushes
@@ -63,53 +62,76 @@ export const refreshQuotas = (harness: AgentHarness) =>
     Effect.ensuring(markRefreshing([harness], false)),
   );
 
-/** The tone of a used percentage: blue below 60%, amber from 60%, red from 85%. */
-export type QuotaTone = 'normal' | 'caution' | 'danger';
-
-export function quotaTone(usedPercent: number): QuotaTone {
-  return usedPercent >= 85 ? 'danger' : usedPercent >= 60 ? 'caution' : 'normal';
+function evaluateGroupHeat(
+  group: QuotaGroup,
+  fetchedAt: string,
+  now: number,
+): { readonly tone: QuotaTone; readonly peak: number } {
+  let tone: QuotaTone = 'normal';
+  let peak = 0;
+  for (const bucket of group.buckets) {
+    const pace = evaluateQuotaPace(bucket, fetchedAt, now);
+    if (QUOTA_TONE_RANK[pace.tone] > QUOTA_TONE_RANK[tone]) {
+      tone = pace.tone;
+    }
+    if (bucket.usedPercent > peak) {
+      peak = bucket.usedPercent;
+    }
+  }
+  return { tone, peak };
 }
 
-const peakOf = (group: QuotaGroup): number =>
-  group.buckets.reduce((peak, bucket) => Math.max(peak, bucket.usedPercent), 0);
-
-/** The group with the highest bucket; the first one wins a tie. `null` when there are no buckets. */
+/**
+ * The group with the most urgent tone first, then highest percent used; the first one wins a tie.
+ * `null` when there are no buckets.
+ */
 export function hottestGroup(
   groups: readonly QuotaGroup[],
-): { readonly group: QuotaGroup; readonly peak: number } | null {
-  let best: { readonly group: QuotaGroup; readonly peak: number } | null = null;
+  fetchedAt: string,
+  now: number,
+): { readonly group: QuotaGroup; readonly peak: number; readonly tone: QuotaTone } | null {
+  let best: { readonly group: QuotaGroup; readonly peak: number; readonly tone: QuotaTone } | null =
+    null;
   for (const group of groups) {
     if (group.buckets.length === 0) continue;
-    const peak = peakOf(group);
-    if (best === null || peak > best.peak) best = { group, peak };
+    const { tone, peak } = evaluateGroupHeat(group, fetchedAt, now);
+    if (
+      best === null ||
+      QUOTA_TONE_RANK[tone] > QUOTA_TONE_RANK[best.tone] ||
+      (tone === best.tone && peak > best.peak)
+    ) {
+      best = { group, peak, tone };
+    }
   }
   return best;
 }
 
-const shortWindow = (bucket: QuotaBucket) => bucket.window === '5h';
-const longWindow = (bucket: QuotaBucket) => bucket.window === '7d' || bucket.window === 'weekly';
-
 /**
- * What a harness's pill and popover card show.
+ * What a harness's pill, popover and `/usage` panel show.
  *
  * - `loading`: nothing read yet, or a manual Refresh for it is in flight.
  * - `ok`: the last probe succeeded.
  * - `stale`: the runtime kept an earlier good read (`status: 'ok'`, groups present) because the
  *   probes since have failed (`consecutiveFailures > 0`); the numbers dim and show their age.
- * - `unavailable` / `error`: no read to show; the card explains why with the diagnostic.
+ * - `unavailable` / `error`: no read to show; the surface explains why with the diagnostic.
  */
 export interface QuotaReadingView {
   readonly state: 'ok' | 'stale';
   readonly harness: AgentHarness;
   readonly snapshot: HarnessQuotaSnapshot;
-  /** The group the numbers come from; `grouped` when the harness reports more than one. */
-  readonly group: QuotaGroup;
-  readonly grouped: boolean;
-  /** The hottest group's 5-hour and weekly numbers, either omitted when it has none. */
-  readonly shortPercent: number | null;
-  readonly longPercent: number | null;
-  readonly peak: number;
+  /** Every group with windows, in the runtime's order. */
+  readonly groups: readonly QuotaGroupView[];
+  /** The group the pill's numbers come from, and the windows of it the pill has room for. */
+  readonly pill: { readonly group: QuotaGroupView; readonly windows: readonly QuotaWindowView[] };
+  /** The most urgent tone across every group. */
   readonly tone: QuotaTone;
+}
+
+export interface QuotaGroupView {
+  readonly id: string;
+  /** The pool's name, or `null` when it is the only one. */
+  readonly label: string | null;
+  readonly windows: readonly QuotaWindowView[];
 }
 
 export type QuotaView =
@@ -121,29 +143,41 @@ export type QuotaView =
       readonly snapshot: HarnessQuotaSnapshot;
     };
 
+/** How old a reading is: `3h`. */
+export const quotaAge = (snapshot: HarnessQuotaSnapshot, now: number) =>
+  formatQuotaAge(Math.max(0, now - Date.parse(snapshot.fetchedAt)));
+
+/** The view has numbers to show, fresh or not. */
+export const isQuotaReading = (view: QuotaView): view is QuotaReadingView =>
+  view.state === 'ok' || view.state === 'stale';
+
 export function quotaView(
   harness: AgentHarness,
   snapshot: HarnessQuotaSnapshot | undefined,
   refreshing: boolean,
+  now: number,
 ): QuotaView {
   if (snapshot === undefined || refreshing) return { state: 'loading', harness };
   if (snapshot.status !== 'ok') return { state: snapshot.status, harness, snapshot };
-  const hottest = hottestGroup(snapshot.groups);
+  const hottest = hottestGroup(snapshot.groups, snapshot.fetchedAt, now);
   if (hottest === null) return { state: 'error', harness, snapshot };
-  const short = hottest.group.buckets.find(shortWindow);
-  const long = hottest.group.buckets.find(longWindow);
-  // A group with neither window still reports its peak, so the pill is never blank.
-  const fallback = short === undefined && long === undefined ? hottest.peak : null;
+  const stale = snapshot.consecutiveFailures > 0;
+  const filled = snapshot.groups.filter((group) => group.buckets.length > 0);
+  const groups = filled.map((group) => ({
+    id: group.id,
+    label: filled.length > 1 ? quotasCopy.groupLabel(group) : null,
+    windows: group.buckets.map((bucket) =>
+      quotaWindowView(bucket, snapshot.fetchedAt, now, { stale }),
+    ),
+  }));
+  const pillGroup = groups[filled.indexOf(hottest.group)]!;
   return {
-    state: snapshot.consecutiveFailures > 0 ? 'stale' : 'ok',
+    state: stale ? 'stale' : 'ok',
     harness,
     snapshot,
-    group: hottest.group,
-    grouped: snapshot.groups.filter((group) => group.buckets.length > 0).length > 1,
-    shortPercent: short?.usedPercent ?? fallback,
-    longPercent: long?.usedPercent ?? null,
-    peak: hottest.peak,
-    tone: quotaTone(hottest.peak),
+    groups,
+    pill: { group: pillGroup, windows: pillWindows(pillGroup.windows) },
+    tone: hottest.tone,
   };
 }
 
@@ -155,9 +189,10 @@ export function quotaView(
 export function quotaViews(
   snapshots: readonly HarnessQuotaSnapshot[] | undefined,
   refreshing: ReadonlySet<AgentHarness>,
+  now: number,
 ): readonly QuotaView[] | 'loading' {
   if (snapshots === undefined) return 'loading';
   return snapshots.map((snapshot) =>
-    quotaView(snapshot.harness, snapshot, refreshing.has(snapshot.harness)),
+    quotaView(snapshot.harness, snapshot, refreshing.has(snapshot.harness), now),
   );
 }

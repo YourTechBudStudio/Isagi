@@ -17,6 +17,7 @@ isagi agents status 7 --json
 isagi agents send 7 "Summarize the failing tests" --wait --timeout 300 --json
 isagi agents send 7 @prompt.md --skill review --wait --json
 isagi agents send 7 --command compact --wait --json
+isagi agents send 7 "Keep the failing test details" --command compact --wait --json
 isagi agents send 7 - --wait --timeout 300 --json
 isagi agents send 7 --json -- "-list the failing checks"
 ```
@@ -24,6 +25,8 @@ isagi agents send 7 --json -- "-list the failing checks"
 Pass the prompt as inline text, `@<path>` (UTF-8 file resolved against your current directory), or `-` to read UTF-8 from stdin. Omit the positional argument for modifiers-only sends; omitting it never reads stdin. Place `--` before an inline prompt that starts with `-` so the CLI does not parse it as a flag.
 
 Pass modifier names without leading `/` or `$` sigils; each harness formats its own prefix. `--skill` is repeatable, `--command` is allowed at most once, and `--skill` and `--command` cannot be combined.
+
+On SDK-driven (`gui`) sessions, a lone `--command compact` runs the session's compaction operation without adding a user message to the chat. Passing prompt text alongside `--command compact` forwards it as compaction instructions on harnesses that accept them, and fails with `invalid_modifier` when the harness does not support compaction, does not accept instructions, or has no conversation yet. Waiting with `--wait` finishes with `outcome: "ended"` both when compaction completes and when there is nothing to compact, with `reply: null` and `replyUnavailable` because compaction produces no assistant reply.
 
 `agents send` waits up to 30 seconds for a newly booted harness to report ready before failing with `agent_not_ready`. It refuses `working` or `blocked` sessions with `agent_busy`, and accepts a live `interrupted` session once it has settled back to `idle`.
 

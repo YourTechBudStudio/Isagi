@@ -94,7 +94,11 @@ function ActiveSurface() {
         id: SURFACE_ID,
         title: detail.title,
         activePaneId: detail.activePaneId,
-        panes: [{ id: detail.panes[0]!.id, kind: 'agent_session', harness: 'claude' }],
+        panes: detail.panes.map((pane) => ({
+          id: pane.id,
+          kind: 'agent_session',
+          harness: 'claude',
+        })),
         attention: 'idle',
       }}
     />

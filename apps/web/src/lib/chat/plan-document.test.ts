@@ -159,7 +159,7 @@ describe('planDocumentHeading', () => {
       title: 'Steps',
       body: 'Intro.\n\n## Steps\n1. Go',
     });
-    assert.equal(planDocumentHeading('Context compacted.'), null);
+    assert.equal(planDocumentHeading('Conversation compacted.'), null);
     assert.equal(planDocumentHeading('[pending] Add greet.sh\n[completed] Test it'), null);
     assert.equal(planDocumentHeading('## Lonely heading'), null);
     assert.equal(planDocumentHeading('```\n# not a heading\nx\n```'), null);

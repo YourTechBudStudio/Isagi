@@ -71,7 +71,6 @@ const renderSidebar = ({
       target={spawnRecord !== null ? sidebarTargetForSpawn(spawnRecord) : null}
       chat={chat}
       session={session}
-      harness="claude"
       harnessName="Claude"
       width={440}
       resize={{

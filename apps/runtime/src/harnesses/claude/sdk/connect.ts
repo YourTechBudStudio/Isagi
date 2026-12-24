@@ -28,6 +28,8 @@ import { Effect, FiberHandle, Queue, Stream } from 'effect';
 
 import {
   type ApprovalOption,
+  type ContextGroup,
+  type ContextGroupKind,
   type LiveSdkPromptCommand,
   type LiveSdkSourceEvent,
   type ModelCapability,
@@ -36,6 +38,7 @@ import {
   type QuestionOption,
   recommendedOptionLabel,
   type ResolvedAttachment,
+  scaleContextGroups,
   type SessionContextUsage,
   type SpawnRecord,
 } from '../../drivers/sdk/index.js';
@@ -281,14 +284,123 @@ export function mapClaudeModels(models: readonly ModelInfo[]): readonly ModelCap
   }));
 }
 
+function classifyClaudeCategoryName(name: string): ContextGroupKind {
+  const lower = name.trim().toLowerCase();
+  if (lower === 'system prompt' || lower === 'skills' || lower === 'mcp server instructions') {
+    return 'system';
+  }
+  if (lower === 'system tools' || lower === 'mcp tools') {
+    return 'tools';
+  }
+  if (lower === 'memory files') {
+    return 'memory';
+  }
+  if (lower === 'messages') {
+    return 'conversation';
+  }
+  return 'other';
+}
+
+function extractClaudeContextGroups(
+  usage: SDKControlGetContextUsageResponse,
+  usedTokens: number,
+): SessionContextUsage['groups'] {
+  if (usedTokens <= 0) return null;
+  const raw = usage as unknown as Readonly<Record<string, unknown>>;
+  const byKind = new Map<ContextGroupKind, number>();
+  const add = (kind: ContextGroupKind, tokens: number) => {
+    if (!Number.isFinite(tokens) || tokens <= 0) return;
+    byKind.set(kind, (byKind.get(kind) ?? 0) + tokens);
+  };
+
+  let memoryFromFiles = 0;
+  if (Array.isArray(raw['memoryFiles'])) {
+    for (const item of raw['memoryFiles']) {
+      if (item && typeof item === 'object') {
+        const tokens = (item as Record<string, unknown>)['tokens'];
+        if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) {
+          memoryFromFiles += tokens;
+        }
+      }
+    }
+  }
+  const hasMemoryFiles = memoryFromFiles > 0;
+  if (hasMemoryFiles) add('memory', memoryFromFiles);
+
+  let skillsTokens = 0;
+  const skillsField = raw['skills'];
+  if (skillsField && typeof skillsField === 'object') {
+    const tokens = (skillsField as Record<string, unknown>)['tokens'];
+    if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) {
+      skillsTokens = tokens;
+    }
+  }
+  const hasSkillsField = skillsTokens > 0;
+  if (hasSkillsField) add('system', skillsTokens);
+
+  if (Array.isArray(usage.categories)) {
+    for (const cat of usage.categories) {
+      const catRec = cat as unknown as Readonly<Record<string, unknown>>;
+      const kindField = typeof catRec['kind'] === 'string' ? catRec['kind'].toLowerCase() : null;
+      if (kindField !== null && kindField !== 'used') continue;
+      if (cat.isDeferred === true) continue;
+      const name = typeof cat.name === 'string' ? cat.name.trim() : '';
+      const lower = name.toLowerCase();
+      if (
+        lower === 'free space' ||
+        lower === 'autocompact buffer' ||
+        lower.endsWith('(deferred)')
+      ) {
+        continue;
+      }
+      if (hasMemoryFiles && lower === 'memory files') continue;
+      if (hasSkillsField && lower === 'skills') continue;
+      add(classifyClaudeCategoryName(name), cat.tokens);
+    }
+  }
+
+  const rawGroups: ContextGroup[] = [...byKind.entries()].map(([kind, tokens]) => ({
+    kind,
+    tokens,
+  }));
+  const scaled = scaleContextGroups(rawGroups, usedTokens);
+  return scaled !== null ? { items: [...scaled], estimated: true } : null;
+}
+
 export function mapClaudeContextUsage(
   usage: SDKControlGetContextUsageResponse,
+  options?: { readonly estimated?: boolean | undefined },
 ): SessionContextUsage {
+  const maxTokens =
+    typeof usage.maxTokens === 'number' && Number.isFinite(usage.maxTokens) && usage.maxTokens > 0
+      ? usage.maxTokens
+      : 0;
+  const usedTokens =
+    typeof usage.totalTokens === 'number' &&
+    Number.isFinite(usage.totalTokens) &&
+    usage.totalTokens > 0
+      ? usage.totalTokens
+      : null;
+  const percentage =
+    usedTokens !== null && maxTokens > 0
+      ? Math.min(100, Math.round((usedTokens / maxTokens) * 1000) / 10)
+      : null;
+  const raw = usage as unknown as Readonly<Record<string, unknown>>;
+  const threshold = raw['autoCompactThreshold'];
+  const autoEnabled = raw['isAutoCompactEnabled'] !== false;
+  const autoCompactAtTokens =
+    autoEnabled && typeof threshold === 'number' && Number.isFinite(threshold) && threshold > 0
+      ? threshold
+      : null;
+
   return {
-    usedTokens: usage.totalTokens,
-    maxTokens: usage.maxTokens,
-    percentage: Math.round(usage.percentage),
-    autoCompactAtPercent: null,
+    usedTokens,
+    estimated: options?.estimated ?? false,
+    maxTokens,
+    percentage,
+    groups: usedTokens !== null ? extractClaudeContextGroups(usage, usedTokens) : null,
+    autoCompactAtTokens,
+    mayCompactSooner: false,
     inputTokens: null,
     cachedTokens: null,
     outputTokens: null,
@@ -417,6 +529,7 @@ export interface RunTrackerHooks {
   readonly toolMeta?: Map<string, TrackedToolCallMeta>;
   readonly tasks?: ClaudeTaskTracker;
   readonly wasInterrupted?: () => boolean;
+  readonly isManualCompactRun?: () => boolean;
 }
 
 /**
@@ -451,6 +564,9 @@ export const runTracker = (
             ...(hooks?.toolMeta ? { toolMeta: hooks.toolMeta } : {}),
             ...(hooks?.tasks ? { tasks: hooks.tasks } : {}),
             ...(hooks?.wasInterrupted ? { wasInterrupted: hooks.wasInterrupted() } : {}),
+            ...(hooks?.isManualCompactRun
+              ? { isManualCompactRun: hooks.isManualCompactRun() }
+              : {}),
           });
           for (const output of outputs) {
             switch (output._tag) {

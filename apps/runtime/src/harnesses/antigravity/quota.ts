@@ -19,6 +19,12 @@ import type {
 
 import { resolveExecutableOnPath } from '../../platform/process/index.js';
 import { QuotaUnavailable } from '../contract.js';
+import {
+  clampQuotaPercent,
+  compareQuotaBucketsByLength,
+  FIVE_HOUR_WINDOW_MINUTES,
+  WEEKLY_WINDOW_MINUTES,
+} from '../quota-window.js';
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
 
@@ -33,18 +39,27 @@ function groupIdForLabel(label: string): string {
   return lower.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'models';
 }
 
-/** 5-hour windows first, then weekly; the CLI's order within a window is kept. */
-const windowOrder: Readonly<Record<QuotaWindowKind, number>> = {
-  '5h': 0,
-  '7d': 1,
-  weekly: 1,
-  monthly: 2,
-  other: 3,
-};
-const byWindow = (a: QuotaBucket, b: QuotaBucket) => windowOrder[a.window] - windowOrder[b.window];
+function classifyAntigravityWindow(rawWin: unknown): {
+  readonly window: QuotaWindowKind;
+  readonly windowMinutes: number | null;
+  readonly label: string;
+} {
+  if (rawWin === '5h') {
+    return { window: '5h', windowMinutes: FIVE_HOUR_WINDOW_MINUTES, label: '5-hour' };
+  }
+  if (rawWin === 'weekly') {
+    return { window: 'weekly', windowMinutes: WEEKLY_WINDOW_MINUTES, label: 'Weekly' };
+  }
+  const trimmed = typeof rawWin === 'string' ? rawWin.trim() : '';
+  return {
+    window: 'other',
+    windowMinutes: null,
+    label: trimmed.length > 0 ? trimmed : 'Limit',
+  };
+}
 
 function usedPercentFromRemaining(remainingFraction: number): number {
-  return Math.round(Math.max(0, Math.min(100, (1 - remainingFraction) * 100)));
+  return clampQuotaPercent((1 - remainingFraction) * 100);
 }
 
 export function normalizeAntigravityUsageJson(raw: unknown, nowIso: string): HarnessQuotaSnapshot {
@@ -80,25 +95,24 @@ export function normalizeAntigravityUsageJson(raw: unknown, nowIso: string): Har
       if (!isRecord(b)) continue;
       const rem = b['remaining_fraction'] ?? b['remainingFraction'];
       if (typeof rem !== 'number' || !Number.isFinite(rem)) continue;
-      const rawWin = typeof b['window'] === 'string' ? b['window'] : 'weekly';
-      const window: QuotaWindowKind = rawWin === '5h' ? '5h' : 'weekly';
-      const bucketLabel = window === '5h' ? '5-hour' : 'Weekly';
+      const classified = classifyAntigravityWindow(b['window']);
       const resetsAt =
-        typeof b['reset_time'] === 'string'
+        typeof b['reset_time'] === 'string' && b['reset_time'].trim().length > 0
           ? b['reset_time']
-          : typeof b['resetTime'] === 'string'
+          : typeof b['resetTime'] === 'string' && b['resetTime'].trim().length > 0
             ? b['resetTime']
             : null;
       buckets.push({
-        id: `${id}_${window}_${i}`,
-        label: bucketLabel,
-        window,
+        id: `${id}_${classified.window}_${i}`,
+        label: classified.label,
+        window: classified.window,
+        windowMinutes: classified.windowMinutes,
         usedPercent: usedPercentFromRemaining(rem),
         resetsAt,
       });
     }
     if (buckets.length > 0) {
-      groups.push({ id, label, buckets: [...buckets].sort(byWindow) });
+      groups.push({ id, label, buckets: [...buckets].sort(compareQuotaBucketsByLength) });
     }
   }
 

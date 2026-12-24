@@ -41,6 +41,7 @@ import { effortScale } from './gui/composer-logic.js';
 import { ComposerControls, type FooterPopover } from './gui/ComposerControls.js';
 import { GlowingDeck } from './gui/GlowingDeck.js';
 import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
+import { GuiPeek } from './gui/GuiPeek.js';
 import { InteractionShelf } from './gui/InteractionShelf.js';
 import {
   initialSweepTracker,
@@ -72,6 +73,7 @@ import { useGuiArtifacts } from './gui/useGuiArtifacts.js';
 import { useGuiRewind } from './gui/useGuiRewind.js';
 import { useGuiSession } from './gui/useGuiSession.js';
 import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
+import { usePeek } from './gui/usePeek.js';
 import { useStickToBottom } from './gui/useStickToBottom.js';
 
 export type GuiAgentSession = AgentSessionMetadata & {
@@ -237,6 +239,7 @@ export function GuiController({
   const [openControlPopover, setOpenControlPopover] = useState<FooterPopover>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [composerNote, setComposerNote] = useState<string | null>(null);
+  const [slashOpen, setSlashOpen] = useState(false);
 
   useEffect(() => {
     setResumeOpen(false);
@@ -271,6 +274,17 @@ export function GuiController({
     chatSession?.activeInteraction?.requestId ?? null,
     session.respond,
   );
+  const peek = usePeek({
+    run: session.chat.compactionRun,
+    covered: (chatSession?.activeInteraction ?? null) !== null || resumeOpen || slashOpen,
+    sessionKey: `${agentSession.id}:${interaction.executionId ?? ''}`,
+  });
+  // A stream goes live on a snapshot, which already carries any compaction still running. One that
+  // started and ended while the stream was down has nothing left to report.
+  const { setStarting } = peek;
+  useEffect(() => {
+    if (session.lifecycle.phase === 'live') setStarting(false);
+  }, [session.lifecycle.phase, setStarting]);
   const activity = useGuiActivity({
     answer,
     chatSession,
@@ -278,6 +292,9 @@ export function GuiController({
     overviewFits: layout.overviewFits,
     focused,
     paneRef: shellRef,
+    peekDismissible: peek.dismissible,
+    popoverOpen: resumeOpen || slashOpen || openControlPopover !== null,
+    onDismissPeek: peek.dismiss,
     onInterrupt: session.interrupt,
   });
   const artifacts = useGuiArtifacts({
@@ -300,6 +317,7 @@ export function GuiController({
     blockedByOverlay:
       resumeOpen ||
       openControlPopover !== null ||
+      peek.visible ||
       activity.overviewOpen ||
       activity.reader.open ||
       chatSession?.activeInteraction !== null,
@@ -390,6 +408,40 @@ export function GuiController({
   const dockTier: 0 | 1 | 2 =
     approvedPlan !== null && hasBottomStrip ? 2 : approvedPlan !== null || hasBottomStrip ? 1 : 0;
   const liveTurnStatus = chatSession !== null ? composerStatus(chatSession, transcript) : null;
+  const peekShowsCompaction = peek.visible && peek.panel?.kind === 'compact';
+  const compactionActive =
+    session.chat.compactionRun !== null && session.chat.compactionRun.phase !== 'finished';
+  const compact = (instructions: string | null) => {
+    setComposerError(null);
+    setComposerNote(null);
+    peek.setStarting(true);
+    void session.compact(instructions).then((result) => {
+      if (result.ok) {
+        // A queued one waits in the queue strip; a started one opens the panel itself.
+        if (result.queued) peek.closeView();
+        return;
+      }
+      peek.setStarting(false);
+      if (result.reason === 'empty_session') {
+        peek.closeView();
+        setComposerNote(composerCopy.compact.emptySession);
+        return;
+      }
+      if (instructions !== null) {
+        const restoreText = `/compact ${instructions}`;
+        session.updateDraft((current) =>
+          current.text.trim() === '' ? { ...current, text: restoreText } : current,
+        );
+      }
+      setComposerError(
+        result.reason === 'instructions_unsupported'
+          ? composerCopy.compact.instructionsUnsupported(harnessName)
+          : result.reason === 'unsupported'
+            ? composerCopy.compact.unsupported(harnessName)
+            : result.diagnostic,
+      );
+    });
+  };
   const deckStrip =
     chatSession !== null && dockTier > 0 ? (
       <div className="deck-strip-stack">
@@ -547,7 +599,6 @@ export function GuiController({
                     <TranscriptStream
                       state={session.chat}
                       items={transcript}
-                      harness={agentSession.harness}
                       harnessName={harnessName}
                       outbox={session.outbox}
                       onKeepAsDraft={session.keepAsDraft}
@@ -555,6 +606,8 @@ export function GuiController({
                       rewindTargetPromptId={rewind.targetPromptId}
                       onRewindSelect={rewind.openAt}
                       artifacts={transcriptArtifacts}
+                      shownCompactionId={peek.shownResultId}
+                      onRetryCompact={!compactionActive && !peek.starting ? compact : undefined}
                       renderSpawn={(spawnId) => (
                         <SpawnRow
                           spawn={chatSession.spawns.find((spawn) => spawn.id === spawnId)}
@@ -641,25 +694,9 @@ export function GuiController({
                     if (command === 'new' || command === 'clear') {
                       session.reset();
                     } else if (command === 'compact') {
-                      setComposerError(null);
-                      const restoreText = argument ? `/compact ${argument}` : '/compact';
-                      void session.compact(argument).then((result) => {
-                        if (result.ok) return;
-                        session.updateDraft((current) =>
-                          current.text.trim() === '' ? { ...current, text: restoreText } : current,
-                        );
-                        if (result.reason === 'instructions_unsupported') {
-                          setComposerError(
-                            composerCopy.compact.instructionsUnsupported(harnessName),
-                          );
-                        } else if (result.reason === 'empty_session') {
-                          setComposerError(composerCopy.compact.emptySession);
-                        } else if (result.reason === 'unsupported') {
-                          setComposerError(composerCopy.compact.unsupported(harnessName));
-                        } else {
-                          setComposerError(result.diagnostic);
-                        }
-                      });
+                      peek.closeView();
+                      // It is already running, so asking again only brings its panel back.
+                      if (argument || !compactionActive) compact(argument ?? null);
                     } else if (command === 'model') {
                       if (!chrome.locked && !switchPending) {
                         setResumeOpen(false);
@@ -673,7 +710,7 @@ export function GuiController({
                     } else if (command === 'resume') {
                       setOpenControlPopover(null);
                       setResumeOpen(true);
-                    } else session.localCard(command);
+                    } else peek.toggle(command);
                   }}
                   popover={
                     resumeOpen ? (
@@ -694,6 +731,23 @@ export function GuiController({
                   onAddFiles={session.addFiles}
                   onRemoveAttachment={session.removeAttachment}
                   sweep={sweep}
+                  onSlashOpenChange={setSlashOpen}
+                  peek={
+                    <GuiPeek
+                      peek={peek}
+                      chat={session.chat}
+                      harness={agentSession.harness}
+                      harnessName={harnessName}
+                      hasConversation={chatSession.history.length > 0}
+                      escInterrupts={activity.escInterrupts}
+                      onCompact={() => compact(null)}
+                      onKeep={(snapshot) => {
+                        session.keepSnapshot(snapshot);
+                        peek.dismiss();
+                      }}
+                      onFocusComposer={activity.focusComposer}
+                    />
+                  }
                   shelf={
                     <InteractionShelf
                       interaction={chatSession.activeInteraction}
@@ -708,7 +762,7 @@ export function GuiController({
                   }
                   liveStatus={
                     <LiveStatusBar
-                      status={liveTurnStatus}
+                      status={peekShowsCompaction && compactionActive ? null : liveTurnStatus}
                       dockTier={dockTier}
                       supportsInterrupt={chatSession.capabilities.supportsInterrupt}
                     />
@@ -759,7 +813,6 @@ export function GuiController({
               target={activity.activeTarget}
               chat={session.chat}
               session={chatSession}
-              harness={agentSession.harness}
               harnessName={harnessName}
               width={sidebarWidth}
               resize={sidebar.handlers}

@@ -127,7 +127,7 @@ test('resolvePiStartupSettings follows Tier-1 precedence: initialSettings > Isag
   assert.equal(fromInitial.effort, 'medium');
 });
 
-test('contextFromPiSessionStats handles post-compaction contextUsage.tokens === null as 0', () => {
+test('contextFromPiSessionStats never turns post-compaction contextUsage.tokens === null into 0', () => {
   const stats = parsePiSessionStats({
     sessionId: 's1',
     tokens: { input: 500, output: 100, cacheRead: 200, cacheWrite: 0, total: 800 },
@@ -137,8 +137,15 @@ test('contextFromPiSessionStats handles post-compaction contextUsage.tokens === 
   assert.ok(stats !== null);
   const ctx = contextFromPiSessionStats(stats, 200000);
   assert.ok(ctx !== null);
-  assert.equal(ctx.context.usedTokens, 0);
-  assert.equal(ctx.context.percentage, 0);
+  assert.equal(ctx.context.usedTokens, null);
+  assert.equal(ctx.context.percentage, null);
   assert.equal(ctx.context.maxTokens, 200000);
   assert.equal(ctx.sessionCostUsd, 0.05);
+
+  const withFallback = contextFromPiSessionStats(stats, 200000, {
+    fallbackEstimatedTokens: 1759,
+  });
+  assert.ok(withFallback !== null);
+  assert.equal(withFallback.context.usedTokens, 1759);
+  assert.equal(withFallback.context.estimated, true);
 });

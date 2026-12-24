@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 
-import type { AgentHarness, SwarmWire } from '@isagi/shared/contracts';
+import type { SwarmWire } from '@isagi/shared/contracts';
 
 import type { ChatSession, ChatState } from '../../lib/chat/reducer.js';
 import { threadItems } from '../../lib/chat/transcript.js';
@@ -15,7 +15,6 @@ export function LiveSwarmSidebar({
   agentId,
   chat,
   session,
-  harness,
   harnessName,
   onOpenAgent,
   onClose,
@@ -26,7 +25,6 @@ export function LiveSwarmSidebar({
   readonly agentId: string | null;
   readonly chat: ChatState;
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly onOpenAgent: (agentId: string | null) => void;
   readonly onClose: () => void;
@@ -62,7 +60,6 @@ export function LiveSwarmSidebar({
             }
       }
       session={session}
-      harness={harness}
       harnessName={harnessName}
       stopping={stopping}
       stopError={error}

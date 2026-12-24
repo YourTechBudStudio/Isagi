@@ -35,6 +35,10 @@ export interface AgyTranscriptStep {
   readonly toolCalls: readonly AgyToolCall[];
   /** A failed step's error text (`GENERIC` tool results, `ERROR_MESSAGE`). */
   readonly error: string | null;
+  /** Token usage reported on `PLANNER_RESPONSE` and `CHECKPOINT` steps; null when absent. */
+  readonly inputTokens?: number | null | undefined;
+  readonly cacheReadTokens?: number | null | undefined;
+  readonly outputTokens?: number | null | undefined;
   /** Fields still trimmed after hydration (`content`, `thinking`, `tool_calls`). */
   readonly truncatedFields: readonly string[];
 }
@@ -64,6 +68,9 @@ export function parseAgyTranscriptLine(line: string): AgyTranscriptStep | null {
     model: stringOrNull(record.model),
     toolCalls: toolCallsOf(record.tool_calls),
     error: stringOrNull(record.error),
+    inputTokens: numberOrNull(record.input_tokens),
+    cacheReadTokens: numberOrNull(record.cache_read_tokens),
+    outputTokens: numberOrNull(record.output_tokens),
     truncatedFields: Array.isArray(record.truncated_fields)
       ? record.truncated_fields.filter((field): field is string => typeof field === 'string')
       : [],
@@ -170,6 +177,8 @@ function toolCallsOf(value: unknown): readonly AgyToolCall[] {
 }
 
 const stringOrNull = (value: unknown) => (typeof value === 'string' ? value : null);
+const numberOrNull = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 export function isMissing(error: unknown) {
   return (

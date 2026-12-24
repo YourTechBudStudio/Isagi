@@ -27,8 +27,10 @@ import { describeOperationalCause } from '../../../platform/diagnostics/index.js
 import {
   boundedListing,
   commandRejectionEvents,
+  COMPACTION_NOTICE_CODES,
   RewindRefusedError,
   WorkerSetupError,
+  type CompactionEntry,
   type DriverCapabilities,
   type InteractionResponse,
   type LastUsedSettings,
@@ -45,6 +47,7 @@ import {
   type SpawnRecord,
   type Swarm,
 } from '../../drivers/sdk/index.js';
+import { readAgyTranscript } from '../transcript.js';
 import {
   defaultAcpLaunch,
   openAcpProcess,
@@ -88,6 +91,7 @@ import {
   type AgyBrainEvent,
   type AgySubagent,
 } from './brain-watch.js';
+import { alignAntigravityReplayWithSteps } from './compaction-align.js';
 import {
   childStepsToEntries,
   extractReplayTurnAnchors,
@@ -287,10 +291,29 @@ export const antigravityWorkerSource = (
           const backgroundTasks = yield* readBackgroundTaskRecords(options.sessionId!, {
             home: brainRoot,
           });
+          const rootSteps = yield* readAgyTranscript({
+            conversation: options.sessionId!,
+            home: brainRoot,
+            annotations: { harness: 'antigravity', phase: 'attach' },
+          });
+          const alignmentCheck =
+            rootSteps.length > 0 ? alignAntigravityReplayWithSteps(loaded.replay, rootSteps) : null;
+          if (alignmentCheck?.status === 'ambiguous') {
+            yield* Effect.logWarning(
+              'Antigravity replay could not be aligned with transcript.jsonl; falling back to unmodified replay',
+            ).pipe(
+              Effect.annotateLogs({
+                harness: 'antigravity',
+                sessionId: options.sessionId,
+                reason: alignmentCheck.reason,
+              }),
+            );
+          }
           const entries = replayToHistory({
             rootSessionId: options.sessionId!,
             updates: loaded.replay,
             subagents,
+            rootSteps,
             ...(swarmRead !== null ? { swarmMembers: swarmRead.membersWithSteps } : {}),
           });
           const subagentCursor = subagentStepCursor(subagents);
@@ -335,7 +358,7 @@ export const antigravityWorkerSource = (
           return {
             cwd,
             entries,
-            replayAnchors: extractReplayTurnAnchors(loaded.replay),
+            replayAnchors: extractReplayTurnAnchors(loaded.replay, rootSteps),
             spawns: replayToSpawns(loaded.replay, Date.now(), {
               rootSessionId: options.sessionId!,
               subagents,
@@ -1299,10 +1322,24 @@ export const antigravityWorkerSource = (
               }
             });
 
+          let activeCompactRun: { readonly startedAt: number; readonly parentStep: number } | null =
+            null;
+          let lastKnownMaxTokens: number | null = null;
+          let pendingCompactionAfterUpdate: {
+            readonly entry: CompactionEntry;
+            readonly checkpointStepIndex: number;
+          } | null = null;
+          let autoCompactBaselineStep: number | null = null;
+          const endedOnCompactionAtAttach =
+            trackedHistory.length > 0 &&
+            trackedHistory[trackedHistory.length - 1]?._tag === 'compaction';
+          let suppressStaleAttachContext = endedOnCompactionAtAttach;
+
           const sendPromptOnConnection = (
             targetConn: AcpConnection,
             sessionId: string,
             command: LiveSdkPromptCommand,
+            isCompact = false,
           ): Effect.Effect<void, ToolFault> =>
             Effect.gen(function* () {
               const text = composeAntigravityMessage(command.prompt, command.modifiers);
@@ -1314,42 +1351,74 @@ export const antigravityWorkerSource = (
                 });
                 images.push({ data, mimeType: att.mimeType });
               }
+              let parentStepLookupFailed = false;
               const parentStep = yield* currentParentStepIndex(sessionId, { home: brainRoot }).pipe(
-                Effect.catch((err) =>
-                  Effect.logWarning('Antigravity parent step index lookup failed').pipe(
+                Effect.catch((err) => {
+                  parentStepLookupFailed = true;
+                  return Effect.logWarning('Antigravity parent step index lookup failed').pipe(
                     Effect.annotateLogs({ sessionId, error: String(err) }),
                     Effect.as(-1),
-                  ),
-                ),
+                  );
+                }),
               );
+              if (isCompact) {
+                activeCompactRun = { startedAt: Date.now(), parentStep };
+              } else if (!turnBusy) {
+                // Seed automatic-compaction detection from the current turn's `parentStep` (not
+                // a monotonic session-wide counter), and skip detection if lookup failed or
+                // returned -1 on a non-empty conversation.
+                autoCompactBaselineStep =
+                  parentStepLookupFailed || (parentStep < 0 && trackedHistory.length > 0)
+                    ? null
+                    : parentStep;
+              }
               const beginRes = yield* targetConn
                 .beginPrompt({ sessionId, text, ...(images.length > 0 ? { images } : {}) })
                 .pipe(Effect.result);
               if (beginRes._tag === 'Failure') {
+                if (isCompact) {
+                  activeCompactRun = null;
+                  yield* Effect.logWarning('Antigravity compact prompt rejected').pipe(
+                    Effect.annotateLogs({ sessionId, error: String(beginRes.failure) }),
+                  );
+                  yield* emitSideEvent({ _tag: 'CompactionState', compacting: false });
+                  yield* emitSideEvent({
+                    _tag: 'Notice',
+                    tone: 'warn',
+                    code: COMPACTION_NOTICE_CODES.failed,
+                    text: '',
+                    at: Date.now(),
+                  });
+                  yield* emitSideEvent({ _tag: 'Settled' });
+                  return;
+                }
                 if (beginRes.failure instanceof AcpRpcFailure) {
                   return yield* new ToolFault({ reason: 'AntigravityPromptRejected' });
                 }
                 return yield* new ToolFault({ reason: 'AntigravityPromptFailed' });
               }
 
-              if (!turnBusy) {
-                turnAnchors.push({
-                  promptId: command.id,
-                  lastAgentMessageId: null,
-                  historyStartIndex: trackedHistory.length,
-                  spawnCountBefore: trackedSpawns.length,
+              if (!isCompact) {
+                suppressStaleAttachContext = false;
+                if (!turnBusy) {
+                  turnAnchors.push({
+                    promptId: command.id,
+                    lastAgentMessageId: null,
+                    historyStartIndex: trackedHistory.length,
+                    spawnCountBefore: trackedSpawns.length,
+                  });
+                }
+                trackedHistory.push({
+                  _tag: 'prompt',
+                  id: command.id,
+                  parentToolUseId: null,
+                  isMeta: false,
+                  text: command.prompt,
+                  ...(command.modifiers.length > 0 ? { modifiers: command.modifiers } : {}),
+                  ...(command.attachments.length > 0 ? { attachments: command.attachments } : {}),
+                  ...(command.delivery !== 'send' ? { delivery: command.delivery } : {}),
                 });
               }
-              trackedHistory.push({
-                _tag: 'prompt',
-                id: command.id,
-                parentToolUseId: null,
-                isMeta: false,
-                text: command.prompt,
-                ...(command.modifiers.length > 0 ? { modifiers: command.modifiers } : {}),
-                ...(command.attachments.length > 0 ? { attachments: command.attachments } : {}),
-                ...(command.delivery !== 'send' ? { delivery: command.delivery } : {}),
-              });
 
               lastTurnText = '';
               planFileWrittenPath = null;
@@ -1361,15 +1430,118 @@ export const antigravityWorkerSource = (
                   Effect.gen(function* () {
                     const received = yield* targetConn.received;
                     yield* waitForUpdates(received);
+                    let effectiveStopReason = res.stopReason;
+                    if (isCompact) {
+                      const run = activeCompactRun;
+                      yield* emitSideEvent({ _tag: 'CompactionState', compacting: false });
+                      if (res.stopReason === 'cancelled') {
+                        activeCompactRun = null;
+                        yield* emitSideEvent({
+                          _tag: 'Notice',
+                          tone: 'info',
+                          code: COMPACTION_NOTICE_CODES.interrupted,
+                          text: '',
+                          at: Date.now(),
+                        });
+                      } else {
+                        const steps = yield* readAgyTranscript({
+                          conversation: sessionId,
+                          home: brainRoot,
+                          annotations: { harness: 'antigravity', phase: 'compact' },
+                        }).pipe(Effect.catch(() => Effect.succeed([])));
+                        const newCheckpoints = steps.filter(
+                          (step) =>
+                            step.type === 'CHECKPOINT' &&
+                            step.status === 'DONE' &&
+                            step.stepIndex !== null &&
+                            step.stepIndex > (run?.parentStep ?? -1),
+                        );
+                        const cp = newCheckpoints[newCheckpoints.length - 1];
+                        if (cp !== undefined && cp.stepIndex !== null) {
+                          suppressStaleAttachContext = true;
+                          activeCompactRun = null;
+                          const nowMs = Date.now();
+                          const beforeTokens = (cp.inputTokens ?? 0) + (cp.cacheReadTokens ?? 0);
+                          const entry: CompactionEntry = {
+                            _tag: 'compaction',
+                            parentToolUseId: null,
+                            id: `checkpoint-${cp.stepIndex}`,
+                            trigger: 'manual',
+                            before:
+                              beforeTokens > 0
+                                ? { tokens: beforeTokens, estimated: false, groups: null }
+                                : null,
+                            after: null,
+                            durationMs: run !== null ? Math.max(0, nowMs - run.startedAt) : null,
+                            instructions: null,
+                            completedAt: nowMs,
+                          };
+                          trackedHistory.push(entry);
+                          pendingCompactionAfterUpdate = {
+                            entry,
+                            checkpointStepIndex: cp.stepIndex,
+                          };
+                          yield* emitSideEvent({ _tag: 'Entry', entry });
+                          if (lastKnownMaxTokens !== null && lastKnownMaxTokens > 0) {
+                            yield* emitSideEvent({
+                              _tag: 'ContextUpdated',
+                              context: {
+                                usedTokens: null,
+                                estimated: false,
+                                maxTokens: lastKnownMaxTokens,
+                                percentage: null,
+                                groups: null,
+                                autoCompactAtTokens: null,
+                                mayCompactSooner: true,
+                                inputTokens: null,
+                                cachedTokens: null,
+                                outputTokens: null,
+                              },
+                              sessionCostUsd: null,
+                              cacheHitRate: null,
+                            });
+                          }
+                        } else {
+                          activeCompactRun = null;
+                          effectiveStopReason = 'AntigravityCompactionFailed';
+                          yield* emitSideEvent({
+                            _tag: 'Notice',
+                            tone: 'warn',
+                            code: COMPACTION_NOTICE_CODES.failed,
+                            text: '',
+                            at: Date.now(),
+                          });
+                        }
+                      }
+                    }
                     yield* Queue.offer(turnInputs, {
                       _tag: 'PromptAnswered',
-                      stopReason: res.stopReason,
+                      stopReason: effectiveStopReason,
                     });
                   }),
                 ),
                 Effect.catch((err) =>
                   Effect.gen(function* () {
                     if (connManager.isRelaunching() || connManager.getConnection() !== targetConn) {
+                      return;
+                    }
+                    if (isCompact) {
+                      activeCompactRun = null;
+                      yield* Effect.logWarning('Antigravity compaction failed').pipe(
+                        Effect.annotateLogs({ sessionId, error: String(err) }),
+                      );
+                      yield* emitSideEvent({ _tag: 'CompactionState', compacting: false });
+                      yield* emitSideEvent({
+                        _tag: 'Notice',
+                        tone: 'warn',
+                        code: COMPACTION_NOTICE_CODES.failed,
+                        text: '',
+                        at: Date.now(),
+                      });
+                      yield* Queue.offer(turnInputs, {
+                        _tag: 'PromptAnswered',
+                        stopReason: 'AntigravityCompactionFailed',
+                      });
                       return;
                     }
                     const reason =
@@ -1435,19 +1607,22 @@ export const antigravityWorkerSource = (
                 }
                 yield* emitSideEvent({ _tag: 'SessionStarted', sessionId: fresh.sessionId });
               }
-              const promptCommand: LiveSdkPromptCommand =
-                command.kind === 'compact'
-                  ? {
-                      id: command.id,
-                      prompt: '/compact',
-                      modifiers: [],
-                      attachments: [],
-                      delivery: 'send',
-                    }
-                  : command;
-              yield* sendPromptOnConnection(activeConn, currentSessionId, promptCommand).pipe(
-                Effect.catch(handlePromptCommandError),
-              );
+              const isCompact = command.kind === 'compact';
+              const promptCommand: LiveSdkPromptCommand = isCompact
+                ? {
+                    id: command.id,
+                    prompt: '/compact',
+                    modifiers: [],
+                    attachments: [],
+                    delivery: 'send',
+                  }
+                : command;
+              yield* sendPromptOnConnection(
+                activeConn,
+                currentSessionId,
+                promptCommand,
+                isCompact,
+              ).pipe(Effect.catch(handlePromptCommandError));
             });
 
           dispatchFollowUpPrompt = dispatchCommand;
@@ -1567,6 +1742,10 @@ export const antigravityWorkerSource = (
               hasSwarm = false;
               swarmMemberNames = new Map();
               deferredPostRelaunchPrompt = null;
+              activeCompactRun = null;
+              pendingCompactionAfterUpdate = null;
+              suppressStaleAttachContext = false;
+              autoCompactBaselineStep = null;
               // Clear any stale `SwarmUpdated` already sitting in `outEvents` from before rewind.
               yield* Queue.offer(outEvents, { _tag: 'SwarmUpdated', swarm: null });
               if (releaseBrainWatcherPause !== null) {
@@ -1809,6 +1988,137 @@ export const antigravityWorkerSource = (
                     } else {
                       trackedSpawns.push(output.spawn);
                     }
+                  }
+
+                  if (output._tag === 'ContextUpdated') {
+                    lastKnownMaxTokens = output.context.maxTokens;
+                    if (activeCompactRun !== null || suppressStaleAttachContext) {
+                      yield* Queue.offer(outEvents, {
+                        ...output,
+                        context: {
+                          ...output.context,
+                          usedTokens: null,
+                          percentage: null,
+                        },
+                      });
+                      continue;
+                    }
+                    // Automatic Antigravity compaction: agy writes a `CHECKPOINT` step and emits
+                    // a mid-turn `usage_update` (with the summarising request's stale token count)
+                    // before streaming `agent_message_chunk`. Detect it here so the live entry
+                    // lands before the reply and the stale size is suppressed.
+                    if (turnBusy && currentSessionId !== null && autoCompactBaselineStep !== null) {
+                      const baselineStep = autoCompactBaselineStep;
+                      const findNewCheckpoint = () =>
+                        readAgyTranscript({
+                          conversation: currentSessionId!,
+                          home: brainRoot,
+                          annotations: { harness: 'antigravity', phase: 'auto-compact' },
+                        }).pipe(
+                          Effect.catch(() => Effect.succeed([])),
+                          Effect.map((steps) => {
+                            const found = steps.filter(
+                              (s) =>
+                                s.type === 'CHECKPOINT' &&
+                                s.status === 'DONE' &&
+                                s.stepIndex !== null &&
+                                s.stepIndex > baselineStep,
+                            );
+                            return found[found.length - 1] ?? null;
+                          }),
+                        );
+                      let autoCp = yield* findNewCheckpoint();
+                      if (autoCp === null && lastTurnText === '') {
+                        yield* Effect.sleep('30 millis');
+                        autoCp = yield* findNewCheckpoint();
+                      }
+                      if (autoCp !== null && autoCp.stepIndex !== null) {
+                        autoCompactBaselineStep = autoCp.stepIndex;
+                        const beforeTokens =
+                          (autoCp.inputTokens ?? 0) + (autoCp.cacheReadTokens ?? 0);
+                        const autoEntry: CompactionEntry = {
+                          _tag: 'compaction',
+                          parentToolUseId: null,
+                          id: `checkpoint-${autoCp.stepIndex}`,
+                          trigger: 'auto',
+                          before:
+                            beforeTokens > 0
+                              ? { tokens: beforeTokens, estimated: false, groups: null }
+                              : null,
+                          after: null,
+                          durationMs: null,
+                          instructions: null,
+                          completedAt: autoCp.createdAt ?? Date.now(),
+                        };
+                        trackedHistory.push(autoEntry);
+                        pendingCompactionAfterUpdate = {
+                          entry: autoEntry,
+                          checkpointStepIndex: autoCp.stepIndex,
+                        };
+                        yield* Queue.offer(outEvents, { _tag: 'Entry', entry: autoEntry });
+                        yield* Queue.offer(outEvents, {
+                          ...output,
+                          context: {
+                            ...output.context,
+                            usedTokens: null,
+                            percentage: null,
+                          },
+                        });
+                        continue;
+                      }
+                    }
+                    yield* Queue.offer(outEvents, output);
+                    if (
+                      pendingCompactionAfterUpdate !== null &&
+                      output.context.usedTokens !== null
+                    ) {
+                      const pending = pendingCompactionAfterUpdate;
+                      pendingCompactionAfterUpdate = null;
+                      // Match restored history's `input_tokens + cache_read_tokens` basis on the
+                      // next `PLANNER_RESPONSE` step (marked estimated, since it includes the next prompt).
+                      let afterTokens = output.context.usedTokens;
+                      if (currentSessionId !== null) {
+                        const steps = yield* readAgyTranscript({
+                          conversation: currentSessionId,
+                          home: brainRoot,
+                          annotations: { harness: 'antigravity', phase: 'compact-after' },
+                        }).pipe(Effect.catch(() => Effect.succeed([])));
+                        for (const step of steps) {
+                          if (
+                            step.stepIndex === null ||
+                            step.stepIndex <= pending.checkpointStepIndex
+                          ) {
+                            continue;
+                          }
+                          if (step.type === 'CHECKPOINT' && step.status === 'DONE') break;
+                          if (step.type !== 'PLANNER_RESPONSE') continue;
+                          const total = (step.inputTokens ?? 0) + (step.cacheReadTokens ?? 0);
+                          if (total > 0) {
+                            afterTokens = total;
+                            break;
+                          }
+                        }
+                      }
+                      const updatedEntry: CompactionEntry = {
+                        ...pending.entry,
+                        after: {
+                          tokens: afterTokens,
+                          estimated: true,
+                          groups: null,
+                        },
+                      };
+                      const trackedIdx = trackedHistory.findIndex(
+                        (e) => e._tag === 'compaction' && e.id === updatedEntry.id,
+                      );
+                      if (trackedIdx >= 0) {
+                        trackedHistory[trackedIdx] = updatedEntry;
+                      }
+                      yield* Queue.offer(outEvents, {
+                        _tag: 'CompactionUpdated',
+                        compaction: updatedEntry,
+                      });
+                    }
+                    continue;
                   }
 
                   yield* Queue.offer(outEvents, output);

@@ -88,7 +88,7 @@ test('empty system messages, idle custom messages, compaction/retry status, and 
   });
   assert.equal(inc.events.length, 0);
 
-  // Compaction start/end emit CompactionState and completion status entry
+  // Compaction start/end emit CompactionState and trigger entry-id lookup before Entry(compaction)
   const compStart = stepPiTurn(inc.state, {
     _tag: 'RpcEvent',
     event: { type: 'compaction_start' },
@@ -101,11 +101,22 @@ test('empty system messages, idle custom messages, compaction/retry status, and 
     nowMs: 140,
   });
   assert.deepEqual(compEnd.events[0], { _tag: 'CompactionState', compacting: false });
-  assert.equal(compEnd.events[1]?._tag, 'Entry');
-  assert.equal(compEnd.effects[0]?._tag, 'FetchStats');
+  const lookupEff = compEnd.effects.find((eff) => eff._tag === 'LookupCompactionEntryId');
+  assert.ok(lookupEff);
+  assert.equal(
+    compEnd.effects.some((eff) => eff._tag === 'FetchStats'),
+    true,
+  );
+
+  const compResolved = stepPiTurn(compEnd.state, {
+    _tag: 'CompactionEntryIdResolved',
+    lookupId: lookupEff.lookupId,
+    entryId: 'cmp-1',
+  });
+  assert.equal(compResolved.events[0]?._tag, 'Entry');
 
   // Settle turn
-  const settled = stepPiTurn(compEnd.state, {
+  const settled = stepPiTurn(compResolved.state, {
     _tag: 'RpcEvent',
     event: { type: 'agent_settled', aborted: false },
     nowMs: 200,
@@ -494,12 +505,12 @@ test('stale GraceElapsed with mismatched graceId does not settle a newer turn', 
   assert.equal(stale.state.turnOpen, true);
 });
 
-test('manual compaction after a settled turn emits Context compacted and Settled, and can be interrupted', () => {
+test('manual compaction after a settled turn emits compaction entry before Settled, and can be interrupted', () => {
   const base = createInitialPiTurnState({ sessionId: 's1', isResume: true });
   const afterTurn = { ...base, finalSettledEmitted: true };
 
   // Start manual compaction -> clears finalSettledEmitted and marks manualCompactionActive
-  const started = stepPiTurn(afterTurn, { _tag: 'ManualCompactionStarted' });
+  const started = stepPiTurn(afterTurn, { _tag: 'ManualCompactionStarted', nowMs: 100 });
   assert.deepEqual(started.events, [{ _tag: 'CompactionState', compacting: true }]);
   assert.equal(started.state.manualCompactionActive, true);
   assert.equal(started.state.finalSettledEmitted, false);
@@ -515,26 +526,49 @@ test('manual compaction after a settled turn emits Context compacted and Settled
     assert.equal(interrupted.effects[0].decision, 'active_execution');
   }
 
-  // Successful compaction_end after a previously settled turn emits Context compacted.
+  // Successful compaction_end after a previously settled turn triggers entry-id lookup and holds Settled.
   const ended = stepPiTurn(started.state, {
     _tag: 'RpcEvent',
-    event: { type: 'compaction_end', aborted: false },
+    event: {
+      type: 'compaction_end',
+      reason: 'manual',
+      aborted: false,
+      result: { tokensBefore: 1200, firstKeptEntryId: 'e1', summary: 'sum' },
+    },
     nowMs: 200,
   });
-  assert.deepEqual(ended.events[0], { _tag: 'CompactionState', compacting: false });
-  assert.equal(ended.events[1]?._tag, 'Entry');
-  if (ended.events[1]?._tag === 'Entry' && ended.events[1].entry._tag === 'status') {
-    assert.equal(ended.events[1].entry.text, 'Context compacted.');
-  }
+  assert.deepEqual(ended.events, [{ _tag: 'CompactionState', compacting: false }]);
+  const lookupEff = ended.effects.find((eff) => eff._tag === 'LookupCompactionEntryId');
+  assert.ok(lookupEff);
 
-  // RPC finishing emits Settled with no duplicate notice
+  // RPC finishing while lookup is pending holds Settled with no duplicate lookup
   const finished = stepPiTurn(ended.state, {
     _tag: 'ManualCompactionFinished',
     ok: true,
     nowMs: 210,
   });
-  assert.deepEqual(finished.events, [{ _tag: 'Settled' }]);
+  assert.deepEqual(finished.events, []);
   assert.equal(finished.state.manualCompactionActive, false);
+
+  // Resolving the stored entry id emits Entry(compaction) BEFORE Settled
+  const resolved = stepPiTurn(finished.state, {
+    _tag: 'CompactionEntryIdResolved',
+    lookupId: lookupEff.lookupId,
+    entryId: 'cmp-entry-1',
+  });
+  assert.equal(resolved.events.length, 2);
+  assert.equal(resolved.events[0]?._tag, 'Entry');
+  if (resolved.events[0]?._tag === 'Entry' && resolved.events[0].entry._tag === 'compaction') {
+    assert.equal(resolved.events[0].entry.id, 'cmp-entry-1');
+    assert.equal(resolved.events[0].entry.trigger, 'manual');
+    assert.deepEqual(resolved.events[0].entry.before, {
+      tokens: 1200,
+      estimated: false,
+      groups: null,
+    });
+    assert.equal(resolved.events[0].entry.durationMs, 100);
+  }
+  assert.deepEqual(resolved.events[1], { _tag: 'Settled' });
 
   // Aborted compaction emits turnEnd('interrupted') and RPC rejection does not emit a duplicate notice
   const abortedEnd = stepPiTurn(started.state, {
@@ -554,7 +588,7 @@ test('manual compaction after a settled turn emits Context compacted and Settled
   });
   assert.deepEqual(abortedFinished.events, [{ _tag: 'Settled' }]);
 
-  // RPC rejection before compaction_end with "Nothing to compact" emits single PiCompactionSkipped + Settled
+  // RPC rejection before compaction_end with "Nothing to compact" emits single compaction_nothing_to_compact + Settled
   const skippedFinished = stepPiTurn(started.state, {
     _tag: 'ManualCompactionFinished',
     ok: false,
@@ -564,7 +598,8 @@ test('manual compaction after a settled turn emits Context compacted and Settled
   assert.equal(skippedFinished.events[0]?._tag, 'CompactionState');
   assert.equal(skippedFinished.events[1]?._tag, 'Notice');
   if (skippedFinished.events[1]?._tag === 'Notice') {
-    assert.equal(skippedFinished.events[1].code, 'PiCompactionSkipped');
+    assert.equal(skippedFinished.events[1].code, 'compaction_nothing_to_compact');
+    assert.equal(skippedFinished.events[1].text, '');
   }
   assert.deepEqual(skippedFinished.events[2], { _tag: 'Settled' });
 });

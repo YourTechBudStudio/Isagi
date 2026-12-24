@@ -1,7 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
 
-import type { AgentHarness } from '@isagi/shared/contracts';
-
 import type { ChatSession } from '../../lib/chat/reducer.js';
 import type { SwarmAgent } from './swarm-model.js';
 import { SwarmAgentLog, type SwarmAgentThread } from './SwarmAgentLog.js';
@@ -15,7 +13,6 @@ export interface SwarmSidebarProps extends SwarmPanelProps {
     readonly modelLabel: string | null;
   } | null;
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly onBack: () => void;
 }
@@ -28,7 +25,6 @@ export interface SwarmSidebarProps extends SwarmPanelProps {
 export function SwarmSidebar({
   openAgent,
   session,
-  harness,
   harnessName,
   onBack,
   ...panel
@@ -67,7 +63,6 @@ export function SwarmSidebar({
             modelLabel={openAgent.modelLabel}
             thread={openAgent.thread}
             session={session}
-            harness={harness}
             harnessName={harnessName}
             onBack={onBack}
             onClose={panel.onClose}

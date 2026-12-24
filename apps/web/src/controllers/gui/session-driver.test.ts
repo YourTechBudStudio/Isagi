@@ -14,6 +14,7 @@ import { RuntimeApiError, RuntimeTransportError } from '@isagi/shared/runtime-cl
 import { chatDraftAtom, updateDraft } from '../../lib/chat/draft-store.js';
 import { chatOutboxAtom, enqueue } from '../../lib/chat/outbox.js';
 import { keptStorageAtom } from '../../lib/chat/persisted.js';
+import type { ChatSnapshot } from '../../lib/chat/snapshots.js';
 import { memoryStorage, prompt, snapshot } from '../../lib/chat/test-support.js';
 import { flush, makeTestRegistry } from '../../lib/state/testing.js';
 import { makeGuiSessionDriver, makeGuiSessionHost } from './session-driver.js';
@@ -142,6 +143,17 @@ function harness(
     phase: () => driver.getView().lifecycle.phase,
   };
 }
+
+const kept: ChatSnapshot = {
+  kind: 'context',
+  at: 1,
+  asOf: '14:32',
+  usedTokens: 100,
+  maxTokens: 200,
+  groups: null,
+  headline: '100 left',
+  detail: '/context · 100 of 200 used',
+};
 
 const live = { executionState: 'live' as const, executionId: 'exec-0', fault: null };
 
@@ -285,7 +297,7 @@ describe('GUI session driver over a fake event stream', () => {
     Queue.offerUnsafe(h.streams[0]!, { _tag: 'SessionFaulted', code: 'late', diagnostic: '' });
     await flush();
     assert.equal(host.getView().lifecycle.phase, 'live');
-    host.localCard('usage');
+    host.keepSnapshot(kept);
     assert.equal(host.getView().chat.extras.length, 1, 'actions reach the mounted driver');
   });
 
@@ -304,7 +316,7 @@ describe('GUI session driver over a fake event stream', () => {
     h.driver.start(live);
     await flush();
     await h.feed(snapshot({ history: [prompt('before', 'gui-before')] }));
-    h.driver.localCard('usage');
+    h.driver.keepSnapshot(kept);
     updateDraft(h.registry, sessionId, () => ({
       text: 'keep my prompt',
       skills: [],

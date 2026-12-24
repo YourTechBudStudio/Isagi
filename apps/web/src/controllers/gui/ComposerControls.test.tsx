@@ -208,9 +208,12 @@ describe('ComposerControls', () => {
     const markup = render({
       context: {
         usedTokens: 50_000,
+        estimated: false,
         maxTokens: 200_000,
         percentage: 25,
-        autoCompactAtPercent: 80,
+        groups: null,
+        autoCompactAtTokens: 160_000,
+        mayCompactSooner: false,
         inputTokens: null,
         cachedTokens: null,
         outputTokens: null,

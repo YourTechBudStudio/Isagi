@@ -1,4 +1,4 @@
-import type { AgentHarness, LiveSdkEntryWire, SpawnRecordWire } from '@isagi/shared/contracts';
+import type { LiveSdkEntryWire, SpawnRecordWire } from '@isagi/shared/contracts';
 
 import type { ChatSession } from '../../lib/chat/reducer.js';
 import { entryItems } from '../../lib/chat/transcript.js';
@@ -15,7 +15,6 @@ import { WorkflowVisualizer } from './WorkflowVisualizer.js';
 export interface WorkflowPanelProps {
   readonly spawn: SpawnRecordWire;
   readonly session: ChatSession;
-  readonly harness: AgentHarness;
   readonly harnessName: string;
   readonly onClose: () => void;
   readonly stopSpawn: (spawnId: string) => Promise<void>;
@@ -32,7 +31,6 @@ export interface WorkflowPanelProps {
 export function WorkflowPanel({
   spawn,
   session,
-  harness,
   harnessName,
   onClose,
   stopSpawn,
@@ -61,7 +59,6 @@ export function WorkflowPanel({
               <SidebarTranscript
                 items={entryItems(entries, agentRunning)}
                 session={session}
-                harness={harness}
                 harnessName={harnessName}
               />
             )}

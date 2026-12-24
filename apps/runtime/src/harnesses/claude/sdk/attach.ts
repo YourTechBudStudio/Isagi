@@ -2,6 +2,8 @@
  * Preloading a stored Claude Code session, with the SDK's session readers as a parameter so it can
  * be driven by synthetic history.
  */
+import { readFile } from 'node:fs/promises';
+
 import type {
   getSessionInfo,
   getSessionMessages,
@@ -11,11 +13,14 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { Effect } from 'effect';
 
+import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import { WorkerSetupError, type LiveSdkEntry, type SpawnRecord } from '../../drivers/sdk/index.js';
 import type { PersistedClaudeRewindPoint } from '../rewind-point.js';
+import { stitchClaudeSessionJsonl } from './history-jsonl.js';
 import type { ClaudeTaskTracker } from './tasks.js';
 import { historyWithSpawns } from './transcript.js';
 import {
+  resolveClaudeSessionProjectDir,
   restoreClaudeWorkflowSpawnsWithMeta,
   type RestoredWorkflowMeta,
 } from './workflow-tracker.js';
@@ -38,7 +43,54 @@ export interface SessionStore {
   readonly getSessionMessages: typeof getSessionMessages;
   readonly listSubagents: typeof listSubagents;
   readonly getSubagentMessages: typeof getSubagentMessages;
+  /** Optional test seam to supply raw session JSONL without reading `~/.claude/projects`. */
+  readonly readSessionJsonl?: (sessionId: string, dir: string) => Promise<string | null>;
 }
+
+const isEnoent = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  'code' in error &&
+  (error as { readonly code?: unknown }).code === 'ENOENT';
+
+export const readRawClaudeJsonl = (
+  store: SessionStore,
+  sessionId: string,
+  dir: string,
+  environment?: NodeJS.ProcessEnv,
+): Effect.Effect<string | null> => {
+  if (store.readSessionJsonl !== undefined) {
+    return Effect.tryPromise({
+      try: () => store.readSessionJsonl!(sessionId, dir),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning('Claude session JSONL could not be read').pipe(
+          Effect.annotateLogs({ sessionId, dir, cause: describeOperationalCause(cause) }),
+          Effect.as(null),
+        ),
+      ),
+    );
+  }
+  const { sessionJsonlPath } = resolveClaudeSessionProjectDir(sessionId, dir, environment);
+  return Effect.tryPromise({
+    try: () => readFile(sessionJsonlPath, 'utf8'),
+    catch: (cause) => cause,
+  }).pipe(
+    Effect.catch((cause) =>
+      isEnoent(cause)
+        ? Effect.succeed(null)
+        : Effect.logWarning('Claude session JSONL could not be read').pipe(
+            Effect.annotateLogs({
+              sessionId,
+              path: sessionJsonlPath,
+              cause: describeOperationalCause(cause),
+            }),
+            Effect.as(null),
+          ),
+    ),
+  );
+};
 
 /** Shared projection used by both `attachWith` and in-place rewind (single source of truth). */
 export const projectClaudeSession = (
@@ -60,11 +112,37 @@ export const projectClaudeSession = (
         Effect.map((messages) => ({ agentId, messages })),
       ),
     );
-    const { history, spawns, tasks, spawnIdByTaskId } = historyWithSpawns(mainMessages, subagents);
+
+    let effectiveMessages = mainMessages;
+    let projectionOptions: Parameters<typeof historyWithSpawns>[2] | undefined;
+
+    if (mainMessages.length > 0) {
+      const rawJsonl = yield* readRawClaudeJsonl(store, sessionId, dir, environment);
+      if (rawJsonl !== null) {
+        const stitched = stitchClaudeSessionJsonl(rawJsonl, mainMessages);
+        if (stitched.ok) {
+          effectiveMessages = stitched.messages;
+          projectionOptions = {
+            rowKinds: stitched.rowKinds,
+            compactionsByUuid: stitched.compactionsByUuid,
+          };
+        } else {
+          yield* Effect.logWarning(
+            'Claude session JSONL could not be joined cleanly; falling back to SDK messages',
+          ).pipe(Effect.annotateLogs({ sessionId, reason: stitched.reason }));
+        }
+      }
+    }
+
+    const { history, spawns, tasks, spawnIdByTaskId } = historyWithSpawns(
+      effectiveMessages,
+      subagents,
+      projectionOptions,
+    );
     const workflows = restoreClaudeWorkflowSpawnsWithMeta({
       sessionId,
       cwd: dir,
-      mainMessages,
+      mainMessages: effectiveMessages,
       environment,
     });
     return {

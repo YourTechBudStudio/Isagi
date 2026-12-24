@@ -40,7 +40,7 @@ import { nativeClaudeTranscriptPath } from '../conversation.js';
 import { isRecord, stringOrNull, type UnknownRecord } from './blocks.js';
 import { storedMessageEntries } from './transcript.js';
 
-function resolveClaudeSessionProjectDir(
+export function resolveClaudeSessionProjectDir(
   sessionId: string,
   cwd: string,
   environment?: NodeJS.ProcessEnv,

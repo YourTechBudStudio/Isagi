@@ -208,7 +208,10 @@ const errorInfoOf = (data: unknown): unknown => {
 export const isNotSteerable = (error: RpcFailure | RpcClosed): boolean => {
   if (error._tag !== 'RpcFailure') return false;
   const info = errorInfoOf(error.data);
-  return typeof info === 'object' && info !== null && 'activeTurnNotSteerable' in info;
+  if (typeof info === 'object' && info !== null && 'activeTurnNotSteerable' in info) {
+    return true;
+  }
+  return error.code === -32603 && error.message.includes('ActiveTurnNotSteerable');
 };
 
 /** Opens the conversation: `initialize` (with `experimentalApi: true`), then `initialized`. */

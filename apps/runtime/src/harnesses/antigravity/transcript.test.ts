@@ -48,6 +48,9 @@ test('a step keeps status, source, thinking, tool calls, error and truncated fie
       model: 'ignored',
       toolCalls: [{ name: 'invoke_subagent', args: { Role: 'r' } }],
       error: null,
+      inputTokens: null,
+      cacheReadTokens: null,
+      outputTokens: null,
       truncatedFields: ['thinking'],
     },
   );

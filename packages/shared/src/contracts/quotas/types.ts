@@ -2,12 +2,13 @@ import { Schema } from 'effect';
 
 import { agentHarnessSchema } from '../surfaces/types.js';
 
-export const quotaWindowKindSchema = Schema.Literals(['5h', '7d', 'weekly', 'monthly', 'other']);
+export const quotaWindowKindSchema = Schema.Literals(['5h', 'weekly', 'monthly', 'other']);
 
 export const quotaBucketSchema = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
   window: quotaWindowKindSchema,
+  windowMinutes: Schema.NullOr(Schema.Number),
   usedPercent: Schema.Number,
   resetsAt: Schema.NullOr(Schema.String),
 });

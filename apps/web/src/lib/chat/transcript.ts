@@ -1,6 +1,6 @@
 /**
  * The transcript the Chat UI draws, derived from the folded session: user bands, tool runs, replies,
- * notes and local cards, in order. Pure, so the grouping rules are tested without a DOM.
+ * notes and kept snapshots, in order. Pure, so the grouping rules are tested without a DOM.
  *
  * The pane's transcript is the main thread (`parentToolUseId === null`); a sub-agent's entries
  * belong to its spawn, which the sidebar draws with `threadItems` from the same history.
@@ -9,6 +9,7 @@ import type {
   AttachmentRefWire,
   ChecklistStepStateWire,
   ChecklistStepWire,
+  CompactionEntryWire,
   GuiModifier,
   LiveSdkEntryWire,
   LiveSdkTurnOutcomeWire,
@@ -105,6 +106,11 @@ export type TranscriptItem =
       readonly key: string;
       readonly text: string;
       readonly createdAt: number | null;
+    }
+  | {
+      readonly kind: 'compaction';
+      readonly key: string;
+      readonly entry: CompactionEntryWire;
     }
   | {
       readonly kind: 'checklist';
@@ -407,6 +413,15 @@ function buildItems({
         );
         return;
       }
+      case 'compaction': {
+        closeGroup(true);
+        items.push({
+          kind: 'compaction',
+          key: `compaction-${entry.id}`,
+          entry,
+        });
+        return;
+      }
       case 'turnEnd':
         finalizeTurnDuration(entry.createdAt ?? null);
         turnStartedAt = null;
@@ -531,6 +546,8 @@ function entryTimestamp(entry: LiveSdkEntryWire): number | null {
       return entry.startedAt ?? null;
     case 'toolResult':
       return entry.finishedAt ?? null;
+    case 'compaction':
+      return entry.completedAt;
   }
 }
 

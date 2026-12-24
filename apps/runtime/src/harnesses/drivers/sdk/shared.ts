@@ -9,9 +9,66 @@ import { Cause, type Duration, Effect, Schema } from 'effect';
 import type {
   BackgroundTaskBreakdown,
   ChecklistStepState,
+  ContextGroup,
   LiveSdkEntry,
   LiveSdkEvent,
 } from './contract.js';
+
+/** Harness-neutral notice codes for compaction outcomes that do not produce a `compaction` entry. */
+export const COMPACTION_NOTICE_CODES = {
+  interrupted: 'compaction_interrupted',
+  failed: 'compaction_failed',
+  nothingToCompact: 'compaction_nothing_to_compact',
+} as const;
+
+export type CompactionNoticeCode =
+  (typeof COMPACTION_NOTICE_CODES)[keyof typeof COMPACTION_NOTICE_CODES];
+
+export function isCompactionNoticeCode(code: string): code is CompactionNoticeCode {
+  return (
+    code === COMPACTION_NOTICE_CODES.interrupted ||
+    code === COMPACTION_NOTICE_CODES.failed ||
+    code === COMPACTION_NOTICE_CODES.nothingToCompact
+  );
+}
+
+/**
+ * Scales non-empty positive `ContextGroup` items proportionally so their integer token counts sum
+ * to `targetTokens` exactly, placing any rounding remainder in the largest group. Returns `null`
+ * when `targetTokens <= 0` or no positive groups are supplied.
+ */
+export function scaleContextGroups(
+  groups: readonly ContextGroup[],
+  targetTokens: number,
+): readonly ContextGroup[] | null {
+  const target = Math.round(targetTokens);
+  if (!Number.isFinite(target) || target <= 0) return null;
+  const positive = groups.filter((g) => Number.isFinite(g.tokens) && g.tokens > 0);
+  if (positive.length === 0) return null;
+  const rawTotal = positive.reduce((sum, g) => sum + g.tokens, 0);
+  if (rawTotal <= 0) return null;
+
+  const scaled = positive.map((g) => ({
+    kind: g.kind,
+    tokens: Math.floor((g.tokens * target) / rawTotal),
+    raw: g.tokens,
+  }));
+  let sum = scaled.reduce((acc, g) => acc + g.tokens, 0);
+  const remainder = target - sum;
+  if (remainder !== 0) {
+    let largestIdx = 0;
+    for (let i = 1; i < scaled.length; i += 1) {
+      if (scaled[i]!.raw > scaled[largestIdx]!.raw) largestIdx = i;
+    }
+    scaled[largestIdx]!.tokens += remainder;
+    sum += remainder;
+  }
+  const nonZero = scaled
+    .filter((g) => g.tokens > 0)
+    .map(({ kind, tokens }): ContextGroup => ({ kind, tokens }));
+  if (nonZero.length === 0 || sum !== target) return null;
+  return nonZero;
+}
 
 /** The cap on a tool call's input JSON and a tool result's text in Fluidcast & sdk-events.jsonl, in characters. */
 export const maxContentLength = 4000;

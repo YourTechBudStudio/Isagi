@@ -698,14 +698,21 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
     }
     case 'usage_update':
       s.flush();
-      if (update.used !== null && update.size !== null && update.size > 0) {
+      if (update.size !== null && update.size > 0) {
+        const usedTokens = update.used !== null && update.used > 0 ? update.used : null;
         s.outputs.push({
           _tag: 'ContextUpdated',
           context: {
-            usedTokens: update.used,
+            usedTokens,
+            estimated: false,
             maxTokens: update.size,
-            percentage: Math.min(100, Math.round((update.used / update.size) * 100)),
-            autoCompactAtPercent: null,
+            percentage:
+              usedTokens !== null && update.size > 0
+                ? Math.min(100, Math.round((usedTokens / update.size) * 1000) / 10)
+                : null,
+            groups: null,
+            autoCompactAtTokens: null,
+            mayCompactSooner: true,
             inputTokens: null,
             cachedTokens: null,
             outputTokens: null,

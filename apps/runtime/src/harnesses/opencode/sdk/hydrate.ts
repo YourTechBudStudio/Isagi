@@ -9,6 +9,8 @@
 import { Effect } from 'effect';
 
 import type {
+  CompactionTrigger,
+  ContextSize,
   LiveSdkEntry,
   ModelCapability,
   SessionContextUsage,
@@ -20,6 +22,7 @@ import {
   contextFromUsageEndpoint,
   normalizeStoredAliasModel,
   toOpenCodeModelId,
+  type OpenCodeContextCalibration,
 } from './capabilities.js';
 import {
   asNonEmptyString,
@@ -121,6 +124,17 @@ function extractMessageTimestamp(msg: UnknownRecord): number | undefined {
   );
 }
 
+function extractAssistantInputTokens(msg: UnknownRecord): number | null {
+  const tokens = isRecord(msg['tokens']) ? msg['tokens'] : null;
+  if (!tokens) return null;
+  const input = asNumber(tokens['input']) ?? 0;
+  const cache = isRecord(tokens['cache']) ? tokens['cache'] : null;
+  const cacheRead = asNumber(cache?.['read']) ?? 0;
+  const cacheWrite = asNumber(cache?.['write']) ?? 0;
+  const total = input + cacheRead + cacheWrite;
+  return total > 0 ? total : null;
+}
+
 /**
  * Pure message projector shared by Resume hydration (`mode: 'resume'`) and SSE reconnect diffing
  * (`mode: 'reconnect'`). Maintains separate per-type `text` and `reasoning` ordinals per assistant
@@ -142,8 +156,10 @@ export function projectOpenCodeMessagesToEntries(
   const allUserMessageIds: string[] = [];
 
   let awaitingTurnStart = true;
+  let lastAssistantTokens: number | null = null;
 
-  for (const msg of messages) {
+  for (let msgIdx = 0; msgIdx < messages.length; msgIdx += 1) {
+    const msg = messages[msgIdx]!;
     const type = asNonEmptyString(msg['type']);
     const msgId = asNonEmptyString(msg['id']) ?? '';
     const ts = extractMessageTimestamp(msg);
@@ -159,6 +175,46 @@ export function projectOpenCodeMessagesToEntries(
       type === 'model-switched' ||
       type === 'location-switched'
     ) {
+      continue;
+    }
+
+    if (type === 'compaction') {
+      if (asNonEmptyString(msg['status']) !== 'completed') continue;
+      const rawReason = asNonEmptyString(msg['reason']);
+      const trigger: CompactionTrigger | null =
+        rawReason === 'manual' || rawReason === 'auto' ? rawReason : null;
+      const before: ContextSize | null =
+        lastAssistantTokens !== null
+          ? { tokens: lastAssistantTokens, estimated: false, groups: null }
+          : null;
+      let after: ContextSize | null = null;
+      for (let j = msgIdx + 1; j < messages.length; j += 1) {
+        const next = messages[j]!;
+        const nextType = asNonEmptyString(next['type']);
+        if (nextType === 'compaction' && asNonEmptyString(next['status']) === 'completed') break;
+        if (nextType !== 'assistant') continue;
+        const nextTokens = extractAssistantInputTokens(next);
+        if (nextTokens !== null) {
+          after = { tokens: nextTokens, estimated: true, groups: null };
+          break;
+        }
+      }
+      const id = msgId.length > 0 ? msgId : `opencode-compact-${entries.length}`;
+      entries.push({
+        key: `compaction:${id}`,
+        entry: {
+          _tag: 'compaction',
+          parentToolUseId: null,
+          id,
+          trigger,
+          before,
+          after,
+          durationMs: null,
+          instructions: null,
+          completedAt: ts ?? null,
+        },
+      });
+      lastAssistantTokens = null;
       continue;
     }
 
@@ -197,6 +253,10 @@ export function projectOpenCodeMessagesToEntries(
     }
 
     if (type !== 'assistant') continue;
+    const assistantTokens = extractAssistantInputTokens(msg);
+    if (assistantTokens !== null) {
+      lastAssistantTokens = assistantTokens;
+    }
 
     const time = isRecord(msg['time']) ? msg['time'] : null;
     const isCompleted = time?.['completed'] !== undefined && time?.['completed'] !== null;
@@ -334,7 +394,8 @@ export interface HydratedOpenCodeSession {
   readonly pendingForms: readonly OpenCodeFormInfo[];
   readonly runningJobIds: ReadonlySet<string>;
   readonly context: SessionContextUsage | null;
-  readonly autoCompactAtPercent: number | null;
+  readonly contextCalibration: OpenCodeContextCalibration | null;
+  readonly autoCompactAtTokens: number | null;
   readonly cacheHitRate: number | null;
   readonly normalizedModel: OpenCodeModelRef | null;
   readonly aliasNormalizationFailed: boolean;
@@ -544,7 +605,18 @@ export function hydrateOpenCodeSession(
         ? contextFromUsageEndpoint(contextUsageRaw, options.fallbackMaxTokens ?? 0)
         : null;
 
+    // A server killed mid-compaction leaves the compaction message `status: "running"` and
+    // `session.busy > session.idle` until the next prompt; don't restore it as compacting/busy.
+    const latestMessage =
+      rootMessages.length > 0 ? (rootMessages[rootMessages.length - 1] ?? null) : null;
+    const endedOnStaleRunningCompaction =
+      latestMessage !== null &&
+      asNonEmptyString(latestMessage['type']) === 'compaction' &&
+      asNonEmptyString(latestMessage['status']) === 'running' &&
+      runningJobIds.size === 0;
+
     const rootExecuting =
+      !endedOnStaleRunningCompaction &&
       sessionInfo.busy !== null &&
       (sessionInfo.idle === null || sessionInfo.busy > sessionInfo.idle);
 
@@ -568,7 +640,8 @@ export function hydrateOpenCodeSession(
       pendingForms,
       runningJobIds,
       context: contextDerived?.context ?? null,
-      autoCompactAtPercent: contextDerived?.autoCompactAtPercent ?? null,
+      contextCalibration: contextDerived?.calibration ?? null,
+      autoCompactAtTokens: contextDerived?.autoCompactAtTokens ?? null,
       cacheHitRate: contextDerived?.cacheHitRate ?? null,
       normalizedModel: normalizedModel ?? null,
       aliasNormalizationFailed,
@@ -583,7 +656,7 @@ export function hydrateOpenCodeSession(
         pendingPermissions,
         pendingForms,
         context: contextDerived?.context ?? null,
-        autoCompactAtPercent: contextDerived?.autoCompactAtPercent ?? null,
+        autoCompactAtTokens: contextDerived?.autoCompactAtTokens ?? null,
         cacheHitRate: contextDerived?.cacheHitRate ?? null,
         rootExecuting,
       },

@@ -7,7 +7,7 @@
  * event changes only what it names. The snapshot's `markers` (resolved interactions, approved
  * plans) become extras the runtime owns: a live `InteractionResolved` or `PlanApproved` adds its
  * own until the next snapshot replaces them. What only the client adds (streaming text, notices,
- * local `/usage` and `/context` cards) is kept here too, anchored to the history position it
+ * "Keep in chat" snapshots) is kept here too, anchored to the history position it
  * arrived at, so a reconnect's fresh `Snapshot` keeps it in place.
  */
 import type {
@@ -26,11 +26,15 @@ import type {
   QueuedPromptWire,
   SessionContextUsageWire,
   SessionSettingsWire,
+  SessionTokensWire,
   SpawnRecordWire,
   SwarmWire,
   ToolCategoryWire,
   TranscriptMarkerWire,
 } from '@isagi/shared/contracts';
+
+import { foldCompactionRun, restoredCompactionRun, type CompactionRun } from './compaction-run.js';
+import type { ChatSnapshot } from './snapshots.js';
 
 /** Bound on buffered streaming text per parent; a reply that streams past it keeps its tail. */
 export const maxStreamingChars = 128 * 1024;
@@ -46,9 +50,11 @@ export type TranscriptExtra =
       readonly code: string;
       readonly text: string;
       readonly at: number;
+      /** Set when a compaction Isagi asked for failed: what `Try again` runs. */
+      readonly retryCompact?: { readonly instructions: string | null } | undefined;
     }
-  | { readonly kind: 'usage'; readonly id: string; readonly at: number }
-  | { readonly kind: 'context'; readonly id: string; readonly at: number }
+  /** Numbers the user kept with "Keep in chat": copied values, gone on reload. */
+  | { readonly kind: 'snapshot'; readonly id: string; readonly snapshot: ChatSnapshot }
   | {
       readonly kind: 'resolved';
       readonly id: string;
@@ -83,6 +89,7 @@ export interface ChatSession {
   readonly lastOutcome: LiveSdkTurnOutcomeWire | null;
   readonly usageLimitResetsAt: number | null;
   readonly sessionCostUsd: number | null;
+  readonly sessionTokens: SessionTokensWire | null;
   readonly cacheHitRate: number | null;
   readonly thinkingStartedAt: number | null;
   readonly compactingStartedAt: number | null;
@@ -118,6 +125,10 @@ export interface ChatState {
   /** Live stdout/stderr per running tool call, until its `toolResult` arrives. */
   readonly toolOutput: Readonly<Record<string, string>>;
   readonly extras: readonly AnchoredExtra[];
+  /** The compaction the peek is showing, or could show; `null` once there is nothing left to say. */
+  readonly compactionRun: CompactionRun | null;
+  /** Compactions that finished on this stream, as opposed to ones a snapshot restored. */
+  readonly liveCompactionIds: readonly string[];
   /** Bumps on every applied observation; the composer's glow sweep keys off it. */
   readonly revision: number;
   /** Bumps per local extra, so local ids never collide. */
@@ -130,6 +141,8 @@ export const initialChatState: ChatState = {
   streamingTools: {},
   toolOutput: {},
   extras: [],
+  compactionRun: null,
+  liveCompactionIds: [],
   revision: 0,
   nextLocalId: 1,
 };
@@ -217,6 +230,7 @@ function fromSnapshot(snapshot: LiveSdkSnapshotWire): ChatSession {
     lastOutcome: snapshot.lastOutcome,
     usageLimitResetsAt: snapshot.usageLimitResetsAt,
     sessionCostUsd: snapshot.sessionCostUsd,
+    sessionTokens: snapshot.sessionTokens ?? null,
     cacheHitRate: snapshot.cacheHitRate,
     thinkingStartedAt: snapshot.thinkingStartedAt,
     compactingStartedAt: snapshot.compactingStartedAt ?? null,
@@ -514,6 +528,7 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
       return withSession({
         context: event.context,
         sessionCostUsd: event.sessionCostUsd,
+        sessionTokens: event.sessionTokens ?? null,
         cacheHitRate: event.cacheHitRate,
       });
     case 'SettingsChanged':
@@ -535,6 +550,9 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
         code: event.code,
         text: event.text,
         at: event.at,
+        ...(event.code === 'compaction_failed' && state.compactionRun?.trigger === 'manual'
+          ? { retryCompact: { instructions: state.compactionRun.instructions } }
+          : {}),
       }));
     case 'CompactionState':
       return withSession({
@@ -543,6 +561,19 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
           ? (event.startedAt ?? session.compactingStartedAt ?? Date.now())
           : null,
       });
+    case 'CompactionUpdated': {
+      const idx = session.history.findIndex(
+        (entry) => entry._tag === 'compaction' && entry.id === event.compaction.id,
+      );
+      if (idx < 0) return state;
+      return withSession({
+        history: [
+          ...session.history.slice(0, idx),
+          event.compaction,
+          ...session.history.slice(idx + 1),
+        ],
+      });
+    }
     case 'QueuedPromptsChanged':
       return withSession({ queuedPrompts: event.queuedPrompts });
     case 'OpenedArtifactsChanged':
@@ -580,6 +611,8 @@ export function foldObservation(state: ChatState, observation: LiveSdkObservatio
       streaming: {},
       streamingTools: {},
       toolOutput: {},
+      compactionRun: restoredCompactionRun(state.compactionRun, observation),
+      liveCompactionIds: [],
       // History is the runtime's: an extra past the new end moves to the end instead of vanishing.
       // Markers are the runtime's too, so the snapshot's replace the ones live events added.
       extras: [
@@ -593,13 +626,20 @@ export function foldObservation(state: ChatState, observation: LiveSdkObservatio
   }
   if (state.session === null) return state;
   const next = foldEvent(state, state.session, observation);
-  return next === state ? state : { ...next, revision: state.revision + 1 };
+  // From the state before the event, so a run freezes the context it started from.
+  const compactionRun = foldCompactionRun(state.compactionRun, observation, state.session.context);
+  const liveCompactionIds =
+    observation._tag === 'Entry' && observation.entry._tag === 'compaction'
+      ? [...state.liveCompactionIds, observation.entry.id]
+      : state.liveCompactionIds;
+  if (next === state && compactionRun === state.compactionRun) return state;
+  return { ...next, compactionRun, liveCompactionIds, revision: state.revision + 1 };
 }
 
 export type ChatAction =
   | { readonly type: 'observation'; readonly observation: LiveSdkObservationWire }
-  /** A local `/usage` or `/context` card: client-side only, never sent to the agent. */
-  | { readonly type: 'localCard'; readonly card: 'usage' | 'context'; readonly at: number }
+  /** "Keep in chat": client-side only, never sent to the agent. */
+  | { readonly type: 'keepSnapshot'; readonly snapshot: ChatSnapshot }
   /** The divider a relaunch after an Isagi restart leaves in the transcript. */
   | { readonly type: 'restartMarker'; readonly at: number }
   | { readonly type: 'reset' };
@@ -608,8 +648,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case 'observation':
       return foldObservation(state, action.observation);
-    case 'localCard':
-      return addExtra(state, (id) => ({ kind: action.card, id, at: action.at }));
+    case 'keepSnapshot':
+      return addExtra(state, (id) => ({ kind: 'snapshot', id, snapshot: action.snapshot }));
     case 'restartMarker':
       return addExtra(state, (id) => ({ kind: 'restart', id, at: action.at }));
     case 'reset':

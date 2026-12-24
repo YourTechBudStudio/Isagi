@@ -35,6 +35,7 @@ function okSnapshot(
             id: '5h',
             label: '5-hour',
             window: '5h',
+            windowMinutes: 300,
             usedPercent,
             resetsAt: '2026-12-14T00:00:00.000Z',
           },

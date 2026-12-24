@@ -2,11 +2,13 @@ import { chatMessageActionsCopy } from '../../copy/chat.js';
 
 /** Numbers the Chat UI shows in its controls and cards. */
 
-/** `812`, `1.2k`, `12k`, `1.2M`. */
+/** `812`, `6k`, `1.2k`, `12k`, `1.2M`. */
 export function formatTokens(tokens: number): string {
   if (tokens < 1_000) return String(Math.round(tokens));
-  if (tokens < 1_000_000) return `${(tokens / 1_000).toFixed(tokens < 10_000 ? 1 : 0)}k`;
-  return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens < 1_000_000) {
+    return `${(tokens / 1_000).toFixed(tokens < 10_000 ? 1 : 0).replace('.0', '')}k`;
+  }
+  return `${(tokens / 1_000_000).toFixed(1).replace('.0', '')}M`;
 }
 
 /** `$0.42`, `$12.80`; below a cent, `<$0.01`. */

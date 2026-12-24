@@ -8,11 +8,13 @@ import { Effect } from 'effect';
 import type {
   ComposerOption,
   ComposerOptionGroup,
+  ContextGroup,
+  ContextGroupKind,
   DriverCapabilities,
   ModelCapability,
   SessionContextUsage,
 } from '../../drivers/sdk/contract.js';
-import { normalizeSkills } from '../../drivers/sdk/shared.js';
+import { normalizeSkills, scaleContextGroups } from '../../drivers/sdk/shared.js';
 import { aliasOfStoredModel, parseOpenCodeModel } from '../launch.js';
 import type {
   OpenCodeAgentInfo,
@@ -211,10 +213,61 @@ export function computeCacheHitRate(cacheRead: number, input: number): number | 
   return Math.max(0, Math.min(1, cacheRead / denom));
 }
 
-function clampPercentage(usedTokens: number, maxTokens: number): number {
-  if (!Number.isFinite(maxTokens) || maxTokens <= 0) return 0;
+function clampPercentage(usedTokens: number, maxTokens: number): number | null {
+  if (!Number.isFinite(maxTokens) || maxTokens <= 0) return null;
   const pct = Math.round((usedTokens / maxTokens) * 100 * 10) / 10;
   return Math.max(0, Math.min(100, pct));
+}
+
+export interface OpenCodeContextCalibration {
+  readonly measuredBefore: number;
+  readonly estimatedTotalBefore: number;
+}
+
+function extractOpenCodeContextGroups(
+  usage: OpenCodeContextUsageInfo,
+  usedTokens: number,
+): SessionContextUsage['groups'] {
+  if (usedTokens <= 0 || usage.promptSource !== 'live' || usage.windowLimit <= 0) return null;
+  const byKind = new Map<ContextGroupKind, number>();
+  const add = (kind: ContextGroupKind, tokens: number) => {
+    if (!Number.isFinite(tokens) || tokens <= 0) return;
+    byKind.set(kind, (byKind.get(kind) ?? 0) + tokens);
+  };
+
+  if (usage.promptToolsTokens > 0) add('tools', usage.promptToolsTokens);
+  if (usage.promptSystemTokens > 0) add('system', usage.promptSystemTokens);
+
+  for (const bucket of usage.buckets) {
+    const name = bucket.name.trim().toLowerCase();
+    if (name === 'cm_catalog') continue;
+    if (name === 'agents_global' || name === 'agents_local') {
+      add('memory', bucket.tokens);
+    } else if (name === 'compaction') {
+      add('summary', bucket.tokens);
+    } else if (
+      name === 'chat' ||
+      name === 'reasoning' ||
+      name === 'files' ||
+      name === 'shell' ||
+      name === 'agents' ||
+      name === 'media' ||
+      name === 'notices'
+    ) {
+      add('conversation', bucket.tokens);
+    } else if (usage.promptSystemTokens <= 0) {
+      add('system', bucket.tokens);
+    } else {
+      add('other', bucket.tokens);
+    }
+  }
+
+  const rawGroups: ContextGroup[] = [...byKind.entries()].map(([kind, tokens]) => ({
+    kind,
+    tokens,
+  }));
+  const scaled = scaleContextGroups(rawGroups, usedTokens);
+  return scaled !== null ? { items: [...scaled], estimated: true } : null;
 }
 
 /** Derives `SessionContextUsage` from a root `session.step.ended` token breakdown (`input + cache.read`). */
@@ -223,18 +276,22 @@ export function contextFromStepEnded(input: {
   readonly cacheReadTokens: number;
   readonly outputTokens: number;
   readonly maxTokens: number;
-  readonly autoCompactAtPercent: number | null;
+  readonly autoCompactAtTokens: number | null;
 }): SessionContextUsage {
-  const usedTokens = Math.max(0, input.inputTokens) + Math.max(0, input.cacheReadTokens);
+  const rawUsed = Math.max(0, input.inputTokens) + Math.max(0, input.cacheReadTokens);
+  const usedTokens = rawUsed > 0 ? rawUsed : null;
   const maxTokens = Math.max(0, input.maxTokens);
   return {
     usedTokens,
+    estimated: false,
     maxTokens,
-    percentage: clampPercentage(usedTokens, maxTokens),
+    percentage: usedTokens !== null ? clampPercentage(usedTokens, maxTokens) : null,
+    groups: null,
+    autoCompactAtTokens: input.autoCompactAtTokens,
+    mayCompactSooner: false,
     inputTokens: Math.max(0, input.inputTokens),
     cachedTokens: Math.max(0, input.cacheReadTokens),
     outputTokens: Math.max(0, input.outputTokens),
-    autoCompactAtPercent: input.autoCompactAtPercent,
   };
 }
 
@@ -242,16 +299,46 @@ export function contextFromStepEnded(input: {
 export function contextFromUsageEndpoint(
   usage: OpenCodeContextUsageInfo,
   fallbackMaxTokens: number,
+  calibration?: OpenCodeContextCalibration | null,
 ): {
   readonly context: SessionContextUsage;
-  readonly autoCompactAtPercent: number | null;
+  readonly autoCompactAtTokens: number | null;
   readonly cacheHitRate: number | null;
+  readonly calibration: OpenCodeContextCalibration | null;
 } {
-  const usedTokens = Math.max(0, usage.windowMeasured);
   const maxTokens = usage.windowLimit > 0 ? usage.windowLimit : Math.max(0, fallbackMaxTokens);
-  const autoCompactAtPercent =
-    usage.compactionTrigger !== null && maxTokens > 0
-      ? Math.round((usage.compactionTrigger / maxTokens) * 100)
+  let usedTokens: number | null = null;
+  let estimated = false;
+  let nextCalibration: OpenCodeContextCalibration | null = calibration ?? null;
+
+  if (usage.windowMeasured > 0) {
+    usedTokens = usage.windowMeasured;
+    estimated = false;
+    if (usage.estimatedTotal !== null && usage.estimatedTotal > 0) {
+      nextCalibration = {
+        measuredBefore: usage.windowMeasured,
+        estimatedTotalBefore: usage.estimatedTotal,
+      };
+    }
+  } else if (usage.compacted && usage.estimatedTotal !== null && usage.estimatedTotal > 0) {
+    usedTokens =
+      calibration && calibration.measuredBefore > 0 && calibration.estimatedTotalBefore > 0
+        ? Math.max(
+            1,
+            Math.round(
+              (usage.estimatedTotal * calibration.measuredBefore) /
+                calibration.estimatedTotalBefore,
+            ),
+          )
+        : Math.max(1, Math.round(usage.estimatedTotal));
+    estimated = true;
+  }
+
+  const percentage = usedTokens !== null ? clampPercentage(usedTokens, maxTokens) : null;
+
+  const autoCompactAtTokens =
+    usage.compactionTrigger !== null && usage.compactionTrigger > 0
+      ? usage.compactionTrigger
       : null;
   const cacheHitRate =
     usage.sessionCacheRead !== null && usage.sessionInput !== null
@@ -260,15 +347,19 @@ export function contextFromUsageEndpoint(
   return {
     context: {
       usedTokens,
+      estimated,
       maxTokens,
-      percentage: clampPercentage(usedTokens, maxTokens),
-      inputTokens: usage.lastInput ?? 0,
-      cachedTokens: usage.lastCacheRead ?? 0,
-      outputTokens: usage.lastOutput ?? 0,
-      autoCompactAtPercent,
+      percentage,
+      groups: usedTokens !== null ? extractOpenCodeContextGroups(usage, usedTokens) : null,
+      autoCompactAtTokens,
+      mayCompactSooner: false,
+      inputTokens: usage.lastInput,
+      cachedTokens: usage.lastCacheRead,
+      outputTokens: usage.lastOutput,
     },
-    autoCompactAtPercent,
+    autoCompactAtTokens,
     cacheHitRate,
+    calibration: nextCalibration,
   };
 }
 

@@ -22,6 +22,12 @@ import type {
   ComposerOptionTone,
   ComposerOptionWire,
   CompactCapabilityWire,
+  CompactionEntryWire,
+  CompactionTriggerWire,
+  ContextGroupKindWire,
+  ContextGroupsWire,
+  ContextGroupWire,
+  ContextSizeWire,
   DynamicWorkflowStateWire,
   GuiCompactRefusalReason,
   GuiRewindRefusalReason,
@@ -43,6 +49,7 @@ import type {
   RewindCapabilityWire,
   RewindFilesPreviewWire,
   SessionContextUsageWire,
+  SessionTokensWire,
   SessionSettingsWire,
   SpawnKindWire,
   SpawnRecordWire,
@@ -82,6 +89,7 @@ export type RewindRefusalReason = GuiRewindRefusalReason;
 export type CompactRefusalReason = GuiCompactRefusalReason;
 export type SessionSettings = SessionSettingsWire;
 export type SessionContextUsage = SessionContextUsageWire;
+export type SessionTokens = SessionTokensWire;
 export type AttachmentRef = AttachmentRefWire;
 export type PromptDeliveryMode = PromptDeliveryModeWire;
 export type ToolCategory = ToolCategoryWire;
@@ -89,6 +97,12 @@ export type ToolResultDetail = ToolResultDetailWire;
 export type LiveSdkTurnOutcome = LiveSdkTurnOutcomeWire;
 export type ChecklistStepState = ChecklistStepStateWire;
 export type ChecklistStep = ChecklistStepWire;
+export type ContextGroupKind = ContextGroupKindWire;
+export type ContextGroup = ContextGroupWire;
+export type ContextGroups = ContextGroupsWire;
+export type ContextSize = ContextSizeWire;
+export type CompactionTrigger = CompactionTriggerWire;
+export type CompactionEntry = CompactionEntryWire;
 export type SpawnKind = SpawnKindWire;
 export type SpawnStatus = SpawnStatusWire;
 export type SwarmStatus = SwarmStatusWire;
@@ -163,6 +177,13 @@ export class CompactRefusedError extends Data.TaggedError('CompactRefused')<{
 export interface CompactSdkInput {
   readonly id?: string | undefined;
   readonly instructions?: string | undefined;
+  /**
+   * Runtime-internal flag set only by `AgentSessionService.sendPrompt` when a CLI or workflow
+   * prompt invokes a lone `compact` command. Causes the compaction to emit `Consumed` and a
+   * closing `turnEnd` so ADR 0009's latest-turn wait settles without making ordinary `/compact`
+   * runs count as agent turns. Never exposed on wire contracts or the Chat UI route.
+   */
+  readonly asPromptTurn?: boolean | undefined;
 }
 
 export interface CompactSdkReceipt {
@@ -280,10 +301,19 @@ export interface LiveSdkSettingsUpdate {
   readonly capabilities?: DriverCapabilities | undefined;
 }
 
+/** What a session has spent so far, for harnesses that report session totals. */
+export interface SessionUsageTotals {
+  readonly costUsd: number | null;
+  readonly tokens: SessionTokens | null;
+  readonly cacheHitRate: number | null;
+}
+
 export interface SdkHandshakeResult {
   readonly capabilities: DriverCapabilities;
   readonly settings: SessionSettings;
   readonly context: SessionContextUsage | null;
+  /** What a resumed session has already spent, when the harness reports session totals. */
+  readonly sessionUsage?: SessionUsageTotals | undefined;
 }
 
 /**

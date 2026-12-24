@@ -54,7 +54,12 @@ import {
   parseClaudeApprovalModeId,
   type ClaudeApprovalModeId,
 } from './approval-modes.js';
-import { attachWith, projectClaudeSession, type SessionStore } from './attach.js';
+import {
+  attachWith,
+  projectClaudeSession,
+  readRawClaudeJsonl,
+  type SessionStore,
+} from './attach.js';
 import { ClaudeBackgroundWork, type ReadOutputTail } from './background-work.js';
 import {
   buildClaudeQuestionAllowResult,
@@ -71,6 +76,7 @@ import {
   rewritePermissionsToSessionOnly,
   runTracker,
 } from './connect.js';
+import { stitchClaudeSessionJsonl } from './history-jsonl.js';
 import {
   readClaudeNativeLastUsed,
   resolveClaudeStartupSettings,
@@ -263,6 +269,13 @@ export const claudeWorkerSource = (
     let currentSessionId: string | null = options.sessionId ?? null;
     let interruptedCurrentTurn = false;
     let turnBusy = false;
+    let manualCompactInFlight = false;
+    let pendingCompactionUpdate: {
+      readonly id: string;
+      readonly trigger: 'manual' | 'auto' | null;
+      readonly durationMs: number | null;
+      readonly completedAt: number;
+    } | null = null;
     let heldApprovalMode: ClaudeApprovalModeId | null = initialMode;
     let nextRequestSeq = 0;
 
@@ -722,12 +735,16 @@ export const claudeWorkerSource = (
                 Effect.flatMap((msg) =>
                   Effect.gen(function* () {
                     turnBusy = true;
+                    if (cmd.kind === 'compact') {
+                      manualCompactInFlight = true;
+                    }
                     yield* Queue.offer(messageQueue, msg);
                   }),
                 ),
                 Effect.catch((fault) =>
                   Effect.gen(function* () {
                     if (cmd.kind === 'compact') {
+                      manualCompactInFlight = false;
                       yield* emitSideEvent({ _tag: 'CompactionState', compacting: false });
                     }
                     for (const ev of commandRejectionEvents({
@@ -744,6 +761,15 @@ export const claudeWorkerSource = (
             Effect.forkScoped,
           );
 
+          const initialRanSinceCompaction = (() => {
+            for (let i = attached.history.length - 1; i >= 0; i -= 1) {
+              const entry = attached.history[i]!;
+              if (entry.parentToolUseId !== null) continue;
+              if (entry._tag === 'compaction') return false;
+              if (entry._tag === 'text' || entry._tag === 'toolCall') return true;
+            }
+            return true;
+          })();
           const exited = () => new ToolFault({ reason: 'ClaudeExited' });
           const streamForHandle = (
             activeHandle: ClaudeQueryHandle,
@@ -751,11 +777,12 @@ export const claudeWorkerSource = (
           ): Stream.Stream<LiveSdkSourceEvent, ToolFault> =>
             runTracker(
               Stream.fromAsyncIterable(readOnlyIterable(activeHandle), exited),
-              initialTurnState(isNewSession),
+              initialTurnState(isNewSession, initialRanSinceCompaction),
               {
                 toolMeta,
                 tasks,
                 wasInterrupted: () => interruptedCurrentTurn,
+                isManualCompactRun: () => manualCompactInFlight,
                 onSpawn: (spawn) => {
                   if (spawn.kind !== 'workflow') backgroundWork.register(spawn);
                 },
@@ -831,6 +858,18 @@ export const claudeWorkerSource = (
                     }
 
                     if (frame.type === 'system' && frame.subtype === 'status') {
+                      if (frame.status === null && frame.compact_result === 'failed') {
+                        const compactError =
+                          typeof frame.compact_error === 'string' ? frame.compact_error.trim() : '';
+                        yield* Effect.logWarning('Claude compaction failed').pipe(
+                          Effect.annotateLogs({
+                            sessionId: currentSessionId,
+                            manual: manualCompactInFlight,
+                            interrupted: interruptedCurrentTurn,
+                            compactError,
+                          }),
+                        );
+                      }
                       const mode = claudeApprovalModeFromNative(
                         typeof raw['permissionMode'] === 'string'
                           ? raw['permissionMode']
@@ -852,6 +891,34 @@ export const claudeWorkerSource = (
                       }
                     }
 
+                    if (frame.type === 'system' && frame.subtype === 'compact_boundary') {
+                      const meta =
+                        raw['compact_metadata'] !== null &&
+                        typeof raw['compact_metadata'] === 'object'
+                          ? (raw['compact_metadata'] as Record<string, unknown>)
+                          : null;
+                      const rawTrigger = meta?.['trigger'];
+                      const trigger =
+                        rawTrigger === 'manual' || rawTrigger === 'auto' ? rawTrigger : null;
+                      const durationMs =
+                        typeof meta?.['duration_ms'] === 'number' &&
+                        Number.isFinite(meta['duration_ms'])
+                          ? meta['duration_ms']
+                          : null;
+                      const uuid =
+                        typeof raw['uuid'] === 'string' && raw['uuid'].length > 0
+                          ? raw['uuid']
+                          : null;
+                      if (uuid !== null) {
+                        pendingCompactionUpdate = {
+                          id: uuid,
+                          trigger,
+                          durationMs,
+                          completedAt: Date.now(),
+                        };
+                      }
+                    }
+
                     if (frame.type === 'rate_limit_event' && options.onQuotaObserved) {
                       yield* options
                         .onQuotaObserved({
@@ -868,6 +935,9 @@ export const claudeWorkerSource = (
 
                     if (frame.type === 'result') {
                       interruptedCurrentTurn = false;
+                      manualCompactInFlight = false;
+                      const pendingUpdate = pendingCompactionUpdate;
+                      pendingCompactionUpdate = null;
                       const costUsd =
                         typeof raw['total_cost_usd'] === 'number' ? raw['total_cost_usd'] : null;
                       const modelUsage = raw['modelUsage'] as
@@ -900,12 +970,14 @@ export const claudeWorkerSource = (
                       const cacheHitRate = totalInput > 0 ? cacheRead / totalInput : null;
 
                       let context: SessionContextUsage | null = null;
+                      let contextFromControlRead = false;
                       if (activeHandle.getContextUsage) {
                         const summary = yield* Effect.tryPromise({
                           try: () => activeHandle.getContextUsage!({ detail: 'summary' }),
                           catch: () => null,
                         }).pipe(Effect.catch(() => Effect.succeed(null)));
                         if (summary !== null) {
+                          contextFromControlRead = true;
                           context = {
                             ...mapClaudeContextUsage(summary),
                             inputTokens: totalInput > 0 ? inputTokens : null,
@@ -914,13 +986,34 @@ export const claudeWorkerSource = (
                           };
                         }
                       }
-                      if (context === null && totalInput > 0) {
+                      if (context === null && pendingUpdate !== null) {
+                        // Never fall back to summed `result.modelUsage` after a compaction: those
+                        // totals include the summarising request rather than live context size.
+                        context = {
+                          usedTokens: null,
+                          estimated: false,
+                          maxTokens: contextWindow,
+                          percentage: null,
+                          groups: null,
+                          autoCompactAtTokens: null,
+                          mayCompactSooner: false,
+                          inputTokens: null,
+                          cachedTokens: null,
+                          outputTokens: null,
+                        };
+                      } else if (context === null && totalInput > 0) {
                         const usedTokens = totalInput + outputTokens;
                         context = {
                           usedTokens,
+                          estimated: false,
                           maxTokens: contextWindow,
-                          percentage: Math.min(100, Math.round((usedTokens / contextWindow) * 100)),
-                          autoCompactAtPercent: null,
+                          percentage: Math.min(
+                            100,
+                            Math.round((usedTokens / contextWindow) * 1000) / 10,
+                          ),
+                          groups: null,
+                          autoCompactAtTokens: null,
+                          mayCompactSooner: false,
                           inputTokens,
                           cachedTokens: cacheRead,
                           outputTokens,
@@ -933,6 +1026,30 @@ export const claudeWorkerSource = (
                           sessionCostUsd: costUsd,
                           cacheHitRate,
                         });
+                        if (
+                          pendingUpdate !== null &&
+                          contextFromControlRead &&
+                          context.usedTokens !== null
+                        ) {
+                          extra.push({
+                            _tag: 'CompactionUpdated',
+                            compaction: {
+                              _tag: 'compaction',
+                              parentToolUseId: null,
+                              id: pendingUpdate.id,
+                              trigger: pendingUpdate.trigger,
+                              before: null,
+                              after: {
+                                tokens: context.usedTokens,
+                                estimated: false,
+                                groups: context.groups !== null ? [...context.groups.items] : null,
+                              },
+                              durationMs: pendingUpdate.durationMs,
+                              instructions: null,
+                              completedAt: pendingUpdate.completedAt,
+                            },
+                          });
+                        }
                       }
                     }
 
@@ -1205,7 +1322,17 @@ export const claudeWorkerSource = (
                 diagnostic: error instanceof Error ? error.message : String(error),
               }),
           });
-          const cut = resolveClaudeRewindCut(allMessages, targetPromptId, activeResumeSessionAt);
+          const rawJsonl = yield* readRawClaudeJsonl(store, sessionId, attached.cwd, env);
+          const stitched =
+            rawJsonl !== null ? stitchClaudeSessionJsonl(rawJsonl, allMessages) : null;
+          const cut = resolveClaudeRewindCut(
+            allMessages,
+            targetPromptId,
+            activeResumeSessionAt,
+            stitched?.ok
+              ? { rowKinds: stitched.rowKinds, preBoundaryUuids: stitched.preBoundaryUuids }
+              : undefined,
+          );
           if (!cut.ok) {
             return yield* new RewindRefusedError({
               reason: 'invalid_target',
@@ -1258,7 +1385,17 @@ export const claudeWorkerSource = (
                 diagnostic: error instanceof Error ? error.message : String(error),
               }),
           });
-          const cut = resolveClaudeRewindCut(allMessages, targetPromptId, activeResumeSessionAt);
+          const rawJsonl = yield* readRawClaudeJsonl(store, sessionId, attached.cwd, env);
+          const stitched =
+            rawJsonl !== null ? stitchClaudeSessionJsonl(rawJsonl, allMessages) : null;
+          const cut = resolveClaudeRewindCut(
+            allMessages,
+            targetPromptId,
+            activeResumeSessionAt,
+            stitched?.ok
+              ? { rowKinds: stitched.rowKinds, preBoundaryUuids: stitched.preBoundaryUuids }
+              : undefined,
+          );
           if (!cut.ok) {
             return yield* new RewindRefusedError({
               reason: 'invalid_target',

@@ -41,6 +41,7 @@ import {
   type ChatAction,
   type ChatState,
 } from '../../lib/chat/reducer.js';
+import type { ChatSnapshot } from '../../lib/chat/snapshots.js';
 import {
   apiErrorCode,
   classifyStreamEnd,
@@ -80,7 +81,7 @@ export interface GuiSessionDriver {
   readonly reset: () => void;
   /** Enqueues a prompt unless a reset is in flight; returns `false` when blocked by `resetting`. */
   readonly enqueue: (item: Parameters<typeof enqueue>[1]) => boolean;
-  readonly localCard: (card: 'usage' | 'context') => void;
+  readonly keepSnapshot: (snapshot: ChatSnapshot) => void;
   /** Switches the pane to an explicitly resumed session through the `resetting` lifecycle phase. */
   readonly resume: (
     token: string,
@@ -402,7 +403,7 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
       updateOutbox(registry, agentSessionId, (items) => enqueue(items, item));
       return true;
     },
-    localCard: (card) => dispatchChat({ type: 'localCard', card, at: now() }),
+    keepSnapshot: (snapshot) => dispatchChat({ type: 'keepSnapshot', snapshot }),
     resume: (token, from) => {
       if (disposed || view.lifecycle.phase !== 'live') {
         return Promise.resolve({
@@ -453,7 +454,7 @@ export interface GuiSessionHost {
   readonly retryNow: () => void;
   readonly reset: () => void;
   readonly enqueue: (item: Parameters<typeof enqueue>[1]) => boolean;
-  readonly localCard: (card: 'usage' | 'context') => void;
+  readonly keepSnapshot: (snapshot: ChatSnapshot) => void;
   readonly resume: (
     token: string,
     from: AgentSessionInteractionOrigin,
@@ -496,7 +497,7 @@ export function makeGuiSessionHost(options: GuiSessionDriverOptions): GuiSession
     retryNow: () => current?.retryNow(),
     reset: () => current?.reset(),
     enqueue: (item) => current?.enqueue(item) ?? false,
-    localCard: (card) => current?.localCard(card),
+    keepSnapshot: (snapshot) => current?.keepSnapshot(snapshot),
     resume: (token, from) =>
       current?.resume(token, from) ??
       Promise.resolve({

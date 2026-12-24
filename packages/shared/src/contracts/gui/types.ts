@@ -104,14 +104,47 @@ export const sessionSettingsSchema = Schema.Struct({
   pendingPlan: Schema.NullOr(Schema.Boolean),
 });
 
+export const contextGroupKindSchema = Schema.Literals([
+  'system',
+  'tools',
+  'memory',
+  'conversation',
+  'summary',
+  'fixed',
+  'other',
+]);
+
+export const contextGroupSchema = Schema.Struct({
+  kind: contextGroupKindSchema,
+  tokens: Schema.Number,
+});
+
+export const contextGroupsSchema = Schema.Struct({
+  items: Schema.Array(contextGroupSchema),
+  estimated: Schema.Boolean,
+});
+
 export const sessionContextUsageSchema = Schema.Struct({
-  usedTokens: Schema.Number,
+  usedTokens: Schema.NullOr(Schema.Number),
+  estimated: Schema.Boolean,
   maxTokens: Schema.Number,
-  percentage: Schema.Number,
-  autoCompactAtPercent: Schema.NullOr(Schema.Number),
+  percentage: Schema.NullOr(Schema.Number),
+  groups: Schema.NullOr(contextGroupsSchema),
+  autoCompactAtTokens: Schema.NullOr(Schema.Number),
+  mayCompactSooner: Schema.Boolean,
   inputTokens: Schema.NullOr(Schema.Number),
   cachedTokens: Schema.NullOr(Schema.Number),
   outputTokens: Schema.NullOr(Schema.Number),
+});
+
+/**
+ * Tokens the whole session has spent, for harnesses that report a session total. `input` leaves out
+ * cache reads (`cached`) and includes cache writes, so everything read in is `input + cached`.
+ */
+export const sessionTokensSchema = Schema.Struct({
+  input: Schema.Number,
+  cached: Schema.Number,
+  output: Schema.Number,
 });
 
 export const attachmentRefSchema = Schema.Struct({
@@ -169,6 +202,26 @@ export const checklistStepStateSchema = Schema.Literals([
 export const checklistStepSchema = Schema.Struct({
   state: checklistStepStateSchema,
   title: Schema.String,
+});
+
+export const contextSizeSchema = Schema.Struct({
+  tokens: Schema.Number,
+  estimated: Schema.Boolean,
+  groups: Schema.NullOr(Schema.Array(contextGroupSchema)),
+});
+
+export const compactionTriggerSchema = Schema.Literals(['manual', 'auto']);
+
+export const compactionEntrySchema = Schema.Struct({
+  _tag: Schema.Literal('compaction'),
+  parentToolUseId: Schema.Null,
+  id: Schema.String,
+  trigger: Schema.NullOr(compactionTriggerSchema),
+  before: Schema.NullOr(contextSizeSchema),
+  after: Schema.NullOr(contextSizeSchema),
+  durationMs: Schema.NullOr(Schema.Number),
+  instructions: Schema.NullOr(Schema.String),
+  completedAt: Schema.NullOr(Schema.Number),
 });
 
 export const liveSdkEntrySchema = Schema.Union([
@@ -240,6 +293,7 @@ export const liveSdkEntrySchema = Schema.Union([
     resetsAt: Schema.optional(Schema.NullOr(Schema.Number)),
     createdAt: Schema.optional(Schema.Number),
   }),
+  compactionEntrySchema,
 ]);
 
 export const spawnKindSchema = Schema.Literals(['subagent', 'workflow', 'shell']);
@@ -557,9 +611,13 @@ export const liveSdkSnapshotSchema = Schema.Struct({
   lastError: Schema.NullOr(Schema.Struct({ code: Schema.String, diagnostic: Schema.String })),
   usageLimitResetsAt: Schema.NullOr(Schema.Number),
   sessionCostUsd: Schema.NullOr(Schema.Number),
+  sessionTokens: Schema.optional(Schema.NullOr(sessionTokensSchema)),
   cacheHitRate: Schema.NullOr(Schema.Number),
   thinkingStartedAt: Schema.NullOr(Schema.Number),
   compactingStartedAt: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** `manual` when Isagi asked for the running compaction; `null` when nothing proves who did. */
+  compactingTrigger: Schema.optional(Schema.NullOr(compactionTriggerSchema)),
+  compactingInstructions: Schema.optional(Schema.NullOr(Schema.String)),
   threadThinkingStartedAt: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   approvedPlan: Schema.NullOr(approvedPlanSchema),
   openedArtifacts: Schema.optional(Schema.Array(artifactDescriptorSchema)),
@@ -643,6 +701,7 @@ export const liveSdkEventSchema = Schema.Union([
     _tag: Schema.Literal('ContextUpdated'),
     context: sessionContextUsageSchema,
     sessionCostUsd: Schema.NullOr(Schema.Number),
+    sessionTokens: Schema.optional(Schema.NullOr(sessionTokensSchema)),
     cacheHitRate: Schema.NullOr(Schema.Number),
   }),
   Schema.Struct({
@@ -662,6 +721,13 @@ export const liveSdkEventSchema = Schema.Union([
     _tag: Schema.Literal('CompactionState'),
     compacting: Schema.Boolean,
     startedAt: Schema.optional(Schema.Number),
+    /** `manual` when Isagi asked for this run; `null` when nothing proves who did. */
+    trigger: Schema.optional(Schema.NullOr(compactionTriggerSchema)),
+    instructions: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('CompactionUpdated'),
+    compaction: compactionEntrySchema,
   }),
   Schema.Struct({
     _tag: Schema.Literal('QueuedPromptsChanged'),
@@ -922,6 +988,7 @@ export type RewindCapabilityWire = typeof rewindCapabilitySchema.Type;
 export type CompactCapabilityWire = typeof compactCapabilitySchema.Type;
 export type HarnessCapabilitiesWire = typeof harnessCapabilitiesSchema.Type;
 export type SessionSettingsWire = typeof sessionSettingsSchema.Type;
+export type SessionTokensWire = typeof sessionTokensSchema.Type;
 export type SessionContextUsageWire = typeof sessionContextUsageSchema.Type;
 export type AttachmentRefWire = typeof attachmentRefSchema.Type;
 export type PromptDeliveryModeWire = typeof promptDeliveryModeSchema.Type;
@@ -930,6 +997,12 @@ export type ToolResultDetailWire = typeof toolResultDetailSchema.Type;
 export type LiveSdkTurnOutcomeWire = typeof liveSdkTurnOutcomeSchema.Type;
 export type ChecklistStepStateWire = typeof checklistStepStateSchema.Type;
 export type ChecklistStepWire = typeof checklistStepSchema.Type;
+export type ContextGroupKindWire = typeof contextGroupKindSchema.Type;
+export type ContextGroupWire = typeof contextGroupSchema.Type;
+export type ContextGroupsWire = typeof contextGroupsSchema.Type;
+export type ContextSizeWire = typeof contextSizeSchema.Type;
+export type CompactionTriggerWire = typeof compactionTriggerSchema.Type;
+export type CompactionEntryWire = typeof compactionEntrySchema.Type;
 export type LiveSdkEntryWire = typeof liveSdkEntrySchema.Type;
 export type SpawnKindWire = typeof spawnKindSchema.Type;
 export type SpawnStatusWire = typeof spawnStatusSchema.Type;
