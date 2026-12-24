@@ -200,11 +200,10 @@ test('the support query is answered and reports are recorded raw, left in the ou
         attachmentId: attachment.attachmentId,
         data: 'a',
       });
+      // Wait for each input separately so the PTY byte stream does not coalesce 'a' and 'b' into one chunk.
+      yield* waitUntil('first input echoed', () => liveOutput(messages).includes('got:"a"'));
       yield* pty.writeInput({ ptyProcessId: launched.ptyProcessId, data: 'b' });
-      yield* waitUntil('both inputs echoed', () => {
-        const live = liveOutput(messages);
-        return live.includes('got:"a"') && live.includes('got:"b"');
-      });
+      yield* waitUntil('second input echoed', () => liveOutput(messages).includes('got:"b"'));
       assert.equal(recordLines(recordPath).length, 2);
       yield* pty.writeInput({ ptyProcessId: launched.ptyProcessId, data: 'q' });
     }),

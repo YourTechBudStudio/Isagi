@@ -9,10 +9,46 @@ import {
   COMPACTION_NOTICE_CODES,
   makeLiveSdkSession,
   type LiveSdkEvent,
+  type LiveSdkSession,
   type LiveSdkSessionSource,
   type LiveSdkSourceCommand,
   type LiveSdkSourceEvent,
 } from './index.js';
+
+function waitUntil(
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 2_000,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+      if (Date.now() >= deadline) {
+        assert.fail(`Timed out after ${timeoutMs}ms waiting for: ${label}`);
+      }
+      yield* Effect.sleep('10 millis');
+    }
+  });
+}
+
+function waitForSnapshot(
+  session: LiveSdkSession,
+  predicate: (snap: Effect.Success<LiveSdkSession['snapshot']>) => boolean,
+  label: string,
+  timeoutMs = 2_000,
+) {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const snap = yield* session.snapshot;
+      if (predicate(snap)) return snap;
+      if (Date.now() >= deadline) {
+        assert.fail(`Timed out after ${timeoutMs}ms waiting for: ${label}`);
+      }
+      yield* Effect.sleep('10 millis');
+    }
+  });
+}
 
 function makeTestSource(
   onConnect: (
@@ -112,7 +148,11 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             harness: 'antigravity',
             source,
           });
-          yield* Effect.sleep('20 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => s.capabilities.compact?.supported === true,
+            'empty session idle',
+          );
           return yield* session.compact().pipe(Effect.result);
         }),
       ),
@@ -195,15 +235,28 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
                 recorded.push(ev);
               }),
           });
-          yield* Effect.sleep('25 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => s.capabilities.compact?.supported === true,
+            'session idle',
+          );
 
           // 1. Ordinary manual compact -> fills trigger, before, instructions, durationMs, emits CompactionState false
           yield* session.compact({ id: 'cmp-manual', instructions: 'keep auth' });
-          yield* Effect.sleep('30 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => !s.busy && s.history.some((e) => e._tag === 'compaction' && e.id === 'native-1'),
+            'manual compact settled',
+          );
 
           // 1b. Manual compact where harness supplies before.tokens with groups: null -> rescales & preserves saved groups
           yield* session.compact({ id: 'cmp-merge-groups' });
-          yield* Effect.sleep('30 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) =>
+              !s.busy && s.history.some((e) => e._tag === 'compaction' && e.id === 'native-merge'),
+            'merge-groups compact settled',
+          );
 
           // 2. Ordinary interrupted compact with a queued follow-up prompt -> queue must NOT drain!
           yield* session.compact({ id: 'cmp-int' });
@@ -213,9 +266,15 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             modifiers: [],
             delivery: 'queue',
           });
-          yield* Effect.sleep('50 millis');
-
-          return yield* session.snapshot;
+          return yield* waitForSnapshot(
+            session,
+            (s) =>
+              !s.busy &&
+              recorded.some(
+                (e) => e._tag === 'Notice' && e.code === COMPACTION_NOTICE_CODES.interrupted,
+              ),
+            'interrupted compact settled',
+          );
         }),
       ),
     );
@@ -327,10 +386,18 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
                   recorded.push(ev);
                 }),
             });
-            yield* Effect.sleep('25 millis');
+            yield* waitForSnapshot(
+              session,
+              (s) => s.capabilities.compact?.supported === true,
+              `${mode} session idle`,
+            );
             yield* session.compact({ id: `prompted-${mode}`, asPromptTurn: true });
-            yield* Effect.sleep('30 millis');
-            return yield* session.snapshot;
+            return yield* waitForSnapshot(
+              session,
+              (s) =>
+                !s.busy && recorded.some((e) => e._tag === 'Entry' && e.entry._tag === 'turnEnd'),
+              `${mode} prompted compact settled`,
+            );
           }),
         ),
       );
@@ -383,9 +450,16 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
                 recorded.push(ev);
               }),
           });
-          yield* Effect.sleep('25 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => s.capabilities.compact?.supported === true,
+            'unknown session idle',
+          );
           yield* session.compact({ id: 'prompted-unknown', asPromptTurn: true });
-          yield* Effect.sleep('30 millis');
+          yield* waitUntil(
+            () => recorded.some((e) => e._tag === 'Entry' && e.entry._tag === 'turnEnd'),
+            'unknown prompted compact turnEnd',
+          );
         }),
       ),
     );
@@ -580,6 +654,14 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
         _tag: 'PromptAnswered',
         stopReason: mode === 'interrupted' ? 'cancelled' : 'AntigravityCompactionFailed',
       });
+      if (s.activeGrace !== 0) {
+        push({
+          _tag: 'GraceElapsed',
+          grace: s.activeGrace,
+          wakePending: false,
+          unfinishedSubagents: [],
+        });
+      }
       return out;
     };
 
@@ -611,9 +693,19 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
                     promptedEvents.push(ev);
                   }),
               });
-              yield* Effect.sleep('15 millis');
+              yield* waitForSnapshot(
+                session,
+                (s) => s.capabilities.compact?.supported === true,
+                `${harness}/${mode} prompted session idle`,
+              );
               yield* session.compact({ id: `cmp-${harness}-${mode}`, asPromptTurn: true });
-              yield* Effect.sleep('25 millis');
+              yield* waitForSnapshot(
+                session,
+                (s) =>
+                  !s.busy &&
+                  promptedEvents.some((e) => e._tag === 'Entry' && e.entry._tag === 'turnEnd'),
+                `${harness}/${mode} prompted compact settled`,
+              );
             }),
           ),
         );
@@ -665,7 +757,11 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
                   harness,
                   source,
                 });
-                yield* Effect.sleep('15 millis');
+                yield* waitForSnapshot(
+                  session,
+                  (s) => s.capabilities.compact?.supported === true,
+                  `${harness} ord-int session idle`,
+                );
                 yield* session.compact({ id: `ord-${harness}` });
                 yield* session.send({
                   id: `queued-${harness}`,
@@ -673,8 +769,11 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
                   modifiers: [],
                   delivery: 'queue',
                 });
-                yield* Effect.sleep('40 millis');
-                return yield* session.snapshot;
+                return yield* waitForSnapshot(
+                  session,
+                  (s) => !s.busy && s.lastOutcome === 'interrupted',
+                  `${harness} ord-int settled`,
+                );
               }),
             ),
           );
@@ -715,14 +814,30 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
               onEvent: (ev) => Effect.sync(() => void recorded.push(ev)),
             });
           const asked = yield* open('exec-asked');
-          yield* Effect.sleep('25 millis');
+          yield* waitForSnapshot(
+            asked,
+            (s) => s.capabilities.compact?.supported === true,
+            'asked session idle',
+          );
           yield* asked.compact({ id: 'cmp-1', instructions: 'keep auth' });
-          yield* Effect.sleep('25 millis');
+          const manualSnap = yield* waitForSnapshot(
+            asked,
+            (s) => s.compactingTrigger === 'manual',
+            'asked compactingTrigger manual',
+          );
           const auto = yield* open('exec-auto');
-          yield* Effect.sleep('25 millis');
+          yield* waitForSnapshot(
+            auto,
+            (s) => s.capabilities.compact?.supported === true,
+            'auto session idle',
+          );
           yield* auto.send({ id: 'p-2', prompt: 'go on', modifiers: [], delivery: 'send' });
-          yield* Effect.sleep('25 millis');
-          return [yield* asked.snapshot, yield* auto.snapshot] as const;
+          const unaskedSnap = yield* waitForSnapshot(
+            auto,
+            (s) => (s.compactingStartedAt ?? null) !== null,
+            'auto compactingStartedAt set',
+          );
+          return [manualSnap, unaskedSnap] as const;
         }),
       ),
     );
@@ -779,7 +894,11 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             source,
             onEvent: (ev) => Effect.sync(() => void emitted.push(ev)),
           });
-          yield* Effect.sleep('20 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => s.capabilities.compact?.supported === true,
+            'ord-turnend session idle',
+          );
           yield* session.compact({ id: 'cmp-ord' });
           yield* session.send({
             id: 'p-queued',
@@ -787,8 +906,11 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             modifiers: [],
             delivery: 'queue',
           });
-          yield* Effect.sleep('50 millis');
-          return yield* session.snapshot;
+          return yield* waitForSnapshot(
+            session,
+            (s) => !s.busy && s.lastOutcome === 'interrupted',
+            'ord-turnend settled',
+          );
         }),
       ),
     );
@@ -853,15 +975,22 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             source,
             onEvent: (ev) => Effect.sync(() => void emitted.push(ev)),
           });
-          yield* Effect.sleep('20 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => s.capabilities.compact?.supported === true,
+            'auto-turnend session idle',
+          );
           yield* session.send({
             id: 'p-auto',
             prompt: 'continue',
             modifiers: [],
             delivery: 'send',
           });
-          yield* Effect.sleep('50 millis');
-          return yield* session.snapshot;
+          return yield* waitForSnapshot(
+            session,
+            (s) => !s.busy && s.lastOutcome === 'interrupted',
+            'auto-turnend settled',
+          );
         }),
       ),
     );
@@ -916,10 +1045,18 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             source,
             onEvent: (ev) => Effect.sync(() => void limitEmitted.push(ev)),
           });
-          yield* Effect.sleep('20 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => s.capabilities.compact?.supported === true,
+            'ord-limit session idle',
+          );
           yield* session.compact({ id: 'cmp-limit' });
-          yield* Effect.sleep('50 millis');
-          return yield* session.snapshot;
+          return yield* waitForSnapshot(
+            session,
+            (s) =>
+              !s.busy && s.history.some((e) => e._tag === 'turnEnd' && e.outcome === 'usage_limit'),
+            'ord-limit settled',
+          );
         }),
       ),
     );
@@ -966,10 +1103,19 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             source,
             onEvent: (ev) => Effect.sync(() => void errEmitted.push(ev)),
           });
-          yield* Effect.sleep('20 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => s.capabilities.compact?.supported === true,
+            'ord-err session idle',
+          );
           yield* session.compact({ id: 'cmp-err' });
-          yield* Effect.sleep('50 millis');
-          return yield* session.snapshot;
+          return yield* waitForSnapshot(
+            session,
+            (s) =>
+              !s.busy &&
+              s.history.some((e) => e._tag === 'turnEnd' && e.message === 'Upstream 503'),
+            'ord-err settled',
+          );
         }),
       ),
     );
@@ -1005,7 +1151,11 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             source,
             onEvent: (ev) => Effect.sync(() => void earlyEmitted.push(ev)),
           });
-          yield* Effect.sleep('20 millis');
+          yield* waitForSnapshot(
+            session,
+            (s) => s.capabilities.compact?.supported === true,
+            'ord-early-esc session idle',
+          );
           yield* session.compact({ id: 'cmp-early' });
           yield* session.send({
             id: 'p-early-q',
@@ -1013,8 +1163,11 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
             modifiers: [],
             delivery: 'queue',
           });
-          yield* Effect.sleep('50 millis');
-          return yield* session.snapshot;
+          return yield* waitForSnapshot(
+            session,
+            (s) => !s.busy && s.lastOutcome === 'interrupted',
+            'ord-early-esc settled',
+          );
         }),
       ),
     );

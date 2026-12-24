@@ -25,6 +25,7 @@ interface FakeOpenCodeServer {
     readonly data: Record<string, unknown>;
   }) => void;
   readonly dropSse: () => void;
+  readonly sseClientCount: () => number;
   readonly setHandler: (
     fn: (
       method: string,
@@ -260,6 +261,9 @@ async function startFakeOpenCodeServer(): Promise<FakeOpenCodeServer> {
       }
       sseClients.clear();
     },
+    sseClientCount() {
+      return sseClients.size;
+    },
     setHandler(fn) {
       customHandler = fn;
     },
@@ -269,6 +273,22 @@ async function startFakeOpenCodeServer(): Promise<FakeOpenCodeServer> {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+function waitUntil(
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 2_000,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+      if (Date.now() >= deadline) {
+        assert.fail(`Timed out after ${timeoutMs}ms waiting for: ${label}`);
+      }
+      yield* Effect.sleep('10 millis');
+    }
+  });
 }
 
 function makeFakeServerHandle(fake: FakeOpenCodeServer): {
@@ -367,7 +387,12 @@ test('openCodeWorkerSource enforces strict explicit opencode.agent at openSessio
             attachments: [],
             delivery: 'send',
           });
-          yield* Effect.sleep('60 millis');
+          yield* waitUntil(
+            () =>
+              received.some((e) => e._tag === 'SessionStarted' && e.sessionId === 'ses_fresh_1') &&
+              fake.requests.some((r) => r.method === 'POST' && r.path.endsWith('/prompt')),
+            'SessionStarted and /prompt request',
+          );
           assert.ok(
             received.some((e) => e._tag === 'SessionStarted' && e.sessionId === 'ses_fresh_1'),
           );
@@ -551,7 +576,7 @@ test('openCodeWorkerSource faults with OpenCodeExited when server exits on SSE d
             .connect(Stream.fromQueue(inputQ), hs.settings)
             .pipe(Stream.runDrain, Effect.forkScoped);
 
-          yield* Effect.sleep('40 millis');
+          yield* waitUntil(() => fake.sseClientCount() > 0, 'SSE client connected');
           triggerExit(1);
           fake.dropSse();
           return yield* Fiber.join(fiber);
@@ -609,6 +634,7 @@ test('client.streamEvents aborts fetch on stream interruption, and worker handle
   const fake = await startFakeOpenCodeServer();
   try {
     // 1. Verify SSE fetch abort fires when stream is interrupted
+    let sseStarted = false;
     let sseAborted = false;
     const abortCheckClient = createOpenCodeClient({
       baseUrl: fake.baseUrl,
@@ -616,6 +642,7 @@ test('client.streamEvents aborts fetch on stream interruption, and worker handle
       directory: '/Users/tester/日本語/work',
       fetchImpl: (_input, init) =>
         new Promise((_resolve, reject) => {
+          sseStarted = true;
           init?.signal?.addEventListener('abort', () => {
             sseAborted = true;
             reject(new DOMException('Aborted', 'AbortError'));
@@ -628,7 +655,7 @@ test('client.streamEvents aborts fetch on stream interruption, and worker handle
           const fiber = yield* abortCheckClient
             .streamEvents()
             .pipe(Stream.runDrain, Effect.forkScoped);
-          yield* Effect.sleep('20 millis');
+          yield* waitUntil(() => sseStarted, 'SSE fetch started');
           yield* Fiber.interrupt(fiber);
         }),
       ),
@@ -686,7 +713,10 @@ test('client.streamEvents aborts fetch on stream interruption, and worker handle
             attachments: [],
             delivery: 'send',
           });
-          yield* Effect.sleep('60 millis');
+          yield* waitUntil(
+            () => fake.requests.some((r) => r.method === 'POST' && r.path === '/api/session'),
+            'POST /api/session request',
+          );
 
           const createReq = fake.requests.find(
             (r) => r.method === 'POST' && r.path === '/api/session',
@@ -743,7 +773,10 @@ test('client.streamEvents aborts fetch on stream interruption, and worker handle
             ],
             delivery: 'send',
           });
-          yield* Effect.sleep('40 millis');
+          yield* waitUntil(
+            () => received.some((e) => e._tag === 'Notice' && e.code === 'AttachmentUnreadable'),
+            'AttachmentUnreadable notice',
+          );
           assert.ok(received.some((e) => e._tag === 'Notice' && e.code === 'AttachmentUnreadable'));
 
           yield* Fiber.interrupt(streamFiber);
@@ -772,8 +805,8 @@ test('client.streamEvents aborts fetch on stream interruption, and worker handle
 
           // Drop SSE 3 times while server remains alive -> exceeds 2-attempt budget
           // (each drop waits up to SERVER_EXIT_RACE_MS = 50ms + 5ms reconnect delay)
-          for (let i = 0; i < 4; i += 1) {
-            yield* Effect.sleep('90 millis');
+          for (let i = 0; i < 3; i += 1) {
+            yield* waitUntil(() => fake.sseClientCount() > 0, `SSE client connected (${i + 1})`);
             fake.dropSse();
           }
           return yield* Fiber.join(fiber);
@@ -870,13 +903,18 @@ test('SSE reconnect subscribes and buffers live events during hydration, drainin
             Effect.forkScoped,
           );
 
-          yield* Effect.sleep('40 millis');
+          yield* waitUntil(
+            () =>
+              fake.sseClientCount() > 0 &&
+              received.some((e) => e._tag === 'Notice' && e.code === 'option_fallback'),
+            'initial SSE connect and option_fallback notice',
+          );
           // Verify Resume stored-agent fallback Notice emitted on connect
           assert.ok(received.some((e) => e._tag === 'Notice' && e.code === 'option_fallback'));
 
           // Drop SSE while server stays alive -> triggers reconnect + subscribe-before-hydrate
           fake.dropSse();
-          yield* Effect.sleep('90 millis');
+          yield* waitUntil(() => fake.sseClientCount() > 0, 'SSE reconnected');
 
           // Push a live SSE event after reconnect; it must arrive after the hydrated entry
           fake.pushSse({
@@ -888,7 +926,10 @@ test('SSE reconnect subscribes and buffers live events during hydration, drainin
               text: 'live-second',
             },
           });
-          yield* Effect.sleep('50 millis');
+          yield* waitUntil(
+            () => received.filter((e) => e._tag === 'Entry' && e.entry._tag === 'text').length >= 2,
+            'hydrated and live text entries',
+          );
 
           const texts = received
             .filter(
@@ -963,12 +1004,9 @@ test('OpenCode worker: 503 on POST /api/session/:id/compact emits Notice(OpenCod
             Effect.forkScoped,
           );
 
-          yield* Effect.sleep('40 millis');
+          yield* waitUntil(() => fake.sseClientCount() > 0, 'SSE client connected');
           yield* Queue.offer(inputQ, { kind: 'compact', id: 'cmp-503' });
-          for (let i = 0; i < 40; i++) {
-            if (received.some((e) => e._tag === 'Settled')) break;
-            yield* Effect.sleep('10 millis');
-          }
+          yield* waitUntil(() => received.some((e) => e._tag === 'Settled'), 'Settled event');
 
           assert.equal(
             received.some(

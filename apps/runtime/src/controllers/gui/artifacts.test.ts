@@ -132,7 +132,6 @@ test('probeGuiArtifacts resolves relative, absolute, home, file://, and symlink 
 });
 
 test('probeGuiArtifacts handles URL HEAD, 405 GET fallback, non-HTML rejection, 404 HTML rejection, and timeouts', async () => {
-  let slowTimer: ReturnType<typeof setTimeout> | undefined;
   const cwd = mkdtempSync(join(tmpdir(), 'isagi-artifacts-url-'));
   try {
     await withHttpServer(
@@ -184,12 +183,7 @@ test('probeGuiArtifacts handles URL HEAD, 405 GET fallback, non-HTML rejection, 
           return;
         }
         if (url.pathname === '/slow') {
-          slowTimer = setTimeout(() => {
-            if (!res.writableEnded) {
-              res.writeHead(200, { 'content-type': 'text/html' });
-              res.end('too late');
-            }
-          }, 1_000);
+          // Intentionally never respond so the probe timeout is exercised without racing a timer.
           return;
         }
         res.writeHead(404);
@@ -199,7 +193,7 @@ test('probeGuiArtifacts handles URL HEAD, 405 GET fallback, non-HTML rejection, 
         const matches = await Effect.runPromise(
           probeGuiArtifacts({
             cwd,
-            probeTimeoutMs: 150,
+            probeTimeoutMs: 1_000,
             candidates: [
               `${baseUrl}/page.html?tab=1#section`,
               `${baseUrl}/readme.md`,
@@ -238,7 +232,6 @@ test('probeGuiArtifacts handles URL HEAD, 405 GET fallback, non-HTML rejection, 
       },
     );
   } finally {
-    if (slowTimer) clearTimeout(slowTimer);
     rmSync(cwd, { recursive: true, force: true });
   }
 });
@@ -311,12 +304,7 @@ test('readGuiArtifact reads local files and URLs, enforcing size caps and struct
           return;
         }
         if (req.url === '/slow-read') {
-          setTimeout(() => {
-            if (!res.writableEnded) {
-              res.writeHead(200, { 'content-type': 'text/html' });
-              res.end('too late');
-            }
-          }, 500).unref();
+          // Intentionally never respond so fetchTimeoutMs always fires without racing a timer.
           return;
         }
         res.writeHead(500);
