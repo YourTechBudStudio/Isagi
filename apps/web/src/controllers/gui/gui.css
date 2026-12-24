@@ -1649,48 +1649,40 @@
 }
 
 /* The context ring's popover */
-.gui-pane .ctx-pop-card {
-  padding: 6px 8px;
+/* It opens upward from the footer, 56px above the pane's bottom edge, so a short pane scrolls it. */
+.gui-pane .ctrl-pop.ctx-pop {
+  width: min(300px, calc(100cqw - 48px));
+  min-width: 0;
+  max-height: calc(100cqh - 64px);
+  overflow-y: auto;
+}
+
+/* A short empty pane lifts the deck toward the center, which leaves that much less above it. */
+@container chat-body (max-height: 619.98px) {
+  .gui-pane .chat-body[data-empty='true'] .ctrl-pop.ctx-pop {
+    max-height: calc(100cqh - 64px - max(0px, var(--chat-empty-lift) - var(--chat-deck-h, 112px)));
+  }
+}
+
+.gui-pane .ctx-pop-body {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
+  padding: 4px 8px 8px;
 }
 
-.gui-pane .ctx-pop-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.gui-pane .ctx-pop .ctx-tray {
+  --tray-pad: 6px;
+  gap: 2px;
 }
 
-.gui-pane .ctx-pop-lbl {
-  display: flex;
-  justify-content: space-between;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--color-fg-muted);
-}
-
-.gui-pane .ctx-pop-lbl strong {
-  color: var(--color-fg);
-  font-weight: 500;
-}
-
-.gui-pane .ctx-pop-bar {
-  height: 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-line) 22%, transparent);
-  overflow: hidden;
-}
-
-.gui-pane .ctx-pop-bar i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--color-blue);
+.gui-pane .ctx-pop .peek-big {
+  font-size: 22px;
 }
 
 .gui-pane .ctx-pop-foot {
-  padding-top: 6px;
+  margin: 0 8px;
+  padding: 6px 0;
   border-top: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
   display: flex;
   justify-content: space-between;
@@ -7281,6 +7273,13 @@
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
+/* The count leads; its share and the words around it step back. */
+.gui-pane .peek-big span {
+  font-size: 0.68em;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  color: var(--color-fg-muted);
+}
 .gui-pane .peek-why {
   margin: 9px 0 0;
   font-size: 13.5px;
@@ -7323,9 +7322,13 @@
   height: 9px;
   border-radius: 2.5px;
 }
-.gui-pane .peek-legend b {
+.gui-pane .peek-legend span {
   margin-left: auto;
-  font-weight: 500;
+}
+.gui-pane .peek-legend span + span {
+  min-width: 4ch;
+  margin-left: 0;
+  text-align: right;
   color: var(--color-fg);
 }
 .gui-pane .peek-acts {
@@ -7355,6 +7358,7 @@
 }
 .gui-pane .peek-quiet {
   padding-inline: 10px;
+  font-weight: 500;
   color: var(--color-fg-muted);
 }
 .gui-pane .peek-quiet:first-child {
@@ -7395,9 +7399,6 @@
     gap: 2px;
   }
   .gui-pane .peek-legend {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 0 14px;
     margin-top: 6px;
   }
   .gui-pane .peek-panel :is(.peek-big, .quota-window-head strong) {

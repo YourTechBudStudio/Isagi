@@ -9,7 +9,7 @@ import { formatQuotaMoment, quotasCopy } from '../../copy/quotas.js';
 import type { QuotaReadingView } from '../quotas/queries.js';
 import { mostAtRisk, type QuotaWindowView } from '../quotas/window-view.js';
 import { formatContextSize } from './compaction.js';
-import { formatClock, formatTokens } from './format.js';
+import { formatClock, formatTokens, formatWindowShare } from './format.js';
 
 export type ChatSnapshot =
   | {
@@ -41,18 +41,16 @@ export function contextSummary(context: SessionContextUsageWire | null) {
   if (context === null || context.usedTokens === null || context.maxTokens <= 0) return null;
   const used = formatContextSize({ tokens: context.usedTokens, estimated: context.estimated });
   const max = formatTokens(context.maxTokens);
-  const left = formatContextSize({
-    tokens: context.maxTokens - context.usedTokens,
-    estimated: context.estimated,
-  });
+  const percent = formatWindowShare(context.usedTokens, context.maxTokens);
   return {
     usedTokens: context.usedTokens,
     maxTokens: context.maxTokens,
     groups: context.groups?.items ?? null,
     used,
     max,
-    left: peekCopy.context.left(left),
-    usedLine: peekCopy.context.used(used, max),
+    percent,
+    usedShare: peekCopy.context.usedShare(percent),
+    windowLine: peekCopy.context.window(max),
   };
 }
 
@@ -69,8 +67,8 @@ export function contextSnapshot(
     usedTokens: summary.usedTokens,
     maxTokens: summary.maxTokens,
     groups: summary.groups,
-    headline: summary.left,
-    detail: `${peekCopy.context.command} · ${summary.usedLine}`,
+    headline: `${summary.used} ${summary.usedShare}`,
+    detail: `${peekCopy.context.command} · ${summary.windowLine}`,
   };
 }
 

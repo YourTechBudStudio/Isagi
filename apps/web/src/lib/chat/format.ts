@@ -11,6 +11,12 @@ export function formatTokens(tokens: number): string {
   return `${(tokens / 1_000_000).toFixed(1).replace('.0', '')}M`;
 }
 
+/** A share of the context window as shown: `42%`, `<1%` for a sliver, never above `100%`. */
+export function formatWindowShare(tokens: number, windowTokens: number): string {
+  const percent = Math.min(100, Math.round((tokens / windowTokens) * 100));
+  return percent === 0 && tokens > 0 ? '<1%' : `${percent}%`;
+}
+
 /** `$0.42`, `$12.80`; below a cent, `<$0.01`. */
 export function formatCost(usd: number): string {
   if (usd > 0 && usd < 0.01) return '<$0.01';

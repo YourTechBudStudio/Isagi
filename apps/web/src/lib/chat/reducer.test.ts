@@ -363,8 +363,8 @@ describe('chatReducer', () => {
         { kind: 'snapshot', id: 'local-2', snapshot: second },
       ],
     );
-    assert.equal(first.headline, '16k left');
-    assert.equal(first.detail, '/context · 184k of 200k used');
+    assert.equal(first.headline, '184k (92%) used');
+    assert.equal(first.detail, '/context · 200k window');
   });
 });
 

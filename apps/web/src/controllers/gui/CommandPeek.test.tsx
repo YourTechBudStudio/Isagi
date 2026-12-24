@@ -81,11 +81,11 @@ const tiles = (html: string, kind: string) =>
 const compactNow = { starting: false, onCompact: () => undefined };
 
 describe('/context', () => {
-  test('says what is left, names the groups and leads with Compact now once 80% is used', () => {
+  test('says what is used, splits it by group and leads with Compact now once 80% is used', () => {
     const html = render({ kind: 'context', compact: compactNow });
-    assert.match(html, /16k left/);
-    assert.match(html, /184k of 200k used/);
-    assert.match(html, /Fixed context<b>≈41k<\/b>/);
+    assert.match(html, /184k <span>\(92%\) used<\/span>/);
+    assert.match(html, /200k window/);
+    assert.match(html, /Fixed context<span>≈41k<\/span><span>21%<\/span>/);
     assert.match(html, /class="peek-lead"[^>]*>Compact now/);
     assert.match(html, /class="ctx-tray-mark" title="Auto-compact starts at 85%"/);
     assert.equal(tiles(html, 'fixed') + tiles(html, 'conversation'), 92);
@@ -97,7 +97,7 @@ describe('/context', () => {
     assert.match(render({ kind: 'context', compact: compactNow }, { context: roomy }), quiet);
     const unknown = render({ kind: 'context', compact: compactNow }, { context: null });
     assert.match(unknown, quiet);
-    assert.match(unknown, /No context reported yet\./);
+    assert.match(unknown, /Context size isn(?:&#x27;|')t available/);
     assert.doesNotMatch(unknown, /Keep in chat/);
     assert.doesNotMatch(render({ kind: 'context', compact: null }), /Compact now/);
   });

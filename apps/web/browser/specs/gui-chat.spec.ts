@@ -1428,7 +1428,7 @@ test.describe('command panel', () => {
   test('/context, /usage and /compact share one panel and send no message', async ({ page }) => {
     await open(page);
     await runCommand(page, '/context');
-    await expect(peek(page)).toContainText('158k left');
+    await expect(peek(page)).toContainText('42k (21%) used');
     await expect(composer(page)).toHaveValue('');
     await expect(composer(page)).toBeFocused();
     await runCommand(page, '/usage');
@@ -1443,6 +1443,67 @@ test.describe('command panel', () => {
     expect(await bodiesOf(page, 'POST', /\/gui\/messages$/)).toEqual([]);
     await expect(pane(page).locator('.user-band')).toHaveCount(1);
   });
+
+  test('the context ring opens the same reading as /context', async ({ page }) => {
+    await open(page);
+    await runCommand(page, '/context');
+    const tray = await peek(page).locator('.ctx-tray').getAttribute('aria-label');
+    const legend = await peek(page).locator('.peek-legend').innerText();
+    await runCommand(page, '/context');
+    await expect(peek(page)).toHaveCount(0);
+
+    await pane(page).locator('.ctx-pill').click();
+    const popover = pane(page).getByRole('dialog', { name: 'Context window breakdown' });
+    await expect(popover).toContainText('42k (21%) used');
+    await expect(popover.locator('.ctx-tray')).toHaveAttribute('aria-label', tray!);
+    expect(await popover.locator('.peek-legend').innerText()).toBe(legend);
+  });
+
+  test('the context ring popover stays inside a narrow pane', async ({ page }) => {
+    await page.goto('./?width=340');
+    await composer(page).waitFor();
+    await pane(page).locator('.ctx-pill').click();
+    const popover = pane(page).getByRole('dialog', { name: 'Context window breakdown' });
+    const [inner, outer] = [await popover.boundingBox(), await pane(page).boundingBox()];
+    expect(inner!.x).toBeGreaterThanOrEqual(outer!.x);
+    expect(await popover.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  });
+
+  for (const [name, query] of [
+    ['a chat', ''],
+    ['an empty chat', '?empty=1'],
+  ] as const) {
+    for (const height of [280, 340, 420, 600, 860]) {
+      test(`the context ring popover is all reachable in ${name} ${height}px tall`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1280, height });
+        await page.goto(`./${query}`);
+        await composer(page).waitFor();
+        const reading = usage(84_000);
+        const kinds = ['system', 'tools', 'memory', 'other', 'conversation'];
+        await push(page, {
+          ...reading,
+          context: {
+            ...reading.context,
+            groups: { estimated: true, items: kinds.map((kind) => ({ kind, tokens: 16_800 })) },
+          },
+        });
+        await pane(page).locator('.ctx-pill').click();
+        const popover = pane(page).getByRole('dialog', { name: 'Context window breakdown' });
+        await popover.evaluate((node) =>
+          Promise.all(node.getAnimations().map((animation) => animation.finished)),
+        );
+        const body = (await pane(page).locator('.chat-body').boundingBox())!;
+        const box = (await popover.boundingBox())!;
+        expect(box.y).toBeGreaterThanOrEqual(body.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(body.y + body.height);
+        const last = popover.locator('.ctx-pop-foot');
+        await last.scrollIntoViewIfNeeded();
+        await expect(last).toBeInViewport({ ratio: 1 });
+      });
+    }
+  }
 
   test('Compact now turns the open tray into the compaction, then hands over to the seam', async ({
     page,
@@ -1670,7 +1731,7 @@ test.describe('command panel', () => {
     const kept = pane(page).locator('.snap');
     await expect(kept).toHaveCount(2);
     const before = await kept.allTextContents();
-    expect(before[0]).toContain('16k left');
+    expect(before[0]).toContain('184k (92%) used');
     expect(before[1]).toContain('Weekly runs out around');
 
     await push(page, usage(47_000));
@@ -1678,7 +1739,7 @@ test.describe('command panel', () => {
     await pill(page, 'Claude').click();
     await page.keyboard.press('Escape');
     await runCommand(page, '/context');
-    await expect(peek(page)).toContainText('153k left');
+    await expect(peek(page)).toContainText('47k (24%) used');
     expect(await kept.allTextContents()).toEqual(before);
   });
 
@@ -1737,7 +1798,7 @@ test.describe('command panel', () => {
     await runCommand(page, '/context');
     await peek(page).getByRole('button', { name: 'Keep in chat' }).click();
     await runCommand(page, '/context');
-    await expect(peek(page)).toContainText('158k left');
+    await expect(peek(page)).toContainText('42k (21%) used');
     await expect(peek(page).getByRole('button', { name: 'Compact now' })).toHaveCount(0);
   });
 

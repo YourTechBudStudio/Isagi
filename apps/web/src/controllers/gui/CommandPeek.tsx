@@ -18,13 +18,7 @@ import {
   formatContextSize,
   isCompactionNoSmaller,
 } from '../../lib/chat/compaction.js';
-import {
-  TRAY_TILES,
-  trayParts,
-  trayTiles,
-  type TrayKind,
-  type TrayPart,
-} from '../../lib/chat/context-tray.js';
+import { TRAY_TILES, trayParts, trayTiles, type TrayKind } from '../../lib/chat/context-tray.js';
 import { formatCost, formatTokens } from '../../lib/chat/format.js';
 import {
   contextSnapshot,
@@ -36,6 +30,8 @@ import {
 import { formatWholeSeconds } from '../../lib/chat/transcript.js';
 import { DURATION, EASE_EXPO, easeExpoOut } from '../../lib/motion.js';
 import { isQuotaReading, type QuotaView } from '../../lib/quotas/queries.js';
+import { contextTrayProps } from './context-tray-props.js';
+import { ContextFigures } from './ContextFigures.js';
 import { ContextTray, type ContextTrayProps, type TrayTile } from './ContextTray.js';
 
 /** `Compact now` leads once this much of the window is used; below it the button stays quiet. */
@@ -193,7 +189,9 @@ function Panel({
   }
 
   const compacting = content.kind === 'compact';
-  const tray = compacting ? compactTray(content.run, content.entry, context) : liveTray(context);
+  const tray = compacting
+    ? compactTray(content.run, content.entry, context)
+    : contextTrayProps(context);
   return shell(
     compacting ? 'compact' : 'normal',
     <>
@@ -242,27 +240,6 @@ function KeepButton({ onKeep }: { readonly onKeep: () => void }) {
 
 /* ── /context ── */
 
-function liveTray(context: SessionContextUsageWire | null): ContextTrayProps {
-  const summary = contextSummary(context);
-  if (summary === null) return { tiles: [], label: peekCopy.context.trayUnknown };
-  const mark =
-    context === null || context.autoCompactAtTokens === null
-      ? null
-      : Math.min(1, context.autoCompactAtTokens / summary.maxTokens);
-  return {
-    tiles: trayTiles(
-      summary.usedTokens,
-      trayParts(summary.usedTokens, summary.groups),
-      summary.maxTokens,
-    ),
-    label: peekCopy.context.tray(summary.used, summary.max),
-    motion: 'enter',
-    autoCompact: mark,
-    autoCompactTitle:
-      mark === null ? undefined : peekCopy.context.autoCompact(Math.round(mark * 100)),
-  };
-}
-
 function ContextSide({
   context,
   compact,
@@ -275,24 +252,11 @@ function ContextSide({
   readonly onKeep: (snapshot: ChatSnapshot) => void;
 }) {
   const summary = contextSummary(context);
-  const parts = summary === null ? [] : trayParts(summary.usedTokens, summary.groups);
   const leads =
     summary !== null && (summary.usedTokens / summary.maxTokens) * 100 >= COMPACT_LEAD_PERCENT;
   return (
     <>
-      {summary === null ? (
-        <p className="peek-why">{peekCopy.context.unknown}</p>
-      ) : (
-        <>
-          <div className="peek-big">{summary.left}</div>
-          <div className="peek-mono">{summary.usedLine}</div>
-          <Legend
-            parts={parts}
-            estimated={context?.groups?.estimated ?? context?.estimated ?? false}
-            onHighlight={onHighlight}
-          />
-        </>
-      )}
+      <ContextFigures context={context} onHighlight={onHighlight} />
       <div className="peek-acts">
         {compact === null ? null : (
           <button
@@ -314,35 +278,6 @@ function ContextSide({
         )}
       </div>
     </>
-  );
-}
-
-function Legend({
-  parts,
-  estimated,
-  onHighlight,
-}: {
-  readonly parts: readonly TrayPart[];
-  readonly estimated: boolean;
-  readonly onHighlight: (kind: TrayKind | null) => void;
-}) {
-  return (
-    <div className="peek-legend">
-      {parts.map((part, index) => (
-        <button
-          key={`${part.kind}:${index}`}
-          type="button"
-          onMouseEnter={() => onHighlight(part.kind)}
-          onMouseLeave={() => onHighlight(null)}
-          onFocus={() => onHighlight(part.kind)}
-          onBlur={() => onHighlight(null)}
-        >
-          <i data-kind={part.kind} />
-          {peekCopy.context.groups[part.kind]}
-          <b>{formatContextSize({ tokens: part.tokens, estimated })}</b>
-        </button>
-      ))}
-    </div>
   );
 }
 

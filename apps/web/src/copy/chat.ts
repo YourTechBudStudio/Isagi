@@ -304,9 +304,10 @@ export const peekCopy = {
   context: {
     command: '/context',
     label: 'Context window',
-    left: (size: string) => `${size} left`,
-    used: (used: string, max: string) => `${used} of ${max} used`,
-    unknown: 'No context reported yet.',
+    /** Follows the token count, which is set apart from it: `166k` `(42%) used`. */
+    usedShare: (percent: string) => `(${percent}) used`,
+    window: (max: string) => `${max} window`,
+    unknown: "Context size isn't available right now.",
     tray: (used: string, max: string) =>
       `Context window: ${used} of ${max} tokens used, one tile per percent`,
     trayUsed: (used: string) => `Context window: ${used} tokens used`,
@@ -519,18 +520,8 @@ export const composerControlsCopy = {
     title: 'Context window usage',
     dialogLabel: 'Context window breakdown',
     head: 'Context Window',
-    used: 'Used',
-    usedValue: (used: string, max: string, percentLabel: string) =>
-      `${used} / ${max} (${percentLabel})`,
-    breakdown: (input: string | null, cached: string | null) =>
-      [input === null ? null : `Input ${input}`, cached === null ? null : `Cached ${cached}`]
-        .filter((part) => part !== null)
-        .join(' · '),
-    output: (output: string) => `Out ${output}`,
-    autoCompact: 'Auto-compact at',
     session: 'Session',
     cached: (rate: number) => `${Math.round(rate * 100)}% cached`,
-    unknown: 'No context reported yet.',
   },
 } as const;
 

@@ -32,7 +32,7 @@ export function SnapshotCard({
             trayParts(snapshot.usedTokens, snapshot.groups),
             snapshot.maxTokens,
           )}
-          label={snapshot.detail}
+          label={`${snapshot.headline} · ${snapshot.detail}`}
         />
       ) : (
         <div className={snapshot.stale ? 'snap-tapes quota-dimmed' : 'snap-tapes'}>

@@ -8,6 +8,7 @@ import type { ComposerOptionGroupWire, ComposerOptionWire } from '@isagi/shared/
 import { capabilities, snapshot } from '../../lib/chat/test-support.js';
 import { cycleEffort, effortBars, effortScale } from './composer-logic.js';
 import { ComposerControls, type ComposerControlsProps } from './ComposerControls.js';
+import { ContextFigures } from './ContextFigures.js';
 
 const noop = () => undefined;
 
@@ -220,6 +221,36 @@ describe('ComposerControls', () => {
       },
     });
     assert.match(markup, />25%</);
+  });
+
+  test('the ring popover shows the reading /context shows, plus the session cost', () => {
+    const context = {
+      usedTokens: 50_000,
+      estimated: false,
+      maxTokens: 200_000,
+      percentage: 25,
+      groups: {
+        estimated: true,
+        items: [
+          { kind: 'system' as const, tokens: 10_000 },
+          { kind: 'conversation' as const, tokens: 40_000 },
+        ],
+      },
+      autoCompactAtTokens: 160_000,
+      mayCompactSooner: false,
+      inputTokens: 1_000,
+      cachedTokens: 3_200_000,
+      outputTokens: 9_000,
+    };
+    const markup = render({ open: 'context', context, sessionCostUsd: 1.5 });
+    const figures = renderToStaticMarkup(<ContextFigures context={context} onHighlight={noop} />);
+    assert.match(figures, /50k <span>\(25%\) used<\/span>/);
+    assert.ok(markup.includes(figures));
+    assert.match(markup, /Auto-compact starts at 80%/);
+    assert.match(markup, /Session/);
+    assert.doesNotMatch(markup, /3\.2M/);
+
+    assert.match(render({ open: 'context' }), /Context size isn(?:&#x27;|')t available/);
   });
 
   test('open="model" renders the model and reasoning selector open', () => {
