@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import type { SDKControlGetContextUsageResponse, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { Effect, Fiber, Queue, Stream } from 'effect';
+import { Effect, Fiber, Logger, Queue, Stream } from 'effect';
 
 import {
   COMPACTION_NOTICE_CODES,
@@ -342,5 +342,100 @@ describe('Claude live compaction and context usage (Phase 2)', () => {
     assert.ok(ctxEv && ctxEv._tag === 'ContextUpdated');
     assert.equal(ctxEv.context.usedTokens, null);
     assert.equal(ctxEv.context.percentage, null);
+  });
+
+  test('an ordinary turn reports an unknown size, not session totals, and logs why when getContextUsage rejects', async () => {
+    const queryFn: QueryFunction = () => {
+      async function* iter(): AsyncIterable<SDKMessage> {
+        yield {
+          type: 'system',
+          subtype: 'init',
+          session_id: 'sess-ctx-fail-turn',
+        } as unknown as SDKMessage;
+        yield {
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'running',
+        } as unknown as SDKMessage;
+        yield {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          num_turns: 1,
+          duration_ms: 1_600,
+          modelUsage: {
+            'claude-sonnet-4-6': {
+              inputTokens: 40_000,
+              cacheReadInputTokens: 50_000,
+              cacheCreationInputTokens: 0,
+              outputTokens: 1_000,
+              contextWindow: 200_000,
+            },
+          },
+        } as unknown as SDKMessage;
+        yield {
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'idle',
+        } as unknown as SDKMessage;
+      }
+      return Object.assign(iter(), {
+        close: () => undefined,
+        getContextUsage: async () => {
+          throw new Error('control request failed');
+        },
+      });
+    };
+
+    const warnings: unknown[] = [];
+    const capture = Logger.make(({ logLevel, message }) => {
+      if (logLevel === 'Warn') warnings.push(...(Array.isArray(message) ? message : [message]));
+    });
+    const events = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = yield* claudeWorkerSource({
+            cwd: '/repo',
+            executable: '/usr/local/bin/claude',
+            queryFn,
+          });
+          const commands = yield* Queue.unbounded<LiveSdkSourceCommand>();
+          const out: LiveSdkSourceEvent[] = [];
+          let settled = false;
+          const fiber = yield* source
+            .connect(Stream.fromQueue(commands), {
+              model: null,
+              effort: null,
+              options: {},
+              effectiveOptions: {},
+              pendingOptions: {},
+              plan: false,
+              pendingPlan: null,
+            })
+            .pipe(
+              Stream.runForEach((ev) =>
+                Effect.sync(() => {
+                  out.push(ev);
+                  if (ev._tag === 'Settled') settled = true;
+                }),
+              ),
+              Effect.forkScoped,
+            );
+          for (let i = 0; i < 40; i += 1) {
+            if (settled) break;
+            yield* Effect.sleep('10 millis');
+          }
+          yield* Fiber.interrupt(fiber);
+          return out;
+        }),
+      ).pipe(Effect.provide(Logger.layer([capture]))),
+    );
+
+    const ctxEv = events.find((e) => e._tag === 'ContextUpdated');
+    assert.ok(ctxEv && ctxEv._tag === 'ContextUpdated');
+    assert.equal(ctxEv.context.usedTokens, null);
+    assert.equal(ctxEv.context.percentage, null);
+    assert.equal(ctxEv.context.maxTokens, 200_000);
+    assert.ok(warnings.includes('Claude context usage read failed'));
   });
 });

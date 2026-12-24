@@ -158,6 +158,22 @@ function summarizeQuestionAnswers(answers: Readonly<Record<string, readonly stri
   return parts.join(', ');
 }
 
+/** What fills the window now, or `null` when Claude cannot say. A failed read is logged. */
+const readContextUsage = (handle: Pick<ClaudeQueryHandle, 'getContextUsage'>) =>
+  handle.getContextUsage === undefined
+    ? Effect.succeed(null)
+    : Effect.tryPromise({
+        try: () => handle.getContextUsage!({ detail: 'summary' }),
+        catch: (error) => error,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning('Claude context usage read failed').pipe(
+            Effect.annotateLogs({ cause: describeOperationalCause(error) }),
+            Effect.as(null),
+          ),
+        ),
+      );
+
 /**
  * Builds a scope-owned Claude `LiveSdkSessionSource` supporting Phase 1 zero-session capability
  * handshake, Phase 2 first-prompt / resume on the same `query()` process, live settings/approval
@@ -558,12 +574,7 @@ export const claudeWorkerSource = (
               catch: () => [],
             }).pipe(Effect.catch(() => Effect.succeed([])))
           : Effect.succeed([]),
-        handle.getContextUsage
-          ? Effect.tryPromise({
-              try: () => handle.getContextUsage!({ detail: 'summary' }),
-              catch: () => null,
-            }).pipe(Effect.catch(() => Effect.succeed(null)))
-          : Effect.succeed(null),
+        readContextUsage(handle),
       ]);
 
       const models = mapClaudeModels(modelsRaw);
@@ -946,7 +957,6 @@ export const claudeWorkerSource = (
                       let inputTokens = 0;
                       let cacheRead = 0;
                       let cacheCreation = 0;
-                      let outputTokens = 0;
                       let contextWindow = 200_000;
                       if (modelUsage && typeof modelUsage === 'object') {
                         for (const usage of Object.values(modelUsage)) {
@@ -956,8 +966,6 @@ export const claudeWorkerSource = (
                             cacheRead += usage['cacheReadInputTokens'];
                           if (typeof usage['cacheCreationInputTokens'] === 'number')
                             cacheCreation += usage['cacheCreationInputTokens'];
-                          if (typeof usage['outputTokens'] === 'number')
-                            outputTokens += usage['outputTokens'];
                           if (
                             typeof usage['contextWindow'] === 'number' &&
                             usage['contextWindow'] > 0
@@ -971,24 +979,14 @@ export const claudeWorkerSource = (
 
                       let context: SessionContextUsage | null = null;
                       let contextFromControlRead = false;
-                      if (activeHandle.getContextUsage) {
-                        const summary = yield* Effect.tryPromise({
-                          try: () => activeHandle.getContextUsage!({ detail: 'summary' }),
-                          catch: () => null,
-                        }).pipe(Effect.catch(() => Effect.succeed(null)));
-                        if (summary !== null) {
-                          contextFromControlRead = true;
-                          context = {
-                            ...mapClaudeContextUsage(summary),
-                            inputTokens: totalInput > 0 ? inputTokens : null,
-                            cachedTokens: cacheRead > 0 ? cacheRead : null,
-                            outputTokens: outputTokens > 0 ? outputTokens : null,
-                          };
-                        }
+                      const summary = yield* readContextUsage(activeHandle);
+                      if (summary !== null) {
+                        contextFromControlRead = true;
+                        context = mapClaudeContextUsage(summary);
                       }
-                      if (context === null && pendingUpdate !== null) {
-                        // Never fall back to summed `result.modelUsage` after a compaction: those
-                        // totals include the summarising request rather than live context size.
+                      if (context === null && (pendingUpdate !== null || totalInput > 0)) {
+                        // Never fall back to `result.modelUsage` for a size: it sums every turn,
+                        // subagent and compaction so far, not what is in the window now.
                         context = {
                           usedTokens: null,
                           estimated: false,
@@ -1000,23 +998,6 @@ export const claudeWorkerSource = (
                           inputTokens: null,
                           cachedTokens: null,
                           outputTokens: null,
-                        };
-                      } else if (context === null && totalInput > 0) {
-                        const usedTokens = totalInput + outputTokens;
-                        context = {
-                          usedTokens,
-                          estimated: false,
-                          maxTokens: contextWindow,
-                          percentage: Math.min(
-                            100,
-                            Math.round((usedTokens / contextWindow) * 1000) / 10,
-                          ),
-                          groups: null,
-                          autoCompactAtTokens: null,
-                          mayCompactSooner: false,
-                          inputTokens,
-                          cachedTokens: cacheRead,
-                          outputTokens,
                         };
                       }
                       if (context !== null) {
