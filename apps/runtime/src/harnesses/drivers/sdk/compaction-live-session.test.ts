@@ -742,4 +742,293 @@ describe('LiveSdkSession compaction metadata, queue hold, empty check, and promp
       ],
     );
   });
+
+  test('ordinary compaction suppresses main-thread turnEnd from history while keeping lastOutcome and pausing queued prompts', async () => {
+    const emitted: LiveSdkEvent[] = [];
+    const sentCommands: LiveSdkSourceCommand[] = [];
+    const snapshot = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = makeTestSource((commands, emit) =>
+            Stream.runForEach(commands, (cmd) =>
+              Effect.gen(function* () {
+                sentCommands.push(cmd);
+                if (cmd.kind === 'compact') {
+                  yield* emit({ _tag: 'CompactionState', compacting: true });
+                  yield* Effect.sleep('15 millis');
+                  yield* emit({
+                    _tag: 'Notice',
+                    tone: 'info',
+                    code: COMPACTION_NOTICE_CODES.interrupted,
+                    text: '',
+                    at: Date.now(),
+                  });
+                  yield* emit({ _tag: 'CompactionState', compacting: false });
+                  yield* emit({
+                    _tag: 'Entry',
+                    entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+                  });
+                  yield* emit({ _tag: 'Settled' });
+                }
+              }),
+            ),
+          );
+          const session = yield* makeLiveSdkSession({
+            executionId: 'exec-ord-turnend',
+            harness: 'claude',
+            source,
+            onEvent: (ev) => Effect.sync(() => void emitted.push(ev)),
+          });
+          yield* Effect.sleep('20 millis');
+          yield* session.compact({ id: 'cmp-ord' });
+          yield* session.send({
+            id: 'p-queued',
+            prompt: 'wait for me',
+            modifiers: [],
+            delivery: 'queue',
+          });
+          yield* Effect.sleep('50 millis');
+          return yield* session.snapshot;
+        }),
+      ),
+    );
+
+    assert.equal(snapshot.lastOutcome, 'interrupted');
+    assert.equal(
+      snapshot.history.some((e) => e._tag === 'turnEnd'),
+      false,
+    );
+    assert.equal(
+      emitted.some((ev) => ev._tag === 'Entry' && ev.entry._tag === 'turnEnd'),
+      false,
+    );
+    assert.equal(snapshot.queuedPrompts?.length, 1);
+    assert.equal(
+      sentCommands.some((c) => c.kind !== 'compact' && c.id === 'p-queued'),
+      false,
+    );
+  });
+
+  test('automatic compaction inside a user turn preserves the turnEnd in history', async () => {
+    const emitted: LiveSdkEvent[] = [];
+    const snapshot = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = makeTestSource((commands, emit) =>
+            Stream.runForEach(commands, (cmd) =>
+              Effect.gen(function* () {
+                if (cmd.kind !== 'compact') {
+                  yield* emit({ _tag: 'CompactionState', compacting: true });
+                  yield* emit({
+                    _tag: 'Entry',
+                    entry: {
+                      _tag: 'compaction',
+                      parentToolUseId: null,
+                      id: 'auto-1',
+                      trigger: 'auto',
+                      before: { tokens: 100_000, estimated: false, groups: null },
+                      after: { tokens: 20_000, estimated: false, groups: null },
+                      durationMs: 1200,
+                      instructions: null,
+                      completedAt: Date.now(),
+                    },
+                  });
+                  yield* emit({ _tag: 'CompactionState', compacting: false });
+                  yield* emit({
+                    _tag: 'Entry',
+                    entry: { _tag: 'text', parentToolUseId: null, text: 'reply after auto' },
+                  });
+                  yield* emit({
+                    _tag: 'Entry',
+                    entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+                  });
+                  yield* emit({ _tag: 'Settled' });
+                }
+              }),
+            ),
+          );
+          const session = yield* makeLiveSdkSession({
+            executionId: 'exec-auto-turnend',
+            harness: 'claude',
+            source,
+            onEvent: (ev) => Effect.sync(() => void emitted.push(ev)),
+          });
+          yield* Effect.sleep('20 millis');
+          yield* session.send({
+            id: 'p-auto',
+            prompt: 'continue',
+            modifiers: [],
+            delivery: 'send',
+          });
+          yield* Effect.sleep('50 millis');
+          return yield* session.snapshot;
+        }),
+      ),
+    );
+
+    assert.equal(snapshot.lastOutcome, 'interrupted');
+    assert.equal(
+      snapshot.history.some((e) => e._tag === 'turnEnd' && e.outcome === 'interrupted'),
+      true,
+    );
+    assert.equal(
+      emitted.some((ev) => ev._tag === 'Entry' && ev.entry._tag === 'turnEnd'),
+      true,
+    );
+  });
+
+  test('ordinary compaction preserves turnEnd when it carries usage_limit + resetsAt or an error message, and emits a notice when interrupted with no prior notice', async () => {
+    // 1. usage_limit with resetsAt is preserved so the user sees the limit and reset time
+    const limitEmitted: LiveSdkEvent[] = [];
+    const limitSnap = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = makeTestSource((commands, emit) =>
+            Stream.runForEach(commands, (cmd) =>
+              Effect.gen(function* () {
+                if (cmd.kind === 'compact') {
+                  yield* emit({ _tag: 'CompactionState', compacting: true });
+                  yield* emit({
+                    _tag: 'Notice',
+                    tone: 'warn',
+                    code: COMPACTION_NOTICE_CODES.failed,
+                    text: '',
+                    at: Date.now(),
+                  });
+                  yield* emit({ _tag: 'CompactionState', compacting: false });
+                  yield* emit({
+                    _tag: 'Entry',
+                    entry: {
+                      _tag: 'turnEnd',
+                      parentToolUseId: null,
+                      outcome: 'usage_limit',
+                      resetsAt: 1_798_088_400_000,
+                    },
+                  });
+                  yield* emit({ _tag: 'Settled' });
+                }
+              }),
+            ),
+          );
+          const session = yield* makeLiveSdkSession({
+            executionId: 'exec-ord-limit',
+            harness: 'codex',
+            source,
+            onEvent: (ev) => Effect.sync(() => void limitEmitted.push(ev)),
+          });
+          yield* Effect.sleep('20 millis');
+          yield* session.compact({ id: 'cmp-limit' });
+          yield* Effect.sleep('50 millis');
+          return yield* session.snapshot;
+        }),
+      ),
+    );
+    assert.equal(
+      limitSnap.history.some(
+        (e) =>
+          e._tag === 'turnEnd' && e.outcome === 'usage_limit' && e.resetsAt === 1_798_088_400_000,
+      ),
+      true,
+    );
+    assert.equal(
+      limitEmitted.some((ev) => ev._tag === 'Entry' && ev.entry._tag === 'turnEnd'),
+      true,
+    );
+
+    // 2. error turnEnd with a diagnostic message is preserved
+    const errEmitted: LiveSdkEvent[] = [];
+    const errSnap = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = makeTestSource((commands, emit) =>
+            Stream.runForEach(commands, (cmd) =>
+              Effect.gen(function* () {
+                if (cmd.kind === 'compact') {
+                  yield* emit({ _tag: 'CompactionState', compacting: true });
+                  yield* emit({ _tag: 'CompactionState', compacting: false });
+                  yield* emit({
+                    _tag: 'Entry',
+                    entry: {
+                      _tag: 'turnEnd',
+                      parentToolUseId: null,
+                      outcome: 'error',
+                      message: 'Upstream 503',
+                    },
+                  });
+                  yield* emit({ _tag: 'Settled' });
+                }
+              }),
+            ),
+          );
+          const session = yield* makeLiveSdkSession({
+            executionId: 'exec-ord-err',
+            harness: 'codex',
+            source,
+            onEvent: (ev) => Effect.sync(() => void errEmitted.push(ev)),
+          });
+          yield* Effect.sleep('20 millis');
+          yield* session.compact({ id: 'cmp-err' });
+          yield* Effect.sleep('50 millis');
+          return yield* session.snapshot;
+        }),
+      ),
+    );
+    assert.equal(
+      errSnap.history.some((e) => e._tag === 'turnEnd' && e.message === 'Upstream 503'),
+      true,
+    );
+
+    // 3. Early Esc interrupt with NO prior compaction notice suppresses turnEnd and emits compaction_interrupted notice
+    const earlyEmitted: LiveSdkEvent[] = [];
+    const earlySnap = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = makeTestSource((commands, emit) =>
+            Stream.runForEach(commands, (cmd) =>
+              Effect.gen(function* () {
+                if (cmd.kind === 'compact') {
+                  yield* emit({ _tag: 'CompactionState', compacting: true });
+                  yield* Effect.sleep('15 millis');
+                  yield* emit({ _tag: 'CompactionState', compacting: false });
+                  yield* emit({
+                    _tag: 'Entry',
+                    entry: { _tag: 'turnEnd', parentToolUseId: null, outcome: 'interrupted' },
+                  });
+                  yield* emit({ _tag: 'Settled' });
+                }
+              }),
+            ),
+          );
+          const session = yield* makeLiveSdkSession({
+            executionId: 'exec-ord-early-esc',
+            harness: 'codex',
+            source,
+            onEvent: (ev) => Effect.sync(() => void earlyEmitted.push(ev)),
+          });
+          yield* Effect.sleep('20 millis');
+          yield* session.compact({ id: 'cmp-early' });
+          yield* session.send({
+            id: 'p-early-q',
+            prompt: 'stay paused',
+            modifiers: [],
+            delivery: 'queue',
+          });
+          yield* Effect.sleep('50 millis');
+          return yield* session.snapshot;
+        }),
+      ),
+    );
+    assert.equal(earlySnap.lastOutcome, 'interrupted');
+    assert.equal(
+      earlySnap.history.some((e) => e._tag === 'turnEnd'),
+      false,
+    );
+    assert.equal(
+      earlyEmitted.some(
+        (ev) => ev._tag === 'Notice' && ev.code === COMPACTION_NOTICE_CODES.interrupted,
+      ),
+      true,
+    );
+    assert.equal(earlySnap.queuedPrompts?.length, 1);
+  });
 });

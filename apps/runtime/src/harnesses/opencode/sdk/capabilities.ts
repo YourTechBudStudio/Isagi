@@ -213,8 +213,8 @@ export function computeCacheHitRate(cacheRead: number, input: number): number | 
   return Math.max(0, Math.min(1, cacheRead / denom));
 }
 
-function clampPercentage(usedTokens: number, maxTokens: number): number {
-  if (!Number.isFinite(maxTokens) || maxTokens <= 0) return 0;
+function clampPercentage(usedTokens: number, maxTokens: number): number | null {
+  if (!Number.isFinite(maxTokens) || maxTokens <= 0) return null;
   const pct = Math.round((usedTokens / maxTokens) * 100 * 10) / 10;
   return Math.max(0, Math.min(100, pct));
 }
@@ -334,6 +334,8 @@ export function contextFromUsageEndpoint(
     estimated = true;
   }
 
+  const percentage = usedTokens !== null ? clampPercentage(usedTokens, maxTokens) : null;
+
   const autoCompactAtTokens =
     usage.compactionTrigger !== null && usage.compactionTrigger > 0
       ? usage.compactionTrigger
@@ -347,7 +349,7 @@ export function contextFromUsageEndpoint(
       usedTokens,
       estimated,
       maxTokens,
-      percentage: usedTokens !== null ? clampPercentage(usedTokens, maxTokens) : null,
+      percentage,
       groups: usedTokens !== null ? extractOpenCodeContextGroups(usage, usedTokens) : null,
       autoCompactAtTokens,
       mayCompactSooner: false,

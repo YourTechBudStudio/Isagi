@@ -455,6 +455,10 @@ function ContextPill({
   const copy = composerControlsCopy.context;
   const percent =
     context === null || context.percentage === null ? null : Math.round(context.percentage);
+  const subOnePercent =
+    percent === 0 && context !== null && context.usedTokens !== null && context.usedTokens > 0;
+  const percentLabel = percent === null ? '—' : subOnePercent ? '<1%' : `${percent}%`;
+  const ringPercent = percent === null ? 0 : subOnePercent ? 1 : percent;
   const autoCompactPercent =
     context !== null && context.autoCompactAtTokens !== null && context.maxTokens > 0
       ? Math.round((context.autoCompactAtTokens / context.maxTokens) * 100)
@@ -472,8 +476,8 @@ function ContextPill({
         title={copy.title}
         onClick={onToggle}
       >
-        <ContextRing percent={percent ?? 0} />
-        <span>{percent === null ? '—' : `${percent}%`}</span>
+        <ContextRing percent={ringPercent} />
+        <span>{percentLabel}</span>
       </button>
       {open ? (
         <div className="ctrl-pop right open" role="dialog" aria-label={copy.dialogLabel}>
@@ -490,7 +494,7 @@ function ContextPill({
                       {copy.usedValue(
                         `${context.estimated ? '≈' : ''}${formatTokens(context.usedTokens)}`,
                         formatTokens(context.maxTokens),
-                        percent,
+                        percentLabel,
                       )}
                     </strong>
                   </div>

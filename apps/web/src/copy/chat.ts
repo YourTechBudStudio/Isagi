@@ -520,7 +520,8 @@ export const composerControlsCopy = {
     dialogLabel: 'Context window breakdown',
     head: 'Context Window',
     used: 'Used',
-    usedValue: (used: string, max: string, percent: number) => `${used} / ${max} (${percent}%)`,
+    usedValue: (used: string, max: string, percentLabel: string) =>
+      `${used} / ${max} (${percentLabel})`,
     breakdown: (input: string | null, cached: string | null) =>
       [input === null ? null : `Input ${input}`, cached === null ? null : `Cached ${cached}`]
         .filter((part) => part !== null)

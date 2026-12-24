@@ -292,6 +292,51 @@ test('context formulas compute input + cache.read, scaled groups, and compaction
     afterCompact.context.groups?.items.reduce((sum, g) => sum + g.tokens, 0),
     8_632,
   );
+
+  // Post-restart with unknown windowLimit (0): percentage is null, never 0%.
+  const unknownLimit = contextFromUsageEndpoint(
+    {
+      windowMeasured: 0,
+      windowLimit: 0,
+      estimatedTotal: 500,
+      compacted: true,
+      compactionTrigger: null,
+      promptSource: 'none',
+      promptToolsTokens: 0,
+      promptSystemTokens: 0,
+      buckets: [],
+      lastOutput: 0,
+      lastInput: 0,
+      lastCacheRead: 0,
+      sessionInput: null,
+      sessionCacheRead: null,
+    },
+    0,
+  );
+  assert.equal(unknownLimit.context.percentage, null);
+
+  // Post-restart tiny positive estimate in a large window: keep real fractional percentage (0.1), never round to 0 or floor to 1.
+  const tinyEstimate = contextFromUsageEndpoint(
+    {
+      windowMeasured: 0,
+      windowLimit: 272_000,
+      estimatedTotal: 400,
+      compacted: true,
+      compactionTrigger: null,
+      promptSource: 'none',
+      promptToolsTokens: 0,
+      promptSystemTokens: 0,
+      buckets: [],
+      lastOutput: 0,
+      lastInput: 0,
+      lastCacheRead: 0,
+      sessionInput: null,
+      sessionCacheRead: null,
+    },
+    0,
+  );
+  assert.equal(tinyEstimate.context.usedTokens, 400);
+  assert.equal(tinyEstimate.context.percentage, 0.1);
 });
 
 test('projectPermissionToInteraction joins rootToolMeta and includes Always allow only when save is non-empty', () => {

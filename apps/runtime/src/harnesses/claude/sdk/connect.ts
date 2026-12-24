@@ -383,7 +383,7 @@ export function mapClaudeContextUsage(
       : null;
   const percentage =
     usedTokens !== null && maxTokens > 0
-      ? Math.min(100, Math.round((usedTokens / maxTokens) * 100))
+      ? Math.min(100, Math.round((usedTokens / maxTokens) * 1000) / 10)
       : null;
   const raw = usage as unknown as Readonly<Record<string, unknown>>;
   const threshold = raw['autoCompactThreshold'];

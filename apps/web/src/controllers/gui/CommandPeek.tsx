@@ -13,7 +13,11 @@ import { QuotaProblem, QuotaStaleNote } from '../../components/QuotaNotice.js';
 import { QuotaWindow } from '../../components/QuotaWindow.js';
 import { peekCopy, quotasCopy } from '../../copy/index.js';
 import type { CompactionRun } from '../../lib/chat/compaction-run.js';
-import { compactionScale, formatContextSize } from '../../lib/chat/compaction.js';
+import {
+  compactionScale,
+  formatContextSize,
+  isCompactionNoSmaller,
+} from '../../lib/chat/compaction.js';
 import {
   TRAY_TILES,
   trayParts,
@@ -508,7 +512,7 @@ function CompactSide({
       <div className="peek-mono">
         {before === null
           ? copy.afterSize
-          : after.tokens >= before.tokens
+          : isCompactionNoSmaller(before, after)
             ? copy.noSmaller
             : copy.back(
                 formatContextSize({

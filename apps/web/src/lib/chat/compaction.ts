@@ -18,6 +18,18 @@ export interface CompactionWording {
   readonly tail: string | null;
 }
 
+/** True when compaction did not reduce the displayed token count (including equal rounded labels). */
+export function isCompactionNoSmaller(
+  before: Pick<ContextSizeWire, 'tokens'> | null,
+  after: Pick<ContextSizeWire, 'tokens'> | null,
+): boolean {
+  if (before === null || after === null) return false;
+  return (
+    after.tokens >= before.tokens ||
+    formatTokens(Math.max(0, after.tokens)) === formatTokens(Math.max(0, before.tokens))
+  );
+}
+
 export function compactionWording(
   entry: Pick<CompactionEntryWire, 'before' | 'after' | 'trigger' | 'instructions' | 'completedAt'>,
 ): CompactionWording {
@@ -25,7 +37,7 @@ export function compactionWording(
   const auto = entry.trigger === 'auto';
   const asked = entry.instructions === null ? null : compactionCopy.asked(entry.instructions);
   const clock = entry.completedAt === null ? null : formatClock(entry.completedAt);
-  if (before !== null && after !== null && after.tokens >= before.tokens) {
+  if (isCompactionNoSmaller(before, after) && after !== null) {
     return {
       label: compactionCopy.noSmaller(auto),
       sizes: null,

@@ -787,7 +787,7 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
             maxTokens: frame.maxTokens,
             percentage:
               usedTokens !== null && frame.maxTokens > 0
-                ? Math.min(100, Math.round((usedTokens / frame.maxTokens) * 100))
+                ? Math.min(100, Math.round((usedTokens / frame.maxTokens) * 1000) / 10)
                 : null,
             groups,
             autoCompactAtTokens: null,

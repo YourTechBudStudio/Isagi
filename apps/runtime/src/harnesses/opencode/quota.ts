@@ -176,7 +176,7 @@ export function normalizeOpenCodeUsageLimits(raw: unknown, nowIso: string): Harn
     return {
       harness: 'opencode',
       status: 'unavailable',
-      planLabel: go !== null ? 'Go' : workspaceName,
+      planLabel: go !== null ? 'Go' : null,
       sourceLabel: OPENCODE_QUOTA_SOURCE_LABEL,
       groups: [],
       fetchedAt: nowIso,
@@ -189,7 +189,7 @@ export function normalizeOpenCodeUsageLimits(raw: unknown, nowIso: string): Harn
   return {
     harness: 'opencode',
     status: 'ok',
-    planLabel: go !== null ? 'Go' : workspaceName,
+    planLabel: go !== null ? 'Go' : null,
     sourceLabel: OPENCODE_QUOTA_SOURCE_LABEL,
     groups,
     fetchedAt: nowIso,

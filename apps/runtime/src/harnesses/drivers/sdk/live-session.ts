@@ -223,6 +223,8 @@ interface LiveSessionState {
   compactingStartedAt: number | null;
   pendingCompaction: PendingCompactionFacts | null;
   promptedCompaction: PromptedCompactionState | null;
+  ordinaryCompactionActive: boolean;
+  ordinaryCompactionReported: boolean;
   threadThinkingStartedAt: Record<string, number>;
   approvedPlan: ApprovedPlan | null;
   openedArtifacts: ArtifactDescriptorWire[];
@@ -616,6 +618,8 @@ export const makeLiveSdkSession = (
       compactingStartedAt: null,
       pendingCompaction: null,
       promptedCompaction: null,
+      ordinaryCompactionActive: false,
+      ordinaryCompactionReported: false,
       threadThinkingStartedAt: {},
       approvedPlan: readApprovedPlan(input.approvedPlanPath, input.source.initialSessionId),
       openedArtifacts: [
@@ -1303,7 +1307,7 @@ export const makeLiveSdkSession = (
               return;
             }
             const event = sanitizeEvent(rawEvent);
-            let broadcastEvent: LiveSdkEvent = event;
+            let broadcastEvent: LiveSdkEvent | null = event;
             let openedArtifactsChanged: ArtifactDescriptorWire[] | null = null;
             switch (event._tag) {
               case 'SessionStarted': {
@@ -1385,6 +1389,7 @@ export const makeLiveSdkSession = (
                     state.threadThinkingStartedAt = next;
                   }
                 }
+                let suppressEntry = false;
                 if (entry._tag === 'turnEnd' && entry.parentToolUseId === null) {
                   state.lastOutcome = entry.outcome;
                   if (entry.resetsAt !== undefined) {
@@ -1395,6 +1400,33 @@ export const makeLiveSdkSession = (
                       ...state.promptedCompaction,
                       sawTurnEnd: true,
                     };
+                  } else if (state.ordinaryCompactionActive) {
+                    const carriesExtraInfo =
+                      entry.outcome === 'usage_limit' ||
+                      entry.outcome === 'api_error' ||
+                      (entry.message !== undefined && entry.message.length > 0) ||
+                      entry.resetsAt !== undefined;
+                    if (!carriesExtraInfo) {
+                      suppressEntry = true;
+                      if (
+                        !state.ordinaryCompactionReported &&
+                        (entry.outcome === 'interrupted' || entry.outcome === 'error')
+                      ) {
+                        state.ordinaryCompactionReported = true;
+                        broadcastEvent = {
+                          _tag: 'Notice',
+                          tone: entry.outcome === 'interrupted' ? 'info' : 'warn',
+                          code:
+                            entry.outcome === 'interrupted'
+                              ? COMPACTION_NOTICE_CODES.interrupted
+                              : COMPACTION_NOTICE_CODES.failed,
+                          text: '',
+                          at: now,
+                        };
+                      } else {
+                        broadcastEvent = null;
+                      }
+                    }
                   }
                 }
                 if (entry._tag === 'compaction') {
@@ -1424,6 +1456,9 @@ export const makeLiveSdkSession = (
                     durationMs: entry.durationMs ?? elapsed,
                   };
                   state.pendingCompaction = null;
+                  if (state.ordinaryCompactionActive) {
+                    state.ordinaryCompactionReported = true;
+                  }
                   if (
                     state.promptedCompaction !== null &&
                     state.promptedCompaction.outcome === null
@@ -1436,7 +1471,7 @@ export const makeLiveSdkSession = (
                   broadcastEvent = { _tag: 'Entry', entry: enriched };
                   state.history = [...state.history, enriched];
                   yield* recordCompactionMark(enriched);
-                } else {
+                } else if (!suppressEntry) {
                   state.history = [...state.history, entry];
                 }
                 break;
@@ -1488,6 +1523,8 @@ export const makeLiveSdkSession = (
                   yield* emitEvent({ _tag: 'CompactionState', compacting: false });
                 }
                 state.pendingCompaction = null;
+                state.ordinaryCompactionActive = false;
+                state.ordinaryCompactionReported = false;
                 if (state.promptedCompaction !== null) {
                   const prompted = state.promptedCompaction;
                   state.promptedCompaction = null;
@@ -1666,6 +1703,9 @@ export const makeLiveSdkSession = (
               case 'Notice':
                 if (isCompactionNoticeCode(event.code)) {
                   state.pendingCompaction = null;
+                  if (state.ordinaryCompactionActive) {
+                    state.ordinaryCompactionReported = true;
+                  }
                   if (event.code === COMPACTION_NOTICE_CODES.interrupted) {
                     state.lastOutcome = 'interrupted';
                   }
@@ -1689,7 +1729,9 @@ export const makeLiveSdkSession = (
               case 'SessionFaulted':
                 break;
             }
-            yield* emitEvent(broadcastEvent);
+            if (broadcastEvent !== null) {
+              yield* emitEvent(broadcastEvent);
+            }
             if (openedArtifactsChanged !== null) {
               yield* emitEvent({
                 _tag: 'OpenedArtifactsChanged',
@@ -1740,6 +1782,8 @@ export const makeLiveSdkSession = (
         state.compactingStartedAt = null;
         state.pendingCompaction = null;
         state.promptedCompaction = null;
+        state.ordinaryCompactionActive = false;
+        state.ordinaryCompactionReported = false;
         state.threadThinkingStartedAt = {};
         state.lastError = { code: fault.reason, diagnostic: fault.reason };
         const faultFrame: LiveSdkEvent = {
@@ -1948,6 +1992,8 @@ export const makeLiveSdkSession = (
         };
         state.busy = true;
         state.lastOutcome = null;
+        state.ordinaryCompactionActive = false;
+        state.ordinaryCompactionReported = false;
         state.history = [...state.history, entry];
         if (delivery !== 'send' || skippedPrompt) {
           yield* recordMark({ kind: 'promptTag', delivery, skippedPrompt });
@@ -1972,6 +2018,8 @@ export const makeLiveSdkSession = (
         yield* ensureConnected;
         state.busy = true;
         state.lastOutcome = null;
+        state.ordinaryCompactionActive = !asPromptTurn;
+        state.ordinaryCompactionReported = false;
         state.thinkingStartedAt = null;
         state.compactingStartedAt = nowMs;
         state.pendingCompaction = {

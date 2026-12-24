@@ -1007,7 +1007,10 @@ export const claudeWorkerSource = (
                           usedTokens,
                           estimated: false,
                           maxTokens: contextWindow,
-                          percentage: Math.min(100, Math.round((usedTokens / contextWindow) * 100)),
+                          percentage: Math.min(
+                            100,
+                            Math.round((usedTokens / contextWindow) * 1000) / 10,
+                          ),
                           groups: null,
                           autoCompactAtTokens: null,
                           mayCompactSooner: false,

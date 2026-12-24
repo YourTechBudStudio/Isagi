@@ -707,8 +707,8 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
             estimated: false,
             maxTokens: update.size,
             percentage:
-              usedTokens !== null
-                ? Math.min(100, Math.round((usedTokens / update.size) * 100))
+              usedTokens !== null && update.size > 0
+                ? Math.min(100, Math.round((usedTokens / update.size) * 1000) / 10)
                 : null,
             groups: null,
             autoCompactAtTokens: null,

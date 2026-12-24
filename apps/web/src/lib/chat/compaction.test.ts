@@ -89,6 +89,12 @@ describe('compaction formatting', () => {
       null,
       '8k',
     ]);
+    // Sizes that round to the same display label (e.g. 13k -> ≈13k) use "no smaller" wording.
+    assert.deepEqual(wording({ before: size(13_200), after: size(12_800, true) }), [
+      'Compacted, but no smaller',
+      null,
+      '≈13k',
+    ]);
     assert.deepEqual(wording({ trigger: 'auto', before, after: size(47_000) }), [
       'Auto-compacted',
       '184k → 47k',

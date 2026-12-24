@@ -324,4 +324,26 @@ describe('/usage', () => {
     assert.match(headline([usedUp, bucket('weekly', 10_080, 10, 100)]), /^5h: Used up\. Back /);
     assert.match(headline([usedUp]), /^Used up\. Back /);
   });
+
+  test('finished compaction panel agrees with seam when sizes round to the same label (13,200 -> ≈12,800)', () => {
+    const sameLabel = entry({
+      id: 'cmp-same-label',
+      before: { tokens: 13_200, estimated: false, groups: null },
+      after: { tokens: 12_800, estimated: true, groups: null },
+      durationMs: 2_000,
+      completedAt: NOW,
+    });
+    const html = render({
+      kind: 'compact',
+      run: run({
+        phase: 'finished',
+        entryId: sameLabel.id,
+        before: sameLabel.before,
+      }),
+      entry: sameLabel,
+      escInterrupts: false,
+    });
+    assert.match(html, /no smaller/i);
+    assert.doesNotMatch(html, /back/i);
+  });
 });
