@@ -1,10 +1,11 @@
 import { Eraser } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import type { SpawnRecordWire } from '@isagi/shared/contracts';
 
 import { activityCopy } from '../../copy/index.js';
-import { clearedOutputStart, formatElapsed } from '../../lib/chat/activity.js';
+import { clearedOutputStart } from '../../lib/chat/activity.js';
+import { JobTime } from './JobTime.js';
 import {
   SidebarErrorBanner,
   SidebarHeader,
@@ -34,12 +35,6 @@ export function ShellPanel({ spawn, harnessName, onClose, stopSpawn }: ShellPane
   const command = spawn.command?.trim() || null;
   const log = spawn.outputTail ?? '';
   const [cleared, setCleared] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
   const start = useMemo(() => clearedOutputStart(log, cleared), [log, cleared]);
   const shown = log.slice(start);
   const hiddenLines = start === 0 ? 0 : log.slice(0, start).split('\n').length - 1 || 1;
@@ -56,12 +51,11 @@ export function ShellPanel({ spawn, harnessName, onClose, stopSpawn }: ShellPane
           <div className="shell-bar">
             <span className={`ov-state-dot ${running ? 'run' : ''}`} />
             <span className="shell-status">
-              {running
-                ? stopping
-                  ? `${copy.stop.toLowerCase()}…`
-                  : copy.running(formatElapsed(now - spawn.startedAt))
+              {running && stopping
+                ? `${copy.stop.toLowerCase()}…`
                 : activityCopy.status[spawn.status]}
             </span>
+            <JobTime stretches={spawn.stretches} />
             <span className="flex-1" />
             <button
               type="button"

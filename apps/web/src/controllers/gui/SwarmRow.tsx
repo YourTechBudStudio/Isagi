@@ -2,6 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import { swarmCopy as copy } from '../../copy/index.js';
+import { JobTime } from './JobTime.js';
 import {
   listedAgents,
   mentionNames,
@@ -34,6 +35,7 @@ export function SwarmRow({ swarm, selected, activeAgentId, onOpen, onOpenAgent }
   const names = useMemo(() => mentionNames(swarm.members), [swarm.members]);
   const latest = swarm.messages.at(-1);
   const summary = swarmSummary(swarm);
+  const span = useMemo(() => [swarm.span], [swarm.span]);
   const foldLabel = open ? copy.hideAgents : copy.showAgents;
   return (
     <div className="spawn-list">
@@ -62,6 +64,7 @@ export function SwarmRow({ swarm, selected, activeAgentId, onOpen, onOpenAgent }
               <span className="spawn-status" title={summary}>
                 {summary}
               </span>
+              <JobTime stretches={span} />
             </button>
             {swarm.members.length > 0 ? (
               <button

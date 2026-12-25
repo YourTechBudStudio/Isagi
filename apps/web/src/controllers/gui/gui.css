@@ -3429,6 +3429,7 @@
 }
 
 .gui-pane .ov-row-title {
+  margin-right: auto;
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
@@ -3561,6 +3562,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Never shrinks: the time is what a finished job's row is scanned for. */
+.gui-pane .job-time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
+  white-space: nowrap;
 }
 
 .gui-pane .spawn-open {

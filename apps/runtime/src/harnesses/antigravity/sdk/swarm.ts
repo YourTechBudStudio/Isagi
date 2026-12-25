@@ -6,6 +6,7 @@
  * `brain-watch.ts`.
  */
 import type {
+  JobStretch,
   Swarm,
   SwarmMember,
   SwarmMemberRole,
@@ -15,7 +16,7 @@ import type {
   SwarmSummary,
 } from '../../drivers/sdk/index.js';
 import { isAgyConversationId } from '../paths.js';
-import { unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
+import { stepLastSeenAt, unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
 import type { AgyAgentMessage } from './brain-records.js';
 
 /** Default hysteresis hold before publishing a `working -> waiting` transition. */
@@ -545,11 +546,44 @@ function latestStepTimestamp(steps: readonly AgyTranscriptStep[] | null): number
   if (steps === null) return null;
   let latest: number | null = null;
   for (const step of steps) {
-    if (step.createdAt !== null && (latest === null || step.createdAt > latest)) {
-      latest = step.createdAt;
-    }
+    const at = stepLastSeenAt(step);
+    if (at !== null && (latest === null || at > latest)) latest = at;
   }
   return latest;
+}
+
+/** Whether an agent stopped mid-turn, by neither finishing nor failing. */
+function isCutOffMidTurn(steps: readonly AgyTranscriptStep[] | null): boolean {
+  const last = steps?.findLast((step) => !isUiOnlyStep(step));
+  return (
+    steps !== null &&
+    last !== undefined &&
+    last.type !== 'ERROR_MESSAGE' &&
+    !isSwarmTurnEnded(steps)
+  );
+}
+
+/**
+ * When an agent that stopped with work unfinished was stopped: its first stop after its last step, if that was a force
+ * cancellation. `null` when a restart came first, or nothing says.
+ */
+function cutOffAt(
+  steps: readonly AgyTranscriptStep[] | null,
+  inboxes: readonly AgyAgentMessage[],
+  processStartedAtMs: number | null,
+): number | null {
+  const lastAt = steps?.findLast((step) => !isUiOnlyStep(step))?.createdAt ?? null;
+  if (lastAt === null) return null;
+  let first: { readonly at: number; readonly cancelled: boolean } | null = null;
+  for (const message of inboxes) {
+    const at = message.timestamp;
+    if (!message.isSystemStopNotice || at === null || at < lastAt) continue;
+    if (first === null || at < first.at) first = { at, cancelled: message.isForceCancelNotice };
+  }
+  if (first === null || !first.cancelled) return null;
+  const restarted =
+    processStartedAtMs !== null && processStartedAtMs > lastAt && processStartedAtMs < first.at;
+  return restarted ? null : first.at;
 }
 
 function highestStepIndex(steps: readonly AgyTranscriptStep[] | null): number {
@@ -638,6 +672,10 @@ export function buildSwarmObservation(input: {
   // Worker members
   let latestForceCancelMs = rootCancelMs;
   let newestCountedActivityMs = latestStepTimestamp(coordSteps) ?? 0;
+  /** The agents' own work, its cancellation and the board; the chat, and any Stop in it, goes on after the swarm. */
+  let newestSwarmActivityMs: number | null = null;
+  /** The end is known only when every agent stopped with work unfinished was cancelled at a recorded time. */
+  let endUnrecorded = false;
 
   const members: SwarmMember[] = workerRosters.map((rosterMember) => {
     const role = swarmMemberRole(rosterMember.name);
@@ -672,6 +710,22 @@ export function buildSwarmObservation(input: {
       const stepTs = latestStepTimestamp(steps);
       if (stepTs !== null && stepTs > newestCountedActivityMs) {
         newestCountedActivityMs = stepTs;
+      }
+      if (stepTs !== null) newestSwarmActivityMs = Math.max(newestSwarmActivityMs ?? 0, stepTs);
+      const undelivered = input.undeliveredByConversation.get(rosterMember.conversationId) ?? [];
+      if (
+        state === 'waiting' &&
+        steps !== null &&
+        (isCutOffMidTurn(steps) ||
+          // The stop itself is not a command finishing.
+          runningSwarmBackgroundCommands(
+            steps,
+            undelivered.filter((message) => !message.isSystemStopNotice),
+          ).length > 0)
+      ) {
+        const at = cutOffAt(steps, [...input.rootInbox, ...memberInbox], input.processStartedAtMs);
+        if (at === null) endUnrecorded = true;
+        else newestSwarmActivityMs = Math.max(newestSwarmActivityMs ?? 0, at);
       }
     }
     const job = input.plan?.tasks[rosterMember.name] ?? null;
@@ -708,6 +762,7 @@ export function buildSwarmObservation(input: {
       if (post.at > newestCountedActivityMs) {
         newestCountedActivityMs = post.at;
       }
+      if (post.at > 0) newestSwarmActivityMs = Math.max(newestSwarmActivityMs ?? 0, post.at);
     }
     messages.push({
       seq: post.seq,
@@ -722,19 +777,33 @@ export function buildSwarmObservation(input: {
   );
   const working = coordinatorState === 'working' || anyCountedAgentWorking;
 
+  const closingPost =
+    newestNonHelperPost !== null &&
+    newestNonHelperPost.author === 'coordinator' &&
+    isDonePost(newestNonHelperPost.rawText)
+      ? newestNonHelperPost
+      : null;
+
   let status: SwarmStatus;
   if (working) {
     status = 'live';
   } else if (latestForceCancelMs !== null && latestForceCancelMs >= newestCountedActivityMs) {
     status = 'stopped';
-  } else if (
-    newestNonHelperPost !== null &&
-    newestNonHelperPost.author === 'coordinator' &&
-    isDonePost(newestNonHelperPost.rawText)
-  ) {
+  } else if (closingPost !== null) {
     status = 'finished';
   } else {
     status = 'idle';
+  }
+
+  let span: JobStretch;
+  if (anyCountedAgentWorking) {
+    span = { state: 'running', startedAt };
+  } else if (closingPost !== null && closingPost.at > 0) {
+    span = { state: 'ended', startedAt, endedAt: closingPost.at };
+  } else if (newestSwarmActivityMs === null || endUnrecorded) {
+    span = { state: 'endUnknown', startedAt, lastSeenAt: newestSwarmActivityMs };
+  } else {
+    span = { state: 'ended', startedAt, endedAt: newestSwarmActivityMs };
   }
 
   return {
@@ -743,7 +812,7 @@ export function buildSwarmObservation(input: {
       anchorToolUseId: input.anchorToolUseId,
       status,
       working,
-      startedAt,
+      span,
       members,
     },
     messages,

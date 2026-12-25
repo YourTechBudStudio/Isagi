@@ -12,7 +12,7 @@ export type SwarmStatus = SwarmStatusWire;
 export type SwarmAgent = SwarmMemberWire;
 export type SwarmMessage = SwarmMessageWire;
 /** What the swarm components draw of the session's swarm. */
-export type SwarmView = Pick<SwarmWire, 'title' | 'status' | 'members' | 'messages'>;
+export type SwarmView = Pick<SwarmWire, 'title' | 'status' | 'span' | 'members' | 'messages'>;
 
 export interface SwarmCounts {
   readonly agents: number;

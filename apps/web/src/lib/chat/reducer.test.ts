@@ -387,14 +387,11 @@ test('a late running workflow frame does not flip a finished spawn back to runni
     runId: 'wf-1',
     taskId: null,
     workflowName: 'Count lines',
-    status: 'running' as const,
     tabs: ['script' as const],
     script: 'print(1)',
     scriptLanguage: 'python' as const,
     phases: [],
     agents: [],
-    startedAt: 1,
-    endedAt: null,
     totalTokens: null,
     totalToolCalls: null,
     summary: null,
@@ -406,8 +403,7 @@ test('a late running workflow frame does not flip a finished spawn back to runni
     subtitle: null,
     status: 'completed' as const,
     parentToolUseId: null,
-    startedAt: 1,
-    endedAt: 9,
+    stretches: [{ state: 'ended' as const, startedAt: 1, endedAt: 9 }],
     canReply: false,
     canStop: false,
     workflow,
@@ -415,14 +411,23 @@ test('a late running workflow frame does not flip a finished spawn back to runni
   const state = fold(
     snapshot(),
     { _tag: 'SpawnUpserted', spawn },
-    { _tag: 'WorkflowUpdated', spawnId: 'wf-1', workflow },
+    {
+      _tag: 'WorkflowUpdated',
+      spawnId: 'wf-1',
+      status: 'running',
+      stretches: [{ state: 'running', startedAt: 1 }],
+      workflow,
+    },
   );
   const after = state.session?.spawns.find((s) => s.id === 'wf-1');
   assert.equal(after?.status, 'completed');
+  assert.deepEqual(after?.stretches, spawn.stretches);
   const failed = foldObservation(state, {
     _tag: 'WorkflowUpdated',
     spawnId: 'wf-1',
-    workflow: { ...workflow, status: 'failed' },
+    status: 'failed',
+    stretches: spawn.stretches,
+    workflow,
   });
   assert.equal(failed.session?.spawns.find((s) => s.id === 'wf-1')?.status, 'failed');
 });
@@ -454,8 +459,7 @@ test('tracks threadThinkingStartedAt per sub-agent from snapshot, entries, delta
       subtitle: 'research',
       status: 'completed',
       parentToolUseId: null,
-      startedAt: 1,
-      endedAt: 500,
+      stretches: [{ state: 'ended', startedAt: 1, endedAt: 500 }],
       canReply: false,
       canStop: false,
     },
@@ -497,8 +501,7 @@ test('SpawnUpserted clears threadThinkingStartedAt by linked toolCall.toolUseId 
       subtitle: 'gpt-6.2-sol',
       status: 'failed',
       parentToolUseId: null,
-      startedAt: 100,
-      endedAt: 500,
+      stretches: [{ state: 'ended', startedAt: 100, endedAt: 500 }],
       canReply: false,
       canStop: false,
     },
@@ -537,7 +540,7 @@ test('SwarmUpdated, SwarmMessages deduplication, InteractionQueueChanged, and no
     anchorToolUseId: 'call-swarm-1',
     status: 'live' as const,
     working: true,
-    startedAt: 1000,
+    span: { state: 'running' as const, startedAt: 1000 },
     members: [
       {
         name: 'worker-1',

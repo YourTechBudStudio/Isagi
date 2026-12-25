@@ -13,6 +13,7 @@ import type {
   ToolCategory,
   ToolResultDetail,
 } from './contract.js';
+import { beginWork } from './job-stretches.js';
 
 export interface SubagentSpawnMeta {
   readonly title?: string | null | undefined;
@@ -33,7 +34,8 @@ export interface ClassifyToolCallInput {
   readonly categoryHint?: ToolCategory | null | undefined;
   readonly subagentMeta?: SubagentSpawnMeta | undefined;
   readonly parentToolUseId: string | null;
-  readonly startedAt: number;
+  /** When the call was made; `null` when nothing recorded it. */
+  readonly startedAt: number | null;
 }
 
 export interface ClassifiedToolCall {
@@ -316,14 +318,11 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
       runId: call.toolUseId,
       taskId: null,
       workflowName: title,
-      status: 'running',
       tabs: ['ledger', 'timeline', 'script'],
       script: stringField(input, 'script', 'code'),
       scriptLanguage: 'javascript',
       phases: [],
       agents: [],
-      startedAt: call.startedAt,
-      endedAt: null,
       totalTokens: null,
       totalToolCalls: null,
       summary: null,
@@ -338,8 +337,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         subtitle: null,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
-        startedAt: call.startedAt,
-        endedAt: null,
+        stretches: beginWork(call.startedAt),
         canReply: false,
         canStop: true,
         workflow,
@@ -354,14 +352,11 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
       runId: call.toolUseId,
       taskId: null,
       workflowName: title,
-      status: 'running',
       tabs: ['script'],
       script,
       scriptLanguage: 'python',
       phases: [],
       agents: [],
-      startedAt: call.startedAt,
-      endedAt: null,
       totalTokens: null,
       totalToolCalls: null,
       summary: null,
@@ -376,8 +371,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         subtitle: stringField(input, 'ScriptPath'),
         status: 'running',
         parentToolUseId: call.parentToolUseId,
-        startedAt: call.startedAt,
-        endedAt: null,
+        stretches: beginWork(call.startedAt),
         canReply: false,
         canStop: false,
         workflow,
@@ -405,8 +399,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         subtitle,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
-        startedAt: call.startedAt,
-        endedAt: null,
+        stretches: beginWork(call.startedAt),
         canReply: meta?.canReply ?? false,
         canStop: meta?.canStop ?? true,
         ...(model !== null ? { model } : {}),
@@ -447,8 +440,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         subtitle,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
-        startedAt: call.startedAt,
-        endedAt: null,
+        stretches: beginWork(call.startedAt),
         canReply: meta?.canReply ?? false,
         canStop: meta?.canStop ?? false,
         ...(model !== null ? { model } : {}),
@@ -471,8 +463,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         subtitle: cmd,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
-        startedAt: call.startedAt,
-        endedAt: null,
+        stretches: beginWork(call.startedAt),
         canReply: false,
         canStop: true,
         outputTail: '',
@@ -493,8 +484,7 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
         subtitle: cmd,
         status: 'running',
         parentToolUseId: call.parentToolUseId,
-        startedAt: call.startedAt,
-        endedAt: null,
+        stretches: beginWork(call.startedAt),
         canReply: false,
         canStop: false,
         outputTail: '',

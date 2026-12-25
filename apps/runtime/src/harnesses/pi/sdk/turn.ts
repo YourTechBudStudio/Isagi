@@ -25,6 +25,7 @@ import type {
   SpawnRecord,
   ToolCategory,
 } from '../../drivers/sdk/contract.js';
+import { endWork } from '../../drivers/sdk/job-stretches.js';
 import {
   backgroundBreakdownEqual,
   boundStart,
@@ -1103,14 +1104,15 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
               const updated: SpawnRecord = {
                 ...existing,
                 status: nextStatus,
-                endedAt: existing.endedAt ?? nowMs,
+                stretches:
+                  nextStatus === 'running'
+                    ? existing.stretches
+                    : endWork(existing.stretches, nowMs),
                 canStop: false,
                 ...(existing.workflow
                   ? {
                       workflow: {
                         ...existing.workflow,
-                        status: nextStatus,
-                        endedAt: existing.workflow.endedAt ?? nowMs,
                         agents: existing.workflow.agents.map((agent) =>
                           agent.state === 'running' || agent.state === 'queued'
                             ? {
@@ -1557,8 +1559,9 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
         const spawns = new Map(state.spawns);
 
         for (const run of snapshot.runs) {
-          const toolUseId = state.asyncIdToToolUseId.get(run.id) ?? spawns.get(run.id)?.toolUseId;
-          const spawn = projectAsyncRunToSpawn(run, snapshot.generatedAt, toolUseId);
+          const previous = spawns.get(run.id);
+          const toolUseId = state.asyncIdToToolUseId.get(run.id) ?? previous?.toolUseId;
+          const spawn = projectAsyncRunToSpawn(run, snapshot.generatedAt, toolUseId, previous);
           spawns.set(run.id, spawn);
           events.push({ _tag: 'SpawnUpserted', spawn });
           if (isPiAsyncRunActiveState(run.state) && !state.detachedAsyncIds.has(run.id)) {

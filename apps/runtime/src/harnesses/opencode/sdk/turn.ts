@@ -27,6 +27,14 @@ import type {
   ToolCategory,
 } from '../../drivers/sdk/contract.js';
 import {
+  beginWork,
+  cutOffWork,
+  endWork,
+  isWorking,
+  resumeWork,
+  type JobStretches,
+} from '../../drivers/sdk/job-stretches.js';
+import {
   buildBackgroundBreakdown,
   commandRejectionEvents,
   COMPACTION_NOTICE_CODES,
@@ -63,8 +71,7 @@ export interface OpenCodeChildState {
   readonly agent: string | null;
   readonly prompt: string | null;
   readonly status: SpawnStatus;
-  readonly startedAt: number;
-  readonly endedAt: number | null;
+  readonly stretches: JobStretches;
   readonly entries: readonly LiveSdkEntry[];
   readonly streamingText: string | null;
   readonly toolMeta: ReadonlyMap<string, OpenCodeToolMeta>;
@@ -317,7 +324,8 @@ export function projectOpenCodeToolCallEntry(input: {
   readonly name: string;
   readonly rawInput: Record<string, unknown>;
   readonly inputJson?: string | undefined;
-  readonly startedAt: number;
+  /** `null` when nothing recorded it. */
+  readonly startedAt: number | null;
 }): Extract<LiveSdkEntry, { readonly _tag: 'toolCall' }> {
   const inputJson = input.inputJson ?? JSON.stringify(input.rawInput);
   const classified = classifyToolCall({
@@ -338,7 +346,7 @@ export function projectOpenCodeToolCallEntry(input: {
     summary: classified.summary,
     input: inputJson,
     truncated: false,
-    startedAt: input.startedAt,
+    ...(input.startedAt !== null ? { startedAt: input.startedAt } : {}),
   };
 }
 
@@ -350,8 +358,8 @@ export function projectOpenCodeToolResultEntry(input: {
   readonly content: string;
   readonly isError: boolean;
   readonly exitCode: number | null;
-  readonly startedAt: number;
-  readonly finishedAt: number;
+  /** `null` when nothing recorded it. */
+  readonly finishedAt: number | null;
 }): Extract<LiveSdkEntry, { readonly _tag: 'toolResult' }> {
   const classified = classifyToolCall({
     toolUseId: input.toolUseId,
@@ -359,7 +367,7 @@ export function projectOpenCodeToolResultEntry(input: {
     rawInput: input.rawInput,
     categoryHint: toolCategoryHintForOpenCode(input.toolName),
     parentToolUseId: null,
-    startedAt: input.startedAt,
+    startedAt: null,
   });
   const detail = extractToolResultDetail({
     category: classified.category,
@@ -376,7 +384,7 @@ export function projectOpenCodeToolResultEntry(input: {
     truncated: false,
     isError: input.isError,
     detail,
-    finishedAt: input.finishedAt,
+    ...(input.finishedAt !== null ? { finishedAt: input.finishedAt } : {}),
   };
 }
 
@@ -432,6 +440,44 @@ export function isJobRunning(status: string): boolean {
   return status === 'running' || status === 'pending' || status === 'queued';
 }
 
+/** The server's start of a stretch and Isagi's sight of it are this close at most; a message sent mid-work moves neither. */
+const sameStartMs = 1_000;
+
+/**
+ * A job's stretches after a reconnect. What Isagi watched is finer than what the server stores, so it stands; the
+ * stored record only says how the job went on while the stream was down.
+ */
+function rehydratedStretches(
+  watched: JobStretches | undefined,
+  stored: JobStretches,
+): JobStretches {
+  const last = stored.at(-1);
+  if (watched === undefined || last === undefined) return stored;
+  const previous = watched.at(-1);
+  // Prompted again while Isagi was away: the stretch it was watching ended unseen, before the newest one began.
+  if (
+    previous?.state === 'running' &&
+    previous.startedAt !== null &&
+    stored.length > 1 &&
+    last.startedAt !== null &&
+    last.startedAt - previous.startedAt > sameStartMs
+  ) {
+    return [...cutOffWork(watched, null), last];
+  }
+  // It went back to work, and maybe finished again, unseen.
+  if (previous?.state === 'ended' && (last.startedAt ?? 0) >= previous.endedAt) {
+    return [...watched, last];
+  }
+  switch (last.state) {
+    case 'running':
+      return resumeWork(watched, null);
+    case 'ended':
+      return endWork(watched, last.endedAt);
+    case 'endUnknown':
+      return cutOffWork(watched, last.lastSeenAt);
+  }
+}
+
 export function childStateToSpawnRecord(child: OpenCodeChildState): SpawnRecord {
   return {
     id: child.childSessionId,
@@ -441,8 +487,7 @@ export function childStateToSpawnRecord(child: OpenCodeChildState): SpawnRecord 
     status: child.status,
     parentToolUseId: null,
     ...(child.toolUseId !== null ? { toolUseId: child.toolUseId } : {}),
-    startedAt: child.startedAt,
-    endedAt: child.endedAt,
+    stretches: child.stretches,
     canReply: true,
     canStop: child.status === 'running',
     ...(child.prompt !== null ? { prompt: child.prompt } : {}),
@@ -745,7 +790,6 @@ function stepChildSseEvent(
           content,
           isError,
           exitCode,
-          startedAt: meta?.startedAt ?? nowMs,
           finishedAt: nowMs,
         });
         updated = {
@@ -826,24 +870,40 @@ function stepChildSseEvent(
       return { ...state, pendingForms: nextForms };
     }
     case 'session.execution.started': {
-      if (child.status !== 'running' || child.endedAt !== null) {
-        updated = { ...child, status: 'running', endedAt: null };
+      if (child.status !== 'running' || !isWorking(child.stretches)) {
+        updated = {
+          ...child,
+          status: 'running',
+          stretches: resumeWork(child.stretches, event.created ?? nowMs),
+        };
         changed = true;
       }
       break;
     }
     case 'session.execution.succeeded': {
-      updated = { ...child, status: 'completed', endedAt: nowMs };
+      updated = {
+        ...child,
+        status: 'completed',
+        stretches: endWork(child.stretches, event.created ?? nowMs),
+      };
       changed = true;
       break;
     }
     case 'session.execution.failed': {
-      updated = { ...child, status: 'failed', endedAt: nowMs };
+      updated = {
+        ...child,
+        status: 'failed',
+        stretches: endWork(child.stretches, event.created ?? nowMs),
+      };
       changed = true;
       break;
     }
     case 'session.execution.interrupted': {
-      updated = { ...child, status: 'stopped', endedAt: nowMs };
+      updated = {
+        ...child,
+        status: 'stopped',
+        stretches: endWork(child.stretches, event.created ?? nowMs),
+      };
       changed = true;
       break;
     }
@@ -914,8 +974,7 @@ function stepSseEvent(
         agent: asNonEmptyString(data['agent']) ?? existing?.agent ?? null,
         prompt: existing?.prompt ?? null,
         status: 'running',
-        startedAt: existing?.startedAt ?? nowMs,
-        endedAt: null,
+        stretches: resumeWork(existing?.stretches ?? [], event.created ?? nowMs),
         entries: existing?.entries ?? [],
         streamingText: existing?.streamingText ?? null,
         toolMeta: existing?.toolMeta ?? new Map(),
@@ -947,8 +1006,7 @@ function stepSseEvent(
         status: 'running',
         parentToolUseId: null,
         ...(callId !== null ? { toolUseId: callId } : {}),
-        startedAt,
-        endedAt: null,
+        stretches: beginWork(startedAt),
         canReply: false,
         canStop: true,
         ...(command.length > 0 ? { command } : {}),
@@ -998,7 +1056,9 @@ function stepSseEvent(
         const updatedChild: OpenCodeChildState = {
           ...child,
           status: spawnStatus,
-          endedAt: running ? null : (job.completedAt ?? nowMs),
+          stretches: running
+            ? resumeWork(child.stretches, nowMs)
+            : endWork(child.stretches, job.completedAt ?? nowMs),
         };
         const nextChildren = new Map(next.children);
         nextChildren.set(targetChildId, updatedChild);
@@ -1012,7 +1072,9 @@ function stepSseEvent(
         const updatedShell: SpawnRecord = {
           ...shell,
           status: spawnStatus,
-          endedAt: running ? null : (job.completedAt ?? nowMs),
+          stretches: running
+            ? resumeWork(shell.stretches, nowMs)
+            : endWork(shell.stretches, job.completedAt ?? nowMs),
           canStop: running,
         };
         const nextShells = new Map(next.shells);
@@ -1440,7 +1502,6 @@ function stepSseEvent(
         content,
         isError,
         exitCode,
-        startedAt: meta?.startedAt ?? nowMs,
         finishedAt: nowMs,
       });
       return emitRootEntryGuarded(next, entry, events, `toolResult:${id}`);
@@ -2104,11 +2165,17 @@ function stepOpenCodeTurnInner(
       // Reconcile children & shells
       const nextChildren = new Map(next.children);
       for (const [id, child] of diff.children) {
-        nextChildren.set(id, child);
+        nextChildren.set(id, {
+          ...child,
+          stretches: rehydratedStretches(next.children.get(id)?.stretches, child.stretches),
+        });
       }
       const nextShells = new Map(next.shells);
       for (const [id, shell] of diff.shells) {
-        nextShells.set(id, shell);
+        nextShells.set(id, {
+          ...shell,
+          stretches: rehydratedStretches(next.shells.get(id)?.stretches, shell.stretches),
+        });
       }
       for (const upd of diff.shellOutputUpdates) {
         const existing = nextShells.get(upd.shellId);
@@ -2119,7 +2186,11 @@ function stepOpenCodeTurnInner(
         }
       }
       for (const spawn of diff.spawns) {
-        events.push({ _tag: 'SpawnUpserted', spawn });
+        const known = nextChildren.get(spawn.id) ?? nextShells.get(spawn.id);
+        events.push({
+          _tag: 'SpawnUpserted',
+          spawn: known === undefined ? spawn : { ...spawn, stretches: known.stretches },
+        });
       }
 
       // Reconcile running jobs
@@ -2192,7 +2263,7 @@ function stepOpenCodeTurnInner(
       const updated: OpenCodeChildState = {
         ...child,
         status: 'running',
-        endedAt: null,
+        stretches: resumeWork(child.stretches, action.nowMs),
         entries: appendChildEntry(child.entries, {
           _tag: 'prompt',
           parentToolUseId: null,

@@ -1902,7 +1902,6 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
   test('row, Overview and sidebar agree when a script-only workflow finishes', async ({ page }) => {
     await open(page, '?harness=antigravity');
     await play(page, 'agyWorkflow');
-    // The spawn finishes; its workflow state never gets a final update.
     await page.evaluate(() => {
       const now = Date.now();
       window.guiChat!.push({
@@ -1914,22 +1913,18 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
           subtitle: null,
           status: 'completed',
           parentToolUseId: null,
-          startedAt: now - 20_000,
-          endedAt: now - 8_000,
+          stretches: [{ state: 'ended', startedAt: now - 20_000, endedAt: now - 8_000 }],
           canReply: false,
           canStop: false,
           workflow: {
             runId: 'run-1',
             taskId: null,
             workflowName: 'Handoff verification',
-            status: 'running',
             tabs: ['script'],
             script: 'adr = agent("Inspect ADR 0007")',
             scriptLanguage: 'python',
             phases: [],
             agents: [],
-            startedAt: now - 20_000,
-            endedAt: null,
             totalTokens: null,
             totalToolCalls: null,
             summary: null,
@@ -1939,6 +1934,7 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
     });
     const row = page.locator('.spawn-btn', { hasText: 'Handoff verification' });
     await expect(row.locator('.spawn-status')).toHaveText('done');
+    await expect(row.locator('.job-time')).toHaveText('12s');
     await row.click();
     const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
     await expect(panel.locator('.wf-meta')).toContainText('done');
@@ -1965,8 +1961,7 @@ test.describe('acceptance regressions: strip, spawn status, Overview, rows, loca
             '/private/tmp/isagi-acceptance/worktrees/one/two/three/four/five/six/scripts/dev-server.sh',
           status: 'completed',
           parentToolUseId: null,
-          startedAt: now,
-          endedAt: now,
+          stretches: [{ state: 'ended', startedAt: now, endedAt: now }],
           canReply: false,
           canStop: false,
           outputTail: 'ready',
@@ -2719,7 +2714,7 @@ test.describe('swarm', () => {
                 anchorToolUseId: 'swarm-1',
                 status: 'idle',
                 working: false,
-                startedAt: Date.now(),
+                span: { state: 'ended', startedAt: Date.now() - 95_000, endedAt: Date.now() },
                 members: [
                   quiet('parser'),
                   quiet('api'),

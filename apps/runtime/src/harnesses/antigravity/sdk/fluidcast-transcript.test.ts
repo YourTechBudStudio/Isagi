@@ -18,7 +18,7 @@ import { parseAgyTranscriptLine, type AgyTranscriptStep } from '../transcript.js
 import { decodeSessionUpdate, type AcpSessionUpdate } from './acp-updates.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
 import {
-  backgroundCommandSpawn,
+  backgroundCallSpawn,
   childStepsToEntries,
   initialChildSteps,
   replayToHistory,
@@ -27,6 +27,9 @@ import {
   toolResultEntry,
   unplacedSubagent,
 } from './fluidcast-transcript.js';
+
+/** Finished, with nothing recorded about when. */
+const unknownTimes = [{ state: 'endUnknown', startedAt: null, lastSeenAt: null }];
 
 const root = 'd5241f2a-19da-4647-b8a9-f8ee6006eb3d';
 const childA = '21827784-720f-4149-8bc7-7a40f18ba9ce';
@@ -59,12 +62,13 @@ const child = (
   parentConversationId: root,
   parentToolCallId: null,
   status: 'completed',
+  stretches: [{ state: 'ended', startedAt: 1_000, endedAt: 2_000 }],
   ...fields,
 });
 
 test('tool results: content text first, else rawOutput; errors from failed status or a non-zero exit code', () => {
   const result = (fields: Record<string, unknown>) =>
-    toolResultEntry({ toolCallId: 'call_1', ...fields }, null);
+    toolResultEntry({ toolCallId: 'call_1', ...fields }, null, null);
   const first = result({
     status: 'completed',
     content: [
@@ -138,7 +142,6 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       generic(2, { content: 'file a' }),
     ],
     anchor,
-    1000,
   );
   assert.deepEqual(first, [
     { _tag: 'thinking', parentToolUseId: 'call_A', summary: 'secret thoughts' },
@@ -152,7 +155,6 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       truncated: false,
       category: 'explore',
       summary: '/a',
-      startedAt: 1000,
     },
     {
       _tag: 'toolCall',
@@ -163,7 +165,6 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       truncated: false,
       category: 'cmd',
       summary: 'ls',
-      startedAt: 1000,
     },
     {
       _tag: 'toolResult',
@@ -183,7 +184,6 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       generic(5, { content: 'unpaired' }),
     ],
     anchor,
-    2000,
   );
   assert.deepEqual(second, [
     {
@@ -203,6 +203,7 @@ test('childStepsToEntries: unwraps double-JSON args, converts update_steps witho
   const anchor = { conversationId: childA, parentToolUseId: 'call_A' };
   const t0 = '2026-12-04T05:36:46Z';
   const t1 = '2026-12-04T05:36:48Z';
+  const t2 = '2026-12-04T05:36:49Z';
   const [, entries] = childStepsToEntries(
     initialChildSteps,
     [
@@ -229,7 +230,10 @@ test('childStepsToEntries: unwraps double-JSON args, converts update_steps witho
       }),
       generic(2, { created_at: t1, content: 'steps updated' }),
       generic(3, { created_at: t1, content: '# Design System' }),
-      generic(4, { created_at: t1, content: 'Applied 1 edit' }),
+      generic(4, {
+        created_at: t1,
+        content: `Created At: ${t1}\nCompleted At: ${t2}\nApplied 1 edit`,
+      }),
     ],
     anchor,
   );
@@ -262,7 +266,7 @@ test('childStepsToEntries: unwraps double-JSON args, converts update_steps witho
     before: 'old()',
     after: 'new()',
   });
-  assert.equal(editResult?._tag === 'toolResult' && editResult.finishedAt, Date.parse(t1));
+  assert.equal(editResult?._tag === 'toolResult' && editResult.finishedAt, Date.parse(t2));
 });
 
 const replay: AcpSessionUpdate[] = [
@@ -418,17 +422,16 @@ test('replayToSpawns: a restored run_workflow call keeps its Workflow spawn, so 
     update({ sessionUpdate: 'tool_call', toolCallId: 'call_V', name: 'view_file' }),
   ];
   const history = replayToHistory({ rootSessionId: root, updates, subagents: [] });
-  const spawns = replayToSpawns(updates, 5);
+  const spawns = replayToSpawns(updates);
   const call = history.find((entry) => entry._tag === 'toolCall' && entry.toolUseId === 'call_W');
   assert.equal(call?._tag === 'toolCall' && call.spawnId, 'call_W');
   assert.deepEqual(
-    spawns.map((spawn) => [spawn.id, spawn.kind, spawn.title, spawn.status, spawn.endedAt]),
+    spawns.map((spawn) => [spawn.id, spawn.kind, spawn.title, spawn.status, spawn.stretches]),
     [
-      ['call_W', 'workflow', 'Count files', 'completed', 5],
-      ['call_W2', 'workflow', 'Cut off', 'stopped', 5],
+      ['call_W', 'workflow', 'Count files', 'completed', unknownTimes],
+      ['call_W2', 'workflow', 'Cut off', 'stopped', unknownTimes],
     ],
   );
-  assert.equal(spawns[0]?.workflow?.status, 'completed');
   assert.equal(spawns[0]?.workflow?.script, 'print(1)');
 });
 
@@ -456,13 +459,14 @@ test('replayToSpawns: subagent spawns reflect brain/ status and resolved model/e
       rawInput: { TypeName: 'research', Role: 'Killed', Prompt: 'Check C' },
     }),
   ];
-  const spawns = replayToSpawns(updates, 99, {
+  const spawns = replayToSpawns(updates, {
     rootSessionId: root,
     parentSettings: { model: 'gemini-4-neon', effort: 'high' },
     subagents: [
       child(childA, {
         parentToolCallId: 'call_run',
         status: 'running',
+        stretches: [{ state: 'running', startedAt: 1_000 }],
         steps: [],
       }),
       child(childB, {
@@ -483,7 +487,7 @@ test('replayToSpawns: subagent spawns reflect brain/ status and resolved model/e
     spawns.map((s) => ({
       id: s.id,
       status: s.status,
-      endedAt: s.endedAt,
+      stretches: s.stretches,
       model: s.model,
       effort: s.effort ?? null,
       prompt: s.prompt,
@@ -492,7 +496,7 @@ test('replayToSpawns: subagent spawns reflect brain/ status and resolved model/e
       {
         id: 'call_run',
         status: 'running',
-        endedAt: null,
+        stretches: [{ state: 'running', startedAt: 1_000 }],
         model: 'gemini-4-neon',
         effort: 'high',
         prompt: 'Check A',
@@ -500,7 +504,7 @@ test('replayToSpawns: subagent spawns reflect brain/ status and resolved model/e
       {
         id: 'call_done',
         status: 'completed',
-        endedAt: 99,
+        stretches: [{ state: 'ended', startedAt: 1_000, endedAt: 2_000 }],
         model: 'gemini-3.5-flash-lite',
         effort: null,
         prompt: 'Check B',
@@ -508,7 +512,7 @@ test('replayToSpawns: subagent spawns reflect brain/ status and resolved model/e
       {
         id: 'call_killed',
         status: 'stopped',
-        endedAt: 99,
+        stretches: [{ state: 'ended', startedAt: 1_000, endedAt: 2_000 }],
         model: 'gemini-4-neon',
         effort: 'medium',
         prompt: 'Check C',
@@ -579,8 +583,8 @@ test('forwardAgentTool derives the ready opening from replayToHistory main-agent
   }
 });
 
-test('backgroundCommandSpawn sets command only when CommandLine is present', () => {
-  const withCommand = backgroundCommandSpawn(
+test('backgroundCallSpawn sets command only when CommandLine is present', () => {
+  const withCommand = backgroundCallSpawn(
     {
       toolCallId: 'cmd-1',
       kind: 'execute',
@@ -588,13 +592,13 @@ test('backgroundCommandSpawn sets command only when CommandLine is present', () 
       rawInput: { CommandLine: '  pnpm --filter @isagi/web dev  ', toolSummary: 'Dev server' },
     },
     'running',
-    { startedAt: 100, nowMs: 200 },
+    [{ state: 'running', startedAt: 100 }],
   );
   assert.equal(withCommand?.title, 'Dev server');
   assert.equal(withCommand?.command, 'pnpm --filter @isagi/web dev');
   assert.equal(withCommand?.subtitle, 'pnpm --filter @isagi/web dev');
 
-  const withoutCommand = backgroundCommandSpawn(
+  const withoutCommand = backgroundCallSpawn(
     {
       toolCallId: 'cmd-2',
       kind: 'execute',
@@ -602,7 +606,7 @@ test('backgroundCommandSpawn sets command only when CommandLine is present', () 
       rawInput: {},
     },
     'running',
-    { startedAt: 100, nowMs: 200 },
+    [{ state: 'running', startedAt: 100 }],
   );
   assert.equal(withoutCommand?.title, 'Run command');
   assert.equal(withoutCommand?.command, undefined);
@@ -640,7 +644,7 @@ test('replayToSpawns: mid-turn backgrounded run_command restores as a shell spaw
       rawInput: { CommandLine: 'pnpm test' },
     }),
   ];
-  const spawns = replayToSpawns(updates, 50, {
+  const spawns = replayToSpawns(updates, {
     backgroundTasks: {
       started: [
         {
@@ -665,9 +669,11 @@ test('replayToSpawns: mid-turn backgrounded run_command restores as a shell spaw
             taskId: taskDone,
             status: 'failed',
             output: 'Command exited with code 1.\nLint failed.',
+            finishedAt: 80,
           },
         ],
       ]),
+      stopped: new Map(),
       highestStepIndex: 40,
     },
   });
@@ -729,12 +735,13 @@ test('replayToSpawns: repeated command does not mis-associate an earlier fast ca
         taskId: taskLater,
         status: 'failed' as const,
         output: 'Command exited with code 1.\nCheck failed',
+        finishedAt: 90,
       },
     ],
   ]);
 
   // With exact commandIndex (from full root transcript)
-  const exactSpawns = replayToSpawns(updates, 100, {
+  const exactSpawns = replayToSpawns(updates, {
     backgroundTasks: {
       started: [
         {
@@ -746,16 +753,18 @@ test('replayToSpawns: repeated command does not mis-associate an earlier fast ca
         },
       ],
       completed,
+      stopped: new Map(),
       highestStepIndex: 60,
     },
   });
   assert.deepEqual(
-    exactSpawns.map((s) => ({ id: s.id, status: s.status, startedAt: s.startedAt })),
+    exactSpawns.map((s) => ({ id: s.id, status: s.status, startedAt: s.stretches[0]?.startedAt })),
     [{ id: 'cmd_second_bg', status: 'failed', startedAt: 55 }],
   );
+  assert.deepEqual(exactSpawns[0]?.stretches, [{ state: 'ended', startedAt: 55, endedAt: 90 }]);
 
   // Without commandIndex (latest-first fallback)
-  const fallbackSpawns = replayToSpawns(updates, 100, {
+  const fallbackSpawns = replayToSpawns(updates, {
     backgroundTasks: {
       started: [
         {
@@ -767,11 +776,16 @@ test('replayToSpawns: repeated command does not mis-associate an earlier fast ca
         },
       ],
       completed,
+      stopped: new Map(),
       highestStepIndex: 60,
     },
   });
   assert.deepEqual(
-    fallbackSpawns.map((s) => ({ id: s.id, status: s.status, startedAt: s.startedAt })),
+    fallbackSpawns.map((s) => ({
+      id: s.id,
+      status: s.status,
+      startedAt: s.stretches[0]?.startedAt,
+    })),
     [{ id: 'cmd_second_bg', status: 'failed', startedAt: 55 }],
   );
 });
@@ -793,13 +807,14 @@ test('replayToSpawns: dormant or stop-notice subagents restore as stopped, never
       rawInput: { TypeName: 'research', Role: 'NoticeStopped' },
     }),
   ];
-  const spawns = replayToSpawns(updates, 99, {
+  const spawns = replayToSpawns(updates, {
     rootSessionId: root,
     dormantSubagents: new Map([[childA, -1]]),
     subagents: [
       child(childA, {
         parentToolCallId: 'call_dormant',
         status: 'running',
+        stretches: [{ state: 'running', startedAt: 1_000 }],
         steps: [],
       }),
       child(childB, {
@@ -810,10 +825,96 @@ test('replayToSpawns: dormant or stop-notice subagents restore as stopped, never
     ],
   });
   assert.deepEqual(
-    spawns.map((s) => ({ id: s.id, status: s.status, endedAt: s.endedAt })),
+    spawns.map((s) => ({ id: s.id, status: s.status, stretches: s.stretches })),
     [
-      { id: 'call_dormant', status: 'stopped', endedAt: 99 },
-      { id: 'call_notice', status: 'stopped', endedAt: 99 },
+      {
+        id: 'call_dormant',
+        status: 'stopped',
+        stretches: [{ state: 'endUnknown', startedAt: 1_000, lastSeenAt: null }],
+      },
+      {
+        id: 'call_notice',
+        status: 'stopped',
+        stretches: [{ state: 'ended', startedAt: 1_000, endedAt: 2_000 }],
+      },
     ],
   );
+});
+
+test("reopened rows and jobs take their times from agy's root transcript, or have none", () => {
+  const iso = (at: number) => new Date(at).toISOString();
+  const updates = [
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'cmd',
+      name: 'run_command',
+      status: 'completed',
+      rawInput: { CommandLine: 'pnpm check' },
+    }),
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'wf',
+      name: 'run_workflow',
+      status: 'completed',
+      rawInput: { Description: 'Audit', Script: 'print(1)' },
+    }),
+  ];
+  const ran = (index: number, startedAt: number, endedAt: number) =>
+    generic(index, {
+      created_at: iso(startedAt),
+      content: `Created At: ${iso(startedAt)}\nCompleted At: ${iso(endedAt)}\nok`,
+    });
+  const rootSteps = [
+    step({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'go' }),
+    planner(1, {
+      created_at: iso(1_000),
+      tool_calls: [
+        { name: 'run_command', args: {} },
+        { name: 'run_workflow', args: {} },
+      ],
+    }),
+    ran(2, 2_000, 97_000),
+    ran(3, 98_000, 193_000),
+  ];
+  const rowTimes = (steps: readonly AgyTranscriptStep[]) =>
+    replayToHistory({ rootSessionId: root, updates, subagents: [], rootSteps: steps }).flatMap(
+      (entry) =>
+        entry._tag === 'toolCall'
+          ? [entry.startedAt]
+          : entry._tag === 'toolResult'
+            ? [entry.finishedAt]
+            : [],
+    );
+  assert.deepEqual(rowTimes(rootSteps), [2_000, 97_000, 98_000, 193_000]);
+  assert.deepEqual(replayToSpawns(updates, { rootSteps })[0]?.stretches, [
+    { state: 'ended', startedAt: 98_000, endedAt: 193_000 },
+  ]);
+  assert.deepEqual(rowTimes([]), [undefined, undefined, undefined, undefined]);
+  assert.deepEqual(replayToSpawns(updates)[0]?.stretches, unknownTimes);
+});
+
+test('a reopened command ends when it was force-cancelled', () => {
+  const taskId = `${root}/task-3`;
+  const [spawn] = replayToSpawns(
+    [
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'cmd',
+        name: 'run_command',
+        kind: 'execute',
+        status: 'in_progress',
+        rawInput: { CommandLine: 'pnpm check' },
+      }),
+    ],
+    {
+      backgroundTasks: {
+        started: [{ taskId, createdAt: 1_000, description: null, outputTail: '', commandIndex: 0 }],
+        completed: new Map(),
+        stopped: new Map([[taskId, 61_000]]),
+        highestStepIndex: 9,
+      },
+    },
+  );
+  assert.equal(spawn?.status, 'stopped');
+  assert.deepEqual(spawn?.stretches, [{ state: 'ended', startedAt: 1_000, endedAt: 61_000 }]);
 });

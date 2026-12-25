@@ -219,3 +219,105 @@ test('parseAsyncStatusSnapshot, parseSubagentInspectReply, and isValidPiSubagent
   assert.equal(isValidPiSubagentId('bad id with spaces'), false);
   assert.equal(isValidPiSubagentId(''), false);
 });
+
+test('an async run is timed by what Pi reports, over what a reopened session could not say', () => {
+  const run = (state: string, times: { startedAt?: number; endedAt?: number } = {}) => ({
+    id: 'run-1',
+    kind: 'subagent' as const,
+    label: 'scout',
+    state,
+    ...times,
+  });
+  const reopened = {
+    ...projectAsyncRunToSpawn(run('running', { startedAt: 900 }), 900),
+    status: 'stopped' as const,
+    stretches: [{ state: 'endUnknown' as const, startedAt: 900, lastSeenAt: null }],
+  };
+  const times = { startedAt: 1_000, endedAt: 61_000 };
+  assert.deepEqual(
+    projectAsyncRunToSpawn(run('complete', times), 500_000, undefined, reopened).stretches,
+    [{ state: 'ended', ...times }],
+  );
+  const running = projectAsyncRunToSpawn(
+    run('running', { startedAt: 1_000 }),
+    500_000,
+    undefined,
+    reopened,
+  );
+  assert.deepEqual(running.stretches, [{ state: 'running', startedAt: 1_000 }]);
+  assert.deepEqual(
+    projectAsyncRunToSpawn(
+      run('complete', { startedAt: 1_000, endedAt: 510_000 }),
+      520_000,
+      undefined,
+      running,
+    ).stretches,
+    [{ state: 'ended', startedAt: 1_000, endedAt: 510_000 }],
+  );
+  // Over, but still undated: the snapshot's own time is not its end.
+  assert.deepEqual(
+    projectAsyncRunToSpawn(run('complete'), 500_000, undefined, reopened).stretches,
+    reopened.stretches,
+  );
+});
+
+test('an async run without an end of its own ends when it was first seen over, if it was seen running', () => {
+  const run = (state: string) => ({
+    id: 'run-1',
+    kind: 'subagent' as const,
+    label: 'scout',
+    state,
+    startedAt: 1_000,
+  });
+  const running = projectAsyncRunToSpawn(run('running'), 2_000);
+  const over = projectAsyncRunToSpawn(run('complete'), 61_000, undefined, running);
+  const ended = [{ state: 'ended', startedAt: 1_000, endedAt: 61_000 }];
+  assert.deepEqual(over.stretches, ended);
+  assert.deepEqual(
+    projectAsyncRunToSpawn(run('complete'), 90_000, undefined, over).stretches,
+    ended,
+  );
+  const unseen = projectAsyncRunToSpawn(run('complete'), 61_000);
+  const unknown = [{ state: 'endUnknown', startedAt: 1_000, lastSeenAt: null }];
+  assert.deepEqual(unseen.stretches, unknown);
+  assert.deepEqual(
+    projectAsyncRunToSpawn(run('complete'), 90_000, undefined, unseen).stretches,
+    unknown,
+  );
+});
+
+test('a run that went back to work never counts its earlier work or the gap again', () => {
+  const timesOf = (restartedAt: number | undefined) => {
+    let spawn: ReturnType<typeof projectAsyncRunToSpawn> | undefined;
+    const show = (
+      state: string,
+      generatedAt: number,
+      times: { readonly startedAt: number; readonly endedAt?: number },
+    ) => {
+      spawn = projectAsyncRunToSpawn(
+        { id: 'run-1', kind: 'subagent', label: 'scout', state, ...times },
+        generatedAt,
+        undefined,
+        spawn,
+      );
+      return spawn.stretches;
+    };
+    const first = { state: 'ended', startedAt: 1_000, endedAt: 61_000 };
+    show('running', 2_000, { startedAt: 1_000 });
+    assert.deepEqual(show('complete', 61_000, { startedAt: 1_000, endedAt: 61_000 }), [first]);
+    // Pi keeps reporting the run's first start, or reports the new one.
+    const startedAt = restartedAt ?? 1_000;
+    const again = { state: 'running', startedAt: restartedAt ?? 600_000 };
+    for (const at of [600_000, 601_000, 602_000]) {
+      assert.deepEqual(show('running', at, { startedAt }), [first, again]);
+    }
+    for (const at of [660_000, 670_000]) {
+      assert.deepEqual(show('complete', at, { startedAt, endedAt: 660_000 }), [
+        first,
+        { ...again, state: 'ended', endedAt: 660_000 },
+      ]);
+    }
+  };
+  timesOf(undefined);
+  timesOf(599_000);
+});

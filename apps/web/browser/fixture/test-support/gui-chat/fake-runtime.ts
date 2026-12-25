@@ -410,7 +410,15 @@ export function installFakeRuntime(): GuiChatControls {
       const spawnId = decodeURIComponent(stop[1]!);
       const spawn = snapshot.spawns.find((candidate) => candidate.id === spawnId);
       if (spawn === undefined) return failure(404, 'spawn_not_found', 'No such spawn.');
-      push({ _tag: 'SpawnUpserted', spawn: { ...spawn, status: 'stopped', endedAt: T0 } });
+      const startedAt = spawn.stretches.at(-1)?.startedAt ?? null;
+      push({
+        _tag: 'SpawnUpserted',
+        spawn: {
+          ...spawn,
+          status: 'stopped',
+          stretches: [{ state: 'ended', startedAt, endedAt: T0 }],
+        },
+      });
       return success({ stoppedAt: new Date(T0).toISOString() });
     }
     if (method === 'POST' && path === `${gui}/swarm/stop`) {

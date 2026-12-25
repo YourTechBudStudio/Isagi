@@ -28,8 +28,7 @@ const spawn = (overrides: Partial<SpawnRecordWire> = {}): SpawnRecordWire => ({
   subtitle: 'Explore',
   status: 'running',
   parentToolUseId: null,
-  startedAt: 0,
-  endedAt: null,
+  stretches: [{ state: 'running', startedAt: 0 }],
   canReply: false,
   canStop: false,
   ...overrides,
@@ -41,14 +40,11 @@ const workflow = (
   runId: 'run-1',
   taskId: null,
   workflowName: 'Handoff verification',
-  status: 'running',
   tabs,
   script: 'const a = 1;\nawait agent("x");',
   scriptLanguage: 'javascript',
   phases: [{ index: 0, title: 'Context', kind: null }],
   agents: [],
-  startedAt: 0,
-  endedAt: null,
   totalTokens: null,
   totalToolCalls: null,
   summary: null,
@@ -270,7 +266,7 @@ describe('RightSidebar workflow Stop', () => {
 
   test('no Stop when the harness cannot stop it, or once it has ended', () => {
     assert.doesNotMatch(head(run({ canStop: false })), /Stop/);
-    assert.doesNotMatch(head(run({ canStop: true, status: 'completed', endedAt: 5 })), /Stop/);
+    assert.doesNotMatch(head(run({ canStop: true, status: 'completed' })), /Stop/);
   });
 });
 
@@ -450,20 +446,49 @@ describe('SpawnRow and PlanShelf', () => {
   });
 });
 
+describe('a background job shows its time in its transcript row', () => {
+  const time = (overrides: Partial<SpawnRecordWire>) =>
+    /<span class="job-time"[^>]*>(.*?)<\/span>/.exec(
+      renderToStaticMarkup(
+        <SpawnRow spawn={spawn(overrides)} selected={false} onOpen={() => undefined} />,
+      ),
+    )?.[1];
+  const ran = [{ state: 'ended', startedAt: 0, endedAt: 95_000 }] as const;
+
+  test('finished, for every kind', () => {
+    for (const kind of ['shell', 'subagent', 'workflow'] as const) {
+      assert.equal(time({ kind, status: 'completed', stretches: ran }), '1m 35s');
+    }
+  });
+
+  test('running, as time so far', () => {
+    const startedAt = Date.now() - 65_500;
+    assert.equal(time({ stretches: [{ state: 'running', startedAt }] }), '1m 05s');
+  });
+
+  test('cut off: a minimum when its last step is known, no number when nothing is', () => {
+    const cutOff = (lastSeenAt: number | null) =>
+      time({
+        status: 'stopped',
+        stretches: [{ state: 'endUnknown', startedAt: 0, lastSeenAt }],
+      });
+    assert.equal(cutOff(60_000), 'at least 1m 00s');
+    assert.equal(cutOff(null), undefined);
+  });
+});
+
 describe('spawn status agrees across row, Overview and sidebar', () => {
-  // Antigravity's run_workflow: the spawn finished, its workflow state still says running.
   const finished = spawn({
     kind: 'workflow',
     id: 'wf-1',
     title: 'Handoff verification',
     subtitle: null,
     status: 'completed',
-    startedAt: 0,
-    endedAt: 12_000,
+    stretches: [{ state: 'ended', startedAt: 0, endedAt: 12_000 }],
     workflow: workflow(['script']),
   });
 
-  test("the sidebar header reads the spawn's status and end, not the workflow's", () => {
+  test("the sidebar header reads the spawn's status and time", () => {
     const html = renderToStaticMarkup(
       <WorkflowVisualizer
         spawn={finished}
@@ -561,7 +586,7 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
       status: 'stopped',
       model: 'gemini-4-neon',
       effort: 'medium',
-      endedAt: 2_000,
+      stretches: [{ state: 'ended', startedAt: 0, endedAt: 2_000 }],
     });
     const stoppedRow = renderToStaticMarkup(
       <SpawnRow spawn={stoppedSpawn} models={models} selected={false} onOpen={() => undefined} />,
@@ -624,15 +649,19 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
             id: 'recent-sub',
             title: 'Researcher',
             status: 'completed',
-            startedAt: Date.now() - 5 * 60_000,
-            endedAt: Date.now() - 3 * 60_000,
+            stretches: [
+              {
+                state: 'ended',
+                startedAt: Date.now() - 5 * 60_000,
+                endedAt: Date.now() - 3 * 60_000,
+              },
+            ],
           }),
           spawn({
             id: 'running-sub',
             title: 'Active worker',
             status: 'running',
-            startedAt: Date.now() - 4 * 60_000,
-            endedAt: null,
+            stretches: [{ state: 'running', startedAt: Date.now() - 4 * 60_000 }],
           }),
         ]}
         models={models}
@@ -662,14 +691,14 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
             kind: 'shell',
             title: 'pnpm dev',
             status: 'running',
-            startedAt: 1_000,
+            stretches: [{ state: 'running', startedAt: 1_000 }],
           }),
           spawn({
             id: 'sh-live-new',
             kind: 'shell',
             title: 'vitest --watch',
             status: 'running',
-            startedAt: 2_000,
+            stretches: [{ state: 'running', startedAt: 2_000 }],
           }),
           ...Array.from({ length: 5 }, (_, index) =>
             spawn({
@@ -677,8 +706,7 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
               kind: 'shell',
               title: `Finished shell ${index}`,
               status: index === 0 ? 'failed' : 'completed',
-              startedAt: 100 * index,
-              endedAt: 100 * index + 50,
+              stretches: [{ state: 'ended', startedAt: 100 * index, endedAt: 100 * index + 50 }],
             }),
           ),
         ]}

@@ -137,7 +137,7 @@ function makeHarness(options: {
                     anchorToolUseId: null,
                     status: 'live' as const,
                     working: true,
-                    startedAt: 1,
+                    span: { state: 'running' as const, startedAt: 1 },
                     members: [],
                     messages: [],
                   },

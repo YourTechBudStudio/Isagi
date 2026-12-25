@@ -18,8 +18,15 @@
  */
 import {
   backgroundBreakdownEqual,
+  beginWork,
   buildBackgroundBreakdown,
+  cutOffWork,
+  endWork,
+  isWorking,
+  resumeWork,
+  sameStretches,
   type BackgroundTaskBreakdown,
+  type JobStretches,
   type LiveSdkEntry,
   type LiveSdkEvent,
   type LiveSdkTurnOutcome,
@@ -35,7 +42,7 @@ import type {
 } from './brain-records.js';
 import type { AgyBrainEvent, AgySubagent } from './brain-watch.js';
 import {
-  backgroundCommandSpawn,
+  backgroundCallSpawn,
   childStepsToEntries,
   commandOutcome,
   initialChildSteps,
@@ -44,6 +51,7 @@ import {
   isSubagentSpawnCall,
   isSwarmToolCall,
   isTerminalStatus,
+  isWorkflowCall,
   latestTranscriptModel,
   matchBackgroundTaskCall,
   mergeToolCall,
@@ -155,13 +163,16 @@ export interface TurnState {
   readonly lastTag: ReadonlyMap<string | null, LiveSdkEntry['_tag']>;
   /** The main agent's calls without a shown result, fields merged; a call leaves once its result is shown. */
   readonly calls: ReadonlyMap<string, AcpToolCallFields>;
-  /** Calls shown, for good: a dropped call's late result is shown without showing the call again. */
-  readonly shown: ReadonlySet<string>;
+  /**
+   * Calls shown, for good, with when each was first seen: a dropped call's late result is shown without showing the
+   * call again, and a call's job started then, however late agy hands it to the background.
+   */
+  readonly shown: ReadonlyMap<string, number>;
   /** Shown calls without a result, still part of the running turn. */
   readonly open: ReadonlySet<string>;
   /** Calls whose result (or `update_steps` status) was shown. */
   readonly done: ReadonlySet<string>;
-  /** Commands and schedules still running in the background, mapped to start time. */
+  /** Commands, workflows and schedules still running in the background, mapped to start time. */
   readonly backgroundCalls: ReadonlyMap<string, number>;
   /** agy background task IDs (from mid-turn handoffs) mapped to their originating `toolCallId`. */
   readonly backgroundTaskIds: ReadonlyMap<string, string>;
@@ -256,7 +267,7 @@ export const initialTurnState = (input: {
   text: '',
   lastTag: new Map(),
   calls: new Map(),
-  shown: new Set(),
+  shown: new Map(),
   open: new Set(),
   done: new Set(),
   backgroundCalls: new Map(),
@@ -302,10 +313,10 @@ export const initialTurnState = (input: {
   swarmChildSteps: input.swarmChildSteps ?? new Map(),
 });
 
-/** A non-daemon command or a schedule: agy backgrounds these and wakes the agent when they finish. */
+/** A non-daemon command, a workflow or a schedule: agy backgrounds these and wakes the agent when they finish. */
 export const isBackgroundable = (call: AcpToolCallFields) => {
   if (call.title === 'Run schedule' || call.title === 'Running schedule') return true;
-  return isCommandCall(call);
+  return isCommandCall(call) || isWorkflowCall(call);
 };
 
 /** One step's working copy: the next state and the outputs, built in order. */
@@ -377,11 +388,13 @@ class Step {
 
   backgroundByKind(): BackgroundTaskBreakdown | undefined {
     let shell = 0;
+    let workflow = 0;
     for (const id of this.state.backgroundCalls.keys()) {
       const call = this.state.calls.get(id);
       if (call !== undefined && isCommandCall(call)) shell += 1;
+      else if (call !== undefined && isWorkflowCall(call)) workflow += 1;
     }
-    return buildBackgroundBreakdown({ shell, subagent: this.state.activeSubagents });
+    return buildBackgroundBreakdown({ shell, workflow, subagent: this.state.activeSubagents });
   }
 
   reportBackground() {
@@ -421,7 +434,7 @@ class Step {
 function spawnChanged(a: SpawnRecord, b: SpawnRecord): boolean {
   return (
     a.status !== b.status ||
-    a.endedAt !== b.endedAt ||
+    !sameStretches(a.stretches, b.stretches) ||
     a.title !== b.title ||
     a.subtitle !== b.subtitle ||
     (a.command ?? null) !== (b.command ?? null) ||
@@ -472,7 +485,7 @@ function mergeSubagentSpawn(
 }
 
 /**
- * Promotes any still-open non-daemon command or schedule into `backgroundCalls` when agy moves on
+ * Promotes any still-open non-daemon command, workflow or schedule into `backgroundCalls` when agy moves on
  * to a new planner response (thought or reply text) without completing the tool call over ACP.
  */
 const promoteOpenBackgroundCalls = (s: Step, nowMs: number) => {
@@ -486,8 +499,9 @@ const promoteOpenBackgroundCalls = (s: Step, nowMs: number) => {
     open.delete(id);
     backgroundCalls ??= new Map(s.state.backgroundCalls);
     if (!backgroundCalls.has(id)) {
-      backgroundCalls.set(id, nowMs);
-      const spawn = backgroundCommandSpawn(call, 'running', { startedAt: nowMs, nowMs });
+      const startedAt = s.state.shown.get(id) ?? nowMs;
+      backgroundCalls.set(id, startedAt);
+      const spawn = backgroundCallSpawn(call, 'running', beginWork(startedAt));
       if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
     }
   }
@@ -574,6 +588,7 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
         }
       }
       const known = s.state.shown.has(id);
+      const firstSeenAt = s.state.shown.get(id) ?? nowMs;
       if (!known) startsReply();
       armWakeGrace();
       if (isStepsCall(call)) {
@@ -595,7 +610,7 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
           s.outputs.push({ _tag: 'SpawnUpserted', spawn });
         }
         s.set({
-          shown: new Set(s.state.shown).add(id),
+          shown: new Map(s.state.shown).set(id, nowMs),
           open: new Set(s.state.open).add(id),
           mainOutput: true,
         });
@@ -603,12 +618,7 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
       if (!isTerminalStatus(call.status)) {
         if (known && isSubagentSpawnCall(call)) {
           const existing = s.state.subagentSpawns.get(id);
-          const refreshed = toolCallSpawn(
-            call,
-            null,
-            existing?.startedAt ?? nowMs,
-            s.state.parentSettings,
-          );
+          const refreshed = toolCallSpawn(call, null, firstSeenAt, s.state.parentSettings);
           if (refreshed) {
             const hasObservedChildModel = [...s.state.anchors.entries()].some(
               ([childId, anchor]) => anchor === id && s.state.subagentModels.has(childId),
@@ -624,7 +634,7 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
         }
         const startedAt = s.state.backgroundCalls.get(id);
         if (startedAt !== undefined) {
-          const updated = backgroundCommandSpawn(call, 'running', { startedAt, nowMs });
+          const updated = backgroundCallSpawn(call, 'running', beginWork(startedAt));
           if (updated) s.outputs.push({ _tag: 'SpawnUpserted', spawn: updated });
         }
         return;
@@ -633,14 +643,22 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
       const open = new Set(s.state.open);
       open.delete(id);
       const backgroundCalls = new Map(s.state.backgroundCalls);
-      const startedAt = backgroundCalls.get(id);
       const wasBackground = backgroundCalls.delete(id);
       if (isSubagentSpawnCall(call)) {
         if (call.status === 'failed') {
           const existing = s.state.subagentSpawns.get(id);
           const failedSpawn = existing
-            ? { ...existing, status: 'failed' as const, endedAt: nowMs }
-            : settledSpawn(call, 'failed', nowMs, s.state.parentSettings);
+            ? {
+                ...existing,
+                status: 'failed' as const,
+                stretches: endWork(existing.stretches, nowMs),
+              }
+            : settledSpawn(
+                call,
+                'failed',
+                endWork(beginWork(firstSeenAt), nowMs),
+                s.state.parentSettings,
+              );
           if (failedSpawn) {
             s.set({ subagentSpawns: new Map(s.state.subagentSpawns).set(id, failedSpawn) });
             s.outputs.push({ _tag: 'SpawnUpserted', spawn: failedSpawn });
@@ -649,12 +667,7 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
           // Async invoke_subagent / swarm completes its ACP tool call immediately after launching
           // the background subagent; keep the spawn running until brain-watch reports completion.
           const existing = s.state.subagentSpawns.get(id);
-          const refreshed = toolCallSpawn(
-            call,
-            null,
-            existing?.startedAt ?? nowMs,
-            s.state.parentSettings,
-          );
+          const refreshed = toolCallSpawn(call, null, firstSeenAt, s.state.parentSettings);
           if (refreshed) {
             const hasObservedChildModel = [...s.state.anchors.entries()].some(
               ([childId, anchor]) => anchor === id && s.state.subagentModels.has(childId),
@@ -670,11 +683,10 @@ const updateStep = (s: Step, update: AcpSessionUpdate, nowMs: number) => {
         }
       } else {
         const finalStatus = commandOutcome(call);
+        const stretches = endWork(beginWork(firstSeenAt), nowMs);
         const doneSpawn =
-          settledSpawn(call, finalStatus, nowMs) ??
-          (startedAt !== undefined
-            ? backgroundCommandSpawn(call, finalStatus, { startedAt, nowMs })
-            : null);
+          settledSpawn(call, finalStatus, stretches) ??
+          (wasBackground ? backgroundCallSpawn(call, finalStatus, stretches) : null);
         if (doneSpawn) s.outputs.push({ _tag: 'SpawnUpserted', spawn: doneSpawn });
       }
       const calls = new Map(s.state.calls);
@@ -881,6 +893,28 @@ const upstreamChecked = (s: Step, input: Extract<TurnInput, { _tag: 'UpstreamChe
   endTurn(s, { outcome: 'success' });
 };
 
+/**
+ * A subagent's stretches as this session knows them. `brain/` times each stretch itself, so its record wins, unless it
+ * could not see one Isagi did: a start it has no time for, or a process that died without agy noting it.
+ */
+const liveSubagentStretches = (
+  existing: JobStretches,
+  status: SpawnRecord['status'],
+  subagent: AgySubagent,
+  nowMs: number,
+): JobStretches => {
+  const native = subagent.stretches;
+  // Dormant: unfinished on disk, but its process may be gone. What the attach read of it stands.
+  if (status !== 'running' && isWorking(native)) return cutOffWork(existing, null);
+  if (native[0]?.startedAt !== null && native.length >= existing.length) return native;
+  if (status === 'running') return resumeWork(existing, nowMs);
+  const last = native.at(-1);
+  if (last?.state === 'ended') return endWork(existing, last.endedAt);
+  return status === 'completed'
+    ? endWork(existing, nowMs)
+    : cutOffWork(existing, last?.state === 'endUnknown' ? last.lastSeenAt : null);
+};
+
 const subagentsChanged = (s: Step, subagents: readonly AgySubagent[], nowMs: number) => {
   const anchors = new Map(s.state.anchors);
   for (const subagent of subagents) {
@@ -912,12 +946,6 @@ const subagentsChanged = (s: Step, subagents: readonly AgySubagent[], nowMs: num
     const targetStatus: SpawnRecord['status'] = subagentSpawnStatus(subagent.status, {
       dormant: s.state.dormantSubagents.has(subagent.conversationId),
     });
-    const endedAt =
-      targetStatus === 'running'
-        ? null
-        : existing.status === targetStatus && existing.endedAt !== null
-          ? existing.endedAt
-          : nowMs;
     const transcriptModel = s.state.subagentModels.get(subagent.conversationId);
     let model = existing.model;
     let effort = existing.effort;
@@ -933,7 +961,7 @@ const subagentsChanged = (s: Step, subagents: readonly AgySubagent[], nowMs: num
     const nextSpawn: SpawnRecord = {
       ...existing,
       status: targetStatus,
-      endedAt,
+      stretches: liveSubagentStretches(existing.stretches, targetStatus, subagent, nowMs),
       ...(existing.title === 'Sub-agent' && subagent.role ? { title: subagent.role } : {}),
       ...(existing.subtitle === null && subagent.typeName ? { subtitle: subagent.typeName } : {}),
       ...(model !== undefined ? { model } : {}),
@@ -970,15 +998,10 @@ const subagentSteps = (
     s.state.anchors.get(subagent.conversationId) ??
     subagentAnchor(subagent, s.state.rootSessionId).parentToolUseId;
   const known = event.rebased ? undefined : s.state.childSteps.get(subagent.conversationId);
-  const [next, entries] = childStepsToEntries(
-    known ?? initialChildSteps,
-    event.steps,
-    {
-      conversationId: subagent.conversationId,
-      parentToolUseId,
-    },
-    nowMs,
-  );
+  const [next, entries] = childStepsToEntries(known ?? initialChildSteps, event.steps, {
+    conversationId: subagent.conversationId,
+    parentToolUseId,
+  });
   s.set({ childSteps: new Map(s.state.childSteps).set(subagent.conversationId, next) });
   for (const entry of entries) s.emit(entry);
   const transcriptModel = latestTranscriptModel(event.steps);
@@ -1011,7 +1034,18 @@ const subagentSteps = (
     s.set({ dormantSubagents });
     const existing = s.state.subagentSpawns.get(parentToolUseId);
     if (existing !== undefined && existing.status === 'stopped' && subagent.status === 'running') {
-      const revived: SpawnRecord = { ...existing, status: 'running', endedAt: null };
+      const wokeAt =
+        event.steps.find((item) => event.rebased || (item.stepIndex ?? -1) > dormantAt)
+          ?.createdAt ?? nowMs;
+      const native = subagent.stretches;
+      const revived: SpawnRecord = {
+        ...existing,
+        status: 'running',
+        stretches:
+          native.length > existing.stretches.length
+            ? native
+            : resumeWork(existing.stretches, wokeAt),
+      };
       s.set({ subagentSpawns: new Map(s.state.subagentSpawns).set(parentToolUseId, revived) });
       s.outputs.push({ _tag: 'SpawnUpserted', spawn: revived });
     }
@@ -1062,17 +1096,18 @@ const backgroundTasksStarted = (
     changed = true;
     const wasOpen = open.delete(id);
     const existingStartedAt = backgroundCalls.get(id);
-    const startedAt = existingStartedAt ?? task.createdAt ?? nowMs;
+    const startedAt = existingStartedAt ?? s.state.shown.get(id) ?? task.createdAt ?? nowMs;
     if (existingStartedAt === undefined) {
       backgroundCalls.set(id, startedAt);
       promotedAny = true;
     }
     if (wasOpen || existingStartedAt === undefined || task.outputTail !== '') {
-      const spawn = backgroundCommandSpawn(call, 'running', {
-        startedAt,
-        nowMs,
-        ...(task.outputTail !== '' ? { outputTail: task.outputTail } : {}),
-      });
+      const spawn = backgroundCallSpawn(
+        call,
+        'running',
+        beginWork(startedAt),
+        task.outputTail !== '' ? task.outputTail : undefined,
+      );
       if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
     }
   }
@@ -1102,11 +1137,12 @@ const backgroundTasksCompleted = (
     calls.delete(id);
     done.add(id);
     if (call !== undefined && startedAt !== undefined) {
-      const spawn = backgroundCommandSpawn(call, task.status, {
-        startedAt,
-        nowMs,
-        outputTail: task.output,
-      });
+      const spawn = backgroundCallSpawn(
+        call,
+        task.status,
+        endWork(beginWork(startedAt), task.finishedAt ?? nowMs),
+        task.output,
+      );
       if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
     }
     if (wasBackground) settledAny = true;
@@ -1117,7 +1153,7 @@ const backgroundTasksCompleted = (
   s.evaluate(true);
 };
 
-const backgroundTasksStopped = (s: Step, nowMs: number) => {
+const backgroundTasksStopped = (s: Step, cancelledAt: number | null) => {
   if (s.state.backgroundCalls.size === 0) return;
   const calls = new Map(s.state.calls);
   const done = new Set(s.state.done);
@@ -1126,7 +1162,11 @@ const backgroundTasksStopped = (s: Step, nowMs: number) => {
     calls.delete(id);
     done.add(id);
     if (call !== undefined) {
-      const spawn = backgroundCommandSpawn(call, 'stopped', { startedAt, nowMs });
+      const spawn = backgroundCallSpawn(
+        call,
+        'stopped',
+        endWork(beginWork(startedAt), cancelledAt),
+      );
       if (spawn !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn });
     }
   }
@@ -1200,22 +1240,13 @@ const swarmSnapshotChanged = (s: Step, observation: AgySwarmObservation | null) 
   }
 };
 
-const swarmMemberSteps = (
-  s: Step,
-  event: Extract<AgyBrainEvent, { _tag: 'SwarmMemberSteps' }>,
-  nowMs: number,
-) => {
+const swarmMemberSteps = (s: Step, event: Extract<AgyBrainEvent, { _tag: 'SwarmMemberSteps' }>) => {
   const known = event.rebased ? undefined : s.state.swarmChildSteps.get(event.conversationId);
-  const [next, entries] = childStepsToEntries(
-    known ?? initialChildSteps,
-    event.steps,
-    {
-      conversationId: event.conversationId,
-      parentToolUseId: event.conversationId,
-      swarmMember: true,
-    },
-    nowMs,
-  );
+  const [next, entries] = childStepsToEntries(known ?? initialChildSteps, event.steps, {
+    conversationId: event.conversationId,
+    parentToolUseId: event.conversationId,
+    swarmMember: true,
+  });
   s.set({ swarmChildSteps: new Map(s.state.swarmChildSteps).set(event.conversationId, next) });
   for (const entry of entries) s.emit(entry, { countForSettle: false });
 };
@@ -1258,7 +1289,7 @@ export function step(
       } else if (input.event._tag === 'BackgroundTasksCompleted') {
         backgroundTasksCompleted(s, input.event.tasks, nowMs);
       } else if (input.event._tag === 'BackgroundTasksStopped') {
-        backgroundTasksStopped(s, nowMs);
+        backgroundTasksStopped(s, input.event.cancelledAt);
       } else if (input.event._tag === 'SwarmSnapshot') {
         swarmSnapshotChanged(s, input.event.observation);
       } else if (input.event._tag === 'SwarmMessages') {
@@ -1266,7 +1297,7 @@ export function step(
           s.outputs.push({ _tag: 'SwarmMessages', messages: input.event.messages });
         }
       } else if (input.event._tag === 'SwarmMemberSteps') {
-        swarmMemberSteps(s, input.event, nowMs);
+        swarmMemberSteps(s, input.event);
       } else {
         subagentSteps(s, input.event, nowMs);
       }
@@ -1315,7 +1346,12 @@ export function step(
         const call = calls.get(id);
         calls.delete(id);
         if (call === undefined) continue;
-        const stopped = backgroundCommandSpawn(call, 'stopped', { startedAt, nowMs });
+        // Isagi gave up waiting; nothing says when, or whether, it ended.
+        const stopped = backgroundCallSpawn(
+          call,
+          'stopped',
+          cutOffWork(beginWork(startedAt), null),
+        );
         if (stopped !== null) s.outputs.push({ _tag: 'SpawnUpserted', spawn: stopped });
       }
       s.set({ backgroundCalls: new Map(), backgroundTaskIds: new Map(), calls });

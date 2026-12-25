@@ -7,11 +7,18 @@
  */
 import type {
   DynamicWorkflowState,
+  JobStretch,
   SpawnRecord,
   SpawnStatus,
   WorkflowAgentRecord,
   WorkflowPhaseRecord,
 } from '../../drivers/sdk/contract.js';
+import {
+  beginWork,
+  endWork,
+  resumeWork,
+  type JobStretches,
+} from '../../drivers/sdk/job-stretches.js';
 import type { PiCommandInfo } from './capabilities.js';
 import { asFiniteNumber, asNonEmptyString, asRecord } from './json.js';
 
@@ -248,10 +255,14 @@ function toAgentRecord(
     readonly phaseTitle: string;
     readonly agentId: string;
     readonly generatedAt: number;
+    readonly previous: SpawnRecord | undefined;
   },
 ): WorkflowAgentRecord {
   const agentState = mapNodeStateToAgentState(node.state);
   const isTerminal = agentState === 'completed' || agentState === 'failed';
+  const seenEndedAt = meta.previous?.workflow?.agents.find(
+    (agent) => agent.agentId === meta.agentId,
+  )?.endedAt;
   return {
     index: meta.index,
     agentId: meta.agentId,
@@ -263,7 +274,7 @@ function toAgentRecord(
     queuedAt: node.startedAt ?? null,
     startedAt: node.state === 'queued' ? null : (node.startedAt ?? null),
     lastProgressAt: node.activity?.lastActivityAt ?? node.updatedAt ?? null,
-    endedAt: node.endedAt ?? (isTerminal ? meta.generatedAt : null),
+    endedAt: node.endedAt ?? (isTerminal ? (seenEndedAt ?? meta.generatedAt) : null),
     durationMs: null,
     tokens: null,
     toolCalls: node.activity?.toolCount ?? null,
@@ -299,19 +310,56 @@ function sumNonNull(values: readonly (number | null)[]): number | null {
 }
 
 /**
+ * The run's own start, if it can be that of a stretch after `earlier`. A run that went back to work can still report
+ * its first start, which is already counted.
+ */
+function startAfter(earlier: JobStretch | undefined, startedAt: number | undefined) {
+  if (startedAt === undefined || earlier === undefined) return startedAt;
+  const workedUntil =
+    earlier.state === 'ended'
+      ? earlier.endedAt
+      : earlier.state === 'endUnknown'
+        ? earlier.lastSeenAt
+        : null;
+  return workedUntil !== null && startedAt >= workedUntil ? startedAt : undefined;
+}
+
+function asyncRunStretches(
+  run: PiAsyncStatusNode,
+  running: boolean,
+  generatedAt: number,
+  previous: JobStretches | undefined,
+): JobStretches {
+  const last = previous?.at(-1);
+  // An end nothing dates only says that a stored session did not record one. The run's own report replaces it.
+  const undated = last?.state === 'endUnknown' && last.lastSeenAt === null;
+  if (previous === undefined || last === undefined || last.state === 'running' || undated) {
+    // A run first shown already over ended before this snapshot, by who knows how long.
+    const sawItRun = running || last?.state === 'running';
+    const startedAt =
+      startAfter(previous?.at(-2), run.startedAt) ??
+      (last !== undefined ? last.startedAt : running ? generatedAt : null);
+    const begun = [...(previous?.slice(0, -1) ?? []), ...beginWork(startedAt)];
+    return running ? begun : endWork(begun, run.endedAt ?? (sawItRun ? generatedAt : null));
+  }
+  return running ? resumeWork(previous, startAfter(last, run.startedAt) ?? generatedAt) : previous;
+}
+
+/**
  * Projects one top-level `AsyncStatusSnapshot` run into a `SpawnRecord(kind: 'workflow')` with
  * `DynamicWorkflowState` (`tabs: ['ledger', 'timeline']`, `script: null`) using the deterministic
- * 3-case `phases[]`/`agents[]` flattening rule (`program-design.md` §3.6).
+ * 3-case `phases[]`/`agents[]` flattening rule (`program-design.md` §3.6). `previous` is the run as last projected: an
+ * end the run does not date is when a snapshot first showed it, not when the latest one did, and unknown when Isagi never
+ * saw it run.
  */
 export function projectAsyncRunToSpawn(
   run: PiAsyncStatusNode,
   generatedAt: number,
   toolUseId?: string | undefined,
+  previous?: SpawnRecord | undefined,
 ): SpawnRecord {
   const status = mapPiRunStateToSpawnStatus(run.state);
-  const isTerminal = status !== 'running';
-  const startedAt = run.startedAt ?? generatedAt;
-  const endedAt = run.endedAt ?? (isTerminal ? generatedAt : null);
+  const stretches = asyncRunStretches(run, status === 'running', generatedAt, previous?.stretches);
 
   const phases: WorkflowPhaseRecord[] = [];
   const agents: WorkflowAgentRecord[] = [];
@@ -327,6 +375,7 @@ export function projectAsyncRunToSpawn(
         phaseTitle: 'Agents',
         agentId: run.id,
         generatedAt,
+        previous,
       }),
     );
   } else if (!directChildren.some((child) => (child.children?.length ?? 0) > 0)) {
@@ -340,6 +389,7 @@ export function projectAsyncRunToSpawn(
           phaseTitle: 'Agents',
           agentId: child.id,
           generatedAt,
+          previous,
         }),
       );
     });
@@ -358,6 +408,7 @@ export function projectAsyncRunToSpawn(
             phaseTitle,
             agentId: leaf.id,
             generatedAt,
+            previous,
           }),
         );
         globalIndex += 1;
@@ -369,14 +420,11 @@ export function projectAsyncRunToSpawn(
     runId: run.id,
     taskId: null,
     workflowName: run.label || run.agent || 'Workflow',
-    status,
     tabs: ['ledger', 'timeline'],
     script: null,
     scriptLanguage: 'text',
     phases,
     agents,
-    startedAt,
-    endedAt,
     totalTokens: null,
     totalToolCalls: sumNonNull(agents.map((a) => a.toolCalls)),
     summary: run.progressText ?? null,
@@ -390,8 +438,7 @@ export function projectAsyncRunToSpawn(
     status,
     parentToolUseId: null,
     ...(toolUseId ? { toolUseId } : {}),
-    startedAt,
-    endedAt,
+    stretches,
     canReply: false,
     canStop: status === 'running',
     workflow,
@@ -417,8 +464,8 @@ export interface ForegroundSubagentProjection {
 export function projectForegroundSubagentResult(input: {
   readonly toolUseId: string;
   readonly details: Readonly<Record<string, unknown>>;
-  readonly startedAt: number;
-  readonly endedAt: number;
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
 }): ForegroundSubagentProjection | null {
   if (typeof input.details.asyncId === 'string' && input.details.asyncId.length > 0) {
     return null;
@@ -463,7 +510,10 @@ export function projectForegroundSubagentResult(input: {
       startedAt: input.startedAt,
       lastProgressAt: input.endedAt,
       endedAt: input.endedAt,
-      durationMs: Math.max(0, input.endedAt - input.startedAt),
+      durationMs:
+        input.startedAt !== null && input.endedAt !== null
+          ? Math.max(0, input.endedAt - input.startedAt)
+          : null,
       tokens: null,
       toolCalls: null,
       promptPreview: asString(rec.task) ?? null,
@@ -485,14 +535,11 @@ export function projectForegroundSubagentResult(input: {
     runId: input.toolUseId,
     taskId: null,
     workflowName: title,
-    status,
     tabs: ['ledger', 'timeline'],
     script: null,
     scriptLanguage: 'text',
     phases: [{ index: 0, title: 'Agents', kind: asString(input.details.mode) ?? null }],
     agents,
-    startedAt: input.startedAt,
-    endedAt: input.endedAt,
     totalTokens: null,
     totalToolCalls: null,
     summary: null,
@@ -507,8 +554,7 @@ export function projectForegroundSubagentResult(input: {
       status,
       parentToolUseId: null,
       toolUseId: input.toolUseId,
-      startedAt: input.startedAt,
-      endedAt: input.endedAt,
+      stretches: endWork(beginWork(input.startedAt), input.endedAt),
       canReply: false,
       canStop: false,
       workflow,

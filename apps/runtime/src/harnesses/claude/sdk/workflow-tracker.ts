@@ -27,17 +27,24 @@ import type { SDKMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk'
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { Effect } from 'effect';
 
-import type {
-  DynamicWorkflowState,
-  LiveSdkEntry,
-  SpawnRecord,
-  SpawnStatus,
-  WorkflowAgentRecord,
-  WorkflowPhaseRecord,
-  WorkflowViewTab,
+import {
+  beginWork,
+  cutOffWork,
+  endWork,
+  resumeWork,
+  type DynamicWorkflowState,
+  type JobStretches,
+  type LiveSdkEntry,
+  type LiveSdkEvent,
+  type SpawnRecord,
+  type SpawnStatus,
+  type WorkflowAgentRecord,
+  type WorkflowPhaseRecord,
+  type WorkflowViewTab,
 } from '../../drivers/sdk/index.js';
 import { nativeClaudeTranscriptPath } from '../conversation.js';
 import { isRecord, stringOrNull, type UnknownRecord } from './blocks.js';
+import { endNotifiedClaudeTask, updatedClaudeTaskEnd } from './task-end.js';
 import { storedMessageEntries } from './transcript.js';
 
 export function resolveClaudeSessionProjectDir(
@@ -594,6 +601,10 @@ interface TrackedWorkflowRun {
   scriptPath: string | null;
   /** `journal.jsonl` size and mtime at the last read, so unchanged journals are not re-parsed. */
   journalStamp: string | null;
+  status: SpawnStatus;
+  stretches: JobStretches;
+  /** The end Claude recorded, which comes before the notification of it. */
+  endTime: number | null;
   state: DynamicWorkflowState;
 }
 
@@ -602,6 +613,16 @@ export interface RestoredWorkflowMeta {
   readonly transcriptDir: string | null;
   readonly scriptPath: string | null;
 }
+
+type WorkflowUpdate = Extract<LiveSdkEvent, { readonly _tag: 'WorkflowUpdated' }>;
+
+const workflowUpdate = (run: TrackedWorkflowRun): WorkflowUpdate => ({
+  _tag: 'WorkflowUpdated',
+  spawnId: run.spawnId,
+  status: run.status,
+  stretches: run.stretches,
+  workflow: run.state,
+});
 
 export class ClaudeWorkflowTracker {
   private readonly bySpawnId = new Map<string, TrackedWorkflowRun>();
@@ -623,6 +644,9 @@ export class ClaudeWorkflowTracker {
         transcriptDir: meta?.transcriptDir ?? null,
         scriptPath: meta?.scriptPath ?? null,
         journalStamp: null,
+        endTime: null,
+        status: spawn.status,
+        stretches: spawn.stretches,
         state: spawn.workflow,
       };
       this.register(run);
@@ -652,14 +676,7 @@ export class ClaudeWorkflowTracker {
   onFrame(
     frame: SDKMessage,
     nowMs = Date.now(),
-  ):
-    | { readonly _tag: 'SpawnUpserted'; readonly spawn: SpawnRecord }
-    | {
-        readonly _tag: 'WorkflowUpdated';
-        readonly spawnId: string;
-        readonly workflow: DynamicWorkflowState;
-      }
-    | null {
+  ): { readonly _tag: 'SpawnUpserted'; readonly spawn: SpawnRecord } | WorkflowUpdate | null {
     const raw = frame as unknown as UnknownRecord;
 
     if (frame.type === 'user') {
@@ -699,7 +716,7 @@ export class ClaudeWorkflowTracker {
             script,
             agents: updatedAgents,
           };
-          return { _tag: 'WorkflowUpdated', spawnId: run.spawnId, workflow: run.state };
+          return workflowUpdate(run);
         }
       }
       return null;
@@ -721,14 +738,11 @@ export class ClaudeWorkflowTracker {
         runId: existing?.state.runId ?? taskId ?? spawnId,
         taskId: taskId ?? existing?.taskId ?? null,
         workflowName,
-        status: 'running',
         tabs: ['ledger', 'timeline', 'script'],
         script: script ?? existing?.state.script ?? null,
         scriptLanguage: 'javascript',
         phases: existing?.state.phases ?? [],
         agents: existing?.state.agents ?? [],
-        startedAt: existing?.state.startedAt ?? nowMs,
-        endedAt: null,
         totalTokens: existing?.state.totalTokens ?? null,
         totalToolCalls: existing?.state.totalToolCalls ?? null,
         summary: existing?.state.summary ?? null,
@@ -740,10 +754,16 @@ export class ClaudeWorkflowTracker {
         transcriptDir: null,
         scriptPath: null,
         journalStamp: null,
+        status: 'running',
+        stretches: [],
+        endTime: null,
         state: workflow,
       };
       run.taskId = taskId ?? run.taskId;
       run.toolUseId = toolUseId ?? run.toolUseId;
+      run.status = 'running';
+      run.stretches = resumeWork(run.stretches, nowMs);
+      run.endTime = null;
       run.state = workflow;
       this.register(run);
       return {
@@ -753,10 +773,9 @@ export class ClaudeWorkflowTracker {
           kind: 'workflow',
           title: workflow.workflowName,
           subtitle: null,
-          status: workflow.status,
+          status: run.status,
           parentToolUseId: run.toolUseId,
-          startedAt: workflow.startedAt,
-          endedAt: workflow.endedAt,
+          stretches: run.stretches,
           canReply: false,
           canStop: true,
           workflow,
@@ -816,7 +835,14 @@ export class ClaudeWorkflowTracker {
       }
 
       if (run.state === before) return null;
-      return { _tag: 'WorkflowUpdated', spawnId: run.spawnId, workflow: run.state };
+      return workflowUpdate(run);
+    }
+
+    if (frame.subtype === 'task_updated') {
+      const run = this.find(frame.task_id, null);
+      const endTime = updatedClaudeTaskEnd(raw);
+      if (run && endTime !== undefined) run.endTime = endTime;
+      return null;
     }
 
     if (frame.subtype === 'task_notification') {
@@ -842,7 +868,6 @@ export class ClaudeWorkflowTracker {
           ...run.state,
           phases: final.phases,
           agents: final.agents,
-          startedAt: final.startedAt ?? run.state.startedAt,
           totalTokens: final.totalTokens ?? run.state.totalTokens,
           totalToolCalls: final.totalToolCalls ?? run.state.totalToolCalls,
         };
@@ -850,15 +875,25 @@ export class ClaudeWorkflowTracker {
         this.refreshFromJournal(run, nowMs);
       }
 
-      const endedAt = final?.endedAt ?? nowMs;
+      run.status = status;
+      // The record's start is the run's own; Isagi only saw the launch reported.
+      const [first, ...later] = run.stretches;
+      const begun =
+        first !== undefined && later.length === 0 && final !== null && final.startedAt !== null
+          ? [{ ...first, startedAt: final.startedAt }]
+          : run.stretches;
+      run.stretches =
+        final?.endedAt != null
+          ? endWork(begun, final.endedAt)
+          : endNotifiedClaudeTask(begun, raw, { endTime: run.endTime, heardAt: nowMs });
+      const last = run.stretches.at(-1);
+      const endedAt = last?.state === 'ended' ? last.endedAt : null;
       run.state = {
         ...run.state,
-        status,
         agents: settleUnfinishedAgents(run.state.agents, status, endedAt),
-        endedAt,
         summary,
       };
-      return { _tag: 'WorkflowUpdated', spawnId: run.spawnId, workflow: run.state };
+      return workflowUpdate(run);
     }
 
     return null;
@@ -1156,17 +1191,31 @@ export function restoreClaudeWorkflowSpawnsWithMeta(input: {
       subtitle: null,
       status: restored.status,
       parentToolUseId: toolUseId,
-      startedAt: restored.startedAt,
-      endedAt: restored.endedAt,
+      stretches: restored.stretches,
       canReply: false,
       canStop: false,
-      workflow: restored,
+      workflow: restored.state,
     });
     meta.push({ spawnId: toolUseId, transcriptDir, scriptPath });
   }
 
   return { spawns, meta };
 }
+
+interface RestoredWorkflow {
+  readonly status: SpawnStatus;
+  readonly stretches: JobStretches;
+  readonly state: DynamicWorkflowState;
+}
+
+const knownTimes = (times: readonly (number | null)[]): readonly number[] =>
+  times.filter((time): time is number => time !== null);
+
+const earliest = (times: readonly (number | null)[]): number | null =>
+  knownTimes(times).reduce<number | null>((min, at) => Math.min(min ?? at, at), null);
+
+const latest = (times: readonly (number | null)[]): number | null =>
+  knownTimes(times).reduce<number | null>((max, at) => Math.max(max ?? at, at), null);
 
 function restoreFromFinalJson(
   finalJsonPath: string,
@@ -1176,31 +1225,37 @@ function restoreFromFinalJson(
   inlineScript: string | null,
   scriptPath: string | null,
   transcriptDir: string | null,
-): DynamicWorkflowState | null {
+): RestoredWorkflow | null {
   const final = readFinalWorkflowRecord(finalJsonPath, transcriptDir);
   if (!final) return null;
-  const startedAt = final.startedAt ?? 0;
   // A record without agent events still has the journal to list them
   const journal =
     final.agents.length === 0 && transcriptDir ? readJournalAgents(transcriptDir) : null;
   const { phases, agents } = journal
     ? mergeJournalAgents({ phases: final.phases, agents: [] }, journal, transcriptDir!, null)
     : final;
+  const begun = beginWork(final.startedAt ?? earliest(agents.map((agent) => agent.startedAt)));
   return {
-    runId,
-    taskId,
-    workflowName: final.workflowName ?? fallbackTitle,
     status: final.status,
-    tabs: ['ledger', 'timeline', 'script'],
-    script: final.script ?? inlineScript ?? readSafeTextFile(scriptPath),
-    scriptLanguage: 'javascript',
-    phases,
-    agents: settleUnfinishedAgents(agents, final.status, final.endedAt),
-    startedAt,
-    endedAt: final.endedAt,
-    totalTokens: final.totalTokens,
-    totalToolCalls: final.totalToolCalls,
-    summary: final.summary,
+    stretches:
+      final.status === 'running'
+        ? begun
+        : final.endedAt !== null
+          ? endWork(begun, final.endedAt)
+          : cutOffWork(begun, latest(agents.map((agent) => agent.endedAt))),
+    state: {
+      runId,
+      taskId,
+      workflowName: final.workflowName ?? fallbackTitle,
+      tabs: ['ledger', 'timeline', 'script'],
+      script: final.script ?? inlineScript ?? readSafeTextFile(scriptPath),
+      scriptLanguage: 'javascript',
+      phases,
+      agents: settleUnfinishedAgents(agents, final.status, final.endedAt),
+      totalTokens: final.totalTokens,
+      totalToolCalls: final.totalToolCalls,
+      summary: final.summary,
+    },
   };
 }
 
@@ -1212,35 +1267,35 @@ function restoreFromJournal(
   inlineScript: string | null,
   scriptPath: string | null,
   transcriptDir: string | null,
-): DynamicWorkflowState {
+): RestoredWorkflow {
   const script = inlineScript ?? readSafeTextFile(scriptPath);
   const journal = transcriptDir ? readJournalAgents(transcriptDir) : null;
   const { phases, agents } =
     journal && transcriptDir
       ? mergeJournalAgents({ phases: [], agents: [] }, journal, transcriptDir, null)
       : { phases: [], agents: [] };
-  const starts = agents.flatMap((agent) => (agent.startedAt === null ? [] : [agent.startedAt]));
-  const startedAt = starts.length > 0 ? Math.min(...starts) : 0;
+  const startedAt = earliest(agents.map((agent) => agent.startedAt));
   const tabs: readonly WorkflowViewTab[] =
     agents.length === 0
       ? ['script']
-      : starts.length > 0
+      : startedAt !== null
         ? ['ledger', 'timeline', 'script']
         : ['ledger', 'script'];
   return {
-    runId,
-    taskId,
-    workflowName: fallbackTitle,
     status: 'stopped',
-    tabs,
-    script,
-    scriptLanguage: 'javascript',
-    phases,
-    agents: settleUnfinishedAgents(agents, 'stopped', null),
-    startedAt,
-    endedAt: null,
-    totalTokens: null,
-    totalToolCalls: null,
-    summary: null,
+    stretches: cutOffWork(beginWork(startedAt), latest(agents.map((agent) => agent.endedAt))),
+    state: {
+      runId,
+      taskId,
+      workflowName: fallbackTitle,
+      tabs,
+      script,
+      scriptLanguage: 'javascript',
+      phases,
+      agents: settleUnfinishedAgents(agents, 'stopped', null),
+      totalTokens: null,
+      totalToolCalls: null,
+      summary: null,
+    },
   };
 }

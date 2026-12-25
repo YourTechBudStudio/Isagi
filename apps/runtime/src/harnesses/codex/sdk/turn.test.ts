@@ -680,7 +680,7 @@ describe('step', () => {
     assert.equal(spawns[0]?.command, 'pnpm test');
     assert.equal(spawns[0]?.outputTail, 'building...\n');
     assert.equal(spawns[1]?.status, 'failed');
-    assert.ok(spawns[1]?.endedAt !== null);
+    assert.equal(spawns[1]?.stretches.at(-1)?.state, 'ended');
     assert.equal(spawns[1]?.outputTail, 'building...\nFAIL test\n');
 
     const spawnDeltas = outputs.flatMap((o) => (o._tag === 'SpawnOutputDelta' ? [o] : []));
@@ -778,7 +778,7 @@ describe('step', () => {
       ['running', 'completed'],
     );
     const spawnId = turn1Spawns[0]!.id;
-    assert.ok(turn1Spawns[1]!.endedAt !== null);
+    assert.equal(turn1Spawns[1]!.stretches.at(-1)?.state, 'ended');
 
     // Turn 2: revive and complete
     const [afterRevive2, revive2Out] = step(turn1.state, turnStarted('thread-child'));
@@ -787,7 +787,7 @@ describe('step', () => {
     if (revived2?._tag === 'SpawnUpserted') {
       assert.equal(revived2.spawn.id, spawnId);
       assert.equal(revived2.spawn.status, 'running');
-      assert.equal(revived2.spawn.endedAt, null);
+      assert.equal(revived2.spawn.stretches.at(-1)?.state, 'running');
     }
     assert.equal(afterRevive2.spawnByChildThread.get('thread-child')?.status, 'running');
     assert.equal(afterRevive2.spawnByItemId.get('call-spawn')?.status, 'running');
@@ -812,7 +812,7 @@ describe('step', () => {
     if (settled2?._tag === 'SpawnUpserted') {
       assert.equal(settled2.spawn.id, spawnId);
       assert.equal(settled2.spawn.status, 'completed');
-      assert.ok(settled2.spawn.endedAt !== null);
+      assert.equal(settled2.spawn.stretches.at(-1)?.state, 'ended');
     }
 
     // Turn 3: revive and fail
@@ -827,7 +827,7 @@ describe('step', () => {
     if (settled3?._tag === 'SpawnUpserted') {
       assert.equal(settled3.spawn.id, spawnId);
       assert.equal(settled3.spawn.status, 'failed');
-      assert.ok(settled3.spawn.endedAt !== null);
+      assert.equal(settled3.spawn.stretches.at(-1)?.state, 'ended');
     }
 
     // Turn 4: revive after failure and complete cleanly (no stale failure leak)
@@ -856,7 +856,7 @@ describe('step', () => {
     assert.equal(revived?._tag, 'SpawnUpserted');
     if (revived?._tag === 'SpawnUpserted') {
       assert.equal(revived.spawn.status, 'running');
-      assert.equal(revived.spawn.endedAt, null);
+      assert.equal(revived.spawn.stretches.at(-1)?.state, 'running');
     }
 
     const [, doneOut] = step(revivedState, turnCompleted('thread-child', 'completed'));
@@ -898,10 +898,10 @@ describe('step', () => {
     assert.equal(upserts.length, 2);
     assert.equal(upserts[0]?.id, expectedSpawnId);
     assert.equal(upserts[0]?.status, 'running');
-    assert.equal(upserts[0]?.endedAt, null);
+    assert.equal(upserts[0]?.stretches.at(-1)?.state, 'running');
     assert.equal(upserts[1]?.id, expectedSpawnId);
     assert.equal(upserts[1]?.status, 'completed');
-    assert.ok(upserts[1]?.endedAt !== null);
+    assert.equal(upserts[1]?.stretches.at(-1)?.state, 'ended');
 
     const entries = outputs.flatMap((o) => (o._tag === 'Entry' ? [o.entry] : []));
     assert.deepEqual(entries, [

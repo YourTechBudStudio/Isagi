@@ -8,7 +8,8 @@ import {
   agentDurationMs,
   approvedPlanBuilding,
   clearedOutputStart,
-  formatElapsed,
+  jobElapsed,
+  jobTimeText,
   replacementBlock,
   spawnGroups,
   spawnLastActivityAt,
@@ -34,8 +35,7 @@ const spawn = (
   subtitle: null,
   status,
   parentToolUseId: null,
-  startedAt: 0,
-  endedAt: null,
+  stretches: [{ state: 'running', startedAt: 0 }],
   canReply: false,
   canStop: false,
 });
@@ -67,7 +67,6 @@ const workflow = (agents: readonly WorkflowAgent[]): NonNullable<SpawnRecordWire
   runId: 'run',
   taskId: null,
   workflowName: 'Audit',
-  status: 'running',
   tabs: ['ledger', 'timeline', 'script'],
   script: null,
   scriptLanguage: 'javascript',
@@ -76,8 +75,6 @@ const workflow = (agents: readonly WorkflowAgent[]): NonNullable<SpawnRecordWire
     { index: 1, title: 'Audit', kind: 'parallel' },
   ],
   agents,
-  startedAt: 1_000,
-  endedAt: null,
   totalTokens: null,
   totalToolCalls: null,
   summary: null,
@@ -94,10 +91,22 @@ describe('spawnGroups', () => {
 
   test('orders running spawns newest-started first, then finished spawns most-recently-active first', () => {
     const [group] = spawnGroups([
-      { ...spawn('done-old', 'shell', 'completed'), startedAt: 100, endedAt: 200 },
-      { ...spawn('run-old', 'shell', 'running'), startedAt: 300, endedAt: null },
-      { ...spawn('done-new', 'shell', 'failed'), startedAt: 150, endedAt: 500 },
-      { ...spawn('run-new', 'shell', 'running'), startedAt: 400, endedAt: null },
+      {
+        ...spawn('done-old', 'shell', 'completed'),
+        stretches: [{ state: 'ended', startedAt: 100, endedAt: 200 }],
+      },
+      {
+        ...spawn('run-old', 'shell', 'running'),
+        stretches: [{ state: 'running', startedAt: 300 }],
+      },
+      {
+        ...spawn('done-new', 'shell', 'failed'),
+        stretches: [{ state: 'ended', startedAt: 150, endedAt: 500 }],
+      },
+      {
+        ...spawn('run-new', 'shell', 'running'),
+        stretches: [{ state: 'running', startedAt: 400 }],
+      },
     ]);
     assert.ok(group);
     assert.deepEqual(
@@ -113,29 +122,40 @@ describe('spawnGroups', () => {
 
   test('splits finished items into Finished only past five items when finished items exist', () => {
     const fiveMixed = spawnGroups([
-      { ...spawn('r1', 'subagent', 'running'), startedAt: 500 },
-      { ...spawn('d1', 'subagent', 'completed'), startedAt: 100, endedAt: 150 },
-      { ...spawn('d2', 'subagent', 'completed'), startedAt: 200, endedAt: 250 },
-      { ...spawn('d3', 'subagent', 'failed'), startedAt: 300, endedAt: 350 },
-      { ...spawn('d4', 'subagent', 'stopped'), startedAt: 400, endedAt: 450 },
+      { ...spawn('r1', 'subagent', 'running'), stretches: [{ state: 'running', startedAt: 500 }] },
+      {
+        ...spawn('d1', 'subagent', 'completed'),
+        stretches: [{ state: 'ended', startedAt: 100, endedAt: 150 }],
+      },
+      {
+        ...spawn('d2', 'subagent', 'completed'),
+        stretches: [{ state: 'ended', startedAt: 200, endedAt: 250 }],
+      },
+      {
+        ...spawn('d3', 'subagent', 'failed'),
+        stretches: [{ state: 'ended', startedAt: 300, endedAt: 350 }],
+      },
+      {
+        ...spawn('d4', 'subagent', 'stopped'),
+        stretches: [{ state: 'ended', startedAt: 400, endedAt: 450 }],
+      },
     ]);
     assert.equal(fiveMixed[0]?.splitFinished, false);
 
     const sixAllRunning = spawnGroups(
       Array.from({ length: 6 }, (_, index) => ({
         ...spawn(`r${index}`, 'subagent', 'running'),
-        startedAt: index * 100,
+        stretches: [{ state: 'running' as const, startedAt: index * 100 }],
       })),
     );
     assert.equal(sixAllRunning[0]?.splitFinished, false);
     assert.equal(sixAllRunning[0]?.running.length, 6);
 
     const sixMixed = spawnGroups([
-      { ...spawn('r1', 'subagent', 'running'), startedAt: 600 },
+      { ...spawn('r1', 'subagent', 'running'), stretches: [{ state: 'running', startedAt: 600 }] },
       ...Array.from({ length: 5 }, (_, index) => ({
         ...spawn(`d${index}`, 'subagent', 'completed'),
-        startedAt: index * 100,
-        endedAt: index * 100 + 50,
+        stretches: [{ state: 'ended' as const, startedAt: index * 100, endedAt: index * 100 + 50 }],
       })),
     ]);
     assert.equal(sixMixed[0]?.splitFinished, true);
@@ -145,11 +165,23 @@ describe('spawnGroups', () => {
 });
 
 describe('spawnLastActivityAt and formatRelativeAge', () => {
-  test('prefers endedAt over startedAt and formats compact relative ages', () => {
-    const running = { ...spawn('s1', 'shell', 'running'), startedAt: 1_000, endedAt: null };
-    const finished = { ...spawn('s2', 'subagent', 'completed'), startedAt: 1_000, endedAt: 5_000 };
+  test('takes the newest known time and formats compact relative ages', () => {
+    const running = {
+      ...spawn('s1', 'shell', 'running'),
+      stretches: [{ state: 'running' as const, startedAt: 1_000 }],
+    };
+    const finished = {
+      ...spawn('s2', 'subagent', 'completed'),
+      stretches: [{ state: 'ended' as const, startedAt: 1_000, endedAt: 5_000 }],
+    };
     assert.equal(spawnLastActivityAt(running), 1_000);
     assert.equal(spawnLastActivityAt(finished), 5_000);
+    const cutOff = (startedAt: number | null, lastSeenAt: number | null) => ({
+      ...spawn('s3', 'subagent', 'stopped'),
+      stretches: [{ state: 'endUnknown' as const, startedAt, lastSeenAt }],
+    });
+    assert.equal(spawnLastActivityAt(cutOff(1_000, 3_000)), 3_000);
+    assert.equal(spawnLastActivityAt(cutOff(null, null)), null);
 
     const now = Date.UTC(2026, 11, 15, 12, 0, 0);
     assert.equal(formatRelativeAge(now - 20_000, now), 'just now');
@@ -199,9 +231,13 @@ describe('workflowPhases', () => {
 });
 
 describe('timelineBars', () => {
+  const run = (agents: readonly WorkflowAgent[]) => ({
+    stretches: [{ state: 'running' as const, startedAt: 1_000 }],
+    workflow: workflow(agents),
+  });
   test('scales bars from the first queue time to the latest end', () => {
     const bars = timelineBars(
-      workflow([
+      run([
         agent({ index: 0, queuedAt: 1_000, startedAt: 1_000, endedAt: 3_000 }),
         agent({ index: 1, state: 'running', queuedAt: 2_000, startedAt: 3_000 }),
       ]),
@@ -218,7 +254,7 @@ describe('timelineBars', () => {
 
   test('a running agent past its last progress stretches the scale, not past it', () => {
     const bars = timelineBars(
-      workflow([
+      run([
         agent({ index: 0, queuedAt: 0, startedAt: 0, endedAt: 2_000 }),
         agent({ index: 1, state: 'running', startedAt: 2_000, lastProgressAt: 3_000 }),
       ]),
@@ -235,10 +271,7 @@ describe('timelineBars', () => {
   });
 
   test('a queued agent gets a minimum-width bar where it was queued', () => {
-    const [bar] = timelineBars(
-      workflow([agent({ index: 0, state: 'queued', queuedAt: 1_000 })]),
-      1_000,
-    );
+    const [bar] = timelineBars(run([agent({ index: 0, state: 'queued', queuedAt: 1_000 })]), 1_000);
     assert.deepEqual([bar?.leftPct, bar?.widthPct], [0, 2]);
   });
 });
@@ -249,33 +282,56 @@ test('agentDurationMs prefers the reported duration, then runs to now', () => {
   assert.equal(agentDurationMs(agent({ index: 0, state: 'queued' }), 50), null);
 });
 
-test('formatElapsed', () => {
-  assert.equal(formatElapsed(192_000), '3m 12s');
-});
+describe('job times', () => {
+  const finished = (startedAt: number, endedAt: number) =>
+    ({ state: 'ended', startedAt, endedAt }) as const;
 
-describe('spawnRunView', () => {
-  test("a finished spawn reads finished even while its workflow's own status lags", () => {
-    // Antigravity's run_workflow: the spawn completed; the workflow state never got a final update.
-    const done = {
-      ...spawn('wf', 'workflow', 'completed'),
-      startedAt: 1_000,
-      endedAt: 9_000,
-      workflow: { ...workflow([]), tabs: ['script' as const], status: 'running' as const },
-    };
-    assert.deepEqual(spawnRunView(done, 60_000), {
-      status: 'completed',
-      running: false,
-      elapsedMs: 8_000,
+  test('add up the stretches a job worked, without the gaps between them', () => {
+    const revived = [finished(1_000, 61_000), { state: 'running', startedAt: 9_000_000 }] as const;
+    assert.deepEqual(jobElapsed(revived, 9_040_000), { ms: 100_000, atLeast: false });
+  });
+
+  test('are a minimum where a stretch was cut off or has no start, and absent when nothing is timed', () => {
+    const cutOff = { state: 'endUnknown', startedAt: 1_000, lastSeenAt: 61_000 } as const;
+    assert.deepEqual(jobElapsed([cutOff], 9_000_000), { ms: 60_000, atLeast: true });
+    const untimed = { state: 'endUnknown', startedAt: 1_000, lastSeenAt: null } as const;
+    assert.equal(jobElapsed([untimed], 9_000_000), null);
+    assert.deepEqual(jobElapsed([untimed, finished(5_000, 7_000)], 9_000_000), {
+      ms: 2_000,
+      atLeast: true,
+    });
+    assert.equal(jobElapsed([{ state: 'running', startedAt: null }], 9_000_000), null);
+  });
+
+  test('read as whole seconds, minutes or hours', () => {
+    const text = (ms: number, atLeast = false) => jobTimeText({ ms, atLeast });
+    assert.equal(text(400), '<1s');
+    assert.equal(text(59_900), '59s');
+    assert.equal(text(192_000), '3m 12s');
+    assert.equal(text(11_100_000), '3h 05m');
+    assert.equal(text(60_000, true), 'at least 1m 00s');
+  });
+
+  test('a clock behind the runtime never shows a negative time', () => {
+    assert.deepEqual(jobElapsed([{ state: 'running', startedAt: 5_000 }], 4_000), {
+      ms: 0,
+      atLeast: false,
     });
   });
+});
 
-  test('a running spawn runs to now; a finished one without an end has no elapsed time', () => {
-    assert.equal(
-      spawnRunView({ ...spawn('s', 'shell'), startedAt: 1_000 }, 4_000).elapsedMs,
-      3_000,
-    );
-    assert.equal(spawnRunView(spawn('s', 'shell', 'stopped'), 4_000).elapsedMs, null);
+test("spawnRunView reads the spawn's status and stretches", () => {
+  const done = {
+    ...spawn('wf', 'workflow', 'completed'),
+    stretches: [{ state: 'ended' as const, startedAt: 1_000, endedAt: 9_000 }],
+  };
+  assert.deepEqual(spawnRunView(done, 60_000), {
+    status: 'completed',
+    running: false,
+    elapsedMs: 8_000,
+    atLeast: false,
   });
+  assert.equal(spawnRunView(spawn('s', 'shell'), 4_000).elapsedMs, 4_000);
 });
 
 test('workflowTracksAgents: only a Ledger or Timeline reports agents', () => {
@@ -376,7 +432,7 @@ describe('a working swarm', () => {
     anchorToolUseId: null,
     status: 'live' as const,
     working: true,
-    startedAt: null,
+    span: { state: 'running' as const, startedAt: null },
     members: [
       {
         name: 'api',

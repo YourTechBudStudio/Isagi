@@ -480,10 +480,9 @@ function foldEvent(state: ChatState, session: ChatSession, event: LiveSdkEventWi
                 ...current,
                 // A spawn that already ended stays ended: a late progress frame that still says
                 // `running` must not flip a finished row back.
-                status:
-                  current.status !== 'running' && event.workflow.status === 'running'
-                    ? current.status
-                    : event.workflow.status,
+                ...(current.status !== 'running' && event.status === 'running'
+                  ? {}
+                  : { status: event.status, stretches: event.stretches }),
                 workflow: event.workflow,
               },
         ),

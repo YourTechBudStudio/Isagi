@@ -3,12 +3,21 @@
  * markers in `SYSTEM_MESSAGE` steps and upstream `ERROR_MESSAGE` text. The filesystem reads and the live watcher
  * built on these live in `brain-watch.ts`.
  */
+import {
+  beginWork,
+  cutOffWork,
+  endWork,
+  isWorking,
+  resumeWork,
+  type JobStretches,
+} from '../../drivers/sdk/index.js';
 import { isAgyConversationId } from '../paths.js';
-import { unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
+import { stepLastSeenAt, unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
 
 export const subagentKilledState = 'SUBAGENT_STATE_KILLED';
 export type AgySubagentNativeStatus = 'running' | 'completed' | 'stopped';
 const systemStopNoticePattern = /All your subagents and background tasks have been stopped\b/i;
+const forceCancelPattern = /force cancellation/i;
 export const highMessagePriority = 'MESSAGE_PRIORITY_HIGH';
 const lowMessagePriority = 'MESSAGE_PRIORITY_LOW';
 /** The tools whose call spawns a subagent; the child's first inbox message names the call. */
@@ -75,7 +84,7 @@ export function parseAgentMessage(raw: string): AgyAgentMessage | null {
     content,
     toolCall: typeof call.id === 'string' ? { id: call.id, name: stringOrNull(call.name) } : null,
     isSystemStopNotice,
-    isForceCancelNotice: isSystemStopNotice && /force cancellation/i.test(content),
+    isForceCancelNotice: isSystemStopNotice && forceCancelPattern.test(content),
   };
 }
 
@@ -184,6 +193,99 @@ export function subagentNativeStatus(input: {
   return 'running';
 }
 
+/** What one transcript step says about when its agent worked. */
+export interface AgyStepTime {
+  readonly at: number;
+  /** The step ended the agent's turn: a reply without calls, or an error. */
+  readonly terminal: boolean;
+}
+
+export const agyStepTimes = (steps: readonly AgyTranscriptStep[]): readonly AgyStepTime[] =>
+  steps.flatMap((step) => {
+    const at = stepLastSeenAt(step);
+    const terminal =
+      (step.type === 'PLANNER_RESPONSE' && step.status === 'DONE' && step.toolCalls.length === 0) ||
+      step.type === 'ERROR_MESSAGE';
+    return at === null ? [] : [{ at, terminal }];
+  });
+
+export const latestTerminalStepAt = (steps: readonly AgyStepTime[]): number | null =>
+  steps.reduce<number | null>(
+    (latest, step) => (step.terminal && step.at > (latest ?? -Infinity) ? step.at : latest),
+    null,
+  );
+
+/**
+ * When a subagent worked. Each parent dispatch puts it to work unless it still is; a reply or a turn's last step
+ * finishes that stretch, at the newest sign of work in it. A force cancellation is a real end. A restart notice is
+ * not: agy writes it when it comes back, so a stretch it cut off is only known to have lasted until its last step.
+ */
+export function subagentStretches(input: {
+  readonly status: AgySubagentNativeStatus;
+  readonly parentInbox: readonly AgyAgentMessage[];
+  readonly rootInbox?: readonly AgyAgentMessage[] | undefined;
+  readonly childInbox: readonly AgyAgentMessage[];
+  readonly parentConversationId: string;
+  readonly childConversationId: string;
+  readonly steps: readonly AgyStepTime[];
+}): JobStretches {
+  type Kind = 'dispatch' | 'step' | 'finish' | 'cancel' | 'restart';
+  const events: { readonly at: number; readonly kind: Kind }[] = [];
+  const add = (at: number | null, kind: Kind) => {
+    if (at !== null) events.push({ at, kind });
+  };
+  for (const message of input.childInbox) {
+    if (message.sender === input.parentConversationId) add(message.timestamp, 'dispatch');
+  }
+  const dispatched = events.length > 0;
+  for (const step of input.steps) add(step.at, step.terminal ? 'finish' : 'step');
+  for (const message of input.parentInbox) {
+    if (message.sender === input.childConversationId) add(message.timestamp, 'finish');
+  }
+  for (const message of [...input.parentInbox, ...(input.rootInbox ?? [])]) {
+    if (message.isSystemStopNotice) {
+      add(message.timestamp, message.isForceCancelNotice ? 'cancel' : 'restart');
+    }
+  }
+  // Stable, so at the same moment a dispatch comes first and a stop last, as `subagentNativeStatus` reads them.
+  events.sort((a, b) => a.at - b.at);
+
+  let stretches: JobStretches = [];
+  let lastSeenAt: number | null = null;
+  let finished = false;
+  const close = () => {
+    stretches = finished ? endWork(stretches, lastSeenAt) : cutOffWork(stretches, lastSeenAt);
+  };
+  const open = (at: number) => {
+    stretches = resumeWork(stretches, at);
+    lastSeenAt = null;
+    finished = false;
+  };
+  for (const { at, kind } of events) {
+    const working = isWorking(stretches);
+    if (kind === 'dispatch') {
+      if (working && !finished) continue;
+      close();
+      open(at);
+    } else if (kind === 'cancel' || kind === 'restart') {
+      if (kind === 'cancel' && working && !finished) stretches = endWork(stretches, at);
+      else close();
+    } else {
+      // Without a timed dispatch, the first step is the earliest sign of work.
+      if (!working && dispatched) continue;
+      if (!working) open(at);
+      lastSeenAt = at;
+      finished ||= kind === 'finish';
+    }
+  }
+  if (input.status === 'running') {
+    return isWorking(stretches) ? stretches : resumeWork(stretches, null);
+  }
+  if (stretches.length === 0) return cutOffWork(beginWork(null), null);
+  close();
+  return stretches;
+}
+
 /** A background command task whose mid-turn handoff agy wrote as a root `GENERIC` step. */
 export interface AgyStartedBackgroundTask {
   readonly taskId: string;
@@ -205,12 +307,16 @@ export interface AgyCompletedBackgroundTask {
   readonly taskId: string;
   readonly status: 'completed' | 'failed';
   readonly output: string;
+  /** When agy recorded the end, however much later the record was read. */
+  readonly finishedAt: number | null;
 }
 
 /** Snapshot of background command handoffs, completions, and highest step index from the root transcript. */
 export interface AgyBackgroundTaskRecords {
   readonly started: readonly AgyStartedBackgroundTask[];
   readonly completed: ReadonlyMap<string, AgyCompletedBackgroundTask>;
+  /** When each task a stop notice ended was cancelled; `null` when a restart cut it off at an unrecorded time. */
+  readonly stopped: ReadonlyMap<string, number | null>;
   readonly highestStepIndex: number;
 }
 
@@ -261,6 +367,12 @@ export function startedBackgroundTasks(
 }
 
 const taskFinishedHeader = /Task id "([^"]+)" finished with result:\s*([\s\S]*)$/;
+const messageTimestamp = /\[Message\] timestamp=(\S+)/;
+
+const messageBlockTime = (block: string): number | null => {
+  const at = Date.parse(messageTimestamp.exec(block)?.[1] ?? '');
+  return Number.isNaN(at) ? null : at;
+};
 const commandExitCodeLine = /^Command exited with code (\d+)\./m;
 
 /**
@@ -283,20 +395,35 @@ export function completedBackgroundTasks(
       const exitMatch = commandExitCodeLine.exec(body);
       const status: 'completed' | 'failed' =
         exitMatch !== null && Number(exitMatch[1]) !== 0 ? 'failed' : 'completed';
-      found.push({ taskId, status, output: body });
+      found.push({
+        taskId,
+        status,
+        output: body,
+        finishedAt: messageBlockTime(block) ?? step.createdAt,
+      });
     }
   }
   return found;
 }
 
-/** Whether any root `SYSTEM_MESSAGE` step carries agy's notice that all subagents and background tasks were stopped. */
-export function hasBackgroundTasksStoppedNotice(steps: readonly AgyTranscriptStep[]): boolean {
-  return steps.some(
-    (step) =>
-      step.type === 'SYSTEM_MESSAGE' &&
-      step.content !== null &&
-      systemStopNoticePattern.test(step.content),
-  );
+/**
+ * agy's notice that all subagents and background tasks were stopped, when a root step carries it. `cancelledAt` is
+ * when they ended, known only for a force cancellation: a restart is reported once agy is back, long after its
+ * process and the tasks with it were gone.
+ */
+export function backgroundTasksStoppedNotice(
+  step: AgyTranscriptStep,
+): { readonly cancelledAt: number | null } | null {
+  const content = step.type === 'SYSTEM_MESSAGE' ? (step.content ?? '') : '';
+  const block = content
+    .split(/(?=\[Message\]\s)/)
+    .find((candidate) => systemStopNoticePattern.test(candidate));
+  if (block === undefined) return null;
+  return {
+    cancelledAt: forceCancelPattern.test(block)
+      ? (messageBlockTime(block) ?? step.createdAt)
+      : null,
+  };
 }
 
 /** Extracts started/completed background command records and highest step index from one root transcript pass. */
@@ -307,6 +434,17 @@ export function backgroundTaskRecords(
   for (const task of completedBackgroundTasks(steps)) {
     completed.set(task.taskId, task);
   }
+  // Tasks handed over and not yet over, as of each step.
+  const open = new Set<string>();
+  const stopped = new Map<string, number | null>();
+  for (const step of steps) {
+    for (const task of startedBackgroundTasks([step])) open.add(task.taskId);
+    for (const task of completedBackgroundTasks([step])) open.delete(task.taskId);
+    const notice = backgroundTasksStoppedNotice(step);
+    if (notice === null) continue;
+    for (const taskId of open) stopped.set(taskId, notice.cancelledAt);
+    open.clear();
+  }
   const highestStepIndex = steps.reduce(
     (highest, step) => Math.max(highest, step.stepIndex ?? -1),
     -1,
@@ -314,6 +452,7 @@ export function backgroundTaskRecords(
   return {
     started: startedBackgroundTasks(steps),
     completed,
+    stopped,
     highestStepIndex,
   };
 }

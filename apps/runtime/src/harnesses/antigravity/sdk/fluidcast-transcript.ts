@@ -7,16 +7,26 @@
  * `turnEnd`.
  */
 import {
+  beginWork,
   classifyToolCall,
+  cutOffWork,
+  endWork,
   extractToolResultDetail,
   normalizeChecklistStepState,
   oneThinkingPerStretch,
   type ChecklistStep,
+  type JobStretches,
   type LiveSdkEntry,
   type SpawnRecord,
   type ToolCategory,
 } from '../../drivers/sdk/index.js';
-import { splitAgyModelEffort, unwrapAgyToolArgs, type AgyTranscriptStep } from '../transcript.js';
+import {
+  splitAgyModelEffort,
+  stepLastSeenAt,
+  toolCompletedAt,
+  unwrapAgyToolArgs,
+  type AgyTranscriptStep,
+} from '../transcript.js';
 import type { AcpSessionUpdate, AcpToolCallFields } from './acp-updates.js';
 import type {
   AgyBackgroundTaskRecords,
@@ -24,6 +34,7 @@ import type {
   AgySubagentNativeStatus,
 } from './brain-records.js';
 import type { AgySubagentWithSteps } from './brain-watch.js';
+import { replayCallTimes, type AgyCallTimes } from './call-times.js';
 import {
   alignAntigravityReplayWithSteps,
   renderAlignedAntigravityReplayWithAnchors,
@@ -235,7 +246,7 @@ const stringify = (value: unknown): string => {
 export const toolCallSpawn = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-  nowMs = Date.now(),
+  startedAt: number | null,
   parentSettings?: ParentModelSettings,
 ): SpawnRecord | null => {
   const name = toolName(call);
@@ -257,7 +268,7 @@ export const toolCallSpawn = (
         }
       : {}),
     parentToolUseId,
-    startedAt: nowMs,
+    startedAt,
   });
   return classified.spawn;
 };
@@ -265,7 +276,7 @@ export const toolCallSpawn = (
 export const toolCallEntry = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-  nowMs = Date.now(),
+  startedAt: number | null,
 ): LiveSdkEntry => {
   const name = toolName(call);
   const rawInput = recordOf(call.rawInput);
@@ -278,7 +289,7 @@ export const toolCallEntry = (
     inputText,
     kindHint: call.kind ?? null,
     parentToolUseId,
-    startedAt: nowMs,
+    startedAt,
   });
   return {
     _tag: 'toolCall',
@@ -289,7 +300,7 @@ export const toolCallEntry = (
     truncated: false,
     category: swarmFormat?.category ?? classified.category,
     summary: swarmFormat?.summary ?? classified.summary,
-    startedAt: nowMs,
+    ...(startedAt !== null ? { startedAt } : {}),
     ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
   };
 };
@@ -338,7 +349,7 @@ export const toolOutputText = (call: AcpToolCallFields): string => {
 export const toolResultEntry = (
   call: AcpToolCallFields,
   parentToolUseId: string | null,
-  nowMs = Date.now(),
+  finishedAt: number | null,
 ): LiveSdkEntry => {
   const text = toolOutputText(call);
   const code = callExitCode(call.rawOutput);
@@ -351,7 +362,7 @@ export const toolResultEntry = (
     rawInput: { ...rawInput },
     kindHint: call.kind ?? null,
     parentToolUseId,
-    startedAt: nowMs,
+    startedAt: null,
   });
   const diffItem = (call.content ?? []).find(
     (c) => isNonEmptyPlainObject(c) && recordOf(c)['type'] === 'diff',
@@ -374,7 +385,7 @@ export const toolResultEntry = (
     truncated: false,
     isError,
     detail,
-    finishedAt: nowMs,
+    ...(finishedAt !== null ? { finishedAt } : {}),
   };
 };
 
@@ -460,7 +471,6 @@ export function childStepsToEntries(
      */
     readonly swarmMember?: boolean | undefined;
   },
-  nowMs = Date.now(),
 ): readonly [ChildStepsState, readonly LiveSdkEntry[]] {
   const parentToolUseId = child.parentToolUseId;
   const waiting = [...state.waiting];
@@ -500,7 +510,7 @@ export function childStepsToEntries(
     }
     // A message can arrive long after the held turn's last step, before the one that says why.
     if (held.length > 0 && step.type === 'SYSTEM_MESSAGE') continue;
-    lastStepAt = step.createdAt ?? lastStepAt;
+    lastStepAt = stepLastSeenAt(step) ?? lastStepAt;
     switch (step.type) {
       case 'PLANNER_RESPONSE': {
         if (step.thinking) {
@@ -514,7 +524,7 @@ export function childStepsToEntries(
         if (step.content?.trim()) {
           entries.push({ _tag: 'text', parentToolUseId, text: step.content });
         }
-        const startedAt = step.createdAt ?? nowMs;
+        const startedAt = step.createdAt;
         step.toolCalls.forEach((call, index) => {
           const toolUseId = `${child.conversationId}:${step.stepIndex ?? 'x'}:${index}`;
           const rawInput = unwrapAgyToolArgs(call.args);
@@ -560,7 +570,7 @@ export function childStepsToEntries(
             truncated: false,
             category,
             summary,
-            startedAt,
+            ...(startedAt !== null ? { startedAt } : {}),
             ...(classified.spawn && child.swarmMember !== true
               ? { spawnId: classified.spawn.id }
               : {}),
@@ -592,6 +602,7 @@ export function childStepsToEntries(
           content,
           exitCode: null,
         });
+        const finishedAt = toolCompletedAt(step);
         const entry: LiveSdkEntry = {
           _tag: 'toolResult',
           parentToolUseId,
@@ -600,7 +611,7 @@ export function childStepsToEntries(
           truncated: false,
           isError,
           detail,
-          ...(step.createdAt !== null ? { finishedAt: step.createdAt } : {}),
+          ...(finishedAt !== null ? { finishedAt } : {}),
         };
         const taskId = wasCancelled ? null : backgroundTaskId(step);
         if (taskId === undefined) entries.push(entry);
@@ -673,9 +684,13 @@ export const isCommandCall = (call: AcpToolCallFields): boolean => {
   return !daemon;
 };
 
+/** Whether a call runs an agy workflow, which agy can hand to the background like a command. */
+export const isWorkflowCall = (call: AcpToolCallFields): boolean =>
+  toolName(call) === 'run_workflow';
+
 /**
- * Whether a `brain/` background task's `Task Description:` matches an ACP command call's
- * `CommandLine`, `toolSummary`, or `title`.
+ * Whether a `brain/` background task's `Task Description:` matches an ACP call's `CommandLine`,
+ * `toolSummary`, `Description` (a workflow's), or `title`.
  */
 export const commandMatchesTaskDescription = (
   call: AcpToolCallFields,
@@ -688,6 +703,7 @@ export const commandMatchesTaskDescription = (
   const candidates = [
     typeof rawInput.CommandLine === 'string' ? rawInput.CommandLine.trim() : '',
     typeof rawInput.toolSummary === 'string' ? rawInput.toolSummary.trim() : '',
+    typeof rawInput.Description === 'string' ? rawInput.Description.trim() : '',
     typeof call.title === 'string' ? call.title.trim() : '',
   ];
   return candidates.some((candidate) => candidate !== '' && candidate === needle);
@@ -715,23 +731,22 @@ export const matchBackgroundTaskCall = (
 };
 
 /**
- * Builds a `kind: 'shell'` spawn record for a non-daemon command that agy carried into
- * the background (either mid-turn after `WaitMsBeforeAsync` or after `PromptAnswered`), so the
- * Chat UI can show it in the Overview, promote its transcript row to a clickable `SpawnRow`, and
- * open its details/output in the right sidebar.
+ * Builds the spawn record of a non-daemon command or a workflow that agy carried into the background
+ * (either mid-turn after `WaitMsBeforeAsync` or after `PromptAnswered`), so the Chat UI can show it in
+ * the Overview, promote its transcript row to a clickable `SpawnRow`, and open its details/output in
+ * the right sidebar.
  */
-export const backgroundCommandSpawn = (
+export const backgroundCallSpawn = (
   call: AcpToolCallFields,
   status: SpawnRecord['status'],
-  options?: {
-    readonly startedAt?: number;
-    readonly nowMs?: number;
-    readonly outputTail?: string;
-  },
+  stretches: JobStretches,
+  outputTail?: string,
 ): SpawnRecord | null => {
+  if (isWorkflowCall(call)) {
+    const spawn = toolCallSpawn(call, null, null);
+    return spawn && { ...spawn, status, stretches };
+  }
   if (!isCommandCall(call)) return null;
-  const nowMs = options?.nowMs ?? Date.now();
-  const startedAt = options?.startedAt ?? nowMs;
   const rawInput = recordOf(call.rawInput);
   const rawCommand =
     typeof rawInput.CommandLine === 'string' && rawInput.CommandLine.trim() !== ''
@@ -750,32 +765,28 @@ export const backgroundCommandSpawn = (
     status,
     parentToolUseId: null,
     toolUseId: call.toolCallId,
-    startedAt,
-    endedAt: status === 'running' ? null : nowMs,
+    stretches,
     canReply: false,
     canStop: false,
-    outputTail: options?.outputTail ?? toolOutputText(call),
+    outputTail: outputTail ?? toolOutputText(call),
     ...(rawCommand !== null ? { command: rawCommand } : {}),
   };
 };
 
-/** Builds the settled spawn record for a finished or interrupted main-agent call, updating workflow status too. */
+/** Builds the settled spawn record for a finished or interrupted main-agent call. */
 export const settledSpawn = (
   call: AcpToolCallFields,
   status: Exclude<SpawnRecord['status'], 'running'>,
-  nowMs = Date.now(),
+  stretches: JobStretches,
   parentSettings?: ParentModelSettings,
 ): SpawnRecord | null => {
-  const spawn = toolCallSpawn(call, null, nowMs, parentSettings);
+  const spawn = toolCallSpawn(call, null, null, parentSettings);
   if (spawn === null) return null;
   return {
     ...spawn,
     status,
-    endedAt: nowMs,
+    stretches,
     ...(spawn.kind === 'shell' ? { outputTail: toolOutputText(call) } : {}),
-    ...(spawn.workflow !== undefined
-      ? { workflow: { ...spawn.workflow, status, endedAt: nowMs } }
-      : {}),
   };
 };
 
@@ -793,6 +804,19 @@ function mergedToolCalls(updates: readonly AcpSessionUpdate[]): Map<string, AcpT
   return calls;
 }
 
+/** The times agy's root transcript records for the replayed calls, by ACP call ID. */
+const callTimesOf = (
+  updates: readonly AcpSessionUpdate[],
+  rootSteps: readonly AgyTranscriptStep[] | undefined,
+): ReadonlyMap<string, AgyCallTimes> =>
+  replayCallTimes(
+    [...mergedToolCalls(updates).values()].map((call) => ({
+      id: call.toolCallId,
+      name: toolName(call),
+    })),
+    rootSteps ?? [],
+  );
+
 export interface ReplayTurnAnchor {
   readonly promptId: string;
   readonly lastAgentMessageId: string | null;
@@ -802,7 +826,10 @@ export interface ReplayTurnAnchor {
  * Single-pass replay projection producing both the main agent's stored entries and per-turn
  * rewind anchors (`agy-replay-<n>` + last agent `messageId`) under one grouping rule.
  */
-function replayEntriesWithAnchors(updates: readonly AcpSessionUpdate[]): {
+function replayEntriesWithAnchors(
+  updates: readonly AcpSessionUpdate[],
+  times: ReadonlyMap<string, AgyCallTimes>,
+): {
   readonly entries: LiveSdkEntry[];
   readonly anchors: readonly ReplayTurnAnchor[];
 } {
@@ -884,11 +911,11 @@ function replayEntriesWithAnchors(updates: readonly AcpSessionUpdate[]): {
         }
         if (!shown.has(id)) {
           shown.add(id);
-          entries.push(toolCallEntry(call, null));
+          entries.push(toolCallEntry(call, null, times.get(id)?.startedAt ?? null));
         }
         if (isTerminalStatus(update.toolCall.status) && !answered.has(id)) {
           answered.add(id);
-          entries.push(toolResultEntry(call, null));
+          entries.push(toolResultEntry(call, null, times.get(id)?.endedAt ?? null));
         }
         break;
       }
@@ -907,13 +934,17 @@ function alignedMainReplay(
   readonly entries: LiveSdkEntry[];
   readonly anchors: readonly ReplayTurnAnchor[];
 } {
+  const times = callTimesOf(updates, rootSteps);
   if (rootSteps && rootSteps.length > 0) {
     const alignment = alignAntigravityReplayWithSteps(updates, rootSteps);
     if (alignment.status === 'aligned') {
-      return renderAlignedAntigravityReplayWithAnchors(alignment.segments, replayEntries);
+      return renderAlignedAntigravityReplayWithAnchors(
+        alignment.segments,
+        (batch) => replayEntriesWithAnchors(batch, times).entries,
+      );
     }
   }
-  return replayEntriesWithAnchors(updates);
+  return replayEntriesWithAnchors(updates, times);
 }
 
 /**
@@ -927,17 +958,14 @@ export function extractReplayTurnAnchors(
   return alignedMainReplay(updates, rootSteps).anchors;
 }
 
-/** The main agent's stored transcript, as `session/load` replays it, before subagents are nested into it. */
-function replayEntries(updates: readonly AcpSessionUpdate[]): LiveSdkEntry[] {
-  return replayEntriesWithAnchors(updates).entries;
-}
-
 export interface ReplaySpawnsOptions {
   readonly rootSessionId?: string | undefined;
   readonly subagents?: readonly AgySubagentWithSteps[] | undefined;
   readonly dormantSubagents?: ReadonlyMap<string, number> | undefined;
   readonly parentSettings?: ParentModelSettings | undefined;
   readonly backgroundTasks?: AgyBackgroundTaskRecords | undefined;
+  /** The root transcript, which alone records when the replayed calls ran. */
+  readonly rootSteps?: readonly AgyTranscriptStep[] | undefined;
 }
 
 /**
@@ -953,6 +981,25 @@ export function subagentSpawnStatus(
   return status;
 }
 
+/** A replayed subagent's stretches: `brain/`'s own where it has the subagent, else only what the call says. */
+const replayedSubagentStretches = (
+  begun: JobStretches,
+  status: SpawnRecord['status'],
+  sub: AgySubagentWithSteps | undefined,
+  callEndedAt: number | null,
+): JobStretches => {
+  if (status === 'failed') return endWork(begun, callEndedAt);
+  if (sub === undefined) return status === 'running' ? begun : cutOffWork(begun, null);
+  // Left unfinished by a process that is gone: it was at work at least until its last step.
+  return status === 'running' ? sub.stretches : cutOffWork(sub.stretches, latestStepAt(sub.steps));
+};
+
+const latestStepAt = (steps: readonly AgyTranscriptStep[]): number | null =>
+  steps.reduce<number | null>((latest, step) => {
+    const at = stepLastSeenAt(step);
+    return at === null || (latest !== null && latest >= at) ? latest : at;
+  }, null);
+
 /**
  * The spawns a stored session's main-agent calls started (a `run_workflow` run, a subagent), as the
  * live turn records them: subagent spawns reflect authoritative `brain/` state (`running`,
@@ -961,10 +1008,10 @@ export function subagentSpawnStatus(
  */
 export function replayToSpawns(
   updates: readonly AcpSessionUpdate[],
-  nowMs = Date.now(),
   options?: ReplaySpawnsOptions,
 ): readonly SpawnRecord[] {
   const calls = mergedToolCalls(updates);
+  const times = callTimesOf(updates, options?.rootSteps);
   const subagentByCallId = new Map<string, AgySubagentWithSteps>();
   for (const sub of options?.subagents ?? []) {
     if (
@@ -977,6 +1024,7 @@ export function replayToSpawns(
   const commandCalls = [...calls.values()].filter(
     (call) => !isStepsCall(call) && isCommandCall(call),
   );
+  const workflowCalls = [...calls.values()].filter(isWorkflowCall);
   const startedByCallId = new Map<string, AgyStartedBackgroundTask>();
   const unmatchedTasks: AgyStartedBackgroundTask[] = [];
   for (const task of options?.backgroundTasks?.started ?? []) {
@@ -990,6 +1038,15 @@ export function replayToSpawns(
       (task.description === null || commandMatchesTaskDescription(indexed, task.description))
     ) {
       startedByCallId.set(indexed.toolCallId, task);
+      continue;
+    }
+    const workflow = workflowCalls.find(
+      (call) =>
+        !startedByCallId.has(call.toolCallId) &&
+        commandMatchesTaskDescription(call, task.description),
+    );
+    if (task.commandIndex === null && workflow !== undefined) {
+      startedByCallId.set(workflow.toolCallId, task);
     } else {
       unmatchedTasks.push(task);
     }
@@ -1017,6 +1074,7 @@ export function replayToSpawns(
   }
   return [...calls.values()].flatMap((call): SpawnRecord[] => {
     if (isStepsCall(call)) return [];
+    const ran = times.get(call.toolCallId);
     if (isSubagentSpawnCall(call)) {
       const sub = subagentByCallId.get(call.toolCallId);
       const status: SpawnRecord['status'] =
@@ -1033,7 +1091,7 @@ export function replayToSpawns(
               : call.status === 'completed'
                 ? 'completed'
                 : 'stopped';
-      const base = toolCallSpawn(call, null, nowMs, options?.parentSettings);
+      const base = toolCallSpawn(call, null, ran?.startedAt ?? null, options?.parentSettings);
       if (base === null) return [];
       const resolved = resolveSubagentModelEffort({
         transcriptModel: sub ? latestTranscriptModel(sub.steps) : null,
@@ -1044,7 +1102,7 @@ export function replayToSpawns(
         {
           ...base,
           status,
-          endedAt: status === 'running' ? null : nowMs,
+          stretches: replayedSubagentStretches(base.stretches, status, sub, ran?.endedAt ?? null),
           ...(base.title === 'Sub-agent' && sub?.role ? { title: sub.role } : {}),
           ...(base.subtitle === null && sub?.typeName ? { subtitle: sub.typeName } : {}),
           ...(resolved.model !== null ? { model: resolved.model } : {}),
@@ -1064,17 +1122,22 @@ export function replayToSpawns(
       const callOutput = toolOutputText(call);
       const outputTail =
         completed?.output ?? (callOutput !== '' ? callOutput : startedTask.outputTail);
-      const bgSpawn = backgroundCommandSpawn(call, status, {
-        startedAt: startedTask.createdAt ?? nowMs,
-        nowMs,
+      const begun = beginWork(startedTask.createdAt ?? ran?.startedAt ?? null);
+      const cancelledAt =
+        status === 'stopped' ? options?.backgroundTasks?.stopped.get(startedTask.taskId) : null;
+      const bgSpawn = backgroundCallSpawn(
+        call,
+        status,
+        endWork(begun, completed?.finishedAt ?? ran?.endedAt ?? cancelledAt ?? null),
         outputTail,
-      });
+      );
       return bgSpawn === null ? [] : [bgSpawn];
     }
     const status = isTerminalStatus(call.status) ? commandOutcome(call) : 'stopped';
+    const stretches = endWork(beginWork(ran?.startedAt ?? null), ran?.endedAt ?? null);
     const spawn =
-      settledSpawn(call, status, nowMs) ??
-      (status === 'stopped' ? backgroundCommandSpawn(call, 'stopped', { nowMs }) : null);
+      settledSpawn(call, status, stretches) ??
+      (status === 'stopped' ? backgroundCallSpawn(call, 'stopped', stretches) : null);
     return spawn === null ? [] : [spawn];
   });
 }

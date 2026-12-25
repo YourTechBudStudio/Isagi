@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { Effect, Stream } from 'effect';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
-import type { SwarmMessage } from '../../drivers/sdk/index.js';
+import type { JobStretches, SwarmMessage } from '../../drivers/sdk/index.js';
 import { HarnessSourceUnreadable, jsonlTail, type JsonlTail } from '../../jsonl-tailer.js';
 import { agyBrainPaths, agyTranscriptPaths, isAgyConversationId } from '../paths.js';
 import {
@@ -38,20 +38,24 @@ import {
   type AgyBackgroundTaskRecords,
   type AgyCompletedBackgroundTask,
   type AgyStartedBackgroundTask,
+  type AgyStepTime,
   type AgySubagentNativeStatus,
   type AgySubagentRecord,
   type AgyUpstreamError,
+  agyStepTimes,
   backgroundTaskRecords,
+  backgroundTasksStoppedNotice,
   completedBackgroundTasks,
   endsOnPendingWake,
-  hasBackgroundTasksStoppedNotice,
   highMessagePriority,
+  latestTerminalStepAt,
   parseAgentMessage,
   parseReadMarkers,
   parseSubagentRecord,
   spawningToolCallId,
   startedBackgroundTasks,
   subagentNativeStatus,
+  subagentStretches,
   unrecoveredUpstreamError,
 } from './brain-records.js';
 import {
@@ -80,6 +84,8 @@ export interface AgySubagent extends AgySubagentRecord {
   readonly parentToolCallId: string | null;
   /** Native lifecycle status derived from `state`, parent/child inboxes, and system stop notices. */
   readonly status: AgySubagentNativeStatus;
+  /** When it worked, from its transcript, the inboxes and system stop notices. */
+  readonly stretches: JobStretches;
 }
 
 export interface AgySubagentWithSteps extends AgySubagent {
@@ -94,18 +100,6 @@ export interface AgySwarmMemberWithSteps {
 export interface AgySwarmReadResult {
   readonly observation: AgySwarmObservation;
   readonly membersWithSteps: readonly AgySwarmMemberWithSteps[];
-}
-
-function latestTerminalStepTimestamp(steps: readonly AgyTranscriptStep[]): number | null {
-  let latest: number | null = null;
-  for (const step of steps) {
-    const isTerminal =
-      (step.type === 'PLANNER_RESPONSE' && step.status === 'DONE' && step.toolCalls.length === 0) ||
-      step.type === 'ERROR_MESSAGE';
-    if (!isTerminal || step.createdAt === null) continue;
-    if (latest === null || step.createdAt > latest) latest = step.createdAt;
-  }
-  return latest;
 }
 
 /** Subagents read past this many are ignored: a guard against a runaway tree, not an expected limit. */
@@ -281,7 +275,7 @@ function makeBrainReader(root: string, options: BrainReadOptions) {
 
   /** Every subagent under the root, breadth first; swarm members and their descendants are excluded. */
   const subagents = (
-    latestTerminalStepByChild?: ReadonlyMap<string, number>,
+    stepTimesOf: (conversationId: string) => Effect.Effect<readonly AgyStepTime[]>,
     excludedConversationIds?: ReadonlySet<string>,
   ) =>
     Effect.gen(function* () {
@@ -308,47 +302,25 @@ function makeBrainReader(root: string, options: BrainReadOptions) {
           }
           seen.add(record.conversationId);
           const childInbox = yield* inbox(record.conversationId);
-          let latestChildTerminalStepAt =
-            latestTerminalStepByChild?.get(record.conversationId) ?? null;
-          let status = subagentNativeStatus({
-            state: record.state,
+          const steps = yield* stepTimesOf(record.conversationId);
+          const evidence = {
             parentInbox,
             rootInbox: parent === root ? undefined : rootInbox,
             childInbox,
             parentConversationId: parent,
             childConversationId: record.conversationId,
-            latestChildTerminalStepAt,
+          };
+          const status = subagentNativeStatus({
+            ...evidence,
+            state: record.state,
+            latestChildTerminalStepAt: latestTerminalStepAt(steps),
           });
-          // When caller did not supply transcript terminal timestamps (e.g. `readAntigravitySubagentStates`
-          // during grace checks) and a child previously replied before a follow-up dispatch, check its
-          // transcript so a finished ordinary subagent is never re-added as running.
-          if (
-            status === 'running' &&
-            latestTerminalStepByChild === undefined &&
-            parentInbox.some((message) => message.sender === record.conversationId)
-          ) {
-            const childSteps = yield* readAgyTranscript({
-              conversation: record.conversationId,
-              home: options.home,
-            });
-            latestChildTerminalStepAt = latestTerminalStepTimestamp(childSteps);
-            if (latestChildTerminalStepAt !== null) {
-              status = subagentNativeStatus({
-                state: record.state,
-                parentInbox,
-                rootInbox: parent === root ? undefined : rootInbox,
-                childInbox,
-                parentConversationId: parent,
-                childConversationId: record.conversationId,
-                latestChildTerminalStepAt,
-              });
-            }
-          }
           found.push({
             ...record,
             parentConversationId: parent,
             parentToolCallId: spawningToolCallId(childInbox, parent),
             status,
+            stretches: subagentStretches({ ...evidence, status, steps }),
           });
           parents.push(record.conversationId);
         }
@@ -377,24 +349,31 @@ export function readAntigravitySubagents(
   options: BrainReadOptions = {},
 ): Effect.Effect<readonly AgySubagentWithSteps[]> {
   return Effect.gen(function* () {
-    const subagents = yield* readAntigravitySubagentStates(rootSessionId, options);
-    return yield* Effect.forEach(subagents, (subagent) =>
-      readAgyTranscript({ conversation: subagent.conversationId, home: options.home }).pipe(
-        Effect.map((steps) => ({ ...subagent, steps })),
+    const stepsById = new Map<string, readonly AgyTranscriptStep[]>();
+    const subagents = yield* makeBrainReader(rootSessionId, options).subagents((conversation) =>
+      readAgyTranscript({ conversation, home: options.home }).pipe(
+        Effect.tap((steps) => Effect.sync(() => stepsById.set(conversation, steps))),
+        Effect.map(agyStepTimes),
       ),
     );
+    return subagents.map((subagent) => ({
+      ...subagent,
+      steps: stepsById.get(subagent.conversationId) ?? [],
+    }));
   });
 }
 
 /**
- * Every subagent under `rootSessionId` with its link and whether it finished, without its transcript: a cheap read of
- * the records and inboxes, for a caller that must know the current state before the watcher's next poll.
+ * Every subagent under `rootSessionId` with its link and whether it finished, for a caller that must know the current
+ * state before the watcher's next poll.
  */
 export function readAntigravitySubagentStates(
   rootSessionId: string,
   options: BrainReadOptions = {},
 ): Effect.Effect<readonly AgySubagent[]> {
-  return makeBrainReader(rootSessionId, options).subagents();
+  return makeBrainReader(rootSessionId, options).subagents((conversation) =>
+    readAgyTranscript({ conversation, home: options.home }).pipe(Effect.map(agyStepTimes)),
+  );
 }
 
 /**
@@ -506,7 +485,12 @@ export function readBackgroundTaskRecords(
   options: BrainReadOptions = {},
 ): Effect.Effect<AgyBackgroundTaskRecords> {
   if (!isAgyConversationId(rootSessionId)) {
-    return Effect.succeed({ started: [], completed: new Map(), highestStepIndex: -1 });
+    return Effect.succeed({
+      started: [],
+      completed: new Map(),
+      stopped: new Map(),
+      highestStepIndex: -1,
+    });
   }
   return readAgyTranscript({ conversation: rootSessionId, ...options }).pipe(
     Effect.map((steps) => backgroundTaskRecords(steps)),
@@ -558,6 +542,8 @@ export type AgyBrainEvent =
   /** A root `SYSTEM_MESSAGE` notice reported that all subagents and background tasks were stopped. */
   | {
       readonly _tag: 'BackgroundTasksStopped';
+      /** When they ended; `null` when a restart cut them off at an unrecorded time. */
+      readonly cancelledAt: number | null;
     }
   /** The swarm's metadata, status, members or coordinator state changed (emitted before member steps). */
   | {
@@ -652,7 +638,10 @@ export function watchAntigravityBrain(
     let lastSignature: string | null = null;
     const cursors = new Map(options.resumeAfter ?? []);
     let rootCursor = options.rootResumeAfter;
-    const latestTerminalStepByChild = new Map<string, number>();
+    const stepTimesByChild = new Map<string, readonly AgyStepTime[]>();
+    let stepsRead = 0;
+    const stepTimesOf = (conversationId: string) =>
+      Effect.sync(() => stepTimesByChild.get(conversationId) ?? []);
 
     // Swarm state shared in this single poll loop
     const swarmTails = new Map<string, { path: string; tail: JsonlTail }>();
@@ -707,22 +696,6 @@ export function watchAntigravityBrain(
         return { steps: all as readonly AgyTranscriptStep[], added: parsed, rebased: read.rebased };
       });
 
-    const recordTerminalSteps = (conversationId: string, steps: readonly AgyTranscriptStep[]) => {
-      for (const step of steps) {
-        const isTerminal =
-          (step.type === 'PLANNER_RESPONSE' &&
-            step.status === 'DONE' &&
-            step.toolCalls.length === 0) ||
-          step.type === 'ERROR_MESSAGE';
-        if (!isTerminal || step.createdAt === null) continue;
-        const ts = step.createdAt;
-        const prev = latestTerminalStepByChild.get(conversationId);
-        if (prev === undefined || ts > prev) {
-          latestTerminalStepByChild.set(conversationId, ts);
-        }
-      }
-    };
-
     const tailSteps = (subagent: AgySubagent) =>
       Effect.gen(function* () {
         let tail = tails.get(subagent.conversationId);
@@ -733,14 +706,20 @@ export function watchAntigravityBrain(
         const read = yield* tail.read.pipe(reader.degrade({ lines: [], rebased: false, size: 0 }));
         if (read.rebased) {
           cursors.delete(subagent.conversationId);
-          latestTerminalStepByChild.delete(subagent.conversationId);
+          stepTimesByChild.delete(subagent.conversationId);
         }
         const after = cursors.get(subagent.conversationId);
         const allSteps = read.lines.flatMap((line) => {
           const step = parseAgyTranscriptLine(line.text);
           return step === null ? [] : [step];
         });
-        recordTerminalSteps(subagent.conversationId, allSteps);
+        stepsRead += allSteps.length + (read.rebased ? 1 : 0);
+        if (allSteps.length > 0) {
+          stepTimesByChild.set(subagent.conversationId, [
+            ...(stepTimesByChild.get(subagent.conversationId) ?? []),
+            ...agyStepTimes(allSteps),
+          ]);
+        }
         const steps = allSteps.filter(
           (step) => after === undefined || step.stepIndex === null || step.stepIndex > after,
         );
@@ -863,12 +842,14 @@ export function watchAntigravityBrain(
       }
 
       // 2. Poll ordinary subagents (excluding swarm members and their descendants).
-      const subagents = yield* reader.subagents(latestTerminalStepByChild, excludedForSubagents);
+      const subagents = yield* reader.subagents(stepTimesOf, excludedForSubagents);
       const stepEvents: AgyBrainEvent[] = [];
+      const stepsReadBefore = stepsRead;
       for (const subagent of subagents) stepEvents.push(...(yield* tailSteps(subagent)));
+      // Read steps change status and times even when the caller already holds them and no event is emitted.
       const refreshed =
-        stepEvents.length > 0
-          ? yield* reader.subagents(latestTerminalStepByChild, excludedForSubagents)
+        stepsRead > stepsReadBefore
+          ? yield* reader.subagents(stepTimesOf, excludedForSubagents)
           : subagents;
       const signature = JSON.stringify(refreshed);
       if (signature !== lastSignature) {
@@ -908,9 +889,8 @@ export function watchAntigravityBrain(
             if (completed.length > 0) {
               events.push({ _tag: 'BackgroundTasksCompleted', tasks: completed });
             }
-            if (hasBackgroundTasksStoppedNotice([step])) {
-              events.push({ _tag: 'BackgroundTasksStopped' });
-            }
+            const stopped = backgroundTasksStoppedNotice(step);
+            if (stopped !== null) events.push({ _tag: 'BackgroundTasksStopped', ...stopped });
           }
         }
       }

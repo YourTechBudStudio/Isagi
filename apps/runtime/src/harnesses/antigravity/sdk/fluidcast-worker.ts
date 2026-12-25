@@ -359,12 +359,13 @@ export const antigravityWorkerSource = (
             cwd,
             entries,
             replayAnchors: extractReplayTurnAnchors(loaded.replay, rootSteps),
-            spawns: replayToSpawns(loaded.replay, Date.now(), {
+            spawns: replayToSpawns(loaded.replay, {
               rootSessionId: options.sessionId!,
               subagents,
               dormantSubagents: dormant,
               parentSettings: attachParentSettings,
               backgroundTasks,
+              rootSteps,
             }),
             subagentCursor,
             rootStepCursor:

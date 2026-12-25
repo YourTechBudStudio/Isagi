@@ -1631,7 +1631,12 @@ export const makeLiveSdkSession = (
                   const existing = state.spawns[idx]!;
                   state.spawns = [
                     ...state.spawns.slice(0, idx),
-                    { ...existing, status: event.workflow.status, workflow: event.workflow },
+                    {
+                      ...existing,
+                      status: event.status,
+                      stretches: event.stretches,
+                      workflow: event.workflow,
+                    },
                     ...state.spawns.slice(idx + 1),
                   ];
                 }
