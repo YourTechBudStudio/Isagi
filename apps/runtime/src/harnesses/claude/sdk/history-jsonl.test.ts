@@ -767,4 +767,49 @@ describe('Claude compaction history, JSONL stitching, and rewind separation', ()
       assert.equal(postCut.resumeSessionAt, '0190cc0f-reply');
     }
   });
+
+  test('treats turnOrigin SDK prompts without promptSource as real prompts rather than local commands or bash', () => {
+    const raw = jsonl([
+      {
+        type: 'user',
+        uuid: 'caveat',
+        parentUuid: null,
+        isMeta: true,
+        message: { role: 'user', content: '<local-command-caveat>local</local-command-caveat>' },
+      },
+      {
+        type: 'user',
+        uuid: 'sdk-prompt',
+        parentUuid: 'caveat',
+        rowSource: 'local',
+        turnOrigin: 'sdk',
+        message: { role: 'user', content: '<bash-input>pasted by user</bash-input>' },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a1',
+        parentUuid: 'sdk-prompt',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Understood.' }] },
+      },
+    ]);
+    const sdkMessages = [
+      sdkMsg({
+        type: 'user',
+        uuid: 'sdk-prompt',
+        parent_tool_use_id: null,
+        message: { role: 'user', content: '<bash-input>pasted by user</bash-input>' },
+      }),
+      sdkMsg({
+        type: 'assistant',
+        uuid: 'a1',
+        parent_tool_use_id: null,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Understood.' }] },
+      }),
+    ];
+
+    const stitched = stitchClaudeSessionJsonl(raw, sdkMessages);
+    assert.equal(stitched.ok, true);
+    if (!stitched.ok) return;
+    assert.equal(stitched.rowKinds.get('sdk-prompt'), undefined);
+  });
 });

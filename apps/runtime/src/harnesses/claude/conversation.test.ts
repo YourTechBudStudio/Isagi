@@ -12,6 +12,8 @@ import {
   nativeClaudeTranscriptPath,
   parseClaudeTranscript,
   readClaudeLatestConversation,
+  readClaudeTranscriptLeafUuid,
+  readClaudeTurnReply,
 } from './conversation.js';
 
 test('Claude transcript parser skips tool-result user carriers and merges assistant text per turn', () => {
@@ -805,6 +807,449 @@ test('Claude conversation reads raw Stop transcript_path records', async () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Claude transcript readers follow parallel tool_use sibling branches past stale last-prompt and read SDK turnOrigin prompts', async () => {
+  const sessionId = 'a49b60d1-f8bf-448e-aa88-6651c251a5bb';
+  const cwd = '/repo/worktree-7';
+  const promptText =
+    '<command-message>perform-code-review</command-message>\n<command-name>/perform-code-review</command-name>\n<command-args>Review the changes.</command-args>';
+  const reviewText = '## Standards Applied\n\n- Goal Alignment: 1 Nit';
+  const raw = [
+    entry({
+      type: 'user',
+      uuid: 'u-prompt',
+      parentUuid: null,
+      isSidechain: false,
+      sessionId,
+      timestamp: '2026-12-25T22:11:53.571Z',
+      rowSource: 'local',
+      turnOrigin: 'sdk',
+      message: { role: 'user', content: promptText },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'u-meta',
+      parentUuid: 'u-prompt',
+      isSidechain: false,
+      isMeta: true,
+      turnCompanion: true,
+      rowSource: 'local',
+      sessionId,
+      timestamp: '2026-12-25T22:11:53.572Z',
+      message: { role: 'user', content: [{ type: 'text', text: 'Skill expansion' }] },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a-tool-1',
+      parentUuid: 'u-meta',
+      isSidechain: false,
+      sessionId,
+      timestamp: '2026-12-25T22:14:01.000Z',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-1', name: 'Bash' }] },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a-tool-2',
+      parentUuid: 'a-tool-1',
+      isSidechain: false,
+      sessionId,
+      timestamp: '2026-12-25T22:14:01.001Z',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-2', name: 'Bash' }] },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a-tool-3',
+      parentUuid: 'a-tool-2',
+      isSidechain: false,
+      sessionId,
+      timestamp: '2026-12-25T22:14:01.002Z',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-3', name: 'Bash' }] },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'u-res-1',
+      parentUuid: 'a-tool-1',
+      isSidechain: false,
+      sessionId,
+      timestamp: '2026-12-25T22:14:05.000Z',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: 'ok1' }],
+      },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'u-res-2',
+      parentUuid: 'a-tool-2',
+      isSidechain: false,
+      sessionId,
+      timestamp: '2026-12-25T22:14:06.000Z',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu-2', content: 'ok2' }],
+      },
+    }),
+    entry({
+      type: 'last-prompt',
+      leafUuid: 'u-res-2',
+      sessionId,
+    }),
+    entry({
+      type: 'user',
+      uuid: 'u-res-3',
+      parentUuid: 'a-tool-3',
+      isSidechain: false,
+      sessionId,
+      timestamp: '2026-12-25T22:14:07.000Z',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu-3', content: 'ok3' }],
+      },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a-review',
+      parentUuid: 'u-res-3',
+      isSidechain: false,
+      sessionId,
+      timestamp: '2026-12-25T22:15:18.570Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: reviewText }] },
+    }),
+  ].join('\n');
+
+  assert.deepEqual(parseClaudeTranscript(raw), [
+    { role: 'user', parts: [{ type: 'text', text: promptText }] },
+    { role: 'assistant', parts: [{ type: 'text', text: reviewText }] },
+  ]);
+
+  const root = mkdtempSync(join(tmpdir(), 'isagi-claude-parallel-'));
+  try {
+    const claudeDirectory = join(root, '.claude');
+    const transcriptPath = nativeClaudeTranscriptPath({
+      claudeDirectory,
+      cwd,
+      harnessSessionId: sessionId,
+    });
+    mkdirSync(dirname(transcriptPath), { recursive: true });
+    writeFileSync(transcriptPath, raw, 'utf8');
+
+    const latest = await Effect.runPromise(
+      readClaudeLatestConversation({
+        agentSessionId: 1773,
+        cwd,
+        conversation: sessionId,
+        records: [],
+        claudeDirectory,
+      }),
+    );
+    assert.deepEqual(latest, [
+      { role: 'user', parts: [{ type: 'text', text: promptText }] },
+      { role: 'assistant', parts: [{ type: 'text', text: reviewText }] },
+    ]);
+
+    const reply = await Effect.runPromise(
+      readClaudeTurnReply({
+        agentSessionId: 1773,
+        cwd,
+        conversation: sessionId,
+        records: [],
+        window: {
+          lo: '2026-12-25T22:11:50.000Z',
+          hi: '2026-12-25T22:15:30.000Z',
+          loInclusive: true,
+          hiInclusive: true,
+        },
+        endedAt: '2026-12-25T22:15:20.000Z',
+        claudeDirectory,
+      }),
+    );
+    assert.deepEqual(reply, [{ role: 'assistant', parts: [{ type: 'text', text: reviewText }] }]);
+
+    const leafUuid = await Effect.runPromise(
+      readClaudeTranscriptLeafUuid({
+        agentSessionId: 1773,
+        cwd,
+        harnessSessionId: sessionId,
+        claudeDirectory,
+      }),
+    );
+    assert.equal(leafUuid, 'a-review');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Claude transcript parser follows logicalParentUuid across compaction boundaries', () => {
+  const raw = [
+    entry({
+      type: 'user',
+      uuid: 'u1',
+      parentUuid: null,
+      turnOrigin: 'sdk',
+      message: { role: 'user', content: 'before compact' },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a1',
+      parentUuid: 'u1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'first reply' }] },
+    }),
+    entry({
+      type: 'system',
+      subtype: 'compact_boundary',
+      uuid: 'cb1',
+      parentUuid: null,
+      logicalParentUuid: 'a1',
+    }),
+    entry({
+      type: 'user',
+      uuid: 'u2',
+      parentUuid: 'cb1',
+      turnOrigin: 'sdk',
+      message: { role: 'user', content: 'after compact' },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a2',
+      parentUuid: 'u2',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'second reply' }] },
+    }),
+  ].join('\n');
+
+  assert.deepEqual(parseClaudeTranscript(raw), [
+    { role: 'user', parts: [{ type: 'text', text: 'before compact' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'first reply' }] },
+    { role: 'user', parts: [{ type: 'text', text: 'after compact' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'second reply' }] },
+  ]);
+});
+
+test('Claude transcript parser ignores full /compact local-command envelopes both inline and forked after last-prompt', () => {
+  const compactEnvelope =
+    '<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>keep BANANA</command-args>';
+  const inlineRaw = [
+    entry({
+      type: 'user',
+      uuid: 'u1',
+      parentUuid: null,
+      promptSource: 'typed',
+      message: { role: 'user', content: 'one' },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a1',
+      parentUuid: 'u1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'A1' }] },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'cmd-1',
+      parentUuid: 'a1',
+      rowSource: 'local',
+      message: { role: 'user', content: compactEnvelope },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'out-1',
+      parentUuid: 'cmd-1',
+      rowSource: 'local',
+      message: { role: 'user', content: '<local-command-stdout>Compacted</local-command-stdout>' },
+    }),
+  ].join('\n');
+
+  assert.deepEqual(parseClaudeTranscript(inlineRaw), [
+    { role: 'user', parts: [{ type: 'text', text: 'one' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'A1' }] },
+  ]);
+
+  const forkedRaw = [
+    entry({ type: 'system', uuid: 'root', parentUuid: null }),
+    entry({
+      type: 'user',
+      uuid: 'u1',
+      parentUuid: 'root',
+      promptSource: 'typed',
+      message: { role: 'user', content: 'one' },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a1',
+      parentUuid: 'u1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'A1' }] },
+    }),
+    entry({ type: 'last-prompt', leafUuid: 'a1', sessionId: 's1' }),
+    entry({
+      type: 'user',
+      uuid: 'cmd-fork',
+      parentUuid: 'root',
+      rowSource: 'local',
+      message: { role: 'user', content: compactEnvelope },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'out-fork',
+      parentUuid: 'cmd-fork',
+      rowSource: 'local',
+      message: { role: 'user', content: '<local-command-stdout>Compacted</local-command-stdout>' },
+    }),
+  ].join('\n');
+
+  assert.deepEqual(parseClaudeTranscript(forkedRaw), [
+    { role: 'user', parts: [{ type: 'text', text: 'one' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'A1' }] },
+  ]);
+});
+
+test('Claude transcript parser ignores a local-command fork appended after a post-marker assistant row', () => {
+  const raw = [
+    entry({ type: 'system', uuid: 'root', parentUuid: null }),
+    entry({
+      type: 'user',
+      uuid: 'u1',
+      parentUuid: 'root',
+      promptSource: 'typed',
+      message: { role: 'user', content: 'one' },
+    }),
+    entry({ type: 'last-prompt', leafUuid: 'u1', sessionId: 's1' }),
+    entry({
+      type: 'assistant',
+      uuid: 'a1',
+      parentUuid: 'u1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'A1' }] },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'copy-cmd',
+      parentUuid: 'root',
+      promptSource: null,
+      message: { role: 'user', content: '<command-name>/copy</command-name>' },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'copy-out',
+      parentUuid: 'copy-cmd',
+      promptSource: null,
+      message: { role: 'user', content: '<local-command-stdout>Copied</local-command-stdout>' },
+    }),
+  ].join('\n');
+
+  assert.deepEqual(parseClaudeTranscript(raw), [
+    { role: 'user', parts: [{ type: 'text', text: 'one' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'A1' }] },
+  ]);
+});
+
+test('Claude transcript parser preserves turn boundaries for image prompts and ignores array-form interrupt markers', () => {
+  const typedAndSdkRaw = [
+    entry({
+      type: 'user',
+      uuid: 'u1',
+      parentUuid: null,
+      promptSource: 'typed',
+      message: { role: 'user', content: 'one' },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a1',
+      parentUuid: 'u1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'A1' }] },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'u2',
+      parentUuid: 'a1',
+      promptSource: 'typed',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abc' } },
+          { type: 'text', text: 'look' },
+        ],
+      },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a2',
+      parentUuid: 'u2',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'A2' }] },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'u3',
+      parentUuid: 'a2',
+      rowSource: 'local',
+      turnOrigin: 'sdk',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'def' } },
+        ],
+      },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a3',
+      parentUuid: 'u3',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'A3' }] },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'int-array',
+      parentUuid: 'a3',
+      rowSource: 'local',
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }],
+      },
+    }),
+  ].join('\n');
+
+  assert.deepEqual(parseClaudeTranscript(typedAndSdkRaw), [
+    { role: 'user', parts: [{ type: 'text', text: 'one' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'A1' }] },
+    { role: 'user', parts: [{ type: 'text', text: 'look' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'A2' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'A3' }] },
+  ]);
+});
+
+test('Claude transcript parser falls back to linear rows when a markerless transcript has a missing parent', () => {
+  const raw = [
+    entry({
+      type: 'user',
+      uuid: 'u1',
+      parentUuid: null,
+      promptSource: 'typed',
+      message: { role: 'user', content: 'one' },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a1',
+      parentUuid: 'u1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'A1' }] },
+    }),
+    entry({
+      type: 'user',
+      uuid: 'u2',
+      parentUuid: 'missing-parent',
+      promptSource: 'typed',
+      message: { role: 'user', content: 'two' },
+    }),
+    entry({
+      type: 'assistant',
+      uuid: 'a2',
+      parentUuid: 'u2',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'A2' }] },
+    }),
+  ].join('\n');
+
+  assert.deepEqual(parseClaudeTranscript(raw), [
+    { role: 'user', parts: [{ type: 'text', text: 'one' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'A1' }] },
+    { role: 'user', parts: [{ type: 'text', text: 'two' }] },
+    { role: 'assistant', parts: [{ type: 'text', text: 'A2' }] },
+  ]);
 });
 
 function stopRecord(

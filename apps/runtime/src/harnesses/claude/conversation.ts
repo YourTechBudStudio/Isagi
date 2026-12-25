@@ -10,11 +10,18 @@ import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import type { AgentSessionHarnessJsonlRecord as HarnessHookRecord } from '../ledger.js';
 import { inReplyWindow, type ReplyWindow } from '../observation/reply-window.js';
 import type { ConversationMessage } from '../types.js';
+import {
+  type ClaudeJsonlRow,
+  classifyClaudeChainRows,
+  claudeRowUuid,
+  isClaudeUserPromptRow,
+  parseClaudeJsonlRows,
+  rawClaudeRowText,
+  selectClaudeActiveEntries,
+} from './transcript-chain.js';
 
 export function parseClaudeTranscript(raw: string): readonly ConversationMessage[] {
-  return conversationFromClaudeEntries(
-    activeClaudeTranscriptEntries(parseClaudeTranscriptEntries(raw)),
-  );
+  return conversationFromClaudeEntries(selectClaudeActiveEntries(parseClaudeJsonlRows(raw)));
 }
 
 function readClaudeEntriesFromPaths(input: {
@@ -23,7 +30,7 @@ function readClaudeEntriesFromPaths(input: {
   readonly missingIsExpected: boolean;
 }) {
   return Effect.gen(function* () {
-    const entries: ClaudeTranscriptEntry[] = [];
+    const entries: ClaudeJsonlRow[] = [];
     const seenUuids = new Set<string>();
     const seenPaths = new Set<string>();
     let foundReadable = false;
@@ -38,8 +45,8 @@ function readClaudeEntriesFromPaths(input: {
       });
       if (raw === null) continue;
       foundReadable = true;
-      for (const entry of activeClaudeTranscriptEntries(parseClaudeTranscriptEntries(raw))) {
-        const uuid = stableUuid(entry);
+      for (const entry of selectClaudeActiveEntries(parseClaudeJsonlRows(raw))) {
+        const uuid = claudeRowUuid(entry);
         if (uuid) {
           if (seenUuids.has(uuid)) continue;
           seenUuids.add(uuid);
@@ -210,116 +217,10 @@ function findLastIndex<Value>(
   return -1;
 }
 
-type ClaudeTranscriptEntry = Record<string, unknown>;
-
-function parseClaudeTranscriptEntries(raw: string): readonly ClaudeTranscriptEntry[] {
-  const entries: ClaudeTranscriptEntry[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      const parsed = JSON.parse(line) as unknown;
-      if (parsed && typeof parsed === 'object') entries.push(parsed as ClaudeTranscriptEntry);
-    } catch {
-      // Transcript parsing is best effort; skip malformed native entries.
-    }
-  }
-  return entries;
-}
-
-function activeClaudeTranscriptEntries(
-  entries: readonly ClaudeTranscriptEntry[],
-): readonly ClaudeTranscriptEntry[] {
-  const byUuid = entriesByUuid(entries);
-  const leafUuid = activeLeafUuid(entries, byUuid);
-  if (!leafUuid) return entries;
-
-  const leaf = byUuid.get(leafUuid);
-  if (!leaf) return entries;
-
-  const activeEntries: ClaudeTranscriptEntry[] = [];
-  const visited = new Set<string>();
-  let current: ClaudeTranscriptEntry | undefined = leaf;
-  while (current) {
-    const uuid = stableUuid(current);
-    if (!uuid || visited.has(uuid)) return entries;
-    visited.add(uuid);
-    activeEntries.unshift(current);
-    const parentUuid = stringField(current, 'parentUuid');
-    current = parentUuid ? byUuid.get(parentUuid) : undefined;
-  }
-
-  return activeEntries;
-}
-
-function activeLeafUuid(
-  entries: readonly ClaudeTranscriptEntry[],
-  byUuid: ReadonlyMap<string, ClaudeTranscriptEntry>,
-) {
-  const marker = latestLastPromptMarker(entries);
-  if (!marker) return null;
-  return postMarkerBranchLeafUuid(entries, marker, byUuid) ?? marker.leafUuid;
-}
-
-function latestLastPromptMarker(entries: readonly ClaudeTranscriptEntry[]) {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (entry?.type !== 'last-prompt') continue;
-    const leafUuid = stringField(entry, 'leafUuid');
-    if (leafUuid) return { index, leafUuid };
-  }
-  return null;
-}
-
-function postMarkerBranchLeafUuid(
-  entries: readonly ClaudeTranscriptEntry[],
-  marker: { readonly index: number; readonly leafUuid: string },
-  byUuid: ReadonlyMap<string, ClaudeTranscriptEntry>,
-) {
-  let sawTypedUser = false;
-  let latestTypedBranchUuid: string | null = null;
-  let latestDescendantUuid: string | null = null;
-  for (let index = marker.index + 1; index < entries.length; index += 1) {
-    const entry = entries[index];
-    if (!entry) continue;
-    if (isTypedUserEntry(entry)) sawTypedUser = true;
-    const uuid = stableUuid(entry);
-    if (!uuid) continue;
-    if (sawTypedUser) latestTypedBranchUuid = uuid;
-    if (descendsFrom(uuid, marker.leafUuid, byUuid)) latestDescendantUuid = uuid;
-  }
-  return latestTypedBranchUuid ?? latestDescendantUuid;
-}
-
-function descendsFrom(
-  uuid: string,
-  ancestorUuid: string,
-  byUuid: ReadonlyMap<string, ClaudeTranscriptEntry>,
-) {
-  const visited = new Set<string>();
-  let current = byUuid.get(uuid);
-  while (current) {
-    const currentUuid = stableUuid(current);
-    if (!currentUuid || visited.has(currentUuid)) return false;
-    if (currentUuid === ancestorUuid) return true;
-    visited.add(currentUuid);
-    const parentUuid = stringField(current, 'parentUuid');
-    current = parentUuid ? byUuid.get(parentUuid) : undefined;
-  }
-  return false;
-}
-
-function entriesByUuid(entries: readonly ClaudeTranscriptEntry[]) {
-  const byUuid = new Map<string, ClaudeTranscriptEntry>();
-  for (const entry of entries) {
-    const uuid = stableUuid(entry);
-    if (uuid) byUuid.set(uuid, entry);
-  }
-  return byUuid;
-}
-
 function conversationFromClaudeEntries(
-  entries: readonly ClaudeTranscriptEntry[],
+  entries: readonly ClaudeJsonlRow[],
 ): readonly ConversationMessage[] {
+  const rowKinds = classifyClaudeChainRows(entries);
   const messages: ConversationMessage[] = [];
   let assistantParts: ConversationMessage['parts'] = [];
 
@@ -330,7 +231,7 @@ function conversationFromClaudeEntries(
   };
 
   for (const entry of entries) {
-    if (isTypedUserEntry(entry)) {
+    if (isClaudeUserPromptRow(entry, rowKinds)) {
       flushAssistant();
       const parts = textPart(userPromptText(entry));
       if (parts.length > 0) messages.push({ role: 'user', parts });
@@ -345,21 +246,17 @@ function conversationFromClaudeEntries(
   return messages;
 }
 
-function isTypedUserEntry(entry: ClaudeTranscriptEntry) {
-  return entry.type === 'user' && entry.promptSource === 'typed';
+function isAssistantEntry(entry: ClaudeJsonlRow) {
+  return entry.type === 'assistant' && entry.isSidechain !== true;
 }
 
-function isAssistantEntry(entry: ClaudeTranscriptEntry) {
-  return entry.type === 'assistant';
-}
-
-function userPromptText(entry: ClaudeTranscriptEntry) {
+function userPromptText(entry: ClaudeJsonlRow) {
   const message = eventObject(entry.message);
   const content = message.content ?? entry.content;
-  return typeof content === 'string' ? content : '';
+  return rawClaudeRowText(content);
 }
 
-function assistantTextParts(entry: ClaudeTranscriptEntry): ConversationMessage['parts'] {
+function assistantTextParts(entry: ClaudeJsonlRow): ConversationMessage['parts'] {
   const message = eventObject(entry.message);
   const content = message.content ?? entry.content;
   if (!Array.isArray(content)) return [];
@@ -375,10 +272,6 @@ function textPart(text: string): ConversationMessage['parts'] {
   return text ? [{ type: 'text', text }] : [];
 }
 
-function stableUuid(entry: ClaudeTranscriptEntry) {
-  return typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : null;
-}
-
 function stringField(value: unknown, key: string) {
   const object = eventObject(value);
   const field = object[key];
@@ -390,7 +283,7 @@ function eventObject(value: unknown): Record<string, unknown> {
 }
 
 function transcriptContainsSessionId(raw: string, harnessSessionId: string) {
-  return parseClaudeTranscriptEntries(raw).some(
+  return parseClaudeJsonlRows(raw).some(
     (entry) => stringField(entry, 'sessionId') === harnessSessionId,
   );
 }
@@ -547,7 +440,7 @@ export function readClaudeTranscriptLeafUuid(input: {
     for (let i = transcript.entries.length - 1; i >= 0; i -= 1) {
       const entry = transcript.entries[i]!;
       if (entry.type !== 'user' && entry.type !== 'assistant') continue;
-      const uuid = stableUuid(entry);
+      const uuid = claudeRowUuid(entry);
       if (uuid !== null) return uuid;
     }
     return undefined;
