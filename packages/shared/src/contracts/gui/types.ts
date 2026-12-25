@@ -328,7 +328,7 @@ export const workflowPhaseRecordSchema = Schema.Struct({
 });
 
 /**
- * One stretch of a background job's work (ADR 0014). A job sent back to work after it stopped has
+ * One stretch of a background job's work. A job sent back to work after it stopped has
  * several, so the time in between is never counted as work.
  *
  * Every time is the harness's own record or something Isagi watched happen, never the moment Isagi

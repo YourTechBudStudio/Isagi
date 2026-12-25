@@ -1,9 +1,12 @@
 /**
- * How a background job's work is timed, for every SDK driver (ADR 0014). Pure.
+ * How a background job's work is timed, for every SDK driver. Pure.
  *
  * Every time passed in is evidence: the harness's own record, or the moment a live event reached
  * Isagi. Pass `null` where there is none. Nothing here reads the clock, so a replay that has no
  * evidence says so instead of recording when it was read.
+ *
+ * The harness's record wins over the live event, because Isagi can hear of an end long after it
+ * happened. The gaps between stretches are not work and are never counted.
  */
 import type { JobStretch } from './contract.js';
 
