@@ -876,3 +876,95 @@ describe('restored background task status', () => {
     assert.equal(spawns[0]?.status, 'stopped');
   });
 });
+
+describe('stored job times', () => {
+  const stamped = (ms: number, message: SessionMessage) =>
+    ({ ...message, timestamp: new Date(ms).toISOString() }) as SessionMessage;
+  const finished = (taskId: string, toolUseId: string, extra = '') =>
+    stored(
+      'user',
+      `<task-notification>\n<task-id>${taskId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<status>completed</status>\n<summary>Background command "x" completed (exit code 0)</summary>\n${extra}</task-notification>`,
+    );
+  const background = { run_in_background: true };
+  const messages = [
+    stamped(
+      1_000,
+      stored('assistant', [
+        toolUse('fg', 'Bash', { command: 'pnpm check' }),
+        toolUse('sh', 'Bash', { command: 'sleep 95', ...background }),
+        toolUse('lost', 'Bash', { command: 'sleep 99', ...background }),
+        toolUse('ag', 'Agent', { description: 'a', prompt: 'p', ...background }),
+      ]),
+    ),
+    stamped(
+      96_000,
+      stored('user', [
+        toolResult('fg', 'ok'),
+        toolResult('sh', 'Command running in background with ID: b1'),
+        toolResult('lost', 'Command running in background with ID: b2'),
+        toolResult('ag', 'Async agent launched successfully.\nagentId: a1 (internal)'),
+      ]),
+    ),
+    stamped(97_000, finished('b1', 'sh')),
+    stamped(98_000, finished('a1', 'ag', '<duration_ms>60000</duration_ms>\n')),
+    stamped(
+      500_000,
+      stored('assistant', [toolUse('send', 'SendMessage', { to: 'a1', message: 'm' })]),
+    ),
+    {
+      ...stamped(501_000, stored('user', [toolResult('send', 'Resumed')])),
+      toolUseResult: { resumedAgentId: 'a1' },
+    } as SessionMessage,
+    stamped(530_000, finished('a1', 'send')),
+  ];
+  const read = () => {
+    const { history, spawns } = historyWithSpawns(messages, []);
+    return { history, stretches: Object.fromEntries(spawns.map((s) => [s.id, s.stretches])) };
+  };
+
+  it('come from the stored rows, one stretch per time an agent worked, unknown where a job was cut off', () => {
+    const { history, stretches } = read();
+    assert.deepEqual(stretches, {
+      sh: [{ state: 'ended', startedAt: 1_000, endedAt: 97_000 }],
+      lost: [{ state: 'endUnknown', startedAt: 1_000, lastSeenAt: null }],
+      ag: [
+        { state: 'ended', startedAt: 1_000, endedAt: 61_000 },
+        { state: 'ended', startedAt: 501_000, endedAt: 530_000 },
+      ],
+    });
+    const row = (tag: LiveSdkEntry['_tag']) =>
+      history.find(
+        (entry) => entry._tag === tag && 'toolUseId' in entry && entry.toolUseId === 'fg',
+      );
+    assert.partialDeepStrictEqual(row('toolCall'), { startedAt: 1_000 });
+    assert.partialDeepStrictEqual(row('toolResult'), { finishedAt: 96_000 });
+  });
+
+  it('never end before the last sign of work', () => {
+    const { spawns } = historyWithSpawns(
+      [
+        ...messages.slice(0, 2),
+        stamped(
+          100_000,
+          finished(
+            'a1',
+            'ag',
+            '<note>This agent stopped with background work of its own still running.</note>\n',
+          ),
+        ),
+        stamped(150_000, finished('a1', 'ag', '<duration_ms>20000</duration_ms>\n')),
+      ],
+      [],
+    );
+    assert.deepEqual(spawns.find((spawn) => spawn.id === 'ag')?.stretches, [
+      { state: 'ended', startedAt: 1_000, endedAt: 100_000 },
+    ]);
+  });
+
+  it('are the same whenever the session is opened', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+    const early = read();
+    t.mock.timers.setTime(90_000_000_000);
+    assert.deepEqual(read(), early);
+  });
+});

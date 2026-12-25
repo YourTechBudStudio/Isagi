@@ -44,6 +44,7 @@ const monitor = agent('monitor', 'waiting', { role: 'monitor' });
 const swarm = (overrides: Partial<SwarmView> = {}): SwarmView => ({
   title: 'Ledger',
   status: 'live',
+  span: { state: 'running', startedAt: null },
   members: [agent('api', 'working'), agent('ui'), monitor],
   messages: [{ seq: 6, author: 'api', text: '@ui **Ready**, see `routes.ts`', at: 0 }],
   ...overrides,

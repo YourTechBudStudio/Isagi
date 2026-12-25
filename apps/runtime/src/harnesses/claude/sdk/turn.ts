@@ -490,7 +490,7 @@ export const step = (state: TurnState, input: TrackerInput, options?: StepOption
     ...(options?.tasks ? { tasks: options.tasks } : {}),
     spawns,
     ...(options?.wasInterrupted !== undefined ? { wasInterrupted: options.wasInterrupted } : {}),
-    ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+    nowMs,
   });
   // Claude's SDK emits `result/success` even after an interrupted or failed manual compaction;
   // align the main-thread `turnEnd` outcome only for manual compaction runs so ordinary turns

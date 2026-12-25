@@ -300,8 +300,17 @@ const planner = (createdAt: number, calls: readonly string[] = []) =>
     createdAt,
     toolCalls: calls.map((name) => ({ name, args: {} })),
   });
-const result = (createdAt: number, status = 'DONE') =>
-  mkStep({ type: 'GENERIC', createdAt, status });
+/** A result agy wrote with its tool's start and end; `endedAt` null is one that never recorded an end. */
+const result = (createdAt: number, status = 'DONE', endedAt: number | null = createdAt) =>
+  mkStep({
+    type: 'GENERIC',
+    createdAt,
+    status,
+    content:
+      endedAt === null
+        ? null
+        : `Created At: ${new Date(createdAt).toISOString()}\nCompleted At: ${new Date(endedAt).toISOString()}\nok`,
+  });
 const wake = (createdAt: number) =>
   mkStep({ type: 'SYSTEM_MESSAGE', source: 'SYSTEM', createdAt, content: 'new board message' });
 
@@ -627,6 +636,7 @@ test('swarm statuses: live, stopped (ignoring monitor step in same second), fini
   assert.equal(liveObs.summary.status, 'live');
   assert.equal(liveObs.summary.working, true);
   assert.equal(liveObs.summary.members[0]!.startedAt, 2000);
+  assert.equal(liveObs.summary.span.state, 'running');
 
   // 2. stopped when force cancel >= newest counted activity (even if monitor logged a step later/same second)
   const stoppedObs = buildSwarmObservation({
@@ -723,6 +733,7 @@ test('swarm statuses: live, stopped (ignoring monitor step in same second), fini
     skipHold: true,
   });
   assert.equal(finishedObs.summary.status, 'finished');
+  assert.partialDeepStrictEqual(finishedObs.summary.span, { state: 'ended', endedAt: 3000 });
 
   // 4. idle otherwise
   const idleObs = buildSwarmObservation({
@@ -755,6 +766,117 @@ test('swarm statuses: live, stopped (ignoring monitor step in same second), fini
     skipHold: true,
   });
   assert.equal(idleObs.summary.status, 'idle');
+  assert.partialDeepStrictEqual(idleObs.summary.span, { state: 'ended', endedAt: 3000 });
+});
+
+test("a swarm's span ends with the swarm, not with the chat that goes on after it, and a cut-off one has no end", () => {
+  const roster = parseSwarmMembers(
+    JSON.stringify({
+      title: 'T',
+      members: { coordinator: { conversation_id: ROOT }, worker: { conversation_id: W1 } },
+    }),
+  )!;
+  const spanOf = (input: {
+    readonly root: readonly AgyTranscriptStep[];
+    readonly worker: readonly AgyTranscriptStep[];
+    readonly done: boolean;
+    readonly alive: boolean;
+    readonly nowMs: number;
+    readonly stops?: readonly (readonly [at: number, cancelled: boolean])[];
+  }) => {
+    const post = (seq: number, rawText: string, at: number) => ({
+      seq,
+      author: 'coordinator',
+      rawText,
+      text: rawText,
+      at,
+      kind: null,
+      channel: 'main',
+    });
+    return buildSwarmObservation({
+      roster,
+      posts: [post(1, '@worker go', 1000), ...(input.done ? [post(2, '[done] ok', 5000)] : [])],
+      plan: null,
+      transcripts: new Map([
+        [ROOT, input.root],
+        [W1, input.worker],
+      ]),
+      rootInbox: (input.stops ?? []).map(([timestamp, isForceCancelNotice]) => ({
+        id: `stop-${timestamp}`,
+        sender: 'system',
+        recipient: ROOT,
+        priority: 'MESSAGE_PRIORITY_LOW',
+        timestamp,
+        content: '[Notice] All your subagents and background tasks have been stopped.',
+        toolCall: null,
+        isSystemStopNotice: true,
+        isForceCancelNotice,
+      })),
+      memberInboxes: new Map(),
+      undeliveredByConversation: new Map(),
+      anchorToolUseId: 'call-1',
+      alive: input.alive,
+      processStartedAtMs: null,
+      nowMs: input.nowMs,
+      hold: new SwarmWaitingHold(0),
+      skipHold: true,
+    }).summary.span;
+  };
+  const chatWentOn = { root: [planner(900_000, ['read_file'])], worker: [planner(4000)] };
+  assert.deepEqual(spanOf({ ...chatWentOn, done: true, alive: true, nowMs: 900_500 }), {
+    state: 'ended',
+    startedAt: 1000,
+    endedAt: 5000,
+  });
+  // A Stop in the chat hours after the agents finished is not the swarm's.
+  const finished = { root: [planner(1500)], worker: [planner(4000)], done: false, alive: true };
+  assert.deepEqual(spanOf({ ...finished, stops: [[7_201_000, true]], nowMs: 7_202_000 }), {
+    state: 'ended',
+    startedAt: 1000,
+    endedAt: 4000,
+  });
+  const cutOff = { root: [planner(1500)], worker: [planner(3000, ['run_command'])] };
+  for (const nowMs of [10_000, 90_000_000]) {
+    assert.deepEqual(spanOf({ ...cutOff, done: false, alive: false, nowMs }), {
+      state: 'endUnknown',
+      startedAt: 1000,
+      lastSeenAt: 3000,
+    });
+  }
+  const stoppedAt = (stops: readonly (readonly [number, boolean])[], worker = cutOff.worker) =>
+    spanOf({ ...cutOff, worker, done: false, alive: true, stops, nowMs: 90_000_000 });
+  const cancelled = { state: 'ended', startedAt: 1000, endedAt: 5000 };
+  assert.deepEqual(stoppedAt([[5000, true]]), cancelled);
+  // The first Stop ended it, not a later one; and after a restart there was nothing left to stop.
+  assert.deepEqual(
+    stoppedAt([
+      [5000, true],
+      [7_201_000, true],
+    ]),
+    cancelled,
+  );
+  assert.deepEqual(
+    stoppedAt([
+      [5000, false],
+      [7_201_000, true],
+    ]),
+    {
+      state: 'endUnknown',
+      startedAt: 1000,
+      lastSeenAt: 3000,
+    },
+  );
+  // An agent whose turn ended while its command ran on was still at work.
+  const commandRunsOn = [
+    { ...planner(2000, ['run_command']), stepIndex: 1 },
+    {
+      ...result(2500, 'RUNNING'),
+      stepIndex: 2,
+      content: `Tool is running as a background task with task id: ${W1}/task-2\nTask Description: x`,
+    },
+    { ...planner(3000), stepIndex: 3 },
+  ];
+  assert.deepEqual(stoppedAt([[5000, true]], commandRunsOn), cancelled);
 });
 
 test('brain-watch excludes swarm members and their subagents, keeps ordinary subagents, fixes finished ordinary subagent grace read, and ignores board notices in wake check', async () => {

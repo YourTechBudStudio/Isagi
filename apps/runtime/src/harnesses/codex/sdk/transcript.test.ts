@@ -21,7 +21,7 @@ const item = (value: unknown) => {
 describe('tool items', () => {
   it('maps a command to its call and output, an error on a non-zero exit or failed status', () => {
     const ok = item(command('cmd'));
-    const mappedCall = toolCall(ok, null, undefined, 1000).entry;
+    const mappedCall = toolCall(ok, null, 1000).entry;
     assert.deepEqual(mappedCall, {
       _tag: 'toolCall',
       parentToolUseId: null,
@@ -40,7 +40,7 @@ describe('tool items', () => {
     assert.equal(mappedResult.truncated, false);
     assert.equal(mappedResult.detail?.kind, 'command');
     const exit = (value: unknown) => {
-      const entry = toolResult(item(value), null);
+      const entry = toolResult(item(value), null, null);
       return entry._tag === 'toolResult' && entry.isError;
     };
     assert.equal(exit(command('cmd', { exitCode: 2 })), true);
@@ -137,8 +137,8 @@ describe('tool items', () => {
     ];
     for (const [value, name, input, content, isError] of cases) {
       const decoded = item(value);
-      const call = toolCall(decoded, 'parent').entry;
-      const result = toolResult(decoded, 'parent');
+      const call = toolCall(decoded, 'parent', null).entry;
+      const result = toolResult(decoded, 'parent', null);
       assert.deepEqual(call._tag === 'toolCall' && [call.name, call.input], [name, input], name);
       assert.deepEqual(
         result._tag === 'toolResult' && [result.content, result.isError, result.parentToolUseId],
@@ -150,7 +150,7 @@ describe('tool items', () => {
 
   it('names tool rows like the other harnesses and shows a command without its login-shell wrapper', () => {
     const row = (value: unknown) => {
-      const entry = toolCall(item(value), null).entry;
+      const entry = toolCall(item(value), null, null).entry;
       assert.equal(entry._tag, 'toolCall');
       return entry._tag === 'toolCall' ? [entry.name, entry.category, entry.summary] : [];
     };
@@ -200,7 +200,7 @@ describe('tool items', () => {
 
   it('classifies commandExecution via commandActions and mcpToolCall via readOnlyHint', () => {
     const categoryOf = (value: unknown) => {
-      const mapped = toolCall(item(value), null).entry;
+      const mapped = toolCall(item(value), null, null).entry;
       assert.equal(mapped._tag, 'toolCall');
       return mapped._tag === 'toolCall' ? mapped.category : undefined;
     };
@@ -275,7 +275,7 @@ describe('tool items', () => {
   });
 
   it('extracts rich SpawnRecord metadata for collabAgentToolCall and subAgentActivity', () => {
-    const collab = toolCall(item(spawn('s-1', ['thread-child'])), null, 'codex:main:turn:0', 5000);
+    const collab = toolCall(item(spawn('s-1', ['thread-child'])), null, 5000, 'codex:main:turn:0');
     assert.ok(collab.spawn);
     assert.equal(collab.spawn.id, 'codex:main:turn:0');
     assert.equal(collab.spawn.subtitle, 'invented-model');
@@ -294,8 +294,8 @@ describe('tool items', () => {
         reasoningEffort: 'high',
       }),
       null,
-      'codex:main:turn:1',
       6000,
+      'codex:main:turn:1',
     );
     assert.ok(activity.spawn);
     assert.equal(activity.spawn.id, 'codex:main:turn:1');
@@ -307,7 +307,7 @@ describe('tool items', () => {
 
   it('passes long inputs and results through without 4000-char capping', () => {
     const long = item(command('cmd', { output: 'x'.repeat(maxContentLength + 5) }));
-    const result = toolResult(long, null);
+    const result = toolResult(long, null, null);
     assert.equal(result._tag === 'toolResult' && result.content.length, maxContentLength + 5);
     assert.equal(result._tag === 'toolResult' && result.truncated, false);
   });
@@ -473,7 +473,9 @@ describe('historyEntries', () => {
     assert.equal(spawns[0]?.toolUseId, 'exec-bg');
     assert.equal(spawns[0]?.kind, 'shell');
     assert.equal(spawns[0]?.status, 'stopped');
-    assert.equal(spawns[0]?.endedAt, null);
+    assert.deepEqual(spawns[0]?.stretches, [
+      { state: 'endUnknown', startedAt: null, lastSeenAt: null },
+    ]);
     assert.equal(spawns[0]?.command, 'pnpm test');
     assert.equal(spawns[0]?.outputTail, 'running...');
   });

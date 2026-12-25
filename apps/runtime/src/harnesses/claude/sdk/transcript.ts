@@ -8,10 +8,15 @@
 import type { SDKMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import {
+  beginWork,
   classifyToolCall,
+  cutOffWork,
+  endWork,
   extractToolResultDetail,
   oneThinkingPerStretch,
+  resumeWork,
   type CompactionEntry,
+  type JobStretches,
   type LiveSdkEntry,
   type SpawnRecord,
   type ToolCategory,
@@ -33,6 +38,7 @@ import {
   isCompletedLocalCommandRow,
   type ClaudeRowKind,
 } from './history-jsonl.js';
+import { endClaudeTask } from './task-end.js';
 import { makeClaudeTaskTracker, type ClaudeTaskTracker } from './tasks.js';
 
 type NonPromptEntry = Exclude<LiveSdkEntry, { readonly _tag: 'prompt' }>;
@@ -48,18 +54,18 @@ export interface ProjectionContext {
   readonly toolMeta?: Map<string, TrackedToolCallMeta> | undefined;
   readonly tasks?: ClaudeTaskTracker | undefined;
   readonly spawns?: SpawnRecord[] | undefined;
-  readonly nowMs?: number | undefined;
   readonly rowKinds?: ReadonlyMap<string, ClaudeRowKind> | undefined;
   readonly compactionsByUuid?: ReadonlyMap<string, CompactionEntry> | undefined;
 }
 
+/** `at` is when the content was produced: a live frame's arrival or a stored row's own timestamp. */
 const assistantEntries = (
   content: unknown,
   parentToolUseId: string | null,
   history: boolean,
+  at: number | null,
   ctx?: ProjectionContext,
 ): ReadonlyArray<NonPromptEntry> => {
-  const nowMs = ctx?.nowMs ?? Date.now();
   return blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
     if (block['type'] === 'thinking' || block['type'] === 'redacted_thinking') {
       if (!history && parentToolUseId === null) return [];
@@ -86,7 +92,7 @@ const assistantEntries = (
       rawInput,
       inputText,
       parentToolUseId,
-      startedAt: nowMs,
+      startedAt: at,
     });
     ctx?.toolMeta?.set(toolUseId, { name, category: classified.category, rawInput });
     if (classified.spawn && ctx?.spawns) {
@@ -107,7 +113,7 @@ const assistantEntries = (
         truncated: false,
         category: classified.category,
         summary: classified.summary,
-        startedAt: nowMs,
+        ...(at !== null ? { startedAt: at } : {}),
         ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
       },
     ];
@@ -117,9 +123,9 @@ const assistantEntries = (
 const toolResultEntries = (
   content: unknown,
   parentToolUseId: string | null,
+  at: number | null,
   ctx?: ProjectionContext,
 ): ReadonlyArray<NonPromptEntry> => {
-  const nowMs = ctx?.nowMs ?? Date.now();
   return blocksOf(content).flatMap((block): ReadonlyArray<NonPromptEntry> => {
     const toolUseId = stringField(block, 'tool_use_id');
     if (block['type'] !== 'tool_result' || toolUseId === undefined) return [];
@@ -144,7 +150,7 @@ const toolResultEntries = (
         truncated: false,
         isError,
         ...(detail !== undefined ? { detail } : {}),
-        finishedAt: nowMs,
+        ...(at !== null ? { finishedAt: at } : {}),
       },
     ];
   });
@@ -160,6 +166,7 @@ export const isMetaUserMessage = (message: SessionMessage, text: string): boolea
   return text.trimStart().startsWith('<task-notification>');
 };
 
+/** When Claude wrote a stored row, if the row says. */
 const storedTimestampMs = (message: SessionMessage): number | undefined => {
   const raw = message as unknown as UnknownRecord;
   const ts = raw['timestamp'];
@@ -231,7 +238,7 @@ const storedUserEntries = (
           },
         ]
       : [];
-  return [...prompt, ...toolResultEntries(content, parentToolUseId, ctx)];
+  return [...prompt, ...toolResultEntries(content, parentToolUseId, createdAt ?? null, ctx)];
 };
 
 /**
@@ -242,16 +249,26 @@ const storedUserEntries = (
 export const frameEntries = (
   frame: SDKMessage,
   rateLimit: RateLimit | undefined,
-  options?: ProjectionContext & { readonly wasInterrupted?: boolean },
+  options?: ProjectionContext & {
+    readonly wasInterrupted?: boolean;
+    /** When the frame arrived. */
+    readonly nowMs?: number;
+  },
 ): ReadonlyArray<LiveSdkEntry> => {
-  const ctx: ProjectionContext = { ...options, nowMs: options?.nowMs ?? Date.now() };
+  const nowMs = options?.nowMs ?? Date.now();
   switch (frame.type) {
     case 'assistant':
-      return assistantEntries(frame.message.content, frame.parent_tool_use_id, false, ctx);
+      return assistantEntries(
+        frame.message.content,
+        frame.parent_tool_use_id,
+        false,
+        nowMs,
+        options,
+      );
     case 'user':
       return 'isReplay' in frame && frame.isReplay
         ? []
-        : toolResultEntries(frame.message.content, frame.parent_tool_use_id, ctx);
+        : toolResultEntries(frame.message.content, frame.parent_tool_use_id, nowMs, options);
     case 'result':
       return [
         {
@@ -290,7 +307,13 @@ export const storedMessageEntries = (
     const content = message.message['content'];
     switch (message.type) {
       case 'assistant':
-        return assistantEntries(content, parentToolUseId, true, ctx);
+        return assistantEntries(
+          content,
+          parentToolUseId,
+          true,
+          storedTimestampMs(message) ?? null,
+          ctx,
+        );
       case 'user':
         return storedUserEntries(message, content, parentToolUseId, ctx);
       default:
@@ -338,9 +361,58 @@ const resumedAgentIdFromResult = (
   return /"(?:resumedAgentId|revivedAgentId)"\s*:\s*"([\w-]+)"/.exec(text)?.[1];
 };
 
+/** What the stored main chain says happened to a background task after its launch, in order. */
+type StoredTaskReport =
+  /** `durationMs` is how long the harness says the agent ran; shells do not report it. */
+  | { readonly _tag: 'Finished'; readonly at: number | null; readonly durationMs: number | null }
+  /** It paused on background work of its own, so it was still going. */
+  | { readonly _tag: 'StillWorking'; readonly at: number | null }
+  | { readonly _tag: 'Resumed'; readonly at: number | null };
+
+interface StoredTask {
+  readonly status: SpawnRecord['status'];
+  readonly reports: readonly StoredTaskReport[];
+}
+
+/** The task's stretches of work, from its launch and what the main chain reported afterwards. */
+const storedTaskStretches = (
+  launchedAt: number | null,
+  reports: readonly StoredTaskReport[],
+): JobStretches => {
+  let stretches = beginWork(launchedAt);
+  let lastSeenAt: number | null = null;
+  for (const report of reports) {
+    switch (report._tag) {
+      case 'Resumed':
+        stretches = resumeWork(cutOffWork(stretches, lastSeenAt), report.at);
+        lastSeenAt = null;
+        break;
+      case 'StillWorking':
+        lastSeenAt = report.at;
+        break;
+      case 'Finished': {
+        const { at, durationMs } = report;
+        const previous = stretches.at(-1)!;
+        if (previous.state !== 'running') {
+          // It went back to work without the chain saying when: only its own duration can tell.
+          const known = previous.state === 'ended' && at !== null && durationMs !== null;
+          stretches = resumeWork(
+            stretches,
+            known ? Math.max(previous.endedAt, at - durationMs) : null,
+          );
+        }
+        stretches = endClaudeTask(stretches, { durationMs, heardAt: at, lastSeenAt });
+        lastSeenAt = null;
+        break;
+      }
+    }
+  }
+  return cutOffWork(stretches, lastSeenAt);
+};
+
 /**
  * The final status of each background task the stored main chain was notified about, keyed by the
- * tool use that started it. An interim notification (an agent still waiting on its own background
+ * tool use that started it, with the reports that time it. An interim notification (an agent still waiting on its own background
  * work) is not final, and a later notification for the same tool use replaces an earlier one.
  * A `SendMessage` resumption payload (`resumedAgentId` / `revivedAgentId`) without a subsequent
  * final notification clears the prior settled status so the interrupted turn restores as `stopped`.
@@ -349,10 +421,20 @@ const settledBackgroundTasks = (
   messages: ReadonlyArray<SessionMessage>,
   initialBindings?: ReadonlyMap<string, string>,
 ): {
-  readonly settled: ReadonlyMap<string, SpawnRecord['status']>;
+  readonly settled: ReadonlyMap<string, StoredTask>;
   readonly toolUseOfTask: ReadonlyMap<string, string>;
 } => {
-  const settled = new Map<string, SpawnRecord['status']>();
+  const settled = new Map<string, StoredTask>();
+  const report = (
+    toolUseId: string,
+    status: SpawnRecord['status'],
+    reported: StoredTaskReport,
+  ): void => {
+    settled.set(toolUseId, {
+      status,
+      reports: [...(settled.get(toolUseId)?.reports ?? []), reported],
+    });
+  };
   // A later notification may name only its task id, so remember which tool use started each task:
   // from anchored subagents, launch results (`agentId: …`, `… with ID: …`), and notifications that
   // name both. Once bound, keep the original tool use so follow-up `SendMessage` notifications
@@ -361,6 +443,7 @@ const settledBackgroundTasks = (
   for (const message of messages) {
     if (message.type !== 'user' || !isRecord(message.message)) continue;
     const raw = message as unknown as UnknownRecord;
+    const at = storedTimestampMs(message) ?? null;
     const content = message.message['content'];
     const resultBlocks = blocksOf(content).filter((block) => block['type'] === 'tool_result');
     const structured =
@@ -382,7 +465,9 @@ const settledBackgroundTasks = (
       const resumedId = resumedAgentIdFromResult(resultText, structured);
       if (resumedId !== undefined) {
         const resumedToolUse = toolUseOfTask.get(resumedId);
-        if (resumedToolUse !== undefined) settled.set(resumedToolUse, 'stopped');
+        if (resumedToolUse !== undefined) {
+          report(resumedToolUse, 'stopped', { _tag: 'Resumed', at });
+        }
       }
     }
     const text = blockText({ content });
@@ -397,10 +482,15 @@ const settledBackgroundTasks = (
     const status = tagText(text, 'status');
     if (toolUseId === undefined || status === undefined) continue;
     if (tagText(text, 'note')?.includes('background work of its own still running')) {
-      settled.set(toolUseId, 'stopped');
+      report(toolUseId, 'stopped', { _tag: 'StillWorking', at });
       continue;
     }
-    settled.set(toolUseId, settledTaskStatus(status, tagText(text, 'summary')));
+    const durationMs = Number(/<duration_ms>\s*(\d+)\s*<\/duration_ms>/.exec(text)?.[1]);
+    report(toolUseId, settledTaskStatus(status, tagText(text, 'summary')), {
+      _tag: 'Finished',
+      at,
+      durationMs: Number.isNaN(durationMs) ? null : durationMs,
+    });
   }
   return { settled, toolUseOfTask };
 };
@@ -514,9 +604,9 @@ export const historyWithSpawns = (
     );
 
   const history = oneThinkingPerStretch(render(mainMessages, null));
-  const toolResultById = new Map<string, string>();
+  const toolResultById = new Map<string, Extract<LiveSdkEntry, { _tag: 'toolResult' }>>();
   for (const e of history) {
-    if (e._tag === 'toolResult') toolResultById.set(e.toolUseId, e.content);
+    if (e._tag === 'toolResult') toolResultById.set(e.toolUseId, e);
   }
   const childMetaFor = (spawnId: string): { readonly model?: string; readonly prompt?: string } => {
     let model: string | undefined;
@@ -565,23 +655,31 @@ export const historyWithSpawns = (
       }
       const final = settled.get(s.id);
       if (final !== undefined && (s.kind === 'shell' || s.kind === 'subagent')) {
-        return { ...s, status: final };
+        return {
+          ...s,
+          status: final.status,
+          stretches: storedTaskStretches(s.stretches[0]?.startedAt ?? null, final.reports),
+        };
       }
       // A background agent or shell's tool result only says it launched. Without a final
       // notification it was still working when its process went away, so it restores as stopped.
       const rawInput = toolMeta.get(s.id)?.rawInput;
-      const resultText = toolResultById.get(s.id);
+      const result = toolResultById.get(s.id);
       const isAsyncSubagent =
         s.kind === 'subagent' &&
         (rawInput?.['run_in_background'] === true ||
           (rawInput?.['run_in_background'] !== false &&
-            resultText !== undefined &&
-            isAsyncAgentLaunchText(resultText)));
+            result !== undefined &&
+            isAsyncAgentLaunchText(result.content)));
       if (s.kind === 'shell' || isAsyncSubagent) {
-        return { ...s, status: 'stopped' };
+        return { ...s, status: 'stopped', stretches: cutOffWork(s.stretches, null) };
       }
       if (s.status === 'running') {
-        return { ...s, status: toolResultById.has(s.id) ? 'completed' : 'stopped' };
+        return {
+          ...s,
+          status: result !== undefined ? 'completed' : 'stopped',
+          stretches: endWork(s.stretches, result?.finishedAt ?? null),
+        };
       }
       return s;
     });

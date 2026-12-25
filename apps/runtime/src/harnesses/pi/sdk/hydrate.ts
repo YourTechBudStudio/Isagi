@@ -17,6 +17,7 @@ import type {
   SpawnRecord,
   ToolCategory,
 } from '../../drivers/sdk/contract.js';
+import { beginWork, cutOffWork } from '../../drivers/sdk/job-stretches.js';
 import { boundStart, oneThinkingPerStretch, WorkerSetupError } from '../../drivers/sdk/shared.js';
 import {
   contextFromPiSessionStats,
@@ -50,7 +51,7 @@ export interface ParsedGetEntries {
 export interface PiMessageInput {
   readonly message: Readonly<Record<string, unknown>>;
   readonly entryId?: string | undefined;
-  readonly timestampMs?: number | undefined;
+  readonly timestampMs?: number | null | undefined;
 }
 
 export interface ProjectedPiHistory {
@@ -71,13 +72,13 @@ export interface HydratedPiSession {
   readonly piSubagentsDetected: boolean;
 }
 
-function parseTimestampMs(raw: unknown): number {
+function parseTimestampMs(raw: unknown): number | null {
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
   if (typeof raw === 'string' && raw.length > 0) {
     const ms = Date.parse(raw);
     if (Number.isFinite(ms)) return ms;
   }
-  return 0;
+  return null;
 }
 
 export function parseGetEntriesResponse(raw: unknown): ParsedGetEntries {
@@ -189,7 +190,7 @@ export function projectPiMessagesToEntries(
       readonly name: string;
       readonly category: ToolCategory;
       readonly rawInput: Record<string, unknown>;
-      readonly startedAt: number;
+      readonly startedAt: number | null;
     }
   >();
 
@@ -313,7 +314,6 @@ export function projectPiMessagesToEntries(
       if (options?.collectSpawns && toolEndIndicatesPiSubagents(toolName, message.details)) {
         const details = asRecord(message.details)!;
         const asyncId = asString(details.asyncId);
-        const startedAt = meta?.startedAt ?? timestampMs;
         if (asyncId) {
           // Restored async runs with no live run project as `stopped`/terminal, never `running`.
           const status = 'stopped' as const;
@@ -330,22 +330,19 @@ export function projectPiMessagesToEntries(
             status,
             parentToolUseId: null,
             ...(toolUseId ? { toolUseId } : {}),
-            startedAt,
-            endedAt: timestampMs,
+            // Its result only reports the launch; nothing in the session says when the run ended.
+            stretches: cutOffWork(beginWork(meta?.startedAt ?? timestampMs), null),
             canReply: false,
             canStop: false,
             workflow: {
               runId: asyncId,
               taskId: null,
               workflowName: label,
-              status,
               tabs: ['ledger', 'timeline'],
               script: null,
               scriptLanguage: 'text',
               phases: [{ index: 0, title: 'Agents', kind: asString(details.mode) ?? null }],
               agents: [],
-              startedAt,
-              endedAt: timestampMs,
               totalTokens: null,
               totalToolCalls: null,
               summary: null,
@@ -355,7 +352,7 @@ export function projectPiMessagesToEntries(
           const fg = projectForegroundSubagentResult({
             toolUseId: toolUseId || `fg-${timestampMs}`,
             details,
-            startedAt,
+            startedAt: meta?.startedAt ?? null,
             endedAt: timestampMs,
           });
           if (fg) {
@@ -400,7 +397,7 @@ export function projectPiEntriesToHistory(
     const entry = branch[i]!;
     if (entry.id) lastSeenEntryId = entry.id;
     if (entry.type === 'compaction') {
-      const completedAt = parseTimestampMs(entry.timestamp) || null;
+      const completedAt = parseTimestampMs(entry.timestamp);
       historyInputs.push({
         compactionEntry: {
           _tag: 'compaction',

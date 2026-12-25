@@ -7,8 +7,11 @@
 import { basename } from 'node:path';
 
 import {
+  beginWork,
   boundTail,
   classifyToolCall,
+  cutOffWork,
+  endWork,
   extractToolResultDetail,
   maxSpawnOutputBytes,
   normalizeChecklistStepState,
@@ -18,6 +21,7 @@ import {
   type ClassifyToolCallInput,
   type CompactionTrigger,
   type ContextSize,
+  type JobStretches,
   type LiveSdkEntry,
   type LiveSdkTurnOutcome,
   type SpawnRecord,
@@ -291,23 +295,14 @@ export const backgroundShellSpawn = (
   item: Item,
   parentToolUseId: string | null,
   status: SpawnRecord['status'],
-  options?: {
-    readonly startedAt?: number;
-    readonly endedAt?: number | null;
-    readonly outputTail?: string;
-  },
+  stretches: JobStretches,
+  output?: string,
 ): SpawnRecord => {
   const rawCommand = item.command ? unwrappedShellCommand(item.command) : null;
   const title =
     (rawCommand ? summarizeToolCall('Shell', 'cmd', { command: rawCommand }) : null) ??
     'Background shell';
-  const startedAt = options?.startedAt ?? Date.now();
-  const endedAt =
-    options?.endedAt !== undefined ? options.endedAt : status === 'running' ? null : Date.now();
-  const outputTail = boundTail(
-    options?.outputTail ?? item.aggregatedOutput ?? '',
-    maxSpawnOutputBytes,
-  );
+  const outputTail = boundTail(output ?? item.aggregatedOutput ?? '', maxSpawnOutputBytes);
   return {
     id: item.id,
     toolUseId: item.id,
@@ -316,8 +311,7 @@ export const backgroundShellSpawn = (
     subtitle: rawCommand,
     status,
     parentToolUseId,
-    startedAt,
-    endedAt,
+    stretches,
     canReply: false,
     canStop: false,
     outputTail,
@@ -328,8 +322,8 @@ export const backgroundShellSpawn = (
 export const toolCall = (
   item: Item,
   parentToolUseId: string | null,
+  startedAt: number | null,
   spawnKey?: string,
-  nowMs = Date.now(),
 ): { readonly entry: NonPromptEntry; readonly spawn: SpawnRecord | null } => {
   const { name, input } = callOf(item);
   const inputText = JSON.stringify(input ?? {});
@@ -343,7 +337,7 @@ export const toolCall = (
     ...(categoryHint !== undefined ? { categoryHint } : {}),
     ...(subagentMeta !== undefined ? { subagentMeta } : {}),
     parentToolUseId,
-    startedAt: nowMs,
+    startedAt,
   });
   let spawn = classified.spawn;
   if (spawn && spawn.kind === 'subagent') {
@@ -368,7 +362,7 @@ export const toolCall = (
       truncated: false,
       category: classified.category,
       summary: summaryOf(item, name) ?? classified.summary,
-      startedAt: nowMs,
+      ...(startedAt !== null ? { startedAt } : {}),
       ...(spawn ? { spawnId: spawn.id } : {}),
     },
     spawn,
@@ -378,7 +372,7 @@ export const toolCall = (
 export const toolResult = (
   item: Item,
   parentToolUseId: string | null,
-  nowMs = Date.now(),
+  finishedAt: number | null,
 ): NonPromptEntry => {
   const { name, input } = callOf(item);
   const { content, isError } = resultOf(item);
@@ -389,7 +383,7 @@ export const toolResult = (
     rawInput: input,
     ...(categoryHint !== undefined ? { categoryHint } : {}),
     parentToolUseId,
-    startedAt: nowMs,
+    startedAt: null,
   });
   const detail = extractToolResultDetail({
     toolName: name,
@@ -406,7 +400,7 @@ export const toolResult = (
     truncated: false,
     isError,
     detail,
-    finishedAt: nowMs,
+    ...(finishedAt !== null ? { finishedAt } : {}),
   };
 };
 
@@ -631,15 +625,17 @@ export const historyWithSpawns = (
         ordinalByTurn.set(bucket, nextOrd + 1);
         key = codexSubagentSpawnKey(threadId, turnId, nextOrd);
       }
-      const mapped = toolCall(item, parentToolUseId, key);
+      const startedAt = item.startedAtMs ?? null;
+      const completedAt = item.completedAtMs ?? null;
+      const mapped = toolCall(item, parentToolUseId, startedAt, key);
       if (item.type === 'commandExecution' && item.status === 'inProgress') {
         spawns.push(
-          backgroundShellSpawn(item, parentToolUseId, 'stopped', {
-            ...(mapped.entry._tag === 'toolCall' && mapped.entry.startedAt !== undefined
-              ? { startedAt: mapped.entry.startedAt }
-              : {}),
-            endedAt: null,
-          }),
+          backgroundShellSpawn(
+            item,
+            parentToolUseId,
+            'stopped',
+            cutOffWork(beginWork(startedAt), null),
+          ),
         );
         return [mapped.entry];
       }
@@ -652,6 +648,8 @@ export const historyWithSpawns = (
         const settledSpawn: SpawnRecord = {
           ...mapped.spawn,
           status: failed ? 'failed' : 'completed',
+          // A spawn call that went through completes at once, while its agent works on unrecorded.
+          stretches: endWork(mapped.spawn.stretches, failed ? completedAt : null),
         };
         spawns.push(settledSpawn);
         spawnByItemId.set(item.id, settledSpawn);
@@ -667,7 +665,7 @@ export const historyWithSpawns = (
       return [
         mapped.entry,
         ...children.flatMap((child) => render(child, item.id, mapped.spawn?.prompt)),
-        toolResult(item, parentToolUseId),
+        toolResult(item, parentToolUseId, completedAt),
       ];
     });
   };

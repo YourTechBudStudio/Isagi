@@ -327,18 +327,41 @@ export const workflowPhaseRecordSchema = Schema.Struct({
   kind: Schema.NullOr(Schema.String),
 });
 
+/**
+ * One stretch of a background job's work. A job sent back to work after it stopped has
+ * several, so the time in between is never counted as work.
+ *
+ * Every time is the harness's own record or something Isagi watched happen, never the moment Isagi
+ * read a record; `null` means nothing recorded it. `endUnknown` is a stretch that is over with no
+ * record of when: `lastSeenAt` is the last sign of work, if any, so its length is only a minimum.
+ */
+export const jobStretchSchema = Schema.Union([
+  Schema.Struct({
+    state: Schema.Literal('running'),
+    startedAt: Schema.NullOr(Schema.Number),
+  }),
+  Schema.Struct({
+    state: Schema.Literal('ended'),
+    startedAt: Schema.NullOr(Schema.Number),
+    endedAt: Schema.Number,
+  }),
+  Schema.Struct({
+    state: Schema.Literal('endUnknown'),
+    startedAt: Schema.NullOr(Schema.Number),
+    lastSeenAt: Schema.NullOr(Schema.Number),
+  }),
+]);
+
+/** A dynamic workflow's content. Its status and times are its spawn's, the only place they live. */
 export const dynamicWorkflowStateSchema = Schema.Struct({
   runId: Schema.String,
   taskId: Schema.NullOr(Schema.String),
   workflowName: Schema.String,
-  status: spawnStatusSchema,
   tabs: Schema.Array(workflowViewTabSchema),
   script: Schema.NullOr(Schema.String),
   scriptLanguage: Schema.Literals(['javascript', 'python', 'text']),
   phases: Schema.Array(workflowPhaseRecordSchema),
   agents: Schema.Array(workflowAgentRecordSchema),
-  startedAt: Schema.Number,
-  endedAt: Schema.NullOr(Schema.Number),
   totalTokens: Schema.NullOr(Schema.Number),
   totalToolCalls: Schema.NullOr(Schema.Number),
   summary: Schema.NullOr(Schema.String),
@@ -353,8 +376,8 @@ export const spawnRecordSchema = Schema.Struct({
   parentToolUseId: Schema.NullOr(Schema.String),
   /** Tool call id that launched this spawn when promoted dynamically (e.g. background shell). */
   toolUseId: Schema.optional(Schema.String),
-  startedAt: Schema.Number,
-  endedAt: Schema.NullOr(Schema.Number),
+  /** Oldest first; the last one is `running` exactly while `status` is. */
+  stretches: Schema.Array(jobStretchSchema),
   canReply: Schema.Boolean,
   canStop: Schema.Boolean,
   outputTail: Schema.optional(Schema.String),
@@ -582,7 +605,11 @@ export const swarmSummarySchema = Schema.Struct({
   anchorToolUseId: Schema.NullOr(Schema.String),
   status: swarmStatusSchema,
   working: Schema.Boolean,
-  startedAt: Schema.NullOr(Schema.Number),
+  /**
+   * From the first board message to the end of the agents' work. The coordinator is the chat's main
+   * agent, so its own turns do not extend it.
+   */
+  span: jobStretchSchema,
   members: Schema.Array(swarmMemberSchema),
 });
 
@@ -672,6 +699,8 @@ export const liveSdkEventSchema = Schema.Union([
   Schema.Struct({
     _tag: Schema.Literal('WorkflowUpdated'),
     spawnId: Schema.String,
+    status: spawnStatusSchema,
+    stretches: Schema.Array(jobStretchSchema),
     workflow: dynamicWorkflowStateSchema,
   }),
   Schema.Struct({
@@ -1010,6 +1039,7 @@ export type WorkflowViewTabWire = typeof workflowViewTabSchema.Type;
 export type WorkflowAgentRecordWire = typeof workflowAgentRecordSchema.Type;
 export type WorkflowPhaseRecordWire = typeof workflowPhaseRecordSchema.Type;
 export type DynamicWorkflowStateWire = typeof dynamicWorkflowStateSchema.Type;
+export type JobStretchWire = typeof jobStretchSchema.Type;
 export type SpawnRecordWire = typeof spawnRecordSchema.Type;
 export type ApprovalOptionWire = typeof approvalOptionSchema.Type;
 export type QuestionOptionWire = typeof questionOptionSchema.Type;

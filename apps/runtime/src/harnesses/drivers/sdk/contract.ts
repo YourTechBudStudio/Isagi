@@ -52,6 +52,7 @@ import type {
   SessionTokensWire,
   SessionSettingsWire,
   SpawnKindWire,
+  JobStretchWire,
   SpawnRecordWire,
   SpawnStatusWire,
   SwarmMemberRoleWire,
@@ -130,6 +131,7 @@ export type DriverCapabilities = Omit<HarnessCapabilities, 'skills' | 'supportsR
 export type SkillRefreshMode = 'push' | 'pull';
 export type LiveSdkEntry = LiveSdkEntryWire;
 export type SpawnRecord = SpawnRecordWire;
+export type JobStretch = JobStretchWire;
 export type BackgroundTaskBreakdown = BackgroundTaskBreakdownWire;
 export type LiveSdkSnapshot = LiveSdkSnapshotWire;
 export type LiveSdkEvent = LiveSdkEventWire;
@@ -347,7 +349,7 @@ export type LiveSdkSourceEvent =
  *   `SettingsChanged` only when the skill list changes).
  *
  * Sub-agent spawns: spawns are durable entities with a cyclic lifecycle
- * (`running <-> completed|failed|stopped`, clearing `endedAt` to `null` on revival). Drivers must
+ * (`running <-> completed|failed|stopped`, adding a stretch on revival, see `job-stretches.ts`). Drivers must
  * preserve native-ID-to-spawn bindings across settlement and session hydration (attach and rewind)
  * so follow-up turns revive and settle the original spawn instead of creating duplicates.
  */

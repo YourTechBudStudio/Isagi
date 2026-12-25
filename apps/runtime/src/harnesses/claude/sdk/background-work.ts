@@ -14,7 +14,14 @@
  */
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
-import type { LiveSdkEvent, SpawnRecord } from '../../drivers/sdk/index.js';
+import {
+  beginWork,
+  isWorking,
+  resumeWork,
+  type JobStretches,
+  type LiveSdkEvent,
+  type SpawnRecord,
+} from '../../drivers/sdk/index.js';
 import {
   asString,
   blocksOf,
@@ -24,6 +31,7 @@ import {
   settledTaskStatus,
   type UnknownRecord,
 } from './blocks.js';
+import { endClaudeTask, endNotifiedClaudeTask, updatedClaudeTaskEnd } from './task-end.js';
 
 /** Maps Claude Code's `task_type` onto Isagi's background task kind, or `null` when unrecognized. */
 export function claudeTaskKind(
@@ -60,6 +68,10 @@ export class ClaudeBackgroundWork {
   private live: ReadonlySet<string> = new Set();
   /** The latest record of each sub-agent and background-shell spawn. */
   private readonly spawns = new Map<string, SpawnRecord>();
+  /** Each background task's end as Claude recorded it, which comes before the notification of it. */
+  private readonly endTimeByTask = new Map<string, number>();
+  /** When each paused sub-agent was last known to be working: its newest interim notification. */
+  private readonly lastSeenAtBySpawn = new Map<string, number>();
   /** A background shell's output file, to its spawn. */
   private readonly shellByOutputPath = new Map<string, string>();
   /** A `Read` of a background shell's output file, to that shell's spawn. */
@@ -90,7 +102,7 @@ export class ClaudeBackgroundWork {
       subtitle,
       parentToolUseId: spawn.parentToolUseId ?? existing.parentToolUseId,
       status: existing.status !== 'running' ? existing.status : spawn.status,
-      endedAt: existing.endedAt ?? spawn.endedAt,
+      stretches: existing.stretches,
       ...(model !== undefined && model !== null ? { model } : {}),
       ...(effort !== undefined && effort !== null ? { effort } : {}),
       ...(prompt !== undefined && prompt !== null ? { prompt } : {}),
@@ -151,6 +163,7 @@ export class ClaudeBackgroundWork {
       const isTracked = taskKind === 'shell' || taskKind === 'subagent';
       if (!isTracked || taskId === undefined || canonicalSpawnId === undefined) return [];
       this.taskIdBySpawnId.set(canonicalSpawnId, taskId);
+      this.endTimeByTask.delete(taskId);
       const existing = this.spawns.get(canonicalSpawnId);
       if (existing !== undefined) {
         const taskSubtitle =
@@ -159,14 +172,14 @@ export class ClaudeBackgroundWork {
         const nextSubtitle = existing.subtitle ?? taskSubtitle ?? null;
         const nextPrompt =
           existing.prompt !== undefined && existing.prompt !== null ? existing.prompt : taskPrompt;
-        const needsRevival = existing.status !== 'running' || existing.endedAt !== null;
+        const needsRevival = existing.status !== 'running' || !isWorking(existing.stretches);
         const changed =
           needsRevival || nextSubtitle !== existing.subtitle || nextPrompt !== existing.prompt;
         if (!changed) return [];
         const updated: SpawnRecord = {
           ...existing,
           status: 'running',
-          endedAt: null,
+          stretches: resumeWork(existing.stretches, nowMs),
           subtitle: nextSubtitle,
           ...(nextPrompt !== undefined ? { prompt: nextPrompt } : {}),
         };
@@ -184,8 +197,7 @@ export class ClaudeBackgroundWork {
         subtitle,
         status: 'running',
         parentToolUseId: null,
-        startedAt: nowMs,
-        endedAt: null,
+        stretches: beginWork(nowMs),
         canReply: false,
         canStop: true,
         ...(prompt !== undefined ? { prompt } : {}),
@@ -199,6 +211,13 @@ export class ClaudeBackgroundWork {
       return [];
     }
 
+    if (frame.subtype === 'task_updated') {
+      const endTime = updatedClaudeTaskEnd(raw);
+      if (endTime === null) this.endTimeByTask.delete(frame.task_id);
+      else if (endTime !== undefined) this.endTimeByTask.set(frame.task_id, endTime);
+      return [];
+    }
+
     if (frame.subtype === 'task_notification') {
       const taskId = asString(raw['task_id']);
       const toolUseId =
@@ -206,22 +225,35 @@ export class ClaudeBackgroundWork {
         asString(raw['tool_use_id']);
       const existing = toolUseId === undefined ? undefined : this.spawns.get(toolUseId);
       if (existing === undefined) return [];
+      const endTime = taskId === undefined ? undefined : this.endTimeByTask.get(taskId);
+      if (taskId !== undefined) this.endTimeByTask.delete(taskId);
+      const stretches = endNotifiedClaudeTask(existing.stretches, raw, {
+        endTime,
+        lastSeenAt: this.lastSeenAtBySpawn.get(existing.id),
+        heardAt: nowMs,
+      });
 
       const summary = asString(raw['summary']);
       if (existing.kind === 'shell') {
         return [
           {
             _tag: 'SpawnUpserted',
-            spawn: this.finishedShell(existing, raw, readOutputTail, nowMs),
+            spawn: this.finishedShell(existing, raw, readOutputTail, stretches),
           },
         ];
       }
       const status = settledTaskStatus(raw['status'], summary);
       if (status === 'completed' && this.hasLiveDescendant(existing.id)) {
         // An interim stop: the agent waits on its own background work and resumes when that reports.
+        this.lastSeenAtBySpawn.set(existing.id, nowMs);
         return [];
       }
-      const updated: SpawnRecord = { ...existing, status, endedAt: nowMs };
+      const updated: SpawnRecord = {
+        ...existing,
+        status,
+        stretches,
+      };
+      this.lastSeenAtBySpawn.delete(existing.id);
       this.spawns.set(existing.id, updated);
       return [{ _tag: 'SpawnUpserted', spawn: updated }];
     }
@@ -307,7 +339,12 @@ export class ClaudeBackgroundWork {
           updated = {
             ...updated,
             status: isError ? 'failed' : 'completed',
-            endedAt: nowMs,
+            stretches: endClaudeTask(updated.stretches, {
+              endTime: this.endTimeByTask.get(this.taskIdBySpawnId.get(toolUseId) ?? ''),
+              durationMs: null,
+              heardAt: nowMs,
+              lastSeenAt: this.lastSeenAtBySpawn.get(toolUseId),
+            }),
           };
         }
         if (updated !== tracked) {
@@ -350,13 +387,18 @@ export class ClaudeBackgroundWork {
     existing: SpawnRecord,
     raw: UnknownRecord,
     readOutputTail: ReadOutputTail,
-    nowMs: number,
+    stretches: JobStretches,
   ): SpawnRecord {
     const outputFile = asString(raw['output_file']);
     const tail =
       (outputFile === undefined ? null : readOutputTail(outputFile)) ?? existing.outputTail ?? '';
     const status = settledTaskStatus(raw['status'], asString(raw['summary']), tail);
-    const spawn: SpawnRecord = { ...existing, status, endedAt: nowMs, outputTail: tail };
+    const spawn: SpawnRecord = {
+      ...existing,
+      status,
+      stretches,
+      outputTail: tail,
+    };
     this.spawns.set(existing.id, spawn);
     return spawn;
   }

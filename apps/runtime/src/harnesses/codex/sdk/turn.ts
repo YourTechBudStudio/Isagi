@@ -2,10 +2,13 @@
  * The turn tracker: `codex app-server` notifications in, `LiveSdkEvent`s out. Pure.
  */
 import {
+  beginWork,
   boundTail,
   buildBackgroundBreakdown,
   COMPACTION_NOTICE_CODES,
+  endWork,
   maxSpawnOutputBytes,
+  resumeWork,
   type CompactionEntry,
   type ContextGroup,
   type LiveSdkEntry,
@@ -147,11 +150,13 @@ const promoteOpenCommands = (state: TurnState, predicate: (cmd: OpenCommand) => 
     openCommands ??= new Map(state.openCommands);
     openCommands.delete(id);
     shellSpawns ??= new Map(state.shellSpawns);
-    const spawn = backgroundShellSpawn(cmd.item, cmd.parentToolUseId, 'running', {
-      startedAt: cmd.startedAt,
-      endedAt: null,
-      outputTail: cmd.outputTail,
-    });
+    const spawn = backgroundShellSpawn(
+      cmd.item,
+      cmd.parentToolUseId,
+      'running',
+      beginWork(cmd.startedAt),
+      cmd.outputTail,
+    );
     shellSpawns.set(id, spawn);
     outputs.push({ _tag: 'SpawnUpserted', spawn });
   }
@@ -301,7 +306,7 @@ const settleChildThread = (state: TurnState, childThreadId: string, failed: bool
   const settled: SpawnRecord = {
     ...childSpawn,
     status: spawnFailed ? 'failed' : 'completed',
-    endedAt: Date.now(),
+    stretches: endWork(childSpawn.stretches, Date.now()),
   };
 
   return [
@@ -450,7 +455,8 @@ const onItem = (
 
   if (!completed) {
     if (next.openCalls.has(item.id)) return [next, []];
-    const mapped = toolCall(item, parent, spawnKey);
+    const startedAt = Date.now();
+    const mapped = toolCall(item, parent, startedAt, spawnKey);
     const bound =
       mapped.spawn !== null
         ? bindSpawnChildren(
@@ -473,10 +479,7 @@ const onItem = (
             item,
             threadId,
             parentToolUseId: parent,
-            startedAt:
-              mapped.entry._tag === 'toolCall' && mapped.entry.startedAt !== undefined
-                ? mapped.entry.startedAt
-                : Date.now(),
+            startedAt,
             outputTail: '',
           })
         : next.openCommands;
@@ -508,7 +511,12 @@ const onItem = (
   let shellSpawns = next.shellSpawns;
   const outputs: TrackerOutput[] = [];
   const prevSpawn = next.spawnByItemId.get(item.id);
-  const mapped = toolCall(item, parent, spawnKey, prevSpawn?.startedAt);
+  const nowMs = Date.now();
+  const called = toolCall(item, parent, prevSpawn?.stretches[0]?.startedAt ?? nowMs, spawnKey);
+  const mapped =
+    prevSpawn !== undefined && called.spawn !== null
+      ? { ...called, spawn: { ...called.spawn, stretches: prevSpawn.stretches } }
+      : called;
   let spawnByItemId = next.spawnByItemId;
   let spawnByChildThread = next.spawnByChildThread;
   let childrenBySpawn = next.childrenBySpawn;
@@ -526,11 +534,8 @@ const onItem = (
         item,
         parent,
         commandFailed(item) ? 'failed' : 'completed',
-        {
-          startedAt: prevShell.startedAt,
-          endedAt: Date.now(),
-          outputTail: item.aggregatedOutput ?? prevShell.outputTail ?? '',
-        },
+        endWork(prevShell.stretches, nowMs),
+        item.aggregatedOutput ?? prevShell.outputTail ?? '',
       );
       outputs.push({ _tag: 'SpawnUpserted', spawn: settledShell });
     }
@@ -555,6 +560,9 @@ const onItem = (
       const nextFailedSpawns = new Set(failedSpawns);
       const childFailed = nextFailedSpawns.delete(mapped.spawn.id);
       failedSpawns = nextFailedSpawns;
+      // A call only seen finished has no start to count from.
+      const begun = prevSpawn === undefined ? beginWork(null) : prevSpawn.stretches;
+      const stretches = endWork(begun, nowMs);
       const settledSpawn: SpawnRecord =
         prevSpawn !== undefined && prevSpawn.status !== 'running'
           ? {
@@ -563,12 +571,12 @@ const onItem = (
                 prevSpawn.status === 'failed' || failed || childFailed
                   ? 'failed'
                   : prevSpawn.status,
-              endedAt: prevSpawn.endedAt ?? Date.now(),
+              stretches,
             }
           : {
               ...mapped.spawn,
               status: failed || childFailed ? 'failed' : 'completed',
-              endedAt: Date.now(),
+              stretches,
             };
       const replaced = replaceSpawn(
         {
@@ -593,7 +601,7 @@ const onItem = (
       }
     }
   }
-  outputs.push(entry(toolResult(item, parent)));
+  outputs.push(entry(toolResult(item, parent, nowMs)));
   return [
     {
       ...next,
@@ -634,7 +642,7 @@ const onFrame = (state: TurnState, frame: Frame): Step => {
       const revived: SpawnRecord = {
         ...existingSpawn,
         status: 'running',
-        endedAt: null,
+        stretches: resumeWork(existingSpawn.stretches, Date.now()),
       };
       let failedSpawns = busyState.failedSpawns;
       if (failedSpawns.has(existingSpawn.id)) {

@@ -11,6 +11,7 @@ import {
   type InterruptDecision,
   type OpenCodeTurnAction,
   type OpenCodeTurnState,
+  type OpenCodeChildState,
 } from './turn.js';
 
 const BASE_SETTINGS: SessionSettings = {
@@ -679,7 +680,10 @@ test('resumed child session revives to running, preserves original toolUseId, an
   });
   s = rDone1.state;
   assert.equal(s.children.get('ses_child')?.status, 'completed');
-  assert.equal(s.children.get('ses_child')?.endedAt, 200);
+  assert.partialDeepStrictEqual(s.children.get('ses_child')?.stretches.at(-1), {
+    state: 'ended',
+    endedAt: 200,
+  });
   const done1Spawn = rDone1.events.find((e) => e._tag === 'SpawnUpserted');
   assert.ok(done1Spawn && done1Spawn._tag === 'SpawnUpserted');
   assert.equal(done1Spawn.spawn.canStop, false);
@@ -708,12 +712,12 @@ test('resumed child session revives to running, preserves original toolUseId, an
   s = rStart2.state;
   assert.equal(s.children.get('ses_child')?.toolUseId, 'call_turn1');
   assert.equal(s.children.get('ses_child')?.status, 'running');
-  assert.equal(s.children.get('ses_child')?.endedAt, null);
+  assert.equal(s.children.get('ses_child')?.stretches.at(-1)?.state, 'running');
   const reviveSpawn = rStart2.events.find((e) => e._tag === 'SpawnUpserted');
   assert.ok(reviveSpawn && reviveSpawn._tag === 'SpawnUpserted');
   assert.equal(reviveSpawn.spawn.toolUseId, 'call_turn1');
   assert.equal(reviveSpawn.spawn.status, 'running');
-  assert.equal(reviveSpawn.spawn.endedAt, null);
+  assert.equal(reviveSpawn.spawn.stretches.at(-1)?.state, 'running');
   assert.equal(reviveSpawn.spawn.canStop, true);
 
   // Duplicate session.execution.started while already running is a no-op
@@ -733,7 +737,10 @@ test('resumed child session revives to running, preserves original toolUseId, an
   });
   s = rDone2.state;
   assert.equal(s.children.get('ses_child')?.status, 'completed');
-  assert.equal(s.children.get('ses_child')?.endedAt, 400);
+  assert.partialDeepStrictEqual(s.children.get('ses_child')?.stretches.at(-1), {
+    state: 'ended',
+    endedAt: 400,
+  });
 
   // Late session.tool.progress arriving after completion must not flip the child back to running
   const rLateProgress = apply(s, {
@@ -747,7 +754,10 @@ test('resumed child session revives to running, preserves original toolUseId, an
   });
   s = rLateProgress.state;
   assert.equal(s.children.get('ses_child')?.status, 'completed');
-  assert.equal(s.children.get('ses_child')?.endedAt, 400);
+  assert.partialDeepStrictEqual(s.children.get('ses_child')?.stretches.at(-1), {
+    state: 'ended',
+    endedAt: 400,
+  });
   assert.equal(rLateProgress.events.length, 0);
 
   // Turn 2: root session.tool.success for call_turn2 must not overwrite toolUseId
@@ -788,8 +798,7 @@ test('hydrated completed or stopped child revives cleanly on session.execution.s
             agent: 'explore',
             prompt: null,
             status: initialStatus,
-            startedAt: 100,
-            endedAt: 200,
+            stretches: [{ state: 'ended', startedAt: 100, endedAt: 200 }],
             entries: [],
             streamingText: null,
             toolMeta: new Map(),
@@ -808,13 +817,91 @@ test('hydrated completed or stopped child revives cleanly on session.execution.s
       nowMs: 500,
     });
     assert.equal(rStart.state.children.get('ses_hydrated')?.status, 'running');
-    assert.equal(rStart.state.children.get('ses_hydrated')?.endedAt, null);
+    assert.equal(rStart.state.children.get('ses_hydrated')?.stretches.at(-1)?.state, 'running');
     assert.equal(rStart.state.children.get('ses_hydrated')?.toolUseId, 'call_orig');
     const upserted = rStart.events.find((e) => e._tag === 'SpawnUpserted');
     assert.ok(upserted && upserted._tag === 'SpawnUpserted');
     assert.equal(upserted.spawn.status, 'running');
-    assert.equal(upserted.spawn.endedAt, null);
+    assert.equal(upserted.spawn.stretches.at(-1)?.state, 'running');
     assert.equal(upserted.spawn.canStop, true);
     assert.equal(upserted.spawn.toolUseId, 'call_orig');
   }
+});
+
+test('a reconnect keeps what Isagi watched and adds only what happened while it was away', () => {
+  type Stretches = OpenCodeChildState['stretches'];
+  const child = (stretches: Stretches): OpenCodeChildState => ({
+    childSessionId: 'ses_child',
+    toolUseId: null,
+    title: 'Research',
+    agent: 'explore',
+    prompt: null,
+    status: stretches.at(-1)?.state === 'running' ? 'running' : 'completed',
+    stretches,
+    entries: [],
+    streamingText: null,
+    toolMeta: new Map(),
+  });
+  const reconnect = (watched: Stretches, stored: Stretches) => {
+    const children = (stretches: Stretches) => new Map([['ses_child', child(stretches)]]);
+    return apply(
+      { ...makeState(), children: children(watched) },
+      {
+        _tag: 'HydratedDiff',
+        diff: {
+          entries: [],
+          spawns: [],
+          children: children(stored),
+          shells: new Map(),
+          shellOutputUpdates: [],
+          runningJobIds: new Set(),
+          pendingPermissions: [],
+          pendingForms: [],
+          context: null,
+          autoCompactAtTokens: null,
+          cacheHitRate: null,
+          rootExecuting: false,
+        },
+        nowMs: 9_000_000,
+      },
+    ).state.children.get('ses_child')?.stretches;
+  };
+  const running = (startedAt: number) => ({ state: 'running', startedAt }) as const;
+  const ended = (startedAt: number, endedAt: number) =>
+    ({ state: 'ended', startedAt, endedAt }) as const;
+  const unknown = (startedAt: number) =>
+    ({ state: 'endUnknown', startedAt, lastSeenAt: null }) as const;
+
+  assert.deepEqual(reconnect([running(1_100)], [ended(1_000, 61_000)]), [ended(1_100, 61_000)]);
+  assert.deepEqual(reconnect([running(1_100)], [running(1_000)]), [running(1_100)]);
+  // Finished before, prompted again unseen.
+  assert.deepEqual(reconnect([ended(1_100, 5_000)], [unknown(1_000), ended(60_000, 70_000)]), [
+    ended(1_100, 5_000),
+    ended(60_000, 70_000),
+  ]);
+  // Finished and prompted again, both unseen: the time between is not work.
+  for (const newest of [running(500_000), ended(500_000, 510_000)]) {
+    assert.deepEqual(reconnect([running(1_100)], [unknown(1_000), newest]), [
+      unknown(1_100),
+      newest,
+    ]);
+  }
+  // A message sent while it worked is not a new stretch.
+  assert.deepEqual(reconnect([running(1_100)], [unknown(1_000), running(1_050)]), [running(1_100)]);
+});
+
+test("a child's work is timed by the server's event times, not by when Isagi hears of them", () => {
+  let state = makeState();
+  const hear = (type: string, created: number, nowMs: number) => {
+    state = apply(state, {
+      _tag: 'SseEvent',
+      event: { type, data: { sessionID: 'ses_child', parentID: 'ses_root' }, created },
+      nowMs,
+    }).state;
+  };
+  hear('session.created', 1_000, 1_005);
+  hear('session.execution.succeeded', 61_000, 9_000_000);
+  assert.deepEqual(state.children.get('ses_child')?.stretches, [
+    { state: 'ended', startedAt: 1_000, endedAt: 61_000 },
+  ]);
 });

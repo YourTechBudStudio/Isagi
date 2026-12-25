@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import type { SpawnRecord } from '../../drivers/sdk/index.js';
 import { parseAgyTranscriptLine } from '../transcript.js';
 import { decodeSessionUpdate } from './acp-updates.js';
 import type { AgyUpstreamError } from './brain-records.js';
@@ -74,6 +75,7 @@ const subagent = (fields: Partial<AgySubagent> = {}): AgySubagent => ({
   parentConversationId: root,
   parentToolCallId: 'call_A',
   status: 'running',
+  stretches: [{ state: 'running', startedAt: null }],
   ...fields,
 });
 const subagents = (list: readonly AgySubagent[]): TurnInput => ({
@@ -728,7 +730,7 @@ test('tool call fields are kept only until the result is shown', () => {
   assert.deepEqual([...state.done].sort(), ['call_1', 'call_2']);
 });
 
-test('a live run_workflow completion updates both spawn.status and workflow.status', () => {
+test('a live run_workflow completion settles its spawn with its times', () => {
   const { outputs } = drive([
     sent('run workflow'),
     call('wf_1', {
@@ -745,8 +747,7 @@ test('a live run_workflow completion updates both spawn.status and workflow.stat
   const last = upserts.at(-1);
   assert.equal(last?._tag, 'SpawnUpserted');
   assert.equal(last.spawn.status, 'completed');
-  assert.equal(last.spawn.workflow?.status, 'completed');
-  assert.notEqual(last.spawn.workflow?.endedAt, null);
+  assert.equal(last.spawn.stretches.at(-1)?.state, 'ended');
 });
 
 test('a backgrounded execute command promotes to a shell spawn and settles with output or on silence', () => {
@@ -781,14 +782,20 @@ test('a backgrounded execute command promotes to a shell spawn and settles with 
   assert.equal(doneUpsert?._tag, 'SpawnUpserted');
   assert.equal(doneUpsert.spawn.status, 'completed');
   assert.equal(doneUpsert.spawn.outputTail, 'All checks passed.');
-  assert.equal(doneUpsert.spawn.startedAt, runningUpserts[0]?.spawn.startedAt);
-  assert.notEqual(doneUpsert.spawn.endedAt, null);
+  assert.equal(
+    doneUpsert.spawn.stretches[0]?.startedAt,
+    runningUpserts[0]?.spawn.stretches[0]?.startedAt,
+  );
+  assert.equal(doneUpsert.spawn.stretches.at(-1)?.state, 'ended');
 
   const silenced = drive([{ _tag: 'SilenceElapsed', silence: 1 }], promoted.state);
   const stoppedUpsert = silenced.outputs.find((ev) => ev._tag === 'SpawnUpserted');
   assert.equal(stoppedUpsert?._tag, 'SpawnUpserted');
   assert.equal(stoppedUpsert.spawn.status, 'stopped');
-  assert.notEqual(stoppedUpsert.spawn.endedAt, null);
+  // Giving up is not an end: nothing says when the command stopped.
+  assert.partialDeepStrictEqual(stoppedUpsert.spawn.stretches, [
+    { state: 'endUnknown', lastSeenAt: null },
+  ]);
 });
 
 test('async invoke_subagent stays running after ACP completed, enriches model/effort from transcript, and settles from brain/', () => {
@@ -850,7 +857,7 @@ test('async invoke_subagent stays running after ACP completed, enriches model/ef
       model: ev.spawn.model,
       effort: ev.spawn.effort ?? null,
       prompt: ev.spawn.prompt,
-      ended: ev.spawn.endedAt !== null,
+      ended: ev.spawn.stretches.at(-1)?.state !== 'running',
     }));
   assert.deepEqual(upserts, [
     // Initial spawn inherits parent model/effort.
@@ -999,6 +1006,7 @@ test('mid-turn auto-backgrounded run_command promotes on reply progression, bind
               taskId,
               status: 'completed',
               output: 'Command exited with code 0.\nAll checks passed.',
+              finishedAt: null,
             },
           ],
         },
@@ -1079,7 +1087,9 @@ test('silent mid-turn backgrounded run_command promotes via Brain BackgroundTask
         _tag: 'Brain',
         event: {
           _tag: 'BackgroundTasksCompleted',
-          tasks: [{ taskId, status: 'failed', output: 'Command exited with code 1.' }],
+          tasks: [
+            { taskId, status: 'failed', output: 'Command exited with code 1.', finishedAt: null },
+          ],
         },
       },
     ],
@@ -1230,8 +1240,7 @@ test('dormant subagent stays stopped on brain poll and flips back to running onl
         subtitle: 'research',
         status: 'stopped',
         parentToolUseId: null,
-        startedAt: 10,
-        endedAt: 20,
+        stretches: [{ state: 'ended', startedAt: 10, endedAt: 20 }],
         canReply: false,
         canStop: false,
         entries: [],
@@ -1309,7 +1318,7 @@ test('BackgroundTasksStopped settles active background command spawns to stopped
     },
     answered(),
     checked(1),
-    { _tag: 'Brain', event: { _tag: 'BackgroundTasksStopped' } },
+    { _tag: 'Brain', event: { _tag: 'BackgroundTasksStopped', cancelledAt: null } },
     elapsed(1),
   ]);
   assert.equal(state.backgroundCalls.size, 0);
@@ -1322,4 +1331,51 @@ test('BackgroundTasksStopped settles active background command spawns to stopped
     .map((ev) => ev.spawn.status);
   assert.deepEqual(spawnStatuses, ['running', 'stopped']);
   assert.ok(outputs.some((ev) => ev._tag === 'Settled'));
+});
+
+test('a job agy hands to the background is timed from its start to the end agy recorded, not to when Isagi read it', () => {
+  const taskId = `${root}/task-9`;
+  const jobs = [
+    ['shell', 'run_command', { CommandLine: 'pnpm check' }, 'pnpm check'],
+    ['workflow', 'run_workflow', { Description: 'Audit', Script: 'print(1)' }, 'Audit'],
+  ] as const;
+  for (const [kind, name, rawInput, description] of jobs) {
+    const inputs: readonly (readonly [number, TurnInput])[] = [
+      [500, sent('go')],
+      [1_000, call('job', { name, rawInput })],
+      [
+        11_000,
+        {
+          _tag: 'Brain',
+          event: {
+            _tag: 'BackgroundTasksStarted',
+            tasks: [{ taskId, createdAt: 11_000, description, outputTail: '', commandIndex: null }],
+          },
+        },
+      ],
+      [
+        // The machine slept: the record is read hours after the job ended.
+        10_000_000,
+        {
+          _tag: 'Brain',
+          event: {
+            _tag: 'BackgroundTasksCompleted',
+            tasks: [{ taskId, status: 'completed', output: 'ok', finishedAt: 96_000 }],
+          },
+        },
+      ],
+    ];
+    let state = initialTurnState({ rootSessionId: root });
+    const spawns: SpawnRecord[] = [];
+    for (const [nowMs, input] of inputs) {
+      const [next, outputs] = step(state, input, nowMs);
+      state = next;
+      for (const output of outputs) if (output._tag === 'SpawnUpserted') spawns.push(output.spawn);
+    }
+    assert.equal(spawns.at(-1)?.kind, kind);
+    assert.equal(spawns.at(-1)?.status, 'completed');
+    assert.deepEqual(spawns.at(-1)?.stretches, [
+      { state: 'ended', startedAt: 1_000, endedAt: 96_000 },
+    ]);
+  }
 });

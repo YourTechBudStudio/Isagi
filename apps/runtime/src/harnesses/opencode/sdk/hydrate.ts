@@ -17,6 +17,13 @@ import type {
   SpawnRecord,
   SpawnStatus,
 } from '../../drivers/sdk/contract.js';
+import {
+  beginWork,
+  cutOffWork,
+  endWork,
+  resumeWork,
+  type JobStretches,
+} from '../../drivers/sdk/job-stretches.js';
 import { WorkerSetupError } from '../../drivers/sdk/shared.js';
 import {
   contextFromUsageEndpoint,
@@ -77,7 +84,7 @@ export interface ProjectedMessagesResult {
   readonly childToolUseIds: ReadonlyMap<string, string>;
   readonly shellMetaById: ReadonlyMap<
     string,
-    { readonly toolUseId: string; readonly command: string; readonly startedAt: number }
+    { readonly toolUseId: string; readonly command: string; readonly startedAt: number | null }
   >;
   readonly turnOpeningUserMessageIds: readonly string[];
   readonly allUserMessageIds: readonly string[];
@@ -150,7 +157,7 @@ export function projectOpenCodeMessagesToEntries(
   const childToolUseIds = new Map<string, string>();
   const shellMetaById = new Map<
     string,
-    { readonly toolUseId: string; readonly command: string; readonly startedAt: number }
+    { readonly toolUseId: string; readonly command: string; readonly startedAt: number | null }
   >();
   const turnOpeningUserMessageIds: string[] = [];
   const allUserMessageIds: string[] = [];
@@ -313,8 +320,8 @@ export function projectOpenCodeMessagesToEntries(
         const rawInput = isRecord(state?.['input']) ? state['input'] : {};
         const inputJson = JSON.stringify(rawInput);
         const partTime = isRecord(part['time']) ? part['time'] : null;
-        const startedAt = asNumber(partTime?.['created']) ?? ts ?? Date.now();
-        const finishedAt = asNumber(partTime?.['completed']) ?? startedAt;
+        const startedAt = asNumber(partTime?.['created']) ?? null;
+        const finishedAt = asNumber(partTime?.['completed']) ?? null;
 
         const callEntry = projectOpenCodeToolCallEntry({
           toolUseId: partId,
@@ -362,7 +369,6 @@ export function projectOpenCodeMessagesToEntries(
           content: resultContent,
           isError,
           exitCode,
-          startedAt,
           finishedAt,
         });
         entries.push({ key: `toolResult:${partId}`, entry: resultEntry });
@@ -426,6 +432,27 @@ function terminalRestoredStatus(
     return mapped === 'running' ? 'stopped' : mapped;
   }
   return 'stopped';
+}
+
+/**
+ * A child session's stretches. The server stores when the session was created and when it last went busy and idle, so
+ * of a child prompted more than once only the newest stretch is timed.
+ */
+function storedChildStretches(
+  child: OpenCodeSessionInfo,
+  job: OpenCodeJobInfo | undefined,
+  status: SpawnStatus,
+  prompts: number,
+): JobStretches {
+  const lastStart = job?.startedAt ?? child.busy;
+  const begun =
+    prompts > 1
+      ? resumeWork(cutOffWork(beginWork(child.created), null), lastStart)
+      : beginWork(child.created ?? lastStart);
+  if (status === 'running') return begun;
+  const wentIdle = child.busy === null || (child.idle !== null && child.idle >= child.busy);
+  const endedAt = job?.completedAt ?? (wentIdle ? child.idle : null);
+  return endedAt !== null ? endWork(begun, endedAt) : cutOffWork(begun, child.updated);
 }
 
 export function hydrateOpenCodeSession(
@@ -506,11 +533,6 @@ export function hydrateOpenCodeSession(
       const job = jobsById.get(childInfo.id);
       const liveRunning = runningJobIds.has(childInfo.id);
       const status = terminalRestoredStatus(job, liveRunning);
-      const startedAt = childInfo.created ?? job?.startedAt ?? Date.now();
-      const endedAt =
-        status === 'running'
-          ? null
-          : (job?.completedAt ?? childInfo.idle ?? childInfo.updated ?? startedAt);
       const childState: OpenCodeChildState = {
         childSessionId: childInfo.id,
         toolUseId: projected.childToolUseIds.get(childInfo.id) ?? null,
@@ -518,8 +540,12 @@ export function hydrateOpenCodeSession(
         agent: childInfo.agent,
         prompt: null,
         status,
-        startedAt,
-        endedAt,
+        stretches: storedChildStretches(
+          childInfo,
+          job,
+          status,
+          childProjected.allUserMessageIds.length,
+        ),
         entries: childProjected.entries.map((e) => e.entry),
         streamingText: null,
         toolMeta: new Map(),
@@ -548,8 +574,7 @@ export function hydrateOpenCodeSession(
       const liveRunning = runningJobIds.has(shellId);
       const status = terminalRestoredStatus(job, liveRunning);
       const command = job?.command ?? meta?.command ?? '';
-      const startedAt = job?.startedAt ?? meta?.startedAt ?? Date.now();
-      const endedAt = status === 'running' ? null : (job?.completedAt ?? startedAt);
+      const begun = beginWork(job?.startedAt ?? meta?.startedAt ?? null);
       const spawn: SpawnRecord = {
         id: shellId,
         kind: 'shell',
@@ -558,8 +583,7 @@ export function hydrateOpenCodeSession(
         status,
         parentToolUseId: null,
         ...(meta?.toolUseId !== undefined ? { toolUseId: meta.toolUseId } : {}),
-        startedAt,
-        endedAt,
+        stretches: status === 'running' ? begun : endWork(begun, job?.completedAt ?? null),
         canReply: false,
         canStop: status === 'running',
         ...(command.length > 0 ? { command } : {}),

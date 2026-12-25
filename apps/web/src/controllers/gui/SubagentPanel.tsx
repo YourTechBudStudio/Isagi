@@ -3,7 +3,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import type { SpawnRecordWire } from '@isagi/shared/contracts';
 
 import { activityCopy } from '../../copy/index.js';
-import { spawnThreadParent } from '../../lib/chat/activity.js';
+import { spawnThreadParent, workingSince } from '../../lib/chat/activity.js';
 import type { ChatSession, ChatState } from '../../lib/chat/reducer.js';
 import {
   entryItems,
@@ -133,7 +133,7 @@ function SubagentThread({
     items[0]?.kind !== 'user'
       ? spawn.prompt.trim()
       : null;
-  const activity = threadActivity(session, parent, items, running, spawn.startedAt);
+  const activity = threadActivity(session, parent, items, running, workingSince(spawn));
   const status = useThreadActivity(activity);
   return (
     <AgentThread

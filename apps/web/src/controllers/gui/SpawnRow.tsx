@@ -1,6 +1,7 @@
 import type { ModelCapabilityWire, SpawnRecordWire } from '@isagi/shared/contracts';
 
 import { activityCopy as copy } from '../../copy/index.js';
+import { JobTime } from './JobTime.js';
 import { spawnKindClass, spawnStatusDotClass, spawnStatusLine } from './spawn-presentation.js';
 
 /**
@@ -49,6 +50,7 @@ export function SpawnRow({
           <span className="spawn-status" title={status}>
             {status}
           </span>
+          <JobTime stretches={spawn.stretches} />
           <span className="spawn-open">›</span>
         </button>
       </div>

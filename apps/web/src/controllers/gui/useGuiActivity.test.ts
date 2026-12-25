@@ -24,8 +24,7 @@ const spawn = (overrides: Partial<SpawnRecordWire> = {}): SpawnRecordWire => ({
   subtitle: 'Explore',
   status: 'running',
   parentToolUseId: null,
-  startedAt: 0,
-  endedAt: null,
+  stretches: [{ state: 'running', startedAt: 0 }],
   canReply: false,
   canStop: false,
   ...overrides,
@@ -78,7 +77,7 @@ describe('the swarm in the sidebar', () => {
     anchorToolUseId: null,
     status: 'live',
     working: true,
-    startedAt: null,
+    span: { state: 'running', startedAt: null },
     members: [
       {
         name: 'api',

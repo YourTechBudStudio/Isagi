@@ -5,6 +5,7 @@ import type { LiveSdkEntryWire, SpawnRecordWire } from '@isagi/shared/contracts'
 import { activityCopy } from '../../copy/index.js';
 import {
   agentDurationMs,
+  jobTimeText,
   spawnRunView,
   timelineBars,
   workflowPhases,
@@ -14,6 +15,7 @@ import {
 } from '../../lib/chat/activity.js';
 import { highlightCode } from '../../lib/chat/markdown.js';
 import { formatDuration } from '../../lib/chat/transcript.js';
+import { useNow } from '../../lib/chat/useNow.js';
 
 const copy = activityCopy.workflow;
 
@@ -26,17 +28,6 @@ const barClass: Readonly<Record<WorkflowAgent['state'], string>> = {
   completed: '',
   failed: 'failed',
 };
-
-/** Re-renders once a second while `active`, for running durations. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return now;
-}
 
 const duration = (ms: number | null) => (ms === null ? '' : formatDuration(ms));
 
@@ -94,7 +85,7 @@ export function WorkflowVisualizer({
 
   const progressOnly = !workflowTracksAgents(workflow);
   const meta = [
-    run.elapsedMs === null ? null : formatDuration(run.elapsedMs),
+    run.elapsedMs === null ? null : jobTimeText({ ms: run.elapsedMs, atLeast: run.atLeast }),
     workflow.agents.length > 0 ? copy.agents(workflow.agents.length) : null,
   ].filter((part): part is string => part !== null);
   return (
@@ -132,7 +123,9 @@ export function WorkflowVisualizer({
       </div>
 
       {shownView === 'ledger' ? <Ledger phases={phases} now={now} onOpen={open} /> : null}
-      {shownView === 'timeline' ? <Timeline workflow={workflow} now={now} onOpen={open} /> : null}
+      {shownView === 'timeline' ? (
+        <Timeline spawn={spawn} workflow={workflow} now={now} onOpen={open} />
+      ) : null}
       {shownView === 'script' ? (
         <WorkflowScript script={workflow.script} language={workflow.scriptLanguage} />
       ) : null}
@@ -285,15 +278,17 @@ function AgentRow({
 }
 
 function Timeline({
+  spawn,
   workflow,
   now,
   onOpen,
 }: {
+  readonly spawn: SpawnRecordWire;
   readonly workflow: DynamicWorkflow;
   readonly now: number;
   readonly onOpen: (agent: WorkflowAgent) => void;
 }) {
-  const bars = timelineBars(workflow, now);
+  const bars = timelineBars({ stretches: spawn.stretches, workflow }, now);
   if (bars.length === 0) return <div className="wf-empty">{copy.noAgents}</div>;
   return (
     <div className="wf-tl">

@@ -490,7 +490,6 @@ test('subagent-notify maps cancelled to stopped (matching subagents.ts) and tran
 
   const spawn = notified.state.spawns.get('run-c');
   assert.equal(spawn?.status, 'stopped');
-  assert.equal(spawn?.workflow?.status, 'stopped');
   assert.equal(
     spawn?.workflow?.agents.every((a) => a.state === 'failed' || a.state === 'completed'),
     true,

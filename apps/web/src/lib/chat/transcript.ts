@@ -599,7 +599,7 @@ function backgroundActivity(session: ChatSession): BackgroundActivity | null {
         : onlySpawn.title;
   const since =
     onlySpawn !== null
-      ? onlySpawn.startedAt
+      ? (onlySpawn.stretches.at(-1)?.startedAt ?? null)
       : backgroundCount === 1 && runningSpawns.length === 0
         ? session.backgroundTasksStartedAt
         : null;
@@ -633,7 +633,7 @@ export function activeTurnStartedAt(session: ChatSession): number | null {
     earliestTurnEventAt ??
     session.thinkingStartedAt ??
     session.backgroundTasksStartedAt ??
-    session.spawns.find((spawn) => spawn.status === 'running')?.startedAt ??
+    session.spawns.find((spawn) => spawn.status === 'running')?.stretches.at(-1)?.startedAt ??
     null
   );
 }
@@ -828,25 +828,28 @@ export function conveyorWindow(group: ToolRunGroupItem): readonly ToolRowItem[] 
   return group.rows.slice(Math.max(0, group.rows.length - conveyorRows));
 }
 
-/** `3.1s`, `42s`, `2m 05s`: how long a group or row ran. */
+/** `42s`, `9m 04s`, `3h 05m`. */
+function formatSeconds(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const two = (value: number) => String(value).padStart(2, '0');
+  return minutes < 60
+    ? `${minutes}m ${two(seconds % 60)}s`
+    : `${Math.floor(minutes / 60)}h ${two(minutes % 60)}m`;
+}
+
+/** `3.1s`, `42s`, `2m 05s`, `3h 05m`: how long a group or row ran. */
 export function formatDuration(ms: number): string {
-  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
-  const minutes = Math.floor(ms / 60_000);
-  const seconds = Math.round((ms % 60_000) / 1000);
-  return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return ms < 9_950 ? `${(ms / 1000).toFixed(1)}s` : formatSeconds(Math.round(ms / 1000));
 }
 
 /**
- * `42s`, `9m 04s`, for times recorded only to the second: tenths would claim precision they do not
+ * `42s`, `9m 04s`, `3h 05m`, for times recorded only to the second: tenths would claim precision they do not
  * have. `null` below one second, where the duration is left out.
  */
 export function formatWholeSeconds(ms: number): string | null {
   const seconds = Math.floor(ms / 1000);
-  if (seconds < 1) return null;
-  return seconds < 60
-    ? `${seconds}s`
-    : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+  return seconds < 1 ? null : formatSeconds(seconds);
 }
 
 export type StatusStepState = ChecklistStepStateWire;

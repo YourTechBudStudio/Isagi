@@ -4,9 +4,16 @@
  * whether the approved-plan strip's build is the turn running now. Pure, so the rules are tested
  * without a DOM.
  */
-import type { LiveSdkEntryWire, SpawnKindWire, SpawnRecordWire } from '@isagi/shared/contracts';
+import type {
+  JobStretchWire,
+  LiveSdkEntryWire,
+  SpawnKindWire,
+  SpawnRecordWire,
+} from '@isagi/shared/contracts';
 
+import { activityCopy } from '../../copy/index.js';
 import type { ChatSession } from './reducer.js';
+import { formatWholeSeconds } from './transcript.js';
 
 type DynamicWorkflow = NonNullable<SpawnRecordWire['workflow']>;
 export type WorkflowAgent = DynamicWorkflow['agents'][number];
@@ -39,10 +46,10 @@ export function spawnGroups(spawns: readonly SpawnRecordWire[]): readonly SpawnG
     if (list.length === 0) return [];
     const running = list
       .filter((spawn) => spawn.status === 'running')
-      .sort((left, right) => right.startedAt - left.startedAt);
+      .sort((left, right) => (workingSince(right) ?? 0) - (workingSince(left) ?? 0));
     const finished = list
       .filter((spawn) => spawn.status !== 'running')
-      .sort((left, right) => spawnLastActivityAt(right) - spawnLastActivityAt(left));
+      .sort((left, right) => (spawnLastActivityAt(right) ?? 0) - (spawnLastActivityAt(left) ?? 0));
     return [
       {
         kind,
@@ -78,9 +85,51 @@ export function replacementBlock(
   return session.swarm?.working === true ? 'swarm' : null;
 }
 
-/** The timestamp of a spawn's most recent activity: when it ended, or when it started. */
-export function spawnLastActivityAt(spawn: SpawnRecordWire): number {
-  return spawn.endedAt ?? spawn.workflow?.endedAt ?? spawn.startedAt;
+/** When a spawn's newest stretch of work began, or `null` when that is not known. */
+export const workingSince = (spawn: SpawnRecordWire): number | null =>
+  spawn.stretches.at(-1)?.startedAt ?? null;
+
+/** The newest known moment of a spawn's work: its end, the last sign of it, or its start. */
+export function spawnLastActivityAt(spawn: SpawnRecordWire): number | null {
+  const times = spawn.stretches.flatMap((stretch) => [
+    stretch.startedAt,
+    stretch.state === 'ended' ? stretch.endedAt : null,
+    stretch.state === 'endUnknown' ? stretch.lastSeenAt : null,
+  ]);
+  return times.findLast((at) => at !== null) ?? null;
+}
+
+export interface JobElapsed {
+  readonly ms: number;
+  /** Part of the work is not timed, so `ms` is a minimum. */
+  readonly atLeast: boolean;
+}
+
+/**
+ * How long a job has worked: its stretches added up, without the gaps between them. `null` when none
+ * of it is timed.
+ */
+export function jobElapsed(stretches: readonly JobStretchWire[], now: number): JobElapsed | null {
+  let ms: number | null = null;
+  let atLeast = false;
+  for (const stretch of stretches) {
+    const until =
+      stretch.state === 'running'
+        ? now
+        : stretch.state === 'ended'
+          ? stretch.endedAt
+          : stretch.lastSeenAt;
+    if (stretch.state === 'endUnknown' || stretch.startedAt === null) atLeast = true;
+    if (stretch.startedAt === null || until === null) continue;
+    ms = (ms ?? 0) + Math.max(0, until - stretch.startedAt);
+  }
+  return ms === null ? null : { ms, atLeast };
+}
+
+/** `9m 04s`, `<1s`, or `at least 1m 00s` when that is all that is known. */
+export function jobTimeText(elapsed: JobElapsed): string {
+  const text = formatWholeSeconds(elapsed.ms) ?? '<1s';
+  return elapsed.atLeast ? activityCopy.time.atLeast(text) : text;
 }
 
 /**
@@ -93,23 +142,23 @@ export const workflowTracksAgents = (workflow: DynamicWorkflow) =>
 interface SpawnRunView {
   readonly status: SpawnRecordWire['status'];
   readonly running: boolean;
-  /** Start to end (or to `now` while running); `null` when it ended at an unreported time. */
+  /** How long it worked (until `now` while running); `null` when that is not known. */
   readonly elapsedMs: number | null;
+  /** Part of the work is not timed, so `elapsedMs` is a minimum. */
+  readonly atLeast: boolean;
 }
 
 /**
  * A spawn's state and elapsed time, from the spawn record itself. The row, the Overview and the
- * sidebar all read this one record, so they cannot disagree: a workflow's own `status` can lag
- * the spawn's (a harness may finish the spawn without a final workflow update), so it never wins.
+ * sidebar all read this one record, so they cannot disagree.
  */
 export function spawnRunView(spawn: SpawnRecordWire, now: number): SpawnRunView {
-  const running = spawn.status === 'running';
-  const startedAt = spawn.workflow?.startedAt ?? spawn.startedAt;
-  const endedAt = running ? now : (spawn.endedAt ?? spawn.workflow?.endedAt ?? null);
+  const elapsed = jobElapsed(spawn.stretches, now);
   return {
     status: spawn.status,
-    running,
-    elapsedMs: endedAt === null ? null : Math.max(0, endedAt - startedAt),
+    running: spawn.status === 'running',
+    elapsedMs: elapsed?.ms ?? null,
+    atLeast: elapsed?.atLeast ?? false,
   };
 }
 
@@ -232,13 +281,20 @@ interface TimelineBar {
  * each bar spans its agent's start to end on that scale, at least 2% wide. One end function serves
  * both, so a running agent (which ends at `now`) never overflows the scale.
  */
-export function timelineBars(workflow: DynamicWorkflow, now: number): readonly TimelineBar[] {
+export function timelineBars(
+  { stretches, workflow }: Pick<SpawnRecordWire, 'stretches'> & { workflow: DynamicWorkflow },
+  now: number,
+): readonly TimelineBar[] {
   const agents = [...workflow.agents].sort((left, right) => left.index - right.index);
-  const starts = agents.map((agent) => agent.queuedAt ?? agent.startedAt ?? workflow.startedAt);
-  const t0 = Math.min(workflow.startedAt, ...starts);
+  const starts = [stretches[0]?.startedAt ?? null]
+    .concat(agents.map((agent) => agent.queuedAt ?? agent.startedAt))
+    .filter((at) => at !== null);
+  const t0 = starts.length === 0 ? now : Math.min(...starts);
   const startOf = (agent: WorkflowAgent) => agent.startedAt ?? agent.queuedAt ?? t0;
   const endOf = (agent: WorkflowAgent) => agentEnd(agent, now, startOf(agent));
-  const tEnd = Math.max(t0, ...agents.map(endOf), workflow.endedAt ?? t0);
+  const last = stretches.at(-1);
+  const runEnd = last?.state === 'ended' ? last.endedAt : t0;
+  const tEnd = Math.max(t0, ...agents.map(endOf), runEnd);
   const span = Math.max(1, tEnd - t0);
   return agents.map((agent) => {
     const start = startOf(agent);
@@ -247,12 +303,6 @@ export function timelineBars(workflow: DynamicWorkflow, now: number): readonly T
     const widthPct = Math.min(100 - leftPct, Math.max(2, ((end - start) / span) * 100));
     return { agent, leftPct, widthPct };
   });
-}
-
-/** `0m 42s`-style elapsed time for a running shell. */
-export function formatElapsed(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }
 
 /**

@@ -317,6 +317,7 @@ test('subagentStepCursor: a subagent with no steps has no cursor', () => {
     parentConversationId: root,
     parentToolCallId: null,
     status: 'running' as const,
+    stretches: [{ state: 'running' as const, startedAt: null }],
   };
   assert.deepEqual(
     [
@@ -426,8 +427,14 @@ test('watch: root SYSTEM_MESSAGE background task completions emit BackgroundTask
         taskId: taskOk,
         status: 'completed',
         output: 'Command exited with code 0.\nAll checks passed.',
+        finishedAt: Date.parse('2026-12-16T02:31:26Z'),
       },
-      { taskId: taskFail, status: 'failed', output: 'Command exited with code 1.\nTest failed.' },
+      {
+        taskId: taskFail,
+        status: 'failed',
+        output: 'Command exited with code 1.\nTest failed.',
+        finishedAt: Date.parse('2026-12-16T02:31:27Z'),
+      },
     ]);
   }));
 

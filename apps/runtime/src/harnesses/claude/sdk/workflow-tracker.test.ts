@@ -435,8 +435,9 @@ describe('ClaudeWorkflowTracker with a real Claude Code workflow run', () => {
         ],
       );
       assert.deepEqual(workflow.phases, [{ index: 1, title: 'Count', kind: null }]);
-      assert.equal(workflow.startedAt, 1797265550759);
-      assert.equal(workflow.endedAt, 1797265550759 + 5888);
+      assert.deepEqual(restored.spawns[0]?.stretches, [
+        { state: 'ended', startedAt: 1797265550759, endedAt: 1797265550759 + 5888 },
+      ]);
       assert.equal(workflow.totalTokens, 35102);
       assert.equal(workflow.totalToolCalls, 4);
       const math = workflow.agents[0]!;
@@ -494,7 +495,8 @@ describe('ClaudeWorkflowTracker with a real Claude Code workflow run', () => {
       });
       const workflow = restored.spawns[0]?.workflow;
       assert.ok(workflow);
-      assert.equal(workflow.status, 'stopped');
+      assert.equal(restored.spawns[0]?.status, 'stopped');
+      assert.equal(restored.spawns[0]?.stretches.at(-1)?.state, 'endUnknown');
       assert.deepEqual(workflow.tabs, ['ledger', 'timeline', 'script']);
       assert.deepEqual(workflow.phases, [{ index: 1, title: 'Count', kind: null }]);
       assert.deepEqual(
@@ -564,11 +566,12 @@ describe('ClaudeWorkflowTracker with a real Claude Code workflow run', () => {
       writeFileSync(fixture.finalRecordPath, finalRecord);
       const settled = tracker.onFrame(taskNotification, 1797265556658);
       assert.equal(settled?._tag, 'WorkflowUpdated');
-      const workflow = settled?._tag === 'WorkflowUpdated' ? settled.workflow : null;
-      assert.ok(workflow);
-      assert.equal(workflow.status, 'completed');
-      assert.equal(workflow.startedAt, 1797265550759);
-      assert.equal(workflow.endedAt, 1797265550759 + 5888);
+      if (settled?._tag !== 'WorkflowUpdated') return;
+      const { workflow } = settled;
+      assert.equal(settled.status, 'completed');
+      assert.deepEqual(settled.stretches, [
+        { state: 'ended', startedAt: 1797265550759, endedAt: 1797265550759 + 5888 },
+      ]);
       assert.deepEqual(workflow.phases, [{ index: 1, title: 'Count', kind: null }]);
       assert.deepEqual(
         workflow.agents.map((agent) => [
@@ -663,5 +666,36 @@ describe('ClaudeWorkflowTracker with a real Claude Code workflow run', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('a live workflow without a final record', () => {
+  const settle = (frames: ReadonlyArray<readonly [number, Readonly<Record<string, unknown>>]>) => {
+    const tracker = new ClaudeWorkflowTracker();
+    const task = { type: 'system', task_id: 'wf-task', tool_use_id: 'wf-call' };
+    let stretches: unknown;
+    for (const [at, value] of [
+      [1_000, { subtype: 'task_started', task_type: 'local_workflow', description: 'Audit' }],
+      ...frames,
+    ] as const) {
+      const event = tracker.onFrame({ ...task, ...value } as unknown as SDKMessage, at);
+      if (event?._tag === 'WorkflowUpdated') stretches = event.stretches;
+    }
+    return stretches;
+  };
+  const notice = { subtype: 'task_notification', status: 'completed', summary: 'Done' };
+
+  it("ends at Claude's recorded end or duration, not when the notice arrives", () => {
+    const recorded = { subtype: 'task_updated', patch: { end_time: 51_000 } };
+    assert.deepEqual(
+      settle([
+        [3_600_000, recorded],
+        [3_600_000, notice],
+      ]),
+      [{ state: 'ended', startedAt: 1_000, endedAt: 51_000 }],
+    );
+    assert.deepEqual(settle([[3_600_000, { ...notice, usage: { duration_ms: 60_000 } }]]), [
+      { state: 'ended', startedAt: 1_000, endedAt: 61_000 },
+    ]);
   });
 });

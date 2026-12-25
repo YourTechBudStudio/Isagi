@@ -79,6 +79,7 @@ export type {
   SessionUsageTotals,
   SessionSettings,
   SkillRefreshMode,
+  JobStretch,
   SpawnKind,
   SpawnRecord,
   SpawnStatus,
@@ -95,6 +96,15 @@ export type {
   WorkflowPhaseRecord,
   WorkflowViewTab,
 } from './contract.js';
+export {
+  beginWork,
+  cutOffWork,
+  endWork,
+  isWorking,
+  resumeWork,
+  sameStretches,
+  type JobStretches,
+} from './job-stretches.js';
 export {
   asFluidcastWorker,
   projectEntryForFluidcast,

@@ -2022,8 +2022,7 @@ test('threadThinkingStartedAt clears by linked toolCall.toolUseId, spawn.toolUse
             subtitle: null,
             status: 'failed',
             parentToolUseId: null,
-            startedAt: 50,
-            endedAt: 150,
+            stretches: [{ state: 'ended', startedAt: 50, endedAt: 150 }],
             canReply: false,
             canStop: false,
           },
@@ -2039,8 +2038,7 @@ test('threadThinkingStartedAt clears by linked toolCall.toolUseId, spawn.toolUse
             subtitle: null,
             status: 'completed',
             parentToolUseId: null,
-            startedAt: 50,
-            endedAt: 250,
+            stretches: [{ state: 'ended', startedAt: 50, endedAt: 250 }],
             canReply: false,
             canStop: false,
           },
@@ -3949,7 +3947,7 @@ test('interaction queue emits waitingInteractions, InteractionQueueChanged, hand
             anchorToolUseId: 'call-swarm',
             status: 'live',
             working: true,
-            startedAt: 1000,
+            span: { state: 'running', startedAt: 1000 },
             members: [
               {
                 name: 'worker-1',

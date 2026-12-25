@@ -77,6 +77,22 @@ export function parseAgyTranscriptLine(line: string): AgyTranscriptStep | null {
   };
 }
 
+const completedAtLine = /^(?:Created At:[^\n]*\n)?Completed At:\s*(\S+)/;
+
+/**
+ * When a `GENERIC` step's tool finished: only the `Completed At:` line of its content says so, since `created_at` is
+ * when the tool started. `null` for a step without one, such as a command handed to the background.
+ */
+export function toolCompletedAt(step: AgyTranscriptStep): number | null {
+  const stamp = step.type === 'GENERIC' ? completedAtLine.exec(step.content ?? '')?.[1] : undefined;
+  const at = stamp === undefined ? Number.NaN : Date.parse(stamp);
+  return Number.isNaN(at) ? null : at;
+}
+
+/** The last moment a step shows its agent at work. */
+export const stepLastSeenAt = (step: AgyTranscriptStep): number | null =>
+  toolCompletedAt(step) ?? step.createdAt;
+
 /** The steps of a transcript file, in file order, skipping lines `parseAgyTranscriptLine` rejects. */
 export function parseAgyTranscript(raw: string): readonly AgyTranscriptStep[] {
   const steps: AgyTranscriptStep[] = [];

@@ -666,3 +666,58 @@ test('executeOpenCodeRewind always releases rewindLatch on hydration failure and
   assert.equal(hydratedAlias.aliasNormalizationFailed, true);
   assert.equal(hydratedAlias.normalizedModel?.id, 'm1@isagi-5');
 });
+
+test('a stored child session is timed by what the server recorded, one stretch per known run', async () => {
+  const session = (id: string, times: Readonly<Record<string, number | null>>) => ({
+    id,
+    parentID: id === 'ses_1' ? null : 'ses_1',
+    title: id,
+    agent: 'explore',
+    model: null,
+    directory: '/work',
+    created: 1_000,
+    updated: 9_000,
+    busy: 1_000,
+    idle: 9_000,
+    archived: null,
+    ...times,
+  });
+  const childStretches = async (
+    times: Readonly<Record<string, number | null>>,
+    prompts: number,
+  ) => {
+    const client = stubClient({
+      getSession: () => Effect.succeed(session('ses_1', {})),
+      listChildSessions: () => Effect.succeed([session('ses_child', times)]),
+      listMessages: (id) =>
+        Effect.succeed({
+          data:
+            id === 'ses_child'
+              ? Array.from({ length: prompts }, (_, at) => ({
+                  id: `m${at}`,
+                  type: 'user',
+                  text: 'go',
+                }))
+              : [],
+          nextCursor: null,
+          previousCursor: null,
+        }),
+    });
+    const { spawns } = await Effect.runPromise(
+      hydrateOpenCodeSession(client, 'ses_1', { mode: 'resume' }),
+    );
+    return spawns[0]?.stretches;
+  };
+  assert.deepEqual(await childStretches({ busy: 1_100, idle: 61_000 }, 1), [
+    { state: 'ended', startedAt: 1_000, endedAt: 61_000 },
+  ]);
+  // Only its newest run is dated; the first is known to have begun.
+  assert.deepEqual(await childStretches({ busy: 500_000, idle: 510_000 }, 2), [
+    { state: 'endUnknown', startedAt: 1_000, lastSeenAt: null },
+    { state: 'ended', startedAt: 500_000, endedAt: 510_000 },
+  ]);
+  // Cut off while busy: at work at least until its last recorded change.
+  assert.deepEqual(await childStretches({ busy: 1_100, idle: null, updated: 41_000 }, 1), [
+    { state: 'endUnknown', startedAt: 1_000, lastSeenAt: 41_000 },
+  ]);
+});

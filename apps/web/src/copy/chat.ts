@@ -671,6 +671,12 @@ export const activityCopy = {
     failed: 'failed',
     stopped: 'stopped',
   },
+  time: {
+    title: 'Time spent working',
+    atLeast: (time: string) => `at least ${time}`,
+    atLeastTitle:
+      'It was cut off, or part of its work was never timed. It worked at least this long.',
+  },
   overview: {
     label: 'Pane activity overview',
     title: 'Overview',
@@ -706,7 +712,6 @@ export const activityCopy = {
     hiddenLines: (count: number) => `${plural(count, 'earlier line')} hidden · show`,
     noStop: 'no stop',
     noStopTitle: (name: string) => `${name} can't stop background commands from outside`,
-    running: (elapsed: string) => `running · ${elapsed}`,
     actionFailed: (message: string) => `That didn't go through: ${message}`,
     emptyThread: 'Nothing yet.',
     noOutputYet: 'No output yet.',

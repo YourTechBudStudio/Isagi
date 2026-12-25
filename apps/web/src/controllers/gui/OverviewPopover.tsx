@@ -24,6 +24,7 @@ import {
 import { surfaceTransition, uiTransition } from '../../lib/motion.js';
 import { artifactTone } from './artifact-model.js';
 import { ArtifactIcon } from './artifact-presentation.js';
+import { JobTime } from './JobTime.js';
 import { spawnKindIcon, spawnStatusLine } from './spawn-presentation.js';
 import { swarmCounts, type SwarmStatus, type SwarmView, swarmTitle } from './swarm-model.js';
 
@@ -433,8 +434,11 @@ function OverviewRow({
   readonly reducedMotion: boolean;
   readonly onOpen: (spawnId: string) => void;
 }) {
+  const lastActivityAt = spawnLastActivityAt(spawn);
   const age =
-    spawn.status === 'running' ? '' : formatRelativeAge(spawnLastActivityAt(spawn), nowMs);
+    spawn.status === 'running' || lastActivityAt === null
+      ? ''
+      : formatRelativeAge(lastActivityAt, nowMs);
   return (
     <motion.div
       layout={reducedMotion ? false : 'position'}
@@ -453,6 +457,7 @@ function OverviewRow({
         <span className="ov-row-meta">
           <span className="ov-row-head">
             <span className="ov-row-title">{spawn.title}</span>
+            <JobTime stretches={spawn.stretches} />
             {age !== '' ? <span className="ov-row-age">{age}</span> : null}
           </span>
           <span className="ov-row-sub">{spawnStatusLine(spawn, models)}</span>

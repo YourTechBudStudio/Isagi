@@ -81,8 +81,7 @@ const spawnOf = (id: string, kind: 'subagent' | 'shell'): SpawnRecord => ({
   subtitle: null,
   status: 'running',
   parentToolUseId: null,
-  startedAt: 0,
-  endedAt: null,
+  stretches: [{ state: 'running', startedAt: 0 }],
   canReply: false,
   canStop: true,
   ...(kind === 'shell' ? { outputTail: '', command: 'echo ticks' } : { entries: [] }),
@@ -123,7 +122,10 @@ describe('Claude background sub-agents', () => {
     h.frame(notification('a_task', { summary: 'Agent "Sleep 90" finished' }));
 
     assert.equal(h.spawns.get('agent_1')?.status, 'completed');
-    assert.equal(h.spawns.get('agent_1')?.endedAt, 1_000);
+    assert.partialDeepStrictEqual(h.spawns.get('agent_1')?.stretches.at(-1), {
+      state: 'ended',
+      endedAt: 1_000,
+    });
   });
 
   test('a completion is not held back by an unrelated background task', () => {
@@ -258,8 +260,7 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
       prompt: 'Inspect auth handlers',
       status: 'running',
       parentToolUseId: null,
-      startedAt: 100,
-      endedAt: null,
+      stretches: [{ state: 'running', startedAt: 100 }],
       canReply: false,
       canStop: true,
       entries: [],
@@ -316,8 +317,7 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
       model: 'haiku',
       status: 'running',
       parentToolUseId: null,
-      startedAt: 90,
-      endedAt: null,
+      stretches: [{ state: 'running', startedAt: 90 }],
       canReply: false,
       canStop: true,
       entries: [],
@@ -388,7 +388,10 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
     );
     assert.equal(okEvents.length, 1);
     assert.equal(h.spawns.get('fg_ok')?.status, 'completed');
-    assert.equal(h.spawns.get('fg_ok')?.endedAt, 1_000);
+    assert.partialDeepStrictEqual(h.spawns.get('fg_ok')?.stretches.at(-1), {
+      state: 'ended',
+      endedAt: 1_000,
+    });
     assert.equal(h.spawns.get('fg_ok')?.model, 'claude-sonnet-4-6');
 
     const errEvents = h.frame(
@@ -398,7 +401,10 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
     );
     assert.equal(errEvents.length, 1);
     assert.equal(h.spawns.get('fg_err')?.status, 'failed');
-    assert.equal(h.spawns.get('fg_err')?.endedAt, 1_000);
+    assert.partialDeepStrictEqual(h.spawns.get('fg_err')?.stretches.at(-1), {
+      state: 'ended',
+      endedAt: 1_000,
+    });
   });
 
   test('remote_agent and in_process_teammate task_started frames create subagent spawns', () => {
@@ -462,7 +468,10 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
 
     assert.equal(h.spawns.size, 1);
     assert.equal(h.spawns.get('toolu_agent_1')?.status, 'completed');
-    assert.equal(h.spawns.get('toolu_agent_1')?.endedAt, 1_000);
+    assert.partialDeepStrictEqual(h.spawns.get('toolu_agent_1')?.stretches.at(-1), {
+      state: 'ended',
+      endedAt: 1_000,
+    });
 
     // Turn 2: SendMessage resumes the same subagent task_id with a new tool_use_id.
     h.frame(assistant([toolUse('toolu_send_2', 'SendMessage', { to: 'a_sub', message: 'More' })]));
@@ -473,7 +482,7 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
     assert.equal(h.spawns.size, 1);
     assert.equal(h.spawns.has('toolu_send_2'), false);
     assert.equal(h.spawns.get('toolu_agent_1')?.status, 'running');
-    assert.equal(h.spawns.get('toolu_agent_1')?.endedAt, null);
+    assert.equal(h.spawns.get('toolu_agent_1')?.stretches.at(-1)?.state, 'running');
     assert.equal(h.work.taskIdForSpawn('toolu_agent_1'), 'a_sub');
 
     h.frame(
@@ -502,7 +511,10 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
     if (settled[0]?._tag === 'SpawnUpserted') {
       assert.equal(settled[0].spawn.id, 'toolu_agent_1');
       assert.equal(settled[0].spawn.status, 'completed');
-      assert.equal(settled[0].spawn.endedAt, 2_000);
+      assert.partialDeepStrictEqual(settled[0].spawn.stretches.at(-1), {
+        state: 'ended',
+        endedAt: 2_000,
+      });
     }
     assert.equal(h.spawns.size, 1);
   });
@@ -513,7 +525,7 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
       ...spawnOf('toolu_agent_1', 'subagent'),
       title: 'Restored worker',
       status: 'completed',
-      endedAt: 500,
+      stretches: [{ state: 'ended', startedAt: 0, endedAt: 500 }],
     });
     work.hydrateTaskBindings(new Map([['a_sub', 'toolu_agent_1']]));
     assert.equal(work.taskIdForSpawn('toolu_agent_1'), 'a_sub');
@@ -528,7 +540,7 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
     if (revived[0]?._tag === 'SpawnUpserted') {
       assert.equal(revived[0].spawn.id, 'toolu_agent_1');
       assert.equal(revived[0].spawn.status, 'running');
-      assert.equal(revived[0].spawn.endedAt, null);
+      assert.equal(revived[0].spawn.stretches.at(-1)?.state, 'running');
     }
 
     const failed = work.onFrame(
@@ -548,7 +560,10 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
     if (failed[0]?._tag === 'SpawnUpserted') {
       assert.equal(failed[0].spawn.id, 'toolu_agent_1');
       assert.equal(failed[0].spawn.status, 'failed');
-      assert.equal(failed[0].spawn.endedAt, 2_500);
+      assert.partialDeepStrictEqual(failed[0].spawn.stretches.at(-1), {
+        state: 'ended',
+        endedAt: 2_500,
+      });
     }
   });
 
@@ -570,5 +585,66 @@ describe('Claude sub-agent metadata enrichment and lifecycle', () => {
 
     assert.equal(h.spawns.get('agent_resumed')?.status, 'running');
     assert.equal(h.spawns.get('agent_revived')?.status, 'running');
+  });
+});
+
+describe('live job times', () => {
+  const hour = 3_600_000;
+  const updated = (taskId: string, patch: Readonly<Record<string, unknown>>) =>
+    frame({ type: 'system', subtype: 'task_updated', task_id: taskId, patch });
+  const ended = (taskId: string, extra: Readonly<Record<string, unknown>> = {}) =>
+    frame({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: taskId,
+      status: 'completed',
+      summary: 'Task finished',
+      output_file: '/tmp/t.output',
+      ...extra,
+    });
+  const ran = (
+    kind: 'local_agent' | 'local_bash',
+    ...frames: ReadonlyArray<[number, SDKMessage]>
+  ) => {
+    const work = new ClaudeBackgroundWork();
+    let spawn: SpawnRecord | undefined;
+    for (const [at, value] of [[1_000, taskStarted('t', 'call', kind)] as const, ...frames]) {
+      for (const event of work.onFrame(value, () => null, at)) {
+        if (event._tag === 'SpawnUpserted') spawn = event.spawn;
+      }
+    }
+    return spawn?.stretches;
+  };
+  const stretch = (endedAt: number) => [{ state: 'ended', startedAt: 1_000, endedAt }];
+
+  test("end at Claude's recorded end, else its duration, else when the notice arrives", () => {
+    const usage = { total_tokens: 1, tool_uses: 1, duration_ms: 60_000 };
+    for (const kind of ['local_agent', 'local_bash'] as const) {
+      const recorded = updated('t', { status: 'completed', end_time: 51_000 });
+      assert.deepEqual(ran(kind, [hour, recorded], [hour, ended('t', { usage })]), stretch(51_000));
+      assert.deepEqual(ran(kind, [hour, ended('t', { usage })]), stretch(61_000));
+      assert.deepEqual(ran(kind, [hour, ended('t')]), stretch(hour));
+    }
+  });
+
+  test('an end recorded for an earlier stretch does not end a later one', () => {
+    const frames: ReadonlyArray<[number, SDKMessage]> = [
+      [5_000, updated('t', { end_time: 5_000 })],
+      [5_000, ended('t')],
+      [6_000, updated('t', { end_time: 5_000 })],
+      [hour, taskStarted('t', 'send', 'local_agent')],
+      [hour + 9_000, ended('t')],
+    ];
+    assert.deepEqual(ran('local_agent', ...frames), [
+      ...stretch(5_000),
+      { state: 'ended', startedAt: hour, endedAt: hour + 9_000 },
+    ]);
+  });
+
+  test('a task a worker restart orphaned ended at an unknown time', () => {
+    assert.deepEqual(
+      ran('local_bash', [hour, ended('t', { status: 'stopped', reason: 'worker_restart' })]),
+      [{ state: 'endUnknown', startedAt: 1_000, lastSeenAt: null }],
+    );
   });
 });
