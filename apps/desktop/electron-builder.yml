@@ -78,4 +78,8 @@ mac:
   category: public.app-category.developer-tools
   # Use the Apple-generated asset directly. electron-builder's PNG-to-ICNS
   # converter corrupts the non-Retina 16x16 frame used by compact Finder views.
+  # The iconset intentionally omits 1x `icon_16x16.png` (`ic04`) and
+  # `icon_32x32.png` (`ic05`), keeping `@2x` and larger frames: macOS renders
+  # those two 1x frames shrunken on a grey plate, whereas omitting them lets
+  # macOS scale down a larger frame cleanly at 16pt and 32pt @1x.
   icon: app-icon.icns

@@ -392,8 +392,8 @@ function fakeCommand(fixture, command, args) {
     const output = args[args.indexOf('-o') + 1];
     mkdirSync(output);
     for (const name of [
-      'icon_16x16.png',
       'icon_16x16@2x.png',
+      'icon_32x32@2x.png',
       'icon_128x128.png',
       'icon_128x128@2x.png',
       'icon_256x256@2x.png',

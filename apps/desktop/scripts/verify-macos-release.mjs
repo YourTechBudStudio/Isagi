@@ -23,7 +23,10 @@ import { macReleaseContract } from './macos-release-contract.mjs';
 import { verifyMacArchitectureMetadata } from './macos-update-metadata.mjs';
 import { smokeRuntimeStage } from './runtime-stage/smoke.mjs';
 
-const minimumIconSizes = Object.freeze([16, 32, 128, 256, 512, 1024]);
+// 1x 16x16 (`ic04`) and 32x32 (`ic05`) frames are intentionally omitted because
+// macOS renders them shrunken on a grey plate at 1x; omitting them lets macOS
+// scale down the larger frames cleanly. 32px is still covered by `16x16@2x`.
+const minimumIconSizes = Object.freeze([32, 128, 256, 512, 1024]);
 const canonicalMacIconPath = resolve(import.meta.dirname, '../assets/app-icon.icns');
 
 export class MacReleaseVerificationFailure extends Data.TaggedError(
