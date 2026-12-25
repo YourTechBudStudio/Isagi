@@ -9,3 +9,8 @@ export const serveDistributionFiles = Object.freeze([
   'assets/manifest.json',
   'drizzle/meta/_journal.json',
 ]);
+
+/**
+ * License notices shipped at the root of the `@yourtechbudstudio/isagi` npm package alongside `LICENSE`.
+ */
+export const distributionNoticeFiles = Object.freeze(['NOTICE', 'LOGO-LICENSE.md']);

@@ -12,11 +12,10 @@ import { dirname, relative, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import { serveDistributionFiles } from '../distribution.mjs';
+import { distributionNoticeFiles, serveDistributionFiles } from '../distribution.mjs';
 
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const [entryFile, ...runtimeFiles] = serveDistributionFiles;
-const distributionNoticeFiles = Object.freeze(['NOTICE', 'LOGO-LICENSE.md']);
 
 /**
  * Assembles `<cliRoot>/dist`, `<cliRoot>/web`, and the license notices from the runtime, web, and repository sources.

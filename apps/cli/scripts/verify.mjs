@@ -16,7 +16,7 @@ import {
   runtimeNativeExternals,
   runtimePackageExternals,
 } from '../../runtime/runtime-externals.mjs';
-import { serveDistributionFiles } from '../distribution.mjs';
+import { distributionNoticeFiles, serveDistributionFiles } from '../distribution.mjs';
 import { readyUrl } from './ready-line.mjs';
 
 const commandTimeoutMs = 15_000;
@@ -28,10 +28,18 @@ const requiredEntries = [
   'package.json',
   'README.md',
   'LICENSE',
+  ...distributionNoticeFiles,
   ...serveDistributionFiles.map((file) => `dist/${file}`),
   'web/index.html',
 ];
-const allowedTopLevel = new Set(['package.json', 'README.md', 'LICENSE', 'dist', 'web']);
+const allowedTopLevel = new Set([
+  'package.json',
+  'README.md',
+  'LICENSE',
+  ...distributionNoticeFiles,
+  'dist',
+  'web',
+]);
 
 class StepFailure extends Error {
   constructor(message, output = '') {
