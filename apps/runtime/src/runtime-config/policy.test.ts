@@ -415,6 +415,7 @@ test('fluidcast is ready with the opus and detailed defaults applied', () => {
   const state = parseRuntimeConfig({ fluidcast }).fluidcast;
   assert.ok(state.status === 'ready');
   assert.equal(state.config.speech.format, 'opus');
+  assert.equal(state.config.speech.speed, undefined);
   assert.equal(state.config.preset.profile, 'detailed');
   assert.equal(state.config.languageModel.provider, 'openai');
   assert.equal(Redacted.value(state.config.languageModel.apiKey!), 'sk-test');
@@ -428,12 +429,13 @@ test('fluidcast is ready with the opus and detailed defaults applied', () => {
         baseUrl: 'http://localhost:1234/v1',
         structuredOutput: true,
       },
-      speech: { ...fluidcast.speech, format: 'wav' },
-      preset: { profile: 'compact', voice: { name: 'alloy', instructions: 'Calm.' } },
+      speech: { ...fluidcast.speech, format: 'wav', speed: 1.1 },
+      preset: { profile: 'compact', voice: { name: 'casual_female', instructions: 'Calm.' } },
     },
   }).fluidcast;
   assert.ok(compatible.status === 'ready');
   assert.equal(compatible.config.speech.format, 'wav');
+  assert.equal(compatible.config.speech.speed, 1.1);
   assert.equal(compatible.config.preset.profile, 'compact');
   assert.ok(compatible.config.languageModel.provider === 'openai-compatible');
   assert.equal(compatible.config.languageModel.apiKey, undefined);
@@ -443,6 +445,12 @@ test('fluidcast is ready with the opus and detailed defaults applied', () => {
 test('an invalid enabled fluidcast section is invalid with issue paths and never throws', () => {
   for (const [section, paths] of [
     [{ ...fluidcast, speech: { model: 'tts-test' } }, ['fluidcast.speech.apiKey']],
+    [{ ...fluidcast, speech: { ...fluidcast.speech, speed: 0 } }, ['fluidcast.speech.speed']],
+    [{ ...fluidcast, speech: { ...fluidcast.speech, speed: -1 } }, ['fluidcast.speech.speed']],
+    [
+      { ...fluidcast, speech: { ...fluidcast.speech, speed: Number.POSITIVE_INFINITY } },
+      ['fluidcast.speech.speed'],
+    ],
     [{ ...fluidcast, preset: { voice: { name: '' } } }, ['fluidcast.preset.voice.name']],
     [
       { ...fluidcast, languageModel: { ...fluidcast.languageModel, temperature: 3 } },

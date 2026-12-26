@@ -63,7 +63,7 @@ export interface FluidcastSessionDependencies {
  * Builds one pure Fluidcast voice session in the caller's scope over an already-hosted
  * `LiveSdkSession` from `ControllerRegistry`.
  *
- * Uses `asFluidcastWorker(input.session)` for strict two-level Fluidcast 0.3.0 narrowing and
+ * Uses `asFluidcastWorker(input.session)` for strict two-level Fluidcast 0.3.2 narrowing and
  * permits mid-turn (`initialStart.mode === 'active'`) attachment for zero-restart `gui -> fluidcast`
  * swaps. Closing the voice scope detaches only the voice overlay; the hosted `LiveSdkSession`
  * remains owned by `ControllerRegistry`.

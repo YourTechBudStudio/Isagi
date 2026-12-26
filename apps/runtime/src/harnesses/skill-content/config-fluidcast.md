@@ -42,9 +42,10 @@ fluidcast:
     apiKey: placeholder-key
     model: voxtral-tts
     format: wav
+    speed: 1.1
   preset:
     voice:
-      name: neutral_male
+      name: casual_female
 ```
 
 Model names are examples. Prefer `env.NAME` keys; Isagi reads them from the user's login-shell environment when it starts.

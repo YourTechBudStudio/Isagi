@@ -140,6 +140,7 @@ const encodeSkills = Schema.encodeSync(Schema.Array(Skill));
 const fluidcastRoutes = [
   fluidcastEndpoints.command,
   fluidcastEndpoints.workerSkills,
+  fluidcastEndpoints.workerPromptResponse,
   fluidcastEventStreamEndpoints.events,
   fluidcastEventStreamEndpoints.workerStatus,
   fluidcastEventStreamEndpoints.workerTranscript,
@@ -244,6 +245,9 @@ export async function installFakeRuntime(): Promise<FluidcastRuntimeControls> {
             })
           : success(encodeSkills(fixtureSkills));
 
+      case 'fluidcast.workerPromptResponse':
+        return success(null);
+
       case 'fluidcast.events':
         subscriptions.push({ fluidcastSessionId, at: performance.now() });
         return eventStream(
@@ -272,6 +276,8 @@ export async function installFakeRuntime(): Promise<FluidcastRuntimeControls> {
                 status: 'idle',
                 sessionId: 'native-session',
                 backgroundTasks: 0,
+                activeInteraction: null,
+                waitingInteractions: 0,
               }),
             ),
             Stream.never,
