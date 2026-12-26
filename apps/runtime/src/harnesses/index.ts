@@ -34,6 +34,7 @@ export {
 } from './contract.js';
 export {
   asFluidcastWorker,
+  classifyPromptFault,
   type ApprovalOption,
   type ApprovedPlan,
   type AttachmentRef,

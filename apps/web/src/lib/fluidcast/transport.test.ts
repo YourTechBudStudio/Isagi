@@ -9,6 +9,7 @@ import {
   ToolCommandRejected,
 } from '@yourtechbudstudio/fluidcast-harness/protocol';
 import type { WorkerFeed } from '@yourtechbudstudio/fluidcast-react';
+import { InteractionError } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Deferred, Effect, Layer, Stream } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
@@ -269,9 +270,17 @@ test('a speech service failure is SpeechError with its reason', async () => {
 });
 
 test('worker status and transcript decode their own streams', async () => {
+  const summary = {
+    _tag: 'WorkerSummary',
+    status: 'idle',
+    sessionId: null,
+    backgroundTasks: 0,
+    activeInteraction: null,
+    waitingInteractions: 0,
+  } as const;
   const runtime = fakeRuntime((seen) =>
     seen.url.endsWith('/worker/status')
-      ? sse({ _tag: 'WorkerSummary', status: 'idle', sessionId: null, backgroundTasks: 0 })
+      ? sse(summary)
       : sse({ _tag: 'TranscriptSnapshot', entries: [] }),
   );
 
@@ -279,10 +288,7 @@ test('worker status and transcript decode their own streams', async () => {
     Effect.all([Stream.runCollect(worker.status()), Stream.runCollect(worker.transcript())]),
   );
 
-  assert.deepEqual(
-    [...status],
-    [{ _tag: 'WorkerSummary', status: 'idle', sessionId: null, backgroundTasks: 0 }],
-  );
+  assert.deepEqual([...status], [summary]);
   assert.deepEqual([...transcript], [{ _tag: 'TranscriptSnapshot', entries: [] }]);
 });
 
@@ -323,6 +329,55 @@ test('a skills failure is the TransportError its status or body calls for', asyn
   for (const [response, reason] of cases) {
     const runtime = fakeRuntime(() => response);
     const error = await runtime.run((_transport, worker) => worker.skills().pipe(Effect.flip));
+    assert.ok(error instanceof TransportError);
+    assert.equal(error.reason, reason);
+  }
+});
+
+test('respondToPrompt posts the encoded response and decodes InteractionError rejections', async () => {
+  const runtime = fakeRuntime(() => ok(null));
+
+  await runtime.run((_transport, worker) => {
+    assert.ok(worker.respondToPrompt);
+    return worker.respondToPrompt('req-1', { kind: 'approval', optionId: 'allow_once' });
+  });
+
+  assert.equal(runtime.seen[0]?.method, 'POST');
+  assert.equal(
+    runtime.seen[0]?.url,
+    `${runtimeUrl}/api/v1/fluidcast-sessions/fc-1/worker/prompts/req-1/respond`,
+  );
+  assert.deepEqual(JSON.parse(runtime.seen[0]?.body ?? ''), {
+    kind: 'approval',
+    optionId: 'allow_once',
+  });
+
+  const rejectedRuntime = fakeRuntime(() =>
+    envelope('fluidcast_prompt_rejected', 409, {
+      error: { _tag: 'InteractionError', reason: 'StaleRequest', message: 'already answered' },
+    }),
+  );
+  const rejected = await rejectedRuntime.run((_transport, worker) =>
+    worker.respondToPrompt!('req-1', { kind: 'approval', optionId: 'allow_once' }).pipe(
+      Effect.flip,
+    ),
+  );
+  assert.ok(rejected instanceof InteractionError);
+  assert.equal(rejected.reason, 'StaleRequest');
+  assert.equal(rejected.message, 'already answered');
+
+  const cases = [
+    [envelope('fluidcast_prompt_failed', 502, { reason: 'WorkerExited' }), 'ServerError'],
+    [envelope('fluidcast_session_not_found', 404, { fluidcastSessionId }), 'BadRequest'],
+    [envelope('fluidcast_prompt_rejected', 409, { error: { nope: true } }), 'Malformed'],
+  ] as const;
+  for (const [response, reason] of cases) {
+    const failedRuntime = fakeRuntime(() => response);
+    const error = await failedRuntime.run((_transport, worker) =>
+      worker.respondToPrompt!('req-1', { kind: 'approval', optionId: 'allow_once' }).pipe(
+        Effect.flip,
+      ),
+    );
     assert.ok(error instanceof TransportError);
     assert.equal(error.reason, reason);
   }

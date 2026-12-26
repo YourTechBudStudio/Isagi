@@ -13,9 +13,11 @@ import {
 } from '@yourtechbudstudio/fluidcast-harness/protocol';
 import type { WorkerHandle } from '@yourtechbudstudio/fluidcast-tool-agent';
 import {
+  InteractionError,
   SkillsUnavailable,
   type Skill,
   type TranscriptMessage,
+  type WorkerInteractionResponse,
   type WorkerSummary,
 } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import {
@@ -202,12 +204,19 @@ export function fakeBuiltSession() {
       status: 'idle',
       sessionId: null,
       backgroundTasks: 0,
+      activeInteraction: null,
+      waitingInteractions: 0,
     }),
   );
   const transcript = Effect.runSync(
     SubscriptionRef.make<TranscriptMessage>({ _tag: 'TranscriptSnapshot', entries: [] }),
   );
   let skills: Effect.Effect<ReadonlyArray<Skill>, SkillsUnavailable> = Effect.succeed([]);
+  let respondToPromptImpl: (
+    requestId: string,
+    response: WorkerInteractionResponse,
+  ) => Effect.Effect<void, InteractionError | ToolFault> = () =>
+    Effect.fail(new InteractionError({ reason: 'Unsupported' }));
   const nativeId = Ref.makeUnsafe<string | null>(null);
   const fault = Deferred.makeUnsafe<ToolFault>();
   const state = {
@@ -265,6 +274,8 @@ export function fakeBuiltSession() {
     skills: Effect.suspend(() => skills),
     fault: Deferred.await(fault),
     sessionId: Ref.get(nativeId),
+    respondToPrompt: (requestId, response) =>
+      Effect.suspend(() => respondToPromptImpl(requestId, response)),
   };
   return {
     built: { session, worker } satisfies BuiltFluidcastSession,
@@ -279,6 +290,8 @@ export function fakeBuiltSession() {
             status: 'working',
             sessionId: id,
             backgroundTasks: 0,
+            activeInteraction: null,
+            waitingInteractions: 0,
           }),
         ),
       ),
@@ -289,6 +302,14 @@ export function fakeBuiltSession() {
       Effect.runSync(SubscriptionRef.set(transcript, message)),
     listSkillsWith: (listing: Effect.Effect<ReadonlyArray<Skill>, SkillsUnavailable>) => {
       skills = listing;
+    },
+    respondToPromptWith: (
+      handler: (
+        requestId: string,
+        response: WorkerInteractionResponse,
+      ) => Effect.Effect<void, InteractionError | ToolFault>,
+    ) => {
+      respondToPromptImpl = handler;
     },
     faultWith: (reason: string) =>
       Effect.runSync(Deferred.succeed(fault, new ToolFault({ reason }))),

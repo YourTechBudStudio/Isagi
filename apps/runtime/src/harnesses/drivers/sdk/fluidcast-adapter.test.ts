@@ -1,17 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
-import { Effect, Fiber, Queue, Stream, type Cause } from 'effect';
+import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import { forwardAgentTool } from '@yourtechbudstudio/fluidcast-tool-agent';
+import { InteractionError } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { Deferred, Effect, Fiber, Queue, Stream, type Cause } from 'effect';
+import { LanguageModel } from 'effect/ai';
 
 import type {
   DriverCapabilities,
+  InteractionResponse,
   LiveSdkEvent,
   LiveSdkSessionSource,
   LiveSdkSourceCommand,
   SessionSettings,
 } from './contract.js';
-import { asFluidcastWorker, projectEntryForFluidcast } from './fluidcast-adapter.js';
+import {
+  asFluidcastWorker,
+  projectEntryForFluidcast,
+  projectInteractionForFluidcast,
+} from './fluidcast-adapter.js';
 import { makeLiveSdkSession } from './live-session.js';
 import { maxContentLength } from './shared.js';
 
@@ -193,4 +201,477 @@ test('projectEntryForFluidcast keeps numeric resetsAt on turnEnd', () => {
     outcome: 'usage_limit',
     resetsAt: 1797212400,
   });
+});
+
+test('asFluidcastWorker forwards approval/question interactions, filters plans, and maps respondToPrompt errors', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+        const responses: Array<{
+          readonly requestId: string;
+          readonly response: InteractionResponse;
+        }> = [];
+        let respondError: ToolFault | null = null;
+        const caps: DriverCapabilities = {
+          harness: 'claude',
+          protocolLabel: 'Claude Agent SDK',
+          models: [],
+          optionGroups: [],
+          plan: { supported: true, applies: 'now' },
+          supportsSteer: true,
+          supportsInterrupt: true,
+          supportsImages: true,
+          updatedAt: new Date(0).toISOString(),
+        };
+        const settings: SessionSettings = {
+          model: 'claude-sonnet',
+          effort: 'medium',
+          options: {},
+          effectiveOptions: { approvalMode: 'ask' },
+          pendingOptions: {},
+          plan: false,
+          pendingPlan: null,
+        };
+        const source: LiveSdkSessionSource = {
+          initialSessionId: 'native-fc-2',
+          initialHistory: [],
+          initialSpawns: [],
+          handshake: Effect.succeed({ capabilities: caps, settings, context: null }),
+          skillRefresh: 'pull',
+          discoverSkills: Effect.succeed([]),
+          connect: () => Stream.fromQueue(eventQueue),
+          interrupt: Effect.void,
+          respondToPrompt: (requestId, response) =>
+            respondError !== null
+              ? Effect.fail(respondError)
+              : Effect.sync(() => void responses.push({ requestId, response })),
+          cancelActivePrompt: () => Effect.void,
+          setModel: () => Effect.void,
+          setEffort: () => Effect.void,
+          setOption: () => Effect.void,
+          setPlan: () => Effect.void,
+          messageSubagent: () => Effect.void,
+          stopSpawn: () => Effect.void,
+          stopSwarm: Effect.void,
+          readWorkflowAgentTranscript: () => Effect.succeed([]),
+        };
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-fc-2',
+          harness: 'claude',
+          source,
+        });
+        const worker = asFluidcastWorker(session);
+        assert.ok(worker.respondToPrompt);
+
+        const approval = {
+          kind: 'approval' as const,
+          requestId: 'req-approve',
+          toolName: 'Bash',
+          title: 'Run tests',
+          command: 'pnpm test',
+          cwd: '/tmp/repo',
+          detail: null,
+          options: [
+            {
+              id: 'allow_once',
+              label: 'Allow once',
+              kind: 'allow_once' as const,
+              shortcutDigit: 1 as const,
+            },
+            { id: 'deny', label: 'Deny', kind: 'deny' as const, shortcutDigit: 3 as const },
+          ],
+          requestedAt: 1000,
+        };
+        const question = {
+          kind: 'question' as const,
+          requestId: 'req-ask',
+          toolUseId: 'tu-1',
+          title: 'Pick a target',
+          questions: [
+            {
+              id: 'q1',
+              tabLabel: 'Target',
+              question: 'Which environment?',
+              multiSelect: false,
+              allowCustomAnswer: false,
+              isSecret: false,
+              options: [
+                { id: 'dev', label: 'Dev', description: null, recommended: true },
+                { id: 'prod', label: 'Prod', description: null, recommended: false },
+              ],
+            },
+          ],
+          requestedAt: 1001,
+        };
+
+        // Plan interactions are dropped from Fluidcast projection.
+        assert.equal(
+          projectInteractionForFluidcast({
+            kind: 'plan',
+            requestId: 'req-plan',
+            plan: { title: 'Plan', markdown: '# Plan', version: 1 },
+            buildModes: ['ask'],
+            requestedAt: 1002,
+          }),
+          null,
+        );
+
+        const subscribed = yield* Deferred.make<void>();
+        const collector = yield* worker.observe.pipe(
+          Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+          Stream.takeUntil((obs) => obs._tag === 'InteractionQueueChanged' && obs.waiting === 0),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(subscribed);
+
+        yield* Queue.offer(eventQueue, { _tag: 'InteractionRequested', interaction: approval });
+        yield* Queue.offer(eventQueue, { _tag: 'InteractionRequested', interaction: question });
+
+        // Wait for the approval to become active and question to be queued.
+        for (let i = 0; i < 50; i++) {
+          const snap = yield* session.snapshot;
+          if (snap.activeInteraction?.requestId === 'req-approve' && snap.waitingInteractions === 1)
+            break;
+          yield* Effect.sleep('5 millis');
+        }
+
+        // Snapshot carries activeInteraction and waitingInteractions.
+        const snapItems = yield* worker.observe.pipe(Stream.take(1), Stream.runCollect);
+        const snap = snapItems[0];
+        assert.ok(snap && snap._tag === 'Snapshot');
+        assert.deepEqual(snap.activeInteraction, approval);
+        assert.equal(snap.waitingInteractions, 1);
+
+        // Stale requestId -> InteractionError(StaleRequest)
+        const stale = yield* worker
+          .respondToPrompt('req-other', { kind: 'approval', optionId: 'allow_once' })
+          .pipe(Effect.flip);
+        assert.ok(stale instanceof InteractionError);
+        assert.equal(stale.reason, 'StaleRequest');
+
+        // Kind mismatch -> InteractionError(InvalidResponse)
+        const mismatch = yield* worker
+          .respondToPrompt('req-approve', { kind: 'question', cancelled: false, answers: {} })
+          .pipe(Effect.flip);
+        assert.ok(mismatch instanceof InteractionError);
+        assert.equal(mismatch.reason, 'InvalidResponse');
+
+        // Driver-side InvalidInteractionResponse -> InteractionError(InvalidResponse) without raw driver text
+        respondError = new ToolFault({ reason: 'InvalidInteractionResponse: bad option' });
+        const invalidFromDriver = yield* worker
+          .respondToPrompt('req-approve', { kind: 'approval', optionId: 'allow_once' })
+          .pipe(Effect.flip);
+        assert.ok(invalidFromDriver instanceof InteractionError);
+        assert.equal(invalidFromDriver.reason, 'InvalidResponse');
+        assert.equal(invalidFromDriver.message, '');
+        respondError = null;
+
+        // Valid response forwards to session.respondToPrompt
+        yield* worker.respondToPrompt('req-approve', { kind: 'approval', optionId: 'allow_once' });
+        assert.deepEqual(responses, [
+          { requestId: 'req-approve', response: { kind: 'approval', optionId: 'allow_once' } },
+        ]);
+
+        // Resolving approval promotes queued question and emits InteractionQueueChanged(0)
+        yield* Queue.offer(eventQueue, {
+          _tag: 'InteractionResolved',
+          requestId: 'req-approve',
+          kind: 'approval',
+          outcome: 'approved',
+        });
+
+        const collected = yield* Fiber.join(collector);
+        assert.deepEqual(
+          collected.slice(1).map((obs) => {
+            switch (obs._tag) {
+              case 'InteractionRequested':
+                return { _tag: obs._tag, requestId: obs.interaction.requestId };
+              case 'InteractionResolved':
+                return { _tag: obs._tag, requestId: obs.requestId };
+              case 'InteractionQueueChanged':
+                return { _tag: obs._tag, waiting: obs.waiting };
+              default:
+                return { _tag: obs._tag };
+            }
+          }),
+          [
+            { _tag: 'InteractionRequested', requestId: 'req-approve' },
+            { _tag: 'InteractionQueueChanged', waiting: 1 },
+            { _tag: 'InteractionResolved', requestId: 'req-approve' },
+            { _tag: 'InteractionRequested', requestId: 'req-ask' },
+            { _tag: 'InteractionQueueChanged', waiting: 0 },
+          ],
+        );
+      }),
+    ),
+  );
+});
+
+test('non-fatal respondToPrompt ToolFault keeps the Fluidcast worker healthy and the prompt active', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+        let failReply = true;
+        const caps: DriverCapabilities = {
+          harness: 'opencode',
+          protocolLabel: 'OpenCode',
+          models: [],
+          optionGroups: [],
+          plan: { supported: false, applies: 'now' },
+          supportsSteer: false,
+          supportsInterrupt: true,
+          supportsImages: false,
+          updatedAt: new Date(0).toISOString(),
+        };
+        const settings: SessionSettings = {
+          model: 'model',
+          effort: null,
+          options: {},
+          effectiveOptions: {},
+          pendingOptions: {},
+          plan: false,
+          pendingPlan: null,
+        };
+        const source: LiveSdkSessionSource = {
+          initialSessionId: 'native-fc-3',
+          initialHistory: [],
+          initialSpawns: [],
+          handshake: Effect.succeed({ capabilities: caps, settings, context: null }),
+          skillRefresh: 'pull',
+          discoverSkills: Effect.succeed([]),
+          connect: () => Stream.fromQueue(eventQueue),
+          interrupt: Effect.void,
+          respondToPrompt: () =>
+            failReply
+              ? Effect.fail(
+                  new ToolFault({ reason: 'OpenCodePermissionReplyFailed: fetch failed' }),
+                )
+              : Effect.void,
+          cancelActivePrompt: () => Effect.void,
+          setModel: () => Effect.void,
+          setEffort: () => Effect.void,
+          setOption: () => Effect.void,
+          setPlan: () => Effect.void,
+          messageSubagent: () => Effect.void,
+          stopSpawn: () => Effect.void,
+          stopSwarm: Effect.void,
+          readWorkflowAgentTranscript: () => Effect.succeed([]),
+        };
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-fc-3',
+          harness: 'opencode',
+          source,
+        });
+        const dummyModel = yield* LanguageModel.make({
+          generateText: () => Effect.die('unused'),
+          streamText: () => Stream.empty,
+        });
+        const { worker } = yield* forwardAgentTool({
+          worker: asFluidcastWorker(session),
+        }).pipe(Effect.provideService(LanguageModel.LanguageModel, dummyModel));
+
+        const approval = {
+          kind: 'approval' as const,
+          requestId: 'req-perm',
+          toolName: 'Bash',
+          title: 'Run ls',
+          command: 'ls',
+          cwd: '/tmp',
+          detail: null,
+          options: [
+            {
+              id: 'allow_once',
+              label: 'Allow once',
+              kind: 'allow_once' as const,
+              shortcutDigit: 1 as const,
+            },
+          ],
+          requestedAt: 2000,
+        };
+        yield* Queue.offer(eventQueue, { _tag: 'InteractionRequested', interaction: approval });
+
+        // Wait until WorkerHandle reports the active approval.
+        for (let i = 0; i < 50; i++) {
+          const head = yield* worker.status.pipe(Stream.take(1), Stream.runCollect);
+          if (head[0]?.activeInteraction?.requestId === 'req-perm') break;
+          yield* Effect.sleep('5 millis');
+        }
+
+        // Transient driver reply failure must NOT fault the worker, clear the prompt, or leak raw driver text.
+        const err = yield* worker
+          .respondToPrompt('req-perm', { kind: 'approval', optionId: 'allow_once' })
+          .pipe(Effect.flip);
+        assert.ok(err instanceof InteractionError);
+        assert.equal(err.reason, 'InvalidResponse');
+        assert.equal(err.message, '');
+
+        const afterFail = yield* worker.status.pipe(Stream.take(1), Stream.runCollect);
+        assert.notEqual(afterFail[0]?.status, 'failed');
+        assert.equal(afterFail[0]?.activeInteraction?.requestId, 'req-perm');
+
+        // Retrying succeeds once the transient failure clears.
+        failReply = false;
+        yield* worker.respondToPrompt('req-perm', { kind: 'approval', optionId: 'allow_once' });
+      }),
+    ),
+  );
+});
+
+test('asFluidcastWorker masks waitingInteractions while a plan is active and restores the real count after plan resolves', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const eventQueue = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+        const caps: DriverCapabilities = {
+          harness: 'claude',
+          protocolLabel: 'Claude Agent SDK',
+          models: [],
+          optionGroups: [],
+          plan: { supported: true, applies: 'now' },
+          supportsSteer: true,
+          supportsInterrupt: true,
+          supportsImages: true,
+          updatedAt: new Date(0).toISOString(),
+        };
+        const settings: SessionSettings = {
+          model: 'claude-sonnet',
+          effort: 'medium',
+          options: {},
+          effectiveOptions: { approvalMode: 'ask' },
+          pendingOptions: {},
+          plan: false,
+          pendingPlan: null,
+        };
+        const source: LiveSdkSessionSource = {
+          initialSessionId: 'native-fc-4',
+          initialHistory: [],
+          initialSpawns: [],
+          handshake: Effect.succeed({ capabilities: caps, settings, context: null }),
+          skillRefresh: 'pull',
+          discoverSkills: Effect.succeed([]),
+          connect: () => Stream.fromQueue(eventQueue),
+          interrupt: Effect.void,
+          respondToPrompt: () => Effect.void,
+          cancelActivePrompt: () => Effect.void,
+          setModel: () => Effect.void,
+          setEffort: () => Effect.void,
+          setOption: () => Effect.void,
+          setPlan: () => Effect.void,
+          messageSubagent: () => Effect.void,
+          stopSpawn: () => Effect.void,
+          stopSwarm: Effect.void,
+          readWorkflowAgentTranscript: () => Effect.succeed([]),
+        };
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-fc-4',
+          harness: 'claude',
+          source,
+        });
+        const worker = asFluidcastWorker(session);
+
+        const plan = {
+          kind: 'plan' as const,
+          requestId: 'req-plan',
+          plan: { title: 'Plan', markdown: '# Plan', version: 1 },
+          buildModes: ['ask'],
+          requestedAt: 3000,
+        };
+        const approval = {
+          kind: 'approval' as const,
+          requestId: 'req-approve-behind-plan',
+          toolName: 'Bash',
+          title: 'Run tests',
+          command: 'pnpm test',
+          cwd: '/tmp/repo',
+          detail: null,
+          options: [
+            {
+              id: 'allow_once',
+              label: 'Allow once',
+              kind: 'allow_once' as const,
+              shortcutDigit: 1 as const,
+            },
+          ],
+          requestedAt: 3001,
+        };
+        const question = {
+          kind: 'question' as const,
+          requestId: 'req-question-behind-plan',
+          toolUseId: null,
+          title: 'Follow-up',
+          questions: [],
+          requestedAt: 3002,
+        };
+
+        // Put a plan active with 1 approval queued behind it before Fluidcast attaches.
+        yield* Queue.offer(eventQueue, { _tag: 'InteractionRequested', interaction: plan });
+        yield* Queue.offer(eventQueue, { _tag: 'InteractionRequested', interaction: approval });
+        for (let i = 0; i < 50; i++) {
+          const snap = yield* session.snapshot;
+          if (snap.activeInteraction?.requestId === 'req-plan' && snap.waitingInteractions === 1)
+            break;
+          yield* Effect.sleep('5 millis');
+        }
+
+        // Subscribe via worker.observe while plan is active with 1 queued prompt.
+        const subscribed = yield* Deferred.make<void>();
+        const collector = yield* worker.observe.pipe(
+          Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+          Stream.takeUntil((obs) => obs._tag === 'InteractionQueueChanged' && obs.waiting === 1),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(subscribed);
+
+        // Snapshot must mask both the plan and the waiting count (0, never >0 with null active).
+        const initialSnap = (yield* worker.observe.pipe(Stream.take(1), Stream.runCollect))[0];
+        assert.ok(initialSnap && initialSnap._tag === 'Snapshot');
+        assert.equal(initialSnap.activeInteraction, null);
+        assert.equal(initialSnap.waitingInteractions, 0);
+
+        // Queue a second prompt while plan is still active: still suppressed (no waiting > 0).
+        yield* Queue.offer(eventQueue, { _tag: 'InteractionRequested', interaction: question });
+        for (let i = 0; i < 50; i++) {
+          const snap = yield* session.snapshot;
+          if (snap.waitingInteractions === 2) break;
+          yield* Effect.sleep('5 millis');
+        }
+
+        // Resolving the plan promotes approval and restores the remaining waiting count (1).
+        yield* Queue.offer(eventQueue, {
+          _tag: 'InteractionResolved',
+          requestId: 'req-plan',
+          kind: 'plan',
+          outcome: 'approved',
+        });
+
+        const observed = yield* Fiber.join(collector);
+        assert.equal(observed[0]?._tag, 'Snapshot');
+        if (observed[0]?._tag === 'Snapshot') {
+          assert.equal(observed[0].activeInteraction, null);
+          assert.equal(observed[0].waitingInteractions, 0);
+        }
+        assert.deepEqual(
+          observed.slice(1).map((obs) => {
+            switch (obs._tag) {
+              case 'InteractionRequested':
+                return { _tag: obs._tag, requestId: obs.interaction.requestId };
+              case 'InteractionQueueChanged':
+                return { _tag: obs._tag, waiting: obs.waiting };
+              default:
+                return { _tag: obs._tag };
+            }
+          }),
+          [
+            { _tag: 'InteractionRequested', requestId: 'req-approve-behind-plan' },
+            { _tag: 'InteractionQueueChanged', waiting: 2 },
+            { _tag: 'InteractionQueueChanged', waiting: 1 },
+          ],
+        );
+      }),
+    ),
+  );
 });

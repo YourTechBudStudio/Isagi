@@ -9,8 +9,10 @@ import {
 } from '@yourtechbudstudio/fluidcast-harness/protocol';
 import type { WorkerFeed } from '@yourtechbudstudio/fluidcast-react';
 import {
+  InteractionError,
   Skill,
   TranscriptMessage,
+  WorkerInteractionResponse,
   WorkerSummary,
 } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect, Schema, Stream } from 'effect';
@@ -59,11 +61,13 @@ const toTransportError = (error: RuntimeFailure | Schema.SchemaError): Transport
 const decodeRejection = Schema.decodeUnknownEffect(
   Schema.Union([CommandRejected, ToolCommandRejected]),
 );
+const decodeInteractionError = Schema.decodeUnknownEffect(InteractionError);
 const decodeSubscriptionMessage = Schema.decodeUnknownEffect(SubscriptionMessage);
 const decodeWorkerSummary = Schema.decodeUnknownEffect(WorkerSummary);
 const decodeTranscriptMessage = Schema.decodeUnknownEffect(TranscriptMessage);
 const decodeSkills = Schema.decodeUnknownEffect(Schema.Array(Skill));
 const encodeCommand = Schema.encodeUnknownEffect(Command);
+const encodeWorkerInteractionResponse = Schema.encodeUnknownEffect(WorkerInteractionResponse);
 
 const sessionStream = <A>(
   client: RuntimeClient['Service'],
@@ -175,5 +179,29 @@ export const fluidcastWorkerStreams = (
             fluidcastSessionId: input.fluidcastSessionId,
           })
           .pipe(Effect.flatMap(decodeSkills), Effect.mapError(toTransportError)),
+      respondToPrompt: (requestId, response) =>
+        encodeWorkerInteractionResponse(response).pipe(
+          Effect.mapError(() => new TransportError({ reason: 'BadRequest' })),
+          Effect.flatMap((encoded) =>
+            client
+              .request(
+                fluidcastEndpoints.workerPromptResponse,
+                { fluidcastSessionId: input.fluidcastSessionId, requestId },
+                encoded,
+              )
+              .pipe(
+                Effect.asVoid,
+                Effect.catch((error) =>
+                  error instanceof RuntimeApiError &&
+                  error.apiError.code === 'fluidcast_prompt_rejected'
+                    ? decodeInteractionError(error.apiError.data.error).pipe(
+                        Effect.mapError(() => new TransportError({ reason: 'Malformed' })),
+                        Effect.flatMap(Effect.fail),
+                      )
+                    : Effect.fail(toTransportError(error)),
+                ),
+              ),
+          ),
+        ),
     } satisfies WorkerFeed['Service'];
   });

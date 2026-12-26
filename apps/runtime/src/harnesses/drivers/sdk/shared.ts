@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 
+import type { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { type Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Cause, type Duration, Effect, Schema } from 'effect';
 
@@ -269,6 +270,33 @@ export const boundedListing = <A, E>(
         new SkillsUnavailable({ reason: Cause.isTimeoutError(error) ? 'TimedOut' : 'Failed' }),
     ),
   );
+
+/** Classification of a `ToolFault` returned by `LiveSdkSession.respondToPrompt`. */
+export type PromptFaultClassification =
+  | { readonly kind: 'stale' }
+  | { readonly kind: 'invalid'; readonly detail?: string }
+  | { readonly kind: 'fault' };
+
+const invalidInteractionResponsePrefix = 'InvalidInteractionResponse:';
+
+/**
+ * Classifies a `ToolFault` from `respondToPrompt` into stale request, invalid response (with
+ * optional driver detail), or an unclassified fault. Shared by GUI and Fluidcast controllers so
+ * driver reason parsing has one owner.
+ */
+export function classifyPromptFault(fault: ToolFault): PromptFaultClassification {
+  if (fault.reason === 'InteractionNotFound') {
+    return { kind: 'stale' };
+  }
+  if (fault.reason === 'InvalidInteractionResponse') {
+    return { kind: 'invalid' };
+  }
+  if (fault.reason.startsWith(invalidInteractionResponsePrefix)) {
+    const detail = fault.reason.slice(invalidInteractionResponsePrefix.length).trim();
+    return detail.length > 0 ? { kind: 'invalid', detail } : { kind: 'invalid' };
+  }
+  return { kind: 'fault' };
+}
 
 /**
  * Builds the `LiveSdkEvent` sequence for a rejected/unreadable prompt command.

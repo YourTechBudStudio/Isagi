@@ -17,10 +17,11 @@ import {
   type OpenGuiSessionError,
   type ResetGuiSessionError,
 } from '../../environment/index.js';
-import type {
-  LiveSdkObservation,
-  LiveSdkSession,
-  ResolvedAttachment,
+import {
+  classifyPromptFault,
+  type LiveSdkObservation,
+  type LiveSdkSession,
+  type ResolvedAttachment,
 } from '../../harnesses/index.js';
 import {
   registerApiEndpoint,
@@ -364,20 +365,15 @@ export function registerGuiRoutes(
       }
       yield* hosted.respondToPrompt(request.params.requestId, request.body).pipe(
         Effect.catch((fault: ToolFault) => {
-          if (
-            fault.reason === 'InvalidInteractionResponse' ||
-            fault.reason.startsWith('InvalidInteractionResponse:')
-          ) {
-            const detail = fault.reason.startsWith('InvalidInteractionResponse:')
-              ? fault.reason.slice('InvalidInteractionResponse:'.length).trim()
-              : '';
+          const classified = classifyPromptFault(fault);
+          if (classified.kind === 'invalid') {
             return request.reject({
               code: 'invalid_interaction_response',
               status: 400,
-              message: detail.length > 0 ? detail : 'Invalid interaction response.',
+              message: classified.detail ?? 'Invalid interaction response.',
             });
           }
-          if (fault.reason === 'InteractionNotFound') {
+          if (classified.kind === 'stale') {
             return request.reject({
               code: 'interaction_not_found',
               status: 404,

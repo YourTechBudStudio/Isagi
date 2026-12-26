@@ -137,7 +137,7 @@ export type LiveSdkSnapshot = LiveSdkSnapshotWire;
 export type LiveSdkEvent = LiveSdkEventWire;
 export type LiveSdkObservation = LiveSdkObservationWire;
 
-// Compile-time invariants ensuring Fluidcast 0.3.0 `Skill`/`Modifier` stay assignable to wire schemas.
+// Compile-time invariants ensuring Fluidcast `Skill`/`Modifier` stay assignable to wire schemas.
 type AssertAssignable<Sub, Super> = Sub extends Super ? true : never;
 const skillMatchesWire: AssertAssignable<Skill, HarnessCapabilities['skills'][number]> = true;
 const modifierMatchesWire: AssertAssignable<

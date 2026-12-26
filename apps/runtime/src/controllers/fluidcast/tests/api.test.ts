@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
+import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
+import {
+  InteractionError,
+  SkillsUnavailable,
+  type WorkerInteractionResponse,
+} from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect } from 'effect';
 
 import { readEvents, serveFakeSession } from './support.js';
@@ -28,6 +33,8 @@ test('the session, worker status and transcript streams carry SDK-encoded messag
       status: 'idle',
       sessionId: null,
       backgroundTasks: 0,
+      activeInteraction: null,
+      waitingInteractions: 0,
     });
     await status.reader.cancel();
 
@@ -153,6 +160,86 @@ test('worker skills answer 404 for an unknown session and for one stopped mid-li
     fake.listSkillsWith(Effect.andThen(Effect.sync(markListing), Effect.never));
     const pending = fetch(`${base}/worker/skills`);
     await listing;
+    await Effect.runPromise(sessions.detach(fluidcastSessionId));
+    const stopped = await pending;
+    assert.equal(stopped.status, 404);
+    assert.deepEqual(await errorOf(stopped).then((error) => [error.code, error.data]), [
+      'fluidcast_session_not_found',
+      { fluidcastSessionId },
+    ]);
+  }));
+
+const postPromptResponse = (base: string, requestId: string, body: unknown) =>
+  fetch(`${base}/worker/prompts/${encodeURIComponent(requestId)}/respond`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+test('worker prompt responses decode, forward, and map InteractionError, ToolFault and session stop', () =>
+  serveFakeSession(async ({ base, fake, sessions, fluidcastSessionId }) => {
+    const seen: Array<{
+      readonly requestId: string;
+      readonly response: WorkerInteractionResponse;
+    }> = [];
+    fake.respondToPromptWith((requestId, response) =>
+      Effect.sync(() => void seen.push({ requestId, response })),
+    );
+
+    const approval = await postPromptResponse(base, 'req-1', {
+      kind: 'approval',
+      optionId: 'allow_once',
+    });
+    assert.equal(approval.status, 200);
+    assert.deepEqual(((await approval.json()) as { data: unknown }).data, null);
+
+    const question = await postPromptResponse(base, 'req-2', {
+      kind: 'question',
+      cancelled: false,
+      answers: { q1: ['opt-a'] },
+    });
+    assert.equal(question.status, 200);
+    assert.deepEqual(seen, [
+      { requestId: 'req-1', response: { kind: 'approval', optionId: 'allow_once' } },
+      {
+        requestId: 'req-2',
+        response: { kind: 'question', cancelled: false, answers: { q1: ['opt-a'] } },
+      },
+    ]);
+
+    const invalid = await postPromptResponse(base, 'req-3', { kind: 'plan', decision: 'build' });
+    assert.equal(invalid.status, 400);
+    assert.equal((await errorOf(invalid)).code, 'fluidcast_prompt_response_invalid');
+
+    fake.respondToPromptWith(() =>
+      Effect.fail(new InteractionError({ reason: 'StaleRequest', message: 'already resolved' })),
+    );
+    const rejected = await postPromptResponse(base, 'req-3', {
+      kind: 'approval',
+      optionId: 'allow_once',
+    });
+    assert.equal(rejected.status, 409);
+    assert.deepEqual(await errorOf(rejected).then((error) => [error.code, error.data]), [
+      'fluidcast_prompt_rejected',
+      { error: { _tag: 'InteractionError', reason: 'StaleRequest', message: 'already resolved' } },
+    ]);
+
+    fake.respondToPromptWith(() => Effect.fail(new ToolFault({ reason: 'WorkerExited' })));
+    const failed = await postPromptResponse(base, 'req-3', {
+      kind: 'approval',
+      optionId: 'allow_once',
+    });
+    assert.equal(failed.status, 502);
+    assert.deepEqual(await errorOf(failed).then((error) => [error.code, error.data]), [
+      'fluidcast_prompt_failed',
+      { reason: 'WorkerExited' },
+    ]);
+
+    let markResponding: () => void = () => {};
+    const responding = new Promise<void>((resolve) => (markResponding = resolve));
+    fake.respondToPromptWith(() => Effect.andThen(Effect.sync(markResponding), Effect.never));
+    const pending = postPromptResponse(base, 'req-4', { kind: 'approval', optionId: 'deny' });
+    await responding;
     await Effect.runPromise(sessions.detach(fluidcastSessionId));
     const stopped = await pending;
     assert.equal(stopped.status, 404);
