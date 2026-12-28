@@ -340,6 +340,10 @@ export const runtimeFluidcastSchema = Schema.Struct({
     format: Schema.optional(Schema.Literals(['opus', 'mp3', 'wav'])).annotate({
       description: 'Audio format of the spoken replies. Missing defaults to opus.',
     }),
+    speed: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))).annotate({
+      description:
+        "Speaking speed multiplier (> 0), for example 1.1. Missing leaves the speech API's default (1.0 on OpenAI).",
+    }),
   }).annotate({
     description: 'The speech connection, configured independently of the language model.',
   }),

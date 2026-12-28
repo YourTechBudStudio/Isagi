@@ -6,8 +6,10 @@ import {
   ToolCommandRejected,
 } from '@yourtechbudstudio/fluidcast-harness/protocol';
 import {
+  InteractionError,
   Skill,
   TranscriptMessage,
+  WorkerInteractionResponse,
   WorkerSummary,
 } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect, Schema, Stream } from 'effect';
@@ -89,6 +91,56 @@ export function registerFluidcastRoutes(
         }),
       );
       return yield* Effect.orDie(Schema.encodeUnknownEffect(Schema.Array(Skill))(skills));
+    }),
+  );
+
+  registerApiEndpoint(fastify, runtime, fluidcastEndpoints.workerPromptResponse, (request) =>
+    Effect.gen(function* () {
+      const live = yield* liveSession(request);
+      const response = yield* Schema.decodeUnknownEffect(WorkerInteractionResponse)(
+        request.body,
+      ).pipe(
+        Effect.catchTag('SchemaError', () =>
+          request.reject({
+            code: 'fluidcast_prompt_response_invalid',
+            status: 400,
+            message: 'The request body is not a Fluidcast worker interaction response.',
+          }),
+        ),
+      );
+      yield* live.worker.respondToPrompt(request.params.requestId, response).pipe(
+        // Stopped while the prompt response was handled.
+        Effect.raceFirst(
+          Effect.andThen(
+            live.ended,
+            Effect.fail(
+              new FluidcastSessionNotFound({ fluidcastSessionId: live.fluidcastSessionId }),
+            ),
+          ),
+        ),
+        Effect.catchTags({
+          InteractionError: (error) =>
+            Effect.flatMap(Schema.encodeUnknownEffect(InteractionError)(error), (encoded) =>
+              request.reject({
+                code: 'fluidcast_prompt_rejected',
+                status: 409,
+                message: 'The worker refused the prompt response.',
+                data: { error: encoded },
+              }),
+            ),
+          ToolFault: (error) =>
+            request.reject({
+              code: 'fluidcast_prompt_failed',
+              status: 502,
+              message: 'Responding to the worker prompt failed.',
+              data: { reason: error.reason },
+            }),
+          FluidcastSessionNotFound: (error) => request.reject(sessionNotFound(error)),
+        }),
+        // Re-encoding the SDK's own error cannot fail short of an SDK defect.
+        Effect.catchTag('SchemaError', Effect.die),
+      );
+      return null;
     }),
   );
 

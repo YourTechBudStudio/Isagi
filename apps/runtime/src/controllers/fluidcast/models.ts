@@ -161,7 +161,10 @@ const withBetas = (betas: ReadonlyArray<string>) =>
 
 /** Speech over its own client, provided locally so it never collides with the language model's. */
 function speechLayer(config: FluidcastConfig['speech']) {
-  return OpenAiSpeech.layer({ model: config.model }).pipe(
+  return OpenAiSpeech.layer({
+    model: config.model,
+    ...(config.speed === undefined ? {} : { speed: config.speed }),
+  }).pipe(
     Layer.provide(
       OpenAiClient.layer({
         apiKey: config.apiKey,

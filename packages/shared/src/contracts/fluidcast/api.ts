@@ -8,6 +8,8 @@ import type {
 } from '../api/types.js';
 import {
   fluidcastCommandApiErrorSchema,
+  fluidcastPromptResponseApiErrorSchema,
+  fluidcastPromptRouteParamsSchema,
   fluidcastSessionRouteParamsSchema,
   fluidcastSkillsApiErrorSchema,
   fluidcastSpeechApiErrorSchema,
@@ -40,6 +42,16 @@ export const fluidcastEndpoints = {
     params: fluidcastSessionRouteParamsSchema,
     output: Schema.Unknown,
     errors: fluidcastSkillsApiErrorSchema,
+  },
+  /** One listener answer to the worker's active approval or question prompt (`WorkerInteractionResponse`). */
+  workerPromptResponse: {
+    id: 'fluidcast.workerPromptResponse',
+    method: 'POST',
+    path: '/fluidcast-sessions/:fluidcastSessionId/worker/prompts/:requestId/respond',
+    params: fluidcastPromptRouteParamsSchema,
+    body: Schema.Unknown,
+    output: Schema.Null,
+    errors: fluidcastPromptResponseApiErrorSchema,
   },
 } as const satisfies Record<string, ApiEndpoint<WireSchema, WireSchema, WireSchema, WireSchema>>;
 

@@ -17,6 +17,11 @@ export const fluidcastSpeechRouteParamsSchema = Schema.Struct({
   actionId: Schema.String,
 });
 
+export const fluidcastPromptRouteParamsSchema = Schema.Struct({
+  fluidcastSessionId: Schema.String,
+  requestId: Schema.String,
+});
+
 const errorEnvelopeFields = { message: Schema.String, requestId: Schema.String } as const;
 
 /** The session is unknown or stopped: a request meant for an earlier session never reaches a replacement. */
@@ -65,6 +70,29 @@ export const fluidcastSkillsUnavailableErrorSchema = Schema.Struct({
   data: Schema.Struct({ reason: Schema.Literals(['Failed', 'TimedOut']) }),
 });
 
+/** The body is not a Fluidcast worker interaction response. */
+export const fluidcastPromptResponseInvalidErrorSchema = Schema.Struct({
+  code: Schema.Literal('fluidcast_prompt_response_invalid'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+});
+
+/** The worker refused the prompt response; `error` is the SDK-encoded `InteractionError`. */
+export const fluidcastPromptRejectedErrorSchema = Schema.Struct({
+  code: Schema.Literal('fluidcast_prompt_rejected'),
+  status: Schema.Literal(409),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ error: Schema.Unknown }),
+});
+
+/** The worker faulted while handling the prompt response; `reason` is the `ToolFault` reason. */
+export const fluidcastPromptFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('fluidcast_prompt_failed'),
+  status: Schema.Literal(502),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({ reason: Schema.String }),
+});
+
 export const fluidcastStreamApiErrorSchema = Schema.Union([
   apiInfrastructureErrorSchema,
   fluidcastSessionNotFoundErrorSchema,
@@ -90,5 +118,14 @@ export const fluidcastSkillsApiErrorSchema = Schema.Union([
   fluidcastSkillsUnavailableErrorSchema,
 ]);
 
+export const fluidcastPromptResponseApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  fluidcastSessionNotFoundErrorSchema,
+  fluidcastPromptResponseInvalidErrorSchema,
+  fluidcastPromptRejectedErrorSchema,
+  fluidcastPromptFailedErrorSchema,
+]);
+
 export type FluidcastSessionRouteParams = typeof fluidcastSessionRouteParamsSchema.Type;
 export type FluidcastSpeechRouteParams = typeof fluidcastSpeechRouteParamsSchema.Type;
+export type FluidcastPromptRouteParams = typeof fluidcastPromptRouteParamsSchema.Type;

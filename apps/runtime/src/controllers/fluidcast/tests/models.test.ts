@@ -66,3 +66,32 @@ test('a summary model is its own plain connection beside a structured voice', as
   assert.equal(bodies[1]!.temperature, 0.2);
   assert.equal(bodies[1]!.response_format, undefined);
 });
+
+test('speech forwards configured speed and omits it when unset', async () => {
+  const synthesize = async (speed?: number) => {
+    const http = recordingHttpClient();
+    const base = fluidcastConfig();
+    const config: FluidcastConfig = {
+      ...base,
+      speech: { ...base.speech, ...(speed === undefined ? {} : { speed }) },
+    };
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const built = yield* buildFluidcastModels(config);
+          yield* built.speech
+            .synthesize({
+              text: 'Hello.',
+              voice: { name: 'casual_female' },
+              format: 'wav',
+            })
+            .pipe(Stream.runDrain, Effect.ignore);
+        }),
+      ).pipe(Effect.provide(http.layer)),
+    );
+    return http.bodies[0]!;
+  };
+
+  assert.equal((await synthesize()).speed, undefined);
+  assert.equal((await synthesize(1.1)).speed, 1.1);
+});

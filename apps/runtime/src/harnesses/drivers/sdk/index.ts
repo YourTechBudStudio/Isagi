@@ -105,11 +105,7 @@ export {
   sameStretches,
   type JobStretches,
 } from './job-stretches.js';
-export {
-  asFluidcastWorker,
-  projectEntryForFluidcast,
-  projectObservationForFluidcast,
-} from './fluidcast-adapter.js';
+export { asFluidcastWorker, projectEntryForFluidcast } from './fluidcast-adapter.js';
 export {
   launchSettings,
   readChosenSettings,
@@ -149,6 +145,7 @@ export {
   boundTail,
   buildBackgroundBreakdown,
   capped,
+  classifyPromptFault,
   commandRejectionEvents,
   COMPACTION_NOTICE_CODES,
   isCompactionNoticeCode,
@@ -162,4 +159,5 @@ export {
   WorkerSetupError,
   type CompactionNoticeCode,
   type InternalMessage,
+  type PromptFaultClassification,
 } from './shared.js';
