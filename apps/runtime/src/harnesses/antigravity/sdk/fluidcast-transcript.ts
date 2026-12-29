@@ -839,7 +839,7 @@ function replayEntriesWithAnchors(
   const shown = new Set<string>();
   const answered = new Set<string>();
   let promptSeq = 0;
-  /** The message being read: consecutive chunks of one kind are one prompt or one text. */
+  /** The message being read: each user chunk is one prompt, consecutive agent chunks are one text. */
   const text: { kind: 'prompt' | 'text' | null; value: string } = { kind: null, value: '' };
   /** Agent messageId observed on a non-text chunk while a prompt is still being accumulated. */
   let pendingPromptAgentMessageId: string | null = null;
@@ -878,7 +878,9 @@ function replayEntriesWithAnchors(
           break;
         }
         const kind = update.kind === 'user_message_chunk' ? 'prompt' : 'text';
-        if (text.kind !== kind) flush();
+        // agy replays each prompt as one text chunk with no marker between prompts, so an unanswered prompt
+        // sits right against the next one. Joining them would lose the later prompt as a rewind target.
+        if (text.kind !== kind || kind === 'prompt') flush();
         text.kind = kind;
         text.value += update.text;
         if (

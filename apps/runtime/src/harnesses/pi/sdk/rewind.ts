@@ -11,7 +11,7 @@ import { Effect } from 'effect';
 
 import {
   RewindRefusedError,
-  type RewindPreview,
+  type RewindSourcePreview,
   type RewindSessionInput,
   type RewindSourceResult,
 } from '../../drivers/sdk/contract.js';
@@ -50,7 +50,7 @@ function resolveTargetEntryId(
 export function previewPiRewind(
   targetPromptId: string,
   guard: PiRewindGuardState,
-): Effect.Effect<RewindPreview, RewindRefusedError> {
+): Effect.Effect<RewindSourcePreview, RewindRefusedError> {
   if (
     guard.piStreaming ||
     guard.hasOpenDialog ||

@@ -32,7 +32,7 @@ import {
   WorkerSetupError,
   type CompactionEntry,
   type DriverCapabilities,
-  type InteractionResponse,
+  type DriverInteractionResponse,
   type LastUsedSettings,
   type LiveSdkEntry,
   type LiveSdkPromptCommand,
@@ -40,7 +40,8 @@ import {
   type LiveSdkSourceCommand,
   type LiveSdkSourceEvent,
   type PendingInteraction,
-  type RewindPreview,
+  type PlanRevisionOutcome,
+  type RewindSourcePreview,
   type RewindSessionInput,
   type RewindSourceResult,
   type SessionSettings,
@@ -127,6 +128,7 @@ import {
   type AntigravityNativeLastUsed,
 } from './last-used.js';
 import { makeAntigravityConnectionManager } from './relaunch.js';
+import { resolveAgyRewindCut, type AgyRewindCut } from './rewind-cut.js';
 import { swarmObservationToWire, type AgySwarmObservation } from './swarm.js';
 
 export {
@@ -413,6 +415,7 @@ export const antigravityWorkerSource = (
     const sideEvents = yield* Queue.unbounded<LiveSdkSourceEvent, Cause.Done>();
     const queuedCommands: LiveSdkSourceCommand[] = [];
     const updatesHandle = yield* FiberHandle.make<void, never>();
+    const connectReady = yield* Deferred.make<void>();
     const initialSkillsDeferred = yield* Deferred.make<readonly Skill[]>();
 
     let attachConnUpdates: ((conn: AcpConnection) => Effect.Effect<void>) | null = null;
@@ -2194,6 +2197,7 @@ export const antigravityWorkerSource = (
               ? Stream.make({ _tag: 'SessionStarted', sessionId: session.sessionId })
               : Stream.empty;
 
+          yield* Deferred.succeed(connectReady, undefined);
           return Stream.concat(
             started,
             Stream.merge(Stream.fromQueue(outEvents), Stream.fromQueue(sideEvents)),
@@ -2203,7 +2207,7 @@ export const antigravityWorkerSource = (
 
     const respondToPrompt = (
       requestId: string,
-      response: InteractionResponse,
+      response: DriverInteractionResponse,
     ): Effect.Effect<void, ToolFault> =>
       Effect.gen(function* () {
         const pending = pendingResponders.get(requestId);
@@ -2403,24 +2407,6 @@ export const antigravityWorkerSource = (
               yield* dispatchFollowUpPrompt(buildPrompt);
             }
             if (runIdleDrain) yield* runIdleDrain();
-          } else {
-            pendingPlan = null;
-            yield* emitSideEvent({
-              _tag: 'InteractionResolved',
-              requestId,
-              kind: 'plan',
-              outcome: 'revised',
-              summary: response.feedback,
-            });
-            if (dispatchFollowUpPrompt) {
-              yield* dispatchFollowUpPrompt({
-                id: `plan-revise-${Date.now()}`,
-                prompt: response.feedback,
-                modifiers: [],
-                attachments: [],
-                delivery: 'send',
-              });
-            }
           }
           return;
         }
@@ -2428,6 +2414,68 @@ export const antigravityWorkerSource = (
         if (response.kind === 'plan') {
           return yield* new ToolFault({ reason: 'InvalidInteractionResponse' });
         }
+      });
+
+    const revisePlan = (
+      requestId: string,
+      feedback: LiveSdkPromptCommand,
+    ): Effect.Effect<PlanRevisionOutcome, ToolFault> =>
+      Effect.gen(function* () {
+        if (pendingPlan?.requestId !== requestId || dispatchFollowUpPrompt === null) {
+          return yield* new ToolFault({ reason: 'InteractionNotFound' });
+        }
+        pendingPlan = null;
+        yield* emitSideEvent({
+          _tag: 'InteractionResolved',
+          requestId,
+          kind: 'plan',
+          outcome: 'revised',
+          summary: feedback.prompt,
+        });
+        yield* dispatchFollowUpPrompt(feedback);
+        return 'opened_turn' as const;
+      });
+
+    /**
+     * Finds the turn a rewind target opened and where agy can cut for it. The cut may drop more than the target, so
+     * preview and rewind share this and the preview reports it.
+     */
+    const locateRewind = (
+      targetPromptId: string,
+    ): Effect.Effect<
+      {
+        readonly cut: Exclude<AgyRewindCut, { readonly _tag: 'NoForkPoint' }>;
+        readonly targetTurn: number;
+      },
+      RewindRefusedError
+    > =>
+      Effect.gen(function* () {
+        const targetTurn = turnAnchors.findIndex((anchor) => anchor.promptId === targetPromptId);
+        if (targetTurn < 0) {
+          return yield* new RewindRefusedError({
+            reason: 'invalid_target',
+            diagnostic: `Prompt ${targetPromptId} is not an eligible Antigravity turn opener.`,
+          });
+        }
+        const resolve = (steps: Parameters<typeof resolveAgyRewindCut>[0]['steps']) =>
+          resolveAgyRewindCut({ turns: turnAnchors, history: trackedHistory, targetTurn, steps });
+        let cut = resolve([]);
+        if (cut._tag === 'NoForkPoint' && currentSessionId !== null) {
+          cut = resolve(
+            yield* readAgyTranscript({
+              conversation: currentSessionId,
+              home: brainRoot,
+              annotations: { harness: 'antigravity', phase: 'rewind' },
+            }),
+          );
+        }
+        if (cut._tag === 'NoForkPoint') {
+          return yield* new RewindRefusedError({
+            reason: 'legacy_history',
+            diagnostic: 'Preceding turn has no Antigravity step to fork after.',
+          });
+        }
+        return { cut, targetTurn };
       });
 
     const cancelActivePrompt = (requestId: string): Effect.Effect<void, ToolFault> =>
@@ -2485,9 +2533,11 @@ export const antigravityWorkerSource = (
       skillRefresh: 'push',
       discoverSkills,
       connect,
+      ready: Deferred.await(connectReady),
       interrupt: cancelRootSession,
       stopSwarm,
       respondToPrompt,
+      revisePlan,
       cancelActivePrompt,
       setModel: (modelId) =>
         Effect.gen(function* () {
@@ -2606,7 +2656,7 @@ export const antigravityWorkerSource = (
       stopSpawn: () => Effect.fail(new ToolFault({ reason: 'StopSpawnUnsupported' })),
       readWorkflowAgentTranscript: () =>
         Effect.fail(new ToolFault({ reason: 'WorkflowTranscriptUnsupported' })),
-      previewRewind: (targetPromptId): Effect.Effect<RewindPreview, RewindRefusedError> =>
+      previewRewind: (targetPromptId): Effect.Effect<RewindSourcePreview, RewindRefusedError> =>
         Effect.gen(function* () {
           if (!supportsFork) {
             return yield* new RewindRefusedError({
@@ -2620,20 +2670,19 @@ export const antigravityWorkerSource = (
               diagnostic: 'Antigravity session is busy.',
             });
           }
-          const targetIndex = turnAnchors.findIndex((anchor) => anchor.promptId === targetPromptId);
-          if (targetIndex < 0) {
-            return yield* new RewindRefusedError({
-              reason: 'invalid_target',
-              diagnostic: `Prompt ${targetPromptId} is not an eligible Antigravity turn opener.`,
-            });
-          }
-          if (targetIndex > 0 && turnAnchors[targetIndex - 1]!.lastAgentMessageId === null) {
-            return yield* new RewindRefusedError({
-              reason: 'legacy_history',
-              diagnostic: 'Preceding turn has no Antigravity messageId for session/fork.',
-            });
-          }
-          return { canRewind: true, filesStatus: 'unsupported', files: null };
+          const { cut, targetTurn } = yield* locateRewind(targetPromptId);
+          const alsoRemoved = trackedHistory.slice(
+            turnAnchors[cut.firstRemovedTurn]!.historyStartIndex,
+            turnAnchors[targetTurn]!.historyStartIndex,
+          );
+          return {
+            canRewind: true,
+            alsoRemovedPromptIds: alsoRemoved.flatMap((entry) =>
+              entry._tag === 'prompt' && entry.id !== undefined ? [entry.id] : [],
+            ),
+            filesStatus: 'unsupported',
+            files: null,
+          };
         }),
       rewind: ({
         targetPromptId,
@@ -2658,15 +2707,9 @@ export const antigravityWorkerSource = (
               diagnostic: 'Antigravity session is busy.',
             });
           }
-          const targetIndex = turnAnchors.findIndex((anchor) => anchor.promptId === targetPromptId);
-          if (targetIndex < 0) {
-            return yield* new RewindRefusedError({
-              reason: 'invalid_target',
-              diagnostic: `Prompt ${targetPromptId} is not an eligible Antigravity turn opener.`,
-            });
-          }
+          const { cut } = yield* locateRewind(targetPromptId);
 
-          if (targetIndex === 0) {
+          if (cut._tag === 'Reset') {
             // Pause & buffer the old watcher BEFORE cancelling; always release on failure/interruption.
             brainWatcherPaused = true;
             yield* Effect.gen(function* () {
@@ -2722,14 +2765,6 @@ export const antigravityWorkerSource = (
                 : 'Antigravity session is not connected.',
             });
           }
-          const prevAnchor = turnAnchors[targetIndex - 1]!;
-          if (prevAnchor.lastAgentMessageId === null) {
-            return yield* new RewindRefusedError({
-              reason: 'legacy_history',
-              diagnostic: 'Preceding turn has no Antigravity messageId for session/fork.',
-            });
-          }
-
           const oldSessionId = currentSessionId;
           // Pause & buffer watcher events before cancelling; replay them on refusal OR interruption.
           brainWatcherPaused = true;
@@ -2740,7 +2775,7 @@ export const antigravityWorkerSource = (
             return yield* activeConn.forkSession({
               sessionId: oldSessionId,
               cwd: resolvedCwd,
-              messageId: prevAnchor.lastAgentMessageId!,
+              messageId: cut.messageId,
             });
           }).pipe(
             Effect.onExit((exit) =>
@@ -2770,7 +2805,7 @@ export const antigravityWorkerSource = (
             }),
           );
 
-          const targetAnchor = turnAnchors[targetIndex]!;
+          const firstRemoved = turnAnchors[cut.firstRemovedTurn]!;
           const desiredSettings = settings;
           currentSessionId = forked.sessionId;
           connManager.setOpenedSession(forked);
@@ -2786,14 +2821,14 @@ export const antigravityWorkerSource = (
           pendingPlan = null;
           lastTurnText = '';
           planFileWrittenPath = null;
-          const nextHistory = trackedHistory.slice(0, targetAnchor.historyStartIndex);
+          const nextHistory = trackedHistory.slice(0, firstRemoved.historyStartIndex);
           const nextSpawns =
-            targetAnchor.spawnCountBefore !== null
-              ? trackedSpawns.slice(0, targetAnchor.spawnCountBefore)
+            firstRemoved.spawnCountBefore !== null
+              ? trackedSpawns.slice(0, firstRemoved.spawnCountBefore)
               : filterSpawnsByHistory(nextHistory, trackedSpawns);
           trackedHistory = nextHistory;
           trackedSpawns = nextSpawns;
-          turnAnchors = turnAnchors.slice(0, targetIndex);
+          turnAnchors = turnAnchors.slice(0, cut.firstRemovedTurn);
 
           if (resetAfterRewind !== null) {
             yield* resetAfterRewind(forked.sessionId, nextSpawns);

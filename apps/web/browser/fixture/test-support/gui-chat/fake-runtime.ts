@@ -85,6 +85,8 @@ export interface GuiChatControls {
    * never arrive, a refusal reason refuses it.
    */
   readonly onCompact: (behavior: 'start' | 'queue' | 'lost' | (string & {})) => void;
+  /** Answers every rewind preview now waiting; each one waits until this names the first prompt to go, or `null` refuses it. */
+  readonly answerRewindPreview: (firstRemovedPromptId: string | null) => void;
   readonly requests: () => readonly RecordedRequest[];
   readonly unmatched: () => readonly string[];
 }
@@ -127,6 +129,7 @@ export function installFakeRuntime(): GuiChatControls {
   const streams = new Set<Stream>();
   const requests: RecordedRequest[] = [];
   const unmatched: string[] = [];
+  const rewindPreviews: ((firstRemovedPromptId: string | null) => void)[] = [];
   const artifactsByCandidate = new Map<string, ArtifactDescriptorWire>();
   const artifactContent = new Map<string, string | null>();
 
@@ -193,6 +196,9 @@ export function installFakeRuntime(): GuiChatControls {
     setArtifact: (candidates, artifact, content) => {
       for (const candidate of candidates) artifactsByCandidate.set(candidate, artifact);
       artifactContent.set(artifact.key, content);
+    },
+    answerRewindPreview: (firstRemovedPromptId) => {
+      for (const answerPreview of rewindPreviews.splice(0)) answerPreview(firstRemovedPromptId);
     },
     requests: () => [...requests],
     unmatched: () => [...unmatched],
@@ -445,6 +451,21 @@ export function installFakeRuntime(): GuiChatControls {
         }),
       });
     }
+    if (method === 'POST' && path === `${gui}/rewind/preview`) {
+      const firstRemovedPromptId = await new Promise<string | null>((resolve) => {
+        rewindPreviews.push(resolve);
+      });
+      return firstRemovedPromptId === null
+        ? failure(409, 'gui_rewind_refused', 'Rewind refused.', { reason: 'busy' })
+        : success({
+            canRewind: true,
+            firstRemovedPromptId,
+            filesStatus: 'unsupported',
+            files: null,
+          });
+    }
+    if (method === 'POST' && path === `${gui}/rewind`)
+      return success({ rewoundAt: new Date(T0).toISOString(), filesReverted: 0 });
     if (method === 'POST' && path === `${gui}/artifacts/read`) {
       const { key } = body as { readonly key: string };
       const content = artifactContent.get(key);

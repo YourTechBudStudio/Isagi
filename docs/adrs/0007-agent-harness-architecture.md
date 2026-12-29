@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-11-26
-revised: 2026-12-18
+revised: 2026-12-28
 supersedes: 0007-per-invocation-harness-integration (2026-06-15, updated 2026-10-13)
 
 ## Decision
@@ -67,6 +67,12 @@ To support user-chosen `/resume`, an SDK harness driver may read its own harness
 To start a fresh GUI session with the person's last-used `model`, `effort` and remembered composer options (such as `approvalMode`) across all sessions (rather than resetting to harness defaults), an SDK harness driver may read its own harness's native user configuration and a bounded set of recent top-level interactive sessions across projects, strictly read-only and never mutating native files. The reader must exclude internal, probe, headless and subagent sessions and ignore escalating approval modes from repo-committed or project-local configuration files; an explicit `config.yaml` setting or launch option always takes precedence over last-used values, and unreadable native stores degrade cleanly to Isagi's own last-used store and then harness defaults.
 
 Agent status and the agent list also report the ID with the harness and working directory, so the person, or an agent acting for them, can open the harness's own transcript with that harness's tools; this is how they see what a blocked agent is asking, which the shared vocabulary reduces to `blockedKind`. It is an identifier handed out for people and their tools, not a contract: Isagi does not read transcripts on its behalf through it, does not promise their layout, and still decides nothing from it.
+
+### Rewind
+
+The SDK driver owns where a rewind cuts, because only it knows which points its agent can return to. A rewind removes the target prompt and everything after it. When the agent cannot cut right before the target, the driver may cut earlier only by dropping prompts the agent never answered (Antigravity cannot keep an interrupted, unanswered prompt once another follows it). The driver's preview reports those extra prompts, and the live session, which owns what the person sees, names the first of them that the chat shows. The client cannot confirm a rewind until it has that answer, so the person always sees the real extent first. If reaching a cut would drop answered work, the driver refuses instead.
+
+A prompt the live session records in history keeps its ID through the driver, and for plan feedback the driver reports whether it opened a turn or joined the running one; only prompts that open a turn are rewind targets. A driver also signals when its connection has settled, and the live session holds rewinds until then, so a reconnect cannot undo one.
 
 ### Input
 

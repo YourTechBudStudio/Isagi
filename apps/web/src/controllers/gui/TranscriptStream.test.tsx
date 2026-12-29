@@ -872,3 +872,58 @@ describe('TranscriptStream thinking indicator', () => {
     assert.doesNotMatch(html, /reported a problem\./);
   });
 });
+
+describe('rewind dimming', () => {
+  const state: ChatState = {
+    session: {
+      ...sessionStub,
+      history: [
+        { _tag: 'prompt', parentToolUseId: null, text: 'No id', isMeta: false },
+        {
+          _tag: 'prompt',
+          parentToolUseId: null,
+          text: 'Steered',
+          isMeta: false,
+          id: 'steered',
+          delivery: 'steer',
+        },
+        { _tag: 'prompt', parentToolUseId: null, text: 'Target', isMeta: false, id: 'target' },
+        { _tag: 'prompt', parentToolUseId: null, text: 'Later', isMeta: false, id: 'later' },
+      ],
+    },
+    streaming: {},
+    streamingTools: {},
+    extras: [],
+    compactionRun: null,
+    liveCompactionIds: [],
+    toolOutput: {},
+    nextLocalId: 1,
+    revision: 1,
+  };
+  const dimmed = (firstRemoved: string | null) =>
+    renderToStaticMarkup(
+      <TranscriptStream
+        state={state}
+        items={transcriptItems(state)}
+        harnessName="Antigravity"
+        outbox={[]}
+        onKeepAsDraft={() => undefined}
+        renderSpawn={() => null}
+        renderSwarm={() => null}
+        rewindTargetPromptId="target"
+        rewindFirstRemovedPromptId={firstRemoved}
+      />,
+    )
+      .split('transcript-row-slot')
+      .slice(1)
+      .map((row) => row.startsWith(' transcript-discard-preview'));
+
+  test('dims from the first prompt to go, steers included, and keeps the target bright', () => {
+    assert.deepEqual(dimmed('steered'), [false, true, false, true]);
+    assert.deepEqual(dimmed('target'), [false, false, false, true]);
+  });
+
+  test('dims only what follows the target until the first prompt to go is known', () => {
+    assert.deepEqual(dimmed(null), [false, false, false, true]);
+  });
+});

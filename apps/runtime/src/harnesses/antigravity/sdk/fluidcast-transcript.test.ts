@@ -270,8 +270,7 @@ test('childStepsToEntries: unwraps double-JSON args, converts update_steps witho
 });
 
 const replay: AcpSessionUpdate[] = [
-  chunk('user_message_chunk', 'Research '),
-  chunk('user_message_chunk', 'this.'),
+  chunk('user_message_chunk', 'Research this.'),
   chunk('agent_thought_chunk', 'hmm'),
   chunk('agent_thought_chunk', 'more'),
   chunk('agent_message_chunk', 'Starting '),

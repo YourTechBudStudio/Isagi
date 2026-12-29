@@ -8,6 +8,7 @@
  * the person's chosen model/effort/approval mode kept for the next launch (`chosen-settings.ts`),
  * unified `onEvent` recording sink, and in-session `fault` reporting.
  */
+import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
@@ -559,6 +560,7 @@ export const makeLiveSdkSession = (
     const lock = yield* Semaphore.make(1);
     const inbox = yield* Queue.unbounded<LiveSdkSourceCommand, Cause.Done>();
     const faultDeferred = yield* Deferred.make<ToolFault>();
+    const closingDeferred = yield* Deferred.make<void>();
 
     const initialAccepted = new Map<string, string>();
     for (const entry of input.source.initialHistory) {
@@ -1908,11 +1910,40 @@ export const makeLiveSdkSession = (
             }
           });
 
+    /**
+     * Runs a rewind step once the source's connection has settled. Waits outside `lock`, which the connecting
+     * stream needs, and gives up as `busy` so a harness that never finishes connecting cannot hang the request.
+     */
+    const whenRewindReady = <A, E>(
+      step: Effect.Effect<A, E>,
+    ): Effect.Effect<A, E | RewindRefusedError | ToolFault> =>
+      Effect.gen(function* () {
+        if (state.connected && state.fault === undefined && !state.closing) {
+          yield* input.source.ready.pipe(
+            Effect.raceFirst(Deferred.await(faultDeferred)),
+            Effect.raceFirst(Deferred.await(closingDeferred)),
+            Effect.timeoutOrElse({
+              duration: handshakeWaitTimeout,
+              orElse: () =>
+                Effect.fail(
+                  new RewindRefusedError({
+                    reason: 'busy',
+                    diagnostic: `Harness ${input.harness} is still connecting.`,
+                  }),
+                ),
+            }),
+          );
+        }
+        if (state.closing) return yield* new ToolFault({ reason: 'SessionClosed' });
+        return yield* lock.withPermits(1)(step);
+      });
+
     // Register teardown finalizer BEFORE forking Phase 1 / Phase 2 fibers so normal scope close
     // marks `closing = true` and interrupts `connectFiber` before ending `inbox`.
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
         state.closing = true;
+        yield* Deferred.succeed(closingDeferred, undefined);
         yield* Deferred.succeed(freshConnectGate, undefined);
         if (state.connectFiber !== null) {
           yield* Fiber.interrupt(state.connectFiber);
@@ -2078,21 +2109,30 @@ export const makeLiveSdkSession = (
                 const active = state.activeInteraction;
                 const nowMs = Date.now();
                 const acceptedAt = new Date(nowMs).toISOString();
-                yield* input.source.respondToPrompt(active.requestId, {
-                  kind: 'plan',
-                  decision: 'revise',
-                  feedback: cmd.prompt,
+                const attachments = cmd.attachments ?? [];
+                const outcome = yield* input.source.revisePlan(active.requestId, {
+                  id: cmd.id,
+                  prompt: cmd.prompt,
+                  modifiers: cmd.modifiers,
+                  attachments,
+                  delivery: 'send',
                 });
                 recordAcceptedPrompt(state.acceptedPrompts, cmd.id, acceptedAt);
-                // Only `feedback: cmd.prompt` is forwarded to `respondToPrompt`; omit modifiers/attachments
-                // so the transcript never displays attachments or skills the harness did not receive.
+                // Feedback that joined the running turn arrived as text only: the transcript must not
+                // show skills or attachments the harness did not receive.
+                const whole = outcome === 'opened_turn';
+                const delivery = whole ? 'send' : 'steer';
                 const entry: LiveSdkEntry = {
                   _tag: 'prompt',
                   parentToolUseId: null,
                   text: cmd.prompt,
                   isMeta: false,
                   id: cmd.id,
-                  delivery: 'send',
+                  ...(whole && cmd.modifiers.length > 0 ? { modifiers: cmd.modifiers } : {}),
+                  delivery,
+                  ...(whole && attachments.length > 0
+                    ? { attachments: stripDiskPaths(attachments) }
+                    : {}),
                   createdAt: nowMs,
                 };
                 state.busy = true;
@@ -2342,6 +2382,17 @@ export const makeLiveSdkSession = (
                 state.redactedToolUseIds.set(active.toolUseId, REDACTED_SECRET);
               }
             }
+            if (response.kind === 'plan' && response.decision === 'revise') {
+              // Feedback from the plan card is shown on the resolved plan, not as a prompt of its own.
+              yield* input.source.revisePlan(requestId, {
+                id: `plan-revise-${randomUUID()}`,
+                prompt: response.feedback,
+                modifiers: [],
+                attachments: [],
+                delivery: 'send',
+              });
+              return;
+            }
             yield* input.source.respondToPrompt(requestId, response);
             // Building a plan picks the mode the session continues in, as choosing it would.
             if (response.kind === 'plan' && response.decision === 'build') {
@@ -2435,7 +2486,7 @@ export const makeLiveSdkSession = (
       previewRewind: (
         targetPromptId,
       ): Effect.Effect<RewindPreview, RewindRefusedError | ToolFault> =>
-        lock.withPermits(1)(
+        whenRewindReady(
           Effect.gen(function* () {
             if (state.fault !== undefined) return yield* state.fault;
             const rewindCap = currentCapabilities().rewind;
@@ -2451,13 +2502,27 @@ export const makeLiveSdkSession = (
                 diagnostic: 'Session is busy.',
               });
             }
-            return yield* input.source.previewRewind(targetPromptId);
+            const { alsoRemovedPromptIds = [], ...preview } =
+              yield* input.source.previewRewind(targetPromptId);
+            // A driver may count prompts it sent on its own, which this history never showed.
+            const shown = new Set(
+              state.history.flatMap((entry) =>
+                entry._tag === 'prompt' && entry.parentToolUseId === null && !entry.isMeta
+                  ? [entry.id]
+                  : [],
+              ),
+            );
+            return {
+              ...preview,
+              firstRemovedPromptId:
+                alsoRemovedPromptIds.find((id) => shown.has(id)) ?? targetPromptId,
+            };
           }),
         ),
       rewind: (
         rewindInput: RewindSessionInput,
       ): Effect.Effect<RewindSessionResult, RewindRefusedError | ToolFault> =>
-        lock.withPermits(1)(
+        whenRewindReady(
           Effect.gen(function* () {
             if (state.fault !== undefined) return yield* state.fault;
             const rewindCap = currentCapabilities().rewind;

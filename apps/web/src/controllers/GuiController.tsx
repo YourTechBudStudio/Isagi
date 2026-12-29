@@ -473,15 +473,13 @@ export function GuiController({
             supportsFiles={rewind.supportsFiles}
             turnIndex={rewind.targetIndex}
             totalTurns={rewind.totalTargets}
-            discardedTurns={rewind.discardedTurns}
-            previewLoading={rewind.previewLoading}
-            filesStatus={rewind.filesStatus}
-            filesPreview={rewind.filesPreview}
+            preview={rewind.preview}
             pending={rewind.pending}
             error={rewind.error}
             onCancel={rewind.cancel}
             onRewindConversation={() => rewind.confirm(false)}
             onRewindWithCode={() => rewind.confirm(true)}
+            onRetryPreview={rewind.retryPreview}
           />
         ) : null}
         {queuedPrompts.length > 0 ? (
@@ -604,6 +602,11 @@ export function GuiController({
                       onKeepAsDraft={session.keepAsDraft}
                       canRewind={rewind.supported}
                       rewindTargetPromptId={rewind.targetPromptId}
+                      rewindFirstRemovedPromptId={
+                        rewind.preview.status === 'ready'
+                          ? rewind.preview.firstRemovedPromptId
+                          : null
+                      }
                       onRewindSelect={rewind.openAt}
                       artifacts={transcriptArtifacts}
                       shownCompactionId={peek.shownResultId}

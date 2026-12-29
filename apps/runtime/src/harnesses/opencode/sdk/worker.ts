@@ -749,6 +749,7 @@ export function openCodeWorkerSource(
       Effect.mapError(() => new SkillsUnavailable({ reason: 'Failed' })),
     );
 
+    const connectReady = yield* Deferred.make<void>();
     const connect = (
       input: Stream.Stream<LiveSdkSourceCommand>,
       initialSettings: SessionSettings,
@@ -1147,6 +1148,7 @@ export function openCodeWorkerSource(
             Effect.map((fault) => Queue.failCauseUnsafe(emit, Cause.fail(fault))),
             Effect.forkScoped,
           );
+          yield* Deferred.succeed(connectReady, undefined);
         }),
       );
 
@@ -1469,7 +1471,9 @@ export function openCodeWorkerSource(
       discoverSkills,
       connect,
       interrupt,
+      ready: Deferred.await(connectReady),
       respondToPrompt,
+      revisePlan: () => Effect.fail(new ToolFault({ reason: 'PlanUnsupported' })),
       cancelActivePrompt,
       setModel,
       setEffort,

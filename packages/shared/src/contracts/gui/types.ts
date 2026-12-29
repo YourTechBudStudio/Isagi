@@ -956,6 +956,11 @@ export const previewGuiRewindInputSchema = Schema.Struct({
 
 export const previewGuiRewindOutputSchema = Schema.Struct({
   canRewind: Schema.Boolean,
+  /**
+   * The earliest prompt this rewind removes. Usually the target itself; earlier when the agent cannot cut right
+   * before the target and has to drop unanswered prompts in front of it too.
+   */
+  firstRemovedPromptId: nonEmptyString,
   filesStatus: Schema.Literals(['checked', 'unknown', 'unsupported']),
   files: Schema.NullOr(rewindFilesPreviewSchema),
 });

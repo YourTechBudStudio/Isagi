@@ -270,7 +270,30 @@ describe('Codex interactive Phase 1/2, async questions, blocking questions, Plan
             'Rollout Plan',
           );
 
-          yield* source.respondToPrompt(planReq.interaction.requestId, {
+          // Feedback opens a turn under the caller's own prompt ID; a second plan is then built.
+          const revised = yield* source.revisePlan(planReq.interaction.requestId, {
+            id: 'plan-feedback',
+            prompt: 'Add a rollback step',
+            modifiers: [],
+            attachments: [],
+            delivery: 'send',
+          });
+          assert.equal(revised, 'opened_turn');
+          yield* server.notify(turnStarted());
+          yield* server.notify({
+            method: 'item/completed',
+            params: { threadId: main, item: { type: 'plan', id: 'plan-2', text: '# Plan two' } },
+          });
+          yield* server.notify(status('idle'));
+          yield* server.notify(turnCompleted());
+          yield* Effect.sleep('25 millis');
+          assert.equal((yield* source.previewRewind!('plan-feedback')).canRewind, true);
+          const secondPlan = events
+            .filter((e) => e._tag === 'InteractionRequested' && e.interaction.kind === 'plan')
+            .at(-1);
+          assert.ok(secondPlan?._tag === 'InteractionRequested' && secondPlan !== planReq);
+
+          yield* source.respondToPrompt(secondPlan.interaction.requestId, {
             kind: 'plan',
             decision: 'build',
             buildMode: 'auto',

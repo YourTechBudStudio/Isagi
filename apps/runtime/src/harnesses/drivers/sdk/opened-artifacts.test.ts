@@ -75,7 +75,9 @@ function makeTestSource(input: {
     discoverSkills: Effect.succeed([]),
     connect: () => Stream.fromQueue(input.eventQueue),
     interrupt: Effect.void,
+    ready: Effect.void,
     respondToPrompt: () => Effect.void,
+    revisePlan: () => Effect.succeed('opened_turn'),
     cancelActivePrompt: () => Effect.void,
     setModel: () => Effect.void,
     setEffort: () => Effect.void,
@@ -88,7 +90,11 @@ function makeTestSource(input: {
     ...(input.onRewind
       ? {
           previewRewind: () =>
-            Effect.succeed({ canRewind: true, filesStatus: 'unsupported' as const, files: null }),
+            Effect.succeed({
+              canRewind: true,
+              filesStatus: 'unsupported' as const,
+              files: null,
+            }),
           rewind: () => Effect.sync(() => input.onRewind!()),
         }
       : {}),

@@ -3078,3 +3078,57 @@ test.describe('swarm', () => {
     await expect(split(page)).toHaveAttribute('data-side', 'closed');
   });
 });
+
+test.describe('rewind', () => {
+  const strip = (page: Page) => page.locator('.rewind-strip');
+  const previews = (page: Page) => bodiesOf(page, 'POST', /\/gui\/rewind\/preview$/);
+  const rewinds = (page: Page) => bodiesOf(page, 'POST', /\/gui\/rewind$/);
+  const answerPreview = (page: Page, id: string | null) =>
+    page.evaluate((prompt) => window.guiChat!.answerRewindPreview(prompt), id);
+
+  test('Enter rewinds only once the runtime has said what goes', async ({ page }) => {
+    await open(page, '?harness=antigravity');
+    await page.evaluate(() => {
+      for (const id of ['cut', 'next']) {
+        window.guiChat!.push({
+          _tag: 'Entry',
+          entry: {
+            _tag: 'prompt',
+            parentToolUseId: null,
+            text: `Prompt ${id}`,
+            isMeta: false,
+            id,
+            // As a reopened chat restores one: not a rewind target, but still something to lose.
+            ...(id === 'cut' ? { delivery: 'steer' } : {}),
+          },
+        } as never);
+      }
+      window.guiChat!.push({ _tag: 'Settled' } as never);
+    });
+    await expect(page.getByText('Prompt next')).toBeVisible();
+    await composer(page).click();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(strip(page)).toContainText('Checking what this removes…');
+    await expect.poll(() => previews(page)).toEqual([{ targetPromptId: 'next' }]);
+    await expect(strip(page).getByRole('button', { name: 'Rewind conversation' })).toBeDisabled();
+    await page.keyboard.press('Enter');
+    expect(await rewinds(page)).toEqual([]);
+
+    await answerPreview(page, null);
+    await expect(strip(page)).toContainText("Couldn't check what this removes.");
+    await expect(strip(page).getByRole('button', { name: 'Rewind conversation' })).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect.poll(() => previews(page)).toHaveLength(2);
+    expect(await rewinds(page)).toEqual([]);
+
+    await answerPreview(page, 'cut');
+    await expect(strip(page)).toContainText('The unanswered prompt before it goes too.');
+    await expect(
+      page.locator('.transcript-discard-preview', { hasText: 'Prompt cut' }),
+    ).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => rewinds(page)).toMatchObject([{ targetPromptId: 'next' }]);
+    await expect(composer(page)).toHaveValue('Prompt next');
+  });
+});

@@ -11,7 +11,7 @@ import { Effect } from 'effect';
 
 import {
   RewindRefusedError,
-  type RewindPreview,
+  type RewindSourcePreview,
   type RewindSourceResult,
   type SpawnRecord,
 } from '../../drivers/sdk/contract.js';
@@ -39,7 +39,7 @@ function resolveTargetMessageId(
 export function previewOpenCodeRewind(
   ctx: OpenCodeRewindContext,
   targetPromptId: string,
-): Effect.Effect<RewindPreview, RewindRefusedError> {
+): Effect.Effect<RewindSourcePreview, RewindRefusedError> {
   return Effect.gen(function* () {
     const turnState = ctx.getTurnState();
     if (turnState.turnOpen || turnState.rootExecuting) {
