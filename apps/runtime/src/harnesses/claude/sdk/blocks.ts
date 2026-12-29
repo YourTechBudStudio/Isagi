@@ -41,6 +41,24 @@ const trailerExitCode = /\[exited with code (-?\d+)\]\s*$/;
 export const isAsyncAgentLaunchText = (text: string): boolean =>
   text.trimStart().startsWith('Async agent launched successfully');
 
+const bashBackgroundResultPattern =
+  /^Command (?:running in background with ID: ([\w-]+)|was manually backgrounded by user with ID: ([\w-]+)|did not complete within [^\n]+ and was moved to the background \(ID: ([\w-]+)\)|was moved to the background \(ID: ([\w-]+)\)[^\n]*)[\s\S]*?Output is being written to: \S+/;
+
+/**
+ * Extracts the background task ID from a `Bash` `tool_result` when Claude Code launched or
+ * promoted the command into the background. Prefers structured `backgroundTaskId`, otherwise
+ * matches the anchored SDK launch/promotion sentences including `Output is being written to:`.
+ */
+export function bashBackgroundTaskIdFromResult(
+  resultText: string,
+  structured?: UnknownRecord,
+): string | undefined {
+  const structuredId = asString(structured?.['backgroundTaskId']);
+  if (structuredId !== undefined) return structuredId;
+  const match = bashBackgroundResultPattern.exec(resultText);
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4];
+}
+
 /** Maps a Claude `task_notification` status plus optional summary/output tail to a terminal spawn status. */
 export function settledTaskStatus(
   rawStatus: unknown,

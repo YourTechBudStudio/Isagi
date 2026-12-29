@@ -240,11 +240,12 @@ export const claudeWorkerSource = (
       pendingPlan: null,
     };
 
+    const toolMeta = new Map<string, TrackedToolCallMeta>();
     let workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
-    let backgroundWork = new ClaudeBackgroundWork();
+    let backgroundWork = new ClaudeBackgroundWork(toolMeta);
     for (const spawn of attached.spawns) backgroundWork.register(spawn);
     backgroundWork.hydrateTaskBindings(attached.spawnIdByTaskId);
-    const toolMeta = new Map<string, TrackedToolCallMeta>();
+    backgroundWork.hydrateParents(attached.history);
     let tasks = attached.tasks;
     const seedToolMeta = (entries: readonly { readonly _tag: string }[]) => {
       toolMeta.clear();
@@ -1631,11 +1632,12 @@ export const claudeWorkerSource = (
                 currentSessionId = null;
               }
               workflowTracker = new ClaudeWorkflowTracker(rebuilt.spawns, rebuilt.workflowMeta);
-              backgroundWork = new ClaudeBackgroundWork();
+              seedToolMeta(rebuilt.history);
+              backgroundWork = new ClaudeBackgroundWork(toolMeta);
               for (const spawn of rebuilt.spawns) backgroundWork.register(spawn);
               backgroundWork.hydrateTaskBindings(rebuilt.spawnIdByTaskId);
+              backgroundWork.hydrateParents(rebuilt.history);
               tasks = rebuilt.tasks;
-              seedToolMeta(rebuilt.history);
               interruptedCurrentTurn = false;
 
               yield* Deferred.succeed(ready, nextHandle);

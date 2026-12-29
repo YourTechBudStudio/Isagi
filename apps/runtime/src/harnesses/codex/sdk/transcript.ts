@@ -9,6 +9,7 @@ import { basename } from 'node:path';
 import {
   beginWork,
   boundTail,
+  buildShellSpawn,
   classifyToolCall,
   cutOffWork,
   endWork,
@@ -303,20 +304,18 @@ export const backgroundShellSpawn = (
     (rawCommand ? summarizeToolCall('Shell', 'cmd', { command: rawCommand }) : null) ??
     'Background shell';
   const outputTail = boundTail(output ?? item.aggregatedOutput ?? '', maxSpawnOutputBytes);
-  return {
+  return buildShellSpawn({
     id: item.id,
     toolUseId: item.id,
-    kind: 'shell',
+    command: rawCommand,
     title,
     subtitle: rawCommand,
     status,
     parentToolUseId,
     stretches,
-    canReply: false,
     canStop: false,
     outputTail,
-    ...(rawCommand !== null ? { command: rawCommand } : {}),
-  };
+  });
 };
 
 export const toolCall = (

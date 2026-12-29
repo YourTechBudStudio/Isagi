@@ -8,6 +8,7 @@
  */
 import { Effect } from 'effect';
 
+import { buildShellSpawn } from '../../drivers/sdk/classifier.js';
 import type {
   CompactionTrigger,
   ContextSize,
@@ -575,20 +576,18 @@ export function hydrateOpenCodeSession(
       const status = terminalRestoredStatus(job, liveRunning);
       const command = job?.command ?? meta?.command ?? '';
       const begun = beginWork(job?.startedAt ?? meta?.startedAt ?? null);
-      const spawn: SpawnRecord = {
+      const spawn = buildShellSpawn({
         id: shellId,
-        kind: 'shell',
+        command: command || null,
         title: job?.title ?? firstLine(command),
         subtitle: command || null,
         status,
         parentToolUseId: null,
         ...(meta?.toolUseId !== undefined ? { toolUseId: meta.toolUseId } : {}),
         stretches: status === 'running' ? begun : endWork(begun, job?.completedAt ?? null),
-        canReply: false,
         canStop: status === 'running',
-        ...(command.length > 0 ? { command } : {}),
         outputTail,
-      };
+      });
       shells.set(shellId, spawn);
       shellSpawns.push(spawn);
     }

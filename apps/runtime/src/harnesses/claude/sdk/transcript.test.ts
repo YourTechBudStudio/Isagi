@@ -875,6 +875,234 @@ describe('restored background task status', () => {
     assert.equal(spawns[0]?.id, 'toolu_agent_fg');
     assert.equal(spawns[0]?.status, 'stopped');
   });
+
+  it('restores dynamically backgrounded Bash calls across all SDK promotion sentences and structured results', () => {
+    const stamped = (ms: number, message: SessionMessage) =>
+      ({ ...message, timestamp: new Date(ms).toISOString() }) as SessionMessage;
+    const mainMessages: SessionMessage[] = [
+      stamped(
+        1_000,
+        stored('assistant', [
+          toolUse('bash_user', 'Bash', {
+            command: 'pnpm test',
+            description: 'Run test suite',
+          }),
+          toolUse('bash_timeout', 'Bash', {
+            command: 'pnpm dev',
+          }),
+          toolUse('bash_msg', 'Bash', {
+            command: 'pnpm build',
+          }),
+          toolUse('bash_structured', 'Bash', {
+            command: 'pnpm check',
+          }),
+        ]),
+      ),
+      stamped(
+        2_000,
+        stored('user', [
+          toolResult(
+            'bash_user',
+            'Command was manually backgrounded by user with ID: b_user. Output is being written to: /tmp/b_user.output.',
+          ),
+          toolResult(
+            'bash_timeout',
+            'Command did not complete within its 120s timeout and was moved to the background (ID: b_timeout). Output is being written to: /tmp/b_timeout.output.',
+          ),
+          toolResult(
+            'bash_msg',
+            'Command was moved to the background (ID: b_msg) so that a message could be delivered. Output is being written to: /tmp/b_msg.output.',
+          ),
+        ]),
+      ),
+      {
+        ...stamped(2_500, stored('user', [toolResult('bash_structured', 'Moved to background.')])),
+        toolUseResult: {
+          backgroundTaskId: 'b_struct',
+          backgroundOutputPath: '/tmp/b_struct.output',
+        },
+      } as SessionMessage,
+      stamped(
+        5_000,
+        stored(
+          'user',
+          '<task-notification>\n<task-id>b_user</task-id>\n<tool-use-id>bash_user</tool-use-id>\n<status>completed</status>\n<summary>Background command "Run test suite" completed (exit code 0)</summary>\n</task-notification>',
+        ),
+      ),
+    ];
+
+    const { spawns, spawnIdByTaskId } = historyWithSpawns(mainMessages, []);
+    const user = spawns.find((s) => s.id === 'bash_user');
+    const timeout = spawns.find((s) => s.id === 'bash_timeout');
+    const msg = spawns.find((s) => s.id === 'bash_msg');
+    const structured = spawns.find((s) => s.id === 'bash_structured');
+
+    assert.ok(user);
+    assert.equal(user.kind, 'shell');
+    assert.equal(user.status, 'completed');
+    assert.equal(user.command, 'pnpm test');
+    assert.equal(user.subtitle, 'pnpm test');
+    assert.equal(user.title, 'Run test suite');
+    assert.equal(user.toolUseId, 'bash_user');
+    assert.deepEqual(user.stretches, [{ state: 'ended', startedAt: 1_000, endedAt: 5_000 }]);
+
+    assert.ok(timeout);
+    assert.equal(timeout.status, 'stopped');
+    assert.equal(timeout.command, 'pnpm dev');
+    assert.equal(timeout.toolUseId, 'bash_timeout');
+    assert.deepEqual(timeout.stretches, [
+      { state: 'endUnknown', startedAt: 1_000, lastSeenAt: null },
+    ]);
+
+    assert.ok(msg);
+    assert.equal(msg.status, 'stopped');
+    assert.equal(msg.command, 'pnpm build');
+
+    assert.ok(structured);
+    assert.equal(structured.status, 'stopped');
+    assert.equal(structured.command, 'pnpm check');
+
+    assert.equal(spawnIdByTaskId.get('b_user'), 'bash_user');
+    assert.equal(spawnIdByTaskId.get('b_timeout'), 'bash_timeout');
+    assert.equal(spawnIdByTaskId.get('b_msg'), 'bash_msg');
+    assert.equal(spawnIdByTaskId.get('b_struct'), 'bash_structured');
+  });
+
+  it('does not invent phantom shells from ordinary Bash output quoting background phrases or agentId', () => {
+    const mainMessages: SessionMessage[] = [
+      stored('assistant', [
+        toolUse('bash_grep', 'Bash', { command: 'rg "background with ID:"' }),
+        toolUse('bash_agent_text', 'Bash', { command: 'cat log.txt' }),
+      ]),
+      stored('user', [
+        toolResult(
+          'bash_grep',
+          "transcript.test.ts:646: toolResult('sh-ok', 'Command running in background with ID: b_fake')\nCommand running in background with ID: b_fake2",
+        ),
+        toolResult('bash_agent_text', 'started\nagentId: abc123\ndone'),
+      ]),
+    ];
+
+    const { spawns, spawnIdByTaskId } = historyWithSpawns(mainMessages, []);
+    assert.deepEqual(spawns, []);
+    assert.equal(spawnIdByTaskId.size, 0);
+  });
+
+  it('restores a dynamically promoted shell launched inside a sub-agent', () => {
+    const mainMessages: SessionMessage[] = [
+      stored('assistant', [
+        toolUse('toolu_agent', 'Agent', {
+          description: 'Worker',
+          prompt: 'Run background server',
+          run_in_background: true,
+        }),
+      ]),
+      stored('user', [
+        toolResult('toolu_agent', 'Async agent launched successfully.\nagentId: sub-1'),
+      ]),
+    ];
+    const subagentMessages: SessionMessage[] = [
+      stored('assistant', [
+        toolUse('bash_nested', 'Bash', {
+          command: 'pnpm dev',
+          description: 'Nested server',
+        }),
+      ]),
+      stored('user', [
+        toolResult(
+          'bash_nested',
+          'Command was manually backgrounded by user with ID: b_nested. Output is being written to: /tmp/b_nested.output.',
+        ),
+      ]),
+    ];
+
+    const { spawns, spawnIdByTaskId } = historyWithSpawns(mainMessages, [
+      { agentId: 'sub-1', messages: subagentMessages },
+    ]);
+    const nested = spawns.find((s) => s.id === 'bash_nested');
+    assert.ok(nested);
+    assert.equal(nested.kind, 'shell');
+    assert.equal(nested.status, 'stopped');
+    assert.equal(nested.command, 'pnpm dev');
+    assert.equal(nested.subtitle, 'pnpm dev');
+    assert.equal(nested.title, 'Nested server');
+    assert.equal(nested.toolUseId, 'bash_nested');
+    assert.equal(nested.parentToolUseId, 'toolu_agent');
+    assert.equal(spawnIdByTaskId.get('b_nested'), 'bash_nested');
+  });
+
+  it('orders sub-agent completion before a later main-chain resumption when interrupted', () => {
+    const stamped = (ms: number, message: SessionMessage) =>
+      ({ ...message, timestamp: new Date(ms).toISOString() }) as SessionMessage;
+    const mainMessages: SessionMessage[] = [
+      stamped(
+        1_000,
+        stored('assistant', [
+          toolUse('toolu_agent_a', 'Agent', {
+            description: 'Agent A',
+            prompt: 'Coordinate',
+            run_in_background: true,
+          }),
+        ]),
+      ),
+      stamped(
+        1_100,
+        stored('user', [
+          toolResult('toolu_agent_a', 'Async agent launched successfully.\nagentId: sub-a'),
+        ]),
+      ),
+      stamped(
+        5_000,
+        stored('assistant', [
+          toolUse('toolu_send_b', 'SendMessage', { to: 'sub-b', message: 'Follow up' }),
+        ]),
+      ),
+      {
+        ...stamped(
+          5_100,
+          stored('user', [toolResult('toolu_send_b', '{"success":true,"resumedAgentId":"sub-b"}')]),
+        ),
+        toolUseResult: { success: true, resumedAgentId: 'sub-b' },
+      } as SessionMessage,
+    ];
+    const agentAMessages: SessionMessage[] = [
+      stamped(
+        2_000,
+        stored('assistant', [
+          toolUse('toolu_agent_b', 'Agent', {
+            description: 'Agent B',
+            prompt: 'Inspect',
+            run_in_background: true,
+          }),
+        ]),
+      ),
+      stamped(
+        2_100,
+        stored('user', [
+          toolResult('toolu_agent_b', 'Async agent launched successfully.\nagentId: sub-b'),
+        ]),
+      ),
+      stamped(
+        3_000,
+        stored(
+          'user',
+          '<task-notification>\n<task-id>sub-b</task-id>\n<tool-use-id>toolu_agent_b</tool-use-id>\n<status>completed</status>\n<summary>Agent B done</summary>\n</task-notification>',
+        ),
+      ),
+    ];
+
+    const { spawns } = historyWithSpawns(mainMessages, [
+      { agentId: 'sub-a', messages: agentAMessages },
+      { agentId: 'sub-b', messages: [] },
+    ]);
+    const agentB = spawns.find((s) => s.id === 'toolu_agent_b');
+    assert.ok(agentB);
+    assert.equal(agentB.status, 'stopped');
+    assert.deepEqual(agentB.stretches, [
+      { state: 'ended', startedAt: 2_000, endedAt: 3_000 },
+      { state: 'endUnknown', startedAt: 5_100, lastSeenAt: null },
+    ]);
+  });
 });
 
 describe('stored job times', () => {
