@@ -240,6 +240,27 @@ describe('Claude interactive permissions, questions, plan hand-off, and refusal 
           );
           assert.ok(events.some((e) => e._tag === 'Notice' && e.code === 'approval_mode_refused'));
 
+          // Feedback denies the plan inside the running turn, so it opens no turn of its own
+          const again = capturedOptions!.canUseTool!('ExitPlanMode', { plan: '# Again' }, {
+            signal: ac.signal,
+            toolUseID: 'toolu_plan_2',
+          } as Parameters<NonNullable<Options['canUseTool']>>[2]);
+          yield* Effect.sleep('40 millis');
+          const second = events.filter((e) => e._tag === 'InteractionRequested').at(-1);
+          assert.ok(second?._tag === 'InteractionRequested');
+          const outcome = yield* source.revisePlan(second.interaction.requestId, {
+            id: 'plan-feedback',
+            prompt: 'Add a rollback step',
+            modifiers: [],
+            attachments: [],
+            delivery: 'send',
+          });
+          assert.equal(outcome, 'joined_turn');
+          assert.deepEqual(yield* Effect.promise(() => again), {
+            behavior: 'deny',
+            message: 'Add a rollback step',
+          });
+
           yield* Fiber.interrupt(fiber);
         }),
       ),

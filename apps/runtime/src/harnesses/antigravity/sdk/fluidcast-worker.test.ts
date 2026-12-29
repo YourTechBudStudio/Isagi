@@ -1495,7 +1495,12 @@ describe('Antigravity LiveSdkSessionSource', () => {
 
             // Preview & rewind turn 2 -> forks after turn 1's messageId
             const preview = yield* source.previewRewind!('p-2');
-            assert.deepEqual(preview, { canRewind: true, filesStatus: 'unsupported', files: null });
+            assert.deepEqual(preview, {
+              canRewind: true,
+              alsoRemovedPromptIds: [],
+              filesStatus: 'unsupported',
+              files: null,
+            });
 
             const fileRefusal = yield* source.rewind!({
               targetPromptId: 'p-2',
@@ -1694,12 +1699,136 @@ describe('Antigravity LiveSdkSessionSource', () => {
     }
   });
 
+  it('drops an unanswered prompt with the one after it, and is ready only once connect has adopted its session', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'isagi-agy-rewind-unanswered-'));
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const resumedSessionId = '44444444-4444-4444-8444-444444444444';
+            const forkedSessionId = '55555555-5555-4555-8555-555555555555';
+            const forkRequests: Array<Record<string, unknown>> = [];
+            const resumeHeld = yield* Deferred.make<void>();
+            const testScope = yield* Effect.scope;
+
+            const openTransport = () =>
+              Effect.gen(function* () {
+                const peer = yield* makeFakeAcpPeer;
+                peer.on('initialize', (req) =>
+                  peer.reply(req.id, {
+                    protocolVersion: 1,
+                    agentCapabilities: {
+                      loadSession: true,
+                      sessionCapabilities: { resume: {}, close: {}, list: {}, fork: {} },
+                    },
+                  }),
+                );
+                peer.on('session/list', (req) =>
+                  peer.reply(req.id, {
+                    sessions: [{ sessionId: resumedSessionId, cwd: '/repo', title: 'Resumed' }],
+                  }),
+                );
+                peer.on('session/load', (req) =>
+                  Effect.gen(function* () {
+                    yield* peer.update(resumedSessionId, {
+                      sessionUpdate: 'user_message_chunk',
+                      content: { type: 'text', text: 'Replayed turn 1' },
+                    });
+                    yield* peer.update(resumedSessionId, {
+                      sessionUpdate: 'agent_message_chunk',
+                      messageId: 'replay-msg-1',
+                      content: { type: 'text', text: 'Replayed reply 1' },
+                    });
+                    for (const text of ['Interrupted', 'Next']) {
+                      yield* peer.update(resumedSessionId, {
+                        sessionUpdate: 'user_message_chunk',
+                        content: { type: 'text', text },
+                      });
+                    }
+                    yield* peer.update(resumedSessionId, {
+                      sessionUpdate: 'agent_message_chunk',
+                      messageId: 'replay-msg-2',
+                      content: { type: 'text', text: 'Replayed reply 2' },
+                    });
+                    yield* peer.reply(req.id, { sessionId: resumedSessionId, configOptions: [] });
+                  }),
+                );
+                peer.on('session/resume', (req) =>
+                  Deferred.await(resumeHeld).pipe(
+                    Effect.andThen(
+                      peer.reply(req.id, { sessionId: resumedSessionId, configOptions: [] }),
+                    ),
+                    Effect.forkIn(testScope),
+                    Effect.asVoid,
+                  ),
+                );
+                peer.on('session/set_config_option', (req) =>
+                  peer.reply(req.id, { configOptions: [] }),
+                );
+                peer.on('session/fork', (req) =>
+                  Effect.gen(function* () {
+                    forkRequests.push(req.params as Record<string, unknown>);
+                    yield* peer.reply(req.id, { sessionId: forkedSessionId });
+                  }),
+                );
+                return peer.transport;
+              });
+
+            const source = yield* antigravityWorkerSource({
+              cwd: '/repo',
+              sessionId: resumedSessionId,
+              brainRoot: homeDir,
+              openTransport,
+              listModelsTsv: () => Effect.succeed(''),
+              timing: { graceMs: 5, upstreamRetryMs: 5, commandSilenceMs: 1000 },
+            });
+
+            const replayPrompts = source.initialHistory.filter((e) => e._tag === 'prompt');
+            assert.deepEqual(
+              replayPrompts.map((e) => e._tag === 'prompt' && e.text),
+              ['Replayed turn 1', 'Interrupted', 'Next'],
+            );
+
+            const hs = yield* source.handshake;
+            assert.deepEqual(hs.capabilities.rewind, { conversation: true, files: false });
+
+            const inbox = yield* Queue.unbounded<LiveSdkSourceCommand>();
+            const fiber = yield* source
+              .connect(Stream.fromQueue(inbox), hs.settings)
+              .pipe(Stream.runDrain, Effect.forkScoped);
+            const early = yield* source.ready.pipe(Effect.timeoutOption('40 millis'));
+            assert.equal(early._tag, 'None');
+            yield* Deferred.succeed(resumeHeld, undefined);
+            yield* source.ready;
+
+            const preview = yield* source.previewRewind!('agy-replay-3');
+            assert.deepEqual(preview.alsoRemovedPromptIds, ['agy-replay-2']);
+
+            const rewound = yield* source.rewind!({
+              targetPromptId: 'agy-replay-3',
+              revertFiles: false,
+            });
+            assert.equal(rewound.sessionId, forkedSessionId);
+            assert.equal(rewound.history.filter((e) => e._tag === 'prompt').length, 1);
+            assert.deepEqual(forkRequests[0]?.['_meta'], {
+              jetbrains: { air: { fork: { messageId: 'replay-msg-1' } } },
+            });
+
+            yield* Fiber.interrupt(fiber);
+          }),
+        ),
+      );
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('extractReplayTurnAnchors matches replayToHistory prompt grouping across non-text agent chunks and thought messageIds', () => {
     const updates = [
-      { kind: 'user_message_chunk' as const, text: 'Part 1 ', content: { type: 'text' } },
-      // Non-text agent chunk (e.g. image/resource) does not split adjacent user_message_chunk grouping in replayEntries
+      { kind: 'user_message_chunk' as const, text: 'Prompt 1', content: { type: 'text' } },
+      // Prompt 1 went unanswered: agy replays Prompt 2 right after it with nothing marking the boundary
       { kind: 'agent_message_chunk' as const, text: null, content: { type: 'image' } },
-      { kind: 'user_message_chunk' as const, text: 'Part 2', content: { type: 'text' } },
+      { kind: 'user_message_chunk' as const, text: 'Prompt 2', content: { type: 'text' } },
       {
         kind: 'agent_thought_chunk' as const,
         text: 'thinking',
@@ -1728,14 +1857,15 @@ describe('Antigravity LiveSdkSessionSource', () => {
     });
     const prompts = history.filter((e) => e._tag === 'prompt');
     const anchors = extractReplayTurnAnchors(updates);
-    assert.equal(prompts.length, 2);
+    assert.equal(prompts.length, 3);
     assert.deepEqual(
       anchors.map((a) => a.promptId),
       prompts.map((p) => p.id),
     );
     assert.deepEqual(anchors, [
-      { promptId: 'agy-replay-1', lastAgentMessageId: 'thought-1' },
-      { promptId: 'agy-replay-2', lastAgentMessageId: 'msg-2' },
+      { promptId: 'agy-replay-1', lastAgentMessageId: null },
+      { promptId: 'agy-replay-2', lastAgentMessageId: 'thought-1' },
+      { promptId: 'agy-replay-3', lastAgentMessageId: 'msg-2' },
     ]);
   });
 

@@ -3,12 +3,20 @@ import { describe, test } from 'node:test';
 
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import { isRewindEligibleUserItem, type RewindPreviewView } from './rewind-extent.js';
 import { RewindStrip } from './RewindStrip.js';
-import {
-  appendPromptToDraft,
-  isRewindConfirmTargetAllowed,
-  isRewindEligibleUserItem,
-} from './useGuiRewind.js';
+import { appendPromptToDraft, isRewindConfirmTargetAllowed } from './useGuiRewind.js';
+
+const ready = (extent: Partial<Extract<RewindPreviewView, { status: 'ready' }>> = {}) =>
+  ({
+    status: 'ready',
+    firstRemovedPromptId: 'p1',
+    discardedTurns: 2,
+    promptsBeforeTarget: 0,
+    filesStatus: 'unsupported',
+    files: null,
+    ...extent,
+  }) as const;
 
 describe('RewindStrip', () => {
   test('renders all three choices on file-capable harnesses (Claude) with dry-run diff stats', () => {
@@ -18,15 +26,16 @@ describe('RewindStrip', () => {
         supportsFiles
         turnIndex={2}
         totalTurns={3}
-        discardedTurns={2}
-        previewLoading={false}
-        filesStatus="checked"
-        filesPreview={{ count: 2, insertions: 42, deletions: 7 }}
+        preview={ready({
+          filesStatus: 'checked',
+          files: { count: 2, insertions: 42, deletions: 7 },
+        })}
         pending={null}
         error={null}
         onCancel={() => undefined}
         onRewindConversation={() => undefined}
         onRewindWithCode={() => undefined}
+        onRetryPreview={() => undefined}
       />,
     );
     assert.match(markup, /REWIND · 2\/3/);
@@ -46,19 +55,72 @@ describe('RewindStrip', () => {
         supportsFiles
         turnIndex={1}
         totalTurns={2}
-        discardedTurns={2}
-        previewLoading={false}
-        filesStatus="unknown"
-        filesPreview={null}
+        preview={ready({ filesStatus: 'unknown' })}
         pending={null}
         error={null}
         onCancel={() => undefined}
         onRewindConversation={() => undefined}
         onRewindWithCode={() => undefined}
+        onRetryPreview={() => undefined}
       />,
     );
     assert.match(markup, /File checkpoint diff unavailable for this turn/);
     assert.doesNotMatch(markup, /No tool-edited files/);
+  });
+
+  test('says so when the rewind also removes an unanswered prompt before the target', () => {
+    const markup = renderToStaticMarkup(
+      <RewindStrip
+        harnessName="Antigravity"
+        supportsFiles={false}
+        turnIndex={3}
+        totalTurns={3}
+        preview={ready({ promptsBeforeTarget: 1 })}
+        pending={null}
+        error={null}
+        onCancel={() => undefined}
+        onRewindConversation={() => undefined}
+        onRewindWithCode={() => undefined}
+        onRetryPreview={() => undefined}
+      />,
+    );
+    assert.match(markup, /Discard 2 turns/);
+    assert.match(markup, /The unanswered prompt before it goes too\./);
+  });
+
+  const withPreview = (preview: RewindPreviewView) =>
+    renderToStaticMarkup(
+      <RewindStrip
+        harnessName="Claude Code"
+        supportsFiles
+        turnIndex={2}
+        totalTurns={2}
+        preview={preview}
+        pending={null}
+        error={null}
+        onCancel={() => undefined}
+        onRewindConversation={() => undefined}
+        onRewindWithCode={() => undefined}
+        onRetryPreview={() => undefined}
+      />,
+    );
+
+  test('states no extent and offers no rewind until the runtime has answered', () => {
+    const markup = withPreview({ status: 'loading' });
+    assert.match(markup, /Checking what this removes…/);
+    assert.doesNotMatch(markup, /Discard/);
+    assert.match(markup, /<button[^>]*disabled=""[^>]*>Rewind conversation</);
+    assert.match(markup, /<button[^>]*disabled=""[^>]*>Rewind with code</);
+  });
+
+  test('offers another check instead of a rewind when the preview failed', () => {
+    const markup = withPreview({ status: 'failed', message: 'Still connecting.' });
+    assert.match(markup, /Couldn&#x27;t check what this removes\./);
+    assert.match(markup, /role="alert">Still connecting\./);
+    assert.match(markup, />Check again</);
+    assert.match(markup, /enter check again/);
+    assert.doesNotMatch(markup, /Discard|>Rewind conversation</);
+    assert.match(markup, /<button[^>]*disabled=""[^>]*>Rewind with code</);
   });
 
   test('renders conversation-only choices on Codex without file rewind button', () => {
@@ -68,15 +130,13 @@ describe('RewindStrip', () => {
         supportsFiles={false}
         turnIndex={1}
         totalTurns={2}
-        discardedTurns={2}
-        previewLoading={false}
-        filesStatus="unsupported"
-        filesPreview={null}
+        preview={ready()}
         pending={null}
         error="This older thread can't be rewound."
         onCancel={() => undefined}
         onRewindConversation={() => undefined}
         onRewindWithCode={() => undefined}
+        onRetryPreview={() => undefined}
       />,
     );
     assert.match(markup, /Files on disk stay untouched/);

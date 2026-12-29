@@ -7,7 +7,17 @@ import process from 'node:process';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import type { Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import { Effect, PubSub, Queue, Schema, Scope, Semaphore, Stream, type Cause } from 'effect';
+import {
+  Deferred,
+  Effect,
+  PubSub,
+  Queue,
+  Schema,
+  Scope,
+  Semaphore,
+  Stream,
+  type Cause,
+} from 'effect';
 
 import { describeOperationalCause } from '../../../platform/diagnostics/index.js';
 import {
@@ -16,14 +26,14 @@ import {
   COMPACTION_NOTICE_CODES,
   normalizeSkills,
   type DriverCapabilities,
-  type InteractionResponse,
+  type DriverInteractionResponse,
   type LastUsedSettings,
   type LiveSdkSessionSource,
   type LiveSdkSourceCommand,
   type LiveSdkSourceEvent,
   type PendingInteraction,
   RewindRefusedError,
-  type RewindPreview,
+  type RewindSourcePreview,
   type RewindSessionInput,
   type RewindSourceResult,
   type SessionSettings,
@@ -680,6 +690,7 @@ export const codexWorkerSource = (
         ),
     );
 
+    const connectReady = yield* Deferred.make<void>();
     const connect: LiveSdkSessionSource['connect'] = (input, initialSettings) =>
       Stream.unwrap(
         Effect.gen(function* () {
@@ -941,13 +952,14 @@ export const codexWorkerSource = (
               ? Stream.make({ _tag: 'SessionStarted', sessionId: thread.id })
               : Stream.empty;
 
+          yield* Deferred.succeed(connectReady, undefined);
           return Stream.concat(started, Stream.merge(frameStream, Stream.fromQueue(sideEvents)));
         }),
       );
 
     const respondToPrompt = (
       requestId: string,
-      response: InteractionResponse,
+      response: DriverInteractionResponse,
     ): Effect.Effect<void, ToolFault> =>
       Effect.gen(function* () {
         // 1. Blocking server request
@@ -1098,25 +1110,25 @@ export const codexWorkerSource = (
                 delivery: 'send',
               });
             }
-          } else {
-            yield* emitSideEvent({
-              _tag: 'InteractionResolved',
-              requestId,
-              kind: 'plan',
-              outcome: 'revised',
-              summary: response.feedback,
-            });
-            if (rpc && threadId) {
-              yield* dispatchCommandNow(rpc, {
-                id: `plan-revise-${Date.now()}`,
-                prompt: response.feedback,
-                modifiers: [],
-                attachments: [],
-                delivery: 'send',
-              });
-            }
           }
         }
+      });
+
+    const revisePlan: LiveSdkSessionSource['revisePlan'] = (requestId, feedback) =>
+      Effect.gen(function* () {
+        if (pendingPlan?.requestId !== requestId || !rpc || !threadId) {
+          return yield* new ToolFault({ reason: 'InteractionNotFound' });
+        }
+        pendingPlan = null;
+        yield* emitSideEvent({
+          _tag: 'InteractionResolved',
+          requestId,
+          kind: 'plan',
+          outcome: 'revised',
+          summary: feedback.prompt,
+        });
+        yield* dispatchCommandNow(rpc, feedback);
+        return 'opened_turn' as const;
       });
 
     const cancelActivePrompt = (requestId: string): Effect.Effect<void, ToolFault> =>
@@ -1150,6 +1162,7 @@ export const codexWorkerSource = (
       skillRefresh: 'pull',
       discoverSkills,
       connect,
+      ready: Deferred.await(connectReady),
       interrupt: Effect.gen(function* () {
         if (pendingAsyncQuestion !== null) {
           const asyncQ = pendingAsyncQuestion;
@@ -1179,6 +1192,7 @@ export const codexWorkerSource = (
           );
       }),
       respondToPrompt,
+      revisePlan,
       cancelActivePrompt,
       setModel: (modelId) =>
         Effect.sync(() => {
@@ -1231,7 +1245,7 @@ export const codexWorkerSource = (
       stopSwarm: Effect.fail(new ToolFault({ reason: 'StopSwarmUnsupported' })),
       readWorkflowAgentTranscript: () =>
         Effect.fail(new ToolFault({ reason: 'WorkflowTranscriptUnsupported' })),
-      previewRewind: (targetPromptId): Effect.Effect<RewindPreview, RewindRefusedError> =>
+      previewRewind: (targetPromptId): Effect.Effect<RewindSourcePreview, RewindRefusedError> =>
         Effect.gen(function* () {
           if (turnBusy || turnStartInFlight) {
             return yield* new RewindRefusedError({
@@ -1245,7 +1259,11 @@ export const codexWorkerSource = (
               diagnostic: `Prompt ${targetPromptId} is not an eligible Codex turn opener.`,
             });
           }
-          return { canRewind: true, filesStatus: 'unsupported', files: null };
+          return {
+            canRewind: true,
+            filesStatus: 'unsupported',
+            files: null,
+          };
         }),
       rewind: ({
         targetPromptId,

@@ -38,13 +38,13 @@ import { ArtifactChips } from './artifact-presentation.js';
 import { CompactionSeam, PlainSeam } from './CompactionSeam.js';
 import { findMarkdownLinkTarget } from './markdown-link-menu.js';
 import { Markdown } from './Markdown.js';
+import { isRewindEligibleUserItem, userItemIndex } from './rewind-extent.js';
 import { useRuntimeAssetUrl } from './runtime-assets.js';
 import { buildModeOption } from './shelf-model.js';
 import { SnapshotCard } from './SnapshotCard.js';
 import { StepRow } from './StepRow.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
-import { isRewindEligibleUserItem } from './useGuiRewind.js';
 import { useStreamingReveal } from './useStreamingReveal.js';
 
 export interface TranscriptStreamProps {
@@ -63,6 +63,8 @@ export interface TranscriptStreamProps {
   readonly canRewind?: boolean | undefined;
   /** The prompt currently selected for rewind preview (stays bright; later rows dim). */
   readonly rewindTargetPromptId?: string | null | undefined;
+  /** Where the discarded part starts, when the agent has to cut before the target. */
+  readonly rewindFirstRemovedPromptId?: string | null | undefined;
   readonly onRewindSelect?: ((promptId: string) => void) | undefined;
   /** Artifact chips and clickable links for settled replies; the main thread passes it, sub-agent threads never do. */
   readonly artifacts?: TranscriptArtifacts | undefined;
@@ -95,6 +97,7 @@ export function TranscriptStream({
   renderSwarm,
   canRewind = false,
   rewindTargetPromptId = null,
+  rewindFirstRemovedPromptId = null,
   onRewindSelect,
   artifacts,
   shownCompactionId = null,
@@ -103,18 +106,21 @@ export function TranscriptStream({
   // Snapshots kept after this mount are new; older ones are only being redrawn.
   const [mountedAt] = useState(() => Date.now());
   const session = state.session;
-  const rewindCutIndex = useMemo(() => {
-    if (rewindTargetPromptId === null) return -1;
-    return items.findIndex(
-      (item) => item.kind === 'user' && item.promptId === rewindTargetPromptId,
-    );
-  }, [items, rewindTargetPromptId]);
+  const rewindCutIndex = useMemo(
+    () => userItemIndex(items, rewindTargetPromptId),
+    [items, rewindTargetPromptId],
+  );
+  // The target on always goes; anything before it dims only once the runtime has said so.
+  const firstRemovedIndex = useMemo(() => {
+    const index = userItemIndex(items, rewindFirstRemovedPromptId);
+    return index === -1 ? rewindCutIndex : index;
+  }, [items, rewindCutIndex, rewindFirstRemovedPromptId]);
   if (session === null) return null;
   return (
     <>
       {items.map((item, index) => {
         const isRewindTarget = rewindCutIndex !== -1 && index === rewindCutIndex;
-        const willDiscard = rewindCutIndex !== -1 && index > rewindCutIndex;
+        const willDiscard = rewindCutIndex !== -1 && index >= firstRemovedIndex && !isRewindTarget;
         return (
           <div
             key={item.key}

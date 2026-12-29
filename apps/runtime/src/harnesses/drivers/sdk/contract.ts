@@ -86,6 +86,11 @@ export type RewindCapability = RewindCapabilityWire;
 export type CompactCapability = CompactCapabilityWire;
 export type RewindFilesPreview = RewindFilesPreviewWire;
 export type RewindPreview = PreviewGuiRewindOutput;
+/** A driver's half of the preview. The live session, which owns what the person sees, names the first prompt to go. */
+export interface RewindSourcePreview extends Omit<RewindPreview, 'firstRemovedPromptId'> {
+  /** Unanswered prompts in front of the target that have to go too, oldest first. */
+  readonly alsoRemovedPromptIds?: readonly string[];
+}
 export type RewindRefusalReason = GuiRewindRefusalReason;
 export type CompactRefusalReason = GuiCompactRefusalReason;
 export type SessionSettings = SessionSettingsWire;
@@ -124,6 +129,19 @@ export type PlanDocument = PlanDocumentWire;
 export type ApprovedPlan = ApprovedPlanWire;
 export type PendingInteraction = PendingInteractionWire;
 export type InteractionResponse = InteractionResponseWire;
+/** Plan feedback is a prompt, so it reaches drivers through `revisePlan` instead. */
+export type DriverInteractionResponse = Exclude<
+  InteractionResponse,
+  { readonly kind: 'plan'; readonly decision: 'revise' }
+>;
+
+/**
+ * What a driver did with plan feedback:
+ * - `opened_turn`: the whole prompt opened a new turn under its own ID, so it can be rewound to.
+ * - `joined_turn`: only its text was handed to the turn that is still running; modifiers and attachments were not
+ *   delivered, and it is not a rewind target.
+ */
+export type PlanRevisionOutcome = 'opened_turn' | 'joined_turn';
 export type HarnessCapabilities = HarnessCapabilitiesWire;
 /** Harness-global capabilities owned by `handshake` (no workspace skills or driver-owned resume support). */
 export type DriverCapabilities = Omit<HarnessCapabilities, 'skills' | 'supportsResume'>;
@@ -377,11 +395,24 @@ export interface LiveSdkSessionSource {
     input: Stream.Stream<LiveSdkSourceCommand>,
     initialSettings: SessionSettings,
   ) => Stream.Stream<LiveSdkSourceEvent, ToolFault>;
+  /**
+   * Completes once `connect` has adopted its native session and will no longer overwrite session state. The live
+   * session holds rewinds until then: one that lands earlier would be undone by the rest of `connect`.
+   */
+  readonly ready: Effect.Effect<void>;
   readonly interrupt: Effect.Effect<void, ToolFault>;
   readonly respondToPrompt: (
     requestId: string,
-    response: InteractionResponse,
+    response: DriverInteractionResponse,
   ) => Effect.Effect<void, ToolFault>;
+  /**
+   * Sends a waiting plan back with feedback. The prompt keeps `feedback.id` in the driver, because the live session
+   * records it in history under that ID.
+   */
+  readonly revisePlan: (
+    requestId: string,
+    feedback: LiveSdkPromptCommand,
+  ) => Effect.Effect<PlanRevisionOutcome, ToolFault>;
   readonly cancelActivePrompt: (requestId: string) => Effect.Effect<void, ToolFault>;
   readonly setModel: (modelId: string) => Effect.Effect<LiveSdkSettingsUpdate | void, ToolFault>;
   readonly setEffort: (
@@ -401,7 +432,7 @@ export interface LiveSdkSessionSource {
   ) => Effect.Effect<readonly LiveSdkEntry[], ToolFault>;
   readonly previewRewind?: (
     targetPromptId: string,
-  ) => Effect.Effect<RewindPreview, RewindRefusedError>;
+  ) => Effect.Effect<RewindSourcePreview, RewindRefusedError>;
   readonly rewind?: (
     input: RewindSessionInput,
   ) => Effect.Effect<RewindSourceResult, RewindRefusedError | ToolFault>;

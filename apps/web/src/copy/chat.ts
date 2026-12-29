@@ -899,7 +899,15 @@ export const chatRewindCopy = {
   tag: (index: number, total: number) => `REWIND · ${index}/${total}`,
   headline: (turns: number) =>
     `Discard ${turns} ${turns === 1 ? 'turn' : 'turns'} and return this prompt to the composer.`,
+  checkingExtent: 'Checking what this removes…',
+  extentUnknown: "Couldn't check what this removes.",
+  checkAgain: 'Check again',
+  unansweredRemoved: (prompts: number) =>
+    prompts === 1
+      ? 'The unanswered prompt before it goes too.'
+      : `The ${prompts} unanswered prompts before it go too.`,
   kbdHint: '↑↓←→ step · enter rewind · esc cancel',
+  kbdHintRetry: '↑↓←→ step · enter check again · esc cancel',
   checkingFiles: 'Checking file changes…',
   filesEdited: (harnessName: string, count: number) =>
     `${count} ${count === 1 ? 'file' : 'files'} edited by ${harnessName} tools`,

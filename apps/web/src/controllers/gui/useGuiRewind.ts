@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 
-import type {
-  AttachmentRefWire,
-  GuiRewindRefusalReason,
-  PreviewGuiRewindOutput,
-  RewindFilesPreviewWire,
-} from '@isagi/shared/contracts';
+import type { AttachmentRefWire, GuiRewindRefusalReason } from '@isagi/shared/contracts';
 import { RuntimeApiError } from '@isagi/shared/runtime-client';
 
 import { chatRewindCopy } from '../../copy/index.js';
@@ -20,19 +15,16 @@ import { useAppRun, useRegistry } from '../../lib/state/registry.js';
 import { showToast } from '../../lib/toast/index.js';
 import { paneFocusAllowed } from '../../lib/workspace/activation.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
+import {
+  isRewindEligibleUserItem,
+  rewindEnterAction,
+  rewindPreviewView,
+  type RewindPreviewState,
+  type RewindPreviewView,
+} from './rewind-extent.js';
 import { composerIn } from './shelf-model.js';
 
 type UserTranscriptItem = Extract<TranscriptItem, { readonly kind: 'user' }>;
-
-/** Eligible rewind targets: top-level turn-opening user messages (not mid-turn steers/queues). */
-export function isRewindEligibleUserItem(item: TranscriptItem): item is UserTranscriptItem {
-  return (
-    item.kind === 'user' &&
-    item.promptId !== null &&
-    item.delivery !== 'steer' &&
-    item.delivery !== 'queue'
-  );
-}
 
 const INTERACTIVE_SELECTOR =
   'button, a[href], [role="button"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="radio"], [role="treeitem"], [role="combobox"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], summary, select, input, textarea';
@@ -121,15 +113,14 @@ export interface GuiRewindController {
   readonly targetPromptId: string | null;
   readonly targetIndex: number;
   readonly totalTargets: number;
-  readonly discardedTurns: number;
-  readonly previewLoading: boolean;
-  readonly filesStatus: PreviewGuiRewindOutput['filesStatus'] | null;
-  readonly filesPreview: RewindFilesPreviewWire | null;
+  readonly preview: RewindPreviewView;
   readonly pending: 'conversation' | 'files' | null;
   readonly error: string | null;
   readonly openAt: (promptId: string) => void;
   readonly cancel: () => void;
   readonly confirm: (revertFiles: boolean) => void;
+  /** Asks the runtime again after a preview failed. */
+  readonly retryPreview: () => void;
 }
 
 const DOUBLE_ESC_WINDOW_MS = 420;
@@ -169,11 +160,8 @@ export function useGuiRewind({
   const eligible = useMemo(() => transcript.filter(isRewindEligibleUserItem), [transcript]);
 
   const [targetPromptId, setTargetPromptId] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [filesStatus, setFilesStatus] = useState<PreviewGuiRewindOutput['filesStatus'] | null>(
-    null,
-  );
-  const [filesPreview, setFilesPreview] = useState<RewindFilesPreviewWire | null>(null);
+  const [preview, setPreview] = useState<RewindPreviewState | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   const [pending, setPending] = useState<'conversation' | 'files' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastEscAtRef = useRef(0);
@@ -184,9 +172,7 @@ export function useGuiRewind({
   // Close rewind mode when session changes, becomes busy, or becomes unsupported.
   useEffect(() => {
     setTargetPromptId(null);
-    setFilesStatus(null);
-    setFilesPreview(null);
-    setPreviewLoading(false);
+    setPreview(null);
     setPending(null);
     setError(null);
   }, [agentSessionId, executionId]);
@@ -194,9 +180,6 @@ export function useGuiRewind({
   useEffect(() => {
     if (!supported || busy) {
       setTargetPromptId(null);
-      setFilesStatus(null);
-      setFilesPreview(null);
-      setPreviewLoading(false);
       setError(null);
     }
   }, [supported, busy]);
@@ -207,39 +190,37 @@ export function useGuiRewind({
     [eligible, targetPromptId],
   );
   const active = targetIndex !== -1;
+  const view = useMemo<RewindPreviewView>(
+    () =>
+      active && targetPromptId !== null
+        ? rewindPreviewView(transcript, targetPromptId, preview)
+        : { status: 'loading' },
+    [active, preview, targetPromptId, transcript],
+  );
 
-  // Validate target & fetch dry-run file preview whenever selection changes.
+  // Ask the runtime what this rewind removes whenever the selection changes or a check is retried.
   useEffect(() => {
+    setError(null);
     if (!active || targetPromptId === null) {
-      setPreviewLoading(false);
-      setFilesStatus(null);
-      setFilesPreview(null);
+      setPreview(null);
       return;
     }
     let cancelled = false;
-    setPreviewLoading(true);
-    setFilesStatus(null);
-    setFilesPreview(null);
-    setError(null);
+    setPreview({ status: 'loading', targetPromptId });
     void run(previewGuiRewind(agentSessionId, { targetPromptId }))
-      .then((res) => {
-        if (cancelled) return;
-        setFilesStatus(res.filesStatus);
-        setFilesPreview(res.files);
+      .then((output) => {
+        if (!cancelled) setPreview({ status: 'ready', targetPromptId, output });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setFilesStatus(supportsFiles ? 'unknown' : 'unsupported');
-        setFilesPreview(null);
-        setError(mapRewindError(err));
-      })
-      .finally(() => {
-        if (!cancelled) setPreviewLoading(false);
+        setPreview({ status: 'failed', targetPromptId, message: mapRewindError(err) });
       });
     return () => {
       cancelled = true;
     };
-  }, [active, agentSessionId, run, supportsFiles, targetPromptId]);
+  }, [active, agentSessionId, previewAttempt, run, targetPromptId]);
+
+  const retryPreview = useCallback(() => setPreviewAttempt((attempt) => attempt + 1), []);
 
   const openAt = useCallback(
     (promptId: string) => {
@@ -254,9 +235,6 @@ export function useGuiRewind({
   const cancel = useCallback(() => {
     if (pending !== null) return;
     setTargetPromptId(null);
-    setFilesStatus(null);
-    setFilesPreview(null);
-    setPreviewLoading(false);
     setError(null);
     onFocusComposer();
   }, [pending, onFocusComposer]);
@@ -264,6 +242,7 @@ export function useGuiRewind({
   const confirm = useCallback(
     (revertFiles: boolean) => {
       if (!active || targetPromptId === null || pending !== null) return;
+      if (view.status !== 'ready') return;
       const targetItem = eligible[targetIndex];
       if (!targetItem) return;
       const startedKey = sessionKeyRef.current;
@@ -279,9 +258,6 @@ export function useGuiRewind({
         .then(() => {
           if (sessionKeyRef.current !== startedKey) return;
           setTargetPromptId(null);
-          setFilesStatus(null);
-          setFilesPreview(null);
-          setPreviewLoading(false);
           onRestoreDraft((current) => appendPromptToDraft(current, targetItem));
           onFocusComposer();
         })
@@ -304,6 +280,7 @@ export function useGuiRewind({
       run,
       targetIndex,
       targetPromptId,
+      view.status,
     ],
   );
 
@@ -326,6 +303,12 @@ export function useGuiRewind({
   const stepNext = () => {
     const next = eligible[Math.min(eligible.length - 1, targetIndex + 1)];
     if (next?.promptId) setTargetPromptId(next.promptId);
+  };
+
+  const confirmOrRetry = () => {
+    const action = rewindEnterAction(view);
+    if (action === 'confirm') confirm(false);
+    else if (action === 'retry') retryPreview();
   };
 
   // All shortcuts route through `lib/shortcuts/keymap.ts` (ADR 0003).
@@ -370,7 +353,7 @@ export function useGuiRewind({
   useShortcut('rewind-step-prev-left', { enabled: stepOrConfirmActive, run: stepPrev });
   useShortcut('rewind-step-next', { enabled: stepOrConfirmActive, run: stepNext });
   useShortcut('rewind-step-next-right', { enabled: stepOrConfirmActive, run: stepNext });
-  useShortcut('rewind-confirm', { enabled: stepOrConfirmActive, run: () => confirm(false) });
+  useShortcut('rewind-confirm', { enabled: stepOrConfirmActive, run: confirmOrRetry });
 
   return {
     supported,
@@ -379,14 +362,12 @@ export function useGuiRewind({
     targetPromptId: active ? targetPromptId : null,
     targetIndex: active ? targetIndex + 1 : 0,
     totalTargets: eligible.length,
-    discardedTurns: active ? eligible.length - targetIndex : 0,
-    previewLoading,
-    filesStatus,
-    filesPreview,
+    preview: view,
     pending,
     error,
     openAt,
     cancel,
     confirm,
+    retryPreview,
   };
 }

@@ -271,9 +271,18 @@ export function makeFakeLiveSdkSession(input: {
             return Stream.fromQueue(eventQueue);
           }),
         ),
+      ready: Effect.void,
       interrupt: Effect.void,
       respondToPrompt: (requestId, response) =>
         Effect.sync(() => void responses.push({ requestId, response })),
+      revisePlan: (requestId, feedback) =>
+        Effect.sync(() => {
+          responses.push({
+            requestId,
+            response: { kind: 'plan', decision: 'revise', feedback: feedback.prompt },
+          });
+          return 'opened_turn' as const;
+        }),
       cancelActivePrompt: (requestId) =>
         Effect.sync(() => void cancelledRequestIds.push(requestId)),
       setModel: () => Effect.void,

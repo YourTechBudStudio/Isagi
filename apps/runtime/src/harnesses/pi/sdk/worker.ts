@@ -14,7 +14,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Queue, type Scope, Stream } from 
 
 import type {
   DriverCapabilities,
-  InteractionResponse,
+  DriverInteractionResponse,
   LiveSdkEntry,
   LiveSdkPromptCommand,
   LiveSdkSessionSource,
@@ -575,6 +575,7 @@ export function piWorkerSource(
         });
       });
 
+    const connectReady = yield* Deferred.make<void>();
     const connect = (
       input: Stream.Stream<LiveSdkSourceCommand>,
       stagedSettings: SessionSettings,
@@ -758,6 +759,7 @@ export function piWorkerSource(
             }),
           );
 
+          yield* Deferred.succeed(connectReady, undefined);
           return Stream.fromQueue(queue);
         }),
       );
@@ -790,7 +792,7 @@ export function piWorkerSource(
 
     const respondToPrompt = (
       requestId: string,
-      response: InteractionResponse,
+      response: DriverInteractionResponse,
     ): Effect.Effect<void, ToolFault> =>
       Effect.gen(function* () {
         const dialog = yield* clearDialogEntry(requestId);
@@ -997,7 +999,9 @@ export function piWorkerSource(
       discoverSkills,
       connect,
       interrupt,
+      ready: Deferred.await(connectReady),
       respondToPrompt,
+      revisePlan: () => Effect.fail(new ToolFault({ reason: 'PlanUnsupported' })),
       cancelActivePrompt,
       setModel,
       setEffort,

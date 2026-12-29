@@ -3,7 +3,7 @@
  * `extension_ui_response` formatting (`program-design.md` §3.6, D-4, X-1).
  * Pure plain TypeScript (ADR 0011).
  */
-import type { InteractionResponse, PendingInteraction } from '../../drivers/sdk/contract.js';
+import type { DriverInteractionResponse, PendingInteraction } from '../../drivers/sdk/contract.js';
 import { asString } from './json.js';
 import type { PiExtensionUiResponse } from './rpc.js';
 
@@ -132,10 +132,10 @@ export function parsePiDialogRequest(
   return null;
 }
 
-/** Formats an Isagi `InteractionResponse` into Pi's `extension_ui_response` frame. */
+/** Formats an Isagi `DriverInteractionResponse` into Pi's `extension_ui_response` frame. */
 export function formatPiDialogResponse(
   dialog: PiPendingDialog,
-  response: InteractionResponse,
+  response: DriverInteractionResponse,
 ): PiExtensionUiResponse {
   if (dialog.method === 'confirm') {
     if (response.kind === 'approval') {

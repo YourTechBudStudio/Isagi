@@ -27,7 +27,7 @@ import {
   boundedListing,
   commandRejectionEvents,
   type DriverCapabilities,
-  type InteractionResponse,
+  type DriverInteractionResponse,
   type LastUsedSettings,
   type LiveSdkSessionSource,
   type LiveSdkSettingsUpdate,
@@ -35,7 +35,7 @@ import {
   maxSpawnOutputBytes,
   type PendingInteraction,
   RewindRefusedError,
-  type RewindPreview,
+  type RewindSourcePreview,
   type RewindSessionInput,
   type RewindSourceResult,
   type SessionContextUsage,
@@ -655,6 +655,7 @@ export const claudeWorkerSource = (
         ),
     );
 
+    const connectReady = yield* Deferred.make<void>();
     const connect: LiveSdkSessionSource['connect'] = (input, initialSettings) =>
       Stream.unwrap(
         Effect.gen(function* () {
@@ -1054,6 +1055,7 @@ export const claudeWorkerSource = (
 
           const frameStream = streamForHandle(handle, options.sessionId === undefined);
 
+          yield* Deferred.succeed(connectReady, undefined);
           return Stream.merge(
             frameStream.pipe(
               Stream.tap((ev) =>
@@ -1069,9 +1071,27 @@ export const claudeWorkerSource = (
         }),
       );
 
+    /** Claude takes plan feedback as the denial of its `ExitPlanMode` call, inside the turn that is still running. */
+    const revisePlan: LiveSdkSessionSource['revisePlan'] = (requestId, feedback) =>
+      Effect.gen(function* () {
+        const pending = pendingResponders.get(requestId);
+        if (pending?.kind !== 'plan') {
+          return yield* new ToolFault({ reason: 'InteractionNotFound' });
+        }
+        yield* emitSideEvent({
+          _tag: 'InteractionResolved',
+          requestId,
+          kind: 'plan',
+          outcome: 'revised',
+          summary: feedback.prompt,
+        });
+        pending.resolve({ behavior: 'deny', message: feedback.prompt });
+        return 'joined_turn' as const;
+      });
+
     const respondToPrompt = (
       requestId: string,
-      response: InteractionResponse,
+      response: DriverInteractionResponse,
     ): Effect.Effect<void, ToolFault> =>
       Effect.gen(function* () {
         const pending = pendingResponders.get(requestId);
@@ -1168,15 +1188,6 @@ export const claudeWorkerSource = (
               outcome: 'approved',
             });
             pending.resolve({ behavior: 'allow', updatedInput: pending.input });
-          } else {
-            yield* emitSideEvent({
-              _tag: 'InteractionResolved',
-              requestId,
-              kind: 'plan',
-              outcome: 'revised',
-              summary: response.feedback,
-            });
-            pending.resolve({ behavior: 'deny', message: response.feedback });
           }
           return;
         }
@@ -1207,7 +1218,9 @@ export const claudeWorkerSource = (
           catch: () => new ToolFault({ reason: 'ClaudeInterruptFailed' }),
         });
       }),
+      ready: Deferred.await(connectReady),
       respondToPrompt,
+      revisePlan,
       cancelActivePrompt,
       setModel: (modelId) =>
         Effect.gen(function* () {
@@ -1280,7 +1293,7 @@ export const claudeWorkerSource = (
         }),
       readWorkflowAgentTranscript: (spawnId, agentId) =>
         workflowTracker.readAgentTranscript(spawnId, agentId),
-      previewRewind: (targetPromptId): Effect.Effect<RewindPreview, RewindRefusedError> =>
+      previewRewind: (targetPromptId): Effect.Effect<RewindSourcePreview, RewindRefusedError> =>
         Effect.gen(function* () {
           if (turnBusy) {
             return yield* new RewindRefusedError({
@@ -1321,14 +1334,22 @@ export const claudeWorkerSource = (
             });
           }
           if (!openedQuery?.rewindFiles) {
-            return { canRewind: true, filesStatus: 'unknown', files: null };
+            return {
+              canRewind: true,
+              filesStatus: 'unknown',
+              files: null,
+            };
           }
           const dryRun = yield* Effect.tryPromise({
             try: () => openedQuery!.rewindFiles!(targetPromptId, { dryRun: true }),
             catch: () => null,
           }).pipe(Effect.catch(() => Effect.succeed(null)));
           if (dryRun === null || !dryRun.canRewind) {
-            return { canRewind: true, filesStatus: 'unknown', files: null };
+            return {
+              canRewind: true,
+              filesStatus: 'unknown',
+              files: null,
+            };
           }
           return {
             canRewind: true,

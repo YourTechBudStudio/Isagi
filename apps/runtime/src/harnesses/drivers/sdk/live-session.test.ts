@@ -6,7 +6,18 @@ import test from 'node:test';
 
 import { ToolFault } from '@yourtechbudstudio/fluidcast-harness';
 import { type Skill, SkillsUnavailable } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
-import { Deferred, Effect, Exit, Fiber, Queue, Result, Scope, Stream, type Cause } from 'effect';
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Queue,
+  Result,
+  Scope,
+  Stream,
+  type Cause,
+  type Duration,
+} from 'effect';
 
 import { launchSettings, readChosenSettings } from './chosen-settings.js';
 import type {
@@ -93,7 +104,9 @@ function stubSource(
     skillRefresh: 'pull',
     discoverSkills: Effect.succeed([]),
     interrupt: Effect.void,
+    ready: Effect.void,
     respondToPrompt: () => Effect.void,
+    revisePlan: () => Effect.succeed('opened_turn'),
     cancelActivePrompt: () => Effect.void,
     setModel: () => Effect.void,
     setEffort: () => Effect.void,
@@ -739,9 +752,10 @@ test('send while a plan waits routes to revise regardless of skipActivePrompt an
               );
               return Stream.fromQueue(eventQueue);
             },
-            respondToPrompt: (requestId, response) =>
+            revisePlan: (requestId, response) =>
               Effect.sync(() => {
                 responses.push({ requestId, response });
+                return 'opened_turn' as const;
               }),
           });
 
@@ -778,9 +792,11 @@ test('send while a plan waits routes to revise regardless of skipActivePrompt an
             {
               requestId: 'plan-req-1',
               response: {
-                kind: 'plan',
-                decision: 'revise',
-                feedback: 'Please add rollback steps',
+                id: 'revise-msg-1',
+                prompt: 'Please add rollback steps',
+                modifiers: [],
+                attachments: [],
+                delivery: 'send',
               },
             },
           ]);
@@ -1740,6 +1756,7 @@ test('rewind trims history, broadcasts a fresh Snapshot, and refuses unsupported
 
         const preview = yield* session.previewRewind('p-2');
         assert.equal(preview.canRewind, true);
+        assert.equal(preview.firstRemovedPromptId, 'p-2');
         assert.equal(preview.filesStatus, 'checked');
         assert.deepEqual(preview.files, { count: 2, insertions: 10, deletions: 3 });
 
@@ -1834,6 +1851,72 @@ test('rewind trims history, broadcasts a fresh Snapshot, and refuses unsupported
   );
 });
 
+test('previewRewind names the first prompt that will go which this history shows', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const prompt = (id: string, extra: object = {}): LiveSdkEntry => ({
+          _tag: 'prompt',
+          parentToolUseId: null,
+          id,
+          text: id,
+          isMeta: false,
+          ...extra,
+        });
+        let alsoRemovedPromptIds: readonly string[] = [];
+        const source = stubSource({
+          initialSessionId: 'native-preview',
+          initialHistory: [
+            prompt('answered'),
+            { _tag: 'text', parentToolUseId: null, text: 'reply' },
+            prompt('meta', { isMeta: true }),
+            prompt('steered', { delivery: 'steer' }),
+            prompt('unanswered'),
+            prompt('target'),
+          ],
+          handshake: Effect.succeed({
+            capabilities: { ...baseCaps(), rewind: { conversation: true, files: false } },
+            settings: baseSettings(),
+            context: null,
+          }),
+          connect: () => Stream.never,
+          previewRewind: () =>
+            Effect.succeed({
+              canRewind: true,
+              alsoRemovedPromptIds,
+              filesStatus: 'unsupported',
+              files: null,
+            }),
+        });
+        const session = yield* makeLiveSdkSession({
+          executionId: 'sdk-preview-shown',
+          harness: 'antigravity',
+          source,
+        });
+        yield* Effect.sleep('20 millis');
+
+        const cases: ReadonlyArray<readonly [readonly string[], string]> = [
+          [[], 'target'],
+          [['unanswered'], 'unanswered'],
+          [['steered', 'unanswered'], 'steered'],
+          // Prompts the driver sent on its own, or that this history hides, are passed over.
+          [['plan-build-1', 'meta', 'unanswered'], 'unanswered'],
+          [['plan-build-1'], 'target'],
+        ];
+        for (const [also, expected] of cases) {
+          alsoRemovedPromptIds = also;
+          assert.deepEqual(yield* session.previewRewind('target'), {
+            canRewind: true,
+            firstRemovedPromptId: expected,
+            filesStatus: 'unsupported',
+            files: null,
+          });
+        }
+      }),
+    ),
+  );
+});
+
 test('LiveSdkSession.rewind supports fork-style sessionId replacement, remaps markers/plan, and calls onSessionReplaced', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'isagi-live-sdk-fork-rewind-'));
   const marksPath = join(dir, 'transcript-markers.jsonl');
@@ -1855,7 +1938,11 @@ test('LiveSdkSession.rewind supports fork-style sessionId replacement, remaps ma
             }),
             connect: () => Stream.fromQueue(eventQueue),
             previewRewind: () =>
-              Effect.succeed({ canRewind: true, filesStatus: 'unsupported', files: null }),
+              Effect.succeed({
+                canRewind: true,
+                filesStatus: 'unsupported',
+                files: null,
+              }),
             rewind: () =>
               Effect.succeed({
                 sessionId: 'native-forked',
@@ -3802,7 +3889,11 @@ test('interaction queue emits waitingInteractions, InteractionQueueChanged, hand
             context: null,
           }),
           previewRewind: () =>
-            Effect.succeed({ canRewind: true, filesStatus: 'unsupported', files: null }),
+            Effect.succeed({
+              canRewind: true,
+              filesStatus: 'unsupported',
+              files: null,
+            }),
           rewind: () =>
             Effect.succeed({
               sessionId: 'native-fork-1',
@@ -4023,4 +4114,95 @@ test('interaction queue emits waitingInteractions, InteractionQueueChanged, hand
       }),
     ),
   );
+});
+
+test('rewind waits for the source to finish connecting, and is refused as busy if it never does', async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const ready = yield* Deferred.make<void>();
+        let rewinds = 0;
+        const open = (executionId: string, handshakeWaitTimeout: Duration.Input) =>
+          makeLiveSdkSession({
+            executionId,
+            harness: 'antigravity',
+            handshakeWaitTimeout,
+            source: stubSource({
+              initialSessionId: 'native-1',
+              handshake: Effect.succeed({
+                capabilities: { ...baseCaps(), rewind: { conversation: true, files: false } },
+                settings: baseSettings(),
+                context: null,
+              }),
+              connect: () => Stream.never,
+              ready: Deferred.await(ready),
+              rewind: () =>
+                Effect.sync(() => {
+                  rewinds += 1;
+                  return { sessionId: 'native-2', history: [], spawns: [], filesReverted: 0 };
+                }),
+            }),
+          });
+        const target = { targetPromptId: 'p-1', revertFiles: false };
+
+        const stuck = yield* open('sdk-rewind-stuck', '20 millis');
+        const refused = yield* stuck.rewind(target).pipe(Effect.flip);
+        assert.equal(refused._tag === 'RewindRefused' && refused.reason, 'busy');
+
+        const session = yield* open('sdk-rewind-waits', '5 seconds');
+        const pending = yield* session.rewind(target).pipe(Effect.forkScoped);
+        yield* Effect.sleep('30 millis');
+        assert.equal(rewinds, 0);
+        // Waiting must not hold the session lock, which the connecting stream needs.
+        assert.equal((yield* session.snapshot).sessionId, 'native-1');
+        yield* Deferred.succeed(ready, undefined);
+        yield* Fiber.join(pending);
+        assert.equal(rewinds, 1);
+        assert.equal((yield* session.snapshot).sessionId, 'native-2');
+      }),
+    ),
+  );
+});
+
+test('plan feedback keeps skills only when it opened a turn, and is a steer when it joined one', async () => {
+  for (const outcome of ['opened_turn', 'joined_turn'] as const) {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* Queue.unbounded<LiveSdkEvent, ToolFault | Cause.Done>();
+          const session = yield* makeLiveSdkSession({
+            executionId: `sdk-plan-${outcome}`,
+            harness: 'claude',
+            source: stubSource({
+              initialSessionId: 'native-plan',
+              connect: () => Stream.fromQueue(events),
+              revisePlan: () => Effect.succeed(outcome),
+            }),
+          });
+          yield* Queue.offer(events, {
+            _tag: 'InteractionRequested',
+            interaction: {
+              kind: 'plan',
+              requestId: 'plan-1',
+              plan: { title: 'Plan', markdown: '# Plan', version: 1 },
+              buildModes: ['ask'],
+              requestedAt: 1,
+            },
+          });
+          yield* Effect.sleep('20 millis');
+          yield* session.send({
+            id: 'feedback',
+            prompt: 'Add rollback',
+            modifiers: [{ name: 'deploy' }],
+            delivery: 'send',
+          });
+          const entry = (yield* session.snapshot).history.at(-1);
+          assert.ok(entry?._tag === 'prompt');
+          const opened = outcome === 'opened_turn';
+          assert.equal(entry.delivery, opened ? 'send' : 'steer');
+          assert.equal(entry.modifiers?.length, opened ? 1 : undefined);
+        }),
+      ),
+    );
+  }
 });
