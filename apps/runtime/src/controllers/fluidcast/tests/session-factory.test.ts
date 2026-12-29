@@ -30,6 +30,7 @@ import {
   fluidcastConfig,
   recordingHttpClient,
   silentSpeech,
+  testProviders,
   type FakeReply,
 } from './support.js';
 
@@ -144,11 +145,11 @@ function scenario<A>(
     Effect.scoped(
       Effect.gen(function* () {
         const session = yield* fakeLiveSession(options.sdk);
-        const models = yield* buildFluidcastModels(config);
+        const models = yield* Effect.orDie(buildFluidcastModels(config));
         const built = yield* buildFluidcastSession(makeInput(session), { config, models });
         return yield* body(built, http);
       }),
-    ).pipe(Effect.provide(http.layer)),
+    ).pipe(Effect.provide(testProviders({ http: http.layer }))),
   ).then((exit) => ({ exit, http }));
 }
 
@@ -263,7 +264,7 @@ test("with structured output only the voice's requests carry the session's JSON 
     json_schema: { name: string; strict: boolean; schema: unknown };
   };
   assert.equal(format.type, 'json_schema');
-  assert.equal(format.json_schema.name, 'actions');
+  assert.equal(format.json_schema.name, 'output');
   assert.equal(format.json_schema.strict, true);
   const schema = JSON.stringify(format.json_schema.schema);
   for (const name of ['host', 'show', 'ask', 'forward_agent']) {

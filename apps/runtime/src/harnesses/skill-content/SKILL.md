@@ -11,7 +11,7 @@ Read only the references the task needs; links are relative to the file they app
 
 | What | Path | Takes effect |
 | --- | --- | --- |
-| Global config | `{{DATA_ROOT}}/config.yaml` (may not exist yet; create it) | Live for `appearance`, `chat`, and `harnesses`; restart Isagi for `fluidcast`, `server`, `terminal`, `pty`, and `workflows` |
+| Global config | `{{DATA_ROOT}}/config.yaml` (may not exist yet; create it) | Live for `appearance`, `chat`, and `harnesses`; restart Isagi for `modelProviders`, `fluidcast`, `server`, `terminal`, `pty`, and `workflows` |
 | Global workflows | `{{DATA_ROOT}}/workflows/<key>/` | Next listing or launch |
 | `isagi` CLI fallback | `{{DATA_ROOT}}/tools/isagi-cli/<version>/bin/isagi` | — |
 | Worktree setup hooks | `<project root>/.isagi/config.yaml`, `worktrees.hooks` | Next worktree creation |
@@ -27,7 +27,8 @@ The project root is the project's main checkout; from inside an Isagi worktree, 
 | Task | Read |
 | --- | --- |
 | Theme (`appearance`), chat UI settings (`chat`), harness policy, interface and starting composer options (`harnesses`), terminal history and cache (`terminal`), PTY backend (`pty`), listen address and port (`server`) | The [global schema](references/config-global.schema.ts); edit that section of the global config |
-| Fluidcast voice mode (`fluidcast`): providers, local model servers, speech, summary model, history compaction | [Fluidcast](references/config-fluidcast.md) |
+| Connections and keys for model APIs, including local servers (`modelProviders`) | [Model providers](references/config-model-providers.md) |
+| Fluidcast voice mode (`fluidcast`): voice, summary and speech models, history compaction | [Fluidcast](references/config-fluidcast.md) |
 | Copying `.env` files, linking or installing into new worktrees (`worktrees.hooks`) | [Worktree setup](references/config-worktree-setup.md) |
 | Named commands, fixed or allocated ports, URLs, start/stop automation (`commands`) | [Commands](references/config-commands.md) |
 | Extra workflow discovery directories (`workflows.additionalDirectories`) | [Workflow package](references/workflow-package.md#location-and-discovery) |

@@ -26,7 +26,6 @@ import {
   type Duration,
   Effect,
   Layer,
-  Redacted,
   Ref,
   Stream,
   SubscriptionRef,
@@ -38,6 +37,7 @@ import { apiBasePath } from '@isagi/shared/contracts';
 
 import { ProcessTokens } from '../../../access/index.js';
 import { makeFakeLiveSdkSession } from '../../../harnesses/testing.js';
+import { testModelProvidersLayer } from '../../../model-providers/testing.js';
 import { publishOnlyRecordingEventBus } from '../../../platform/events/testing.js';
 import { withListeningServer } from '../../../platform/http/testing.js';
 import { LaunchEnvironment } from '../../../pty-processes/index.js';
@@ -51,6 +51,7 @@ import { ControllerRegistry } from '../../registry/index.js';
 import { registerFluidcastRoutes } from '../api.js';
 import { FluidcastStartFailed } from '../errors.js';
 import type { FluidcastSessionId } from '../ids.js';
+import type { FluidcastModels } from '../models.js';
 import type { BuiltFluidcastSession, FluidcastSessionInput } from '../session-factory.js';
 import {
   FluidcastSessions,
@@ -58,23 +59,29 @@ import {
   type FluidcastSessionBuilder,
 } from '../sessions.service.js';
 
-/** A Fluidcast config with fake keys; nothing in these tests reaches a real service. */
-export function fluidcastConfig(
-  languageModel: Partial<FluidcastConfig['languageModel']> = {},
-): FluidcastConfig {
+/** A Fluidcast config over `testProviders`; nothing in these tests reaches a real service. */
+export function fluidcastConfig(overrides: Partial<FluidcastConfig> = {}): FluidcastConfig {
   return {
     enabled: true,
-    languageModel: {
-      provider: 'openai-compatible',
-      model: 'test-model',
-      baseUrl: 'http://127.0.0.1:9/v1',
-      apiKey: Redacted.make('sk-test'),
-      ...languageModel,
-    } as FluidcastConfig['languageModel'],
-    speech: { model: 'tts-test', apiKey: Redacted.make('sk-test'), format: 'opus' },
-    preset: { profile: 'compact', voice: { name: 'alloy' } },
+    languageModel: { provider: 'local', model: 'test-model' },
+    speech: { provider: 'local', model: 'tts-test', options: { voice: 'alloy' } },
+    structuredOutput: false,
+    preset: { profile: 'compact' },
+    ...overrides,
   };
 }
+
+/** The provider `fluidcastConfig` names, plus any given. */
+export const testProviders = (
+  options: Partial<Parameters<typeof testModelProvidersLayer>[0]> = {},
+) =>
+  testModelProvidersLayer({
+    ...options,
+    modelProviders: {
+      local: { type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'sk-test' },
+      ...options.modelProviders,
+    },
+  });
 
 export interface FakeReply {
   readonly text: string;
@@ -119,7 +126,11 @@ const promptText = (message: Prompt.Message) =>
     ? message.content
     : message.content.map((part) => ('text' in part ? part.text : '')).join('');
 
-export const silentSpeech = SpeechSynthesizer.of({ synthesize: () => Stream.empty });
+export const silentSpeech: FluidcastModels['speech'] = {
+  synthesizer: SpeechSynthesizer.of({ synthesize: () => Stream.empty }),
+  voice: { name: 'alloy' },
+  format: 'opus',
+};
 
 export function recordingHttpClient() {
   const bodies: Array<Record<string, unknown>> = [];
@@ -372,6 +383,7 @@ export function fakeSessionsLayer(options: {
   readonly fakes: ReadonlyArray<FakeBuiltSession | 'build_failed'>;
   readonly builder?: FluidcastSessionBuilder;
   readonly state?: FluidcastConfigState;
+  readonly modelProviders?: Readonly<Record<string, unknown>>;
   readonly environment?: NodeJS.ProcessEnv;
   readonly buildTimeout?: Duration.Input;
 }) {
@@ -442,6 +454,10 @@ export function fakeSessionsLayer(options: {
       }),
       events.layer,
       registryLayer,
+      testProviders({
+        modelProviders: options.modelProviders ?? {},
+        environment: options.environment,
+      }),
     ]),
     Layer.provideMerge(fakeLaunchEnvironment(options.environment ?? {})),
   );

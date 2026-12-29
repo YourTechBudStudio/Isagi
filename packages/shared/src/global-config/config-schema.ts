@@ -152,7 +152,7 @@ const allowedHostEntry = Schema.String.check(
 );
 
 // A secret written in config.yaml: a value starting with `env.` names an environment variable; anything else is the
-// secret itself. Shared by the Fluidcast keys and `server.auth`, and resolved by `resolveSecretReference`.
+// secret itself. Shared by the model provider keys and `server.auth`, and resolved by `resolveSecretReference`.
 const secretReference = Schema.RedactedFromValue(
   Schema.String.check(Schema.isPattern(/^(?!env\.)|^env\.[A-Za-z_][A-Za-z0-9_]*$/)),
 );
@@ -200,123 +200,174 @@ export const runtimeServerSettingsSchema = Schema.Struct({
     'Where the runtime listens, and whether it requires a login (auth). Precedence for host and port: isagi serve flags, then ISAGI_HOST/ISAGI_PORT, then this section, then the defaults. A malformed value prevents Isagi from starting. Changes require restarting Isagi.',
 });
 
-const fluidcastSecretDescription =
-  'It stays in the runtime. Write env.NAME, for example env.OPENAI_API_KEY, to read it from the NAME environment variable of your login shell instead; only the lowercase env. prefix is a reference. An unset or empty variable makes voice mode unavailable, and the runtime log names the field and variable.';
-
-// One language-model connection per provider, shared by `languageModel` and `summaryModel`.
-const fluidcastConnectionCommon = {
-  model: Schema.NonEmptyString.annotate({
-    description: 'Model ID sent to the language-model API, for example gpt-5-mini.',
-  }),
-  baseUrl: Schema.optional(Schema.String).annotate({
-    description:
-      "API base URL. Missing uses the provider's default; set it for a proxy or a local server.",
-  }),
-  reasoningEffort: Schema.optional(
-    Schema.Literals(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
-  ).annotate({
-    description: 'Reasoning effort. Missing uses the API default.',
-  }),
-  temperature: Schema.optional(
-    Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
-  ).annotate({
-    description: 'Sampling temperature from 0 through 2. Missing uses the API default.',
-  }),
-  maxOutputTokens: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
-    description: 'Upper bound on tokens per generation. Missing uses the API default.',
-  }),
-};
-
-const fluidcastOpenAiConnection = {
-  provider: Schema.Literal('openai').annotate({
-    description: 'The OpenAI Responses API.',
-  }),
-  apiKey: secretReference.annotate({
-    description: `API key for the language-model API. ${fluidcastSecretDescription}`,
-  }),
-  ...fluidcastConnectionCommon,
-};
-
-const fluidcastOpenAiCompatibleConnection = {
-  provider: Schema.Literal('openai-compatible').annotate({
-    description: 'Any OpenAI-compatible Chat Completions API, such as a local model server.',
-  }),
-  apiKey: Schema.optional(secretReference).annotate({
-    description: `API key, if the server needs one. ${fluidcastSecretDescription}`,
-  }),
-  ...fluidcastConnectionCommon,
-};
-
-const fluidcastAnthropicConnection = {
-  provider: Schema.Literal('anthropic').annotate({
-    description: "Anthropic's Messages API.",
-  }),
-  apiKey: secretReference.annotate({
-    description: `Anthropic API key. ${fluidcastSecretDescription}`,
-  }),
-  ...fluidcastConnectionCommon,
-  model: Schema.NonEmptyString.annotate({
-    description: 'Model ID sent to the Messages API, for example claude-sonnet-5-5.',
-  }),
-  reasoningEffort: Schema.optional(
-    Schema.Literals(['low', 'medium', 'high', 'xhigh', 'max']),
-  ).annotate({
-    description: 'Effort: low, medium, high, xhigh or max. Missing uses the model default.',
-  }),
-  temperature: Schema.optional(
-    Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
-  ).annotate({
-    description:
-      'Sampling temperature from 0 through 1. Missing uses the API default; newer models reject any temperature, so leave it unset for them.',
-  }),
-  fast: Schema.optional(Schema.Boolean).annotate({
-    description:
-      'Whether to request fast mode, which generates faster at a higher price. Only models that offer fast mode accept it. Missing defaults to false.',
-  }),
-};
-
-export const runtimeFluidcastLanguageModelSchema = Schema.Union([
-  Schema.Struct(fluidcastOpenAiConnection),
-  Schema.Struct({
-    ...fluidcastOpenAiCompatibleConnection,
-    structuredOutput: Schema.optional(Schema.Boolean).annotate({
-      description:
-        "Whether to ask the server to constrain each reply to Fluidcast's output JSON Schema. Turn it on for local models that drift from the expected format. Missing defaults to false.",
-    }),
-  }),
-  Schema.Struct({
-    ...fluidcastAnthropicConnection,
-    structuredOutput: Schema.optional(Schema.Boolean).annotate({
-      description:
-        "Whether to ask the API to constrain each reply to Fluidcast's output JSON Schema. Missing defaults to false.",
-    }),
-  }),
-]).annotate({
-  description: "The language model that writes the voice's replies.",
+// Lowercase words joined by single hyphens, so an ID reads the same in config, workflows and shell arguments.
+export const modelProviderIdSchema = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9]+(-[a-z0-9]+)*$/),
+).annotate({
+  description:
+    'ID of a model provider: lowercase letters, digits and single hyphens, for example local-qwen.',
 });
 
-// Never valid: present, even as false, it is an issue at its own path.
-const fluidcastSummaryStructuredOutput = Schema.optional(Schema.Never).annotate({
+const modelProviderKeyDescription =
+  'It stays in the runtime. Write env.NAME, for example env.OPENAI_API_KEY, to read it from the NAME environment variable of your login shell instead; only the lowercase env. prefix is a reference. An unset or empty variable makes whatever uses this provider unavailable, and the runtime log names the field and variable.';
+
+const modelProviderBaseUrl = Schema.optional(Schema.NonEmptyString).annotate({
   description:
-    'Not accepted, even as false: only `languageModel` can constrain replies to the output schema.',
+    "API base URL. Missing uses the default of the type's own API; set it for a proxy or a local server.",
 });
 
-export const runtimeFluidcastSummaryModelSchema = Schema.Union([
+export const modelProviderSchema = Schema.Union([
   Schema.Struct({
-    ...fluidcastOpenAiConnection,
-    structuredOutput: fluidcastSummaryStructuredOutput,
+    type: Schema.Literal('openai').annotate({
+      description:
+        'OpenAI, or a server that offers its Responses API: language models use the Responses API and speech uses /audio/speech.',
+    }),
+    apiKey: secretReference.annotate({ description: `API key. ${modelProviderKeyDescription}` }),
+    baseUrl: modelProviderBaseUrl,
   }),
   Schema.Struct({
-    ...fluidcastOpenAiCompatibleConnection,
-    structuredOutput: fluidcastSummaryStructuredOutput,
+    type: Schema.Literal('openai-compatible').annotate({
+      description:
+        'Any OpenAI-compatible server, such as a local one: language models use the Chat Completions API and speech uses /audio/speech.',
+    }),
+    apiKey: Schema.optional(secretReference).annotate({
+      description: `API key, if the server needs one. ${modelProviderKeyDescription}`,
+    }),
+    baseUrl: modelProviderBaseUrl,
   }),
   Schema.Struct({
-    ...fluidcastAnthropicConnection,
-    structuredOutput: fluidcastSummaryStructuredOutput,
+    type: Schema.Literal('anthropic').annotate({
+      description: "Anthropic's Messages API. Language models only; it has no speech.",
+    }),
+    apiKey: secretReference.annotate({ description: `API key. ${modelProviderKeyDescription}` }),
+    baseUrl: modelProviderBaseUrl,
   }),
-]).annotate({
+]);
+
+export const runtimeModelProvidersSchema = Schema.Record(
+  modelProviderIdSchema,
+  modelProviderSchema,
+).annotate({
   description:
-    "An optional second, usually cheaper, language model that writes the progress sentences read while the agent works and the history summaries. It takes the same fields as languageModel except structuredOutput. Missing: the voice's model writes them.",
+    'Connections to model APIs, keyed by an ID you choose. Features name a provider by its ID and pick the model themselves, so one entry serves every model, language or speech, of that API. An unknown field is an error. An invalid entry never stops Isagi from starting; it makes only what uses it unavailable. Changes require restarting Isagi.',
+});
+
+const maxOutputTokensOption = Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
+  description: 'Upper bound on tokens per generation. Missing uses the API default.',
+});
+
+const openAiTemperatureOption = Schema.optional(
+  Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
+).annotate({
+  description: 'Sampling temperature from 0 through 2. Missing uses the API default.',
+});
+
+const openAiServiceTierOption = Schema.optional(Schema.NonEmptyString).annotate({
+  description:
+    'Processing tier the API serves requests with, for example priority or flex on OpenAI. Missing uses the API default.',
+});
+
+/** The `options` a language model accepts, by the `type` of its provider. An unknown option is an error. */
+export const languageModelOptionsSchemas = {
+  openai: Schema.Struct({
+    reasoningEffort: Schema.optional(
+      Schema.Literals(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+    ).annotate({
+      description:
+        'Reasoning effort. Each model accepts only some values. Missing uses the API default.',
+    }),
+    verbosity: Schema.optional(Schema.Literals(['low', 'medium', 'high'])).annotate({
+      description: 'How long replies tend to be. Missing uses the API default.',
+    }),
+    temperature: openAiTemperatureOption,
+    maxOutputTokens: maxOutputTokensOption,
+    serviceTier: openAiServiceTierOption,
+  }),
+  'openai-compatible': Schema.Struct({
+    reasoningEffort: Schema.optional(
+      Schema.Literals(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
+    ).annotate({
+      description: 'Reasoning effort, for servers that accept it. Missing uses the server default.',
+    }),
+    temperature: openAiTemperatureOption,
+    maxOutputTokens: maxOutputTokensOption,
+    serviceTier: openAiServiceTierOption,
+    extraBody: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)).annotate({
+      description:
+        "Extra top-level fields for the request body, sent as written and not checked, for example chat_template_kwargs: { enable_thinking: false }. A field Isagi already sends, such as model or messages, keeps Isagi's value.",
+    }),
+  }),
+  anthropic: Schema.Struct({
+    reasoningEffort: Schema.optional(
+      Schema.Literals(['low', 'medium', 'high', 'xhigh', 'max']),
+    ).annotate({
+      description: 'Effort: low, medium, high, xhigh or max. Missing uses the model default.',
+    }),
+    thinking: Schema.optional(Schema.Literals(['adaptive', 'disabled'])).annotate({
+      description:
+        'Extended thinking: adaptive lets the model decide how much to think; disabled turns it off. Not every model accepts both. Missing uses the model default.',
+    }),
+    fast: Schema.optional(Schema.Boolean).annotate({
+      description:
+        'Whether to request fast mode, which generates faster at a higher price. Only models that offer fast mode accept it. Missing defaults to false.',
+    }),
+    temperature: Schema.optional(
+      Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+    ).annotate({
+      description:
+        'Sampling temperature from 0 through 1. Missing uses the API default; newer models reject any temperature, so leave it unset for them.',
+    }),
+    maxOutputTokens: maxOutputTokensOption,
+    serviceTier: Schema.optional(Schema.Literals(['auto', 'standard_only'])).annotate({
+      description:
+        'auto uses priority capacity when your account has it; standard_only never does. Missing uses the API default.',
+    }),
+  }),
+} satisfies Record<ModelProviderType, Schema.Top>;
+
+/** The `options` a speech model accepts, on every provider that has speech. An unknown option is an error. */
+export const speechOptionsSchema = Schema.Struct({
+  voice: Schema.NonEmptyString.annotate({
+    description: 'Voice name the speech API accepts, for example alloy. Required.',
+  }),
+  instructions: Schema.optional(Schema.String).annotate({
+    description: 'Delivery instructions for the voice, for models that accept them.',
+  }),
+  speed: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))).annotate({
+    description:
+      "Speaking speed multiplier (> 0), for example 1.1. Missing leaves the speech API's default (1.0 on OpenAI).",
+  }),
+  format: Schema.optional(Schema.Literals(['opus', 'mp3', 'wav'])).annotate({
+    description: 'Audio format. Missing defaults to opus.',
+  }),
+});
+
+// `options` stays open here because what it accepts depends on the provider's type, which is only known once the
+// provider is looked up. The runtime's model-providers module checks it then.
+const modelReferenceFields = {
+  provider: modelProviderIdSchema.annotate({
+    description: 'ID of an entry in modelProviders.',
+  }),
+  model: Schema.NonEmptyString.annotate({
+    description:
+      "Model ID sent to the provider's API, for example claude-sonnet-5-5 or gpt-4o-mini-tts.",
+  }),
+};
+
+export const languageModelReferenceSchema = Schema.Struct({
+  ...modelReferenceFields,
+  options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)).annotate({
+    description:
+      'Settings for this use of the model. languageModelOptionsSchemas lists what each provider type accepts; anything else makes the feature unavailable, and the runtime log names the option.',
+  }),
+});
+
+export const speechModelReferenceSchema = Schema.Struct({
+  ...modelReferenceFields,
+  options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)).annotate({
+    description:
+      'Settings for this use of the model, as speechOptionsSchema lists them. voice is required. An invalid option makes the feature unavailable, and the runtime log names it.',
+  }),
 });
 
 export const runtimeFluidcastSchema = Schema.Struct({
@@ -324,43 +375,29 @@ export const runtimeFluidcastSchema = Schema.Struct({
     description:
       'Whether agent panes can switch to Fluidcast voice mode. Missing defaults to false; while false, the rest of this section is not validated.',
   }),
-  languageModel: runtimeFluidcastLanguageModelSchema,
-  summaryModel: Schema.optional(runtimeFluidcastSummaryModelSchema),
-  speech: Schema.Struct({
-    model: Schema.NonEmptyString.annotate({
-      description: 'Text-to-speech model ID, for example gpt-4o-mini-tts.',
-    }),
-    apiKey: secretReference.annotate({
-      description: `API key for the speech API. Required even for a local server that ignores keys; write any placeholder then. ${fluidcastSecretDescription}`,
-    }),
-    baseUrl: Schema.optional(Schema.String).annotate({
-      description:
-        "Base URL of an OpenAI-compatible /audio/speech API. Missing uses OpenAI's default.",
-    }),
-    format: Schema.optional(Schema.Literals(['opus', 'mp3', 'wav'])).annotate({
-      description: 'Audio format of the spoken replies. Missing defaults to opus.',
-    }),
-    speed: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))).annotate({
-      description:
-        "Speaking speed multiplier (> 0), for example 1.1. Missing leaves the speech API's default (1.0 on OpenAI).",
-    }),
-  }).annotate({
-    description: 'The speech connection, configured independently of the language model.',
+  languageModel: languageModelReferenceSchema.annotate({
+    description: "The language model that writes the voice's replies.",
   }),
-  preset: Schema.Struct({
-    profile: Schema.optional(Schema.Literals(['compact', 'detailed'])).annotate({
-      description:
-        'Guided Walkthrough profile: detailed adds speaking guidance and examples to the prompt; compact leaves them out. Missing defaults to detailed. Use detailed when not sure.',
-    }),
-    voice: Schema.Struct({
-      name: Schema.NonEmptyString.annotate({
-        description: 'Voice name the speech API accepts, for example alloy.',
+  summaryModel: Schema.optional(languageModelReferenceSchema).annotate({
+    description:
+      "An optional second, usually cheaper, language model that writes the progress sentences read while the agent works and the history summaries. Missing: the voice's model writes them.",
+  }),
+  speech: speechModelReferenceSchema.annotate({
+    description:
+      'The text-to-speech model and voice. Its provider must be of type openai or openai-compatible.',
+  }),
+  structuredOutput: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Whether to ask the API to constrain each reply of languageModel to Fluidcast's output JSON Schema. Turn it on for local models that drift from the expected format. Needs a provider of type openai-compatible or anthropic; with type openai, voice mode is unavailable. Missing defaults to false.",
+  }),
+  preset: Schema.optional(
+    Schema.Struct({
+      profile: Schema.optional(Schema.Literals(['compact', 'detailed'])).annotate({
+        description:
+          'Guided Walkthrough profile: detailed adds speaking guidance and examples to the prompt; compact leaves them out. Missing defaults to detailed. Use detailed when not sure.',
       }),
-      instructions: Schema.optional(Schema.String).annotate({
-        description: 'Delivery instructions for the voice, for models that accept them.',
-      }),
     }),
-  }).annotate({ description: 'The Guided Walkthrough preset and its voice.' }),
+  ).annotate({ description: 'The Guided Walkthrough preset.' }),
   history: Schema.optional(
     Schema.Struct({
       compaction: Schema.optional(
@@ -381,7 +418,7 @@ export const runtimeFluidcastSchema = Schema.Struct({
   ).annotate({ description: "How the voice's conversation history is kept." }),
 }).annotate({
   description:
-    'Fluidcast voice mode for Claude Code, Codex and Antigravity agent panes. Disabled unless enabled is true. An invalid section never stops Isagi from starting; voice mode is then unavailable. Changes require restarting Isagi.',
+    'Fluidcast voice mode for Claude Code, Codex and Antigravity agent panes. Disabled unless enabled is true. An invalid section never stops Isagi from starting; voice mode is then unavailable, as it is when a model provider it names is. An unknown field is an error. Changes require restarting Isagi.',
 });
 
 export const runtimeConfigSchema = Schema.Struct({
@@ -398,8 +435,14 @@ export const runtimeConfigSchema = Schema.Struct({
   terminal: Schema.optional(runtimeTerminalSettingsSchema),
   appearance: Schema.optional(runtimeAppearanceSettingsSchema),
   chat: Schema.optional(runtimeChatSettingsSchema),
+  modelProviders: Schema.optional(runtimeModelProvidersSchema),
   fluidcast: Schema.optional(runtimeFluidcastSchema),
   server: Schema.optional(runtimeServerSettingsSchema),
 }).annotate({ description: 'Runtime Isagi config from <dataRoot>/config.yaml.' });
 
 export type RuntimeConfigPtyBackend = typeof runtimeConfigPtyBackendSchema.Type;
+export type ModelProvider = typeof modelProviderSchema.Type;
+export type ModelProviderType = ModelProvider['type'];
+export type LanguageModelReference = typeof languageModelReferenceSchema.Type;
+export type SpeechModelReference = typeof speechModelReferenceSchema.Type;
+export type SpeechOptions = typeof speechOptionsSchema.Type;

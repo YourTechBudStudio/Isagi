@@ -18,14 +18,12 @@ import {
   Scope,
   Stream,
 } from 'effect';
-import { FetchHttpClient } from 'effect/http';
 
 import type { AgentHarness } from '@isagi/shared/contracts';
 
+import { ModelProviders } from '../../model-providers/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
-import { LaunchEnvironment } from '../../pty-processes/index.js';
 import {
-  resolveFluidcastKeys,
   RuntimeConfig,
   type FluidcastConfig,
   type FluidcastConfigState,
@@ -33,7 +31,11 @@ import {
 import { ControllerRegistry } from '../registry/index.js';
 import { FluidcastSessionNotFound, FluidcastStartFailed, FluidcastUnavailable } from './errors.js';
 import { mintFluidcastSessionId, type FluidcastSessionId } from './ids.js';
-import { buildFluidcastModels, type FluidcastModels } from './models.js';
+import {
+  buildFluidcastModels,
+  type FluidcastModelFailure,
+  type FluidcastModels,
+} from './models.js';
 import {
   buildFluidcastSession,
   type BuiltFluidcastSession,
@@ -82,51 +84,72 @@ interface Entry {
 /** How long attaching a Fluidcast voice session onto a hosted `LiveSdkSession` may take. */
 export const fluidcastBuildTimeout: Duration.Input = '60 seconds';
 
-const resolveKeys = (state: FluidcastConfigState) =>
+type FluidcastState =
+  | Exclude<FluidcastConfigState, { readonly status: 'ready' }>
+  | {
+      readonly status: 'ready';
+      readonly config: FluidcastConfig;
+      readonly models: FluidcastModels;
+    };
+
+/** A `ready` section stays ready only when every model it names can be built. */
+const prepare = (state: FluidcastConfigState) =>
   Effect.gen(function* () {
-    if (state.status !== 'ready') return state;
-    const resolved = resolveFluidcastKeys(state.config, (yield* LaunchEnvironment).userEnvironment);
-    if (resolved.status === 'resolved') return { ...state, config: resolved.config };
-    yield* Effect.logWarning('fluidcast key variables unset').pipe(
-      Effect.annotateLogs({
-        variables: resolved.unset
-          .map(({ issuePath, variable }) => `${issuePath}: ${variable}`)
-          .join(', '),
-      }),
+    if (state.status !== 'ready') {
+      if (state.status === 'invalid') {
+        yield* Effect.logWarning(
+          state.formerFormat === true
+            ? 'fluidcast config invalid: its format changed; connections now live in modelProviders, and model settings and the voice in options'
+            : 'fluidcast config invalid',
+        ).pipe(Effect.annotateLogs({ issuePaths: state.issuePaths.join(', ') }));
+      }
+      return state;
+    }
+    const { config } = state;
+    return yield* buildFluidcastModels(config).pipe(
+      Effect.map((models): FluidcastState => ({ status: 'ready', config, models })),
+      Effect.catch((failures) =>
+        Effect.as(Effect.forEach(failures, logModelFailure, { discard: true }), {
+          status: 'invalid',
+          issuePaths: failures.flatMap(modelIssuePaths),
+        } satisfies FluidcastState),
+      ),
     );
-    return {
-      status: 'invalid',
-      issuePaths: resolved.unset.map(({ issuePath }) => issuePath),
-    } satisfies FluidcastConfigState;
   });
+
+/** Where in `config.yaml` to fix a role's model: in its provider's entry, or in the `fluidcast` section. */
+const modelIssuePaths = ({ role, error }: FluidcastModelFailure): ReadonlyArray<string> =>
+  error._tag === 'ModelProviderUnavailable'
+    ? error.issuePaths
+    : error.issuePaths.map((path) => `fluidcast.${role}.${path}`);
+
+const logModelFailure = (failure: FluidcastModelFailure) => {
+  const { role, error } = failure;
+  return Effect.logWarning('fluidcast model unavailable').pipe(
+    Effect.annotateLogs({
+      role,
+      provider: error.provider,
+      reason: error.reason,
+      issuePaths: modelIssuePaths(failure).join(', '),
+      ...(error._tag === 'ModelProviderUnavailable' && error.variable !== null
+        ? { variable: error.variable }
+        : {}),
+    }),
+  );
+};
 
 export const makeFluidcastSessions = (
   build: FluidcastSessionBuilder,
   options: { readonly buildTimeout: Duration.Input } = { buildTimeout: fluidcastBuildTimeout },
 ) =>
   Effect.gen(function* () {
-    const state = yield* resolveKeys((yield* (yield* RuntimeConfig).get).fluidcast);
+    const state: FluidcastState = yield* prepare((yield* (yield* RuntimeConfig).get).fluidcast);
     const events = yield* InternalEvents;
     // Explicit dependency on `ControllerRegistry` guarantees Effect v4 closes all Fluidcast voice
     // scopes BEFORE `ControllerRegistry` closes hosted `LiveSdkSession` scopes on shutdown.
     const registry = yield* ControllerRegistry;
     const layerScope = yield* Effect.scope;
     const entries = new Map<FluidcastSessionId, Entry>();
-
-    if (state.status === 'invalid') {
-      yield* Effect.logWarning('fluidcast config invalid').pipe(
-        Effect.annotateLogs({ issuePaths: state.issuePaths.join(', ') }),
-      );
-    }
-    const ready =
-      state.status === 'ready'
-        ? {
-            config: state.config,
-            models: yield* buildFluidcastModels(state.config).pipe(
-              Effect.provide(FetchHttpClient.layer),
-            ),
-          }
-        : undefined;
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(entries.values(), (entry) => Deferred.succeed(entry.ended, undefined), {
@@ -160,7 +183,7 @@ export const makeFluidcastSessions = (
       });
 
     const attach = Effect.fn('FluidcastSessions.attach')(function* (input: FluidcastAttachInput) {
-      if (ready === undefined) {
+      if (state.status !== 'ready') {
         return yield* new FluidcastUnavailable({
           reason: state.status === 'invalid' ? 'invalid_config' : 'disabled',
         });
@@ -183,7 +206,7 @@ export const makeFluidcastSessions = (
                   harness: input.harness,
                   session: hosted.session,
                 },
-                ready,
+                state,
               ).pipe(Scope.provide(scope)),
             ).pipe(
               Effect.timeoutOrElse({
@@ -239,7 +262,7 @@ export const makeFluidcastSessions = (
                   ),
                 ),
               ended: Deferred.await(ended),
-              speechFormat: ready.config.speech.format,
+              speechFormat: state.models.speech.format,
             },
             scope,
             ended,
@@ -311,6 +334,6 @@ export class FluidcastSessions extends Context.Service<
     makeFluidcastSessions((input, dependencies) => buildFluidcastSession(input, dependencies)),
   );
   static readonly layer = FluidcastSessions.layerNoDeps.pipe(
-    Layer.provide([ControllerRegistry.layer, LaunchEnvironment.layer, InternalEvents.layer]),
+    Layer.provide([ControllerRegistry.layer, ModelProviders.layer, InternalEvents.layer]),
   );
 }

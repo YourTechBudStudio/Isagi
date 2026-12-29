@@ -12,6 +12,7 @@ import { CliEntry } from '../../cli-access/index.js';
 import { FluidcastSessions } from '../../controllers/index.js';
 import { HarnessObservationTargetsLayer } from '../../environment/index.js';
 import { HarnessObservationTargets } from '../../harnesses/index.js';
+import { isagiDocsContentSources } from '../../harnesses/testing.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
 import { testUserShellLayer } from '../../platform/process/testing.js';
@@ -97,11 +98,16 @@ test('the app layer builds the database and agent observation once and releases 
 });
 
 /** Builds the real module graph over `configYaml`, returning what Fluidcast reports and every log line. */
-async function buildWithConfig(configYaml: string | null) {
+async function buildWithConfig(
+  configYaml: string | null,
+  environment: Readonly<Record<string, string>> = {},
+) {
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-composition-fluidcast-'));
   if (configYaml !== null) writeFileSync(join(dataRoot, 'config.yaml'), configYaml, 'utf8');
   const capture = makeLogCapture();
-  const userShell = testUserShellLayer({ environment: { HOME: dataRoot, PATH: '/usr/bin:/bin' } });
+  const userShell = testUserShellLayer({
+    environment: { HOME: dataRoot, PATH: '/usr/bin:/bin', ...environment },
+  });
   const platform = Layer.mergeAll(
     RuntimeDatabase.layer,
     StateFile.layer,
@@ -139,18 +145,20 @@ test('the app layer builds with Fluidcast disabled, ready or invalid', async () 
 
   const ready = await buildWithConfig(
     [
+      'modelProviders:',
+      '  openai:',
+      '    type: openai',
+      `    apiKey: ${dummyKey}`,
       'fluidcast:',
       '  enabled: true',
       '  languageModel:',
       '    provider: openai',
-      `    apiKey: ${dummyKey}`,
       '    model: gpt-test',
       '  speech:',
+      '    provider: openai',
       '    model: tts-test',
-      `    apiKey: ${dummyKey}`,
-      '  preset:',
-      '    voice:',
-      '      name: alloy',
+      '    options:',
+      '      voice: alloy',
       '',
     ].join('\n'),
   );
@@ -163,4 +171,18 @@ test('the app layer builds with Fluidcast disabled, ready or invalid', async () 
   assert.equal(invalid.availability, 'invalid');
   assert.match(invalid.logs, /fluidcast config invalid/);
   assert.equal(invalid.logs.includes(dummyKey), false, 'a dummy key reached the logs');
+});
+
+// The config schema leaves a model's `options` open, so decoding an example does not prove it works.
+test('every Fluidcast example in the isagi-docs skill makes voice mode ready', async () => {
+  const guide = isagiDocsContentSources.get('config-fluidcast.md') ?? '';
+  const examples = [...guide.matchAll(/^```yaml\n([\s\S]*?)^```$/gm)].map((match) => match[1]!);
+  assert.ok(examples.length > 0, 'expected YAML examples in the Fluidcast guide');
+  for (const example of examples) {
+    const { availability, logs } = await buildWithConfig(example, {
+      ANTHROPIC_API_KEY: dummyKey,
+      OPENAI_API_KEY: dummyKey,
+    });
+    assert.equal(availability, 'ready', `${example}\n${logs}`);
+  }
 });

@@ -2,12 +2,10 @@
 // here: those compose `HarnessControlPlane` from `../harnesses/index.js`, which imports this
 // barrel, so re-exporting them would create a load-time ESM cycle.
 export type { RuntimeConfigPtyBackend } from '@isagi/shared/global-config';
-export { resolveFluidcastKeys } from './fluidcast-keys.js';
 export { resolveSecretReference, type SecretResolution } from './secret-reference.js';
 export type {
   FluidcastConfig,
   FluidcastConfigState,
-  FluidcastConnection,
   RuntimeAuthSettings,
   RuntimeConfigShape,
   RuntimeHarnessInterfaces,

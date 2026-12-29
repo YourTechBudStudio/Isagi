@@ -18,20 +18,22 @@ import { RuntimeConfig, type RuntimeConfigError } from './service.js';
 
 const sentinel = 'sk-isagi-SENTINEL-7f3a9c';
 
-const fluidcastSection = (apiKey: string) =>
+const keyedSections = (apiKey: string) =>
   [
+    'modelProviders:',
+    '  openai:',
+    '    type: openai',
+    `    apiKey: ${apiKey}`,
     'fluidcast:',
     '  enabled: true',
     '  languageModel:',
     '    provider: openai',
-    `    apiKey: ${apiKey}`,
     '    model: gpt-test',
     '  speech:',
+    '    provider: openai',
     '    model: tts-test',
-    `    apiKey: ${apiKey}`,
-    '  preset:',
-    '    voice:',
-    '      name: alloy',
+    '    options:',
+    '      voice: alloy',
     '',
   ].join('\n');
 
@@ -83,7 +85,7 @@ function assertNoSentinel(error: RuntimeConfigError) {
 }
 
 test('a YAML syntax error next to an inline key names its code and position, never the source', async () => {
-  const { exit, path } = await start(`${fluidcastSection(sentinel)}  bad: [${sentinel}\n`);
+  const { exit, path } = await start(`${keyedSections(sentinel)}  bad: [${sentinel}\n`);
   const error = failureOf(exit);
   assert.equal(error.failure.reason, 'yaml_syntax');
   const { startup, safeDiagnostic } = assertNoSentinel(error);
@@ -94,7 +96,7 @@ test('a YAML syntax error next to an inline key names its code and position, nev
 
 test('a schema error in terminal names its issue path, never the value', async () => {
   const { exit } = await start(
-    `${fluidcastSection(sentinel)}terminal:\n  scrollbackLines: ${sentinel}\n`,
+    `${keyedSections(sentinel)}terminal:\n  scrollbackLines: ${sentinel}\n`,
   );
   const error = failureOf(exit);
   assert.deepEqual(error.failure, {
@@ -116,7 +118,7 @@ test('a non-absolute workflow directory names its index, never the configured pa
 });
 
 test('an unreadable config file names the system error code, never the contents', async () => {
-  const { exit } = await start(fluidcastSection(sentinel), (path) => chmodSync(path, 0o000));
+  const { exit } = await start(keyedSections(sentinel), (path) => chmodSync(path, 0o000));
   const error = failureOf(exit);
   assert.deepEqual(error.failure, { reason: 'read_failed', errno: 'EACCES' });
   const { startup } = assertNoSentinel(error);
@@ -124,7 +126,7 @@ test('an unreadable config file names the system error code, never the contents'
 });
 
 test('an invalid fluidcast section does not fail startup and keeps only issue paths', async () => {
-  const invalid = fluidcastSection(sentinel).replace('model: gpt-test', `model: 42`);
+  const invalid = keyedSections(sentinel).replace('model: gpt-test', `model: 42`);
   const { exit } = await start(`harnesses: {}\n${invalid}`);
   assert.ok(Exit.isSuccess(exit));
   assert.deepEqual(exit.value.fluidcast, {
@@ -135,13 +137,14 @@ test('an invalid fluidcast section does not fail startup and keeps only issue pa
   assert.equal(JSON.stringify(exit.value).includes(sentinel), false);
 });
 
-test('a ready fluidcast section keeps keys redacted when rendered', async () => {
-  const { exit } = await start(fluidcastSection(sentinel));
+test('a model provider keeps its key redacted when rendered', async () => {
+  const { exit } = await start(keyedSections(sentinel));
   assert.ok(Exit.isSuccess(exit));
-  const state = exit.value.fluidcast;
-  assert.ok(state.status === 'ready');
-  assert.equal(Redacted.value(state.config.speech.apiKey), sentinel);
-  for (const text of [JSON.stringify(state), String(state.config.speech.apiKey)]) {
+  assert.equal(exit.value.fluidcast.status, 'ready');
+  const entry = exit.value.modelProviders.get('openai');
+  assert.ok(entry?.status === 'valid');
+  assert.equal(Redacted.value(entry.provider.apiKey!), sentinel);
+  for (const text of [JSON.stringify(entry), String(entry.provider.apiKey)]) {
     assert.equal(text.includes(sentinel), false, `rendered the key: ${text}`);
   }
 });
@@ -154,7 +157,7 @@ test('the harnesses diagnostic names issue paths, never the invalid value', () =
 
 test('a YAML conversion failure after a clean parse names no source text, at startup', async () => {
   // Parses cleanly, then fails converting the unresolved alias, whose error quotes its name.
-  const { exit } = await start(`fluidcast:\n  speech:\n    apiKey: *${sentinel}\n`);
+  const { exit } = await start(`fluidcast:\n  speech:\n    model: *${sentinel}\n`);
   const error = failureOf(exit);
   assert.deepEqual(error.failure, {
     reason: 'yaml_syntax',
@@ -175,7 +178,7 @@ test('a YAML conversion failure during a harness-policy write names no source te
       Effect.gen(function* () {
         const config = yield* RuntimeConfig;
         const before = yield* config.get;
-        writeFileSync(path, `harnesses: {}\nfluidcast:\n  speech:\n    apiKey: *${sentinel}\n`);
+        writeFileSync(path, `harnesses: {}\nfluidcast:\n  speech:\n    model: *${sentinel}\n`);
         return yield* config.patchConfig({
           expectedPolicyRevision: before.harnesses.revision,
           harnesses: before.harnesses.policy,

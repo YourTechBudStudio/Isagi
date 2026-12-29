@@ -99,14 +99,13 @@ export const buildFluidcastSession = (
       Effect.mapError(() => new FluidcastStartFailed({ reason: 'session_build_failed' })),
     );
 
-    const { name, instructions } = config.preset.voice;
     const preset = guidedWalkthrough({
       profile: config.preset.profile,
-      voice: { name, ...(instructions === undefined ? {} : { instructions }) },
+      voice: models.speech.voice,
     });
     const sessionConfig: SessionConfig = {
       ...preset,
-      speechFormat: config.speech.format,
+      speechFormat: models.speech.format,
       tools: [showTool(), askTool(), tool.tool],
       ...(config.history?.compaction.enabled === true
         ? {
@@ -129,7 +128,7 @@ export const buildFluidcastSession = (
         Layer.provide([
           Layer.succeed(LanguageModel.LanguageModel, voice),
           Layer.succeed(SummaryModel, models.summary),
-          Layer.succeed(SpeechSynthesizer, models.speech),
+          Layer.succeed(SpeechSynthesizer, models.speech.synthesizer),
         ]),
       ),
     ).pipe(

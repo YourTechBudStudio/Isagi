@@ -555,7 +555,7 @@ function logConfigWarnings(warnings: readonly RuntimeConfigWarning[]) {
   return Effect.forEach(
     warnings,
     (warning) =>
-      Effect.logWarning('Ignored invalid optional config field; using default').pipe(
+      Effect.logWarning('Ignored invalid optional config field').pipe(
         Effect.annotateLogs({ path: warning.path, reason: warning.reason }),
       ),
     { discard: true },
