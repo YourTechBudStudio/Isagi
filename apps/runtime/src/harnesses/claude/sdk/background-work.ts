@@ -16,14 +16,17 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import {
   beginWork,
+  buildShellSpawn,
   isWorking,
   resumeWork,
   type JobStretches,
+  type LiveSdkEntry,
   type LiveSdkEvent,
   type SpawnRecord,
 } from '../../drivers/sdk/index.js';
 import {
   asString,
+  bashBackgroundTaskIdFromResult,
   blocksOf,
   blockText,
   isAsyncAgentLaunchText,
@@ -32,6 +35,7 @@ import {
   type UnknownRecord,
 } from './blocks.js';
 import { endClaudeTask, endNotifiedClaudeTask, updatedClaudeTaskEnd } from './task-end.js';
+import type { TrackedToolCallMeta } from './transcript.js';
 
 /** Maps Claude Code's `task_type` onto Isagi's background task kind, or `null` when unrecognized. */
 export function claudeTaskKind(
@@ -57,9 +61,28 @@ const outputPathInText = /Output is being written to: (\S+\.output)/;
 /** `Read`'s rendered text without its `N\t` line-number gutter. */
 const withoutLineNumbers = (text: string) => text.replace(/^\s*\d+\t/gm, '');
 
+interface PendingForegroundShell {
+  readonly taskId: string;
+  readonly startedAt: number;
+  readonly description: string | undefined;
+}
+
 export class ClaudeBackgroundWork {
+  /** Shared live/restored tool-call metadata map from the worker, when available. */
+  private readonly toolMeta: ReadonlyMap<string, TrackedToolCallMeta> | undefined;
   /** Each tool call's parent tool call (`null`: the main agent). */
   private readonly parentOf = new Map<string, string | null>();
+  /** Fallback `Bash` `tool_use` metadata when no external `toolMeta` map is provided. */
+  private readonly bashCallMeta = new Map<
+    string,
+    { readonly command: string | null; readonly description: string | null }
+  >();
+  /** Foreground `local_bash` tasks (`is_backgrounded: false`) awaiting either completion or promotion. */
+  private readonly pendingShellBySpawn = new Map<string, PendingForegroundShell>();
+
+  constructor(toolMeta?: ReadonlyMap<string, TrackedToolCallMeta>) {
+    this.toolMeta = toolMeta;
+  }
   /** Each background task's launching tool call. */
   private readonly toolUseOfTask = new Map<string, string>();
   /** Each tracked non-workflow spawn's background task ID (for stop requests). */
@@ -95,6 +118,7 @@ export class ClaudeBackgroundWork {
     const command = spawn.command ?? existing.command;
     const outputTail = spawn.outputTail ?? existing.outputTail;
     const entries = spawn.entries ?? existing.entries;
+    const toolUseId = spawn.toolUseId ?? existing.toolUseId;
     const merged: SpawnRecord = {
       ...existing,
       ...spawn,
@@ -103,6 +127,7 @@ export class ClaudeBackgroundWork {
       parentToolUseId: spawn.parentToolUseId ?? existing.parentToolUseId,
       status: existing.status !== 'running' ? existing.status : spawn.status,
       stretches: existing.stretches,
+      ...(toolUseId !== undefined ? { toolUseId } : {}),
       ...(model !== undefined && model !== null ? { model } : {}),
       ...(effort !== undefined && effort !== null ? { effort } : {}),
       ...(prompt !== undefined && prompt !== null ? { prompt } : {}),
@@ -121,6 +146,16 @@ export class ClaudeBackgroundWork {
       }
       if (!this.taskIdBySpawnId.has(spawnId)) {
         this.taskIdBySpawnId.set(spawnId, taskId);
+      }
+    }
+  }
+
+  /** Seeds `parentOf` from stored history (on attach or rewind). */
+  hydrateParents(entries: ReadonlyArray<LiveSdkEntry>): void {
+    for (const entry of entries) {
+      if (entry._tag !== 'toolCall') continue;
+      if (!this.parentOf.has(entry.toolUseId)) {
+        this.parentOf.set(entry.toolUseId, entry.parentToolUseId);
       }
     }
   }
@@ -187,16 +222,32 @@ export class ClaudeBackgroundWork {
         return [{ _tag: 'SpawnUpserted', spawn: updated }];
       }
       const kind = taskKind;
-      const subtitle = kind === 'subagent' ? (asString(raw['subagent_type']) ?? null) : null;
+      const parentToolUseId = this.parentOf.get(canonicalSpawnId) ?? null;
+      if (kind === 'shell') {
+        if (raw['is_backgrounded'] === false) {
+          this.pendingShellBySpawn.set(canonicalSpawnId, {
+            taskId,
+            startedAt: nowMs,
+            description: asString(raw['description']),
+          });
+          return [];
+        }
+        const spawn = this.promoteShellSpawn(canonicalSpawnId, taskId, {
+          startedAt: nowMs,
+          description: asString(raw['description']),
+        });
+        return [{ _tag: 'SpawnUpserted', spawn }];
+      }
+      const subtitle = asString(raw['subagent_type']) ?? null;
       const prompt = asString(raw['prompt']);
       const spawn: SpawnRecord = {
         id: canonicalSpawnId,
         kind,
-        title:
-          asString(raw['description']) ?? (kind === 'shell' ? 'Background shell' : 'Sub-agent'),
+        title: asString(raw['description']) ?? 'Sub-agent',
         subtitle,
         status: 'running',
-        parentToolUseId: null,
+        parentToolUseId,
+        toolUseId: canonicalSpawnId,
         stretches: beginWork(nowMs),
         canReply: false,
         canStop: true,
@@ -215,6 +266,20 @@ export class ClaudeBackgroundWork {
       const endTime = updatedClaudeTaskEnd(raw);
       if (endTime === null) this.endTimeByTask.delete(frame.task_id);
       else if (endTime !== undefined) this.endTimeByTask.set(frame.task_id, endTime);
+      const patch = isRecord(raw['patch']) ? raw['patch'] : undefined;
+      if (patch?.['is_backgrounded'] === true) {
+        const spawnId = this.toolUseOfTask.get(frame.task_id);
+        if (spawnId !== undefined && !this.spawns.has(spawnId)) {
+          const pending = this.pendingShellBySpawn.get(spawnId);
+          if (pending !== undefined) {
+            const spawn = this.promoteShellSpawn(spawnId, frame.task_id, {
+              startedAt: pending.startedAt,
+              description: asString(patch['description']) ?? pending.description,
+            });
+            return [{ _tag: 'SpawnUpserted', spawn }];
+          }
+        }
+      }
       return [];
     }
 
@@ -224,7 +289,10 @@ export class ClaudeBackgroundWork {
         (taskId === undefined ? undefined : this.toolUseOfTask.get(taskId)) ??
         asString(raw['tool_use_id']);
       const existing = toolUseId === undefined ? undefined : this.spawns.get(toolUseId);
-      if (existing === undefined) return [];
+      if (existing === undefined) {
+        if (toolUseId !== undefined) this.pendingShellBySpawn.delete(toolUseId);
+        return [];
+      }
       const endTime = taskId === undefined ? undefined : this.endTimeByTask.get(taskId);
       if (taskId !== undefined) this.endTimeByTask.delete(taskId);
       const stretches = endNotifiedClaudeTask(existing.stretches, raw, {
@@ -267,6 +335,12 @@ export class ClaudeBackgroundWork {
       if (block['type'] !== 'tool_use' || id === undefined) continue;
       this.parentOf.set(id, parentToolUseId);
       const input = isRecord(block['input']) ? block['input'] : {};
+      if (this.toolMeta === undefined && block['name'] === 'Bash') {
+        this.bashCallMeta.set(id, {
+          command: asString(input['command']) ?? null,
+          description: asString(input['description']) ?? null,
+        });
+      }
       const path = asString(input['file_path']);
       const shell = path === undefined ? undefined : this.shellByOutputPath.get(path);
       if (block['name'] === 'Read' && shell !== undefined) this.shellByRead.set(id, shell);
@@ -299,11 +373,24 @@ export class ClaudeBackgroundWork {
       if (toolUseId === undefined) continue;
       const tracked = this.spawns.get(toolUseId);
       if (tracked?.kind === 'shell') {
-        const path =
-          asString(structured?.['backgroundOutputPath']) ??
-          outputPathInText.exec(blockText(block))?.[1];
-        if (path !== undefined) this.shellByOutputPath.set(path, toolUseId);
+        this.recordShellOutputPath(toolUseId, block, structured);
         continue;
+      }
+      if (tracked === undefined) {
+        const isPendingShell = this.pendingShellBySpawn.has(toolUseId);
+        if (isPendingShell || this.isBashToolCall(toolUseId)) {
+          const bgTaskId = bashBackgroundTaskIdFromResult(blockText(block), structured);
+          if (bgTaskId !== undefined) {
+            const spawn = this.promoteShellSpawn(toolUseId, bgTaskId, { startedAt: nowMs });
+            this.recordShellOutputPath(toolUseId, block, structured);
+            events.push({ _tag: 'SpawnUpserted', spawn });
+            continue;
+          }
+          if (isPendingShell) {
+            this.pendingShellBySpawn.delete(toolUseId);
+            continue;
+          }
+        }
       }
       if (tracked?.kind === 'subagent') {
         const text = blockText(block);
@@ -381,6 +468,63 @@ export class ClaudeBackgroundWork {
       }
     }
     return false;
+  }
+
+  private isBashToolCall(toolUseId: string): boolean {
+    const shared = this.toolMeta?.get(toolUseId);
+    if (shared !== undefined) return shared.name === 'Bash';
+    return this.bashCallMeta.has(toolUseId);
+  }
+
+  private resolveBashMeta(
+    toolUseId: string,
+  ): { readonly command: string | null; readonly description: string | null } | undefined {
+    const shared = this.toolMeta?.get(toolUseId);
+    if (shared?.name === 'Bash') {
+      return {
+        command: asString(shared.rawInput['command']) ?? null,
+        description: asString(shared.rawInput['description']) ?? null,
+      };
+    }
+    return this.bashCallMeta.get(toolUseId);
+  }
+
+  private promoteShellSpawn(
+    spawnId: string,
+    taskId: string | undefined,
+    opts: { readonly startedAt: number; readonly description?: string | undefined },
+  ): SpawnRecord {
+    if (taskId !== undefined) {
+      if (!this.toolUseOfTask.has(taskId)) this.toolUseOfTask.set(taskId, spawnId);
+      this.taskIdBySpawnId.set(spawnId, taskId);
+      this.endTimeByTask.delete(taskId);
+    }
+    const pending = this.pendingShellBySpawn.get(spawnId);
+    this.pendingShellBySpawn.delete(spawnId);
+    const bashMeta = this.resolveBashMeta(spawnId);
+    const spawn = buildShellSpawn({
+      id: spawnId,
+      command: bashMeta?.command ?? null,
+      title: bashMeta?.description ?? opts.description ?? pending?.description,
+      parentToolUseId: this.parentOf.get(spawnId) ?? null,
+      toolUseId: spawnId,
+      status: 'running',
+      stretches: beginWork(pending?.startedAt ?? opts.startedAt),
+      canStop: true,
+    });
+    this.spawns.set(spawnId, spawn);
+    return spawn;
+  }
+
+  private recordShellOutputPath(
+    toolUseId: string,
+    block: UnknownRecord,
+    structured: UnknownRecord | undefined,
+  ): void {
+    const path =
+      asString(structured?.['backgroundOutputPath']) ??
+      outputPathInText.exec(blockText(block))?.[1];
+    if (path !== undefined) this.shellByOutputPath.set(path, toolUseId);
   }
 
   private finishedShell(

@@ -10,6 +10,7 @@
 import type { Deferred } from 'effect';
 
 import {
+  buildShellSpawn,
   classifyStreamingToolCall,
   classifyToolCall,
   extractToolResultDetail,
@@ -998,20 +999,17 @@ function stepSseEvent(
       const callId = asNonEmptyString(meta?.['callID']) ?? asNonEmptyString(meta?.['toolUseId']);
       const time = isRecord(info?.['time']) ? info['time'] : null;
       const startedAt = asNumber(time?.['started']) ?? nowMs;
-      const spawn: SpawnRecord = {
+      const spawn = buildShellSpawn({
         id: shellId,
-        kind: 'shell',
+        command: command || null,
         title: firstLine(command),
         subtitle: command || null,
         status: 'running',
         parentToolUseId: null,
         ...(callId !== null ? { toolUseId: callId } : {}),
         stretches: beginWork(startedAt),
-        canReply: false,
         canStop: true,
-        ...(command.length > 0 ? { command } : {}),
-        outputTail: '',
-      };
+      });
       const nextShells = new Map(state.shells);
       nextShells.set(shellId, spawn);
       const nextShellCalls = new Map(state.shellCallToId);

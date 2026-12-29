@@ -9,15 +9,28 @@ import { assistant, toolResult, toolUse } from './frames-testing.js';
 
 const frame = (value: Readonly<Record<string, unknown>>) => value as unknown as SDKMessage;
 
-const taskStarted = (taskId: string, toolUseId: string, taskType: string) =>
+const taskStarted = (
+  taskId: string,
+  toolUseId: string,
+  taskType: string,
+  extra: { readonly isBackgrounded?: boolean; readonly description?: string } = {},
+) =>
   frame({
     type: 'system',
     subtype: 'task_started',
     task_id: taskId,
     tool_use_id: toolUseId,
     task_type: taskType,
-    description: 'Task',
-    is_backgrounded: true,
+    description: extra.description ?? 'Task',
+    is_backgrounded: extra.isBackgrounded ?? true,
+  });
+
+const taskUpdated = (taskId: string, patch: Readonly<Record<string, unknown>>) =>
+  frame({
+    type: 'system',
+    subtype: 'task_updated',
+    task_id: taskId,
+    patch,
   });
 
 const liveTasks = (...taskIds: ReadonlyArray<string>) =>
@@ -245,6 +258,181 @@ describe('Claude background shells', () => {
     assert.equal(done.length, 1);
     assert.equal(done[0]?._tag, 'SpawnUpserted');
     assert.equal(h.spawns.get('toolu_sub_1')?.status, 'completed');
+  });
+
+  test('foreground Bash with is_backgrounded: false finishes without creating a spawn', () => {
+    const h = harness();
+    h.frame(
+      assistant([
+        toolUse('fg_bash', 'Bash', {
+          command: 'pnpm test',
+          description: 'Run tests',
+        }),
+      ]),
+    );
+    assert.deepEqual(
+      h.frame(taskStarted('fg_task', 'fg_bash', 'local_bash', { isBackgrounded: false })),
+      [],
+    );
+    assert.equal(h.spawns.size, 0);
+
+    assert.deepEqual(h.frame(userResult([toolResult('fg_bash', 'ok\n')])), []);
+    assert.deepEqual(h.frame(notification('fg_task', { status: 'completed', outputFile: '' })), []);
+    assert.equal(h.spawns.size, 0);
+  });
+
+  test('foreground Bash promoted via task_updated is_backgrounded: true preserves startedAt, command, subtitle, toolUseId, and parentToolUseId', () => {
+    const work = new ClaudeBackgroundWork();
+    const spawns = new Map<string, SpawnRecord>();
+    const send = (value: SDKMessage, at: number) => {
+      const events = work.onFrame(value, () => 'all tests passed\n[exited with code 0]\n', at);
+      for (const ev of events) {
+        if (ev._tag === 'SpawnUpserted') spawns.set(ev.spawn.id, ev.spawn);
+      }
+      return events;
+    };
+
+    send(
+      assistant(
+        [
+          toolUse('shell_promoted', 'Bash', {
+            command: 'pnpm test --watch',
+            description: 'Run tests',
+          }),
+        ],
+        { parent: 'agent_parent' },
+      ),
+      900,
+    );
+    assert.deepEqual(
+      send(
+        taskStarted('bsl_promoted', 'shell_promoted', 'local_bash', { isBackgrounded: false }),
+        1_000,
+      ),
+      [],
+    );
+    assert.equal(spawns.size, 0);
+
+    const promoted = send(taskUpdated('bsl_promoted', { is_backgrounded: true }), 3_500);
+    assert.equal(promoted.length, 1);
+    const running = spawns.get('shell_promoted');
+    assert.ok(running);
+    assert.equal(running.kind, 'shell');
+    assert.equal(running.status, 'running');
+    assert.equal(running.command, 'pnpm test --watch');
+    assert.equal(running.subtitle, 'pnpm test --watch');
+    assert.equal(running.title, 'Run tests');
+    assert.equal(running.toolUseId, 'shell_promoted');
+    assert.equal(running.parentToolUseId, 'agent_parent');
+    assert.equal(running.outputTail, '');
+    assert.deepEqual(running.stretches, [{ state: 'running', startedAt: 1_000 }]);
+
+    send(
+      userResult(
+        [
+          toolResult(
+            'shell_promoted',
+            `Command was manually backgrounded by user with ID: bsl_promoted. Output is being written to: ${outputPath}.`,
+          ),
+        ],
+        {
+          stdout: '',
+          stderr: '',
+          backgroundTaskId: 'bsl_promoted',
+          backgroundOutputPath: outputPath,
+        },
+      ),
+      3_600,
+    );
+    send(
+      notification('bsl_promoted', {
+        outputFile: outputPath,
+        summary: 'Background command "Run tests" completed (exit code 0)',
+      }),
+      9_000,
+    );
+
+    const finished = spawns.get('shell_promoted');
+    assert.equal(finished?.status, 'completed');
+    assert.equal(finished?.command, 'pnpm test --watch');
+    assert.deepEqual(finished?.stretches, [{ state: 'ended', startedAt: 1_000, endedAt: 9_000 }]);
+    assert.match(finished?.outputTail ?? '', /all tests passed/);
+  });
+
+  test('foreground Bash promoted via tool_result backgroundTaskId creates spawn with original startedAt and outputPath', () => {
+    const work = new ClaudeBackgroundWork();
+    const spawns = new Map<string, SpawnRecord>();
+    const send = (value: SDKMessage, at: number) => {
+      const events = work.onFrame(value, () => 'done\n', at);
+      for (const ev of events) {
+        if (ev._tag === 'SpawnUpserted') spawns.set(ev.spawn.id, ev.spawn);
+      }
+      return events;
+    };
+
+    send(assistant([toolUse('shell_res', 'Bash', { command: 'pnpm build' })]), 500);
+    send(taskStarted('bsl_res', 'shell_res', 'local_bash', { isBackgrounded: false }), 1_000);
+    const events = send(
+      userResult(
+        [
+          toolResult(
+            'shell_res',
+            `Command did not complete within its 120s timeout and was moved to the background (ID: bsl_res). Output is being written to: ${outputPath}.`,
+          ),
+        ],
+        { backgroundTaskId: 'bsl_res', backgroundOutputPath: outputPath },
+      ),
+      4_000,
+    );
+    assert.equal(events.length, 1);
+    const running = spawns.get('shell_res');
+    assert.equal(running?.command, 'pnpm build');
+    assert.equal(running?.toolUseId, 'shell_res');
+    assert.deepEqual(running?.stretches, [{ state: 'running', startedAt: 1_000 }]);
+
+    send(assistant([toolUse('read_res', 'Read', { file_path: outputPath })]), 5_000);
+    send(userResult([toolResult('read_res', '1\tbuilding...\n')]), 5_100);
+    assert.equal(spawns.get('shell_res')?.outputTail, 'building...\n');
+  });
+
+  test('shared toolMeta and hydrateParents supply command, title, and parentToolUseId if promoted after attach', () => {
+    const toolMeta = new Map([
+      [
+        'shell_pre_attach',
+        {
+          name: 'Bash',
+          category: 'cmd' as const,
+          rawInput: { command: 'pnpm dev', description: 'Dev server' },
+        },
+      ],
+    ]);
+    const work = new ClaudeBackgroundWork(toolMeta);
+    work.hydrateParents([
+      {
+        _tag: 'toolCall',
+        parentToolUseId: 'agent_parent',
+        toolUseId: 'shell_pre_attach',
+        name: 'Bash',
+        input: JSON.stringify({ command: 'pnpm dev', description: 'Dev server' }),
+        truncated: false,
+        category: 'cmd',
+        summary: 'pnpm dev',
+      },
+    ]);
+
+    const started = work.onFrame(
+      taskStarted('bsl_post_attach', 'shell_pre_attach', 'local_bash'),
+      () => null,
+      2_000,
+    );
+    assert.equal(started.length, 1);
+    const spawn = started[0]?._tag === 'SpawnUpserted' ? started[0].spawn : undefined;
+    assert.equal(spawn?.kind, 'shell');
+    assert.equal(spawn?.command, 'pnpm dev');
+    assert.equal(spawn?.subtitle, 'pnpm dev');
+    assert.equal(spawn?.title, 'Dev server');
+    assert.equal(spawn?.toolUseId, 'shell_pre_attach');
+    assert.equal(spawn?.parentToolUseId, 'agent_parent');
   });
 });
 

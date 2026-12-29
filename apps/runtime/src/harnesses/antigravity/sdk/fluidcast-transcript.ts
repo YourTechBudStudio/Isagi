@@ -8,6 +8,7 @@
  */
 import {
   beginWork,
+  buildShellSpawn,
   classifyToolCall,
   cutOffWork,
   endWork,
@@ -757,20 +758,18 @@ export const backgroundCallSpawn = (
     typeof rawInput.toolSummary === 'string' && rawInput.toolSummary.trim() !== ''
       ? rawInput.toolSummary.trim()
       : (rawCommand ?? fallbackLabel);
-  return {
+  return buildShellSpawn({
     id: call.toolCallId,
-    kind: 'shell',
+    command: rawCommand,
     title,
     subtitle: rawCommand ?? fallbackLabel,
     status,
     parentToolUseId: null,
     toolUseId: call.toolCallId,
     stretches,
-    canReply: false,
     canStop: false,
     outputTail: outputTail ?? toolOutputText(call),
-    ...(rawCommand !== null ? { command: rawCommand } : {}),
-  };
+  });
 };
 
 /** Builds the settled spawn record for a finished or interrupted main-agent call. */

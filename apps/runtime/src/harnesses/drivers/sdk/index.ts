@@ -1,4 +1,5 @@
 export {
+  buildShellSpawn,
   classifyStreamingToolCall,
   classifyToolCall,
   classifyToolCategory,
@@ -6,6 +7,7 @@ export {
   isSpawnToolName,
   parsePartialToolInput,
   summarizeToolCall,
+  type BuildShellSpawnInput,
   type ClassifiedToolCall,
   type ClassifyToolCallInput,
   type ExtractToolResultDetailInput,

@@ -13,7 +13,49 @@ import type {
   ToolCategory,
   ToolResultDetail,
 } from './contract.js';
-import { beginWork } from './job-stretches.js';
+import { beginWork, type JobStretches } from './job-stretches.js';
+
+export interface BuildShellSpawnInput {
+  readonly id: string;
+  readonly command: string | null;
+  readonly title?: string | null | undefined;
+  readonly subtitle?: string | null | undefined;
+  readonly parentToolUseId: string | null;
+  readonly toolUseId?: string | undefined;
+  readonly status: SpawnRecord['status'];
+  readonly stretches: JobStretches;
+  readonly canStop: boolean;
+  readonly outputTail?: string | undefined;
+}
+
+/**
+ * Builds a canonical `kind: 'shell'` `SpawnRecord` so every driver and promotion path populates
+ * `command`, `subtitle`, `title`, and `outputTail` consistently.
+ */
+export function buildShellSpawn(input: BuildShellSpawnInput): SpawnRecord {
+  const command = input.command !== null && input.command.trim().length > 0 ? input.command : null;
+  const title =
+    (input.title !== undefined && input.title !== null && input.title.trim().length > 0
+      ? input.title
+      : null) ??
+    command?.split('\n', 1)[0] ??
+    'Background shell';
+  const subtitle = input.subtitle !== undefined ? input.subtitle : command;
+  return {
+    id: input.id,
+    kind: 'shell',
+    title,
+    subtitle,
+    status: input.status,
+    parentToolUseId: input.parentToolUseId,
+    ...(input.toolUseId !== undefined ? { toolUseId: input.toolUseId } : {}),
+    stretches: input.stretches,
+    canReply: false,
+    canStop: input.canStop,
+    outputTail: input.outputTail ?? '',
+    ...(command !== null ? { command } : {}),
+  };
+}
 
 export interface SubagentSpawnMeta {
   readonly title?: string | null | undefined;
@@ -456,19 +498,15 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     return {
       category: 'cmd',
       summary: summarizeToolCall(call.name, 'cmd', input),
-      spawn: {
+      spawn: buildShellSpawn({
         id: call.toolUseId,
-        kind: 'shell',
-        title: stringField(input, 'description') ?? cmd?.split('\n', 1)[0] ?? 'Background shell',
-        subtitle: cmd,
-        status: 'running',
+        command: cmd,
+        title: stringField(input, 'description'),
         parentToolUseId: call.parentToolUseId,
+        status: 'running',
         stretches: beginWork(call.startedAt),
-        canReply: false,
         canStop: true,
-        outputTail: '',
-        ...(cmd !== null ? { command: cmd } : {}),
-      },
+      }),
     };
   }
 
@@ -477,19 +515,15 @@ export function classifyToolCall(call: ClassifyToolCallInput): ClassifiedToolCal
     return {
       category: 'cmd',
       summary: summarizeToolCall(call.name, 'cmd', input),
-      spawn: {
+      spawn: buildShellSpawn({
         id: call.toolUseId,
-        kind: 'shell',
-        title: stringField(input, 'toolSummary') ?? cmd?.split('\n', 1)[0] ?? 'Background shell',
-        subtitle: cmd,
-        status: 'running',
+        command: cmd,
+        title: stringField(input, 'toolSummary'),
         parentToolUseId: call.parentToolUseId,
+        status: 'running',
         stretches: beginWork(call.startedAt),
-        canReply: false,
         canStop: false,
-        outputTail: '',
-        ...(cmd !== null ? { command: cmd } : {}),
-      },
+      }),
     };
   }
 
