@@ -3,78 +3,78 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
-import { PaneActionCluster } from '../components/PaneActionCluster.js';
-import { chatScreenCopy, composerCopy, swarmWorkingCopy } from '../copy/index.js';
-import { replacementBlock } from '../lib/chat/activity.js';
-import { dismissedChecklistKeyAtom } from '../lib/chat/checklist-dismiss.js';
+import { PaneActionCluster } from '../../components/PaneActionCluster.js';
+import { chatScreenCopy, composerCopy, swarmWorkingCopy } from '../../copy/index.js';
+import { replacementBlock } from '../../lib/chat/activity.js';
+import { dismissedChecklistKeyAtom } from '../../lib/chat/checklist-dismiss.js';
 import {
   paneScreenAttention,
   paneScreenFor,
   type GuiPaneScreenKind,
-} from '../lib/chat/lifecycle.js';
-import type { ChatState } from '../lib/chat/reducer.js';
+} from '../../lib/chat/lifecycle.js';
+import type { ChatState } from '../../lib/chat/reducer.js';
 import {
   composerStatus,
   dockedChecklist,
   isChatEmpty,
   transcriptItems,
-} from '../lib/chat/transcript.js';
-import { useChatVerbosity } from '../lib/client-settings/queries.js';
+} from '../../lib/chat/transcript.js';
+import { useChatVerbosity } from '../../lib/client-settings/queries.js';
 import {
   interactionOrigin,
   setPaneInteraction,
   useInteractionSwitchPending,
-} from '../lib/fluidcast/commits.js';
-import { harnessLabel } from '../lib/harness-labels.js';
-import { useAppRun } from '../lib/state/registry.js';
-import { usePaneFocusTarget } from '../lib/workspace/activation.js';
-import { attentionForPane, attentionSourcesAtom } from '../lib/workspace/attention.js';
-import { formatRuntimeError } from '../lib/workspace/runtime-data.js';
-import { paneToolIconId } from '../lib/workspace/surface-presentation.js';
-import type { AttentionState } from '../lib/workspace/types.js';
-import { useAgentPaneLeadingActions } from '../routes/workspace/agentPaneActions.js';
-import { PaneFrame } from '../routes/workspace/PaneFrame.js';
-import { usePaneChromeActions } from '../routes/workspace/usePaneChromeActions.js';
-import { usePaneMenu } from '../routes/workspace/usePaneMenu.js';
-import { ChatEmptyStage } from './gui/ChatEmptyStage.js';
-import { effortScale } from './gui/composer-logic.js';
-import { ComposerControls, type FooterPopover } from './gui/ComposerControls.js';
-import { GlowingDeck } from './gui/GlowingDeck.js';
-import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
-import { GuiPeek } from './gui/GuiPeek.js';
-import { InteractionShelf } from './gui/InteractionShelf.js';
+} from '../../lib/fluidcast/commits.js';
+import { harnessLabel } from '../../lib/harness-labels.js';
+import { useAppRun } from '../../lib/state/registry.js';
+import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
+import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
+import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
+import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
+import type { AttentionState } from '../../lib/workspace/types.js';
+import { useAgentPaneLeadingActions } from '../chrome/agentPaneActions.js';
+import { PaneFrame } from '../chrome/PaneFrame.js';
+import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
+import { usePaneMenu } from '../chrome/usePaneMenu.js';
+import { ChatEmptyStage } from './ChatEmptyStage.js';
+import { effortScale } from './composer-logic.js';
+import { ComposerControls, type FooterPopover } from './ComposerControls.js';
+import { GlowingDeck } from './GlowingDeck.js';
+import { GuiPaneScreen } from './GuiPaneScreen.js';
+import { GuiPeek } from './GuiPeek.js';
+import { InteractionShelf } from './InteractionShelf.js';
 import {
   initialSweepTracker,
   nextSweep,
   toolStarts,
   type SweepSample,
   type SweepTracker,
-} from './gui/live-sweep.js';
-import { LiveStatusBar } from './gui/LiveStatusBar.js';
-import { MarkdownLinkMenu, type MarkdownLinkMenuHandle } from './gui/MarkdownLinkMenu.js';
-import { OverviewPopover } from './gui/OverviewPopover.js';
-import { clampInlineSidebarWidth, guiPaneLayout } from './gui/pane-layout.js';
-import { PlanReader } from './gui/PlanReader.js';
-import { PlanStrip } from './gui/PlanStrip.js';
-import { QueueStrip } from './gui/QueueStrip.js';
-import { ResumeSessionPopover } from './gui/ResumeSessionPopover.js';
-import { RewindStrip } from './gui/RewindStrip.js';
-import { RightSidebar } from './gui/RightSidebar.js';
-import { buildModeOption, focusPaneKeyboardHome } from './gui/shelf-model.js';
-import { useSidebarResize } from './gui/sidebar-resize.js';
-import { SpawnRow } from './gui/SpawnRow.js';
-import { SwarmRow } from './gui/SwarmRow.js';
-import { TodoStrip } from './gui/TodoStrip.js';
-import { TranscriptStream, type TranscriptArtifacts } from './gui/TranscriptStream.js';
-import { useEffortCycling } from './gui/useEffortCycling.js';
-import { useEmptyStageMotion } from './gui/useEmptyStageMotion.js';
-import { activeArtifactKey, activeSpawnId, useGuiActivity } from './gui/useGuiActivity.js';
-import { useGuiArtifacts } from './gui/useGuiArtifacts.js';
-import { useGuiRewind } from './gui/useGuiRewind.js';
-import { useGuiSession } from './gui/useGuiSession.js';
-import { useInteractionAnswer } from './gui/useInteractionAnswer.js';
-import { usePeek } from './gui/usePeek.js';
-import { useStickToBottom } from './gui/useStickToBottom.js';
+} from './live-sweep.js';
+import { LiveStatusBar } from './LiveStatusBar.js';
+import { MarkdownLinkMenu, type MarkdownLinkMenuHandle } from './MarkdownLinkMenu.js';
+import { OverviewPopover } from './OverviewPopover.js';
+import { clampInlineSidebarWidth, guiPaneLayout } from './pane-layout.js';
+import { PlanReader } from './PlanReader.js';
+import { PlanStrip } from './PlanStrip.js';
+import { QueueStrip } from './QueueStrip.js';
+import { ResumeSessionPopover } from './ResumeSessionPopover.js';
+import { RewindStrip } from './RewindStrip.js';
+import { RightSidebar } from './RightSidebar.js';
+import { buildModeOption, focusPaneKeyboardHome } from './shelf-model.js';
+import { useSidebarResize } from './sidebar-resize.js';
+import { SpawnRow } from './SpawnRow.js';
+import { SwarmRow } from './SwarmRow.js';
+import { TodoStrip } from './TodoStrip.js';
+import { TranscriptStream, type TranscriptArtifacts } from './TranscriptStream.js';
+import { useEffortCycling } from './useEffortCycling.js';
+import { useEmptyStageMotion } from './useEmptyStageMotion.js';
+import { activeArtifactKey, activeSpawnId, useGuiActivity } from './useGuiActivity.js';
+import { useGuiArtifacts } from './useGuiArtifacts.js';
+import { useGuiRewind } from './useGuiRewind.js';
+import { useGuiSession } from './useGuiSession.js';
+import { useInteractionAnswer } from './useInteractionAnswer.js';
+import { usePeek } from './usePeek.js';
+import { useStickToBottom } from './useStickToBottom.js';
 
 export type GuiAgentSession = AgentSessionMetadata & {
   readonly interaction: Extract<AgentSessionMetadata['interaction'], { readonly mode: 'gui' }>;

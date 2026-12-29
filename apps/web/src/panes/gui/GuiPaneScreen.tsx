@@ -15,7 +15,7 @@ import { chatScreenCopy } from '../../copy/index.js';
 import { isDraftEmpty, type ChatDraft } from '../../lib/chat/draft-store.js';
 import type { GuiPaneScreenKind } from '../../lib/chat/lifecycle.js';
 import type { OutboxItem } from '../../lib/chat/outbox.js';
-import { PanePrompt, type PanePromptAction } from '../../routes/workspace/PanePrompt.js';
+import { PanePrompt, type PanePromptAction } from '../chrome/PanePrompt.js';
 import { keptPreview } from './composer-logic.js';
 
 /**

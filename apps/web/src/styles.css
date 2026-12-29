@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 /* The Chat UI's component classes; its tokens and keyframes follow below. */
-@import './controllers/gui/gui.css';
+@import './panes/gui/gui.css';
 /* The startup stage and the onboarding steps; plain classes over the tokens below. */
 @import './routes/startup/onboarding.css';
 
@@ -457,7 +457,7 @@ body::after {
    The glow tokens the composer deck and tool sweep share with Fluidcast's
    worker: --fc-activity follows the pane's attention (working violet,
    waiting cyan), registered so it transitions as a colour. Component classes
-   are in controllers/gui/gui.css. */
+   are in panes/gui/gui.css. */
 @property --fc-activity {
   syntax: '<color>';
   inherits: true;
@@ -467,7 +467,7 @@ body::after {
   --fc-activity: transparent;
   --fc-glow-tint: 55%;
   --fc-glow-core: 70%;
-  /* The transcript's reading column and the deck share one measure and horizontal gutter (mirrored by `overviewFitWidth` in controllers/gui/pane-layout.ts). */
+  /* The transcript's reading column and the deck share one measure and horizontal gutter (mirrored by `overviewFitWidth` in panes/gui/pane-layout.ts). */
   --chat-measure: 960px;
   --chat-gutter: 20px;
 }

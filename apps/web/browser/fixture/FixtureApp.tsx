@@ -8,8 +8,8 @@ import { queryRetryAtom } from '../../src/lib/state/policy.js';
 import { ToastProvider } from '../../src/lib/toast/index.js';
 import { useTerminalAttachmentResource } from '../../src/lib/workspace/terminal-presentation/context.js';
 import { TerminalPresentationProvider } from '../../src/lib/workspace/terminal-presentation/TerminalPresentationProvider.js';
-import { sendAgentComposerNewline } from '../../src/routes/workspace/agentComposerKeys.js';
-import { PaneTerminal } from '../../src/routes/workspace/PaneTerminal.js';
+import { sendAgentComposerNewline } from '../../src/panes/terminal/agentComposerKeys.js';
+import { PaneTerminal } from '../../src/panes/terminal/PaneTerminal.js';
 import type { AnsiRecipe } from './ansi.js';
 import {
   createInstrumentedEnvironment,

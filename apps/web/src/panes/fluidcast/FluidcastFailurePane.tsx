@@ -24,10 +24,10 @@ import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
-import { PaneFrame } from './PaneFrame.js';
-import { PanePrompt } from './PanePrompt.js';
-import { usePaneChromeActions } from './usePaneChromeActions.js';
-import { usePaneMenu } from './usePaneMenu.js';
+import { PaneFrame } from '../chrome/PaneFrame.js';
+import { PanePrompt } from '../chrome/PanePrompt.js';
+import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
+import { usePaneMenu } from '../chrome/usePaneMenu.js';
 
 export type FluidcastFailedAgentSession = AgentSessionMetadata & {
   readonly interaction: {

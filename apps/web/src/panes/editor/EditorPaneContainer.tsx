@@ -19,8 +19,8 @@ import { useRegistry } from '../../lib/state/registry.js';
 import { queryError } from '../../lib/state/result.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import { terminalFactsAtom } from '../../lib/workspace/terminal-presentation/facts.js';
+import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
 import { EditorPane, type EditorDiagnosticsState } from './EditorPane.js';
-import { usePaneChromeActions } from './usePaneChromeActions.js';
 
 /**
  * The editor pane's plumbing: the projection in, the runtime operations out.

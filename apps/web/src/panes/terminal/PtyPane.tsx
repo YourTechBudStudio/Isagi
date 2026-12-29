@@ -21,13 +21,13 @@ import {
 import { ptyPaneSession, type PaneView } from '../../lib/workspace/pane-session/view.js';
 import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
 import type { TerminalPresentationController } from '../../lib/workspace/terminal-presentation/controller.js';
-import { useAgentPaneLeadingActions } from './agentPaneActions.js';
+import { useAgentPaneLeadingActions } from '../chrome/agentPaneActions.js';
+import { PaneFrame } from '../chrome/PaneFrame.js';
+import { PanePrompt } from '../chrome/PanePrompt.js';
+import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
+import { usePaneMenu } from '../chrome/usePaneMenu.js';
 import { BlockedPanePrompt } from './BlockedPanePrompt.js';
-import { PaneFrame } from './PaneFrame.js';
-import { PanePrompt } from './PanePrompt.js';
 import { PaneTerminal } from './PaneTerminal.js';
-import { usePaneChromeActions } from './usePaneChromeActions.js';
-import { usePaneMenu } from './usePaneMenu.js';
 import { usePaneSession } from './usePaneSession.js';
 
 export function PtyPane({
