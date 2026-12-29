@@ -8,33 +8,30 @@ import type {
   SurfacePane,
 } from '@isagi/shared/contracts';
 
-import { PaneActionCluster } from '../components/PaneActionCluster.js';
-import { chatScreenCopy } from '../copy/index.js';
-import { chatDraftAtom } from '../lib/chat/draft-store.js';
-import { fluidcastFailedScreen } from '../lib/chat/lifecycle.js';
-import { chatOutboxAtom } from '../lib/chat/outbox.js';
-import { useChatVerbosity } from '../lib/client-settings/queries.js';
+import { PaneActionCluster } from '../../components/PaneActionCluster.js';
+import { chatScreenCopy } from '../../copy/index.js';
+import { chatDraftAtom } from '../../lib/chat/draft-store.js';
+import { fluidcastFailedScreen } from '../../lib/chat/lifecycle.js';
+import { chatOutboxAtom } from '../../lib/chat/outbox.js';
+import { useChatVerbosity } from '../../lib/client-settings/queries.js';
 import {
   interactionOrigin,
   isHandoffFailure,
   setPaneInteraction,
   useInteractionSwitchPending,
-} from '../lib/fluidcast/commits.js';
-import { failureDetail } from '../lib/fluidcast/failure-detail.js';
-import { harnessLabel } from '../lib/harness-labels.js';
-import { useAppRun } from '../lib/state/registry.js';
-import { usePaneFocusTarget } from '../lib/workspace/activation.js';
-import { formatRuntimeError } from '../lib/workspace/runtime-data.js';
-import { paneToolIconId } from '../lib/workspace/surface-presentation.js';
-import {
-  FluidcastFailurePane,
-  type FluidcastFailedAgentSession,
-} from '../routes/workspace/FluidcastFailurePane.js';
-import { FluidcastPane, type FluidcastAgentSession } from '../routes/workspace/FluidcastPane.js';
-import { PaneFrame } from '../routes/workspace/PaneFrame.js';
-import { usePaneChromeActions } from '../routes/workspace/usePaneChromeActions.js';
-import { usePaneMenu } from '../routes/workspace/usePaneMenu.js';
-import { GuiPaneScreen } from './gui/GuiPaneScreen.js';
+} from '../../lib/fluidcast/commits.js';
+import { failureDetail } from '../../lib/fluidcast/failure-detail.js';
+import { harnessLabel } from '../../lib/harness-labels.js';
+import { useAppRun } from '../../lib/state/registry.js';
+import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
+import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
+import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
+import { PaneFrame } from '../chrome/PaneFrame.js';
+import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
+import { usePaneMenu } from '../chrome/usePaneMenu.js';
+import { GuiPaneScreen } from '../gui/GuiPaneScreen.js';
+import { FluidcastFailurePane, type FluidcastFailedAgentSession } from './FluidcastFailurePane.js';
+import { FluidcastPane, type FluidcastAgentSession } from './FluidcastPane.js';
 
 type FailedSession = AgentSessionMetadata & {
   readonly interaction: Extract<

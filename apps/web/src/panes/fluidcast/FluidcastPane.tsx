@@ -15,10 +15,10 @@ import { reassertActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import { liveSessionStatusLabel, NO_EXIT } from '../../lib/workspace/pane-session/presentation.js';
 import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
-import { useAgentPaneLeadingActions } from './agentPaneActions.js';
-import { PaneFrame } from './PaneFrame.js';
-import { usePaneChromeActions } from './usePaneChromeActions.js';
-import { usePaneMenu } from './usePaneMenu.js';
+import { useAgentPaneLeadingActions } from '../chrome/agentPaneActions.js';
+import { PaneFrame } from '../chrome/PaneFrame.js';
+import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
+import { usePaneMenu } from '../chrome/usePaneMenu.js';
 
 export type FluidcastAgentSession = AgentSessionMetadata & {
   readonly interaction: { readonly mode: 'fluidcast'; readonly fluidcastSessionId: string };
