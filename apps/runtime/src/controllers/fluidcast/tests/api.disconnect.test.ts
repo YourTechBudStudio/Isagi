@@ -15,6 +15,7 @@ import {
   fluidcastConfig,
   hangingHttpClient,
   serveFakeSession,
+  testProviders,
 } from './support.js';
 
 // A real Harness session, so the command's own state sequence is what is under test.
@@ -26,7 +27,10 @@ test('a client that disconnects mid-command does not leave the command half appl
     fakes: [],
     builder: (input) =>
       Effect.gen(function* () {
-        const models = yield* buildFluidcastModels(config).pipe(Effect.provide(http.layer));
+        const models = yield* buildFluidcastModels(config).pipe(
+          Effect.provide(testProviders({ http: http.layer })),
+          Effect.orDie,
+        );
         return yield* buildFluidcastSession(input, { config, models });
       }),
   });

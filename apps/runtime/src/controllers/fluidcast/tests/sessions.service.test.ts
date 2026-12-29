@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Context, Effect, Exit, Fiber, Layer, Redacted, Scope } from 'effect';
+import { Context, Effect, Exit, Fiber, Layer, Scope } from 'effect';
 
 import { makeLogCapture } from '../../../../test/test-support.js';
 import { HarnessLaunchers } from '../../../harnesses/index.js';
@@ -12,16 +12,13 @@ import { defaultRuntimeConfig } from '../../../runtime-config/testing.js';
 import { ControllerRegistry, makeControllerRegistry } from '../../registry/index.js';
 import { FluidcastSessionNotFound, FluidcastStartFailed, FluidcastUnavailable } from '../errors.js';
 import type { FluidcastSessionId } from '../ids.js';
-import {
-  FluidcastSessions,
-  makeFluidcastSessions,
-  type FluidcastSessionBuilder,
-} from '../sessions.service.js';
+import { FluidcastSessions, makeFluidcastSessions } from '../sessions.service.js';
 import {
   fakeBuiltSession,
   fakeLaunchEnvironment,
   fakeSessionsLayer,
   fluidcastConfig,
+  testProviders,
 } from './support.js';
 
 const attachInput = {
@@ -195,44 +192,56 @@ test('a disabled or invalid section refuses to start', async () => {
   );
 });
 
-test('env keys resolve against the launch environment before any session builds', async () => {
-  const sentinel = 'sk-isagi-SENTINEL-env-4b1d';
-  const config = fluidcastConfig({ apiKey: Redacted.make('env.FLUIDCAST_LM_KEY') });
-  const speech = { ...config.speech, apiKey: Redacted.make('literal-speech-key') };
-  const keys: Array<{ languageModel?: string; speech: string }> = [];
-  const builder: FluidcastSessionBuilder = (_input, dependencies) =>
-    Effect.gen(function* () {
-      const key = dependencies.config.languageModel.apiKey;
-      keys.push({
-        ...(key === undefined ? {} : { languageModel: Redacted.value(key) }),
-        speech: Redacted.value(dependencies.config.speech.apiKey),
-      });
-      return yield* Effect.die('built enough');
-    });
+test('a section in the former format is logged as a format change, with its paths', async () => {
+  const issuePaths = ['fluidcast.languageModel.apiKey', 'fluidcast.preset.voice'];
+  await withSessions(
+    { fakes: [], state: { status: 'invalid', issuePaths, formerFormat: true } },
+    ({ sessions, logs }) =>
+      Effect.sync(() => {
+        assert.equal(sessions.availability, 'invalid');
+        const warning = logs.find((line) => line.message.includes('fluidcast config invalid'));
+        assert.match(warning?.message ?? '', /modelProviders/);
+        assert.equal(warning?.annotations.issuePaths, issuePaths.join(', '));
+      }),
+  );
+});
+
+test('provider keys resolve against the launch environment before any session builds', async () => {
   await withSessions(
     {
-      fakes: [],
-      builder,
-      state: { status: 'ready', config: { ...config, speech } },
-      environment: { FLUIDCAST_LM_KEY: sentinel },
+      fakes: [fakeBuiltSession()],
+      modelProviders: { hosted: { type: 'openai', apiKey: 'env.FLUIDCAST_LM_KEY' } },
+      state: {
+        status: 'ready',
+        config: fluidcastConfig({ languageModel: { provider: 'hosted', model: 'gpt-test' } }),
+      },
+      environment: { FLUIDCAST_LM_KEY: 'sk-test' },
     },
     ({ sessions }) =>
       Effect.gen(function* () {
         assert.equal(sessions.availability, 'ready');
-        yield* Effect.exit(sessions.attach(attachInput));
+        yield* sessions.attach(attachInput);
       }),
   );
-  assert.deepEqual(keys, [{ languageModel: sentinel, speech: 'literal-speech-key' }]);
 });
 
-test('an unset env key variable makes the section invalid and is logged by name only', async () => {
-  const config = fluidcastConfig();
-  const speech = { ...config.speech, apiKey: Redacted.make('env.FLUIDCAST_SPEECH_KEY') };
+test('a model that cannot be built makes voice mode invalid and is logged by path and name only', async () => {
+  const sentinel = 'sk-isagi-SENTINEL-env-4b1d';
   await withSessions(
     {
       fakes: [fakeBuiltSession()],
-      state: { status: 'ready', config: { ...config, speech } },
-      environment: { FLUIDCAST_SPEECH_KEY: '' },
+      modelProviders: {
+        hosted: { type: 'openai', apiKey: 'env.FLUIDCAST_LM_KEY' },
+        claude: { type: 'anthropic', apiKey: sentinel },
+      },
+      state: {
+        status: 'ready',
+        config: fluidcastConfig({
+          languageModel: { provider: 'hosted', model: 'gpt-test' },
+          summaryModel: { provider: 'claude', model: 'claude-test', options: { speed: 2 } },
+        }),
+      },
+      environment: { FLUIDCAST_LM_KEY: '' },
     },
     ({ sessions, fixture, logs }) =>
       Effect.gen(function* () {
@@ -241,9 +250,16 @@ test('an unset env key variable makes the section invalid and is logged by name 
         assert.ok(error instanceof FluidcastUnavailable);
         assert.equal(error.reason, 'invalid_config');
         assert.equal(fixture.built.length, 0);
-        const warning = logs.find((line) => line.message.includes('fluidcast key variables unset'));
-        assert.ok(warning);
-        assert.match(JSON.stringify(warning), /fluidcast\.speech\.apiKey: FLUIDCAST_SPEECH_KEY/);
+        const warnings = logs.filter((line) => line.message === 'fluidcast model unavailable');
+        assert.deepEqual(
+          warnings.map(({ annotations }) => [annotations.role, annotations.issuePaths]),
+          [
+            ['languageModel', 'modelProviders.hosted.apiKey'],
+            ['summaryModel', 'fluidcast.summaryModel.options.speed'],
+          ],
+        );
+        assert.equal(warnings[0]?.annotations.variable, 'FLUIDCAST_LM_KEY');
+        assert.doesNotMatch(JSON.stringify(logs), new RegExp(sentinel));
       }),
   );
 });
@@ -422,6 +438,7 @@ test('graceful shutdown closes Fluidcast voice scopes before ControllerRegistry 
         updateClientSettings: () => Effect.die('unused'),
       }),
       events.layer,
+      testProviders(),
     ]),
     Layer.provideMerge(registryLayer),
   );

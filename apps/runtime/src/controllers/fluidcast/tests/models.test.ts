@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Effect, Redacted, Stream } from 'effect';
+import { Effect, Stream } from 'effect';
 import type { LanguageModel } from 'effect/ai';
 
 import type { FluidcastConfig } from '../../../runtime-config/index.js';
 import { buildFluidcastModels, type FluidcastModels } from '../models.js';
-import { fluidcastConfig, recordingHttpClient } from './support.js';
+import { fluidcastConfig, recordingHttpClient, testProviders } from './support.js';
 
 const schema = { type: 'object', properties: { say: { type: 'string' } } } as const;
 
@@ -25,7 +25,7 @@ async function generateEach(
         }
         return built;
       }),
-    ).pipe(Effect.provide(http.layer)),
+    ).pipe(Effect.provide(testProviders({ http: http.layer }))),
   );
   return { models, bodies: http.bodies };
 }
@@ -47,17 +47,11 @@ test('an unstructured voice is the base model itself', async () => {
   assert.equal(models.voice(schema), models.base);
 });
 
-test('a summary model is its own plain connection beside a structured voice', async () => {
-  const config: FluidcastConfig = {
-    ...fluidcastConfig({ structuredOutput: true }),
-    summaryModel: {
-      provider: 'openai-compatible',
-      model: 'summary-model',
-      baseUrl: 'http://127.0.0.1:9/v1',
-      apiKey: Redacted.make('sk-summary'),
-      temperature: 0.2,
-    },
-  };
+test('a summary model is its own plain model beside a structured voice', async () => {
+  const config = fluidcastConfig({
+    structuredOutput: true,
+    summaryModel: { provider: 'local', model: 'summary-model', options: { temperature: 0.2 } },
+  });
   const { models, bodies } = await generateEach(config, (m) => [m.voice(schema), m.summary]);
   assert.notEqual(models.summary, models.base);
   assert.equal(bodies[0]!.model, 'test-model');
@@ -67,31 +61,62 @@ test('a summary model is its own plain connection beside a structured voice', as
   assert.equal(bodies[1]!.response_format, undefined);
 });
 
-test('speech forwards configured speed and omits it when unset', async () => {
-  const synthesize = async (speed?: number) => {
+test('speech uses the configured voice, format and speed, and defaults to opus', async () => {
+  const synthesize = async (options: Record<string, unknown>) => {
     const http = recordingHttpClient();
-    const base = fluidcastConfig();
-    const config: FluidcastConfig = {
-      ...base,
-      speech: { ...base.speech, ...(speed === undefined ? {} : { speed }) },
-    };
+    const config = fluidcastConfig({
+      speech: { provider: 'local', model: 'tts-test', options },
+    });
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const built = yield* buildFluidcastModels(config);
-          yield* built.speech
-            .synthesize({
-              text: 'Hello.',
-              voice: { name: 'casual_female' },
-              format: 'wav',
-            })
+          const { speech } = yield* buildFluidcastModels(config);
+          yield* speech.synthesizer
+            .synthesize({ text: 'Hello.', voice: speech.voice, format: speech.format })
             .pipe(Stream.runDrain, Effect.ignore);
         }),
-      ).pipe(Effect.provide(http.layer)),
+      ).pipe(Effect.provide(testProviders({ http: http.layer }))),
     );
     return http.bodies[0]!;
   };
 
-  assert.equal((await synthesize()).speed, undefined);
-  assert.equal((await synthesize(1.1)).speed, 1.1);
+  const plain = await synthesize({ voice: 'alloy' });
+  assert.equal(plain.model, 'tts-test');
+  assert.equal(plain.voice, 'alloy');
+  assert.equal(plain.response_format, 'opus');
+  assert.equal(plain.speed, undefined);
+  assert.equal(plain.instructions, undefined);
+
+  const tuned = await synthesize({
+    voice: 'casual_female',
+    instructions: 'Calm.',
+    speed: 1.1,
+    format: 'wav',
+  });
+  assert.equal(tuned.voice, 'casual_female');
+  assert.equal(tuned.instructions, 'Calm.');
+  assert.equal(tuned.speed, 1.1);
+  assert.equal(tuned.response_format, 'wav');
+});
+
+test('every role without a usable model is reported at once', async () => {
+  const failures = await Effect.runPromise(
+    Effect.scoped(
+      Effect.flip(
+        buildFluidcastModels(
+          fluidcastConfig({
+            languageModel: { provider: 'nowhere', model: 'test-model' },
+            speech: { provider: 'local', model: 'tts-test' },
+          }),
+        ),
+      ),
+    ).pipe(Effect.provide(testProviders())),
+  );
+  assert.deepEqual(
+    failures.map(({ role, error }) => [role, error.reason]),
+    [
+      ['languageModel', 'provider_unknown'],
+      ['speech', 'options_invalid'],
+    ],
+  );
 });

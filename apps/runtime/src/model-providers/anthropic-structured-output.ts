@@ -4,7 +4,7 @@ import type { LanguageModel } from 'effect/ai';
 
 /**
  * Wraps an `anthropic` model so every streamed generation asks the Messages API to constrain its
- * reply to `schema` (Core's `outputJsonSchema`). The Anthropic counterpart of `withStructuredOutput`,
+ * reply to `schema`. The Anthropic counterpart of `withStructuredOutput`,
  * kept apart because that file mirrors Fluidcast's backend. The adapter builds the request's
  * `output_config` from its own fields only, so the schema travels as the top-level `output_format`
  * the API still accepts. As there, the request config is merged per generation over any already in
@@ -29,6 +29,6 @@ export const withAnthropicStructuredOutput = (
         ),
       ),
     );
-  // `streamText` is overloaded for toolkits, which Core never passes; this forwards every call.
+  // `streamText` is overloaded for toolkits, which callers here do not pass; this forwards every call.
   return { ...model, streamText: streamText as unknown as typeof model.streamText };
 };

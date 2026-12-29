@@ -17,6 +17,7 @@ Configuration shared across projects.
 Examples:
 
 - known agent harnesses
+- model providers: named connections to model APIs that features refer to by ID, each choosing its own model and options
 - per-harness process-creation and global `isagi-docs` skill installation policy
 - global agent presets
 - default shell/runtime launch preferences

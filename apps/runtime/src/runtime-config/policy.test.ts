@@ -17,6 +17,7 @@ import {
   defaultRuntimeConfig,
   disabledHarnessPolicy,
   parseRuntimeConfig,
+  parseRuntimeConfigWithWarnings,
   RuntimeConfigIssues,
 } from './policy.js';
 
@@ -394,11 +395,62 @@ test('appearance theme defaults to light and accepts only dark or light', () => 
   }
 });
 
+test('modelProviders decodes each entry on its own and never throws', () => {
+  assert.equal(parseRuntimeConfig({}).modelProviders.size, 0);
+  const { config, warnings } = parseRuntimeConfigWithWarnings({
+    modelProviders: {
+      openai: { type: 'openai', apiKey: 'env.OPENAI_API_KEY' },
+      'local-qwen': { type: 'openai-compatible', baseUrl: 'http://localhost:8000/v1' },
+      claude: { type: 'anthropic' },
+      typo: { type: 'openai-compatible', baseURL: 'http://localhost:8000/v1' },
+      several: { type: 'anthropic', baseUrl: '', url: 'http://localhost' },
+      'Not An ID': { type: 'openai', apiKey: 'sk-test' },
+    },
+  });
+  const issuePaths = (id: string) => {
+    const entry = config.modelProviders.get(id);
+    return entry?.status === 'invalid' ? entry.issuePaths : entry?.status;
+  };
+  assert.equal(issuePaths('openai'), 'valid');
+  assert.equal(issuePaths('local-qwen'), 'valid');
+  assert.deepEqual(issuePaths('claude'), ['modelProviders.claude.apiKey']);
+  assert.deepEqual(issuePaths('typo'), ['modelProviders.typo.baseURL']);
+  // Every issue, and only those of the entry's own type.
+  assert.deepEqual([...(issuePaths('several') ?? [])].sort(), [
+    'modelProviders.several.apiKey',
+    'modelProviders.several.baseUrl',
+    'modelProviders.several.url',
+  ]);
+  assert.deepEqual(issuePaths('Not An ID'), ['modelProviders.Not An ID']);
+  assert.deepEqual(
+    warnings.map((warning) => warning.path).filter((path) => !path.includes('.several.')),
+    ['modelProviders.claude.apiKey', 'modelProviders.typo.baseURL', 'modelProviders.Not An ID'],
+  );
+
+  // A key names an environment variable only with the lowercase prefix; parsing leaves it unresolved.
+  const openai = config.modelProviders.get('openai');
+  assert.ok(openai?.status === 'valid');
+  assert.equal(Redacted.value(openai.provider.apiKey!), 'env.OPENAI_API_KEY');
+  const withKey = (apiKey: string) =>
+    parseRuntimeConfig({
+      modelProviders: { openai: { type: 'openai', apiKey } },
+    }).modelProviders.get('openai');
+  assert.equal(withKey('ENV.NOT_A_REFERENCE')?.status, 'valid');
+  for (const apiKey of ['env.', 'env.1KEY', 'env.MY-KEY', 'env.A B'])
+    assert.equal(withKey(apiKey)?.status, 'invalid', apiKey);
+
+  const notAMap = parseRuntimeConfigWithWarnings({ modelProviders: ['openai'] });
+  assert.equal(notAMap.config.modelProviders.size, 0);
+  assert.deepEqual(
+    notAMap.warnings.map((warning) => warning.path),
+    ['modelProviders'],
+  );
+});
+
 const fluidcast = {
   enabled: true,
-  languageModel: { provider: 'openai', apiKey: 'sk-test', model: 'gpt-test' },
-  speech: { model: 'tts-test', apiKey: 'sk-test' },
-  preset: { voice: { name: 'alloy' } },
+  languageModel: { provider: 'openai', model: 'gpt-test' },
+  speech: { provider: 'openai', model: 'tts-test', options: { voice: 'alloy' } },
 };
 
 test('fluidcast is disabled when missing or not enabled, without validating the rest', () => {
@@ -411,177 +463,72 @@ test('fluidcast is disabled when missing or not enabled, without validating the 
   }
 });
 
-test('fluidcast is ready with the opus and detailed defaults applied', () => {
+test('fluidcast is ready with its defaults applied, keeping model references as written', () => {
   const state = parseRuntimeConfig({ fluidcast }).fluidcast;
   assert.ok(state.status === 'ready');
-  assert.equal(state.config.speech.format, 'opus');
-  assert.equal(state.config.speech.speed, undefined);
+  assert.equal(state.config.structuredOutput, false);
   assert.equal(state.config.preset.profile, 'detailed');
-  assert.equal(state.config.languageModel.provider, 'openai');
-  assert.equal(Redacted.value(state.config.languageModel.apiKey!), 'sk-test');
+  assert.equal(state.config.summaryModel, undefined);
+  assert.deepEqual(state.config.languageModel, fluidcast.languageModel);
+  assert.deepEqual(state.config.speech, fluidcast.speech);
 
-  const compatible = parseRuntimeConfig({
+  const summaryModel = {
+    provider: 'claude',
+    model: 'claude-haiku-test',
+    options: { reasoningEffort: 'low', fast: true },
+  };
+  const full = parseRuntimeConfig({
     fluidcast: {
       ...fluidcast,
-      languageModel: {
-        provider: 'openai-compatible',
-        model: 'local',
-        baseUrl: 'http://localhost:1234/v1',
-        structuredOutput: true,
-      },
-      speech: { ...fluidcast.speech, format: 'wav', speed: 1.1 },
-      preset: { profile: 'compact', voice: { name: 'casual_female', instructions: 'Calm.' } },
+      summaryModel,
+      structuredOutput: true,
+      preset: { profile: 'compact' },
     },
   }).fluidcast;
-  assert.ok(compatible.status === 'ready');
-  assert.equal(compatible.config.speech.format, 'wav');
-  assert.equal(compatible.config.speech.speed, 1.1);
-  assert.equal(compatible.config.preset.profile, 'compact');
-  assert.ok(compatible.config.languageModel.provider === 'openai-compatible');
-  assert.equal(compatible.config.languageModel.apiKey, undefined);
-  assert.equal(compatible.config.languageModel.structuredOutput, true);
+  assert.ok(full.status === 'ready');
+  assert.equal(full.config.structuredOutput, true);
+  assert.equal(full.config.preset.profile, 'compact');
+  assert.deepEqual(full.config.summaryModel, summaryModel);
 });
 
 test('an invalid enabled fluidcast section is invalid with issue paths and never throws', () => {
-  for (const [section, paths] of [
-    [{ ...fluidcast, speech: { model: 'tts-test' } }, ['fluidcast.speech.apiKey']],
-    [{ ...fluidcast, speech: { ...fluidcast.speech, speed: 0 } }, ['fluidcast.speech.speed']],
-    [{ ...fluidcast, speech: { ...fluidcast.speech, speed: -1 } }, ['fluidcast.speech.speed']],
+  for (const [section, path] of [
+    [{ ...fluidcast, speech: { provider: 'openai' } }, 'fluidcast.speech.model'],
     [
-      { ...fluidcast, speech: { ...fluidcast.speech, speed: Number.POSITIVE_INFINITY } },
-      ['fluidcast.speech.speed'],
+      { ...fluidcast, languageModel: { provider: 'Not An ID', model: 'gpt-test' } },
+      'fluidcast.languageModel.provider',
     ],
-    [{ ...fluidcast, preset: { voice: { name: '' } } }, ['fluidcast.preset.voice.name']],
+    // Misplaced fields are never dropped.
     [
-      { ...fluidcast, languageModel: { ...fluidcast.languageModel, temperature: 3 } },
-      ['fluidcast.languageModel.temperature'],
+      { ...fluidcast, languageModel: { ...fluidcast.languageModel, reasoningEffort: 'low' } },
+      'fluidcast.languageModel.reasoningEffort',
     ],
   ] as const) {
     assert.deepEqual(parseRuntimeConfig({ fluidcast: section }).fluidcast, {
       status: 'invalid',
-      issuePaths: paths,
+      issuePaths: [path],
     });
   }
-  // The openai provider requires a key; the compatible one does not.
-  const missingKey = parseRuntimeConfig({
-    fluidcast: { ...fluidcast, languageModel: { provider: 'openai', model: 'gpt-test' } },
-  }).fluidcast;
-  assert.equal(missingKey.status, 'invalid');
 });
 
-test('fluidcast accepts the anthropic provider with its own effort, temperature and options', () => {
-  const anthropic = { provider: 'anthropic', apiKey: 'sk-ant-test', model: 'claude-test' };
+test('a section in the format before modelProviders is recognised, with every misplaced field listed', () => {
   const state = parseRuntimeConfig({
     fluidcast: {
-      ...fluidcast,
-      languageModel: {
-        ...anthropic,
-        reasoningEffort: 'max',
-        temperature: 1,
-        maxOutputTokens: 4000,
-        structuredOutput: true,
-        fast: true,
-      },
+      enabled: true,
+      languageModel: { provider: 'openai', apiKey: 'sk-test', model: 'gpt-test' },
+      speech: { model: 'tts-test', apiKey: 'sk-test', speed: 1.1 },
+      preset: { voice: { name: 'alloy' } },
     },
   }).fluidcast;
-  assert.ok(state.status === 'ready');
-  assert.ok(state.config.languageModel.provider === 'anthropic');
-  assert.equal(state.config.languageModel.reasoningEffort, 'max');
-  assert.equal(state.config.languageModel.structuredOutput, true);
-  assert.equal(state.config.languageModel.fast, true);
-
-  const defaults = parseRuntimeConfig({
-    fluidcast: { ...fluidcast, languageModel: anthropic },
-  }).fluidcast;
-  assert.ok(defaults.status === 'ready');
-  assert.ok(defaults.config.languageModel.provider === 'anthropic');
-  assert.equal(defaults.config.languageModel.structuredOutput, undefined);
-  assert.equal(defaults.config.languageModel.fast, undefined);
-
-  for (const languageModel of [
-    { ...anthropic, reasoningEffort: 'minimal' },
-    { ...anthropic, temperature: 1.5 },
-    { provider: 'anthropic', model: 'claude-test' },
-  ]) {
-    assert.equal(
-      parseRuntimeConfig({ fluidcast: { ...fluidcast, languageModel } }).fluidcast.status,
-      'invalid',
-    );
-  }
-});
-
-test('fluidcast keys may name an environment variable, which parsing leaves unresolved', () => {
-  const state = parseRuntimeConfig({
-    fluidcast: {
-      ...fluidcast,
-      languageModel: { ...fluidcast.languageModel, apiKey: 'env.OPENAI_API_KEY' },
-      speech: { ...fluidcast.speech, apiKey: 'ENV.NOT_A_REFERENCE' },
-    },
-  }).fluidcast;
-  assert.ok(state.status === 'ready');
-  assert.equal(Redacted.value(state.config.languageModel.apiKey!), 'env.OPENAI_API_KEY');
-  // Only the lowercase prefix is a reference; anything else is the key as written.
-  assert.equal(Redacted.value(state.config.speech.apiKey), 'ENV.NOT_A_REFERENCE');
-
-  for (const apiKey of ['env.', 'env.1KEY', 'env.MY-KEY', 'env.A B']) {
-    assert.deepEqual(
-      parseRuntimeConfig({ fluidcast: { ...fluidcast, speech: { ...fluidcast.speech, apiKey } } })
-        .fluidcast,
-      { status: 'invalid', issuePaths: ['fluidcast.speech.apiKey'] },
-      apiKey,
-    );
-  }
-});
-
-test('fluidcast summaryModel is optional and takes the connection fields', () => {
-  const absent = parseRuntimeConfig({ fluidcast }).fluidcast;
-  assert.ok(absent.status === 'ready');
-  assert.equal(absent.config.summaryModel, undefined);
-
-  const present = parseRuntimeConfig({
-    fluidcast: {
-      ...fluidcast,
-      summaryModel: {
-        provider: 'anthropic',
-        apiKey: 'env.ANTHROPIC_API_KEY',
-        model: 'claude-haiku-test',
-        reasoningEffort: 'low',
-        fast: true,
-      },
-    },
-  }).fluidcast;
-  assert.ok(present.status === 'ready');
-  const summary = present.config.summaryModel;
-  assert.ok(summary?.provider === 'anthropic');
-  assert.equal(summary.model, 'claude-haiku-test');
-  assert.equal(summary.reasoningEffort, 'low');
-  assert.equal(summary.fast, true);
-  assert.equal(Redacted.value(summary.apiKey), 'env.ANTHROPIC_API_KEY');
-
-  assert.deepEqual(
-    parseRuntimeConfig({
-      fluidcast: { ...fluidcast, summaryModel: { provider: 'openai', model: 'gpt-small' } },
-    }).fluidcast,
-    { status: 'invalid', issuePaths: ['fluidcast.summaryModel.apiKey'] },
-  );
-});
-
-test('fluidcast summaryModel rejects structuredOutput, even false, at its path', () => {
-  for (const summaryModel of [
-    { provider: 'openai-compatible', model: 'local' },
-    { provider: 'anthropic', apiKey: 'sk-ant-test', model: 'claude-haiku-test' },
-    { provider: 'openai', apiKey: 'sk-test', model: 'gpt-small' },
-  ]) {
-    for (const structuredOutput of [true, false]) {
-      assert.deepEqual(
-        parseRuntimeConfig({
-          fluidcast: { ...fluidcast, summaryModel: { ...summaryModel, structuredOutput } },
-        }).fluidcast,
-        { status: 'invalid', issuePaths: ['fluidcast.summaryModel.structuredOutput'] },
-        `${summaryModel.provider} with structuredOutput ${structuredOutput}`,
-      );
-    }
-  }
+  assert.ok(state.status === 'invalid');
+  assert.equal(state.formerFormat, true);
+  assert.deepEqual([...state.issuePaths].sort(), [
+    'fluidcast.languageModel.apiKey',
+    'fluidcast.preset.voice',
+    'fluidcast.speech.apiKey',
+    'fluidcast.speech.provider',
+    'fluidcast.speech.speed',
+  ]);
 });
 
 test('fluidcast history compaction resolves its threshold, and is absent unless configured', () => {

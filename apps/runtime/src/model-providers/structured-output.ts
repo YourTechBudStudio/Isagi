@@ -1,16 +1,16 @@
 // Copied from Fluidcast's reference backend (`apps/backend/src/conversation/structured-output.ts`),
-// which Isagi must not import. Keep it in step with that file.
+// which Isagi must not import. Keep the request it builds in step with that file, except the schema's name,
+// which is neutral here because any caller's schema goes through it.
 import * as CompatLanguageModel from '@effect/ai-openai-compat/OpenAiLanguageModel';
 import { Effect, type JsonSchema, Stream } from 'effect';
 import type { LanguageModel } from 'effect/ai';
 
 /**
  * Wraps an `openai-compatible` model so every streamed generation asks the server to constrain its
- * reply to `schema` (Core's `outputJsonSchema`), as Chat Completions' strict `json_schema`
+ * reply to `schema`, as Chat Completions' strict `json_schema`
  * `response_format`. The request config is set per generation, merged over any already in context,
  * so the model layer keeps its own settings (temperature, reasoning effort) and other users of the
- * same model, such as the Forward tool's progress writer, still get plain text. Core only streams,
- * so only `streamText` is constrained.
+ * same model still get plain text. Only `streamText` is constrained.
  */
 export const withStructuredOutput = (
   model: LanguageModel.LanguageModel,
@@ -18,7 +18,7 @@ export const withStructuredOutput = (
 ): LanguageModel.LanguageModel => {
   const responseFormat = {
     type: 'json_schema',
-    json_schema: { name: 'actions', schema, strict: true },
+    json_schema: { name: 'output', schema, strict: true },
   } as const;
   const streamText = (options: Parameters<typeof model.streamText>[0]) =>
     Stream.unwrap(
@@ -31,6 +31,6 @@ export const withStructuredOutput = (
         ),
       ),
     );
-  // `streamText` is overloaded for toolkits, which Core never passes; this forwards every call.
+  // `streamText` is overloaded for toolkits, which callers here do not pass; this forwards every call.
   return { ...model, streamText: streamText as unknown as typeof model.streamText };
 };

@@ -22,12 +22,15 @@ import {
   parseAppearance as parseAppearanceSection,
   runtimeChatSettingsSchema,
   runtimeConfigPtyBackendSchema,
+  modelProviderIdSchema,
+  modelProviderSchema,
   runtimeFluidcastSchema,
   runtimeServerSettingsSchema,
   runtimeTerminalSettingsSchema,
   runtimeWorkflowSettingsSchema,
   joinIssuePath,
   schemaIssuePaths,
+  type ModelProvider,
   type RuntimeConfigPtyBackend,
 } from '@isagi/shared/global-config';
 
@@ -58,24 +61,32 @@ export interface RuntimeConfigWarning {
   readonly reason: string;
 }
 
+/** One `modelProviders` entry, decoded on its own so an invalid one never affects another. Keys stay `Redacted`. */
+export type ModelProviderEntry =
+  | { readonly status: 'valid'; readonly provider: ModelProvider }
+  | { readonly status: 'invalid'; readonly issuePaths: ReadonlyArray<string> };
+/** By ID. A `Map`, so an ID such as `constructor` never finds an inherited member. */
+export type ModelProviderEntries = ReadonlyMap<string, ModelProviderEntry>;
+
 type FluidcastSection = typeof runtimeFluidcastSchema.Type;
-/** The decoded `fluidcast` section with its defaults applied. Keys stay `Redacted`. */
-export type FluidcastConfig = Omit<FluidcastSection, 'speech' | 'preset' | 'history'> & {
-  readonly speech: FluidcastSection['speech'] & { readonly format: 'opus' | 'mp3' | 'wav' };
-  readonly preset: FluidcastSection['preset'] & { readonly profile: 'compact' | 'detailed' };
+/** The decoded `fluidcast` section with its defaults applied. Its models are references into `modelProviders`. */
+export type FluidcastConfig = Omit<FluidcastSection, 'structuredOutput' | 'preset' | 'history'> & {
+  readonly structuredOutput: boolean;
+  readonly preset: { readonly profile: 'compact' | 'detailed' };
   /** Present only when the config has `history.compaction`. */
   readonly history?: {
     readonly compaction: { readonly enabled: boolean; readonly aboveInputTokens: number };
   };
 };
-/** A language-model connection: the voice's `languageModel` or the `summaryModel`. */
-export type FluidcastConnection =
-  | FluidcastSection['languageModel']
-  | NonNullable<FluidcastSection['summaryModel']>;
 export type FluidcastConfigState =
   | { readonly status: 'disabled' }
   | { readonly status: 'ready'; readonly config: FluidcastConfig }
-  | { readonly status: 'invalid'; readonly issuePaths: ReadonlyArray<string> };
+  | {
+      readonly status: 'invalid';
+      readonly issuePaths: ReadonlyArray<string>;
+      /** Present when the section is written in the format before `modelProviders`, released through v0.0.9. */
+      readonly formerFormat?: true;
+    };
 
 export interface RuntimeConfigShape {
   readonly pty: { readonly backend: RuntimeConfigPtyBackend };
@@ -84,6 +95,7 @@ export interface RuntimeConfigShape {
   readonly terminal: TerminalSettings;
   readonly appearance: AppearanceSettings;
   readonly chat: ChatSettings;
+  readonly modelProviders: ModelProviderEntries;
   readonly fluidcast: FluidcastConfigState;
   /** Listen settings; `serve` flags and environment variables outrank them. */
   readonly server: {
@@ -130,6 +142,7 @@ export const defaultRuntimeConfig: RuntimeConfigShape = {
   terminal: terminalSettingsDefaults,
   appearance: appearanceSettingsDefaults,
   chat: chatSettingsDefaults,
+  modelProviders: new Map(),
   fluidcast: { status: 'disabled' },
   server: { allowedHosts: [], auth: { enabled: false } },
 };
@@ -149,7 +162,7 @@ const policyOnlyHarnessesSchema = Schema.Struct({
   pi: optionalPolicyOnlyEntry,
 } satisfies Record<AgentHarness, typeof optionalPolicyOnlyEntry>);
 
-/** Throws `RuntimeConfigIssues` for a section that must fail; `harnesses` and `fluidcast` never do. */
+/** Throws `RuntimeConfigIssues` for a section that must fail; `harnesses`, `modelProviders` and `fluidcast` never do. */
 export function parseRuntimeConfig(value: unknown): RuntimeConfigShape {
   return parseRuntimeConfigWithWarnings(value).config;
 }
@@ -164,6 +177,7 @@ export function parseRuntimeConfigWithWarnings(value: unknown): {
   const terminal = parseTerminal(value);
   const appearance = parseAppearance(value);
   const chat = parseChat(value);
+  const modelProviders = parseModelProviders(value, warnings);
   const fluidcast = parseFluidcast(value);
   const server = parseServer(value);
   const harnesses = parseHarnesses(value, warnings);
@@ -175,6 +189,7 @@ export function parseRuntimeConfigWithWarnings(value: unknown): {
       terminal,
       appearance,
       chat,
+      modelProviders,
       fluidcast,
       server,
     },
@@ -324,24 +339,72 @@ function decodeHarnessOptions(
 }
 
 /**
+ * The `modelProviders` section, entry by entry. It never throws: an invalid entry warns and stays, so
+ * whatever names it can say where it is wrong. A section that is not a map warns and has no entries.
+ */
+export function parseModelProviders(
+  value: unknown,
+  warnings: RuntimeConfigWarning[] = [],
+): ModelProviderEntries {
+  const entries = new Map<string, ModelProviderEntry>();
+  if (!isRecord(value) || value.modelProviders === undefined || value.modelProviders === null)
+    return entries;
+  if (!isRecord(value.modelProviders)) {
+    warnings.push({ path: 'modelProviders', reason: 'invalid_model_provider' });
+    return entries;
+  }
+  for (const [id, raw] of Object.entries(value.modelProviders)) {
+    const path = ['modelProviders', id];
+    const entry = Schema.is(modelProviderIdSchema)(id)
+      ? decodeModelProvider(raw, path)
+      : { status: 'invalid' as const, issuePaths: [joinIssuePath(path)] };
+    if (entry.status === 'invalid') {
+      for (const issuePath of entry.issuePaths)
+        warnings.push({ path: issuePath, reason: 'invalid_model_provider' });
+    }
+    entries.set(id, entry);
+  }
+  return entries;
+}
+
+function decodeModelProvider(raw: unknown, path: ReadonlyArray<string>): ModelProviderEntry {
+  const decoded = Schema.decodeUnknownExit(modelProviderSchema)(raw, strictDecode);
+  return decoded._tag === 'Success'
+    ? { status: 'valid', provider: decoded.value }
+    : { status: 'invalid', issuePaths: schemaIssuePaths(decoded.cause, path) };
+}
+
+/**
+ * A misplaced or misspelled field would otherwise be dropped in silence. Every issue is reported at
+ * once, because each fix needs a restart.
+ */
+const strictDecode = { onExcessProperty: 'error', errors: 'all' } as const;
+
+/**
  * The `fluidcast` section. A missing or not-enabled section is `disabled` and is not validated; an
- * invalid enabled one is `invalid` with issue paths. It never throws, so it cannot fail startup or a
+ * invalid enabled one is `invalid` with issue paths. Whether the models it names are usable is decided
+ * when Fluidcast asks `ModelProviders` for them. It never throws, so it cannot fail startup or a
  * harness-policy write.
  */
 export function parseFluidcast(value: unknown): FluidcastConfigState {
   if (!isRecord(value) || !isRecord(value.fluidcast) || value.fluidcast.enabled !== true)
     return { status: 'disabled' };
-  const decoded = Schema.decodeUnknownExit(runtimeFluidcastSchema)(value.fluidcast);
-  if (decoded._tag === 'Failure')
-    return { status: 'invalid', issuePaths: schemaIssuePaths(decoded.cause, ['fluidcast']) };
+  const decoded = Schema.decodeUnknownExit(runtimeFluidcastSchema)(value.fluidcast, strictDecode);
+  if (decoded._tag === 'Failure') {
+    return {
+      status: 'invalid',
+      issuePaths: schemaIssuePaths(decoded.cause, ['fluidcast']),
+      ...(isFormerFluidcastFormat(value.fluidcast) ? { formerFormat: true } : {}),
+    };
+  }
   const { history, ...section } = decoded.value;
   const compaction = history?.compaction;
   return {
     status: 'ready',
     config: {
       ...section,
-      speech: { ...section.speech, format: section.speech.format ?? 'opus' },
-      preset: { ...section.preset, profile: section.preset.profile ?? 'detailed' },
+      structuredOutput: section.structuredOutput ?? false,
+      preset: { profile: section.preset?.profile ?? 'detailed' },
       ...(compaction === undefined
         ? {}
         : {
@@ -354,6 +417,17 @@ export function parseFluidcast(value: unknown): FluidcastConfigState {
           }),
     },
   };
+}
+
+/** Before `modelProviders`, each model held its own connection and `preset` held the voice. */
+function isFormerFluidcastFormat(section: Readonly<Record<string, unknown>>): boolean {
+  const { languageModel, summaryModel, speech, preset } = section;
+  return (
+    [languageModel, summaryModel, speech].some(
+      (model) => isRecord(model) && ('apiKey' in model || 'baseUrl' in model),
+    ) ||
+    (isRecord(preset) && 'voice' in preset)
+  );
 }
 
 function parseTerminal(value: unknown): TerminalSettings {
