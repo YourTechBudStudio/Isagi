@@ -335,8 +335,18 @@ test.describe('question shelf', () => {
               allowCustomAnswer: false,
               isSecret: false,
               options: [
-                { id: 'py', label: 'Python (recommended)', description: null, recommended: true },
-                { id: 'en', label: '(Recommended) English', description: null, recommended: true },
+                {
+                  id: 'Python (recommended)',
+                  label: 'Python',
+                  description: null,
+                  recommended: true,
+                },
+                {
+                  id: '(Recommended) English',
+                  label: 'English',
+                  description: null,
+                  recommended: true,
+                },
                 { id: 'go', label: 'Go', description: null, recommended: false },
               ],
             },
@@ -899,7 +909,8 @@ test.describe('overview and sidebar', () => {
     );
     await expect(log).toContainText('hmr update');
     await page.getByRole('button', { name: 'Clear' }).click();
-    await expect(log).toHaveText('');
+    await expect(log).toHaveCount(0);
+    await expect(page.locator('.shell-cleared')).toBeVisible();
     await page.locator('.shell-cleared').click();
     await expect(log).toContainText('vite v7 ready');
   });
@@ -913,7 +924,10 @@ test.describe('overview and sidebar', () => {
     const overview = page.getByRole('region', { name: 'Pane activity overview' });
     await expect(overview).toBeHidden();
     await page.locator('.ov-trigger').click();
-    await overview.getByRole('button', { name: /Background Shells/ }).click();
+    await expect(overview.getByRole('button', { name: /Background Shells/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
     await overview.getByRole('button', { name: /pnpm dev/ }).click();
     await expect(overview).toBeHidden();
     const panel = page.getByRole('complementary', { name: 'Activity sidebar' });
@@ -1051,7 +1065,7 @@ test.describe('composer and lifecycle smoke', () => {
     await composer(page).press('Enter');
     const block = pane(page).locator('.medium-only').last();
     const odometer = block.locator('.odo-strip');
-    const conveyor = block.locator('.conv-row:not(.leaving)');
+    const conveyor = block.locator('.tool-list > .t-item:not(.leaving)');
     await pushTool(page, 'r-1', 'Read a.ts');
     await pushTool(page, 'r-2', 'Read b.ts');
     await expect(odometer).toHaveAttribute('style', /translateY\(-38px\)/);
@@ -2107,8 +2121,9 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
     // Open a footer popover first: clicking a control keeps focus off the composer, and the first
     // Escape closes the popover without interrupting.
     await pane(page).locator('.model-pill').click();
-    await expect(pane(page).locator('.model-pill')).toBeFocused();
     await expect(pane(page).locator('.ctrl-pop.open')).toBeVisible();
+    await expect(pane(page).locator('.ctrl-pop.open .uni-search input')).toBeFocused();
+    await expect(pane(page).locator('.prompt-ta')).not.toBeFocused();
     await page.keyboard.press('Escape');
     await expect(pane(page).locator('.ctrl-pop.open')).toHaveCount(0);
     expect(await bodiesOf(page, 'POST', /\/gui\/interrupt$/)).toHaveLength(0);
@@ -2193,17 +2208,18 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
     // Main-thread checklist docks onto the composer (not inline in the transcript) and toggles.
     await expect(pane(page).locator('.chat-scroll .step-list')).toHaveCount(0);
     const todoStrip = pane(page).locator('.todo-strip');
+    const todoToggle = todoStrip.locator('.todo-strip-toggle');
     await expect(todoStrip).toBeVisible();
     await expect(todoStrip).toHaveAttribute('data-state', 'active');
-    await expect(todoStrip.locator('.todo-strip-head')).toHaveAttribute('aria-expanded', 'true');
+    await expect(todoToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(todoStrip.locator('.step-row')).toHaveCount(3);
     await expect(todoStrip).not.toContainText('[in_progress]');
 
     // Clicking toggles collapse and expand.
-    await todoStrip.locator('.todo-strip-head').click();
-    await expect(todoStrip.locator('.todo-strip-head')).toHaveAttribute('aria-expanded', 'false');
-    await todoStrip.locator('.todo-strip-head').click();
-    await expect(todoStrip.locator('.todo-strip-head')).toHaveAttribute('aria-expanded', 'true');
+    await todoToggle.click();
+    await expect(todoToggle).toHaveAttribute('aria-expanded', 'false');
+    await todoToggle.click();
+    await expect(todoToggle).toHaveAttribute('aria-expanded', 'true');
 
     // Completing all steps while the turn is still running auto-collapses to a quiet done bar.
     await page.evaluate(() => {
@@ -2221,7 +2237,7 @@ test.describe('interrupt, checklists and markdown rhythm', () => {
       } as never);
     });
     await expect(todoStrip).toHaveAttribute('data-state', 'done');
-    await expect(todoStrip.locator('.todo-strip-head')).toHaveAttribute('aria-expanded', 'false');
+    await expect(todoToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(todoStrip).toContainText('All tasks complete');
 
     // Stacking with an approved PlanStrip steps PlanStrip to tier 2 above TodoStrip.
