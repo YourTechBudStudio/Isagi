@@ -8,15 +8,10 @@ import test from 'node:test';
 
 import { Effect, Tracer } from 'effect';
 
-import { EditorDownloadFailed, EditorInstallIo, EditorInstallIoError } from '../install-io.js';
-
-/**
- * The real IO seam, against a real `tar` and a real local HTTP server. The install tests drive a recording double;
- * these pin the two pieces of evidence the double stands in for: a release server's status and `tar`'s stderr.
- */
+import { ToolDownloadFailed, ToolInstallIo, ToolInstallIoError } from '../install-io.js';
 
 function withTemporaryDirectory<A>(use: (directory: string) => Promise<A>) {
-  const directory = mkdtempSync(path.join(tmpdir(), 'isagi-editor-install-io-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'isagi-tool-install-io-'));
   return use(directory).finally(() => rmSync(directory, { recursive: true, force: true }));
 }
 
@@ -27,22 +22,22 @@ test('a download the server refuses carries its status and the URL it asked for'
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
-  const url = `http://127.0.0.1:${port}/code-server.tar.gz`;
+  const url = `http://127.0.0.1:${port}/tool.tar.gz`;
   try {
     await withTemporaryDirectory(async (directory) => {
       const failure = await Effect.runPromise(
         Effect.scoped(
           Effect.flip(
-            EditorInstallIo.use((io) =>
-              io.downloadTo({ url, destination: path.join(directory, 'artifact.tar.gz') }),
-            ).pipe(Effect.provide(EditorInstallIo.layer)),
+            ToolInstallIo.use((io) =>
+              io.downloadTo({ url, destination: path.join(directory, 'artifact') }),
+            ).pipe(Effect.provide(ToolInstallIo.layer)),
           ),
         ),
       );
-      assert.ok(failure instanceof EditorInstallIoError);
+      assert.ok(failure instanceof ToolInstallIoError);
       assert.equal(failure.operation, 'download');
       assert.equal(failure.status, 404);
-      assert.ok(failure.cause instanceof EditorDownloadFailed);
+      assert.ok(failure.cause instanceof ToolDownloadFailed);
       assert.equal(failure.cause.url, url);
     });
   } finally {
@@ -52,14 +47,15 @@ test('a download the server refuses carries its status and the URL it asked for'
 
 test('extracting an archive tar cannot read fails with tar’s own bounded output', async () => {
   await withTemporaryDirectory(async (directory) => {
-    const archive = path.join(directory, 'artifact.tar.gz');
-    writeFileSync(archive, 'not a gzip stream');
+    const archive = path.join(directory, 'artifact');
+    // Starts with gzip magic bytes (1f 8b) so format detection invokes real `tar -xzf`.
+    writeFileSync(archive, Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef]));
     const failure = await Effect.runPromise(
       Effect.scoped(
         Effect.flip(
-          EditorInstallIo.use((io) =>
-            io.extractTarGz({ archive, into: directory, stripComponents: 1 }),
-          ).pipe(Effect.provide(EditorInstallIo.layer)),
+          ToolInstallIo.use((io) =>
+            io.extractArchive({ archive, into: directory, stripComponents: 1 }),
+          ).pipe(Effect.provide(ToolInstallIo.layer)),
         ),
       ),
     );
@@ -72,8 +68,6 @@ test('extracting an archive tar cannot read fails with tar’s own bounded outpu
 });
 
 test('every member runs under a span named for it', async () => {
-  // A failure or defect inside a member is reported with the span frame that names the operation, so each member must
-  // open one rather than only the ones written as generators.
   const spans: string[] = [];
   const recordingTracer = Tracer.make({
     span(options) {
@@ -82,22 +76,20 @@ test('every member runs under a span named for it', async () => {
     },
   });
   await withTemporaryDirectory(async (directory) => {
-    const executable = path.join(directory, 'code-server');
+    const executable = path.join(directory, 'sample-tool');
     writeFileSync(executable, '#!/bin/sh\n');
     chmodSync(executable, 0o755);
     await Effect.runPromise(
       Effect.scoped(
-        EditorInstallIo.use((io) =>
-          Effect.gen(function* () {
-            yield* io.assertExecutable(executable);
-            yield* io.prepareEditorState({ editorsPath: path.join(directory, 'editors') });
-          }),
-        ).pipe(Effect.provide(EditorInstallIo.layer), Effect.withTracer(recordingTracer)),
+        ToolInstallIo.use((io) => io.assertExecutable(executable)).pipe(
+          Effect.provide(ToolInstallIo.layer),
+          Effect.withTracer(recordingTracer),
+        ),
       ),
     );
   });
   assert.deepEqual(
-    spans.filter((name) => name.startsWith('EditorInstallIo.')),
-    ['EditorInstallIo.assertExecutable', 'EditorInstallIo.prepareEditorState'],
+    spans.filter((name) => name.startsWith('ToolInstallIo.')),
+    ['ToolInstallIo.assertExecutable'],
   );
 });

@@ -9,14 +9,10 @@ import type {
   EditorDiagnosticsUnavailable,
   EditorError,
   EditorLaunchFailed,
+  EditorUnavailable,
 } from './contexts/errors.js';
 import { EditorContextService } from './contexts/service.js';
 import type { EditorLayer } from './layer.js';
-import {
-  type EditorUnavailable,
-  EditorProvisioning,
-  type EditorProvisioningBusy,
-} from './provisioning/service.js';
 import { registerEditorProxy } from './proxy/route.js';
 
 // The editor runtime routes, and the proxy to Code Server. Opening an editor is a placement, so `editor.open`
@@ -26,7 +22,6 @@ import { registerEditorProxy } from './proxy/route.js';
 /** Every failure an editor route, or the editor half of `editor.open`, can answer with. */
 export type EditorFailure =
   | EditorUnavailable
-  | EditorProvisioningBusy
   | EditorError
   | EditorLaunchFailed
   | EditorDiagnosticsUnavailable
@@ -74,13 +69,6 @@ export function registerEditorRoutes(
     ),
   );
 
-  registerApiEndpoint(fastify, runtime, apiEndpoints.editor.retryProvisioning, (request) =>
-    EditorProvisioning.use((provisioning) => provisioning.retry).pipe(
-      Effect.map((provisioning) => ({ provisioning })),
-      Effect.catchTag('EditorProvisioningBusy', (error) => request.reject(editorRejection(error))),
-    ),
-  );
-
   // Not a contract endpoint: Code Server's own traffic, forwarded byte for byte.
   registerEditorProxy(fastify, runtime);
 }
@@ -105,13 +93,6 @@ export function editorRejection(error: EditorFailure): EditorRejection {
           reason: error.reason,
           ...(error.diagnostic === null ? {} : { diagnostic: error.diagnostic }),
         },
-      };
-    case 'EditorProvisioningBusy':
-      return {
-        code: 'editor_rejected',
-        status: 400,
-        message: 'Code Server provisioning is already running.',
-        data: { reason: 'editor_provisioning_busy' },
       };
     case 'EditorError':
       return {

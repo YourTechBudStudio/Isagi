@@ -544,16 +544,16 @@ test('runtime client names the incarnation as a query, not a second path paramet
   assert.equal(output.ptyProcessId, 48120);
 });
 
-test('runtime client retries provisioning with no arguments at all', async () => {
-  const captured = captureRequest({ provisioning: { status: 'checking', version: '4.135.0' } });
+test('runtime client retries tool provisioning by toolId', async () => {
+  const captured = captureRequest({ status: 'checking', version: '4.135.0' });
 
   const output = await Effect.runPromise(
-    runtimeApiAt('http://runtime.test').retryEditorProvisioning(),
+    runtimeApiAt('http://runtime.test').retryToolProvisioning('codeServer'),
   );
 
-  assert.equal(captured.url, 'http://runtime.test/api/v1/editor/provisioning/retry');
+  assert.equal(captured.url, 'http://runtime.test/api/v1/tools/codeServer/retry');
   assert.equal(captured.method, 'POST');
-  assert.deepEqual(output, { provisioning: { status: 'checking', version: '4.135.0' } });
+  assert.deepEqual(output, { status: 'checking', version: '4.135.0' });
 });
 
 test('RuntimeApi.layer resolves the runtime URL per request, from the page origin', async (t) => {

@@ -1,13 +1,9 @@
-import type {
-  EditorAttemptFailureReason,
-  EditorProcessDiagnostic,
-  EditorProvisioningFailureReason,
-} from '@isagi/shared/contracts';
+import type { EditorAttemptFailureReason, EditorProcessDiagnostic } from '@isagi/shared/contracts';
 
 import type { EditorPaneView, EditorSettledReason } from '../lib/editor/view.js';
 
-// User-facing prose for the embedded editor: Code Server provisioning at boot,
-// and the editor pane from first launch through every settled failure.
+// User-facing prose for the embedded editor: the editor pane from first launch
+// through every settled failure.
 //
 // Every map here is keyed by a contract string union, so a new reason is a
 // compile error rather than a blank surface. Two states are allowed a light
@@ -15,69 +11,6 @@ import type { EditorPaneView, EditorSettledReason } from '../lib/editor/view.js'
 // confirm the retained editor is usable. Every actual failure is flat and
 // factual, and says what was and was not done. Raw process output is never
 // phrased; it is labelled evidence.
-
-// ---------------------------------------------------------------------------
-// Provisioning
-// ---------------------------------------------------------------------------
-
-/**
- * Boot-surface copy. `title`/`body` are sentence case because they render as a
- * blocker's heading and paragraph.
- */
-export const editorProvisioningCopy = {
-  status: {
-    checking: 'Checking for the editor…',
-    downloading: 'Fetching the editor…',
-    verifying: 'Verifying the download…',
-    extracting: 'Unpacking the editor…',
-  },
-  failure: {
-    title: {
-      unsupported_platform: 'No editor build for this machine.',
-      release_unavailable: "Couldn't reach the editor download.",
-      download_failed: "The editor download didn't finish.",
-      integrity_mismatch: "The download didn't match its checksum.",
-      extract_failed: "Couldn't unpack the editor.",
-      install_unusable: "The editor installed, but won't run.",
-    } satisfies Record<EditorProvisioningFailureReason, string>,
-    body: {
-      unsupported_platform:
-        "Isagi ships Code Server for macOS on Apple silicon and Intel, and for Linux x64. This machine isn't one of those, so there is nothing to retry.",
-      release_unavailable:
-        "The pinned Code Server release didn't come back. Usually the network; occasionally the other end.",
-      download_failed:
-        'The transfer broke partway through. Nothing was installed, so a retry starts clean.',
-      integrity_mismatch:
-        "What arrived isn't the release Isagi pinned, so it was thrown away rather than installed. A retry downloads it again.",
-      extract_failed:
-        "The archive arrived intact but wouldn't extract. Disk space and permissions on Isagi's tools directory are the usual causes.",
-      install_unusable:
-        "Unpacking finished and the Code Server binary still isn't where it should be, or won't execute.",
-    } satisfies Record<EditorProvisioningFailureReason, string>,
-  },
-  /**
-   * Only a failure the user can actually change the outcome of gets a retry. An
-   * unsupported platform would fail identically forever, so it is stated and
-   * left alone.
-   */
-  retryable: {
-    unsupported_platform: false,
-    release_unavailable: true,
-    download_failed: true,
-    integrity_mismatch: true,
-    extract_failed: true,
-    install_unusable: true,
-  } satisfies Record<EditorProvisioningFailureReason, boolean>,
-  retry: 'Try again',
-  retrying: 'Trying again…',
-  /**
-   * The retry *request* failed — a dropped connection, or a runtime that refused
-   * it. Distinct from the provisioning failure still on screen, which describes
-   * the download rather than this attempt to restart it.
-   */
-  retryFailed: "The retry didn't go through.",
-  diagnosticLabel: 'code-server',
-} as const;
 
 // ---------------------------------------------------------------------------
 // The pane

@@ -10,7 +10,7 @@ import { fetchControlPlane, patchConfig as requestPatchConfig } from '../workspa
 import {
   deriveStartupGate,
   editorAvailable,
-  isTransientProvisioning,
+  hasTransientTool,
   launchableHarnesses,
 } from './launchability.js';
 
@@ -43,7 +43,7 @@ export function controlPlanePollInterval(
     onSome: (snapshot) => {
       const gate = deriveStartupGate(snapshot);
       return gate.kind === 'inventory_pending' ||
-        (gate.kind === 'editor_provisioning' && isTransientProvisioning(gate.state))
+        (gate.kind === 'tools_provisioning' && hasTransientTool(Object.values(gate.tools)))
         ? Duration.seconds(1)
         : null;
     },

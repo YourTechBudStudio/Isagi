@@ -194,7 +194,7 @@ test('an unprovisioned runtime refuses before any row is written', async () => {
           surfaces.openEditor({ worktreeId, intoSurfaceId: null }),
         );
         return { result, state: yield* counts() };
-      }).pipe(Effect.provide(testLayer(dataRoot, { editorProvisioning: 'unavailable' }))),
+      }).pipe(Effect.provide(testLayer(dataRoot, { toolProvisioning: 'unavailable' }))),
     );
 
     assert.ok(Result.isFailure(output.result));

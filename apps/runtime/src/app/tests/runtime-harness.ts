@@ -4,11 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { ConfigProvider, Context, Effect, Exit, Layer, Scope } from 'effect';
 import type { FastifyInstance } from 'fastify';
 
-import { EditorProvisioningSettings, editorProvisioningDeadline } from '../../editor/index.js';
 import type { RuntimeLaunch, SourcedValue } from '../../launch-contract.js';
 import type { UserShell } from '../../platform/process/index.js';
 import { userShellBaseEnv } from '../../platform/process/index.js';
 import { commandNotFound, testUserShellLayer } from '../../platform/process/testing.js';
+import { ToolProvisioningSettings, toolProvisioningDeadline } from '../../tools/index.js';
 import { HttpServerLayer, RuntimeServer } from '../http-server.js';
 import { launchInputsLayer } from '../launch.js';
 import { appLayer, platformLayer, type RuntimeServices } from '../layer.js';
@@ -90,7 +90,7 @@ export function testRuntimeLaunch(options: BootRuntimeOptions): RuntimeLaunch {
 /**
  * Boots the real runtime (`MainLayer`'s server over the app graph, as `src/index.ts` launches it) in a test-owned
  * scope, from the launch `testRuntimeLaunch(options)` builds, so nothing is read from `process.env` but
- * `ISAGI_RUNTIME_DEBUG` and the environment {@link testRuntimeUserShell} hands terminals. Editor provisioning is
+ * `ISAGI_RUNTIME_DEBUG` and the environment {@link testRuntimeUserShell} hands terminals. Tool provisioning is
  * injected with `startAtBoot: false`, so nothing downloads; its state stays `checking`.
  *
  * Effect's default `ConfigProvider` snapshots the environment at the first config read in the process, so each boot
@@ -106,8 +106,8 @@ export async function bootRuntime(options: BootRuntimeOptions): Promise<BootedRu
       Layer.merge(HttpServerLayer.pipe(Layer.provide(app)), app).pipe(
         Layer.provide(launchInputsLayer(testRuntimeLaunch(options))),
         Layer.provide(
-          Layer.succeed(EditorProvisioningSettings, {
-            deadline: editorProvisioningDeadline,
+          Layer.succeed(ToolProvisioningSettings, {
+            deadline: toolProvisioningDeadline,
             startAtBoot: false,
           }),
         ),

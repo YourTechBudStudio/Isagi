@@ -68,13 +68,16 @@ export const workspaceReconcileRejectionReasonSchema = Schema.Literals([
 /** A one-member reason set: `Literals` keeps `.literals` like every other reason schema. */
 export const projectOperationRejectionReasonSchema = Schema.Literals(['command_cleanup_failed']);
 
+export const toolRejectionReasonSchema = Schema.Literals([
+  // A retry arrived while an attempt for that tool was already running.
+  'tool_provisioning_busy',
+]);
+
 export const editorRejectionReasonSchema = Schema.Literals([
   'worktree_not_found',
   'editor_context_not_found',
   // Provisioning has not reached `ready`.
   'editor_unavailable',
-  // A retry arrived while one was already running.
-  'editor_provisioning_busy',
   // The incarnation a read named is no longer the context's current one.
   'editor_incarnation_superseded',
 ]);
@@ -631,6 +634,20 @@ export const surfaceApiErrorSchema = Schema.Union([
   ...storageFailures,
 ]);
 
+export const toolRejectedErrorSchema = Schema.Struct({
+  code: Schema.Literal('tool_rejected'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: toolRejectionReasonSchema,
+  }),
+});
+
+export const toolsApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  toolRejectedErrorSchema,
+]);
+
 /**
  * Request-boundary refusals: the operation was not attempted. Presented by the
  * caller that made the request, never folded into the editor's own projection.
@@ -822,6 +839,7 @@ export type WorkspaceActiveContextRejectionReason =
   typeof workspaceActiveContextRejectionReasonSchema.Type;
 export type WorkspaceReconcileRejectionReason = typeof workspaceReconcileRejectionReasonSchema.Type;
 export type SurfaceRejectionReason = typeof surfaceRejectionReasonSchema.Type;
+export type ToolRejectionReason = typeof toolRejectionReasonSchema.Type;
 export type EditorRejectionReason = typeof editorRejectionReasonSchema.Type;
 export type WorktreeEnvironmentFocusRejectionReason =
   typeof worktreeEnvironmentFocusRejectionReasonSchema.Type;
@@ -846,6 +864,7 @@ export type WorkspaceActiveContextRejectedError =
   typeof workspaceActiveContextRejectedErrorSchema.Type;
 export type WorkspaceReconcileRejectedError = typeof workspaceReconcileRejectedErrorSchema.Type;
 export type SurfaceRejectedError = typeof surfaceRejectedErrorSchema.Type;
+export type ToolRejectedError = typeof toolRejectedErrorSchema.Type;
 export type EditorRejectedError = typeof editorRejectedErrorSchema.Type;
 export type EditorLaunchFailedError = typeof editorLaunchFailedErrorSchema.Type;
 export type EditorDiagnosticsUnavailableError = typeof editorDiagnosticsUnavailableErrorSchema.Type;

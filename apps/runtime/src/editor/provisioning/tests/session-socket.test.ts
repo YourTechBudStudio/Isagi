@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 
+import { bootRuntime } from '../../../app/tests/runtime-harness.js';
+import { DataDirectory } from '../../../platform/persistence/index.js';
+import { makeTestDataDirectory } from '../../../platform/persistence/testing.js';
+import { hostToolPlatformKey, ToolProvisioning } from '../../../tools/index.js';
+import { writeToolInstallReceipt } from '../../../tools/testing.js';
+import { codeServerManifest } from '../../code-server-tool.js';
 import { editorIncarnationSockets, maxSessionSocketPathBytes } from '../../contexts/launch-spec.js';
-import { EditorInstallIo, runtimeSessionSocketDirectory } from '../install-io.js';
+import { EditorContextService } from '../../contexts/service.js';
+import { EditorSharedState, runtimeSessionSocketDirectory } from '../editor-state.js';
 
 /**
  * The session socket is the one shared editor path anchored outside the data
@@ -38,10 +45,6 @@ test('both incarnation socket paths fit the cap regardless of how deep the data 
     '/Users/somebody/Work/projects/Isagi/data/.isagi/worktrees/1/eefa16ee8e081094/data/.isagi',
     `/home/${'a'.repeat(32)}/very/deeply/nested/checkout/data/.isagi`,
   ]) {
-    // The data directory is now irrelevant to the socket budget, which is the
-    // point: the assertion is that its depth cannot influence the result.
-    // Both of an incarnation's sockets live there; the listen socket is the
-    // longer of the two, so it is the binding case.
     const sockets = editorIncarnationSockets(runtimeSessionSocketDirectory(), 999_999, 'abcdef');
     for (const socketPath of [sockets.listenSocketPath, sockets.sessionSocketPath]) {
       assert.ok(
@@ -53,58 +56,112 @@ test('both incarnation socket paths fit the cap regardless of how deep the data 
 });
 
 test('shared editor state creates a private socket directory and reuses it', async () => {
-  const editorsPath = path.join(
-    tmpdir(),
-    `isagi-editors-${Math.random().toString(16).slice(2)}`,
-    'editors',
+  const dataRoot = path.join(tmpdir(), `isagi-editors-${Math.random().toString(16).slice(2)}`);
+  const editorsPath = path.join(dataRoot, 'editors');
+  const run = Effect.scoped(
+    Effect.gen(function* () {
+      const state = yield* EditorSharedState;
+      yield* state.prepare;
+      const first = state.paths;
+      yield* state.prepare;
+      const second = state.paths;
+      assert.equal(first.sessionSocketDirectory, second.sessionSocketDirectory);
+      assert.equal(path.dirname(first.sessionSocketDirectory), tmpdir());
+      assert.equal(statSync(first.sessionSocketDirectory).mode & 0o777, 0o700);
+      assert.equal(path.dirname(path.dirname(first.userDataPath)), editorsPath);
+    }).pipe(
+      Effect.provide(
+        EditorSharedState.layer.pipe(
+          Layer.provide(Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot))),
+        ),
+      ),
+    ),
   );
-  // The assertions run *inside* the layer's scope, because the directory only
-  // exists for as long as the runtime that owns it does.
-  const run = Effect.gen(function* () {
-    const io = yield* EditorInstallIo;
-    const first = yield* io.prepareEditorState({ editorsPath });
-    const second = yield* io.prepareEditorState({ editorsPath });
-    // Stable across calls: an installed and a reused resolution both prepare
-    // shared state, and they must name the same directory.
-    assert.equal(first.sessionSocketDirectory, second.sessionSocketDirectory);
-    assert.equal(path.dirname(first.sessionSocketDirectory), tmpdir());
-    // Owner-only, because on Linux this sits in world-writable `/tmp`.
-    assert.equal(statSync(first.sessionSocketDirectory).mode & 0o777, 0o700);
-    // The rest of the shared state stays where it was.
-    assert.equal(path.dirname(path.dirname(first.userDataPath)), editorsPath);
-  }).pipe(Effect.provide(EditorInstallIo.layer));
 
   try {
     await Effect.runPromise(run);
   } finally {
-    await rm(path.dirname(editorsPath), { force: true, recursive: true });
+    await rm(dataRoot, { force: true, recursive: true });
   }
 });
 
 /**
  * The directory is the one editor path outside the data directory, so nothing
- * else in shutdown would ever reclaim it. Without this the runtime left a
- * `isagi-editor-*` directory — and any stale sockets in it — behind on every
- * single launch.
+ * else in shutdown would ever reclaim it.
  */
 test('the session socket directory is removed when the runtime shuts down', async () => {
-  const editorsPath = path.join(
-    tmpdir(),
-    `isagi-editors-${Math.random().toString(16).slice(2)}`,
-    'editors',
+  const dataRoot = path.join(tmpdir(), `isagi-editors-${Math.random().toString(16).slice(2)}`);
+  const run = Effect.scoped(
+    Effect.gen(function* () {
+      const state = yield* EditorSharedState;
+      yield* state.prepare;
+      const { sessionSocketDirectory } = state.paths;
+      assert.equal(existsSync(sessionSocketDirectory), true);
+      return sessionSocketDirectory;
+    }).pipe(
+      Effect.provide(
+        EditorSharedState.layer.pipe(
+          Layer.provide(Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot))),
+        ),
+      ),
+    ),
   );
-  const run = Effect.gen(function* () {
-    const io = yield* EditorInstallIo;
-    const { sessionSocketDirectory } = yield* io.prepareEditorState({ editorsPath });
-    assert.equal(existsSync(sessionSocketDirectory), true);
-    return sessionSocketDirectory;
-  }).pipe(Effect.provide(EditorInstallIo.layer));
 
   try {
     const sessionSocketDirectory = await Effect.runPromise(run);
-    // The layer's scope has closed, which is the runtime shutting down.
     assert.equal(existsSync(sessionSocketDirectory), false);
   } finally {
-    await rm(path.dirname(editorsPath), { force: true, recursive: true });
+    await rm(dataRoot, { force: true, recursive: true });
+  }
+});
+
+/**
+ * Single-instance guarantee on the composed runtime layer: the directory that
+ * Code Server's `prepare` hook creates during tool provisioning must be the
+ * exact same directory `EditorContextService.requireAvailable` hands out.
+ */
+test('composed runtime layer shares one EditorSharedState between ToolProvisioning and EditorContextService', async () => {
+  const platformKey = hostToolPlatformKey();
+  if (!platformKey) return;
+
+  const dataRoot = path.join(tmpdir(), `isagi-shared-state-${Math.random().toString(16).slice(2)}`);
+  const artifact = codeServerManifest.artifacts[platformKey];
+  const installRoot = path.join(dataRoot, 'tools', 'code-server', codeServerManifest.version);
+  const executablePath = path.join(installRoot, artifact.executablePath);
+  mkdirSync(path.dirname(executablePath), { recursive: true });
+  writeFileSync(executablePath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeToolInstallReceipt(installRoot, {
+    receiptVersion: 1,
+    version: codeServerManifest.version,
+    platformKey,
+    artifactSha256: artifact.sha256,
+    executablePath: artifact.executablePath,
+    completedAt: '2026-08-31T00:00:00.000Z',
+  });
+
+  const runtime = await bootRuntime({ dataDirectory: dataRoot });
+  try {
+    const result = await runtime.run(
+      Effect.gen(function* () {
+        const provisioning = yield* ToolProvisioning;
+        const editors = yield* EditorContextService;
+        const sharedState = yield* EditorSharedState;
+        const settled = yield* provisioning.retry('codeServer');
+        const resolved = yield* editors.requireAvailable;
+        return {
+          settled,
+          resolvedSocketDir: resolved.sessionSocketDirectory,
+          sharedSocketDir: sharedState.paths.sessionSocketDirectory,
+          existsOnDisk: existsSync(resolved.sessionSocketDirectory),
+        };
+      }),
+    );
+
+    assert.equal(result.settled.status, 'ready');
+    assert.equal(result.resolvedSocketDir, result.sharedSocketDir);
+    assert.equal(result.existsOnDisk, true);
+  } finally {
+    await runtime.close();
+    await rm(dataRoot, { force: true, recursive: true });
   }
 });

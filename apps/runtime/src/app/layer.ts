@@ -1,10 +1,10 @@
-import { Layer } from 'effect';
+import { Effect, Layer } from 'effect';
 
 import { AccessLayer, type LauncherToken } from '../access/index.js';
 import { CliAccessLayer, type CliEntry } from '../cli-access/index.js';
 import { CommandsLayer } from '../commands/index.js';
 import { ControllersLayer } from '../controllers/index.js';
-import { EditorLayer } from '../editor/index.js';
+import { EditorLayer, EditorSharedState, makeCodeServerTool } from '../editor/index.js';
 import { EnvironmentLayer, HarnessObservationTargetsLayer } from '../environment/index.js';
 import { HarnessesLayer } from '../harnesses/index.js';
 import { EventLoopWatchdog } from '../platform/diagnostics/index.js';
@@ -19,6 +19,7 @@ import { ProjectsLayer } from '../projects/index.js';
 import { PtyProcessesLayer } from '../pty-processes/index.js';
 import { QuotasLayer } from '../quotas/index.js';
 import { RuntimeConfig } from '../runtime-config/index.js';
+import { makeToolsLayer } from '../tools/index.js';
 import {
   WorkflowEnvironmentDeletion,
   WorkflowProjectErasure,
@@ -45,9 +46,20 @@ export function platformLayer(userShell: Layer.Layer<UserShell>) {
 export const PlatformLayer = platformLayer(UserShell.layer);
 
 /**
+ * The runtime's single `ToolProvisioning` layer, built once from the registered
+ * tool definitions and shared by reference across every domain that reads or
+ * requires tools. `EditorSharedState.layer` is shared by reference with
+ * `EditorLayer` so Code Server's `prepare` hook and `EditorContextService`
+ * observe the exact same session socket directory.
+ */
+export const ToolsLayer = makeToolsLayer(Effect.all({ codeServer: makeCodeServerTool })).pipe(
+  Layer.provide(EditorSharedState.layer),
+);
+
+/**
  * Every module's layer, merged. Each service's own `layer` wires its module dependencies by reference, and a layer is
  * built once per reference for the whole build, so a service several modules depend on (the event buses, the entity
- * lock, agent observation) is one instance. The platform and the two ports stay open.
+ * lock, agent observation, tool provisioning) is one instance. The platform and the two ports stay open.
  */
 export const ModulesLayer = Layer.mergeAll(
   AccessLayer,
@@ -64,7 +76,7 @@ export const ModulesLayer = Layer.mergeAll(
   WorkflowsLayer,
   EventsLayer,
   EventLoopWatchdog.layer,
-);
+).pipe(Layer.provideMerge(ToolsLayer));
 
 /**
  * The ports a lower module owns and a higher module implements: project deletion erases workflow runs inside the

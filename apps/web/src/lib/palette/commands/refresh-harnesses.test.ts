@@ -287,6 +287,6 @@ function snapshot(
       lastAppliedFingerprint: null,
       lastResult,
     },
-    editorProvisioning: { status: 'ready', version: '4.135.0' },
+    tools: { codeServer: { status: 'ready', version: '4.135.0' } },
   };
 }

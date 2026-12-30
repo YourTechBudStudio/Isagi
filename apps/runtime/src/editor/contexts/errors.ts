@@ -12,9 +12,14 @@ import type { EditorAttemptFailureReason } from '@isagi/shared/contracts';
 // observation by machinery that already exists, and the pane reads them from the
 // projection rather than from an error.
 //
-// `EditorUnavailable` (capability and provisioning) belongs to
-// `editor-provisioning` and is re-exported from this domain's barrel, so API
-// mapping has one import rather than two.
+// `EditorUnavailable` (Class C, mapped from `ToolUnavailable` when Code Server
+// is not ready) lives here alongside the other editor domain errors so API
+// mapping has one import.
+
+export class EditorUnavailable extends Data.TaggedError('EditorUnavailable')<{
+  readonly reason: 'editor_unavailable';
+  readonly diagnostic: string | null;
+}> {}
 
 /**
  * Class C — the operation was refused at the request boundary and nothing was

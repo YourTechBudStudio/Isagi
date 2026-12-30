@@ -25,13 +25,17 @@ import {
   ptyTestRuntimeConfig,
 } from '../pty-processes/testing.js';
 import { fakePtyBackend, type PtyBackendName } from '../pty-processes/testing.js';
+import type { ToolProvisioning } from '../tools/index.js';
+import {
+  readyToolProvisioningLayer,
+  toolProvisioningStateLayer,
+  UnavailableToolProvisioningLayer,
+} from '../tools/testing.js';
 import { EditorReadinessProbe, type EditorProbeRunner } from './contexts/readiness.js';
 import { EditorContextRepository } from './contexts/repository.js';
 import { EditorContextService } from './contexts/service.js';
 import type { EditorReadinessObservation } from './contexts/types.js';
-import type { ResolvedEditorInstallation } from './provisioning/install.js';
-import type { EditorProvisioning } from './provisioning/service.js';
-import { readyEditorProvisioningLayer } from './provisioning/tests/shared-support.js';
+import { EditorSharedState, type ResolvedEditorInstallation } from './provisioning/editor-state.js';
 import { editorContexts } from './tables.js';
 
 export function testLayer(dataRoot: string) {
@@ -227,7 +231,8 @@ export function editorContextServiceLayer<E>(input: {
   readonly database: Layer.Layer<EditorContextRepository, E>;
   readonly workspace: Layer.Layer<ProjectRepository, E>;
   readonly pty: Layer.Layer<PtyService, E>;
-  readonly provisioning: Layer.Layer<EditorProvisioning, E>;
+  readonly provisioning: Layer.Layer<ToolProvisioning, E>;
+  readonly sharedState: Layer.Layer<EditorSharedState, E>;
   readonly entityLock: Layer.Layer<EntityLock, E>;
   readonly bus: Layer.Layer<InternalEvents, E>;
   readonly options?: EditorContextServiceOptions | undefined;
@@ -241,9 +246,24 @@ export function editorContextServiceLayer<E>(input: {
     Layer.provide(input.workspace),
     Layer.provide(input.pty),
     Layer.provide(input.provisioning),
+    Layer.provide(input.sharedState),
     Layer.provide(input.entityLock),
     Layer.provide(input.bus),
   );
+}
+
+export function editorSharedStateTestLayer(
+  installation: ResolvedEditorInstallation,
+): Layer.Layer<EditorSharedState> {
+  return Layer.succeed(EditorSharedState, {
+    paths: {
+      userDataPath: installation.userDataPath,
+      extensionsPath: installation.extensionsPath,
+      sessionSocketDirectory: installation.sessionSocketDirectory,
+      configPath: installation.configPath,
+    },
+    prepare: Effect.void,
+  });
 }
 
 /**
@@ -280,9 +300,15 @@ export function editorServiceLayer(input: EditorServiceHarnessInput) {
     Layer.provide(bus),
     Layer.provide(testUserShellLayer()),
   );
-  const provisioning = readyEditorProvisioningLayer(
-    input.installation ?? testInstallation(input.dataRoot),
-  );
+  const installation = input.installation ?? testInstallation(input.dataRoot);
+  const provisioning = readyToolProvisioningLayer({
+    codeServer: {
+      version: installation.version,
+      installRoot: installation.installRoot,
+      executablePath: installation.executablePath,
+    },
+  });
+  const sharedState = editorSharedStateTestLayer(installation);
   // The same lock value the service is built on, so a test can take the lock the
   // way the placement path will and hand the service a genuine witness.
   const entityLock = EntityLock.layer;
@@ -291,6 +317,7 @@ export function editorServiceLayer(input: EditorServiceHarnessInput) {
     workspace,
     pty,
     provisioning,
+    sharedState,
     entityLock,
     bus,
     ...(input.options === undefined ? {} : { options: input.options }),
@@ -415,8 +442,4 @@ function overriddenWorktreeLookupLayer(
 
 // Internals and builders other modules' tests use; never imported by production code.
 export { EditorContextRepository } from './contexts/repository.js';
-export {
-  UnavailableEditorProvisioningLayer,
-  editorProvisioningStateLayer,
-  readyEditorProvisioningLayer,
-} from './provisioning/tests/shared-support.js';
+export { UnavailableToolProvisioningLayer, readyToolProvisioningLayer, toolProvisioningStateLayer };

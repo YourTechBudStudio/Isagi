@@ -12,6 +12,7 @@ import { registerQuotasRoutes } from '../quotas/index.js';
 // `api.ts` composes `HarnessControlPlane` (which depends on `runtime-config/index.js`).
 import { registerRuntimeConfigRoutes } from '../runtime-config/api.js';
 import { registerRuntimeEventsRoutes } from '../runtime-events/index.js';
+import { registerToolsRoutes } from '../tools/index.js';
 import { registerWorkflowsRoutes } from '../workflows/index.js';
 import { registerWorkspaceRoutes } from '../workspace/index.js';
 import { registerHealthRoutes } from './health.js';
@@ -34,6 +35,7 @@ export function registerRuntimeRoutes(
   registerCommandsRoutes(fastify, runtime);
   registerWorkspaceRoutes(fastify, runtime);
   registerRuntimeEventsRoutes(fastify, runtime);
+  registerToolsRoutes(fastify, runtime);
   registerEditorRoutes(fastify, runtime);
   registerWorkflowsRoutes(fastify, runtime);
   registerFluidcastRoutes(fastify, runtime);

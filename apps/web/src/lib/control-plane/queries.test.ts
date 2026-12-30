@@ -8,8 +8,9 @@ import { AsyncResult } from 'effect/reactivity';
 import type {
   ClientSettingsOutput,
   ControlPlaneSnapshot,
-  EditorProvisioningState,
   PatchConfigOutput,
+  ToolState,
+  ToolsState,
 } from '@isagi/shared/contracts';
 
 import { clientSettingsAtom } from '../client-settings/queries.js';
@@ -30,7 +31,8 @@ const useMockTime = (t: TestContext) => {
 function snapshot(
   overrides: {
     readonly inventoryPending?: boolean;
-    readonly editorProvisioning?: EditorProvisioningState;
+    readonly codeServer?: ToolState;
+    readonly tools?: ToolsState;
   } = {},
 ): ControlPlaneSnapshot {
   return {
@@ -49,14 +51,16 @@ function snapshot(
       lastAppliedFingerprint: null,
       lastResult: null,
     },
-    editorProvisioning: overrides.editorProvisioning ?? { status: 'ready', version: '4.135.0' },
+    tools: overrides.tools ?? {
+      codeServer: overrides.codeServer ?? { status: 'ready', version: '4.135.0' },
+    },
   };
 }
 
 const millis = (interval: Duration.Duration | null) =>
   interval === null ? null : Duration.toMillis(interval);
 
-test('the gate polls every second only while inventory or editor provisioning is still working', () => {
+test('the gate polls every second only while inventory or any tool provisioning is still working', () => {
   assert.equal(millis(controlPlanePollInterval(AsyncResult.initial(true))), null, 'no snapshot');
   assert.equal(
     millis(controlPlanePollInterval(AsyncResult.success(snapshot({ inventoryPending: true })))),
@@ -65,9 +69,7 @@ test('the gate polls every second only while inventory or editor provisioning is
   assert.equal(
     millis(
       controlPlanePollInterval(
-        AsyncResult.success(
-          snapshot({ editorProvisioning: { status: 'downloading', version: '1.0.0' } }),
-        ),
+        AsyncResult.success(snapshot({ codeServer: { status: 'downloading', version: '1.0.0' } })),
       ),
     ),
     1_000,
@@ -77,7 +79,7 @@ test('the gate polls every second only while inventory or editor provisioning is
       controlPlanePollInterval(
         AsyncResult.success(
           snapshot({
-            editorProvisioning: {
+            codeServer: {
               status: 'failed',
               version: '1.0.0',
               reason: 'download_failed',
@@ -89,6 +91,21 @@ test('the gate polls every second only while inventory or editor provisioning is
     ),
     null,
     'a failed provisioning waits for the user',
+  );
+  // Multi-tool case: one failed while another is still moving must keep polling.
+  const mixedTools = {
+    codeServer: {
+      status: 'failed',
+      version: '1.0.0',
+      reason: 'download_failed',
+      diagnostic: null,
+    },
+    other: { status: 'downloading', version: '2.0.0' },
+  } as unknown as ToolsState;
+  assert.equal(
+    millis(controlPlanePollInterval(AsyncResult.success(snapshot({ tools: mixedTools })))),
+    1_000,
+    'polling continues while another tool is still moving',
   );
   assert.equal(millis(controlPlanePollInterval(AsyncResult.success(snapshot()))), null, 'settled');
 });
@@ -105,7 +122,7 @@ test('StartupGate polling stops once the gate settles', async (t) => {
   useMockTime(t);
   const answers = [
     snapshot({ inventoryPending: true }),
-    snapshot({ editorProvisioning: { status: 'downloading', version: '1.0.0' } }),
+    snapshot({ codeServer: { status: 'downloading', version: '1.0.0' } }),
     snapshot(),
   ];
   let reads = 0;

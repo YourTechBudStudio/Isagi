@@ -12,6 +12,7 @@ import { projectsEndpoints } from './projects/api.js';
 import { quotasEndpoints } from './quotas/api.js';
 import { runtimeEventsWebSocketEndpoint } from './runtime-events/api.js';
 import { surfacesEndpoints } from './surfaces/api.js';
+import { toolsEndpoints } from './tools/api.js';
 import { workflowsEndpoints } from './workflows/api.js';
 import { workspaceEndpoints } from './workspace/api.js';
 import { worktreesEndpoints } from './worktrees/api.js';
@@ -36,6 +37,7 @@ export interface ApiEndpoints {
   readonly runtimeEvents: typeof runtimeEventsWebSocketEndpoint;
   readonly worktrees: typeof worktreesEndpoints;
   readonly surfaces: typeof surfacesEndpoints;
+  readonly tools: typeof toolsEndpoints;
   readonly workflows: typeof workflowsEndpoints;
   readonly paths: typeof pathsEndpoints;
 }
@@ -56,6 +58,7 @@ export const apiEndpoints: ApiEndpoints = {
   runtimeEvents: runtimeEventsWebSocketEndpoint,
   worktrees: worktreesEndpoints,
   surfaces: surfacesEndpoints,
+  tools: toolsEndpoints,
   workflows: workflowsEndpoints,
   paths: pathsEndpoints,
 };
@@ -344,6 +347,9 @@ export {
   editorLaunchFailedErrorSchema,
   editorRejectedErrorSchema,
   editorRejectionReasonSchema,
+  toolRejectedErrorSchema,
+  toolRejectionReasonSchema,
+  toolsApiErrorSchema,
   surfaceRejectedErrorSchema,
   surfaceRejectionReasonSchema,
   workspaceActiveContextApiErrorSchema,
@@ -397,6 +403,8 @@ export type {
   EditorLaunchFailedError,
   EditorRejectedError,
   EditorRejectionReason,
+  ToolRejectedError,
+  ToolRejectionReason,
   SurfaceRejectedError,
   SurfaceRejectionReason,
   WorktreeCommandsRejectedError,
@@ -598,6 +606,22 @@ export type {
   QuotasChangedEvent,
   ClientSettingsChangedEvent,
 } from './runtime-events/types.js';
+export { toolsEndpoints } from './tools/api.js';
+export {
+  toolIdSchema,
+  toolIds,
+  toolProvisioningFailureReasonSchema,
+  toolRouteParamsSchema,
+  toolStateSchema,
+  toolsStateSchema,
+} from './tools/types.js';
+export type {
+  ToolId,
+  ToolProvisioningFailureReason,
+  ToolRouteParams,
+  ToolState,
+  ToolsState,
+} from './tools/types.js';
 export { editorEndpoints } from './editor/api.js';
 export {
   editorAttemptFailureReasonSchema,
@@ -609,15 +633,12 @@ export {
   editorDiagnosticsQuerySchema,
   editorEndpointSchema,
   editorProcessDiagnosticSchema,
-  editorProvisioningFailureReasonSchema,
-  editorProvisioningStateSchema,
   editorWorkbenchReadinessSchema,
   ensureEditorRuntimeInputSchema,
   ensureEditorRuntimeOutputSchema,
   openEditorInputSchema,
   openEditorOutputSchema,
   openEditorRouteParamsSchema,
-  retryEditorProvisioningOutputSchema,
 } from './editor/types.js';
 export type {
   EditorAttempt,
@@ -629,15 +650,12 @@ export type {
   EditorDiagnosticsQuery,
   EditorEndpoint,
   EditorProcessDiagnostic,
-  EditorProvisioningFailureReason,
-  EditorProvisioningState,
   EditorWorkbenchReadiness,
   EnsureEditorRuntimeInput,
   EnsureEditorRuntimeOutput,
   OpenEditorInput,
   OpenEditorOutput,
   OpenEditorRouteParams,
-  RetryEditorProvisioningOutput,
 } from './editor/types.js';
 export { sessionStatusSchema } from './processes/types.js';
 export type { SessionStatus } from './processes/types.js';

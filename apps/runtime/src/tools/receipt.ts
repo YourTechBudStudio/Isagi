@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { Schema } from 'effect';
 
-import type { CodeServerArtifact, EditorPlatformKey } from './manifest.js';
+import type { ToolArtifact, ToolPlatformKey } from './manifest.js';
 
 // The completion record for one install root.
 //
@@ -14,12 +14,10 @@ import type { CodeServerArtifact, EditorPlatformKey } from './manifest.js';
 //
 // An unreadable, undecodable, or mismatched receipt is never repaired in place.
 // It means "not provisioned", and the version directory is rebuilt from scratch.
-// Repair would require trusting a tree whose provenance is exactly what the
-// receipt was supposed to establish.
 
-export const editorInstallReceiptFileName = '.isagi-install.json';
+export const toolInstallReceiptFileName = '.isagi-install.json';
 
-export const editorInstallReceiptSchema = Schema.Struct({
+export const toolInstallReceiptSchema = Schema.Struct({
   receiptVersion: Schema.Literal(1),
   version: Schema.String,
   platformKey: Schema.String,
@@ -29,26 +27,21 @@ export const editorInstallReceiptSchema = Schema.Struct({
   completedAt: Schema.String,
 });
 
-export type EditorInstallReceipt = typeof editorInstallReceiptSchema.Type;
+export type ToolInstallReceipt = typeof toolInstallReceiptSchema.Type;
 
-const decodeReceipt = Schema.decodeUnknownSync(editorInstallReceiptSchema);
+const decodeReceipt = Schema.decodeUnknownSync(toolInstallReceiptSchema);
 
-export function editorInstallReceiptPath(installRoot: string) {
-  return join(installRoot, editorInstallReceiptFileName);
+export function toolInstallReceiptPath(installRoot: string) {
+  return join(installRoot, toolInstallReceiptFileName);
 }
 
 /**
  * Reads the receipt, or returns `null` for every reason it might not be usable:
  * absent, unreadable, not JSON, or not this schema version.
- *
- * Deliberately total. The caller has exactly one decision to make — reuse or
- * re-provision — so distinguishing "no file" from "corrupt file" would produce a
- * failure channel with no branch behind it. The re-provision path overwrites
- * whatever is there either way.
  */
-export function readEditorInstallReceipt(installRoot: string): EditorInstallReceipt | null {
+export function readToolInstallReceipt(installRoot: string): ToolInstallReceipt | null {
   try {
-    return decodeReceipt(JSON.parse(readFileSync(editorInstallReceiptPath(installRoot), 'utf8')));
+    return decodeReceipt(JSON.parse(readFileSync(toolInstallReceiptPath(installRoot), 'utf8')));
   } catch {
     return null;
   }
@@ -68,14 +61,14 @@ export function readEditorInstallReceipt(installRoot: string): EditorInstallRece
  * It re-hashes nothing. The digest was verified against the downloaded bytes at
  * install time and the receipt was written last to record that; re-hashing a
  * ~200 MB tree on every runtime start would spend minutes to re-derive a fact
- * the write ordering already establishes (AC2).
+ * the write ordering already establishes.
  */
-export function editorInstallReceiptMatches(
-  receipt: EditorInstallReceipt,
+export function toolInstallReceiptMatches(
+  receipt: ToolInstallReceipt,
   expected: {
     readonly version: string;
-    readonly platformKey: EditorPlatformKey;
-    readonly artifact: CodeServerArtifact;
+    readonly platformKey: ToolPlatformKey;
+    readonly artifact: ToolArtifact;
   },
 ) {
   return (
@@ -90,12 +83,9 @@ export function editorInstallReceiptMatches(
 /**
  * Writes the receipt through a temporary file and a rename, so a reader never
  * observes a partially written completion record.
- *
- * Throws on failure; the caller runs it inside the install's uninterruptible
- * publish step and maps a throw to `install_unusable`.
  */
-export function writeEditorInstallReceipt(installRoot: string, receipt: EditorInstallReceipt) {
-  const finalPath = editorInstallReceiptPath(installRoot);
+export function writeToolInstallReceipt(installRoot: string, receipt: ToolInstallReceipt) {
+  const finalPath = toolInstallReceiptPath(installRoot);
   const temporaryPath = `${finalPath}.tmp`;
   writeFileSync(temporaryPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
   renameSync(temporaryPath, finalPath);

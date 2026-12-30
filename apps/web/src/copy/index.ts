@@ -13,10 +13,10 @@ export {
   editorCopy,
   editorPaneStatusCopy,
   editorProcessDiagnosticCopy,
-  editorProvisioningCopy,
   editorSettledCopy,
   editorSettledStatusLabel,
 } from './editor.js';
+export { toolProvisioningCopy, type ToolCopyEntry } from './tools.js';
 export {
   apiErrorDiagnostic,
   endpointDiagnostic,

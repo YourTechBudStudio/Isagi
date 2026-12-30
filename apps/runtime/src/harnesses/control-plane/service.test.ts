@@ -14,11 +14,6 @@ import {
   type AgentHarness,
 } from '@isagi/shared/contracts';
 
-import type { EditorProvisioning } from '../../editor/index.js';
-import {
-  UnavailableEditorProvisioningLayer,
-  editorProvisioningStateLayer,
-} from '../../editor/testing.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { DataDirectory, type IsagiDataDirectory } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
@@ -28,6 +23,11 @@ import {
   type RuntimeHarnessPolicyState,
 } from '../../runtime-config/index.js';
 import { harnessPolicyRevision } from '../../runtime-config/testing.js';
+import type { ToolProvisioning } from '../../tools/index.js';
+import {
+  UnavailableToolProvisioningLayer,
+  toolProvisioningStateLayer,
+} from '../../tools/testing.js';
 import { HostInventory } from '../inventory/service.js';
 import type { ExecutableProbeResult, HostInventoryState } from '../inventory/types.js';
 import { harnessLaunchDecision } from './launch-decision.js';
@@ -164,7 +164,7 @@ test('start does not complete until initial host inventory is ready', async () =
         } satisfies RuntimeConfig['Service']),
       ),
       Layer.provide(Layer.succeed(DataDirectory, { paths: dataPaths(root) })),
-      Layer.provide(UnavailableEditorProvisioningLayer),
+      Layer.provide(UnavailableToolProvisioningLayer),
       Layer.provide(InternalEvents.layer),
     );
 
@@ -330,10 +330,10 @@ test('the snapshot carries the provisioning state verbatim, whatever it is', asy
       policyState('valid', enabledPolicy()),
       ready(available),
       (service) => service.snapshot,
-      resolve(tmpdir(), 'isagi-control-plane-editor-projection'),
-      editorProvisioningStateLayer(state),
+      resolve(tmpdir(), 'isagi-control-plane-tools-projection'),
+      toolProvisioningStateLayer({ codeServer: state }),
     );
-    assert.deepEqual(snapshot.editorProvisioning, state);
+    assert.deepEqual(snapshot.tools.codeServer, state);
     // Harness launchability is computed from policy and inventory alone, so a
     // failed or in-flight editor install must never block a harness.
     const byHarness = Object.fromEntries(snapshot.harnesses.map((e) => [e.harness, e]));
@@ -375,7 +375,7 @@ test('ensureInventoryReady rejects with control_plane_not_ready when inventory s
         paths: dataPaths(resolve(tmpdir(), 'isagi-control-plane-not-ready')),
       }),
     ),
-    Layer.provide(UnavailableEditorProvisioningLayer),
+    Layer.provide(UnavailableToolProvisioningLayer),
     Layer.provide(InternalEvents.layer),
   );
   const result = await Effect.runPromise(
@@ -442,7 +442,7 @@ function runControlPlane<A>(
     service: import('./service.js').HarnessControlPlane['Service'],
   ) => Effect.Effect<A, unknown>,
   root = resolve(tmpdir(), 'isagi-control-plane-test'),
-  provisioning = UnavailableEditorProvisioningLayer,
+  provisioning = UnavailableToolProvisioningLayer,
 ) {
   return Effect.runPromise(
     Effect.scoped(
@@ -458,7 +458,7 @@ function controlPlaneLayer(
   state: RuntimeHarnessPolicyState,
   initialInventory: HostInventoryState,
   root: string,
-  provisioning: Layer.Layer<EditorProvisioning> = UnavailableEditorProvisioningLayer,
+  provisioning: Layer.Layer<ToolProvisioning> = UnavailableToolProvisioningLayer,
 ) {
   const config: RuntimeConfig['Service'] = {
     get: Effect.succeed({

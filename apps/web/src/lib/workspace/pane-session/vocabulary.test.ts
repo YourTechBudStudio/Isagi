@@ -9,7 +9,7 @@ import {
   editorContextFactsSchema,
   editorContextMetadataSchema,
   editorEndpoints,
-  editorProvisioningStateSchema,
+  toolStateSchema,
   paneSessionClaimInputSchema,
   paneSessionCreateInputSchema,
   paneSessionKindSchema,
@@ -147,16 +147,13 @@ describe('editor DTOs round-trip', () => {
 
   it('models provisioning as settled or versioned-transient', () => {
     // `not_applicable` was the old gate's state and no runtime produces it anymore.
-    assert.equal(Schema.is(editorProvisioningStateSchema)({ status: 'not_applicable' }), false);
+    assert.equal(Schema.is(toolStateSchema)({ status: 'not_applicable' }), false);
     // The worktree branch-removal `not_applicable` is a different value with a live producer.
     assert.equal(Schema.is(worktreeBranchRemovalSchema)({ status: 'not_applicable' }), true);
-    assert.equal(
-      Schema.is(editorProvisioningStateSchema)({ status: 'downloading', version: '4.135.0' }),
-      true,
-    );
+    assert.equal(Schema.is(toolStateSchema)({ status: 'downloading', version: '4.135.0' }), true);
     // A transient state without the version it is working towards is not a state
     // the startup gate could report on.
-    assert.equal(Schema.is(editorProvisioningStateSchema)({ status: 'downloading' }), false);
+    assert.equal(Schema.is(toolStateSchema)({ status: 'downloading' }), false);
   });
 });
 

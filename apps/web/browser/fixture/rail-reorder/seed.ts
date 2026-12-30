@@ -114,7 +114,7 @@ export const FIXTURE_CONTROL_PLANE: ControlPlaneSnapshot = {
     lastAppliedFingerprint: null,
     lastResult: null,
   },
-  editorProvisioning: { status: 'ready', version: '1.0.0' },
+  tools: { codeServer: { status: 'ready', version: '1.0.0' } },
 };
 
 /** The worktree the fixture opens expanded — the only one showing a surface list. */

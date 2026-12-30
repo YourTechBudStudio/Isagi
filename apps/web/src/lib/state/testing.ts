@@ -84,7 +84,7 @@ const runtimeApiMembers = {
   openEditor: true,
   ensureEditorRuntime: true,
   editorDiagnostics: true,
-  retryEditorProvisioning: true,
+  retryToolProvisioning: true,
   runtimeIdentity: true,
   resolveRuntimeUrl: true,
   setAgentInteractionMode: true,

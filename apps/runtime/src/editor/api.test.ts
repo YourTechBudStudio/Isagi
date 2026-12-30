@@ -4,13 +4,8 @@ import test from 'node:test';
 import { Effect, Layer } from 'effect';
 import type { FastifyInstance } from 'fastify';
 
-import type {
-  EditorContextFacts,
-  EditorDiagnosticsOutput,
-  RetryEditorProvisioningOutput,
-} from '@isagi/shared/contracts';
+import type { EditorContextFacts, EditorDiagnosticsOutput } from '@isagi/shared/contracts';
 
-import { makeLogCapture } from '../../test/test-support.js';
 import { withApiServer } from '../platform/http/testing.js';
 import { registerEditorRoutes } from './api.js';
 import {
@@ -19,25 +14,7 @@ import {
   EditorLaunchFailed,
 } from './contexts/errors.js';
 import { EditorContextService } from './contexts/service.js';
-import {
-  EditorProvisioning,
-  EditorProvisioningBusy,
-  EditorUnavailable,
-} from './provisioning/service.js';
-
-function fakeProvisioning(
-  overrides: Partial<EditorProvisioning['Service']>,
-): EditorProvisioning['Service'] {
-  return {
-    start: Effect.void,
-    state: Effect.succeed({ status: 'checking', version: '4.135.0' }),
-    retry: Effect.succeed({ status: 'checking', version: '4.135.0' }),
-    requireReady: Effect.fail(
-      new EditorUnavailable({ reason: 'editor_unavailable', diagnostic: null }),
-    ),
-    ...overrides,
-  };
-}
+import { EditorSharedState } from './provisioning/editor-state.js';
 
 function fakeEditors(
   overrides: Partial<EditorContextService['Service']>,
@@ -55,8 +32,17 @@ function fakeEditors(
   };
 }
 
+const dummySharedState = Layer.succeed(EditorSharedState, {
+  paths: {
+    userDataPath: '/tmp/user-data',
+    extensionsPath: '/tmp/extensions',
+    sessionSocketDirectory: '/tmp/sockets',
+    configPath: '/tmp/config.yaml',
+  },
+  prepare: Effect.void,
+});
+
 function withEditorApi(
-  service: EditorProvisioning['Service'],
   use: (fastify: FastifyInstance) => Promise<void>,
   services: {
     readonly editors?: Partial<EditorContextService['Service']> | undefined;
@@ -66,7 +52,7 @@ function withEditorApi(
   // route really is reachable rather than that a handler function exists.
   return withApiServer(
     Layer.mergeAll(
-      Layer.succeed(EditorProvisioning, service),
+      dummySharedState,
       Layer.succeed(EditorContextService, fakeEditors(services.editors ?? {})),
     ),
     registerEditorRoutes,
@@ -92,25 +78,21 @@ async function editorErrorResponse(
   },
 ) {
   let captured: { statusCode: number; code: string; data: Record<string, unknown> } | null = null;
-  await withEditorApi(
-    fakeProvisioning({}),
-    async (fastify) => {
-      const response = await fastify.inject({
-        method: request.method,
-        url: request.url,
-        ...(request.body === undefined ? {} : { payload: request.body as object }),
-      });
-      const payload = response.json() as {
-        error?: { code: string; data: Record<string, unknown> };
-      };
-      captured = {
-        statusCode: response.statusCode,
-        code: payload.error?.code ?? 'missing',
-        data: payload.error?.data ?? {},
-      };
-    },
-    services,
-  );
+  await withEditorApi(async (fastify) => {
+    const response = await fastify.inject({
+      method: request.method,
+      url: request.url,
+      ...(request.body === undefined ? {} : { payload: request.body as object }),
+    });
+    const payload = response.json() as {
+      error?: { code: string; data: Record<string, unknown> };
+    };
+    captured = {
+      statusCode: response.statusCode,
+      code: payload.error?.code ?? 'missing',
+      data: payload.error?.data ?? {},
+    };
+  }, services);
   assert.ok(captured);
   return captured as unknown as {
     statusCode: number;
@@ -119,81 +101,13 @@ async function editorErrorResponse(
   };
 }
 
-test('the retry route returns the settled provisioning state', async () => {
-  await withEditorApi(
-    fakeProvisioning({ retry: Effect.succeed({ status: 'ready', version: '4.135.0' }) }),
-    async (fastify) => {
-      const response = await fastify.inject({
-        method: 'POST',
-        url: '/api/v1/editor/provisioning/retry',
-      });
-      const payload = response.json() as { data?: RetryEditorProvisioningOutput };
-
-      assert.equal(response.statusCode, 200);
-      assert.deepEqual(payload.data, { provisioning: { status: 'ready', version: '4.135.0' } });
-    },
-  );
-});
-
-test('a retry arriving while one is running maps to editor_rejected', async () => {
-  await withEditorApi(
-    fakeProvisioning({ retry: Effect.fail(new EditorProvisioningBusy()) }),
-    async (fastify) => {
-      const response = await fastify.inject({
-        method: 'POST',
-        url: '/api/v1/editor/provisioning/retry',
-      });
-      const payload = response.json() as {
-        error?: { code: string; data: { reason: string } };
-      };
-
-      assert.equal(response.statusCode, 400);
-      assert.equal(payload.error?.code, 'editor_rejected');
-      // The reason is a member of the contract's rejection union, so the client
-      // can branch on it rather than on a message.
-      assert.equal(payload.error?.data.reason, 'editor_provisioning_busy');
-    },
-  );
-});
-
-test('an unexpected failure is reported as an unhandled API error, not as a rejection', async () => {
-  // The typed route helper logs the unclassified failure through Effect; captured here so it is asserted rather
-  // than printed.
-  const logs = makeLogCapture();
-  await withApiServer(
-    Layer.mergeAll(
-      Layer.succeed(
-        EditorProvisioning,
-        fakeProvisioning({ retry: Effect.fail(new Error('boom')) as never }),
-      ),
-      Layer.succeed(EditorContextService, fakeEditors({})),
-      logs.layer,
-    ),
-    registerEditorRoutes,
-    async (fastify) => {
-      const response = await fastify.inject({
-        method: 'POST',
-        url: '/api/v1/editor/provisioning/retry',
-      });
-      const payload = response.json() as { error?: { code: string } };
-
-      assert.equal(response.statusCode, 500);
-      // `api_`-prefixed codes bypass the endpoint's declared error schema, so
-      // the fallback is safe even though this code is not in the editor union.
-      assert.equal(payload.error?.code, 'api_unhandled_error');
-    },
-  );
-  assert.ok(logs.lines.some((line) => line.message === 'Unhandled API handler failure'));
-});
-
 // ---------------------------------------------------------------------------
-// The two context routes registered alongside retry, and total error mapping
+// The two context routes and total error mapping
 // ---------------------------------------------------------------------------
 
 test('the ensure route decodes its intent and returns the editor context facts', async () => {
   let seen: { editorContextId: number; intent: string } | null = null;
   await withEditorApi(
-    fakeProvisioning({}),
     async (fastify) => {
       const response = await fastify.inject({
         method: 'POST',
@@ -219,7 +133,6 @@ test('the ensure route decodes its intent and returns the editor context facts',
 test('the diagnostics route decodes params and query together', async () => {
   let seen: { editorContextId: number; ptyProcessId: number } | null = null;
   await withEditorApi(
-    fakeProvisioning({}),
     async (fastify) => {
       const response = await fastify.inject({
         method: 'GET',

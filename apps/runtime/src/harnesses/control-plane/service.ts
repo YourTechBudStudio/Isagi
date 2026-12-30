@@ -5,18 +5,18 @@ import {
   type AgentHarness,
   type ControlPlaneSnapshot,
   type DocsReconciliationResult,
-  type EditorProvisioningState,
   type HarnessInterface,
   type HarnessLaunchBlockReason,
+  type ToolsState,
 } from '@isagi/shared/contracts';
 
-import { EditorProvisioning } from '../../editor/index.js';
 import { DataDirectory } from '../../platform/persistence/index.js';
 import {
   RuntimeConfig,
   type RuntimeHarnessInterfaces,
   type RuntimeHarnessPolicyState,
 } from '../../runtime-config/index.js';
+import { ToolProvisioning } from '../../tools/index.js';
 import { displayNameForHarness } from '../display.js';
 import { HostInventory } from '../inventory/service.js';
 import { executableAvailability, type HostInventoryState } from '../inventory/types.js';
@@ -80,7 +80,7 @@ const make = Effect.gen(function* () {
   // the control-plane snapshot is the projection every startup surface already
   // reads. The edge is one-way: provisioning knows nothing about harnesses,
   // and nothing about harness launchability depends on it.
-  const editorProvisioning = yield* EditorProvisioning;
+  const toolProvisioning = yield* ToolProvisioning;
   const scope = yield* Effect.scope;
   const reconciliation = yield* Ref.make(initialReconciliation);
   const lock = yield* Semaphore.make(1);
@@ -137,8 +137,8 @@ const make = Effect.gen(function* () {
       const current = yield* config.get;
       const cached = yield* inventory.getCached;
       const rec = yield* Ref.get(reconciliation);
-      const editor = yield* editorProvisioning.state;
-      return snapshotOf(current.harnesses, cached, rec, editor);
+      const tools = yield* toolProvisioning.state;
+      return snapshotOf(current.harnesses, cached, rec, tools);
     }).pipe(Effect.withSpan('HarnessControlPlane.snapshot')),
     refreshInventory: refresh.pipe(Effect.withSpan('HarnessControlPlane.refreshInventory')),
     ensureInventoryReady: Effect.gen(function* () {
@@ -216,15 +216,13 @@ export class HarnessControlPlane extends Context.Service<
   }
 >()('isagi/runtime/harnesses/HarnessControlPlane') {
   static readonly layerNoDeps = Layer.effect(HarnessControlPlane, make);
-  static readonly layer = HarnessControlPlane.layerNoDeps.pipe(
-    Layer.provide([EditorProvisioning.layer, HostInventory.layer]),
-  );
+  static readonly layer = HarnessControlPlane.layerNoDeps.pipe(Layer.provide(HostInventory.layer));
 }
 function snapshotOf(
   policyState: RuntimeHarnessPolicyState,
   inventory: HostInventoryState,
   rec: ReconciliationState,
-  editorProvisioning: EditorProvisioningState,
+  tools: ToolsState,
 ): ControlPlaneSnapshot {
   return {
     onboardingComplete: policyState.onboardingComplete,
@@ -271,7 +269,7 @@ function snapshotOf(
       };
     }),
     // Passed through verbatim from the domain that owns the work.
-    editorProvisioning,
+    tools,
     reconciliation: {
       desiredFingerprint: rec.desiredFingerprint,
       runningFingerprint: rec.runningFingerprint,

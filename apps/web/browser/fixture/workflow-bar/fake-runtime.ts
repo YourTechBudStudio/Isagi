@@ -130,7 +130,7 @@ const controlPlane: ControlPlaneSnapshot = {
     lastAppliedFingerprint: null,
     lastResult: null,
   },
-  editorProvisioning: { status: 'ready', version: '4.135.0' },
+  tools: { codeServer: { status: 'ready', version: '4.135.0' } },
 };
 
 const commands: WorktreeCommandsOutput = {

@@ -28,7 +28,8 @@ import {
   type OpenEditorInput,
   type OpenEditorOutput,
   type RefreshInventoryOutput,
-  type RetryEditorProvisioningOutput,
+  type ToolId,
+  type ToolState,
   type CreatePaneOutput,
   type CreateSurfaceInput,
   type CreateSurfaceOutput,
@@ -546,10 +547,9 @@ export interface RuntimeApiShape {
     EditorDiagnosticsOutput,
     RuntimeCallError<typeof apiEndpoints.editor.diagnostics>
   >;
-  readonly retryEditorProvisioning: () => Effect.Effect<
-    RetryEditorProvisioningOutput,
-    RuntimeCallError<typeof apiEndpoints.editor.retryProvisioning>
-  >;
+  readonly retryToolProvisioning: (
+    toolId: ToolId,
+  ) => Effect.Effect<ToolState, RuntimeCallError<typeof apiEndpoints.tools.retry>>;
   /**
    * A stable name for the runtime this app is talking to: the normalized runtime URL, since no
    * runtime-issued identifier is on the wire and the app resolves one runtime URL per session.
@@ -907,7 +907,7 @@ export function makeRuntimeApi(
     // incarnation is named because the durable context outlives its incarnations.
     editorDiagnostics: (editorContextId, ptyProcessId) =>
       request(apiEndpoints.editor.diagnostics, { editorContextId }, { ptyProcessId }),
-    retryEditorProvisioning: () => request(apiEndpoints.editor.retryProvisioning),
+    retryToolProvisioning: (toolId) => request(apiEndpoints.tools.retry, { toolId }),
     runtimeIdentity: () => atRuntimeUrl(normalizeRuntimeIdentity),
     resolveRuntimeUrl: () => atRuntimeUrl((runtimeUrl) => new URL(runtimeUrl).href),
     setAgentInteractionMode: (agentSessionId, input) =>

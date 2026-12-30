@@ -182,7 +182,7 @@ export const FIXTURE_CONTROL_PLANE: ControlPlaneSnapshot = {
     lastAppliedFingerprint: null,
     lastResult: null,
   },
-  editorProvisioning: { status: 'ready', version: '1.0.0' },
+  tools: { codeServer: { status: 'ready', version: '1.0.0' } },
 };
 
 function isagiGit(): SnapshotProject {

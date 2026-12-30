@@ -176,7 +176,7 @@ async function playRuntime(page: Page): Promise<FakeRuntime> {
         lastAppliedFingerprint: null,
         lastResult: null,
       },
-      editorProvisioning: { status: 'ready', version: '4.135.0' },
+      tools: { codeServer: { status: 'ready', version: '4.135.0' } },
     },
     harnesses: {
       antigravity: { availability: 'missing' },
@@ -602,7 +602,7 @@ test('Launch hands off to the provisioning gate while the editor is still downlo
     const answer = commit(runtime, SUCCEEDED);
     runtime.snapshot = {
       ...runtime.snapshot,
-      editorProvisioning: { status: 'downloading', version: '4.135.0' },
+      tools: { codeServer: { status: 'downloading', version: '4.135.0' } },
     };
     return answer;
   };
@@ -615,11 +615,13 @@ test('Launch hands off to the provisioning gate while the editor is still downlo
 
   runtime.snapshot = {
     ...runtime.snapshot,
-    editorProvisioning: {
-      status: 'failed',
-      version: '4.135.0',
-      reason: 'download_failed',
-      diagnostic: null,
+    tools: {
+      codeServer: {
+        status: 'failed',
+        version: '4.135.0',
+        reason: 'download_failed',
+        diagnostic: null,
+      },
     },
   };
   await expect(page.getByText("The editor download didn't finish.")).toBeVisible();

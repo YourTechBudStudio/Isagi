@@ -35,7 +35,8 @@ import type {
   PatchConfigInput,
   PatchConfigOutput,
   PathSuggestOutput,
-  RetryEditorProvisioningOutput,
+  ToolId,
+  ToolState,
   RenameSurfaceOutput,
   ReconcileWorkspaceInput,
   SetSplitWeightsInput,
@@ -503,12 +504,8 @@ export function editorDiagnostics(
   return RuntimeApi.use((api) => api.editorDiagnostics(editorContextId, ptyProcessId));
 }
 
-export function retryEditorProvisioning(): Effect.Effect<
-  RetryEditorProvisioningOutput,
-  Error,
-  RuntimeApi
-> {
-  return RuntimeApi.use((api) => api.retryEditorProvisioning());
+export function retryToolProvisioning(toolId: ToolId): Effect.Effect<ToolState, Error, RuntimeApi> {
+  return RuntimeApi.use((api) => api.retryToolProvisioning(toolId));
 }
 
 /**
