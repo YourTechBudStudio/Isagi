@@ -844,10 +844,12 @@ test('two-viewer responsive ownership follows interacting viewer, preserves size
           assert.equal(target.viewport.height, 700);
 
           // Pause A, resize A while paused to 820x610, detach B, then resume A -> applies 820x610!
+          // While A is paused and B is still unpaused, B takes ownership (500x400), and A's paused
+          // resize (820x610) must not apply until A resumes.
           yield* vA.setPaused(true);
           yield* vA.handleInput({ type: 'resize', width: 820, height: 610 });
-          yield* Effect.tryPromise(() => wait(140));
-          assert.equal(target.viewport.width, 1000, 'paused resize must not apply while paused');
+          yield* Effect.tryPromise(() => wait(160));
+          assert.equal(target.viewport.width, 500, 'paused resize must not apply while paused');
           yield* vB.detach;
           yield* vA.setPaused(false);
           yield* Effect.tryPromise(() => wait(160));
@@ -1294,6 +1296,110 @@ test('restarting the page forgets the DevTools clients of the closed window', as
       assert.equal(second.freezeCount, 0);
       yield* service.onDevToolsDetach(second.cdpTargetId);
       assert.equal(second.freezeCount, 1, 'nothing counted twice keeps it awake');
+    }),
+  );
+});
+
+test('pausing or detaching the active viewer restores responsive viewport and cancels superseded resizes', async () => {
+  await withLivePage(({ service, targetId, targets }) =>
+    Effect.gen(function* () {
+      const large = yield* service.attachViewer(targetId, { id: 'large' });
+      yield* large.handleInput({ type: 'resize', width: 1000, height: 700 });
+      yield* Effect.sleep(Duration.millis(160));
+
+      const small = yield* service.attachViewer(targetId, { id: 'small' });
+      yield* small.handleInput({ type: 'resize', width: 450, height: 475 });
+      yield* Effect.sleep(Duration.millis(160));
+
+      const target = targets[0]!;
+      assert.deepEqual(
+        { width: target.viewports.at(-1)?.width, height: target.viewports.at(-1)?.height },
+        { width: 450, height: 475 },
+      );
+
+      // Pausing the smaller active viewer hands the responsive viewport back to the larger viewer.
+      yield* small.setPaused(true);
+      yield* Effect.sleep(Duration.millis(160));
+      assert.deepEqual(
+        { width: target.viewports.at(-1)?.width, height: target.viewports.at(-1)?.height },
+        { width: 1000, height: 700 },
+      );
+
+      // Detaching a viewer before its 100 ms debounce fires cancels its pending resize.
+      yield* small.setPaused(false);
+      yield* small.handleInput({ type: 'resize', width: 420, height: 460 });
+      yield* Effect.sleep(Duration.millis(20));
+      yield* small.detach;
+      yield* Effect.sleep(Duration.millis(200));
+      assert.deepEqual(
+        { width: target.viewports.at(-1)?.width, height: target.viewports.at(-1)?.height },
+        { width: 1000, height: 700 },
+      );
+
+      // Detaching a viewer after its resize has applied also restores the remaining viewer's size.
+      const small2 = yield* service.attachViewer(targetId, { id: 'small-2' });
+      yield* small2.handleInput({ type: 'resize', width: 480, height: 500 });
+      yield* Effect.sleep(Duration.millis(160));
+      assert.deepEqual(
+        { width: target.viewports.at(-1)?.width, height: target.viewports.at(-1)?.height },
+        { width: 480, height: 500 },
+      );
+
+      yield* small2.detach;
+      yield* Effect.sleep(Duration.millis(160));
+      assert.deepEqual(
+        { width: target.viewports.at(-1)?.width, height: target.viewports.at(-1)?.height },
+        { width: 1000, height: 700 },
+      );
+
+      // Detaching or pausing while the departed viewer's `setViewport` is already in flight
+      // still restores both the page and published state to the remaining viewer's size.
+      const published: BrowserViewportState[] = [];
+      const watcher = yield* service.attachViewer(targetId, {
+        id: 'watcher',
+        onState: (state) => published.push(state.viewport),
+      });
+      yield* watcher.setPaused(true);
+
+      for (const action of ['detach', 'pause'] as const) {
+        const transient = yield* service.attachViewer(targetId, { id: `in-flight-${action}` });
+        let releaseGate = () => {};
+        target.viewportGate = new Promise((resolve) => {
+          releaseGate = resolve;
+        });
+        yield* transient.handleInput({ type: 'resize', width: 450, height: 475 });
+        yield* Effect.sleep(Duration.millis(160));
+        assert.equal(
+          target.viewports.at(-1)?.width,
+          450,
+          `${action}: small resize entered setViewport`,
+        );
+
+        if (action === 'detach') {
+          yield* transient.detach;
+        } else {
+          yield* transient.setPaused(true);
+        }
+        yield* Effect.sleep(Duration.millis(160));
+        target.viewportGate = null;
+        releaseGate();
+        yield* Effect.sleep(Duration.millis(160));
+
+        assert.deepEqual(
+          { width: target.viewport.width, height: target.viewport.height },
+          { width: 1000, height: 700 },
+          `${action}: page viewport returned to remaining viewer`,
+        );
+        assert.deepEqual(
+          { width: published.at(-1)?.width, height: published.at(-1)?.height },
+          { width: 1000, height: 700 },
+          `${action}: published state returned to remaining viewer`,
+        );
+        if (action === 'pause') yield* transient.detach;
+      }
+
+      yield* watcher.detach;
+      yield* large.detach;
     }),
   );
 });

@@ -27,6 +27,14 @@ const scrubbed = [
   'ISAGI_DEV_DATA_DIR',
   'ISAGI_LAUNCHER_TOKEN',
   'ELECTRON_RUN_AS_NODE',
+  'PI_CODING_AGENT_DIR',
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
+  'OPENCODE_CONFIG_DIR',
+  'OPENCODE_DB',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
 ];
 
 /** The Chromium the runtime's own live tests downloaded, when they ran on this machine. */
@@ -66,10 +74,16 @@ export async function launchDesktop(
   options: { readonly config?: string; readonly chromium?: boolean } = {},
 ): Promise<LaunchedDesktop> {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'isagi-desktop-e2e-'));
+  const homeDirectory = mkdtempSync(join(tmpdir(), 'isagi-desktop-e2e-home-'));
   if (options.config !== undefined)
     writeFileSync(join(dataDirectory, 'config.yaml'), options.config);
   if (options.chromium) seedChromium(dataDirectory);
-  const env = { ...runtimeEnvironment(), ISAGI_DATA_DIR: dataDirectory };
+  const env = {
+    ...runtimeEnvironment(),
+    HOME: homeDirectory,
+    USERPROFILE: homeDirectory,
+    ISAGI_DATA_DIR: dataDirectory,
+  };
   const app = await electron.launch({
     executablePath: electronExecutable,
     args: [desktopRoot],
@@ -92,6 +106,7 @@ export async function launchDesktop(
         await app.close().catch(() => undefined);
       }
       rmSync(dataDirectory, { recursive: true, force: true });
+      rmSync(homeDirectory, { recursive: true, force: true });
     },
   };
 }

@@ -563,6 +563,22 @@ const make = Effect.gen(function* () {
     return result;
   };
 
+  const selectResponsiveViewer = (entry: TargetEntry): ViewerEntry | undefined => {
+    const lastActive =
+      entry.lastActiveViewerId === null ? undefined : entry.viewers.get(entry.lastActiveViewerId);
+    if (
+      lastActive &&
+      !lastActive.paused &&
+      lastActive.lastCssWidth !== null &&
+      lastActive.lastCssHeight !== null
+    ) {
+      return lastActive;
+    }
+    return activeUnpausedViewers(entry).find(
+      (candidate) => candidate.lastCssWidth !== null && candidate.lastCssHeight !== null,
+    );
+  };
+
   const computeScreencastConfig = (entry: TargetEntry): ScreencastConfig => {
     const baseMaxWidth = Math.max(1, Math.round(entry.state.viewport.width * RENDER_SCALE));
     const baseMaxHeight = Math.max(1, Math.round(entry.state.viewport.height * RENDER_SCALE));
@@ -1612,14 +1628,30 @@ const make = Effect.gen(function* () {
         );
       });
 
+    const adoptFallbackViewerViewport = (entry: TargetEntry): Effect.Effect<void> => {
+      const next = selectResponsiveViewer(entry);
+      if (!next || next.lastCssWidth === null || next.lastCssHeight === null) {
+        return Effect.void;
+      }
+      entry.lastActiveViewerId = next.handle.id;
+      if (!entry.liveTarget || entry.state.viewport.presetId !== 'responsive') {
+        return Effect.void;
+      }
+      return scheduleResponsiveResize(entry, next.lastCssWidth, next.lastCssHeight);
+    };
+
     const detach = withCurrentLock(
       (entry) =>
         Effect.gen(function* () {
           entry.viewers.delete(viewerId);
-          if (entry.lastActiveViewerId === viewerId) {
+          const wasActiveViewer = entry.lastActiveViewerId === viewerId;
+          if (wasActiveViewer) {
             entry.lastActiveViewerId = null;
           }
           yield* syncStreamingAndLifecycle(entry);
+          if (wasActiveViewer) {
+            yield* adoptFallbackViewerViewport(entry);
+          }
           if (entry.kind === 'ephemeral' && entry.viewers.size === 0) {
             yield* scheduleEphemeralIdleExpiry(entry);
           }
@@ -1633,14 +1665,13 @@ const make = Effect.gen(function* () {
       height: number,
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
-        const clamped = clampViewportDimensions(width, height);
-        if (
-          entry.state.viewport.presetId !== 'responsive' ||
-          (entry.state.viewport.width === clamped.width &&
-            entry.state.viewport.height === clamped.height)
-        ) {
+        if (entry.state.viewport.presetId !== 'responsive') {
           return;
         }
+        const clamped = clampViewportDimensions(width, height);
+        // Always cancel any pending debounce and defer the equal-size check until inside
+        // `viewportLock`: an in-flight `setViewport` publishes `entry.state.viewport` before
+        // releasing that lock, so comparing outside it could trust a stale size.
         yield* cancelPendingResize(entry);
         const generation = entry.generation;
         const fiber = yield* Effect.sleep(Duration.millis(RESIZE_DEBOUNCE_MS)).pipe(
@@ -1705,6 +1736,11 @@ const make = Effect.gen(function* () {
             const wasActive = entry.screencast?.isActive === true;
             viewerEntry.paused = paused;
             yield* syncStreamingAndLifecycle(entry);
+            if (paused && entry.lastActiveViewerId === viewerId) {
+              // Hand ownership to another unpaused viewer with a known size; if none exists,
+              // keep current ownership so resuming a sole viewer still restores its size.
+              yield* adoptFallbackViewerViewport(entry);
+            }
             if (!paused && wasActive) {
               yield* pushInitialFrameToViewer(entry, viewerEntry.handle);
             }
@@ -2576,14 +2612,10 @@ const make = Effect.gen(function* () {
   const responsiveSizeFor = (
     entry: TargetEntry,
   ): { readonly width: number; readonly height: number } => {
-    const lastActive =
-      entry.lastActiveViewerId === null ? undefined : entry.viewers.get(entry.lastActiveViewerId);
-    for (const viewer of [lastActive, ...activeUnpausedViewers(entry)]) {
-      if (viewer && viewer.lastCssWidth !== null && viewer.lastCssHeight !== null) {
-        return { width: viewer.lastCssWidth, height: viewer.lastCssHeight };
-      }
-    }
-    return DEFAULT_BROWSER_VIEWPORT;
+    const viewer = selectResponsiveViewer(entry);
+    return viewer && viewer.lastCssWidth !== null && viewer.lastCssHeight !== null
+      ? { width: viewer.lastCssWidth, height: viewer.lastCssHeight }
+      : DEFAULT_BROWSER_VIEWPORT;
   };
 
   const setDevicePreset: BrowserServiceShape['setDevicePreset'] = Effect.fn(
