@@ -8,9 +8,12 @@ import process from 'node:process';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import websocket from '@fastify/websocket';
 import { Duration, Effect, Fiber, Layer } from 'effect';
+import Fastify from 'fastify';
 
 import { InternalEvents } from '../../platform/events/index.js';
+import { installAllowedOrigins } from '../../platform/http/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
 import { ProjectRepository } from '../../projects/index.js';
@@ -23,10 +26,12 @@ import {
 import { ToolInstallIo } from '../../tools/install-io.js';
 import { readyToolProvisioningLayer } from '../../tools/testing.js';
 import { chromiumTool } from '../chromium-tool.js';
+import { registerDevToolsProxy } from '../devtools-proxy.js';
 import { CHROMIUM_OWNER_FILE, ChromiumHost, buildChromiumLaunchArgs } from '../host/process.js';
 import { BrowserRepository } from '../session/repository.js';
 import { BrowserService, durableTargetId } from '../session/service.js';
 import { BrowserTargetDriver } from '../session/target.js';
+import type { BrowserLiveState } from '../types.js';
 
 const RUN_LIVE = process.env.ISAGI_RUN_CHROMIUM_TESTS === '1';
 const SKIP_REASON = RUN_LIVE ? false : 'Run via pnpm -C apps/runtime test:chromium';
@@ -1937,6 +1942,334 @@ test(
         }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
       );
     } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+/** A live page in a fresh worktree, with one viewer collecting frame sizes and states. */
+const openLivePage = Effect.fn(function* (dataRoot: string, url: string) {
+  const db = yield* RuntimeDatabase;
+  const projects = yield* ProjectRepository;
+  const browser = yield* BrowserService;
+  const host = yield* ChromiumHost;
+  const { id: projectId } = yield* projects.createProject({
+    name: 'p',
+    rootPath: dataRoot,
+    kind: 'folder',
+  });
+  yield* projects.reconcileProjectWorktrees({
+    projectId,
+    discovered: [{ path: dataRoot, branch: null, head: null }],
+  });
+  const worktree = (yield* projects.listWorktrees).find(
+    (candidate) => candidate.projectId === projectId,
+  )!;
+  const row = yield* db.transaction('seed-live-page', (tx) =>
+    browser.insertInTransaction(tx, { worktreeId: worktree.id, lastUrl: url }),
+  );
+  const targetId = durableTargetId(row.id);
+  const sizes: string[] = [];
+  const states: BrowserLiveState[] = [];
+  const viewer = yield* browser.attachViewer(targetId, {
+    id: 'viewer',
+    onFrame: (frame) => {
+      const size = parseJpegDimensions(frame.data);
+      sizes.push(size ? `${size.width}x${size.height}` : 'unreadable');
+      void Effect.runPromise(frame.ack);
+    },
+    onState: (state) => states.push(state),
+  });
+  yield* Effect.tryPromise(() =>
+    waitFor(() => sizes.length > 0 && states.at(-1)?.title === 'Page'),
+  );
+  const page = (yield* host.ensureStarted).browser
+    .contexts()[0]!
+    .pages()
+    .find((candidate) => candidate.url().startsWith(url))!;
+  assert.ok(page, 'the live page');
+  const evaluate = <T>(expression: string) =>
+    Effect.tryPromise(() => page.evaluate(expression) as Promise<T>);
+  return { browser, targetId, viewer, sizes, states, evaluate };
+});
+
+test(
+  '20. Phase 4: device presets render exact 2x frames, rotate, resize, emulate touch and reset',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-presets-'));
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        '<!doctype html><meta name="viewport" content="width=device-width"><title>Page</title><button style="width:100px;height:100px" onclick="window.clicked=event.pointerType">x</button>',
+      );
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const live = yield* openLivePage(dataRoot, `${server.origin}/`);
+          const facts = () =>
+            live.evaluate<unknown>(
+              '[innerWidth, innerHeight, devicePixelRatio, navigator.maxTouchPoints > 0, screen.orientation.type]',
+            );
+          const framed = (size: string) =>
+            Effect.tryPromise(() => waitFor(() => live.sizes.at(-1) === size));
+          yield* live.viewer.handleInput({ type: 'resize', width: 700, height: 500 });
+          yield* framed('1400x1000');
+
+          const set = (
+            presetId: 'responsive' | 'mobile_standard' | 'tablet_large',
+            orientation: 'portrait' | 'landscape',
+            width: number | null = null,
+            height: number | null = null,
+          ) =>
+            live.browser.setDevicePreset(live.targetId, { presetId, orientation, width, height });
+
+          yield* set('mobile_standard', 'portrait');
+          yield* framed('780x1688');
+          assert.deepEqual(yield* facts(), [390, 844, 2, true, 'portrait-primary']);
+
+          // Clicks stay mouse events, so they arrive promptly.
+          for (const action of ['down', 'up'] as const)
+            yield* live.viewer.handleInput({
+              type: 'mouse',
+              action,
+              x: 50,
+              y: 50,
+              button: 'left',
+              buttons: action === 'down' ? 1 : 0,
+              clickCount: 1,
+              modifiers: 0,
+            });
+          yield* Effect.tryPromise(() =>
+            waitFor(
+              async () => (await Effect.runPromise(live.evaluate('window.clicked'))) === 'mouse',
+            ),
+          );
+
+          yield* set('mobile_standard', 'landscape');
+          yield* framed('1688x780');
+          assert.deepEqual(yield* facts(), [844, 390, 2, true, 'landscape-primary']);
+
+          yield* set('tablet_large', 'portrait', 601, 777);
+          yield* framed('1202x1554');
+          assert.deepEqual(yield* facts(), [601, 777, 2, true, 'portrait-primary']);
+
+          // A cap from a small viewer leaves the device at full resolution.
+          yield* live.viewer.setFrameCap(300, 300);
+          live.sizes.length = 0;
+          yield* live.evaluate("document.body.style.background = 'red'");
+          yield* Effect.tryPromise(() => waitFor(() => live.sizes.length > 0));
+          assert.deepEqual([...new Set(live.sizes)], ['1202x1554']);
+          yield* live.viewer.setFrameCap(4_000, 4_000);
+
+          yield* set('responsive', 'portrait');
+          yield* framed('1400x1000');
+          const after = (yield* facts()) as unknown[];
+          assert.deepEqual(after.slice(0, 4), [700, 500, 2, false]);
+          yield* live.viewer.detach;
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+/** A DevTools client on a page socket, speaking raw CDP as the docked frontend does. */
+async function connectDevTools(url: string) {
+  const socket = new WebSocket(url);
+  await new Promise<void>((resolve, reject) => {
+    socket.onopen = () => resolve();
+    socket.onerror = () => reject(new Error('The DevTools socket was refused'));
+  });
+  let lastId = 0;
+  const pending = new Map<number, (value: Record<string, unknown>) => void>();
+  const events: string[] = [];
+  socket.onmessage = (message) => {
+    const data = JSON.parse(String(message.data)) as {
+      id?: number;
+      method?: string;
+      result?: Record<string, unknown>;
+    };
+    if (data.id !== undefined) pending.get(data.id)?.(data.result ?? {});
+    else if (data.method) events.push(data.method);
+  };
+  return {
+    events,
+    send: (method: string, params: object = {}) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const id = ++lastId;
+        pending.set(id, resolve);
+        socket.send(JSON.stringify({ id, method, params }));
+      }),
+    close: () => socket.close(),
+  };
+}
+
+test(
+  '21. Phase 4: DevTools reaches only the live page through the runtime, edits what the pane shows, and pauses are reported and released',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-devtools-'));
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        '<!doctype html><title>Page</title><h1>before</h1><script>window.ticks=0;setInterval(()=>{window.ticks+=1},20);window.stop=()=>{debugger;window.ran=(window.ran||0)+1}</script>',
+      );
+    });
+    const fastify = Fastify({ logger: false });
+    installAllowedOrigins(fastify, []);
+    await fastify.register(websocket, { options: { perMessageDeflate: false } });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const services = yield* Effect.context<BrowserService | ChromiumHost>();
+          registerDevToolsProxy(fastify, {
+            runPromise: (effect) => Effect.runPromise(Effect.provide(effect, services)),
+            runFork: (effect) => {
+              void Effect.runPromise(Effect.provide(effect, services)).catch(() => {});
+            },
+          });
+          yield* Effect.tryPromise(() => fastify.listen({ host: '127.0.0.1', port: 0 }));
+          const address = fastify.server.address();
+          const authority = `127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
+          const live = yield* openLivePage(dataRoot, `${server.origin}/`);
+          const cdpTargetId = live.states.at(-1)!.devToolsTargetId!;
+          const pageSocket = `ws://${authority}/devtools/page/${cdpTargetId}`;
+          const paused = (value: boolean) =>
+            Effect.tryPromise(() => waitFor(() => live.states.at(-1)?.debuggerPaused === value));
+
+          // The pinned build serves the frontend through the proxy, and nothing that controls it.
+          const app = yield* Effect.tryPromise(() =>
+            fetch(`http://${authority}/devtools/devtools_app.html`),
+          );
+          assert.equal(app.status, 200);
+          assert.equal(app.headers.get('content-security-policy'), "frame-ancestors 'self'");
+          assert.match(yield* Effect.tryPromise(() => app.text()), /<html/u);
+          for (const path of ['json/version', 'inspector.html', '%2e%2e/json/version']) {
+            const refused = yield* Effect.tryPromise(() =>
+              fetch(`http://${authority}/devtools/${path}`),
+            );
+            assert.ok(refused.status >= 400, path);
+          }
+          yield* Effect.tryPromise(() =>
+            assert.rejects(connectDevTools(`ws://${authority}/devtools/page/${'0'.repeat(32)}`)),
+          );
+
+          // An edit made in DevTools is an edit to the page the pane shows.
+          let tools = yield* Effect.tryPromise(() => connectDevTools(pageSocket));
+          live.sizes.length = 0;
+          yield* Effect.tryPromise(async () => {
+            const { root } = (await tools.send('DOM.getDocument')) as { root: { nodeId: number } };
+            const { nodeId } = (await tools.send('DOM.querySelector', {
+              nodeId: root.nodeId,
+              selector: 'h1',
+            })) as { nodeId: number };
+            await tools.send('DOM.setOuterHTML', { nodeId, outerHTML: '<h1>after</h1>' });
+          });
+          assert.equal(yield* live.evaluate("document.querySelector('h1').textContent"), 'after');
+          yield* Effect.tryPromise(() => waitFor(() => live.sizes.length > 0));
+
+          // Pause and resume, as DevTools does it.
+          const stop = () =>
+            Effect.tryPromise(() =>
+              tools.send('Runtime.evaluate', { expression: 'setTimeout(stop, 0)' }),
+            );
+          yield* Effect.tryPromise(() => tools.send('Debugger.enable'));
+          yield* stop();
+          yield* paused(true);
+          assert.ok(tools.events.includes('Debugger.paused'));
+
+          // Neither clicks nor Reload may hang a request while the page is stopped.
+          const startedAt = Date.now();
+          yield* live.viewer.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 5,
+            y: 5,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          assert.ok(Date.now() - startedAt < 3_500, 'input gives up on a stopped page');
+          yield* Effect.tryPromise(() => tools.send('Debugger.resume'));
+          yield* paused(false);
+          assert.equal(yield* live.evaluate('window.ran'), 1);
+
+          // Closing DevTools while stopped lets the page run again.
+          yield* stop();
+          yield* paused(true);
+          tools.close();
+          yield* paused(false);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await Effect.runPromise(live.evaluate('window.ran'))) === 2),
+          );
+
+          // A second DevTools joins a stopped page before the first one leaves, as a reload of the docked frame can.
+          // Whatever Chromium decides then, the pane, the page and the DevTools that is left must agree.
+          tools = yield* Effect.tryPromise(() => connectDevTools(pageSocket));
+          yield* Effect.tryPromise(() => tools.send('Debugger.enable'));
+          yield* stop();
+          yield* paused(true);
+          const second = yield* Effect.tryPromise(() => connectDevTools(pageSocket));
+          yield* Effect.tryPromise(() => second.send('Debugger.enable'));
+          yield* Effect.tryPromise(() => waitFor(() => second.events.includes('Debugger.paused')));
+          tools.close();
+          yield* Effect.sleep('500 millis');
+          const stillPaused = live.states.at(-1)!.debuggerPaused;
+          assert.equal(!second.events.includes('Debugger.resumed'), stillPaused);
+          if (stillPaused) yield* Effect.tryPromise(() => second.send('Debugger.resume'));
+          yield* paused(false);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await Effect.runPromise(live.evaluate('window.ran'))) === 3),
+          );
+          second.close();
+
+          // "Deactivate breakpoints" in DevTools holds: the runtime's own watch adds none.
+          tools = yield* Effect.tryPromise(() => connectDevTools(pageSocket));
+          yield* Effect.tryPromise(() => tools.send('Debugger.enable'));
+          yield* Effect.tryPromise(() =>
+            tools.send('Debugger.setBreakpointsActive', { active: false }),
+          );
+          yield* stop();
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await Effect.runPromise(live.evaluate('window.ran'))) === 4),
+          );
+          assert.equal(live.states.at(-1)!.debuggerPaused, false);
+
+          // Reload while stopped finishes with the page usable.
+          yield* Effect.tryPromise(() =>
+            tools.send('Debugger.setBreakpointsActive', { active: true }),
+          );
+          yield* stop();
+          yield* paused(true);
+          const reloadStartedAt = Date.now();
+          yield* live.browser.reload(live.targetId, false);
+          assert.ok(
+            Date.now() - reloadStartedAt < 5_000,
+            'Reload answers while the page is stopped',
+          );
+          yield* paused(false);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => await Effect.runPromise(live.evaluate('window.ran === undefined'))),
+          );
+
+          // Restarting the page ends the old window's socket.
+          yield* live.browser.restartTarget(live.targetId);
+          yield* Effect.tryPromise(() => assert.rejects(connectDevTools(pageSocket)));
+          tools.close();
+          yield* live.viewer.detach;
+          yield* Effect.tryPromise(() => fastify.close());
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await fastify.close();
       await server.close();
       rmSync(dataRoot, { recursive: true, force: true });
     }

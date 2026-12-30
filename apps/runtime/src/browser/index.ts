@@ -4,6 +4,7 @@
  */
 export { mapBrowserDomainError, mapBrowserRejectedError, registerBrowserRoutes } from './api.js';
 export { chromiumManifest, chromiumManifestSource, chromiumTool } from './chromium-tool.js';
+export { registerDevToolsProxy } from './devtools-proxy.js';
 export {
   BrowserHostSetupRequired,
   BrowserLaunchFailed,

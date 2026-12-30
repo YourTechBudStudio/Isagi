@@ -30,6 +30,8 @@ declare global {
       confirmUpdateRestart?: () => Promise<void>;
       cancelUpdateRestart?: () => Promise<void>;
       openUpdateDownloadPage?: () => Promise<void>;
+      subscribeToggleDevTools?: (listener: () => void) => () => void;
+      toggleHostDevTools?: () => Promise<void>;
     };
   }
 }

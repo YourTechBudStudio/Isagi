@@ -35,6 +35,7 @@ import {
   MAX_SOCKET_BUFFER_BYTES,
   SCREENCAST_ACK_INTERVAL_MS,
 } from '../session/frame-window.js';
+import { presetViewport } from '../session/presets.js';
 import { BrowserRepository } from '../session/repository.js';
 import { createScreencastController, shouldFreezeTarget } from '../session/screencast.js';
 import { BrowserService, durableTargetId } from '../session/service.js';
@@ -57,6 +58,11 @@ interface RecordedFakeTarget {
   screenshotCalls: number;
   keyEvents: unknown[];
   insertedTexts: string[];
+  /** Every viewport sent to the page, in order. */
+  viewports: BrowserViewportState[];
+  /** Holds `setViewport` until it resolves, as a page busy in script does. */
+  viewportGate: Promise<void> | null;
+  debuggerWatch: boolean[];
   closed: boolean;
 }
 
@@ -94,6 +100,9 @@ function makeStreamingFakeDriver(
           screenshotCalls: 0,
           keyEvents: [],
           insertedTexts: [],
+          viewports: [],
+          viewportGate: null,
+          debuggerWatch: [],
           closed: false,
         };
         targets.push(record);
@@ -125,8 +134,15 @@ function makeStreamingFakeDriver(
               return options.stillBytes ?? null;
             }),
           setViewport: (vp) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
+              record.viewports.push(vp);
+              const gate = record.viewportGate;
+              if (gate) yield* Effect.promise(() => gate);
               record.viewport = vp;
+            }),
+          setDebuggerWatch: (watching) =>
+            Effect.sync(() => {
+              record.debuggerWatch.push(watching);
             }),
           freeze: () =>
             Effect.sync(() => {
@@ -1004,5 +1020,258 @@ test('ScreencastController serializes start/stop races and drops byte-identical 
         yield* controller.stop();
       }),
     ),
+  );
+});
+
+/** Runs `run` with a service over the fake driver and one live page. */
+async function withLivePage(
+  run: (world: {
+    readonly service: BrowserService['Service'];
+    readonly events: InternalEvents['Service'];
+    readonly targetId: `durable:${number}`;
+    readonly worktreeId: number;
+    readonly targets: RecordedFakeTarget[];
+  }) => Effect.Effect<void, unknown>,
+): Promise<void> {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-browser-presets-'));
+  const fake = makeStreamingFakeDriver();
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const services = yield* Layer.build(makeTestLayer(dataRoot, fake.driver));
+          const seeded = yield* Effect.tryPromise(() =>
+            seedSession((effect) => Effect.runPromise(Effect.provide(effect, services)), dataRoot),
+          );
+          yield* run({
+            service: yield* Effect.provide(BrowserService, services),
+            events: yield* Effect.provide(InternalEvents, services),
+            targetId: seeded.targetId as `durable:${number}`,
+            worktreeId: seeded.worktreeId,
+            targets: fake.targets,
+          });
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+}
+
+const device = (
+  presetId: BrowserViewportState['presetId'],
+  size: { readonly width?: number; readonly height?: number } = {},
+  orientation: BrowserViewportState['orientation'] = 'portrait',
+) => ({ presetId, orientation, width: size.width ?? null, height: size.height ?? null });
+
+test('presetViewport uses upright sizes, rotates them, and names the orientation of the final size', () => {
+  const pane = { width: 900, height: 600 };
+  const size = (...input: Parameters<typeof device>) => {
+    const viewport = presetViewport(device(...input), pane);
+    return [viewport.width, viewport.height, viewport.orientation, viewport.mobile];
+  };
+  assert.deepEqual(size('mobile_standard'), [390, 844, 'portrait', true]);
+  assert.deepEqual(size('mobile_compact'), [375, 667, 'portrait', true]);
+  assert.deepEqual(size('tablet_standard'), [768, 1024, 'portrait', true]);
+  assert.deepEqual(size('tablet_large'), [834, 1194, 'portrait', true]);
+  assert.deepEqual(size('mobile_standard', {}, 'landscape'), [844, 390, 'landscape', true]);
+  // Dragged wider than tall while the request still says portrait.
+  assert.deepEqual(size('mobile_standard', { width: 700, height: 500 }), [
+    700,
+    500,
+    'landscape',
+    true,
+  ]);
+  // A square keeps the orientation it was asked for.
+  assert.deepEqual(size('mobile_standard', { width: 500, height: 500 }, 'landscape'), [
+    500,
+    500,
+    'landscape',
+    true,
+  ]);
+  assert.deepEqual(size('responsive', { width: 10, height: 10 }, 'landscape'), [
+    900,
+    600,
+    'portrait',
+    false,
+  ]);
+});
+
+test('a preset applies for every viewer, ignores their caps, and returns to the last active pane size', async () => {
+  await withLivePage(({ service, targetId, targets }) =>
+    Effect.gen(function* () {
+      const seen: BrowserViewportState[] = [];
+      const pane = yield* service.attachViewer(targetId, {
+        id: 'pane',
+        onState: (state) => seen.push(state.viewport),
+      });
+      const small = yield* service.attachViewer(targetId, { id: 'small' });
+      const target = targets[0]!;
+      yield* pane.handleInput({ type: 'resize', width: 1000, height: 700 });
+      yield* Effect.sleep(Duration.millis(160));
+
+      const applied = yield* service.setDevicePreset(targetId, device('mobile_standard'));
+      assert.deepEqual([applied.width, applied.height], [390, 844]);
+      assert.deepEqual(target.viewport, applied);
+      assert.deepEqual(seen.at(-1), applied);
+
+      // A viewer drawing the device small may not lower its resolution.
+      yield* pane.setFrameCap(200, 200);
+      yield* small.setFrameCap(100, 100);
+      assert.equal(target.screencastStarts.at(-1)!.maxWidth, 780);
+      assert.equal(target.screencastStarts.at(-1)!.maxHeight, 1688);
+
+      // Pane resizes are remembered, not applied, while the device is on.
+      yield* pane.handleInput({ type: 'resize', width: 820, height: 610 });
+      yield* Effect.sleep(Duration.millis(160));
+      assert.deepEqual(target.viewport, applied);
+
+      const back = yield* service.setDevicePreset(targetId, device('responsive'));
+      assert.deepEqual([back.width, back.height, back.mobile], [820, 610, false]);
+      assert.equal(target.screencastStarts.at(-1)!.maxWidth, 200, 'caps count again');
+
+      yield* pane.handleInput({ type: 'resize', width: 700, height: 500 });
+      yield* Effect.sleep(Duration.millis(160));
+      assert.equal(target.viewport.width, 700, 'the pane drives the size again');
+    }),
+  );
+});
+
+test('a pane resize and a preset never overwrite each other out of order', async () => {
+  await withLivePage(({ service, targetId, targets }) =>
+    Effect.gen(function* () {
+      const pane = yield* service.attachViewer(targetId, { id: 'pane' });
+      const target = targets[0]!;
+
+      // A pending resize is dropped by the preset that follows it.
+      yield* pane.handleInput({ type: 'resize', width: 1000, height: 700 });
+      yield* service.setDevicePreset(targetId, device('mobile_compact'));
+      yield* Effect.sleep(Duration.millis(200));
+      assert.deepEqual(
+        target.viewports.map((viewport) => viewport.width),
+        [375],
+      );
+
+      // A resize already on its way to a busy page finishes first; the preset wins after it.
+      yield* service.setDevicePreset(targetId, device('responsive'));
+      let open = () => {};
+      target.viewportGate = new Promise((resolve) => {
+        open = resolve;
+      });
+      yield* pane.handleInput({ type: 'resize', width: 640, height: 480 });
+      yield* Effect.sleep(Duration.millis(160));
+      const preset = yield* service
+        .setDevicePreset(targetId, device('tablet_standard'))
+        .pipe(Effect.forkChild);
+      yield* Effect.sleep(Duration.millis(30));
+      assert.equal(target.viewports.at(-1)!.width, 640, 'the preset waits its turn');
+      target.viewportGate = null;
+      open();
+      const applied = yield* Fiber.join(preset);
+      assert.equal(applied.width, 768);
+      assert.deepEqual(target.viewport, applied);
+
+      // The other direction: turning the device off is final for everything sent before it.
+      const [, off] = yield* Effect.all(
+        [
+          service.setDevicePreset(targetId, device('tablet_standard', { width: 500, height: 900 })),
+          service.setDevicePreset(targetId, device('responsive')),
+        ],
+        { concurrency: 'unbounded' },
+      );
+      assert.equal(off.presetId, 'responsive');
+      assert.equal(target.viewport.presetId, 'responsive');
+    }),
+  );
+});
+
+test('a preset needs a live page', async () => {
+  await withLivePage(({ service, targetId, targets }) =>
+    Effect.gen(function* () {
+      const closed = yield* service
+        .setDevicePreset(targetId, device('mobile_standard'))
+        .pipe(Effect.flip);
+      assert.equal(closed._tag, 'BrowserRejected');
+      assert.equal(closed.reason, 'target_not_found');
+      assert.equal(targets.length, 0, 'asking for a preset never opens a page');
+    }),
+  );
+});
+
+test('DevTools attaches to the live window only, holds it thawed, and reports pauses until the last one leaves', async () => {
+  await withLivePage(({ service, events, targetId, worktreeId, targets }) =>
+    Effect.gen(function* () {
+      const paused: boolean[] = [];
+      const viewer = yield* service.attachViewer(targetId, {
+        id: 'pane',
+        onState: (state) => paused.push(state.debuggerPaused),
+      });
+      const target = targets[0]!;
+      const id = target.cdpTargetId;
+      assert.equal(yield* service.resolveDevToolsTarget(id), true);
+      assert.equal(yield* service.resolveDevToolsTarget('cdp-of-a-sidebar-preview'), false);
+      assert.equal(yield* service.onDevToolsAttach('cdp-of-a-sidebar-preview'), false);
+
+      // A pause nobody is there to resume is not shown.
+      target.callbacks.onEvent({ kind: 'debugger', paused: true });
+      yield* Effect.sleep(Duration.millis(20));
+      assert.equal(paused.includes(true), false);
+
+      assert.equal(yield* service.onDevToolsAttach(id), true);
+      assert.equal(yield* service.onDevToolsAttach(id), true);
+      assert.deepEqual(target.debuggerWatch, [true], 'one watch however many clients');
+      target.callbacks.onEvent({ kind: 'debugger', paused: true });
+      yield* Effect.sleep(Duration.millis(20));
+      assert.equal(paused.at(-1), true);
+
+      yield* events.publish({
+        type: 'worktree_activation_change',
+        previousWorktreeId: worktreeId,
+        nextWorktreeId: worktreeId + 999,
+        cause: 'active_context_changed',
+      });
+      yield* viewer.setPaused(true);
+      yield* Effect.sleep(Duration.millis(40));
+      yield* service.onDevToolsDetach(id);
+      assert.equal(target.freezeCount, 0, 'the second client still holds the page');
+      assert.equal(paused.at(-1), true);
+
+      yield* service.onDevToolsDetach(id);
+      assert.deepEqual(target.debuggerWatch, [true, false]);
+      assert.equal(paused.at(-1), false);
+      assert.equal(target.freezeCount, 1);
+
+      yield* service.onDevToolsAttach(id);
+      assert.equal(target.thawCount, 1, 'attaching thaws a frozen page');
+    }),
+  );
+});
+
+test('restarting the page forgets the DevTools clients of the closed window', async () => {
+  await withLivePage(({ service, events, targetId, worktreeId, targets }) =>
+    Effect.gen(function* () {
+      const viewer = yield* service.attachViewer(targetId, { id: 'pane' });
+      const first = targets[0]!;
+      yield* service.onDevToolsAttach(first.cdpTargetId);
+      yield* service.restartTarget(targetId);
+      const second = targets[1]!;
+      assert.equal(yield* service.resolveDevToolsTarget(first.cdpTargetId), false);
+      assert.equal(yield* service.resolveDevToolsTarget(second.cdpTargetId), true);
+
+      // The old socket's late detach must not count against a client of the new window.
+      yield* service.onDevToolsAttach(second.cdpTargetId);
+      yield* service.onDevToolsDetach(first.cdpTargetId);
+      yield* events.publish({
+        type: 'worktree_activation_change',
+        previousWorktreeId: worktreeId,
+        nextWorktreeId: worktreeId + 999,
+        cause: 'active_context_changed',
+      });
+      yield* viewer.detach;
+      yield* Effect.sleep(Duration.millis(40));
+      assert.equal(second.freezeCount, 0);
+      yield* service.onDevToolsDetach(second.cdpTargetId);
+      assert.equal(second.freezeCount, 1, 'nothing counted twice keeps it awake');
+    }),
   );
 });

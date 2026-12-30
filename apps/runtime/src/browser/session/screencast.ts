@@ -1,19 +1,19 @@
 import { Clock, Duration, Effect, Fiber, Semaphore, type Scope } from 'effect';
 
+import { browserViewportBounds } from '@isagi/shared/contracts';
+
 import { SCREENCAST_ACK_INTERVAL_MS } from './frame-window.js';
 
 export const RENDER_SCALE = 2;
 export const SCREENCAST_SETTLE_MS = 200;
 export const STILL_TIMEOUT_MS = 3_000;
 export const CDP_CONTROL_TIMEOUT_MS = 1_500;
+/** Bounds one input command, so input to a page paused in DevTools never hangs its handler. */
+export const INPUT_TIMEOUT_MS = 3_000;
 export const DEFAULT_QUALITY = 70;
 export const RESIZE_DEBOUNCE_MS = 100;
-export const MIN_VIEWPORT_WIDTH = 320;
-export const MAX_VIEWPORT_WIDTH = 3840;
-export const MIN_VIEWPORT_HEIGHT = 240;
-export const MAX_VIEWPORT_HEIGHT = 2160;
-export const MAX_FRAME_WIDTH = MAX_VIEWPORT_WIDTH * RENDER_SCALE;
-export const MAX_FRAME_HEIGHT = MAX_VIEWPORT_HEIGHT * RENDER_SCALE;
+export const MAX_FRAME_WIDTH = browserViewportBounds.width.maximum * RENDER_SCALE;
+export const MAX_FRAME_HEIGHT = browserViewportBounds.height.maximum * RENDER_SCALE;
 export const MAX_CLIPBOARD_CHARS = 1_048_576;
 
 export interface FreezeEligibilityInput {
@@ -42,6 +42,9 @@ export function shouldFreezeTarget(input: FreezeEligibilityInput): boolean {
   );
 }
 
+const clamp = (value: number, bounds: { readonly minimum: number; readonly maximum: number }) =>
+  Math.max(bounds.minimum, Math.min(bounds.maximum, value));
+
 export function clampViewportDimensions(
   width: number,
   height: number,
@@ -49,8 +52,8 @@ export function clampViewportDimensions(
   const safeW = Number.isFinite(width) ? Math.round(width) : 1280;
   const safeH = Number.isFinite(height) ? Math.round(height) : 800;
   return {
-    width: Math.max(MIN_VIEWPORT_WIDTH, Math.min(MAX_VIEWPORT_WIDTH, safeW)),
-    height: Math.max(MIN_VIEWPORT_HEIGHT, Math.min(MAX_VIEWPORT_HEIGHT, safeH)),
+    width: clamp(safeW, browserViewportBounds.width),
+    height: clamp(safeH, browserViewportBounds.height),
   };
 }
 
@@ -105,7 +108,11 @@ export interface ScreencastController {
   readonly isActive: boolean;
   readonly currentConfig: ScreencastConfig | null;
   readonly lastFrame: Uint8Array | null;
-  readonly start: (config: ScreencastConfig) => Effect.Effect<void>;
+  /** Starts or reconfigures the stream. An unchanged config is a no-op unless `restart` is set. */
+  readonly start: (
+    config: ScreencastConfig,
+    options?: { readonly restart?: boolean },
+  ) => Effect.Effect<void>;
   readonly stop: () => Effect.Effect<void>;
   readonly onScreencastFrame: (data: Uint8Array, sessionId: number) => Effect.Effect<void>;
   readonly pushCrispStill: (quality?: number) => Effect.Effect<void>;
@@ -185,10 +192,11 @@ export function createScreencastController(
       stillFiber = fiber;
     });
 
-  const start = (nextConfig: ScreencastConfig): Effect.Effect<void> =>
+  const start: ScreencastController['start'] = (nextConfig, options) =>
     lifecycleLock.withPermits(1)(
       Effect.gen(function* () {
         const sameConfig =
+          options?.restart !== true &&
           active &&
           config !== null &&
           config.maxWidth === nextConfig.maxWidth &&

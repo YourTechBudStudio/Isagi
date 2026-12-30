@@ -1,7 +1,7 @@
 // Launches the unpackaged desktop app for one test: a fresh data directory (and so a fresh Electron profile beside
 // it), an optional `config.yaml`, and an environment with nothing from the developer's own Isagi setup.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -29,6 +29,21 @@ const scrubbed = [
   'ELECTRON_RUN_AS_NODE',
 ];
 
+/** The Chromium the runtime's own live tests downloaded, when they ran on this machine. */
+const cachedChromium = resolve(
+  desktopRoot,
+  '../runtime/.cache/chromium-test-tools/tools/chrome-headless-shell',
+);
+
+/** Saves the runtime a download. Without the cache it provisions Chromium itself, which only takes longer. */
+function seedChromium(dataDirectory: string) {
+  if (!existsSync(cachedChromium)) return;
+  cpSync(cachedChromium, join(dataDirectory, 'tools', 'chrome-headless-shell'), {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+}
+
 export interface LaunchedDesktop {
   readonly app: ElectronApplication;
   readonly window: Page;
@@ -39,11 +54,12 @@ export interface LaunchedDesktop {
 }
 
 export async function launchDesktop(
-  options: { readonly config?: string } = {},
+  options: { readonly config?: string; readonly chromium?: boolean } = {},
 ): Promise<LaunchedDesktop> {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'isagi-desktop-e2e-'));
   if (options.config !== undefined)
     writeFileSync(join(dataDirectory, 'config.yaml'), options.config);
+  if (options.chromium) seedChromium(dataDirectory);
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && !scrubbed.includes(key)) env[key] = value;
@@ -87,6 +103,25 @@ export function windowUrl(app: ElectronApplication): Promise<string> {
   return app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0]!.webContents.getURL(),
   );
+}
+
+/** Calls the runtime's API from the page, so the request carries the same credentials as the UI's own. */
+export async function callRuntime<Data>(page: Page, path: string, body?: unknown): Promise<Data> {
+  const data = await page.evaluate(
+    async ([url, json]) => {
+      const response = await fetch(
+        url,
+        json === null
+          ? {}
+          : { method: 'POST', headers: { 'content-type': 'application/json' }, body: json },
+      );
+      const text = await response.text();
+      if (!response.ok) throw new Error(`${url}: ${response.status} ${text}`);
+      return (JSON.parse(text) as { data: unknown }).data;
+    },
+    [`/api/v1${path}`, body === undefined ? null : JSON.stringify(body)] as const,
+  );
+  return data as Data;
 }
 
 /** Holds a loopback port so a runtime configured for it cannot bind. */

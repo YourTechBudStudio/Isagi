@@ -72,6 +72,11 @@ export interface BrowserViewProps {
   readonly onInteract?: () => void;
   readonly inputRef?: RefObject<HTMLTextAreaElement | null>;
   readonly className?: string;
+  /**
+   * The size a pane-sized page should take, when that is not this view's own box: a device is drawn smaller than the
+   * pane around it. `null` while it is still being measured; omitted, the view's box is the page's size.
+   */
+  readonly pageSize?: { readonly width: number; readonly height: number } | null;
   /** Test seam for injecting a custom stream URL resolver. */
   readonly resolveStreamUrl?: (params: {
     readonly paused: boolean;
@@ -124,6 +129,7 @@ export function BrowserView({
   onInteract,
   inputRef: externalInputRef,
   className = '',
+  pageSize,
   resolveStreamUrl,
   webSocketFactory,
 }: BrowserViewProps): ReactElement {
@@ -135,6 +141,8 @@ export function BrowserView({
   const clientRef = useRef<BrowserStreamClient | null>(null);
   const viewportRef = useRef<BrowserViewportState | null>(null);
   const activeButtonsRef = useRef(0);
+  /** Keys whose press an Isagi shortcut took. Forgotten on blur, so a missed release cannot hide a later one. */
+  const claimedKeysRef = useRef(new Set<string>());
   const lastPointRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const [connectionStatus, setConnectionStatus] =
@@ -162,6 +170,29 @@ export function BrowserView({
   onStateChangeRef.current = onStateChange;
   const onTargetGoneRef = useRef(onTargetGone);
   onTargetGoneRef.current = onTargetGone;
+
+  const pageSizeRef = useRef(pageSize);
+  pageSizeRef.current = pageSize;
+  /** The box a pane-sized page fills, or `null` while it has no usable size. */
+  const readPageSize = useCallback(() => {
+    const size =
+      pageSizeRef.current === undefined
+        ? containerRef.current?.getBoundingClientRect()
+        : pageSizeRef.current;
+    if (!size) return null;
+    const width = Math.round(size.width);
+    const height = Math.round(size.height);
+    return width < 16 || height < 16 ? null : { width, height };
+  }, []);
+  const reportPageSize = useCallback(
+    (client: BrowserStreamClient | null) => {
+      const size = readPageSize();
+      if (!client || !size) return;
+      client.setFrameCap(size.width * RENDER_SCALE, size.height * RENDER_SCALE);
+      client.send({ type: 'resize', ...size });
+    },
+    [readPageSize],
+  );
 
   // Coalesce high-frequency pointermove and wheel events onto requestAnimationFrame.
   const pendingMoveRef = useRef<Extract<BrowserStreamClientMessage, { type: 'mouse' }> | null>(
@@ -213,8 +244,8 @@ export function BrowserView({
     return () => observer.disconnect();
   }, []);
 
-  // Forward container CSS size + 2x frameCap to the runtime on resize and track container box
-  // for aspect-ratio-preserving canvas layout.
+  // Track the container box for aspect-ratio-preserving canvas layout, and keep the runtime's page
+  // size and 2x frame cap in step with it.
   useEffect(() => {
     const node = containerRef.current;
     if (!node || typeof ResizeObserver === 'undefined') return;
@@ -226,14 +257,16 @@ export function BrowserView({
       setContainerSize((prev) =>
         prev && prev.width === width && prev.height === height ? prev : { width, height },
       );
-      clientRef.current?.setFrameCap(width * RENDER_SCALE, height * RENDER_SCALE);
-      clientRef.current?.send({ type: 'resize', width, height });
+      if (pageSizeRef.current === undefined) reportPageSize(clientRef.current);
     };
     pushSize();
     const observer = new ResizeObserver(pushSize);
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [reportPageSize]);
+  useEffect(() => {
+    if (pageSizeRef.current) reportPageSize(clientRef.current);
+  }, [pageSize?.width, pageSize?.height, reportPageSize]);
 
   // Synchronize effectivePaused -> stream client.
   useEffect(() => {
@@ -281,15 +314,10 @@ export function BrowserView({
       }) =>
         runApp(RuntimeApi.use((api) => api.resolveBrowserStreamWebSocketUrl(targetId, params))));
 
-    const container = containerRef.current;
-    const rect = container?.getBoundingClientRect();
-    const initialFrameCap =
-      rect && rect.width >= 16 && rect.height >= 16
-        ? {
-            maxWidth: Math.round(rect.width) * RENDER_SCALE,
-            maxHeight: Math.round(rect.height) * RENDER_SCALE,
-          }
-        : null;
+    const size = readPageSize();
+    const initialFrameCap = size
+      ? { maxWidth: size.width * RENDER_SCALE, maxHeight: size.height * RENDER_SCALE }
+      : null;
 
     const client = createBrowserStreamClient({
       resolveUrl,
@@ -335,18 +363,7 @@ export function BrowserView({
       },
       onStatusChange: (nextStatus) => {
         setConnectionStatus(nextStatus);
-        if (nextStatus === 'connected') {
-          const node = containerRef.current;
-          if (node) {
-            const currentRect = node.getBoundingClientRect();
-            const w = Math.round(currentRect.width);
-            const h = Math.round(currentRect.height);
-            if (w >= 16 && h >= 16) {
-              client.setFrameCap(w * RENDER_SCALE, h * RENDER_SCALE);
-              client.send({ type: 'resize', width: w, height: h });
-            }
-          }
-        }
+        if (nextStatus === 'connected') reportPageSize(client);
       },
     });
     clientRef.current = client;
@@ -363,6 +380,8 @@ export function BrowserView({
     webSocketFactory,
     handleClipboardPush,
     flushCoalescedInput,
+    readPageSize,
+    reportPageSize,
   ]);
 
   // Keep the hidden textarea initialized with the `\u200b` sentinel.
@@ -533,6 +552,12 @@ export function BrowserView({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!interactive) return;
+    // An Isagi shortcut took this key, so the page sees neither its press nor its release.
+    if (event.nativeEvent.defaultPrevented) {
+      claimedKeysRef.current.add(event.code);
+      return;
+    }
+    claimedKeysRef.current.delete(event.code);
     const decision = classifyBrowserTextareaKey(
       {
         key: event.key,
@@ -594,6 +619,7 @@ export function BrowserView({
 
   const handleKeyUp = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!interactive) return;
+    if (claimedKeysRef.current.delete(event.code)) return;
     if (
       event.nativeEvent.isComposing ||
       event.keyCode === 229 ||
@@ -792,7 +818,7 @@ export function BrowserView({
       data-browser-view
       data-browser-status={effectiveStatus}
       data-browser-connection={connectionStatus}
-      className={`relative flex h-full w-full items-center justify-center overflow-hidden bg-canvas ${className}`}
+      className={`relative flex h-full w-full items-center justify-center overflow-hidden ${showBlank ? '' : 'bg-canvas'} ${className}`}
     >
       <textarea
         ref={inputRef}
@@ -806,6 +832,7 @@ export function BrowserView({
         defaultValue={INPUT_SENTINEL}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
+        onBlur={() => claimedKeysRef.current.clear()}
         onInput={handleInput}
         onPaste={handlePaste}
         onCopy={handleCopyOrCut('copy')}
@@ -913,7 +940,7 @@ export function BrowserView({
         <div
           data-browser-blank
           onMouseDown={() => onInteract?.()}
-          className="absolute inset-0 z-10 grid place-items-center bg-canvas px-6 text-center"
+          className="absolute inset-0 z-10 grid place-items-center px-6 text-center"
         >
           <div className="flex max-w-md flex-col items-center gap-1.5">
             <p className="text-[13px] text-fg-muted">{browserCopy.blank.body}</p>

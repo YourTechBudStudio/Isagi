@@ -13,7 +13,12 @@ import { readTextAsset } from '../../platform/assets/index.js';
 import { BrowserLaunchFailed, truncateDiagnostic, type BrowserHostError } from '../errors.js';
 import { ChromiumHost, type ChromiumConnection, type ManagedBrowserPage } from '../host/process.js';
 import { DEFAULT_BROWSER_VIEWPORT } from '../types.js';
-import { CDP_CONTROL_TIMEOUT_MS, editingCommand, MAX_CLIPBOARD_CHARS } from './screencast.js';
+import {
+  CDP_CONTROL_TIMEOUT_MS,
+  editingCommand,
+  INPUT_TIMEOUT_MS,
+  MAX_CLIPBOARD_CHARS,
+} from './screencast.js';
 
 /**
  * Distinct page lifecycle events emitted by a live target.
@@ -59,6 +64,10 @@ export type TargetEvent =
   | {
       readonly kind: 'clipboard';
       readonly text: string;
+    }
+  | {
+      readonly kind: 'debugger';
+      readonly paused: boolean;
     };
 
 export interface BrowserMouseInput {
@@ -115,6 +124,11 @@ export interface LiveBrowserTarget {
   readonly ackScreencastFrame: (sessionId: number) => Effect.Effect<void>;
   readonly captureScreenshot: (quality: number) => Effect.Effect<Uint8Array | null>;
   readonly setViewport: (viewport: BrowserViewportState) => Effect.Effect<void>;
+  /**
+   * Watches for DevTools pauses while DevTools is attached. If the page is already paused, Chromium
+   * reports it at once. Turning it off resumes a page that DevTools left paused.
+   */
+  readonly setDebuggerWatch: (watching: boolean) => Effect.Effect<void>;
   readonly freeze: () => Effect.Effect<void>;
   readonly thaw: () => Effect.Effect<void>;
   readonly dispatchMouse: (input: BrowserMouseInput) => Effect.Effect<void>;
@@ -475,6 +489,8 @@ async function setupManagedPage(
       if (closed) return;
       if (!params.frame || params.frame.parentId) return;
       if (params.frame.id) mainFrameId = params.frame.id;
+      // A page reloaded or left while paused runs again, and Chromium never reports it as resumed.
+      callbacks.onEvent({ kind: 'debugger', paused: false });
       const loaderId =
         typeof params.frame.loaderId === 'string' && params.frame.loaderId.length > 0
           ? params.frame.loaderId
@@ -594,6 +610,13 @@ async function setupManagedPage(
       });
     },
   );
+
+  cdp.on('Debugger.paused', () => {
+    if (!closed) callbacks.onEvent({ kind: 'debugger', paused: true });
+  });
+  cdp.on('Debugger.resumed', () => {
+    if (!closed) callbacks.onEvent({ kind: 'debugger', paused: false });
+  });
 
   cdp.on(
     'Page.screencastFrame',
@@ -766,13 +789,51 @@ async function setupManagedPage(
   const setViewport: LiveBrowserTarget['setViewport'] = (viewport) =>
     Effect.tryPromise({
       try: async () => {
+        const touchChanged = viewport.mobile !== currentViewport.mobile;
         currentViewport = viewport;
-        await cdp.send('Emulation.setDeviceMetricsOverride', {
-          width: viewport.width,
-          height: viewport.height,
-          deviceScaleFactor: viewport.deviceScaleFactor,
-          mobile: viewport.mobile,
-        });
+        await Promise.all([
+          cdp.send('Emulation.setDeviceMetricsOverride', {
+            width: viewport.width,
+            height: viewport.height,
+            deviceScaleFactor: viewport.deviceScaleFactor,
+            mobile: viewport.mobile,
+            // Omitted for a pane-sized page, which clears a device's orientation.
+            ...(viewport.presetId === 'responsive'
+              ? {}
+              : {
+                  screenOrientation:
+                    viewport.orientation === 'landscape'
+                      ? { type: 'landscapePrimary', angle: 90 }
+                      : { type: 'portraitPrimary', angle: 0 },
+                }),
+          }),
+          // Touch support only: `setEmitTouchEventsForMouse` leaves input commands pending, so
+          // clicks stay mouse events.
+          ...(touchChanged
+            ? [cdp.send('Emulation.setTouchEmulationEnabled', { enabled: viewport.mobile })]
+            : []),
+        ]);
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const setDebuggerWatch: LiveBrowserTarget['setDebuggerWatch'] = (watching) =>
+    Effect.tryPromise({
+      try: async () => {
+        if (!watching) {
+          await cdp.send('Debugger.disable');
+          return;
+        }
+        await Promise.all([
+          cdp.send('Debugger.enable'),
+          // Breakpoints stay on while any session wants them. This session only listens, so
+          // DevTools' own "Deactivate breakpoints" must be enough to turn them off.
+          cdp.send('Debugger.setBreakpointsActive', { active: false }),
+        ]);
       },
       catch: () => undefined,
     }).pipe(
@@ -826,6 +887,7 @@ async function setupManagedPage(
         }),
       catch: () => undefined,
     }).pipe(
+      Effect.timeoutOption(Duration.millis(INPUT_TIMEOUT_MS)),
       Effect.asVoid,
       Effect.catch(() => Effect.void),
     );
@@ -843,6 +905,7 @@ async function setupManagedPage(
         }),
       catch: () => undefined,
     }).pipe(
+      Effect.timeoutOption(Duration.millis(INPUT_TIMEOUT_MS)),
       Effect.asVoid,
       Effect.catch(() => Effect.void),
     );
@@ -872,6 +935,7 @@ async function setupManagedPage(
       },
       catch: () => undefined,
     }).pipe(
+      Effect.timeoutOption(Duration.millis(INPUT_TIMEOUT_MS)),
       Effect.asVoid,
       Effect.catch(() => Effect.void),
     );
@@ -881,6 +945,7 @@ async function setupManagedPage(
       try: () => cdp.send('Input.insertText', { text }),
       catch: () => undefined,
     }).pipe(
+      Effect.timeoutOption(Duration.millis(INPUT_TIMEOUT_MS)),
       Effect.asVoid,
       Effect.catch(() => Effect.void),
     );
@@ -907,6 +972,7 @@ async function setupManagedPage(
     ackScreencastFrame,
     captureScreenshot,
     setViewport,
+    setDebuggerWatch,
     freeze,
     thaw,
     dispatchMouse,

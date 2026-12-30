@@ -9,12 +9,14 @@ import {
   browserStreamClientMessageSchema,
   browserStreamServerControlMessageSchema,
   browserTargetRouteParamsSchema,
+  browserViewportStateSchema,
   navigateBrowserInputSchema,
   navigateBrowserOutputSchema,
   openBrowserOutputSchema,
   reloadBrowserInputSchema,
   reloadBrowserOutputSchema,
   restartBrowserOutputSchema,
+  setBrowserDevicePresetInputSchema,
 } from './types.js';
 
 export const browserStreamWebSocketEndpoint = {
@@ -95,6 +97,15 @@ export const browserEndpoints = {
     output: restartBrowserOutputSchema,
     errors: browserApiErrorSchema,
   },
+  setDevicePreset: {
+    id: 'browser.setDevicePreset',
+    method: 'POST',
+    path: '/browser/targets/:targetId/viewport-preset',
+    params: browserTargetRouteParamsSchema,
+    body: setBrowserDevicePresetInputSchema,
+    output: browserViewportStateSchema,
+    errors: browserApiErrorSchema,
+  },
 } as const satisfies {
   readonly open: ApiEndpoint<
     typeof openBrowserInputSchema,
@@ -128,6 +139,12 @@ export const browserEndpoints = {
   readonly restartTarget: ApiEndpoint<
     undefined,
     typeof restartBrowserOutputSchema,
+    typeof browserApiErrorSchema,
+    typeof browserTargetRouteParamsSchema
+  >;
+  readonly setDevicePreset: ApiEndpoint<
+    typeof setBrowserDevicePresetInputSchema,
+    typeof browserViewportStateSchema,
     typeof browserApiErrorSchema,
     typeof browserTargetRouteParamsSchema
   >;

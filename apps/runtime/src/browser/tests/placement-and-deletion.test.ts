@@ -61,6 +61,7 @@ function makeRecordingDriver() {
           ackScreencastFrame: () => Effect.void,
           captureScreenshot: () => Effect.succeed(null),
           setViewport: () => Effect.void,
+          setDebuggerWatch: () => Effect.void,
           freeze: () => Effect.void,
           thaw: () => Effect.void,
           dispatchMouse: () => Effect.void,

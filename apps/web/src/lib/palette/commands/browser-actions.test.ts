@@ -185,6 +185,7 @@ function makePaletteCtx(
     app: (effect) => runApp(registry, effect),
     launchableHarnesses: [],
     editorAvailable: true,
+    focusedBrowserPane: null,
     activeProject: project,
     activeWorktree: worktree,
     activeSurface: worktree?.surfaces[0] ?? null,
@@ -296,4 +297,60 @@ test('split-pane-right on an editor pane remains unavailable', async (t) => {
   const { ctx } = makePaletteCtx(t, openCalls, editorDetail);
   const pre = await splitPaneRightCommand.preflight?.(ctx, {});
   assert.deepEqual(pre, { mode: 'unavailable' });
+});
+
+test('the Browser group lists what the focused browser pane can do right now, and nothing without one', (t) => {
+  const { ctx, registry } = makePaletteCtx(t, []);
+  const listed = (focusedBrowserPane: PaletteContext['focusedBrowserPane']) =>
+    assembleEntries({ ...ctx, focusedBrowserPane }).filter((entry) => entry.group === 'browser');
+  assert.deepEqual(listed(null), []);
+
+  const calls: string[] = [];
+  const blank: NonNullable<PaletteContext['focusedBrowserPane']> = {
+    surfaceId: 501,
+    paneId: 601,
+    browserSessionId: 1,
+    targetId: 'durable:1',
+    hasPage: false,
+    canGoBack: false,
+    canGoForward: false,
+    canToggleDevTools: false,
+    devToolsOpen: false,
+    isEmulated: false,
+    commands: {
+      toggleDevTools: () => calls.push('devtools'),
+      reload: (hard) => calls.push(hard ? 'hard reload' : 'reload'),
+      back: () => calls.push('back'),
+      forward: () => calls.push('forward'),
+      copyUrl: () => calls.push('copy'),
+      rotateViewport: () => calls.push('rotate'),
+      resetViewport: () => calls.push('reset'),
+      containsActiveElement: () => false,
+    },
+  };
+  assert.deepEqual(
+    listed(blank).map((entry) => entry.id),
+    ['browser-focus-address'],
+  );
+
+  const page = listed({
+    ...blank,
+    hasPage: true,
+    canGoBack: true,
+    canGoForward: true,
+    canToggleDevTools: true,
+    isEmulated: true,
+  });
+  for (const entry of page) void entry.run();
+  assert.deepEqual(calls, [
+    'devtools',
+    'reload',
+    'hard reload',
+    'back',
+    'forward',
+    'copy',
+    'rotate',
+    'reset',
+  ]);
+  assert.equal(registry.get(pendingAddressFocusPaneIdAtom), 601);
 });

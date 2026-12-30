@@ -651,6 +651,8 @@ export {
 export type { BrowserOpenPlacement, OpenBrowserInput } from './browser/api.js';
 export {
   BROWSER_STREAM_CLOSE_CODES,
+  browserDevicePresetSizes,
+  browserViewportBounds,
   browserDevicePresetIdSchema,
   browserFailureReasonSchema,
   browserNavigationErrorSchema,
@@ -674,6 +676,7 @@ export {
   reloadBrowserInputSchema,
   reloadBrowserOutputSchema,
   restartBrowserOutputSchema,
+  setBrowserDevicePresetInputSchema,
 } from './browser/types.js';
 export type {
   BrowserDevicePresetId,
@@ -699,6 +702,7 @@ export type {
   ReloadBrowserInput,
   ReloadBrowserOutput,
   RestartBrowserOutput,
+  SetBrowserDevicePresetInput,
 } from './browser/types.js';
 export { editorEndpoints } from './editor/api.js';
 export {

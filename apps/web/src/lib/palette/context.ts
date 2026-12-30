@@ -21,6 +21,7 @@ export function buildPaletteContext(
     readonly app: PaletteContext['app'];
     readonly launchableHarnesses: readonly AgentHarness[];
     readonly editorAvailable: boolean;
+    readonly focusedBrowserPane: PaletteContext['focusedBrowserPane'];
     readonly activeSurfaceByWorktreeId?: Readonly<Record<number, number>>;
     readonly activePaneBySurfaceId?: Readonly<Record<number, number>>;
     readonly workflowDescriptors?: PaletteContext['workflowDescriptors'];
@@ -56,6 +57,10 @@ export function buildPaletteContext(
       : null,
     launchableHarnesses: options.launchableHarnesses,
     editorAvailable: options.editorAvailable,
+    focusedBrowserPane:
+      activeSurface && options.focusedBrowserPane?.surfaceId === activeSurface.id
+        ? options.focusedBrowserPane
+        : null,
     workflowDescriptors: options.workflowDescriptors,
     activeSurfaceWorkflowSummary: options.activeSurfaceWorkflowSummary,
     workflowFailure: options.workflowFailure,

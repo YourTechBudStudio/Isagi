@@ -16,6 +16,7 @@ const ctx: PaletteContext = {
   ...paletteTestSession(),
   launchableHarnesses: [],
   editorAvailable: false,
+  focusedBrowserPane: null,
 };
 
 test('dispatcher immediate command run pushes recent after success', async () => {

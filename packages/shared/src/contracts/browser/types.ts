@@ -18,6 +18,23 @@ export const browserDevicePresetIdSchema = Schema.Literals([
   'tablet_large',
 ]);
 
+/** Upright sizes in CSS pixels, in menu order. `responsive` has none: it follows the last active viewer. */
+export const browserDevicePresetSizes = {
+  mobile_standard: { width: 390, height: 844 },
+  mobile_compact: { width: 375, height: 667 },
+  tablet_standard: { width: 768, height: 1024 },
+  tablet_large: { width: 834, height: 1194 },
+} as const satisfies Record<
+  Exclude<typeof browserDevicePresetIdSchema.Type, 'responsive'>,
+  { readonly width: number; readonly height: number }
+>;
+
+/** The sizes the runtime clamps every page viewport to. */
+export const browserViewportBounds = {
+  width: { minimum: 320, maximum: 3_840 },
+  height: { minimum: 240, maximum: 2_160 },
+} as const;
+
 export const browserOrientationSchema = Schema.Literals(['portrait', 'landscape']);
 
 export const browserViewportStateSchema = Schema.Struct({
@@ -116,6 +133,17 @@ export const reloadBrowserOutputSchema = Schema.Struct({
 
 export const restartBrowserOutputSchema = Schema.Struct({
   restarted: Schema.Boolean,
+});
+
+/**
+ * `width` and `height` are the custom size of a device preset; `null` uses the preset's own size in
+ * the requested orientation. `responsive` ignores them and follows the last active viewer.
+ */
+export const setBrowserDevicePresetInputSchema = Schema.Struct({
+  presetId: browserDevicePresetIdSchema,
+  orientation: browserOrientationSchema,
+  width: Schema.NullOr(positiveInteger),
+  height: Schema.NullOr(positiveInteger),
 });
 
 export const BROWSER_STREAM_CLOSE_CODES = {
@@ -229,6 +257,7 @@ export type NavigateBrowserOutput = typeof navigateBrowserOutputSchema.Type;
 export type BrowserNavigationResult = typeof browserNavigationResultSchema.Type;
 export type ReloadBrowserInput = typeof reloadBrowserInputSchema.Type;
 export type ReloadBrowserOutput = typeof reloadBrowserOutputSchema.Type;
+export type SetBrowserDevicePresetInput = typeof setBrowserDevicePresetInputSchema.Type;
 export type RestartBrowserOutput = typeof restartBrowserOutputSchema.Type;
 export type BrowserStreamErrorCode = typeof browserStreamErrorCodeSchema.Type;
 export type BrowserStreamServerControlMessage = typeof browserStreamServerControlMessageSchema.Type;

@@ -51,6 +51,7 @@ test('delete-active-pane preflight falls back to the first pane when no active p
       ...session,
       launchableHarnesses: [],
       editorAvailable: false,
+      focusedBrowserPane: null,
       activeProject: null,
       activeWorktree: {
         id: 10,
@@ -101,6 +102,7 @@ test('rename-active-surface validation surfaces inline copy', async () => {
         ...paletteTestSession(),
         launchableHarnesses: [],
         editorAvailable: false,
+        focusedBrowserPane: null,
         activeProject: null,
         activeWorktree: null,
         activeSurface: {
@@ -132,6 +134,7 @@ test('delete-active-pane preflight runs directly for a running fallback pane', a
       ...session,
       launchableHarnesses: [],
       editorAvailable: false,
+      focusedBrowserPane: null,
       activeProject: null,
       activeWorktree: {
         id: 10,
@@ -190,6 +193,7 @@ test('delete-active-surface preflight runs directly without loading session stat
       ...paletteTestSession(registry),
       launchableHarnesses: [],
       editorAvailable: false,
+      focusedBrowserPane: null,
       activeProject: null,
       activeWorktree: {
         id: 10,
@@ -250,6 +254,7 @@ async function deleteSurfaceContext(
     ...paletteTestSession(registry),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
     activeProject: null,
     activeWorktree: null,
     activeSurface: null,
@@ -482,6 +487,7 @@ function toggleContext(
     ...session,
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
     activeProject: null,
     activeWorktree: {
       id: 10,

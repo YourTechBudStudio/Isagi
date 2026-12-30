@@ -91,6 +91,7 @@ const runtimeApiMembers = {
   goForwardBrowser: true,
   reloadBrowser: true,
   restartBrowserTarget: true,
+  setBrowserDevicePreset: true,
   resolveBrowserStreamWebSocketUrl: true,
   runtimeIdentity: true,
   resolveRuntimeUrl: true,

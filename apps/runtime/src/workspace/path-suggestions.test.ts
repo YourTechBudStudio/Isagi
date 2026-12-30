@@ -17,7 +17,7 @@ import test, { type TestContext } from 'node:test';
 import { Effect, Fiber } from 'effect';
 
 import {
-  selectDirectorySuggestions,
+  selectPathSuggestions,
   suggestPaths,
   suggestPathsAtHome,
   type ScanDirent,
@@ -301,7 +301,7 @@ test('candidates whose resolution fails cannot consume slots reserved for confir
   );
   const entries = [...unresolvable, ...confirmed];
 
-  const selected = await Effect.runPromise(selectDirectorySuggestions(root, entries, 'dir', 25));
+  const selected = await Effect.runPromise(selectPathSuggestions(root, entries, 'dir', 25));
   assert.equal(selected.length, 25);
   assert.deepEqual(
     selected.map((candidate) => candidate.name),
@@ -317,7 +317,7 @@ test('matching entries spanning several chunks return the same list as the stabl
     dirent(`dir-${String(2_499 - index).padStart(4, '0')}`),
   );
 
-  const selected = await Effect.runPromise(selectDirectorySuggestions(root, entries, 'dir', 25));
+  const selected = await Effect.runPromise(selectPathSuggestions(root, entries, 'dir', 25));
   assert.deepEqual(
     selected.map((candidate) => candidate.name),
     expectedSelection(entries, (entry) => entry.isDirectory(), 'dir', 25),
@@ -333,7 +333,7 @@ test('a deferred resolution lands in sort order, not in the order it reached the
   // concurrent `stat` calls, which nothing here controls.
   const entries = [dirent('dir-bbb', 'directory'), dirent('dir-aaa', 'symlink')];
 
-  const selected = await Effect.runPromise(selectDirectorySuggestions(root, entries, 'dir', 25));
+  const selected = await Effect.runPromise(selectPathSuggestions(root, entries, 'dir', 25));
   assert.deepEqual(
     selected.map((candidate) => candidate.name),
     ['dir-aaa', 'dir-bbb'],
@@ -362,16 +362,14 @@ test('equal-collating names keep enumeration order even when one needs deferred 
   // one is resolved afterwards. Only the enumeration-index tiebreak keeps them in
   // enumeration order once resolution reorders arrival.
   const entries = [dirent(precomposed, 'directory'), dirent(decomposed, 'symlink')];
-  const selected = await Effect.runPromise(selectDirectorySuggestions(root, entries, '', 25));
+  const selected = await Effect.runPromise(selectPathSuggestions(root, entries, '', 25));
   assert.deepEqual(
     selected.map((candidate) => candidate.name),
     [precomposed, decomposed],
   );
 
   const reversed = [dirent(decomposed, 'symlink'), dirent(precomposed, 'directory')];
-  const reversedSelected = await Effect.runPromise(
-    selectDirectorySuggestions(root, reversed, '', 25),
-  );
+  const reversedSelected = await Effect.runPromise(selectPathSuggestions(root, reversed, '', 25));
   assert.deepEqual(
     reversedSelected.map((candidate) => candidate.name),
     [decomposed, precomposed],
@@ -384,7 +382,7 @@ test('unknown-type dirents are resolved and confirmed by their real type', async
   writeFileSync(join(root, 'dir-plain'), '');
   const entries = [dirent('dir-unknown', 'unknown'), dirent('dir-plain', 'unknown')];
 
-  const selected = await Effect.runPromise(selectDirectorySuggestions(root, entries, 'dir', 25));
+  const selected = await Effect.runPromise(selectPathSuggestions(root, entries, 'dir', 25));
   assert.deepEqual(
     selected.map((candidate) => candidate.name),
     ['dir-unknown'],
@@ -400,7 +398,7 @@ test('a known non-directory dirent is not confirmed even when its name is a real
   // that were issued and then discarded would pass this test too.
   mkdirSync(join(root, 'dir-real'));
   const selected = await Effect.runPromise(
-    selectDirectorySuggestions(root, [dirent('dir-real', 'file')], 'dir', 25),
+    selectPathSuggestions(root, [dirent('dir-real', 'file')], 'dir', 25),
   );
   assert.deepEqual(selected, []);
 });
@@ -473,7 +471,7 @@ test('selection yields real event-loop turns between bounded slices', async (t) 
   setImmediate(tick);
 
   try {
-    const selected = await Effect.runPromise(selectDirectorySuggestions(root, entries, 'dir', 25));
+    const selected = await Effect.runPromise(selectPathSuggestions(root, entries, 'dir', 25));
     assert.equal(selected.length, 25);
   } finally {
     observing = false;
@@ -501,7 +499,7 @@ test('interrupting a large selection stops further processing instead of leaking
     isSocket: () => false,
   }));
 
-  const fiber = Effect.runFork(selectDirectorySuggestions(root, entries, 'dir', 25));
+  const fiber = Effect.runFork(selectPathSuggestions(root, entries, 'dir', 25));
   let atInterrupt = 0;
   try {
     await nextTurn();
@@ -523,4 +521,34 @@ test('interrupting a large selection stops further processing instead of leaking
 
   assert.equal(examined, atInterrupt, 'no further chunk ran after interruption');
   assert.ok(atInterrupt < entries.length, 'the scan was interrupted before completing');
+});
+
+test('files are suggested only when asked, in one sort with folders, following symlinks', async (t) => {
+  const home = tempDir(t, 'home');
+  const root = tempDir(t, 'root');
+  mkdirSync(join(root, 'beta'));
+  writeFileSync(join(root, 'alpha.html'), '');
+  writeFileSync(join(root, 'gamma.html'), '');
+  symlinkSync(join(root, 'gamma.html'), join(root, 'delta-link'));
+  symlinkSync(join(root, 'missing'), join(root, 'broken-link'));
+
+  const folders = await Effect.runPromise(suggestPathsAtHome({ input: `${root}/` }, home));
+  assert.deepEqual(labels(folders), ['beta']);
+
+  const all = await Effect.runPromise(
+    suggestPathsAtHome({ input: `${root}/`, includeFiles: true }, home),
+  );
+  assert.deepEqual(
+    all.suggestions.map(({ label, kind }) => [label, kind]),
+    [
+      ['alpha.html', 'file'],
+      ['beta', 'directory'],
+      ['delta-link', 'file'],
+      ['gamma.html', 'file'],
+    ],
+  );
+  const limited = await Effect.runPromise(
+    suggestPathsAtHome({ input: `${root}/`, includeFiles: true, limit: 2 }, home),
+  );
+  assert.deepEqual(labels(limited), ['alpha.html', 'beta']);
 });

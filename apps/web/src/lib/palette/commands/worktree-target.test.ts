@@ -12,6 +12,7 @@ function ctx(activeSurface: Surface | null): PaletteContext {
     ...paletteTestSession(),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
     activeProject: null,
     activeWorktree: null,
     activeSurface,

@@ -3,10 +3,10 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
 /*
- * Development makes the Vite origin behave like a runtime-served UI: one origin for the page, the API and the editor.
+ * Development makes the Vite origin behave like a runtime-served UI: one origin for the page, the API, the editor and DevTools.
  * Two variables, both set by the dev supervisor (`scripts/dev-supervisor/`):
  *
- * - `ISAGI_DEV_RUNTIME_URL`: the runtime Vite proxies `/api` and `/editor` (HTTP and websockets) to. Unset: no proxy,
+ * - `ISAGI_DEV_RUNTIME_URL`: the runtime Vite proxies `/api`, `/editor` and `/devtools` (HTTP and websockets) to. Unset: no proxy,
  *   and the page shows the runtime-unreachable view, which is the honest result.
  * - `ISAGI_DEV_DATA_DIR`: the data directory whose `config.yaml` gives the dev document its `data-theme`, read through
  *   the same shared reader the runtime and the desktop use. Unset: the default theme, the same default the runtime
@@ -30,9 +30,10 @@ export default defineConfig({
           proxy: {
             // No `changeOrigin`: the runtime sees the page's own Host (Vite's loopback address, which its Host guard
             // admits) beside the page's own Origin, so its same-host rule admits the page exactly as it admits a page
-            // it serves itself. The runtime alone decides origin admission, for `/api` and `/editor` alike.
+            // it serves itself. The runtime alone decides origin admission, for all three alike.
             '/api': { target: runtimeUrl, ws: true },
             '/editor': { target: runtimeUrl, ws: true },
+            '/devtools': { target: runtimeUrl, ws: true },
           },
         },
       }

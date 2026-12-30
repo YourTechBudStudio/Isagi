@@ -4,6 +4,8 @@ import type {
   BrowserSessionFacts,
   BrowserStreamClientMessage,
   BrowserTargetId,
+  BrowserViewportState,
+  SetBrowserDevicePresetInput,
 } from '@isagi/shared/contracts';
 
 import { InternalEvents } from '../../platform/events/index.js';
@@ -25,6 +27,7 @@ import {
   type BrowserViewerAttachment,
   type BrowserViewerHandle,
 } from '../types.js';
+import { presetViewport } from './presets.js';
 import { BrowserRepository, type InsertBrowserSessionInput } from './repository.js';
 import { deriveBrowserSessionFacts } from './row-mapper.js';
 import {
@@ -68,6 +71,12 @@ interface DurableTargetEntry {
   pendingPersistFiber: Fiber.Fiber<void, never> | null;
   pendingPatch: { readonly lastUrl?: string | null; readonly title?: string | null } | null;
   pendingResizeFiber: Fiber.Fiber<void, never> | null;
+  /**
+   * Orders viewport changes (pane resizes and presets) so the page's real metrics always match the
+   * published `state.viewport`. Taken before the durable lock, never while holding it, because the
+   * change waits on the page.
+   */
+  readonly viewportLock: Semaphore.Semaphore;
   activeNavigateFiber: Fiber.Fiber<void, never> | null;
 }
 
@@ -114,6 +123,20 @@ export interface BrowserServiceShape {
   readonly restartTarget: (
     targetId: BrowserTargetId,
   ) => Effect.Effect<{ readonly restarted: boolean }, BrowserDomainError | DatabaseError>;
+  /**
+   * Applies a device preset, a custom size or `responsive` to a live page, for every viewer. Never
+   * saved: losing the window resets it. Rejects a page with no live window.
+   */
+  readonly setDevicePreset: (
+    targetId: BrowserTargetId,
+    input: SetBrowserDevicePresetInput,
+  ) => Effect.Effect<BrowserViewportState, BrowserRejected>;
+  /** Whether DevTools may attach to this Chromium target: only a live durable page's window. */
+  readonly resolveDevToolsTarget: (cdpTargetId: string) => Effect.Effect<boolean>;
+  /** Counts a DevTools connection, thawing the page. False when the page is not live. */
+  readonly onDevToolsAttach: (cdpTargetId: string) => Effect.Effect<boolean>;
+  /** Ends one counted connection. A no-op for a window that has since been replaced. */
+  readonly onDevToolsDetach: (cdpTargetId: string) => Effect.Effect<void>;
   readonly closeTargetsForSessions: (sessionIds: readonly number[]) => Effect.Effect<void>;
   readonly deleteSessionsInTransaction: (
     db: RuntimeDrizzleDatabase,
@@ -296,13 +319,15 @@ const make = Effect.gen(function* () {
     const baseMaxHeight = Math.max(1, Math.round(entry.state.viewport.height * RENDER_SCALE));
     const unpaused = activeUnpausedViewers(entry);
 
+    // A device keeps its exact 2x frames however small a viewer draws it (§4.4).
+    const honorsCaps = entry.state.viewport.presetId === 'responsive';
     let cappedWidth = 0;
     let cappedHeight = 0;
     let hasCap = false;
     let quality = DEFAULT_QUALITY;
 
     for (const viewer of unpaused) {
-      if (viewer.maxWidth !== null && viewer.maxHeight !== null) {
+      if (honorsCaps && viewer.maxWidth !== null && viewer.maxHeight !== null) {
         hasCap = true;
         cappedWidth = Math.max(cappedWidth, viewer.maxWidth);
         cappedHeight = Math.max(cappedHeight, viewer.maxHeight);
@@ -573,6 +598,7 @@ const make = Effect.gen(function* () {
           pendingPersistFiber: null,
           pendingPatch: null,
           pendingResizeFiber: null,
+          viewportLock: Semaphore.makeUnsafe(1),
           activeNavigateFiber: null,
         };
         durableTargets.set(sessionId, entry);
@@ -712,6 +738,16 @@ const make = Effect.gen(function* () {
           } catch {
             // isolate viewer callback errors
           }
+        }
+        return;
+      }
+
+      if (event.kind === 'debugger') {
+        // A pause reported just before the last detach is already resolved.
+        const paused = event.paused && entry.devToolsAttachmentCount > 0;
+        if (entry.state.debuggerPaused !== paused) {
+          entry.state = { ...entry.state, debuggerPaused: paused };
+          broadcastState(entry);
         }
         return;
       }
@@ -935,51 +971,53 @@ const make = Effect.gen(function* () {
           const generation = entry.generation;
           const fiber = yield* Effect.sleep(Duration.millis(RESIZE_DEBOUNCE_MS)).pipe(
             Effect.andThen(
-              Effect.gen(function* () {
-                // Capture target & compute next viewport WITHOUT holding `durableTargetLock`
-                // across the CDP `setViewport` call so a hung `for(;;){}` page can never stall
-                // `deleteSurface` / `closeTargetsForSessions` / `restartTarget`.
-                const before = durableTargets.get(sessionId);
-                if (!before || before.generation !== generation || !before.liveTarget) return;
-                before.pendingResizeFiber = null;
-                if (before.state.viewport.presetId !== 'responsive') return;
-                if (
-                  before.state.viewport.width === clamped.width &&
-                  before.state.viewport.height === clamped.height
-                ) {
-                  return;
-                }
-                const targetToResize = before.liveTarget;
-                const nextViewport = {
-                  ...before.state.viewport,
-                  width: clamped.width,
-                  height: clamped.height,
-                };
-                yield* targetToResize.setViewport(nextViewport);
+              entry.viewportLock.withPermits(1)(
+                Effect.gen(function* () {
+                  // Capture target & compute next viewport WITHOUT holding `durableTargetLock`
+                  // across the CDP `setViewport` call so a hung `for(;;){}` page can never stall
+                  // `deleteSurface` / `closeTargetsForSessions` / `restartTarget`.
+                  const before = durableTargets.get(sessionId);
+                  if (!before || before.generation !== generation || !before.liveTarget) return;
+                  before.pendingResizeFiber = null;
+                  if (before.state.viewport.presetId !== 'responsive') return;
+                  if (
+                    before.state.viewport.width === clamped.width &&
+                    before.state.viewport.height === clamped.height
+                  ) {
+                    return;
+                  }
+                  const targetToResize = before.liveTarget;
+                  const nextViewport = {
+                    ...before.state.viewport,
+                    width: clamped.width,
+                    height: clamped.height,
+                  };
+                  yield* targetToResize.setViewport(nextViewport);
 
-                // Re-acquire `durableTargetLock` for generation check, state update, and
-                // screencast restart so a concurrent detach/pause `stop()` can never race
-                // with `start()` and leave streaming active with zero viewers.
-                yield* withDurableLock(
-                  sessionId,
-                  Effect.gen(function* () {
-                    const after = durableTargets.get(sessionId);
-                    if (
-                      !after ||
-                      after.generation !== generation ||
-                      after.liveTarget !== targetToResize
-                    ) {
-                      return;
-                    }
-                    if (after.state.viewport.presetId !== 'responsive') return;
-                    after.state = { ...after.state, viewport: nextViewport };
-                    broadcastState(after);
-                    if (after.screencast && activeUnpausedViewers(after).length > 0) {
-                      yield* after.screencast.start(computeScreencastConfig(after));
-                    }
-                  }),
-                );
-              }),
+                  // Re-acquire `durableTargetLock` for generation check, state update, and
+                  // screencast restart so a concurrent detach/pause `stop()` can never race
+                  // with `start()` and leave streaming active with zero viewers.
+                  yield* withDurableLock(
+                    sessionId,
+                    Effect.gen(function* () {
+                      const after = durableTargets.get(sessionId);
+                      if (
+                        !after ||
+                        after.generation !== generation ||
+                        after.liveTarget !== targetToResize
+                      ) {
+                        return;
+                      }
+                      if (after.state.viewport.presetId !== 'responsive') return;
+                      after.state = { ...after.state, viewport: nextViewport };
+                      broadcastState(after);
+                      if (after.screencast && activeUnpausedViewers(after).length > 0) {
+                        yield* after.screencast.start(computeScreencastConfig(after));
+                      }
+                    }),
+                  );
+                }),
+              ),
             ),
             Effect.forkIn(serviceScope),
           );
@@ -1191,6 +1229,7 @@ const make = Effect.gen(function* () {
               pendingPersistFiber: null,
               pendingPatch: null,
               pendingResizeFiber: null,
+              viewportLock: Semaphore.makeUnsafe(1),
               activeNavigateFiber: null,
             };
             entry.screencast = makeScreencastController(() => entry, liveTarget);
@@ -1450,12 +1489,14 @@ const make = Effect.gen(function* () {
               state: initialLiveState(stillPresent, liveTarget.cdpTargetId),
               viewers: existingViewers,
               lastActiveViewerId: previous?.lastActiveViewerId ?? null,
-              devToolsAttachmentCount: previous?.devToolsAttachmentCount ?? 0,
+              // DevTools was attached to the closed window; it attaches again to this one.
+              devToolsAttachmentCount: 0,
               hasActiveDialog: false,
               activeTransferCount: 0,
               pendingPersistFiber: null,
               pendingPatch: null,
               pendingResizeFiber: null,
+              viewportLock: Semaphore.makeUnsafe(1),
               activeNavigateFiber: null,
             };
             nextEntry.screencast = makeScreencastController(() => nextEntry, liveTarget);
@@ -1500,6 +1541,114 @@ const make = Effect.gen(function* () {
       ),
     );
   });
+
+  /** The pane size a page returns to when a device preset is turned off. */
+  const responsiveSizeFor = (
+    entry: DurableTargetEntry,
+  ): { readonly width: number; readonly height: number } => {
+    const lastActive =
+      entry.lastActiveViewerId === null ? undefined : entry.viewers.get(entry.lastActiveViewerId);
+    for (const viewer of [lastActive, ...activeUnpausedViewers(entry)]) {
+      if (viewer && viewer.lastCssWidth !== null && viewer.lastCssHeight !== null) {
+        return { width: viewer.lastCssWidth, height: viewer.lastCssHeight };
+      }
+    }
+    return DEFAULT_BROWSER_VIEWPORT;
+  };
+
+  const setDevicePreset: BrowserServiceShape['setDevicePreset'] = Effect.fn(
+    'BrowserService.setDevicePreset',
+  )(function* (targetId, input) {
+    const sessionId = yield* requireDurableSessionId(targetId);
+    const notLive = new BrowserRejected({
+      reason: 'target_not_found',
+      message: `Browser target ${targetId} has no live page.`,
+      targetId,
+    });
+    const entry = durableTargets.get(sessionId);
+    if (!entry?.liveTarget) return yield* notLive;
+
+    // Must finish once started: an abandoned request may not leave the page at a size its published
+    // viewport does not name.
+    return yield* entry.viewportLock.withPermits(1)(
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const target = entry.liveTarget;
+          if (!target || durableTargets.get(sessionId) !== entry) return yield* notLive;
+          yield* cancelPendingResize(entry);
+          const viewport = presetViewport(input, responsiveSizeFor(entry));
+          yield* target.setViewport(viewport);
+          return yield* withDurableLock(
+            sessionId,
+            Effect.gen(function* () {
+              if (durableTargets.get(sessionId) !== entry || entry.liveTarget !== target) {
+                return yield* notLive;
+              }
+              entry.state = { ...entry.state, viewport };
+              broadcastState(entry);
+              if (entry.screencast && activeUnpausedViewers(entry).length > 0) {
+                yield* entry.screencast.start(computeScreencastConfig(entry), { restart: true });
+              }
+              return viewport;
+            }),
+          );
+        }),
+      ),
+    );
+  });
+
+  const findByCdpTarget = (cdpTargetId: string): DurableTargetEntry | null => {
+    for (const entry of durableTargets.values()) {
+      if (entry.liveTarget?.cdpTargetId === cdpTargetId) return entry;
+    }
+    return null;
+  };
+
+  /** Runs `change` under the session's lock if `cdpTargetId` is still its live window. */
+  const withDevToolsEntry = <A>(
+    cdpTargetId: string,
+    fallback: A,
+    change: (entry: DurableTargetEntry, target: LiveBrowserTarget) => Effect.Effect<A>,
+  ): Effect.Effect<A> =>
+    Effect.suspend(() => {
+      const found = findByCdpTarget(cdpTargetId);
+      if (!found) return Effect.succeed(fallback);
+      return withDurableLock(
+        found.sessionId,
+        Effect.suspend(() => {
+          const entry = durableTargets.get(found.sessionId);
+          const target = entry?.liveTarget;
+          if (!entry || !target || target.cdpTargetId !== cdpTargetId) {
+            return Effect.succeed(fallback);
+          }
+          return change(entry, target);
+        }),
+      );
+    });
+
+  const onDevToolsAttach: BrowserServiceShape['onDevToolsAttach'] = (cdpTargetId) =>
+    withDevToolsEntry(cdpTargetId, false, (entry, target) =>
+      Effect.gen(function* () {
+        entry.devToolsAttachmentCount += 1;
+        yield* thawEntryIfFrozen(entry);
+        if (entry.devToolsAttachmentCount === 1) yield* target.setDebuggerWatch(true);
+        return true;
+      }),
+    );
+
+  const onDevToolsDetach: BrowserServiceShape['onDevToolsDetach'] = (cdpTargetId) =>
+    withDevToolsEntry(cdpTargetId, undefined, (entry, target) =>
+      Effect.gen(function* () {
+        entry.devToolsAttachmentCount = Math.max(0, entry.devToolsAttachmentCount - 1);
+        if (entry.devToolsAttachmentCount > 0) return;
+        yield* target.setDebuggerWatch(false);
+        if (entry.state.debuggerPaused) {
+          entry.state = { ...entry.state, debuggerPaused: false };
+          broadcastState(entry);
+        }
+        yield* syncStreamingAndLifecycle(entry);
+      }),
+    );
 
   const closeTargetsForSessions: BrowserServiceShape['closeTargetsForSessions'] = Effect.fn(
     'BrowserService.closeTargetsForSessions',
@@ -1554,6 +1703,11 @@ const make = Effect.gen(function* () {
     goForward,
     reload,
     restartTarget,
+    setDevicePreset,
+    resolveDevToolsTarget: (cdpTargetId) =>
+      Effect.sync(() => findByCdpTarget(cdpTargetId) !== null),
+    onDevToolsAttach,
+    onDevToolsDetach,
     closeTargetsForSessions,
     deleteSessionsInTransaction: (db, sessionIds) => {
       const deletedIds = repository.deleteByIdsInTransaction(db, sessionIds);

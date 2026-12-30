@@ -230,5 +230,6 @@ function ctx(input: {
     ...paletteTestSession(registry),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
   };
 }

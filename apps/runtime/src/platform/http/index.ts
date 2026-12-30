@@ -46,3 +46,4 @@ export type {
   WebSocketLike,
   WsConnection,
 } from './websocket.js';
+export { forwardHttp, forwardUpgrade } from './reverse-proxy.js';

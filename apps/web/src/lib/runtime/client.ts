@@ -18,6 +18,7 @@ import {
   type AuthSessionOutput,
   type BrowserNavigationResult,
   type BrowserTargetId,
+  type BrowserViewportState,
   type NavigateBrowserInput,
   type NavigateBrowserOutput,
   type OpenBrowserInput,
@@ -25,6 +26,7 @@ import {
   type ReloadBrowserInput,
   type ReloadBrowserOutput,
   type RestartBrowserOutput,
+  type SetBrowserDevicePresetInput,
   type CompactGuiSessionInput,
   type CompactGuiSessionOutput,
   type SetAgentSessionInteractionModeInput,
@@ -415,6 +417,7 @@ export interface RuntimeApiShape {
   readonly suggestProjectPaths: (
     input: string,
     limit?: number,
+    includeFiles?: boolean,
   ) => Effect.Effect<PathSuggestOutput, RuntimeCallError<typeof apiEndpoints.paths.suggestions>>;
   readonly pauseWorkflow: (
     runId: number,
@@ -585,6 +588,13 @@ export interface RuntimeApiShape {
   ) => Effect.Effect<
     RestartBrowserOutput,
     RuntimeCallError<typeof apiEndpoints.browser.restartTarget>
+  >;
+  readonly setBrowserDevicePreset: (
+    targetId: BrowserTargetId,
+    input: SetBrowserDevicePresetInput,
+  ) => Effect.Effect<
+    BrowserViewportState,
+    RuntimeCallError<typeof apiEndpoints.browser.setDevicePreset>
   >;
   readonly resolveBrowserStreamWebSocketUrl: (
     targetId: BrowserTargetId,
@@ -906,8 +916,12 @@ export function makeRuntimeApi(
       request(apiEndpoints.worktrees.deletePreflight, { projectId, worktreeId }),
     deleteWorktree: (projectId, worktreeId, input) =>
       request(apiEndpoints.worktrees.delete, { projectId, worktreeId }, input),
-    suggestProjectPaths: (input, limit = 25) =>
-      request(apiEndpoints.paths.suggestions, { input, limit }),
+    suggestProjectPaths: (input, limit = 25, includeFiles = false) =>
+      request(apiEndpoints.paths.suggestions, {
+        input,
+        limit,
+        ...(includeFiles ? { includeFiles } : {}),
+      }),
     pauseWorkflow: (runId) => request(apiEndpoints.workflows.pause, { runId }),
     resumeWorkflow: (runId) => request(apiEndpoints.workflows.resume, { runId }),
     retryWorkflow: (runId) => request(apiEndpoints.workflows.retry, { runId }),
@@ -960,6 +974,8 @@ export function makeRuntimeApi(
     goForwardBrowser: (targetId) => request(apiEndpoints.browser.goForward, { targetId }),
     reloadBrowser: (targetId, input) => request(apiEndpoints.browser.reload, { targetId }, input),
     restartBrowserTarget: (targetId) => request(apiEndpoints.browser.restartTarget, { targetId }),
+    setBrowserDevicePreset: (targetId, input) =>
+      request(apiEndpoints.browser.setDevicePreset, { targetId }, input),
     resolveBrowserStreamWebSocketUrl: (targetId, query) =>
       atRuntimeUrl((runtimeUrl) => {
         const ws = new URL(

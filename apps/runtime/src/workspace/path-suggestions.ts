@@ -9,6 +9,8 @@ import { normalizeHomePath } from '../platform/fs/index.js';
 export interface PathSuggestInput {
   readonly input: string;
   readonly limit?: number | undefined;
+  /** Suggest regular files beside directories. Default false: directories only. */
+  readonly includeFiles?: boolean | undefined;
 }
 
 const DEFAULT_LIMIT = 25;
@@ -38,7 +40,10 @@ export interface ScanDirent {
 interface Candidate {
   readonly name: string;
   readonly order: number;
+  readonly kind: SuggestionKind;
 }
+
+type SuggestionKind = 'directory' | 'file';
 
 // The enumeration-index tiebreak is load-bearing, not decoration. Distinct names can
 // collate equal -- `Intl.Collator().compare('\u00e9', 'e\u0301') === 0` -- and both
@@ -46,7 +51,7 @@ interface Candidate {
 // Candidates also reach the buffer out of enumeration order, because symlink and
 // unknown-type entries are resolved after their chunk's directly-confirmed entries.
 // Comparing on name alone would make the result depend on that resolution order.
-function byName(a: Candidate, b: Candidate) {
+function byName(a: Omit<Candidate, 'kind'>, b: Omit<Candidate, 'kind'>) {
   return collator.compare(a.name, b.name) || a.order - b.order;
 }
 
@@ -67,7 +72,7 @@ const yieldToEventLoop = Effect.callback<void>((resume) => {
  * Returns the first `limit` entries of the stable name-sort of the confirmed
  * directories -- the same set, in the same order, as
  * `filter(isDirectory).sort(byName).slice(0, limit)`, for a fixed set of resolution
- * outcomes. `couldPlace` rejects a candidate only when the buffer already holds
+ * outcomes. With `includeFiles`, confirmed regular files join the same sort. `couldPlace` rejects a candidate only when the buffer already holds
  * `limit` confirmed directories that all sort before it, and the buffer's last
  * element only ever moves earlier in sort order, so a rejection never needs
  * revisiting. There is no scan cutoff: nothing readable and matching is dropped.
@@ -75,41 +80,48 @@ const yieldToEventLoop = Effect.callback<void>((resume) => {
  * Memory: the result buffer is bounded by `limit` and the pending set by
  * `SCAN_CHUNK`. The caller's `entries` array is still O(n).
  */
-export function selectDirectorySuggestions(
+export function selectPathSuggestions(
   basePath: string,
   entries: readonly ScanDirent[],
   filter: string,
   limit: number,
+  includeFiles = false,
 ) {
   return Effect.gen(function* () {
     const showHidden = filter.startsWith('.');
     const lowerFilter = filter.toLowerCase();
-    // Sorted, length <= limit, confirmed directories only.
+    // Sorted, length <= limit, confirmed entries of a wanted kind only.
     const buffer: Candidate[] = [];
 
     for (let offset = 0; offset < entries.length; offset += SCAN_CHUNK) {
       const end = Math.min(offset + SCAN_CHUNK, entries.length);
-      const pending: Candidate[] = [];
+      const pending: Omit<Candidate, 'kind'>[] = [];
 
       for (let index = offset; index < end; index += 1) {
         const entry = entries[index]!;
         if (!matchesFilter(entry.name, lowerFilter, showHidden)) continue;
         const candidate = { name: entry.name, order: index };
-        // Already beaten by `limit` confirmed directories: no insert, and no IO.
+        // Already beaten by `limit` confirmed entries: no insert, and no IO.
         if (!couldPlace(buffer, candidate, limit)) continue;
-        if (entry.isDirectory()) insertBounded(buffer, candidate, limit);
-        else if (needsResolution(entry)) pending.push(candidate);
-        // A known non-directory is skipped with no `stat` at all.
+        if (entry.isDirectory()) {
+          insertBounded(buffer, { ...candidate, kind: 'directory' }, limit);
+        } else if (includeFiles && entry.isFile()) {
+          insertBounded(buffer, { ...candidate, kind: 'file' }, limit);
+        } else if (needsResolution(entry)) pending.push(candidate);
+        // A known entry of an unwanted kind is skipped with no `stat` at all.
       }
 
       if (pending.length > 0) {
         const resolved = yield* Effect.forEach(
           pending,
-          (candidate) => isDirectoryPath(join(basePath, candidate.name)),
+          (candidate) => resolveKind(join(basePath, candidate.name)),
           { concurrency: RESOLUTION_CONCURRENCY },
         );
         pending.forEach((candidate, position) => {
-          if (resolved[position]) insertBounded(buffer, candidate, limit);
+          const kind = resolved[position];
+          if (kind === 'directory' || (kind === 'file' && includeFiles)) {
+            insertBounded(buffer, { ...candidate, kind }, limit);
+          }
         });
       }
 
@@ -125,11 +137,12 @@ export function suggestPathsAtHome(input: PathSuggestInput, home: string) {
     const parsed = parseInput(input.input, home);
     const limit = input.limit ?? DEFAULT_LIMIT;
     const entries = yield* listDirectoryEntries(parsed.basePath);
-    const selected = yield* selectDirectorySuggestions(
+    const selected = yield* selectPathSuggestions(
       parsed.basePath,
       entries,
       parsed.filter,
       limit,
+      input.includeFiles === true,
     );
 
     return {
@@ -138,7 +151,7 @@ export function suggestPathsAtHome(input: PathSuggestInput, home: string) {
       suggestions: selected.map((candidate) => ({
         path: displayPath(join(parsed.basePath, candidate.name), home),
         label: candidate.name,
-        kind: 'directory' as const,
+        kind: candidate.kind,
         hidden: candidate.name.startsWith('.'),
       })),
     };
@@ -198,13 +211,14 @@ function listingFailureReason(error: unknown) {
   return error instanceof Error ? error.name : 'unknown';
 }
 
-// A candidate whose `stat` fails is simply not confirmed as a directory. It never
-// fails the request, and it never occupies a slot a confirmed directory could use.
-function isDirectoryPath(path: string) {
+// A candidate whose `stat` fails is simply not confirmed as either kind. It never
+// fails the request, and it never occupies a slot a confirmed entry could use.
+function resolveKind(path: string) {
   return Effect.promise(() =>
     stat(path).then(
-      (stats) => stats.isDirectory(),
-      () => false,
+      (stats): SuggestionKind | null =>
+        stats.isDirectory() ? 'directory' : stats.isFile() ? 'file' : null,
+      () => null,
     ),
   );
 }
@@ -231,7 +245,11 @@ function isUnknownDirent(entry: ScanDirent) {
   );
 }
 
-function couldPlace(buffer: readonly Candidate[], candidate: Candidate, limit: number) {
+function couldPlace(
+  buffer: readonly Candidate[],
+  candidate: Omit<Candidate, 'kind'>,
+  limit: number,
+) {
   return buffer.length < limit || byName(candidate, buffer[limit - 1]!) < 0;
 }
 

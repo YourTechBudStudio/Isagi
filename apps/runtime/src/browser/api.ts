@@ -142,6 +142,12 @@ export function registerBrowserRoutes(
     ),
   );
 
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.setDevicePreset, (request) =>
+    BrowserService.use((s) => s.setDevicePreset(request.params.targetId, request.body)).pipe(
+      Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
+    ),
+  );
+
   fastify.get(
     `${apiBasePath}${browserStreamWebSocketEndpoint.path}`,
     {

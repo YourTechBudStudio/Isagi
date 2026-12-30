@@ -9,6 +9,8 @@ import { expect, test, type Page, type Route } from '@playwright/test';
  * - inline recovery (host setup / crash + Retry/Restart) and navigation failure (`ERR_CONNECTION_REFUSED`)
  * - address-bar focus landing on fresh launch & split, plus draft preservation on rejected address
  * - launching from palette, worktree context menu, and EmptySurface, and splitting from header, pane menu, and palette
+ * - the one-row toolbar at wide and narrow pane widths, path suggestions, the pane's own shortcuts and palette group
+ * - device mode, shared with other viewers, and docked DevTools: side, size, focus and the paused banner
  */
 
 const CONTROL_PLANE = {
@@ -53,7 +55,65 @@ interface FakePane {
   failureReason: string | null;
   failureDiagnostic: string | null;
   missingLibraries: string[];
+  /** What the page's stream says beyond the defaults. `pushState` adds to it. */
+  live?: Partial<{
+    canGoBack: boolean;
+    canGoForward: boolean;
+    isLoading: boolean;
+    devToolsTargetId: string | null;
+    debuggerPaused: boolean;
+    viewport: typeof PANE_VIEWPORT;
+  }>;
 }
+
+const PANE_VIEWPORT = {
+  width: 1000,
+  height: 700,
+  deviceScaleFactor: 2,
+  presetId: 'responsive',
+  orientation: 'portrait',
+  mobile: false,
+};
+
+const streamState = (pane: FakePane) => ({
+  type: 'state' as const,
+  url: pane.lastUrl,
+  title: pane.title,
+  canGoBack: false,
+  canGoForward: false,
+  isLoading: false,
+  status: pane.status === 'idle' ? 'ready' : pane.status,
+  devToolsTargetId: null as string | null,
+  debuggerPaused: false,
+  viewport: PANE_VIEWPORT,
+  navigationError: pane.navigationError,
+  ...pane.live,
+});
+
+/** One browser surface; `lastUrl: null` is a blank pane. */
+const browserSurface = (pane: Partial<FakePane> = {}): FakeSurface => ({
+  id: 501,
+  worktreeId: 10,
+  title: 'Browser',
+  activePaneId: 601,
+  panes: [
+    {
+      id: 601,
+      surfaceId: 501,
+      sortOrder: 0,
+      title: 'Browser',
+      browserSessionId: 1,
+      targetId: 'durable:1',
+      lastUrl: 'http://localhost:3000/',
+      status: 'ready',
+      navigationError: null,
+      failureReason: null,
+      failureDiagnostic: null,
+      missingLibraries: [],
+      ...pane,
+    },
+  ],
+});
 
 interface FakeSurface {
   id: number;
@@ -85,9 +145,29 @@ async function installFakeBrowserRuntime(
   const openCalls: unknown[] = [];
   const navigateCalls: Array<{ targetId: string; url: string }> = [];
   const restartCalls: string[] = [];
+  /** Reload, Back and Forward, in the order they were asked for. */
+  const pageCalls: string[] = [];
+  const devToolsLoads = { count: 0 };
+  const presetCalls: Record<string, unknown>[] = [];
   const streamClientMessages: unknown[] = [];
   const streamSockets: FakeStreamSocket[] = [];
   let rejectNextNavigate = options.rejectNextNavigate === true;
+
+  const broadcast = (pane: FakePane) => {
+    for (const socket of streamSockets) {
+      try {
+        socket.send(JSON.stringify(streamState(pane)));
+      } catch {
+        // ignore closed sockets
+      }
+    }
+  };
+  /** Changes what the first pane's page reports, as another viewer or Chromium would. */
+  const pushState = (live: NonNullable<FakePane['live']>) => {
+    const pane = surfaces[0]!.panes[0]!;
+    pane.live = { ...pane.live, ...live };
+    broadcast(pane);
+  };
 
   const toWorkspaceSnapshot = () => ({
     projects: [
@@ -209,7 +289,7 @@ async function installFakeBrowserRuntime(
 
   await page.routeWebSocket(/\/api\/v1\/browser\/targets\/([^/?]+)\/stream/, (ws) => {
     const match = /\/targets\/([^/?]+)\/stream/.exec(ws.url());
-    const targetId = match?.[1] ?? '';
+    const targetId = decodeURIComponent(match?.[1] ?? '');
     const socketHandle: FakeStreamSocket = {
       send: (d) => ws.send(d),
       close: (opts) => ws.close(opts),
@@ -218,28 +298,7 @@ async function installFakeBrowserRuntime(
 
     const pane = surfaces.flatMap((s) => s.panes).find((p) => p.targetId === targetId);
     if (pane) {
-      ws.send(
-        JSON.stringify({
-          type: 'state',
-          url: pane.lastUrl,
-          title: pane.title,
-          canGoBack: false,
-          canGoForward: false,
-          isLoading: false,
-          status: pane.status === 'idle' ? 'ready' : pane.status,
-          devToolsTargetId: null,
-          debuggerPaused: false,
-          viewport: {
-            width: 1000,
-            height: 700,
-            deviceScaleFactor: 2,
-            presetId: 'responsive',
-            orientation: 'portrait',
-            mobile: false,
-          },
-          navigationError: pane.navigationError,
-        }),
-      );
+      ws.send(JSON.stringify(streamState(pane)));
     }
 
     ws.onMessage((msg) => {
@@ -250,6 +309,19 @@ async function installFakeBrowserRuntime(
           // ignore
         }
       }
+    });
+  });
+
+  // Stands in for DevTools: a document with state of its own that a remount would lose.
+  await page.route(/\/devtools\/devtools_app\.html/, (route) => {
+    devToolsLoads.count += 1;
+    return route.fulfill({
+      contentType: 'text/html',
+      // Like the real one, it reads its theme once, as it loads.
+      body: `<!doctype html><title>DevTools</title><input aria-label="Console" /><p>Elements</p>
+        <output>loading</output><script>
+          document.querySelector('output').textContent = 'theme ' + localStorage.getItem('ui-theme');
+        </script>`,
     });
   });
 
@@ -388,35 +460,58 @@ async function installFakeBrowserRuntime(
       if (pane) {
         pane.lastUrl = body.url;
         pane.navigationError = null;
-        const clearedState = JSON.stringify({
-          type: 'state',
-          url: pane.lastUrl,
-          title: pane.title,
-          canGoBack: false,
-          canGoForward: false,
-          isLoading: false,
-          status: 'ready',
-          devToolsTargetId: null,
-          debuggerPaused: false,
-          viewport: {
-            width: 1000,
-            height: 700,
-            deviceScaleFactor: 2,
-            presetId: 'responsive',
-            orientation: 'portrait',
-            mobile: false,
-          },
-          navigationError: null,
-        });
-        for (const s of streamSockets) {
-          try {
-            s.send(clearedState);
-          } catch {
-            // ignore closed sockets
-          }
-        }
+        broadcast(pane);
       }
       return ok(route, { url: body.url });
+    }
+
+    const actionMatch = /^\/browser\/targets\/[^/]+\/(reload|back|forward)$/.exec(path);
+    if (method === 'POST' && actionMatch) {
+      const body = route.request().postDataJSON() as { hard?: boolean } | null;
+      pageCalls.push(body?.hard ? 'hard reload' : actionMatch[1]!);
+      return ok(route, {});
+    }
+
+    const presetMatch = /^\/browser\/targets\/([^/]+)\/viewport-preset$/.exec(path);
+    if (method === 'POST' && presetMatch) {
+      const body = route.request().postDataJSON() as {
+        presetId: string;
+        orientation: string;
+        width: number | null;
+        height: number | null;
+      };
+      presetCalls.push(body);
+      pushState({
+        viewport:
+          body.presetId === 'responsive'
+            ? PANE_VIEWPORT
+            : {
+                ...PANE_VIEWPORT,
+                presetId: body.presetId,
+                orientation: body.orientation,
+                width: body.width!,
+                height: body.height!,
+                mobile: true,
+              },
+      });
+      return ok(route, {});
+    }
+
+    if (method === 'POST' && path === '/paths/suggestions') {
+      const { input: typed } = route.request().postDataJSON() as { input: string };
+      const files = [
+        { path: '/site/pages', label: 'pages', kind: 'directory', hidden: false },
+        { path: '/site/page.html', label: 'page.html', kind: 'file', hidden: false },
+        { path: '/site/pages/about.html', label: 'about.html', kind: 'file', hidden: false },
+      ];
+      const parent = typed.slice(0, typed.lastIndexOf('/') + 1);
+      return ok(route, {
+        basePath: parent,
+        input: typed,
+        suggestions: files.filter(
+          (file) => file.path.startsWith(typed) && file.path === `${parent}${file.label}`,
+        ),
+      });
     }
 
     const restartMatch = /^\/browser\/targets\/([^/]+)\/restart$/.exec(path);
@@ -440,10 +535,29 @@ async function installFakeBrowserRuntime(
     openCalls,
     navigateCalls,
     restartCalls,
+    pageCalls,
+    devToolsLoads,
+    presetCalls,
+    pushState,
     streamClientMessages,
     streamSockets,
     surfaces,
   };
+}
+
+/**
+ * Clicks something in the pane and waits for that activation to finish: saving it puts focus back on the active pane a
+ * moment later, which only a test is fast enough to run into.
+ */
+async function activated(page: Page, click: () => Promise<void>) {
+  const saved = page.waitForResponse(/\/environment-focus$/);
+  await click();
+  await saved;
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 4; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  });
 }
 
 test('hidden textarea handles paste, IME input, copy/cut, Shift+Escape, and pointer-capture drag release', async ({
@@ -485,7 +599,7 @@ test('hidden textarea handles paste, IME input, copy/cut, Shift+Escape, and poin
   // Click canvas -> focuses hidden textarea & sends mouse down/up
   const box = (await canvas.boundingBox())!;
   await page.mouse.move(box.x + 80, box.y + 80);
-  await page.mouse.down();
+  await activated(page, () => page.mouse.down());
   // Drag outside the canvas and release -> pointer capture still delivers mouse up!
   await page.mouse.move(box.x - 40, box.y - 40);
   await page.mouse.up();
@@ -659,6 +773,14 @@ test('inline recovery, navigation failure, and rejected address draft preservati
     "couldn't find that file",
   );
   await expect(addressInput).toHaveValue('/missing/file.html');
+
+  // It outlives losing focus, but not the page it was typed over.
+  await addressInput.blur();
+  await expect(addressInput).toHaveValue('/missing/file.html');
+  const target = runtime.surfaces[0]!.panes[0]!;
+  target.lastUrl = 'http://localhost:3000/followed-link';
+  runtime.pushState({});
+  await expect(page.locator('[data-browser-address]')).toHaveText('localhost:3000/followed-link');
 });
 
 test('launching from EmptySurface, worktree menu, and palette, and splitting from header, pane menu, and palette all focus the address bar', async ({
@@ -755,4 +877,359 @@ test('launching from EmptySurface, worktree menu, and palette, and splitting fro
     placement: { kind: 'new_surface' },
     initialUrl: null,
   });
+});
+
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+const DEVTOOLS = '[data-browser-devtools]';
+const live = { devToolsTargetId: 'WINDOW1' };
+/** The pane at a wide and a narrow width: the toolbar answers to the pane, so the window only sets it up. */
+const WIDE = { width: 1300, height: 800 };
+const NARROW = { width: 760, height: 800 };
+
+const pane = (page: Page) => page.locator('[data-pane-kind="browser_session"]').first();
+const tool = (page: Page, name: string) => pane(page).getByRole('button', { name, exact: true });
+const address = (page: Page) => page.locator('[data-browser-address-input]').first();
+
+test('the toolbar keeps every tool in a wide pane and folds the rest into More in a narrow one', async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live: { ...live, canGoForward: true } })],
+  });
+  await page.goto('./');
+  const secondary = ['Forward', 'Copy URL', 'Device size', 'DevTools'];
+  for (const name of secondary) await expect(tool(page, name)).toBeVisible();
+  await expect(tool(page, 'More')).toBeHidden();
+  await expect(page.locator('[data-browser-address]')).toHaveText('localhost:3000/');
+
+  // Shift-click and the button's own menu are the two ways to a hard reload.
+  await tool(page, 'Reload').click();
+  await tool(page, 'Reload').click({ modifiers: ['Shift'] });
+  await tool(page, 'Reload').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Hard reload' }).click();
+  await expect.poll(() => runtime.pageCalls).toEqual(['reload', 'hard reload', 'hard reload']);
+
+  await page.setViewportSize(NARROW);
+  expect((await pane(page).boundingBox())!.width).toBeLessThan(560);
+  for (const name of secondary) await expect(tool(page, name)).toBeHidden();
+  for (const name of ['Back', 'Reload']) await expect(tool(page, name)).toBeVisible();
+  await expect(tool(page, 'Split pane right')).toBeVisible();
+  await tool(page, 'More').click();
+  await expect(page.getByRole('menuitem')).toHaveText([
+    'Forward',
+    'Hard reload',
+    'Copy URL',
+    'Device size',
+    'DevTools',
+  ]);
+  await page.getByRole('menuitem', { name: 'Forward' }).click();
+  await expect.poll(() => runtime.pageCalls.at(-1)).toBe('forward');
+});
+
+test('the address bar completes folders, opens files, and submits an untouched address as it was', async ({
+  page,
+}) => {
+  const stored = 'file:///site/my%20page.html?mode=a#part';
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ lastUrl: stored, live })],
+  });
+  await page.goto('./');
+  await expect(page.locator('[data-browser-address]')).toHaveText('/site/my page.html');
+  // Saving the pane as active re-asserts its focus, which must leave the address bar alone.
+  await activated(page, () => address(page).click());
+  await expect(address(page)).toBeFocused();
+  await expect(address(page)).toHaveValue('/site/my page.html');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => runtime.navigateCalls.at(-1)?.url).toBe(stored);
+
+  await address(page).click();
+  await address(page).fill('/site/pa');
+  const options = page.getByRole('option');
+  await expect(options).toHaveText(['pages/', 'page.html']);
+  // Tab completes without opening, and a folder goes on listing what is inside it.
+  await page.keyboard.press('Tab');
+  await expect(address(page)).toHaveValue('/site/pages/');
+  await expect(options).toHaveText(['about.html']);
+  expect(runtime.navigateCalls).toHaveLength(1);
+  await page.keyboard.press('ArrowDown');
+  await expect(options).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => runtime.navigateCalls.at(-1)?.url).toBe('/site/pages/about.html');
+  await expect(page.locator('[data-browser-input="true"]')).toBeFocused();
+
+  // Web addresses are edited in full, so a missing scheme never changes which page an edit opens.
+  await address(page).click();
+  await address(page).fill('http://localhost:4000/');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-browser-address]')).toHaveText('localhost:4000/');
+  await address(page).click();
+  await expect(address(page)).toHaveValue('http://localhost:4000/');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-browser-input="true"]')).toBeFocused();
+});
+
+test('the pane’s shortcuts work only inside it, and the page never sees a claimed key', async ({
+  page,
+}) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live: { ...live, canGoBack: true, canGoForward: true } })],
+  });
+  await page.goto('./');
+  await page.evaluate(() => ((window as unknown as { kept: boolean }).kept = true));
+  const input = page.locator('[data-browser-input="true"]');
+  await activated(page, () => page.locator('[data-browser-canvas]').click());
+  await expect(input).toBeFocused();
+
+  await page.keyboard.press(`${MOD}+r`);
+  await page.keyboard.press(`${MOD}+Shift+r`);
+  await page.keyboard.press(`${MOD}+[`);
+  await page.keyboard.press(`${MOD}+]`);
+  await expect.poll(() => runtime.pageCalls).toEqual(['reload', 'hard reload', 'back', 'forward']);
+  await page.keyboard.press('q');
+  const keys = () =>
+    runtime.streamClientMessages
+      .filter((message) => (message as { type?: string }).type === 'key')
+      .map((message) => (message as { key: string }).key.toLowerCase());
+  await expect.poll(keys).toContain('q');
+  // Neither the press nor its release: a release alone would be for a key the page never saw go down.
+  for (const claimed of ['r', '[', ']']) expect(keys()).not.toContain(claimed);
+
+  // In the address bar, Reload still means the page while the brackets belong to the text.
+  await page.keyboard.press(`${MOD}+l`);
+  await expect(address(page)).toBeFocused();
+  await page.keyboard.press(`${MOD}+r`);
+  await page.keyboard.press(`${MOD}+[`);
+  await expect.poll(() => runtime.pageCalls.length).toBe(5);
+  expect(runtime.pageCalls.at(-1)).toBe('reload');
+
+  // Outside the pane the keys are not the pane's. (Cancelled here, or Chrome would reload Isagi.)
+  await page.evaluate(() => window.addEventListener('keydown', (event) => event.preventDefault()));
+  await page.getByRole('button', { name: /Add project/u }).focus();
+  await page.keyboard.press(`${MOD}+r`);
+  await page.keyboard.press(`${MOD}+[`);
+  await page.keyboard.press(`${MOD}+l`);
+  await expect(address(page)).not.toBeFocused();
+  expect(runtime.pageCalls).toHaveLength(5);
+  expect(await page.evaluate(() => (window as unknown as { kept?: boolean }).kept)).toBe(true);
+});
+
+test('a blank pane offers no tools, and keeps Reload from reloading Isagi', async ({ page }) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ lastUrl: null })],
+  });
+  await page.goto('./');
+  await page.evaluate(() => ((window as unknown as { kept: boolean }).kept = true));
+  for (const name of ['Back', 'Forward', 'Reload', 'Copy URL', 'Device size', 'DevTools']) {
+    await expect(tool(page, name)).toBeDisabled();
+  }
+  await address(page).click();
+  await page.keyboard.press(`${MOD}+r`);
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => (window as unknown as { kept?: boolean }).kept)).toBe(true);
+  expect(runtime.pageCalls).toEqual([]);
+});
+
+test('device mode: presets, rotation, sizes and a dragged edge, all shared with other viewers', async ({
+  page,
+}) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live })],
+  });
+  await page.goto('./');
+  await tool(page, 'Device size').click();
+  const controls = page.locator('[data-browser-device-controls]');
+  await expect(controls).toBeVisible();
+  const width = page.getByRole('textbox', { name: 'Width' });
+  const height = page.getByRole('textbox', { name: 'Height' });
+  await expect(width).toHaveValue('390');
+  await expect(height).toHaveValue('844');
+
+  await tool(page, 'Rotate').click();
+  await expect(width).toHaveValue('844');
+  expect(runtime.presetCalls.at(-1)).toEqual({
+    presetId: 'mobile_standard',
+    orientation: 'landscape',
+    width: 844,
+    height: 390,
+  });
+  await tool(page, 'Device preset').click();
+  await page.getByRole('menuitem', { name: /^Tablet/u }).click();
+  await expect(width).toHaveValue('768');
+  await width.fill('9000');
+  await page.keyboard.press('Enter');
+  await expect(width).toHaveValue('3840');
+  await expect(tool(page, 'Device preset')).toHaveText('Custom');
+
+  // The page keeps its size while the edge is dragged, and takes the new one on release.
+  await tool(page, 'Device preset').click();
+  await page.getByRole('menuitem', { name: /^Phone/u }).click();
+  await expect(width).toHaveValue('390');
+  const edge = page.locator('[data-browser-device-edge="width"]');
+  const grab = async () => {
+    const box = (await edge.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 3 });
+  };
+  let calls = runtime.presetCalls.length;
+  await grab();
+  await expect(page.locator('[data-browser-device-draft]')).toBeVisible();
+  expect(runtime.presetCalls).toHaveLength(calls);
+  await page.mouse.up();
+  await expect.poll(() => runtime.presetCalls.length).toBe(calls + 1);
+  expect(Number(runtime.presetCalls.at(-1)!.width)).toBeGreaterThan(390);
+
+  // Another viewer leaving device mode ends this drag: releasing it must not turn the device back on.
+  calls = runtime.presetCalls.length;
+  await grab();
+  runtime.pushState({ viewport: PANE_VIEWPORT });
+  await expect(controls).toHaveCount(0);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  expect(runtime.presetCalls).toHaveLength(calls);
+  await expect(controls).toHaveCount(0);
+});
+
+test('docked DevTools moves sides without remounting, stays usable, and keeps the keyboard', async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live })],
+  });
+  await page.goto('./');
+  await tool(page, 'DevTools').click();
+  const dock = page.locator(DEVTOOLS);
+  await expect(dock).toBeVisible();
+  const consoleInput = page.frameLocator(`${DEVTOOLS} iframe`).getByLabel('Console');
+  await consoleInput.fill('kept');
+
+  await tool(page, 'Move DevTools to bottom').click();
+  await expect(page.locator('[data-browser-dock="bottom"]')).toBeVisible();
+  await expect(consoleInput).toHaveValue('kept');
+  await tool(page, 'Move DevTools to right').click();
+  await expect(page.locator('[data-browser-dock="right"]')).toBeVisible();
+  await expect(consoleInput).toHaveValue('kept');
+
+  // Neither side can be squeezed away, by keyboard or pointer; double-click goes back to half.
+  const divider = page.getByRole('slider', { name: 'Resize DevTools' });
+  const viewWidth = async () => (await page.locator('[data-browser-view]').boundingBox())!.width;
+  const dockWidth = async () => (await dock.boundingBox())!.width;
+  const initial = await dockWidth();
+  await divider.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(dockWidth).toBeCloseTo(initial + 16, 0);
+  const drag = async (x: number) => {
+    const box = (await divider.boundingBox())!;
+    await page.mouse.move(box.x, box.y + 100);
+    await page.mouse.down();
+    await page.mouse.move(x, box.y + 100, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag(WIDE.width - 5);
+  await expect.poll(dockWidth).toBeCloseTo(300, 0);
+  await drag(5);
+  await expect.poll(viewWidth).toBeGreaterThanOrEqual(238);
+  await divider.dblclick();
+  await expect.poll(dockWidth).toBeCloseTo(initial, 0);
+
+  // The palette still opens from inside DevTools.
+  await consoleInput.click();
+  await expect(page.locator(`${DEVTOOLS} iframe`)).toBeFocused();
+  await page.keyboard.press(`${MOD}+k`);
+  await expect(page.getByPlaceholder('Type a command…')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // A pane too narrow for both side by side docks at the bottom, and says why it cannot move.
+  await page.setViewportSize(NARROW);
+  await expect(page.locator('[data-browser-dock="bottom"]')).toBeVisible();
+  await expect(tool(page, 'Too narrow to dock right')).toBeDisabled();
+  await expect(consoleInput).toHaveValue('kept');
+  await page.setViewportSize(WIDE);
+
+  runtime.pushState({ debuggerPaused: true });
+  await expect(page.locator('[data-browser-paused]')).toContainText('Paused in DevTools');
+  runtime.pushState({ debuggerPaused: false });
+  await expect(page.locator('[data-browser-paused]')).toHaveCount(0);
+
+  // The page's window is gone, as after a crash: the dock waits for the next one.
+  runtime.pushState({ devToolsTargetId: null });
+  await expect(dock).toContainText('DevTools reconnects when the page is back.');
+  await expect(tool(page, 'Device size')).toBeDisabled();
+  runtime.pushState({ devToolsTargetId: 'WINDOW2' });
+  await expect(page.locator(`${DEVTOOLS} iframe`)).toHaveAttribute('src', /page\/WINDOW2$/u);
+  await tool(page, 'Close DevTools').click();
+  await expect(dock).toHaveCount(0);
+});
+
+test('docked DevTools reloads once in the new theme when Isagi changes theme', async ({ page }) => {
+  await page.setViewportSize(WIDE);
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live })],
+  });
+  await page.goto('./');
+  await tool(page, 'DevTools').click();
+  const frame = page.frameLocator(`${DEVTOOLS} iframe`);
+  // The fixture page starts in the default theme, light.
+  await expect(frame.locator('output')).toHaveText('theme "default"');
+  await tool(page, 'Move DevTools to bottom').click();
+  await page.getByRole('slider', { name: 'Resize DevTools' }).focus();
+  await page.keyboard.press('ArrowUp');
+  const box = await page.locator(DEVTOOLS).boundingBox();
+
+  let loads = 1;
+  for (const [theme, stored] of [
+    ['dark', 'theme "dark"'],
+    ['light', 'theme "default"'],
+  ] as const) {
+    await page.evaluate((next) => (document.documentElement.dataset.theme = next), theme);
+    await expect(frame.locator('output')).toHaveText(stored);
+    loads += 1;
+    expect(runtime.devToolsLoads.count).toBe(loads);
+    await expect(page.locator('[data-browser-dock="bottom"]')).toBeVisible();
+    expect(await page.locator(DEVTOOLS).boundingBox()).toEqual(box);
+  }
+});
+
+test('the loading line shows for as long as the page loads', async ({ page }) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live })],
+  });
+  await page.goto('./');
+  await expect(tool(page, 'DevTools')).toBeEnabled();
+  const line = page.locator('[data-browser-progress]');
+  await expect(line).toHaveCount(0);
+  runtime.pushState({ isLoading: true });
+  await expect(line).toBeVisible();
+  // It lies along the bottom of the header and takes no room of its own.
+  const header = (await line.locator('..').boundingBox())!;
+  const bar = (await line.boundingBox())!;
+  expect(bar.width).toBeCloseTo(header.width, 0);
+  expect(bar.y + bar.height).toBeCloseTo(header.y + header.height, -1);
+  await page.waitForTimeout(500);
+  await expect(line).toBeVisible();
+  runtime.pushState({ isLoading: false });
+  await expect(line).toHaveCount(0);
+});
+
+test('the palette acts on the focused browser pane, and only on one', async ({ page }) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live })],
+  });
+  await page.goto('./');
+  await activated(page, () => page.locator('[data-browser-canvas]').click());
+  const choose = async (query: string) => {
+    await page.keyboard.press(`${MOD}+k`);
+    const input = page.getByPlaceholder('Type a command…');
+    await input.fill(query);
+    await input.press('Enter');
+    await expect(input).toBeHidden();
+  };
+  await choose('Hard reload page');
+  await expect.poll(() => runtime.pageCalls).toEqual(['hard reload']);
+  await choose('Focus address bar');
+  await expect(address(page)).toBeFocused();
+  await choose('Toggle DevTools');
+  await expect(page.locator(DEVTOOLS)).toBeVisible();
 });

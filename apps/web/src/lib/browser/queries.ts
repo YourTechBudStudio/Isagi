@@ -5,6 +5,7 @@ import type {
   BrowserTargetId,
   NavigateBrowserInput,
   OpenBrowserInput,
+  SetBrowserDevicePresetInput,
 } from '@isagi/shared/contracts';
 
 import { RuntimeApi } from '../runtime/client.js';
@@ -20,7 +21,10 @@ const registryNow = AtomRegistry.AtomRegistry;
  * here so `BrowserPane`'s focus target focuses and selects the address bar instead of the page
  * canvas.
  */
-export const pendingAddressFocusPaneIdAtom = Atom.make<number | null>(null);
+export const pendingAddressFocusPaneIdAtom = Atom.make<number | null>(null).pipe(
+  // Nothing subscribes, and an unread atom is dropped before the pane gets to spend it.
+  Atom.keepAlive,
+);
 
 export const openBrowserFromPalette = Effect.fn('openBrowserFromPalette')(function* (
   input: OpenBrowserInput,
@@ -45,6 +49,41 @@ export const navigateBrowserTarget = Effect.fn('navigateBrowserTarget')(function
     RuntimeApi.use((api) => api.navigateBrowser(targetId, input)),
   );
 });
+
+export const goBackBrowserTarget = Effect.fn('goBackBrowserTarget')(function* (
+  targetId: BrowserTargetId,
+) {
+  return yield* Effect.uninterruptible(RuntimeApi.use((api) => api.goBackBrowser(targetId)));
+});
+
+export const goForwardBrowserTarget = Effect.fn('goForwardBrowserTarget')(function* (
+  targetId: BrowserTargetId,
+) {
+  return yield* Effect.uninterruptible(RuntimeApi.use((api) => api.goForwardBrowser(targetId)));
+});
+
+export const reloadBrowserTarget = Effect.fn('reloadBrowserTarget')(function* (
+  targetId: BrowserTargetId,
+  hard: boolean,
+) {
+  return yield* Effect.uninterruptible(
+    RuntimeApi.use((api) => api.reloadBrowser(targetId, { hard })),
+  );
+});
+
+/** The page's new viewport arrives on its stream, for every viewer. */
+export const setBrowserDevicePreset = Effect.fn('setBrowserDevicePreset')(function* (
+  targetId: BrowserTargetId,
+  input: SetBrowserDevicePresetInput,
+) {
+  return yield* Effect.uninterruptible(
+    RuntimeApi.use((api) => api.setBrowserDevicePreset(targetId, input)),
+  );
+});
+
+/** Files and folders on the runtime's machine, for the address bar. */
+export const suggestBrowserPaths = (text: string) =>
+  RuntimeApi.use((api) => api.suggestProjectPaths(text, 12, true));
 
 export const restartBrowserTarget = Effect.fn('restartBrowserTarget')(function* (
   targetId: BrowserTargetId,

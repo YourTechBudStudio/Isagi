@@ -217,6 +217,7 @@ function session(t: TestContext, api: Partial<RuntimeApiShape>) {
     ...paletteTestSession(registry),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
   };
   return { context, registry };
 }

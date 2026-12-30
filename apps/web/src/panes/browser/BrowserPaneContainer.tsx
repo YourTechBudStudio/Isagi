@@ -1,12 +1,19 @@
-import { useCallback, useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 
 import type { BrowserSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
-import { navigateBrowserTarget, restartBrowserTarget } from '../../lib/browser/queries.js';
+import {
+  goBackBrowserTarget,
+  goForwardBrowserTarget,
+  navigateBrowserTarget,
+  reloadBrowserTarget,
+  restartBrowserTarget,
+  setBrowserDevicePreset,
+} from '../../lib/browser/queries.js';
 import { useAppRun } from '../../lib/state/registry.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
-import { BrowserPane } from './BrowserPane.js';
+import { BrowserPane, type BrowserPageActions } from './BrowserPane.js';
 
 export function BrowserPaneContainer({
   pane,
@@ -22,35 +29,38 @@ export function BrowserPaneContainer({
   readonly onFocus: () => void;
 }): ReactElement {
   const runApp = useAppRun();
-  const [navigationError, setNavigationError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const chrome = usePaneChromeActions({
     worktreeId: surface.worktreeId,
     surfaceId: surface.id,
     paneId: pane.id,
   });
+  const { targetId } = browserSession;
 
-  const onNavigate = useCallback(
-    async (url: string): Promise<boolean> => {
-      setNavigationError(null);
+  const page = useMemo((): BrowserPageActions => {
+    const run = async (request: Parameters<typeof runApp>[0]): Promise<boolean> => {
+      setError(null);
       try {
-        await runApp(navigateBrowserTarget(browserSession.targetId, { url }));
+        await runApp(request);
         return true;
-      } catch (error: unknown) {
-        setNavigationError(formatRuntimeError(error));
+      } catch (cause: unknown) {
+        setError(formatRuntimeError(cause));
         return false;
       }
-    },
-    [runApp, browserSession.targetId],
-  );
-
-  const onRestart = useCallback(async (): Promise<void> => {
-    setNavigationError(null);
-    try {
-      await runApp(restartBrowserTarget(browserSession.targetId, surface.id));
-    } catch (error: unknown) {
-      setNavigationError(formatRuntimeError(error));
-    }
-  }, [runApp, browserSession.targetId, surface.id]);
+    };
+    return {
+      navigate: (url) => run(navigateBrowserTarget(targetId, { url })),
+      back: () => void run(goBackBrowserTarget(targetId)),
+      forward: () => void run(goForwardBrowserTarget(targetId)),
+      reload: (hard) => void run(reloadBrowserTarget(targetId, hard)),
+      restart: async () => {
+        await run(restartBrowserTarget(targetId, surface.id));
+      },
+      setDevice: async (input) => {
+        await run(setBrowserDevicePreset(targetId, input));
+      },
+    };
+  }, [runApp, surface.id, targetId]);
 
   return (
     <BrowserPane
@@ -60,19 +70,9 @@ export function BrowserPaneContainer({
       paneId={pane.id}
       focused={focused}
       onFocus={onFocus}
-      onNavigate={onNavigate}
-      onRestart={onRestart}
-      navigationError={navigationError}
-      actions={{
-        onSplitRight: chrome.onSplitRight,
-        onSplitDown: chrome.onSplitDown,
-        onDelete: chrome.onDelete,
-        locked: chrome.locked,
-        menuDeletePending: chrome.menuDeletePending,
-        clusterDeletePending: chrome.clusterDeletePending,
-        deleteError: chrome.deleteError,
-        onDeleteResultDismissed: chrome.onDeleteResultDismissed,
-      }}
+      page={page}
+      error={error}
+      chrome={chrome}
     />
   );
 }

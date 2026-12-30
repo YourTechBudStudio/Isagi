@@ -194,5 +194,6 @@ function ctx(projects: readonly Project[]): PaletteContext {
     activePaneId: null,
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
   };
 }
