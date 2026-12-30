@@ -42,12 +42,16 @@ function syncAssets(assetRoot) {
     resolve(assetRoot, 'config-schemas', 'project-config.schema.ts'),
   );
 
-  // The Code Server release pin. Copied verbatim so the shipped runtime reads
-  // exactly the bytes the repository reviewed; a drift test asserts the two are
-  // identical.
+  // The Code Server and Chromium release pins. Copied verbatim so the shipped
+  // runtime reads exactly the bytes the repository reviewed; drift tests assert
+  // the copies are identical.
   copyFile(
     resolve(runtimeRoot, 'src', 'editor', 'provisioning', 'code-server.manifest.json'),
     resolve(assetRoot, 'code-server.manifest.json'),
+  );
+  copyFile(
+    resolve(runtimeRoot, 'src', 'browser', 'chrome-headless-shell.manifest.json'),
+    resolve(assetRoot, 'chrome-headless-shell.manifest.json'),
   );
 
   // Every Markdown file ships except the directory's own agent instructions.

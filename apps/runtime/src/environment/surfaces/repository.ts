@@ -10,6 +10,8 @@ import type {
   SurfacePaneSummary,
 } from '@isagi/shared/contracts';
 
+import { browserSessionRow, type BrowserSessionRow } from '../../browser/index.js';
+import { browserSessions } from '../../browser/tables.js';
 import { editorContextRow, type EditorContextRow } from '../../editor/index.js';
 import { editorContexts } from '../../editor/tables.js';
 import { AgentObservations } from '../../harnesses/index.js';
@@ -62,7 +64,11 @@ import type {
   StartSurfacePaneResult,
 } from './types.js';
 
-export type PaneSessionClaimResult = 'claimed' | 'pane_missing' | 'session_missing';
+export type PaneSessionClaimResult =
+  | 'claimed'
+  | 'pane_missing'
+  | 'session_missing'
+  | 'pane_occupied_by_browser';
 
 /**
  * An expected refusal is a result, never a thrown error: `database.transaction` turns a throw into a `DatabaseError`,
@@ -184,6 +190,7 @@ const make = Effect.gen(function* () {
       listTerminalSessionsForPanes(database, ptyColumns, paneIds),
     listEditorContextsForPanes: (paneIds) =>
       listEditorContextsForPanes(database, ptyColumns, paneIds),
+    listBrowserSessionsForPanes: (paneIds) => listBrowserSessionsForPanes(database, paneIds),
     listPaneSessionBindings: listPaneSessionBindings(database),
     listSessionsBoundTo: (panes) =>
       listSessionsBoundTo(observations.view, database, ptyColumns, panes),
@@ -276,6 +283,7 @@ const make = Effect.gen(function* () {
           return { deletedPanes: [] };
         const plan = planSurfacePaneDelete(deleteTarget(surfaceRow(surface), panes), input.paneId);
         if (plan.deletedPaneIds.length === 0) return { deletedPanes: [] };
+        input.inTransaction?.(db, plan.deletedPaneIds);
         db.delete(surfacePanes)
           .where(
             and(
@@ -303,24 +311,33 @@ const make = Effect.gen(function* () {
               .where(eq(worktrees.id, input.worktreeId))
               .get();
             if (!worktree) return abort(worktreeMissing(input.worktreeId));
-            const rejection = input.initialSession
-              ? rejectInitialSession(db, input.worktreeId, input.initialSession)
-              : null;
-            // Checked before anything is inserted, and aborted rather than thrown, so a rejection leaves no surface,
-            // pane, layout, or focus residue behind and is never laundered into a `DatabaseError`.
-            if (rejection)
-              return abort(
-                initialSessionRejected(
-                  input.worktreeId,
-                  input.initialSession?.sessionId ?? null,
-                  rejection,
-                ),
-              );
+            let resolvedInitial:
+              | { readonly kind: 'editor_context' | 'browser_session'; readonly sessionId: number }
+              | undefined;
+            if (input.initialSession?.kind === 'editor_context') {
+              const rejection = rejectInitialSession(db, input.worktreeId, input.initialSession);
+              // Checked before anything is inserted, and aborted rather than thrown, so a rejection leaves no surface,
+              // pane, layout, or focus residue behind and is never laundered into a `DatabaseError`.
+              if (rejection)
+                return abort(
+                  initialSessionRejected(
+                    input.worktreeId,
+                    input.initialSession.sessionId,
+                    rejection,
+                  ),
+                );
+              resolvedInitial = input.initialSession;
+            } else if (input.initialSession?.kind === 'browser_session') {
+              resolvedInitial = {
+                kind: 'browser_session',
+                sessionId: input.initialSession.create(db),
+              };
+            }
             const surface = insertEmptySurfaceRow(db, input);
             const paneId = insertRootPaneRows(db, {
               surfaceId: surface.surfaceId,
               title: surface.title,
-              initialSession: input.initialSession,
+              initialSession: resolvedInitial,
             });
             return { ...surface, paneId, cwd: worktree.path };
           },
@@ -363,22 +380,31 @@ const make = Effect.gen(function* () {
               .get();
             if (existingPane || decodeSurfaceLayout(surface.layoutJson) !== null)
               return { status: 'surface_not_empty', worktreeId: surface.worktreeId };
-            const rejection = input.initialSession
-              ? rejectInitialSession(db, surface.worktreeId, input.initialSession)
-              : null;
-            // A defect for the same reason as `createSinglePaneSurface`'s.
-            if (rejection)
-              return abort(
-                initialSessionRejected(
-                  surface.worktreeId,
-                  input.initialSession?.sessionId ?? null,
-                  rejection,
-                ),
-              );
+            let resolvedInitial:
+              | { readonly kind: 'editor_context' | 'browser_session'; readonly sessionId: number }
+              | undefined;
+            if (input.initialSession?.kind === 'editor_context') {
+              const rejection = rejectInitialSession(db, surface.worktreeId, input.initialSession);
+              // A defect for the same reason as `createSinglePaneSurface`'s.
+              if (rejection)
+                return abort(
+                  initialSessionRejected(
+                    surface.worktreeId,
+                    input.initialSession.sessionId,
+                    rejection,
+                  ),
+                );
+              resolvedInitial = input.initialSession;
+            } else if (input.initialSession?.kind === 'browser_session') {
+              resolvedInitial = {
+                kind: 'browser_session',
+                sessionId: input.initialSession.create(db),
+              };
+            }
             const paneId = insertRootPaneRows(db, {
               surfaceId: surface.id,
               title: input.titleBase,
-              initialSession: input.initialSession,
+              initialSession: resolvedInitial,
             });
             return {
               status: 'started',
@@ -418,14 +444,15 @@ const make = Effect.gen(function* () {
         );
         const sortOrder =
           existingPanes.reduce((max, pane) => Math.max(max, pane.sortOrder), -1) + 1;
+        const createdSessionId = input.initialSession ? input.initialSession.create(db) : null;
         const pane = db
           .insert(surfacePanes)
           .values({
             surfaceId: input.surfaceId,
             title,
             sortOrder,
-            sessionKind: null,
-            sessionId: null,
+            sessionKind: input.initialSession ? input.initialSession.kind : null,
+            sessionId: createdSessionId,
             createdAt: now,
             updatedAt: now,
           })
@@ -465,11 +492,12 @@ const make = Effect.gen(function* () {
     claimPaneSession: (input) =>
       database.transaction('claim_surface_pane_session', (db) => {
         const pane = db
-          .select({ id: surfacePanes.id })
+          .select({ id: surfacePanes.id, sessionKind: surfacePanes.sessionKind })
           .from(surfacePanes)
           .where(eq(surfacePanes.id, input.paneId))
           .get();
         if (!pane) return 'pane_missing' as const;
+        if (pane.sessionKind === 'browser_session') return 'pane_occupied_by_browser' as const;
         const sessionTable =
           input.sessionKind === 'agent_session' ? agentSessions : terminalSessions;
         const session = db
@@ -557,6 +585,9 @@ interface SurfaceRepositoryShape {
   readonly listEditorContextsForPanes: (
     paneIds: readonly number[],
   ) => Effect.Effect<EditorContextRow[], DatabaseError>;
+  readonly listBrowserSessionsForPanes: (
+    paneIds: readonly number[],
+  ) => Effect.Effect<BrowserSessionRow[], DatabaseError>;
   readonly listPaneSessionBindings: Effect.Effect<PaneSessionBinding[], DatabaseError>;
   /**
    * The sessions named by pane bindings, by session id. For cleanup after a
@@ -601,6 +632,9 @@ interface SurfaceRepositoryShape {
     readonly surfaceId: number;
     readonly paneId: number;
     readonly ifAgentSessionId?: number | undefined;
+    readonly inTransaction?:
+      | ((db: RuntimeDrizzleDatabase, plannedDeletedPaneIds: readonly number[]) => void)
+      | undefined;
   }) => Effect.Effect<DeletePaneRowsOutput, DatabaseError>;
   /** Refused with `worktree_not_found`, with nothing written, when the worktree is gone. */
   readonly createSinglePaneSurface: (
@@ -798,6 +832,9 @@ function surfacePaneSummary(row: {
   readonly paneId: number | null;
   readonly paneSessionKind: PaneSessionKind | null;
   readonly agentHarness: AgentHarness | null;
+  readonly browserSessionId: number | null;
+  readonly browserOriginArtifactKey: string | null;
+  readonly browserLastUrl: string | null;
 }): SurfacePaneSummary | null {
   if (row.paneId === null || row.paneSessionKind === null) {
     return null;
@@ -807,6 +844,18 @@ function surfacePaneSummary(row: {
       return null;
     }
     return { id: row.paneId, kind: 'agent_session', harness: row.agentHarness };
+  }
+  if (row.paneSessionKind === 'browser_session') {
+    if (row.browserSessionId === null) {
+      return null;
+    }
+    return {
+      id: row.paneId,
+      kind: 'browser_session',
+      browserSessionId: row.browserSessionId,
+      originArtifactKey: row.browserOriginArtifactKey,
+      lastUrl: row.browserLastUrl,
+    };
   }
   return { id: row.paneId, kind: row.paneSessionKind };
 }
@@ -819,6 +868,9 @@ function listWorkspaceSurfaceMetadata(database: RuntimeDatabase['Service']) {
         paneId: surfacePanes.id,
         paneSessionKind: surfacePanes.sessionKind,
         agentHarness: agentSessions.harness,
+        browserSessionId: browserSessions.id,
+        browserOriginArtifactKey: browserSessions.originArtifactKey,
+        browserLastUrl: browserSessions.lastUrl,
       })
       .from(worktreeSurfaces)
       .leftJoin(surfacePanes, eq(surfacePanes.surfaceId, worktreeSurfaces.id))
@@ -827,6 +879,13 @@ function listWorkspaceSurfaceMetadata(database: RuntimeDatabase['Service']) {
         and(
           eq(surfacePanes.sessionKind, 'agent_session'),
           eq(surfacePanes.sessionId, agentSessions.id),
+        ),
+      )
+      .leftJoin(
+        browserSessions,
+        and(
+          eq(surfacePanes.sessionKind, 'browser_session'),
+          eq(surfacePanes.sessionId, browserSessions.id),
         ),
       )
       .orderBy(
@@ -915,6 +974,27 @@ function listEditorContextsForPanes(
     );
 }
 
+function listBrowserSessionsForPanes(
+  database: RuntimeDatabase['Service'],
+  paneIds: readonly number[],
+) {
+  if (paneIds.length === 0) return Effect.succeed<BrowserSessionRow[]>([]);
+  return database.use('list_browser_sessions_for_panes', (db) =>
+    db
+      .select({ session: browserSessions })
+      .from(surfacePanes)
+      .innerJoin(browserSessions, eq(surfacePanes.sessionId, browserSessions.id))
+      .where(
+        and(
+          inArray(surfacePanes.id, [...paneIds]),
+          eq(surfacePanes.sessionKind, 'browser_session'),
+        ),
+      )
+      .all()
+      .map((row) => browserSessionRow(row.session)),
+  );
+}
+
 function listPaneSessionBindings(database: RuntimeDatabase['Service']) {
   return database.use('list_pane_session_bindings', (db) =>
     db
@@ -991,7 +1071,7 @@ export function duplicateSafeTitle(titleBase: string, existingTitles: readonly s
 function rejectInitialSession(
   db: RuntimeDatabaseConnection,
   worktreeId: number,
-  initialSession: NonNullable<CreateSinglePaneSurfaceInput['initialSession']>,
+  initialSession: { readonly kind: 'editor_context'; readonly sessionId: number },
 ): InitialSessionRejectionReason | null {
   const context = db
     .select({ worktreeId: editorContexts.worktreeId })
@@ -1051,7 +1131,9 @@ function insertRootPaneRows(
   input: {
     readonly surfaceId: number;
     readonly title: string;
-    readonly initialSession: CreateSinglePaneSurfaceInput['initialSession'];
+    readonly initialSession:
+      | { readonly kind: 'editor_context' | 'browser_session'; readonly sessionId: number }
+      | undefined;
   },
 ): number {
   const now = timestamp();

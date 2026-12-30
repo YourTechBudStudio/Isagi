@@ -2,7 +2,7 @@ import { Schema } from 'effect';
 
 import { nonEmptyString } from '../scalars.js';
 
-export const toolIdSchema = Schema.Literals(['codeServer']);
+export const toolIdSchema = Schema.Literals(['codeServer', 'chromium']);
 export const toolIds = toolIdSchema.literals;
 
 export const toolProvisioningFailureReasonSchema = Schema.Literals([
@@ -34,6 +34,7 @@ export const toolStateSchema = Schema.Union([
 
 export const toolsStateSchema = Schema.Struct({
   codeServer: toolStateSchema,
+  chromium: toolStateSchema,
 });
 
 export const toolRouteParamsSchema = Schema.Struct({

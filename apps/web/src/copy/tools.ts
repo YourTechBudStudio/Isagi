@@ -53,6 +53,39 @@ export const toolProvisioningCopy = {
         },
       },
     },
+    chromium: {
+      label: 'Chromium',
+      status: {
+        checking: 'Checking for the browser…',
+        downloading: 'Fetching the browser…',
+        verifying: 'Verifying the download…',
+        extracting: 'Unpacking the browser…',
+      },
+      failure: {
+        title: {
+          unsupported_platform: 'No browser build for this machine.',
+          release_unavailable: "Couldn't reach the browser download.",
+          download_failed: "The browser download didn't finish.",
+          integrity_mismatch: "The download didn't match its checksum.",
+          extract_failed: "Couldn't unpack the browser.",
+          install_unusable: "The browser installed, but won't run.",
+        },
+        body: {
+          unsupported_platform:
+            "Isagi ships Chromium for macOS on Apple silicon and Intel, and for Linux x64. This machine isn't one of those, so there is nothing to retry.",
+          release_unavailable:
+            "The pinned Chromium release didn't come back. Usually the network; occasionally the other end.",
+          download_failed:
+            'The transfer broke partway through. Nothing was installed, so a retry starts clean.',
+          integrity_mismatch:
+            "What arrived isn't the release Isagi pinned, so it was thrown away rather than installed. A retry downloads it again.",
+          extract_failed:
+            "The archive arrived intact but wouldn't extract. Disk space and permissions on Isagi's tools directory are the usual causes.",
+          install_unusable:
+            "Unpacking finished and the Chromium binary still isn't where it should be, or won't execute.",
+        },
+      },
+    },
   } satisfies Record<ToolId, ToolCopyEntry>,
   /**
    * Only a failure the user can actually change the outcome of gets a retry. An

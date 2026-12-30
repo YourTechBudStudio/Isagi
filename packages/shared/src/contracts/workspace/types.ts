@@ -27,6 +27,13 @@ export const surfacePaneSummarySchema = Schema.Union([
     id: positiveInteger,
     kind: Schema.Literal('editor_context'),
   }),
+  Schema.Struct({
+    id: positiveInteger,
+    kind: Schema.Literal('browser_session'),
+    browserSessionId: positiveInteger,
+    originArtifactKey: Schema.NullOr(Schema.String),
+    lastUrl: Schema.NullOr(Schema.String),
+  }),
 ]);
 
 export const surfaceSchema = Schema.Struct({

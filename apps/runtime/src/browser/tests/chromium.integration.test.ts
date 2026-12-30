@@ -1,0 +1,1258 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+import { Duration, Effect, Fiber, Layer } from 'effect';
+
+import { InternalEvents } from '../../platform/events/index.js';
+import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
+import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
+import { ProjectRepository } from '../../projects/index.js';
+import {
+  ToolProvisioning,
+  ToolProvisioningSettings,
+  makeToolsLayer,
+  type ResolvedTool,
+} from '../../tools/index.js';
+import { ToolInstallIo } from '../../tools/install-io.js';
+import { readyToolProvisioningLayer } from '../../tools/testing.js';
+import { chromiumTool } from '../chromium-tool.js';
+import { CHROMIUM_OWNER_FILE, ChromiumHost, buildChromiumLaunchArgs } from '../host/process.js';
+import { BrowserRepository } from '../session/repository.js';
+import { BrowserService, durableTargetId } from '../session/service.js';
+import { BrowserTargetDriver } from '../session/target.js';
+
+const RUN_LIVE = process.env.ISAGI_RUN_CHROMIUM_TESTS === '1';
+const SKIP_REASON = RUN_LIVE ? false : 'Run via pnpm -C apps/runtime test:chromium';
+
+let cachedChromium: ResolvedTool | null = null;
+
+async function ensureProvisionedChromium(): Promise<ResolvedTool> {
+  if (cachedChromium) return cachedChromium;
+  const cacheDir =
+    process.env.ISAGI_CHROMIUM_TEST_CACHE ?? mkdtempSync(join(tmpdir(), 'isagi-chromium-cache-'));
+  const dataDir = makeTestDataDirectory(cacheDir);
+  mkdirSync(dataDir.paths.toolsPath, { recursive: true });
+
+  const resolved = await Effect.runPromise(
+    Effect.gen(function* () {
+      const provisioning = yield* ToolProvisioning;
+      const settled = yield* provisioning.retry('chromium');
+      if (settled.status !== 'ready') {
+        throw new Error(
+          `Chromium provisioning failed: ${settled.status === 'failed' ? `${settled.reason}: ${settled.diagnostic ?? ''}` : settled.status}`,
+        );
+      }
+      return yield* provisioning.requireReady('chromium');
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        makeToolsLayer(
+          Effect.succeed({
+            codeServer: chromiumTool as never,
+            chromium: chromiumTool,
+          }),
+        ).pipe(
+          Layer.provide(Layer.succeed(DataDirectory, dataDir)),
+          Layer.provide(
+            Layer.succeed(ToolProvisioningSettings, {
+              deadline: Duration.minutes(10),
+              startAtBoot: false,
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+  cachedChromium = resolved;
+  return resolved;
+}
+
+function makeLiveHostLayer(dataRoot: string, installed: ResolvedTool) {
+  const dataDir = makeTestDataDirectory(dataRoot);
+  mkdirSync(dataDir.paths.browsersPath, { recursive: true });
+  return ChromiumHost.layer.pipe(
+    Layer.provide(Layer.succeed(DataDirectory, dataDir)),
+    Layer.provide(readyToolProvisioningLayer({ chromium: installed })),
+  );
+}
+
+function makeLiveBrowserLayer(dataRoot: string, installed: ResolvedTool) {
+  const dataDir = makeTestDataDirectory(dataRoot);
+  mkdirSync(dataDir.paths.browsersPath, { recursive: true });
+  const dirLayer = Layer.succeed(DataDirectory, dataDir);
+  const database = RuntimeDatabase.layer.pipe(Layer.provide(dirLayer));
+  const projects = ProjectRepository.layer.pipe(Layer.provide(database));
+  const events = InternalEvents.layer;
+  const host = ChromiumHost.layer.pipe(
+    Layer.provide(dirLayer),
+    Layer.provide(readyToolProvisioningLayer({ chromium: installed })),
+  );
+  const driver = BrowserTargetDriver.layerNoDeps.pipe(Layer.provide(host));
+  const repo = BrowserRepository.layer.pipe(Layer.provide(database));
+  const service = BrowserService.layerNoDeps.pipe(
+    Layer.provide(repo),
+    Layer.provide(driver),
+    Layer.provide(events),
+  );
+  return Layer.mergeAll(database, projects, events, host, repo, service);
+}
+
+async function startHttpServer(
+  handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+) {
+  const server = http.createServer(handler);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  return {
+    port,
+    origin: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor<T>(fn: () => Promise<T> | T, timeoutMs = 5_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await Effect.runPromise(Effect.sleep(Duration.millis(50)));
+  }
+  throw lastError instanceof Error ? lastError : new Error('Timed out waiting for condition');
+}
+
+test(
+  '1. provisioning from the pinned manifest succeeds and a second start downloads nothing',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    assert.equal(installed.version, '159.0.8154.112');
+
+    // Second start over the same cache with a download-forbidding IO layer must hit fast-path!
+    const cacheDir = process.env.ISAGI_CHROMIUM_TEST_CACHE!;
+    const dataDir = makeTestDataDirectory(cacheDir);
+    let downloadCalls = 0;
+    const noDownloadIo = Layer.effect(
+      ToolInstallIo,
+      Effect.map(ToolInstallIo, (real) =>
+        ToolInstallIo.of({
+          ...real,
+          downloadTo: (input) => {
+            downloadCalls += 1;
+            return real.downloadTo(input);
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(ToolInstallIo.layer));
+
+    const second = await Effect.runPromise(
+      Effect.gen(function* () {
+        const provisioning = yield* ToolProvisioning;
+        const settled = yield* provisioning.retry('chromium');
+        assert.equal(settled.status, 'ready');
+        return yield* provisioning.requireReady('chromium');
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          ToolProvisioning.layerNoDeps(
+            Effect.succeed({
+              codeServer: chromiumTool as never,
+              chromium: chromiumTool,
+            }),
+          ).pipe(
+            Layer.provide(noDownloadIo),
+            Layer.provide(Layer.succeed(DataDirectory, dataDir)),
+            Layer.provide(
+              Layer.succeed(ToolProvisioningSettings, {
+                deadline: Duration.minutes(2),
+                startAtBoot: false,
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    assert.equal(downloadCalls, 0, 'second start must reuse verified install without downloading');
+    assert.equal(second.executablePath, installed.executablePath);
+  },
+);
+
+test(
+  '2. launch flags are verified on the live process with no --remote-allow-origins=*',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-flags-'));
+    try {
+      const cmdLine = await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          const conn = yield* host.ensureStarted;
+          assert.ok(conn.pid && conn.pid > 0);
+          return execFileSync('ps', ['-p', String(conn.pid), '-o', 'command='], {
+            encoding: 'utf8',
+          }).trim();
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRoot, installed))),
+      );
+      assert.ok(cmdLine.includes('--remote-debugging-port=0'));
+      assert.ok(cmdLine.includes('--force-device-scale-factor=2'));
+      assert.ok(!cmdLine.includes('--remote-allow-origins'));
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '3. persistent cookies and localStorage survive a graceful runtime restart',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-persist-'));
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/set') {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Set-Cookie': 'isagi_persist=alive; Max-Age=3600; Path=/',
+        });
+        res.end(
+          `<!doctype html><script>localStorage.setItem('isagi_ls', 'kept-across-restart');</script>set`,
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        `<!doctype html><script>window.__state = { cookie: document.cookie, ls: localStorage.getItem('isagi_ls') };</script>read`,
+      );
+    });
+
+    try {
+      // Run 1: set cookie + localStorage, then gracefully close ChromiumHost scope.
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          const conn = yield* host.ensureStarted;
+          const managed = yield* conn.createPage();
+          yield* Effect.tryPromise(() => managed.page.goto(`${server.origin}/set`));
+          const lsWritten = yield* Effect.tryPromise(
+            () =>
+              managed.page.evaluate('localStorage.getItem("isagi_ls")') as Promise<string | null>,
+          );
+          assert.equal(lsWritten, 'kept-across-restart');
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRoot, installed))),
+      );
+
+      // Run 2: brand new ChromiumHost over the SAME dataRoot reads back both!
+      const readBack = await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          const conn = yield* host.ensureStarted;
+          const managed = yield* conn.createPage();
+          yield* Effect.tryPromise(() => managed.page.goto(`${server.origin}/read`));
+          return yield* Effect.tryPromise(
+            () =>
+              managed.page.evaluate(
+                '({ cookie: document.cookie, ls: localStorage.getItem("isagi_ls") })',
+              ) as Promise<{ readonly cookie: string; readonly ls: string | null }>,
+          );
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRoot, installed))),
+      );
+
+      assert.ok(readBack.cookie.includes('isagi_persist=alive'), `cookie was: ${readBack.cookie}`);
+      assert.equal(readBack.ls, 'kept-across-restart');
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '4. orphaned Chromium is reaped while another profile Chromium and unrelated PID survive',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRootA = mkdtempSync(join(tmpdir(), 'isagi-live-orphan-a-'));
+    const dataRootB = mkdtempSync(join(tmpdir(), 'isagi-live-orphan-b-'));
+    const profileA = join(
+      makeTestDataDirectory(dataRootA).paths.browsersPath,
+      'profiles',
+      'default',
+    );
+    const profileB = join(
+      makeTestDataDirectory(dataRootB).paths.browsersPath,
+      'profiles',
+      'default',
+    );
+    mkdirSync(profileA, { recursive: true });
+    mkdirSync(profileB, { recursive: true });
+
+    // Spawn an orphaned Chromium on profile A and another live Chromium on profile B
+    const orphanA = spawn(installed.executablePath, [...buildChromiumLaunchArgs(profileA)], {
+      stdio: 'ignore',
+    });
+    const otherB = spawn(installed.executablePath, [...buildChromiumLaunchArgs(profileB)], {
+      stdio: 'ignore',
+    });
+
+    try {
+      assert.ok(orphanA.pid && otherB.pid);
+      // Point profile A's owner file at orphanA -> must be reaped
+      writeFileSync(
+        join(profileA, CHROMIUM_OWNER_FILE),
+        JSON.stringify({
+          pid: orphanA.pid,
+          startedAt: new Date().toISOString(),
+          executablePath: installed.executablePath,
+        }),
+      );
+
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          yield* host.ensureStarted;
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRootA, installed))),
+      );
+
+      assert.equal(isPidAlive(orphanA.pid), false, 'orphan on profile A must be reaped');
+      assert.equal(isPidAlive(otherB.pid), true, 'Chromium on profile B must survive');
+
+      // Now point profile A's owner file at otherB (different profile!) -> otherB must survive!
+      writeFileSync(
+        join(profileA, CHROMIUM_OWNER_FILE),
+        JSON.stringify({
+          pid: otherB.pid,
+          startedAt: new Date().toISOString(),
+          executablePath: installed.executablePath,
+        }),
+      );
+
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          yield* host.ensureStarted;
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRootA, installed))),
+      );
+      assert.equal(
+        isPidAlive(otherB.pid),
+        true,
+        'Chromium on a different profile must NEVER be killed even if owner file names its PID',
+      );
+    } finally {
+      try {
+        orphanA.kill('SIGKILL');
+      } catch {}
+      try {
+        otherB.kill('SIGKILL');
+      } catch {}
+      rmSync(dataRootA, { recursive: true, force: true });
+      rmSync(dataRootB, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '5. a Chromium crash marks live targets crashed, then restartTarget recreates them at lastUrl',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-crash-'));
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><title>Recovered Page</title><h1>ok</h1>');
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const host = yield* ChromiumHost;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+          const row = yield* db.transaction('seed', (conn) =>
+            browser.insertInTransaction(conn, {
+              worktreeId: wt.id,
+              lastUrl: `${server.origin}/page`,
+            }),
+          );
+
+          const errors: string[] = [];
+          yield* browser.attachViewer(durableTargetId(row.id), {
+            id: 'v1',
+            onError: (err) => errors.push(err.code),
+          });
+          const conn = yield* host.ensureStarted;
+          assert.ok(conn.pid);
+
+          // Kill Chromium abruptly
+          process.kill(conn.pid, 'SIGKILL');
+
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const facts = await Effect.runPromise(browser.factsForSessions([row]));
+              return facts[0]?.status === 'crashed';
+            }),
+          );
+          assert.deepEqual(errors, ['chromium_crashed']);
+
+          // Restart recreates the target at lastUrl
+          const restarted = yield* browser.restartTarget(durableTargetId(row.id));
+          assert.deepEqual(restarted, { restarted: true });
+          const after = yield* browser.factsForSessions([row]);
+          assert.equal(after[0]?.status, 'ready');
+          assert.equal(after[0]?.lastUrl, `${server.origin}/page`);
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '6. file:// loads siblings, Reload shows an edit, and web pages cannot navigate to file://',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-file-'));
+    const htmlDir = mkdtempSync(join(tmpdir(), 'isagi-live-file-site-'));
+    const htmlPath = join(htmlDir, 'index.html');
+    const jsPath = join(htmlDir, 'sibling.js');
+    writeFileSync(jsPath, 'window.siblingMarker = "loaded-v1";');
+    writeFileSync(
+      htmlPath,
+      '<!doctype html><script src="./sibling.js"></script><div id="v">v1</div>',
+    );
+    const fileUrl = pathToFileURL(htmlPath).href;
+
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        `<!doctype html><a id="f" href="${fileUrl}">file</a><script>window.tryFile = () => { location.href = ${JSON.stringify(fileUrl)}; };</script>`,
+      );
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          const conn = yield* host.ensureStarted;
+          const managed = yield* conn.createPage();
+
+          yield* Effect.tryPromise(() => managed.page.goto(fileUrl));
+          const v1 = yield* Effect.tryPromise(
+            () =>
+              managed.page.evaluate(
+                '({ sibling: window.siblingMarker, text: document.getElementById("v")?.textContent })',
+              ) as Promise<{ readonly sibling?: string; readonly text?: string | null }>,
+          );
+          assert.deepEqual(v1, { sibling: 'loaded-v1', text: 'v1' });
+
+          // Edit on disk and reload -> sees v2
+          writeFileSync(
+            htmlPath,
+            '<!doctype html><script src="./sibling.js"></script><div id="v">v2</div>',
+          );
+          yield* Effect.tryPromise(() => managed.page.reload());
+          const v2 = yield* Effect.tryPromise(
+            () =>
+              managed.page.evaluate('document.getElementById("v")?.textContent') as Promise<
+                string | null
+              >,
+          );
+          assert.equal(v2, 'v2');
+
+          // Web page attempting to navigate to file:// is blocked by Chromium
+          yield* Effect.tryPromise(() => managed.page.goto(server.origin));
+          yield* Effect.tryPromise(() =>
+            managed.page.evaluate('try { window.tryFile(); } catch {}'),
+          );
+          yield* Effect.sleep(Duration.millis(250));
+          assert.ok(
+            managed.page.url().startsWith(server.origin),
+            `web page must not navigate to file:// (got ${managed.page.url()})`,
+          );
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+      rmSync(htmlDir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '7. scripted, noopener, and javascript: popups are discarded with no request, no leaked target, and a working opener',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-popups-'));
+    const popupHits: string[] = [];
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/popup') {
+        popupHits.push(req.url);
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><title>popup</title>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+        <button id="scripted" style="position:fixed;left:10px;top:10px;width:120px;height:30px" onclick="window.open('/popup')">s</button>
+        <a id="noopener" style="position:fixed;left:10px;top:50px;width:120px;height:30px" href="/popup" target="_blank" rel="noopener">n</a>
+        <button id="js" style="position:fixed;left:10px;top:90px;width:120px;height:30px" onclick="window.open('javascript:void(0)')">j</button>
+      `);
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          const conn = yield* host.ensureStarted;
+          const opener = yield* conn.createPage();
+          yield* Effect.tryPromise(() => opener.page.goto(server.origin));
+
+          const countPageTargets = async () => {
+            const res = await conn.raw.send('Target.getTargets');
+            const infos = (res.targetInfos ?? []) as Array<{ readonly type?: string }>;
+            return infos.filter((t) => t.type === 'page').length;
+          };
+          const baselineTargets = yield* Effect.tryPromise(countPageTargets);
+
+          // Trigger all three popup types
+          yield* Effect.tryPromise(() => opener.page.click('#scripted'));
+          yield* Effect.sleep(Duration.millis(400));
+          yield* Effect.tryPromise(() => opener.page.click('#noopener'));
+          yield* Effect.sleep(Duration.millis(400));
+          yield* Effect.tryPromise(() => opener.page.click('#js'));
+          yield* Effect.sleep(Duration.millis(400));
+
+          // Zero server requests from popups
+          assert.deepEqual(popupHits, [], 'discarded popups must not hit the server');
+
+          // Zero leaked page targets
+          const afterTargets = yield* Effect.tryPromise(countPageTargets);
+          assert.equal(afterTargets, baselineTargets, 'no popup target may leak');
+
+          // Opener is still alive and responsive (not wedged)
+          const openerCheck = yield* Effect.tryPromise(() => opener.page.evaluate(() => 1 + 1));
+          assert.equal(openerCheck, 2, 'opener must stay responsive');
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '8. concurrent createPage calls bind to distinct Chromium pages matching their exact targetIds',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-concurrent-pages-'));
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          const conn = yield* host.ensureStarted;
+          const created = yield* Effect.all(
+            [conn.createPage(), conn.createPage(), conn.createPage()],
+            { concurrency: 'unbounded' },
+          );
+          const uniqueTargetIds = new Set(created.map((p) => p.targetId));
+          const uniquePages = new Set(created.map((p) => p.page));
+          assert.equal(uniqueTargetIds.size, 3, 'three distinct targetIds');
+          assert.equal(uniquePages.size, 3, 'three distinct Playwright Page instances');
+
+          // Verify each Playwright Page's actual CDP targetId matches its reported targetId
+          for (const item of created) {
+            const info = (yield* Effect.tryPromise(() =>
+              item.cdp.send('Target.getTargetInfo'),
+            )) as { readonly targetInfo?: { readonly targetId?: string } };
+            assert.equal(info.targetInfo?.targetId, item.targetId);
+          }
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRoot, installed))),
+      );
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '9. interrupting ensureStarted mid-launch leaves zero orphaned Chromium processes',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-interrupt-launch-'));
+    const profilePath = join(
+      makeTestDataDirectory(dataRoot).paths.browsersPath,
+      'profiles',
+      'default',
+    );
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          const fiber = yield* Effect.forkChild(host.ensureStarted);
+          // Interrupt shortly after spawn starts
+          yield* Effect.sleep(Duration.millis(80));
+          yield* Fiber.interrupt(fiber);
+        }).pipe(Effect.scoped, Effect.provide(makeLiveHostLayer(dataRoot, installed))),
+      );
+
+      // Wait briefly and confirm no chrome-headless-shell process is still running for this profile
+      await Effect.runPromise(Effect.sleep(Duration.millis(200)));
+      const psOut = execFileSync('ps', ['-ax', '-o', 'command='], { encoding: 'utf8' });
+      const leaked = psOut
+        .split('\n')
+        .filter((line) => line.includes('chrome-headless-shell') && line.includes(profilePath));
+      assert.deepEqual(leaked, [], 'interrupted launch must not orphan Chromium');
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '10. live attach/navigate do not block on hung server, stale loading keeps URL, iframe does not stick loading, and dynamic title persists',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-nav-events-'));
+    const hangingSockets: http.ServerResponse[] = [];
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/hang') {
+        hangingSockets.push(res);
+        // Never write headers or end response
+        return;
+      }
+      if (req.url === '/frame') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><p>subframe</p>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+        <title>Initial Title</title>
+        <script>
+          setTimeout(() => {
+            document.title = 'Updated Dynamic Title';
+            const f = document.createElement('iframe');
+            f.src = '/frame';
+            document.body.appendChild(f);
+          }, 100);
+        </script>
+      `);
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const repo = yield* BrowserRepository;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+          const row = yield* db.transaction('seed', (conn) =>
+            browser.insertInTransaction(conn, {
+              worktreeId: wt.id,
+              lastUrl: `${server.origin}/a`,
+            }),
+          );
+
+          // Attach returns promptly
+          yield* browser.attachViewer(durableTargetId(row.id), { id: 'v1' }).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.seconds(5),
+              orElse: () => Effect.die('attachViewer timed out'),
+            }),
+          );
+
+          // Wait for dynamic title update & iframe addition
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const updated = await Effect.runPromise(repo.findById(row.id));
+              return updated?.title === 'Updated Dynamic Title';
+            }),
+          );
+          const afterIframeFacts = yield* browser.factsForSessions([row]);
+          assert.equal(
+            afterIframeFacts[0]?.isLoading,
+            false,
+            'iframe load must not stick isLoading',
+          );
+
+          // Navigate to /hang -> returns promptly AND database/state keep /hang (never revert to /a!)
+          yield* browser.navigate(durableTargetId(row.id), `${server.origin}/hang`).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(1_000),
+              orElse: () => Effect.die('navigate blocked on hanging server'),
+            }),
+          );
+          yield* Effect.sleep(Duration.millis(500));
+          assert.equal((yield* repo.findById(row.id))?.lastUrl, `${server.origin}/hang`);
+          const afterHangFacts = yield* browser.factsForSessions([row]);
+          assert.equal(afterHangFacts[0]?.lastUrl, `${server.origin}/hang`);
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      for (const res of hangingSockets) {
+        try {
+          res.destroy();
+        } catch {}
+      }
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '11. interrupting attachViewer and restartTarget at several delays leaks zero pages and never leaves a false ready state',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-interrupt-ops-'));
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const host = yield* ChromiumHost;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+
+          // Warm Chromium so interruptions hit target creation & restart directly.
+          const conn = yield* host.ensureStarted;
+          const countPageTargets = async () => {
+            const res = await conn.raw.send('Target.getTargets');
+            const infos = (res.targetInfos ?? []) as Array<{ readonly type?: string }>;
+            return infos.filter((t) => t.type === 'page').length;
+          };
+          const baselinePages = yield* Effect.tryPromise(countPageTargets);
+
+          // Part A: interrupt attachViewer at 0, 1, and 5 ms, then close any created sessions -> 0 leaked pages.
+          const attachRows = [];
+          for (const delayMs of [0, 1, 5]) {
+            const row = yield* db.transaction(`seed-attach-${delayMs}`, (c) =>
+              browser.insertInTransaction(c, { worktreeId: wt.id, lastUrl: null }),
+            );
+            attachRows.push(row);
+            const fiber = yield* Effect.forkChild(
+              browser.attachViewer(durableTargetId(row.id), { id: `v-${delayMs}` }),
+            );
+            if (delayMs > 0) {
+              yield* Effect.sleep(Duration.millis(delayMs));
+            }
+            yield* Fiber.interrupt(fiber);
+          }
+
+          // Allow any late async Target.closeTarget cleanup to settle, then close all sessions.
+          yield* browser.closeTargetsForSessions(attachRows.map((r) => r.id));
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await countPageTargets()) === baselinePages, 5_000),
+          );
+
+          // Part B: interrupt restartTarget at 5, 15, 25, and 35 ms -> never projects a dead target as ready, and 0 leaked pages.
+          const restartRow = yield* db.transaction('seed-restart', (c) =>
+            browser.insertInTransaction(c, { worktreeId: wt.id, lastUrl: null }),
+          );
+          const tid = durableTargetId(restartRow.id);
+          yield* browser.attachViewer(tid, { id: 'v-restart' });
+
+          for (const delayMs of [5, 15, 25, 35]) {
+            const fiber = yield* Effect.forkChild(browser.restartTarget(tid));
+            yield* Effect.sleep(Duration.millis(delayMs));
+            yield* Fiber.interrupt(fiber);
+            yield* Effect.sleep(Duration.millis(100));
+
+            const [facts] = yield* browser.factsForSessions([restartRow]);
+            const reloadResult = yield* browser.reload(tid, false);
+            if (facts?.status === 'ready') {
+              assert.equal(
+                reloadResult.reloaded,
+                true,
+                `at delay ${delayMs}ms: projected ready target must actually be alive`,
+              );
+            } else {
+              assert.ok(
+                facts?.status === 'failed' || facts?.status === 'idle',
+                `at delay ${delayMs}ms: interrupted restart must leave a recoverable state (got ${facts?.status})`,
+              );
+            }
+
+            // Ensure target is live again before the next delay iteration.
+            if (facts?.status !== 'ready') {
+              yield* browser.restartTarget(tid);
+            }
+          }
+
+          yield* browser.closeTargetsForSessions([restartRow.id]);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await countPageTargets()) === baselinePages, 5_000),
+          );
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '12. navigating away from a main-thread-busy page to a hanging server never reverts the address',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-busy-to-hang-'));
+    const hangingSockets: http.ServerResponse[] = [];
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/hang') {
+        hangingSockets.push(res);
+        return;
+      }
+      if (req.url === '/busy') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html>
+          <title>Busy Page</title>
+          <script>
+            const end = Date.now() + 2500;
+            while (Date.now() < end) {}
+          </script>
+        `);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><title>Home</title>');
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const repo = yield* BrowserRepository;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+
+          const row = yield* db.transaction('seed-busy', (c) =>
+            browser.insertInTransaction(c, {
+              worktreeId: wt.id,
+              lastUrl: `${server.origin}/busy`,
+            }),
+          );
+          const tid = durableTargetId(row.id);
+
+          yield* browser.attachViewer(tid, { id: 'v-busy' });
+          // Let /busy commit and enter its 2.5s synchronous JS busy loop.
+          yield* Effect.sleep(Duration.millis(250));
+
+          // Navigate to /hang while /busy's main thread is blocked.
+          yield* browser.navigate(tid, `${server.origin}/hang`);
+
+          // Check 200 ms later (during busy loop) AND 3 s later (after busy loop finishes).
+          yield* Effect.sleep(Duration.millis(200));
+          const midRow = yield* repo.findById(row.id);
+          const [midFacts] = yield* browser.factsForSessions([midRow!]);
+          assert.equal(midRow?.lastUrl, `${server.origin}/hang`, 'DB must keep /hang during busy');
+          assert.equal(
+            midFacts?.lastUrl,
+            `${server.origin}/hang`,
+            'projected address must keep /hang during busy',
+          );
+
+          yield* Effect.sleep(Duration.millis(2800));
+          const settledRow = yield* repo.findById(row.id);
+          const [settledFacts] = yield* browser.factsForSessions([settledRow!]);
+          assert.equal(
+            settledRow?.lastUrl,
+            `${server.origin}/hang`,
+            'DB must keep /hang after busy settles',
+          );
+          assert.equal(
+            settledFacts?.lastUrl,
+            `${server.origin}/hang`,
+            'projected address must keep /hang after busy settles',
+          );
+          assert.ok(
+            !settledRow?.title?.startsWith('Loading '),
+            `title must not contain Playwright placeholder (got ${String(settledRow?.title)})`,
+          );
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      for (const res of hangingSockets) {
+        try {
+          res.destroy();
+        } catch {}
+      }
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '13. navigating to a hanging server milliseconds after attach never lets the initial page commit overwrite the address or save a Loading title',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-attach-race-'));
+    const hangingSockets: http.ServerResponse[] = [];
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/hang') {
+        hangingSockets.push(res);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><title>Page A</title><p>initial</p>');
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const repo = yield* BrowserRepository;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+
+          // Repeat across 0, 1, 2, 3, and 5 ms delays (10 trials) to cover the exact in-flight commit window.
+          const delays = [0, 1, 2, 3, 5, 1, 2, 3, 1, 2];
+          for (let i = 0; i < delays.length; i += 1) {
+            const delayMs = delays[i]!;
+            const row = yield* db.transaction(`seed-race-${i}`, (c) =>
+              browser.insertInTransaction(c, {
+                worktreeId: wt.id,
+                lastUrl: `${server.origin}/a`,
+              }),
+            );
+            const tid = durableTargetId(row.id);
+            yield* browser.attachViewer(tid, { id: `v-${i}` });
+            if (delayMs > 0) {
+              yield* Effect.sleep(Duration.millis(delayMs));
+            }
+            yield* browser.navigate(tid, `${server.origin}/hang`);
+            yield* Effect.sleep(Duration.millis(400));
+
+            const latest = yield* repo.findById(row.id);
+            const [facts] = yield* browser.factsForSessions([latest!]);
+            assert.equal(
+              latest?.lastUrl,
+              `${server.origin}/hang`,
+              `trial ${i} (${delayMs}ms): DB must keep /hang`,
+            );
+            assert.equal(
+              facts?.lastUrl,
+              `${server.origin}/hang`,
+              `trial ${i} (${delayMs}ms): projected address must keep /hang`,
+            );
+            assert.ok(
+              !latest?.title?.startsWith('Loading '),
+              `trial ${i} (${delayMs}ms): DB title must not be Playwright placeholder (got ${String(latest?.title)})`,
+            );
+            assert.ok(
+              !facts?.title?.startsWith('Loading '),
+              `trial ${i} (${delayMs}ms): projected title must not be Playwright placeholder (got ${String(facts?.title)})`,
+            );
+
+            yield* browser.closeTargetsForSessions([row.id]);
+          }
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      for (const res of hangingSockets) {
+        try {
+          res.destroy();
+        } catch {}
+      }
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '14. an old SPA calling history.pushState while a new navigation hangs never overwrites the address or title',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-spa-pushstate-'));
+    const hangingSockets: http.ServerResponse[] = [];
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/hang') {
+        hangingSockets.push(res);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+        <title>SPA 1</title>
+        <script>
+          setInterval(() => {
+            history.pushState(null, '', '/spa1/view');
+            document.title = 'SPA 1 View';
+          }, 50);
+        </script>
+      `);
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const repo = yield* BrowserRepository;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+
+          const row = yield* db.transaction('seed-spa', (c) =>
+            browser.insertInTransaction(c, {
+              worktreeId: wt.id,
+              lastUrl: `${server.origin}/spa1`,
+            }),
+          );
+          const tid = durableTargetId(row.id);
+          yield* browser.attachViewer(tid, { id: 'v-spa' });
+          // Let /spa1 load and start its pushState interval.
+          yield* Effect.sleep(Duration.millis(250));
+
+          // Navigate to /hang while /spa1 keeps calling history.pushState every 50 ms.
+          yield* browser.navigate(tid, `${server.origin}/hang`);
+          yield* Effect.sleep(Duration.millis(500));
+
+          const latest = yield* repo.findById(row.id);
+          const [facts] = yield* browser.factsForSessions([latest!]);
+          assert.equal(latest?.lastUrl, `${server.origin}/hang`, 'DB must keep /hang');
+          assert.equal(
+            facts?.lastUrl,
+            `${server.origin}/hang`,
+            'projected address must keep /hang',
+          );
+          assert.ok(
+            !latest?.title?.startsWith('Loading '),
+            `DB title must not be Playwright placeholder (got ${String(latest?.title)})`,
+          );
+          assert.ok(
+            !facts?.title?.startsWith('Loading '),
+            `projected title must not be Playwright placeholder (got ${String(facts?.title)})`,
+          );
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      for (const res of hangingSockets) {
+        try {
+          res.destroy();
+        } catch {}
+      }
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '15. restoring, navigating to, and reloading an address with a #fragment preserves the fragment in DB and projected state (and Back skips about:blank)',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-fragment-'));
+    const server = await startHttpServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>Page ${req.url ?? '/'}</title><p>${req.url ?? '/'}</p>`);
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const repo = yield* BrowserRepository;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+
+          // 1. Restore a pane saved at /b#/settings
+          const restoredUrl = `${server.origin}/b#/settings`;
+          const row = yield* db.transaction('seed-fragment', (c) =>
+            browser.insertInTransaction(c, { worktreeId: wt.id, lastUrl: restoredUrl }),
+          );
+          const tid = durableTargetId(row.id);
+          yield* browser.attachViewer(tid, { id: 'v-frag' });
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const latest = await Effect.runPromise(repo.findById(row.id));
+              return latest?.title === 'Page /b';
+            }),
+          );
+          // Wait past debounce to confirm nothing overwrites the fragment
+          yield* Effect.sleep(Duration.millis(400));
+
+          const afterRestoreRow = yield* repo.findById(row.id);
+          const [afterRestoreFacts] = yield* browser.factsForSessions([afterRestoreRow!]);
+          assert.equal(afterRestoreRow?.lastUrl, restoredUrl, 'DB preserves fragment on restore');
+          assert.equal(
+            afterRestoreFacts?.lastUrl,
+            restoredUrl,
+            'projected address preserves fragment on restore',
+          );
+          // Back is not offered on the first real page (initial about:blank is excluded)
+          assert.equal(afterRestoreFacts?.canGoBack, false);
+          assert.deepEqual(yield* browser.goBack(tid), { navigated: false });
+
+          // 2. Navigate to /a#/settings
+          const navUrl = `${server.origin}/a#/settings`;
+          yield* browser.navigate(tid, navUrl);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const latest = await Effect.runPromise(repo.findById(row.id));
+              return latest?.title === 'Page /a';
+            }),
+          );
+          yield* Effect.sleep(Duration.millis(400));
+
+          const afterNavRow = yield* repo.findById(row.id);
+          const [afterNavFacts] = yield* browser.factsForSessions([afterNavRow!]);
+          assert.equal(afterNavRow?.lastUrl, navUrl, 'DB preserves fragment on navigate');
+          assert.equal(
+            afterNavFacts?.lastUrl,
+            navUrl,
+            'projected address preserves fragment on navigate',
+          );
+
+          // 3. Reload /a#/settings
+          assert.deepEqual(yield* browser.reload(tid, false), { reloaded: true });
+          yield* Effect.sleep(Duration.millis(500));
+
+          const afterReloadRow = yield* repo.findById(row.id);
+          const [afterReloadFacts] = yield* browser.factsForSessions([afterReloadRow!]);
+          assert.equal(afterReloadRow?.lastUrl, navUrl, 'DB preserves fragment on reload');
+          assert.equal(
+            afterReloadFacts?.lastUrl,
+            navUrl,
+            'projected address preserves fragment on reload',
+          );
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);

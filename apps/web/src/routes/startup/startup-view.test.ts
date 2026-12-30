@@ -25,7 +25,10 @@ function snapshot(codeServer: ToolState): ControlPlaneSnapshot {
       lastAppliedFingerprint: null,
       lastResult: null,
     },
-    tools: { codeServer },
+    tools: {
+      codeServer,
+      chromium: { status: 'ready', version: '159.0.8154.112' },
+    },
   };
 }
 
@@ -43,10 +46,10 @@ const view = (
 ) =>
   startupBootView({
     controlPlane,
-    retryProvisioning: { codeServer: retryCodeServer } as Record<
-      ToolId,
-      AsyncResult.AsyncResult<unknown, unknown>
-    >,
+    retryProvisioning: {
+      codeServer: retryCodeServer,
+      chromium: AsyncResult.initial(),
+    } as Record<ToolId, AsyncResult.AsyncResult<unknown, unknown>>,
     onRetry: noop,
     onRetryProvisioning: noop,
   });

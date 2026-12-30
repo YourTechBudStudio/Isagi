@@ -63,6 +63,7 @@ export const runtimeEventTypeSchema = Schema.Literals([
   'workflow_run_event',
   'durable_session_deleted',
   'editor_context_changed',
+  'browser_session_changed',
   'workspace_changed',
   'focus_requested',
   'quotas_changed',
@@ -201,6 +202,18 @@ export const editorContextChangedEventSchema = Schema.Struct({
   }),
 });
 
+export const browserSessionChangedEventSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1)),
+  type: Schema.Literal('browser_session_changed'),
+  occurredAt: Schema.String.check(Schema.isMinLength(1)),
+  payload: Schema.Struct({
+    browserSessionId: positiveInteger,
+    worktreeId: positiveInteger,
+    surfaceId: positiveInteger,
+    paneId: positiveInteger,
+  }),
+});
+
 export const workflowRunSnapshotEventSchema = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1)),
   type: Schema.Literal('workflow_run_snapshot'),
@@ -284,6 +297,7 @@ export const runtimeEventSchema = Schema.Union([
   workflowRunEventSchema,
   durableSessionDeletedEventSchema,
   editorContextChangedEventSchema,
+  browserSessionChangedEventSchema,
   workspaceChangedEventSchema,
   focusRequestedEventSchema,
   quotasChangedEventSchema,
@@ -311,6 +325,7 @@ export type WorkflowRunEvent = typeof workflowRunEventSchema.Type;
 export type RuntimeEvent = typeof runtimeEventSchema.Type;
 export type DurableSessionDeletedEvent = typeof durableSessionDeletedEventSchema.Type;
 export type EditorContextChangedEvent = typeof editorContextChangedEventSchema.Type;
+export type BrowserSessionChangedEvent = typeof browserSessionChangedEventSchema.Type;
 export type WorkspaceChangedEvent = typeof workspaceChangedEventSchema.Type;
 export type FocusRequestedEvent = typeof focusRequestedEventSchema.Type;
 export type QuotasChangedEvent = typeof quotasChangedEventSchema.Type;

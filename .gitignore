@@ -5,6 +5,7 @@ dist-electron/
 build/
 /.generated/
 apps/runtime/.generated/
+apps/runtime/.cache/
 apps/desktop/.generated/
 apps/cli/web/
 apps/cli/NOTICE

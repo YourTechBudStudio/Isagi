@@ -399,6 +399,15 @@ const declaredRefreshes = {
     refreshes: [keys.clientSettings],
   },
   editor_context_changed: { event: editorContextChangedEvent(), refreshes: [keys.surface(3)] },
+  browser_session_changed: {
+    event: {
+      id: 'evt_browser_session_changed',
+      type: 'browser_session_changed',
+      occurredAt: '2026-06-12T00:00:00.000Z',
+      payload: { browserSessionId: 7, worktreeId: 2, surfaceId: 3, paneId: 4 },
+    },
+    refreshes: [keys.workspace, keys.surface(3)],
+  },
   workspace_changed: { event: workspaceChangedEvent(), refreshes: [keys.workspace] },
   focus_requested: {
     event: {

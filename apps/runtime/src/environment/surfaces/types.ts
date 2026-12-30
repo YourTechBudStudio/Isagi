@@ -10,6 +10,15 @@ import type {
   TerminalSessionStatusReason,
 } from '@isagi/shared/contracts';
 
+import type { RuntimeDrizzleDatabase } from '../../platform/persistence/index.js';
+
+export type TransactionalInitialSession =
+  | { readonly kind: 'editor_context'; readonly sessionId: number }
+  | {
+      readonly kind: 'browser_session';
+      readonly create: (db: RuntimeDrizzleDatabase) => number;
+    };
+
 export interface EnvironmentFocusRow {
   readonly worktreeId: number;
   readonly activeSurfaceId: number | null;
@@ -60,18 +69,12 @@ export interface CreateSinglePaneSurfaceInput {
   readonly worktreeId: number;
   readonly titleBase: string;
   /**
-   * A durable entity created before the surface and bound to the new pane
-   * inside the same transaction, so surface, pane, binding, and focus commit
-   * together and no sessionless pane is ever observable.
-   *
-   * Only the editor path supplies it. Agent and terminal creation keeps its
-   * existing two-step ordering; repairing that is not this seam's job. The
-   * single-member union is deliberate: it names the one kind that may be bound
-   * this way, so no generic caller can reach transactional placement.
+   * A durable entity bound to the new pane inside the same transaction so
+   * surface, pane, and binding commit together and no sessionless pane is ever
+   * observable. Only editors (pre-created under the editor lock) and browsers
+   * (inserted inside the same transaction) bind this way.
    */
-  readonly initialSession?:
-    | { readonly kind: 'editor_context'; readonly sessionId: number }
-    | undefined;
+  readonly initialSession?: TransactionalInitialSession | undefined;
 }
 
 export interface CreateSinglePaneSurfaceOutput {
@@ -94,10 +97,8 @@ export interface CreateEmptySurfaceOutput {
 export interface StartSurfacePaneInput {
   readonly surfaceId: number;
   readonly titleBase: string;
-  /** As `CreateSinglePaneSurfaceInput.initialSession`: only the editor binds this way. */
-  readonly initialSession?:
-    | { readonly kind: 'editor_context'; readonly sessionId: number }
-    | undefined;
+  /** As `CreateSinglePaneSurfaceInput.initialSession`: only editors and browsers bind this way. */
+  readonly initialSession?: TransactionalInitialSession | undefined;
 }
 
 /** Returned rather than thrown: a refusal is expected and must not read as a database fault. */
@@ -117,6 +118,9 @@ export interface SplitSurfacePaneInput {
   readonly sourcePaneId: number;
   readonly titleBase: string;
   readonly direction: SplitPaneDirection;
+  readonly initialSession?:
+    | Extract<TransactionalInitialSession, { readonly kind: 'browser_session' }>
+    | undefined;
 }
 
 export interface SplitSurfacePaneOutput {

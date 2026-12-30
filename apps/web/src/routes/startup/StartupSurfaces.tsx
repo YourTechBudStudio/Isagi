@@ -84,6 +84,7 @@ const FILL: Record<Exclude<BootKind, 'setup'>, number> = {
 const CENTERED_KINDS: readonly BootKind[] = [
   'runtime_unreachable',
   'config_invalid',
+  'tools_provisioning',
   'sign_in',
   'session_expired',
 ];
@@ -100,16 +101,9 @@ function hasLiveStep(steps: readonly ToolProvisioningStep[]): boolean {
   return steps.some((step) => isTransientToolState(step.state) || step.retrying);
 }
 
-// Provisioning is the one kind whose layout depends on its steps rather than
-// only on its kind: a single transient tool stays the calm loading status line,
-// while any failure or multi-tool list unfolds in the centered column.
 function bootLayout(view: BootView): BootLayoutMode {
   if (view.kind === 'setup') return 'setup';
-  const centered =
-    view.kind === 'tools_provisioning'
-      ? view.steps.length > 1 || hasFailedStep(view.steps)
-      : CENTERED_KINDS.includes(view.kind);
-  return centered ? 'centered' : 'loading';
+  return CENTERED_KINDS.includes(view.kind) ? 'centered' : 'loading';
 }
 
 function fillPercent(view: BootView): number {
@@ -166,10 +160,6 @@ function statusText(view: BootView): string | null {
   if (view.kind === 'connecting') return startupCopy.connecting.status;
   if (view.kind === 'environment_pending') return startupCopy.environmentPending.status;
   if (view.kind === 'opening') return startupCopy.opening.status;
-  if (view.kind === 'tools_provisioning' && view.steps.length === 1) {
-    const [only] = view.steps;
-    return only && only.state.status !== 'failed' ? only.statusText : null;
-  }
   return null;
 }
 
@@ -331,17 +321,10 @@ function BootDetail({ view }: { view: BootView }) {
     );
   }
   if (view.kind === 'tools_provisioning') {
-    const showHeading = view.steps.length > 1;
     return (
-      <div
-        className={
-          showHeading
-            ? 'mt-4 flex w-full flex-col items-center gap-6'
-            : 'flex flex-col items-center'
-        }
-      >
+      <div className="mt-4 flex w-full flex-col items-center gap-6">
         {view.steps.map((step) => (
-          <ToolProvisioningNotice key={step.id} step={step} showHeading={showHeading} />
+          <ToolProvisioningNotice key={step.id} step={step} />
         ))}
       </div>
     );

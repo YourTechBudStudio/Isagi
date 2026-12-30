@@ -750,6 +750,7 @@ function fakeSurfaceService(
     restorePaneBoundSessions: Effect.die('session restore is not used by surfaces API tests'),
     getSurfaceDetail: () => Effect.succeed(surfaceDetail),
     openEditor: () => Effect.die('openEditor is not used by surfaces API tests'),
+    openBrowser: () => Effect.die('openBrowser is not used by surfaces API tests'),
     renameSurface: (input) => Effect.succeed({ surfaceId: input.surfaceId, title: input.title }),
     deleteSurface: (surfaceId) =>
       Effect.succeed({

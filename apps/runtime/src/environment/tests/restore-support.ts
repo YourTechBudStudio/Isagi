@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { Effect, Layer, Logger, References } from 'effect';
 
 import { ProcessTokens } from '../../access/index.js';
+import { BrowserService } from '../../browser/index.js';
 import {
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
@@ -285,6 +286,7 @@ export function sessionCreationLayerFor(world: ReturnType<typeof sessionWorldLay
     Layer.provide(world.sessionLifecycle),
     Layer.provide(world.events),
     Layer.provide(Layer.succeed(EditorContextService, dyingEditorContextService)),
+    Layer.provide(Layer.succeed(BrowserService, dyingBrowserService)),
     Layer.provide(world.entityLock),
     Layer.provide(world.registry),
     Layer.provide(world.fluidcast),
@@ -308,6 +310,24 @@ export function sessionCreationLayerFor(world: ReturnType<typeof sessionWorldLay
  * It starts no operating-system process. Nothing observed through it supports a
  * claim about a real PID, a real shell, or a real harness.
  */
+const dyingBrowserService: BrowserService['Service'] = {
+  factsForSessions: () => Effect.succeed([]),
+  insertInTransaction: () => {
+    throw new Error('BrowserService is not wired in sessionCreationLayerFor');
+  },
+  validateUserUrl: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  attachViewer: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  navigate: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  goBack: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  goForward: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  reload: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  restartTarget: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  closeTargetsForSessions: () => Effect.void,
+  deleteSessionsInTransaction: () => Effect.void,
+  deleteWorktreeSessionsInTransaction: () => Effect.void,
+  deleteProjectSessionsInTransaction: () => Effect.void,
+};
+
 export function recordingPtyService(
   database: RuntimeDatabase['Service'],
   options: SessionWorldOptions,

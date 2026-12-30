@@ -292,7 +292,10 @@ export const FIXTURE_CONTROL_PLANE: ControlPlaneSnapshot = {
     lastAppliedFingerprint: null,
     lastResult: null,
   },
-  tools: { codeServer: { status: 'ready', version: '4.135.0' } },
+  tools: {
+    codeServer: { status: 'ready', version: '4.135.0' },
+    chromium: { status: 'ready', version: '159.0.8154.112' },
+  },
 };
 
 function worktree(

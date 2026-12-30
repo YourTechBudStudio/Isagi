@@ -90,6 +90,7 @@ export const handleRuntimeEvent = Effect.fnUntraced(function* (event: RuntimeEve
       return;
     case 'agent_session_changed':
     case 'terminal_session_changed':
+    case 'browser_session_changed':
       yield* Reactivity.invalidate([keys.workspace, keys.surface(event.payload.surfaceId)]);
       return;
     case 'editor_context_changed':

@@ -1,6 +1,7 @@
 import { Schema } from 'effect';
 
 import { fluidcastHandoffFailureSchema } from '../agent-sessions/types.js';
+import { browserSessionMetadataSchema } from '../browser/types.js';
 import { editorContextMetadataSchema } from '../editor/types.js';
 import { sessionStatusSchema } from '../processes/types.js';
 import {
@@ -20,6 +21,7 @@ export const paneSessionKindSchema = Schema.Literals([
   'agent_session',
   'terminal_session',
   'editor_context',
+  'browser_session',
 ]);
 export const surfaceLayoutAxisSchema = Schema.Literals(['row', 'column']);
 export const surfaceLayoutSizingSchema = Schema.Literals(['auto', 'manual']);
@@ -293,6 +295,10 @@ export const surfacePaneSessionSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('editor_context'),
     editorContext: editorContextMetadataSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('browser_session'),
+    browserSession: browserSessionMetadataSchema,
   }),
 ]);
 

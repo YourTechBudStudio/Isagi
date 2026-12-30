@@ -137,16 +137,17 @@ export function ptyPaneSession(session: SurfacePane['session']): PtyPaneSession 
   if (!session) {
     return null;
   }
-  if (session.kind === 'agent_session') {
-    return { kind: 'agent_session', ...session.agentSession };
+  switch (session.kind) {
+    case 'agent_session':
+      return { kind: 'agent_session', ...session.agentSession };
+    case 'terminal_session':
+      return { kind: 'terminal_session', ...session.terminalSession };
+    case 'editor_context':
+    case 'browser_session':
+      // Editor contexts and browser sessions are not PTY-backed: they own no
+      // attachment, attach token, or terminal view.
+      return null;
   }
-  // An editor context is not a PTY-backed session: it owns no attachment, no
-  // attach token, and no terminal view. It is excluded from this domain rather
-  // than approximated by one.
-  if (session.kind === 'editor_context') {
-    return null;
-  }
-  return { kind: 'terminal_session', ...session.terminalSession };
 }
 
 /**

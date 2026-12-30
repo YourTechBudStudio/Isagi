@@ -55,7 +55,10 @@ function snapshot(overrides: Partial<ControlPlaneSnapshot> = {}): ControlPlaneSn
       lastAppliedFingerprint: null,
       lastResult: null,
     },
-    tools: { codeServer: { status: 'ready', version: '4.135.0' } },
+    tools: {
+      codeServer: { status: 'ready', version: '4.135.0' },
+      chromium: { status: 'ready', version: '159.0.8154.112' },
+    },
     ...overrides,
   };
 }
@@ -123,18 +126,23 @@ test('harnessLaunch reads the runtime projection for a harness', () => {
 
 const TRANSIENT = ['checking', 'downloading', 'verifying', 'extracting'] as const;
 
+const readyChromium: ToolState = { status: 'ready', version: '159.0.8154.112' };
+
 test('provisioning gates readiness only after inventory, config, and onboarding', () => {
   const downloading = { status: 'downloading', version: '4.135.0' } as const;
   assert.equal(
     deriveStartupGate(
-      snapshot({ tools: { codeServer: downloading }, inventory: { status: 'pending' } }),
+      snapshot({
+        tools: { codeServer: downloading, chromium: readyChromium },
+        inventory: { status: 'pending' },
+      }),
     ).kind,
     'inventory_pending',
   );
   assert.equal(
     deriveStartupGate(
       snapshot({
-        tools: { codeServer: downloading },
+        tools: { codeServer: downloading, chromium: readyChromium },
         configStatus: 'invalid',
         configDiagnostic: 'bad',
       }),
@@ -142,12 +150,17 @@ test('provisioning gates readiness only after inventory, config, and onboarding'
     'config_invalid',
   );
   assert.equal(
-    deriveStartupGate(snapshot({ tools: { codeServer: downloading }, onboardingComplete: false }))
-      .kind,
+    deriveStartupGate(
+      snapshot({
+        tools: { codeServer: downloading, chromium: readyChromium },
+        onboardingComplete: false,
+      }),
+    ).kind,
     'onboarding',
   );
   assert.equal(
-    deriveStartupGate(snapshot({ tools: { codeServer: downloading } })).kind,
+    deriveStartupGate(snapshot({ tools: { codeServer: downloading, chromium: readyChromium } }))
+      .kind,
     'tools_provisioning',
   );
 });
@@ -155,8 +168,14 @@ test('provisioning gates readiness only after inventory, config, and onboarding'
 test('every transient provisioning state gates, and carries tools to the surface', () => {
   for (const status of TRANSIENT) {
     const state = { status, version: '4.135.0' } as const;
-    const gate = deriveStartupGate(snapshot({ tools: { codeServer: state } }));
-    assert.deepEqual(gate, { kind: 'tools_provisioning', tools: { codeServer: state } }, status);
+    const gate = deriveStartupGate(
+      snapshot({ tools: { codeServer: state, chromium: readyChromium } }),
+    );
+    assert.deepEqual(
+      gate,
+      { kind: 'tools_provisioning', tools: { codeServer: state, chromium: readyChromium } },
+      status,
+    );
     assert.equal(isTransientToolState(state), true, status);
   }
 });
@@ -168,10 +187,13 @@ test('a provisioning failure blocks readiness', () => {
     reason: 'download_failed',
     diagnostic: 'ECONNRESET',
   } as const;
-  assert.deepEqual(deriveStartupGate(snapshot({ tools: { codeServer: state } })), {
-    kind: 'tools_provisioning',
-    tools: { codeServer: state },
-  });
+  assert.deepEqual(
+    deriveStartupGate(snapshot({ tools: { codeServer: state, chromium: readyChromium } })),
+    {
+      kind: 'tools_provisioning',
+      tools: { codeServer: state, chromium: readyChromium },
+    },
+  );
   assert.equal(isTransientToolState(state), false);
 });
 
@@ -201,20 +223,40 @@ test('multi-tool readiness and transient checks handle ready, transient, failed,
 
 test('a provisioned runtime reaches the workspace', () => {
   assert.equal(
-    deriveStartupGate(snapshot({ tools: { codeServer: { status: 'ready', version: '4.135.0' } } }))
-      .kind,
+    deriveStartupGate(
+      snapshot({
+        tools: {
+          codeServer: { status: 'ready', version: '4.135.0' },
+          chromium: readyChromium,
+        },
+      }),
+    ).kind,
     'ready',
   );
 });
 
 test('the editor is available only when the runtime says Code Server provisioning finished', () => {
   assert.equal(
-    editorAvailable(snapshot({ tools: { codeServer: { status: 'ready', version: '4.135.0' } } })),
+    editorAvailable(
+      snapshot({
+        tools: {
+          codeServer: { status: 'ready', version: '4.135.0' },
+          chromium: readyChromium,
+        },
+      }),
+    ),
     true,
   );
   for (const status of TRANSIENT) {
     assert.equal(
-      editorAvailable(snapshot({ tools: { codeServer: { status, version: '4.135.0' } } })),
+      editorAvailable(
+        snapshot({
+          tools: {
+            codeServer: { status, version: '4.135.0' },
+            chromium: readyChromium,
+          },
+        }),
+      ),
       false,
       status,
     );
@@ -229,6 +271,7 @@ test('the editor is available only when the runtime says Code Server provisionin
             reason: 'unsupported_platform',
             diagnostic: null,
           },
+          chromium: readyChromium,
         },
       }),
     ),

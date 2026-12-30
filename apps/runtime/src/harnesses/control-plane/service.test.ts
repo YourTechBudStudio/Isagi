@@ -331,7 +331,10 @@ test('the snapshot carries the provisioning state verbatim, whatever it is', asy
       ready(available),
       (service) => service.snapshot,
       resolve(tmpdir(), 'isagi-control-plane-tools-projection'),
-      toolProvisioningStateLayer({ codeServer: state }),
+      toolProvisioningStateLayer({
+        codeServer: state,
+        chromium: { status: 'ready', version: '159.0.8154.112' },
+      }),
     );
     assert.deepEqual(snapshot.tools.codeServer, state);
     // Harness launchability is computed from policy and inventory alone, so a

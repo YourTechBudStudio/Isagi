@@ -56,12 +56,13 @@ function withService<A, E>(
   },
   use: (service: ToolProvisioning['Service']) => Effect.Effect<A, E>,
 ) {
-  const definition = makeTestToolDefinition('codeServer', {
+  const codeServer = makeTestToolDefinition('codeServer', {
     ...(input.prepare === undefined ? {} : { prepare: input.prepare }),
   });
+  const chromium = makeTestToolDefinition('chromium');
   return Effect.flatMap(ToolProvisioning, use).pipe(
     Effect.provide(
-      ToolProvisioning.layerNoDeps(Effect.succeed({ codeServer: definition })).pipe(
+      ToolProvisioning.layerNoDeps(Effect.succeed({ codeServer, chromium })).pipe(
         Layer.provide([
           settingsLayer(input.startAtBoot ?? true, input.deadline),
           Layer.succeed(DataDirectory, input.directory),
@@ -275,14 +276,15 @@ test('start is idempotent and runs at most one attempt', async () => {
           yield* service.start;
           yield* Effect.repeat(service.state, {
             until: (state) =>
-              state.codeServer.status === 'ready' || state.codeServer.status === 'failed',
+              (state.codeServer.status === 'ready' || state.codeServer.status === 'failed') &&
+              (state.chromium.status === 'ready' || state.chromium.status === 'failed'),
             schedule: Schedule.spaced(Duration.millis(1)),
           });
           return recorder.calls.filter((call) => call === 'downloadTo').length;
         }),
       ),
     );
-    assert.equal(downloads, 1);
+    assert.equal(downloads, 2);
   } finally {
     roots.cleanup();
   }
@@ -296,13 +298,19 @@ test('start returns while its attempt is still running', async () => {
       Effect.gen(function* () {
         const reached = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
+        let downloadsStarted = 0;
         const io: ToolInstallIo['Service'] = {
           ...base.io,
           downloadTo: (input) =>
-            Effect.andThen(
-              Deferred.succeed(reached, undefined),
-              Effect.andThen(Deferred.await(release), base.io.downloadTo(input)),
-            ),
+            Effect.suspend(() => {
+              downloadsStarted += 1;
+              const signal =
+                downloadsStarted >= 2 ? Deferred.succeed(reached, undefined) : Effect.void;
+              return Effect.andThen(
+                signal,
+                Effect.andThen(Deferred.await(release), base.io.downloadTo(input)),
+              );
+            }),
         };
 
         return yield* withService({ directory: roots.directory, io }, (service) =>
@@ -378,7 +386,10 @@ test('a state Ref is not shared between two constructions of the service', async
   try {
     const recorder = recordingInstallIo();
     const layer = ToolProvisioning.layerNoDeps(
-      Effect.succeed({ codeServer: makeTestToolDefinition('codeServer') }),
+      Effect.succeed({
+        codeServer: makeTestToolDefinition('codeServer'),
+        chromium: makeTestToolDefinition('chromium'),
+      }),
     ).pipe(
       Layer.provide(settingsLayer(true)),
       Layer.provide(Layer.succeed(DataDirectory, roots.directory)),

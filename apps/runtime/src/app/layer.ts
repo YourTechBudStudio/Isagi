@@ -1,6 +1,7 @@
 import { Effect, Layer } from 'effect';
 
 import { AccessLayer, type LauncherToken } from '../access/index.js';
+import { BrowserLayer, chromiumTool } from '../browser/index.js';
 import { CliAccessLayer, type CliEntry } from '../cli-access/index.js';
 import { CommandsLayer } from '../commands/index.js';
 import { ControllersLayer } from '../controllers/index.js';
@@ -20,12 +21,9 @@ import { PtyProcessesLayer } from '../pty-processes/index.js';
 import { QuotasLayer } from '../quotas/index.js';
 import { RuntimeConfig } from '../runtime-config/index.js';
 import { makeToolsLayer } from '../tools/index.js';
-import {
-  WorkflowEnvironmentDeletion,
-  WorkflowProjectErasure,
-  WorkflowsLayer,
-} from '../workflows/index.js';
+import { WorkflowsLayer } from '../workflows/index.js';
 import { StateFile, WorkspaceLayer } from '../workspace/index.js';
+import { CompositeEnvironmentDeletion, CompositeProjectDeletion } from './deletion-ports.js';
 
 /**
  * The services every module layer leaves open: they own a process-wide handle or the data root, and tests always
@@ -52,9 +50,12 @@ export const PlatformLayer = platformLayer(UserShell.layer);
  * `EditorLayer` so Code Server's `prepare` hook and `EditorContextService`
  * observe the exact same session socket directory.
  */
-export const ToolsLayer = makeToolsLayer(Effect.all({ codeServer: makeCodeServerTool })).pipe(
-  Layer.provide(EditorSharedState.layer),
-);
+export const ToolsLayer = makeToolsLayer(
+  Effect.all({
+    codeServer: makeCodeServerTool,
+    chromium: Effect.succeed(chromiumTool),
+  }),
+).pipe(Layer.provide(EditorSharedState.layer));
 
 /**
  * Every module's layer, merged. Each service's own `layer` wires its module dependencies by reference, and a layer is
@@ -68,6 +69,7 @@ export const ModulesLayer = Layer.mergeAll(
   PtyProcessesLayer,
   CommandsLayer,
   EditorLayer,
+  BrowserLayer,
   HarnessesLayer,
   ControllersLayer,
   QuotasLayer,
@@ -84,10 +86,10 @@ export const ModulesLayer = Layer.mergeAll(
  * 0008), and agent observation reads its targets from the environment's agent sessions.
  */
 export const PortsLayer = Layer.mergeAll(
-  WorkflowProjectErasure,
-  WorkflowEnvironmentDeletion,
+  CompositeProjectDeletion,
+  CompositeEnvironmentDeletion,
   HarnessObservationTargetsLayer,
-);
+).pipe(Layer.provide(BrowserLayer), Layer.provide(ToolsLayer));
 
 /**
  * The whole runtime service graph. The `satisfies` proves it closed apart from the three launch inputs a lower module

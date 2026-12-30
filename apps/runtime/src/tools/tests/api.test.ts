@@ -16,7 +16,10 @@ function fakeProvisioning(
 ): ToolProvisioning['Service'] {
   return {
     start: Effect.void,
-    state: Effect.succeed({ codeServer: { status: 'checking', version: '4.135.0' } }),
+    state: Effect.succeed({
+      codeServer: { status: 'checking', version: '4.135.0' },
+      chromium: { status: 'checking', version: '159.0.8154.112' },
+    }),
     retry: () => Effect.succeed({ status: 'checking', version: '4.135.0' }),
     requireReady: (toolId) => Effect.fail(new ToolUnavailable({ toolId, diagnostic: null })),
     ...overrides,

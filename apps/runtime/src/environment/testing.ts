@@ -4,6 +4,8 @@ import { eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
 import { ProcessTokens } from '../access/index.js';
+import { BrowserRepository, BrowserService, BrowserUnavailable } from '../browser/index.js';
+import { BrowserTargetDriver } from '../browser/testing.js';
 import {
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
@@ -416,6 +418,21 @@ export function testLayer(
         Layer.provide(baseEditorService),
       )
     : baseEditorService;
+  const browserRepository = BrowserRepository.layer.pipe(Layer.provide(database));
+  const browserService = BrowserService.layerNoDeps.pipe(
+    Layer.provide(browserRepository),
+    Layer.provide(
+      Layer.succeed(
+        BrowserTargetDriver,
+        BrowserTargetDriver.of({
+          ensureReady: Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
+          createTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
+          onCrash: () => () => {},
+        }),
+      ),
+    ),
+    Layer.provide(internalEventsLayer),
+  );
   const surfaceService = SurfaceService.layerNoDeps.pipe(
     Layer.provide(
       (options.deletionParticipant ?? EnvironmentDeletionParticipant.none).pipe(
@@ -430,6 +447,7 @@ export function testLayer(
     Layer.provide(sessionLifecycle),
     Layer.provide(internalEventsLayer),
     Layer.provide(editorService),
+    Layer.provide(browserService),
     Layer.provide(entityLock),
     Layer.provide(registry),
     Layer.provide(fluidcast),

@@ -44,11 +44,12 @@ const facts: EditorContextFacts = {
 };
 
 describe('pane-content vocabulary', () => {
-  it('accepts an editor as projected pane content', () => {
+  it('accepts an editor and browser as projected pane content', () => {
     assert.deepEqual(paneSessionKindSchema.literals, [
       'agent_session',
       'terminal_session',
       'editor_context',
+      'browser_session',
     ]);
     const decoded = Schema.decodeUnknownSync(surfacePaneSessionSchema)({
       kind: 'editor_context',
@@ -62,13 +63,18 @@ describe('an editor context is not generically creatable or claimable', () => {
   // Editors are minted by the editor domain under its own per-worktree lock. If
   // any of these widened, a generic create, split, or claim could bring one into
   // existence outside that lock.
-  it('paneSessionSpecSchema rejects editor_context', () => {
+  it('paneSessionSpecSchema rejects editor_context and browser_session', () => {
     assert.equal(Schema.is(paneSessionSpecSchema)({ kind: 'editor_context' }), false);
+    assert.equal(Schema.is(paneSessionSpecSchema)({ kind: 'browser_session' }), false);
   });
 
-  it('paneSessionCreateInputSchema rejects editor_context', () => {
+  it('paneSessionCreateInputSchema rejects editor_context and browser_session', () => {
     assert.equal(
       Schema.is(paneSessionCreateInputSchema)({ kind: 'editor_context', paneId: 1 }),
+      false,
+    );
+    assert.equal(
+      Schema.is(paneSessionCreateInputSchema)({ kind: 'browser_session', paneId: 1 }),
       false,
     );
   });
@@ -88,10 +94,18 @@ describe('an editor context is not generically creatable or claimable', () => {
 describe('the durable PTY-session vocabulary stays two-kind', () => {
   // This identity backs `durable_session_deleted` and the web's terminal cache.
   // An editor owns no attachment for either to service.
-  it('durableSessionIdentitySchema rejects editor_context', () => {
+  it('durableSessionIdentitySchema rejects editor_context and browser_session', () => {
     assert.equal(
       Schema.is(durableSessionIdentitySchema)({
         kind: 'editor_context',
+        sessionId: 1,
+        worktreeId: 1,
+      }),
+      false,
+    );
+    assert.equal(
+      Schema.is(durableSessionIdentitySchema)({
+        kind: 'browser_session',
         sessionId: 1,
         worktreeId: 1,
       }),

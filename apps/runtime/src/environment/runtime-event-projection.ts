@@ -37,6 +37,7 @@ const layerNoDeps = Layer.effectDiscard(
       'surface_changed',
       'focus_requested',
       'editor_context_changed',
+      'browser_session_changed',
       'quotas_changed',
       'client_settings_changed',
       'pty_process_started',
@@ -99,6 +100,10 @@ const layerNoDeps = Layer.effectDiscard(
           }
           if (event.type === 'editor_context_changed') {
             yield* publishEditorContextChanged(publicBus, surfaces, event.editorContextId);
+            return;
+          }
+          if (event.type === 'browser_session_changed') {
+            yield* publishBrowserSessionChanged(publicBus, surfaces, event.browserSessionId);
             return;
           }
           if (event.type === 'surface_changed') {
@@ -330,6 +335,23 @@ const publishEditorContextChanged = Effect.fnUntraced(function* (
     ...nextRuntimeEventEnvelope(),
     type: 'editor_context_changed',
     payload: { editorContextId, ...placement.value },
+  });
+});
+
+const publishBrowserSessionChanged = Effect.fnUntraced(function* (
+  publicBus: RuntimeEvents['Service'],
+  surfaces: SurfaceRepository['Service'],
+  browserSessionId: number,
+) {
+  const placement = yield* resolveLookup(
+    surfaces.findPaneForSession({ sessionKind: 'browser_session', sessionId: browserSessionId }),
+    { lookup: 'browser_session_placement', entityId: browserSessionId },
+  );
+  if (placement.outcome !== 'found') return;
+  yield* publicBus.publish({
+    ...nextRuntimeEventEnvelope(),
+    type: 'browser_session_changed',
+    payload: { browserSessionId, ...placement.value },
   });
 });
 

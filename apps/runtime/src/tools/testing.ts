@@ -9,6 +9,7 @@ export { writeToolInstallReceipt } from './receipt.js';
 
 const defaultUnavailableToolsState: ToolsState = {
   codeServer: { status: 'checking', version: '4.135.0' },
+  chromium: { status: 'checking', version: '159.0.8154.112' },
 };
 
 /**
@@ -47,19 +48,34 @@ export function toolProvisioningStateLayer(state: ToolsState): Layer.Layer<ToolP
  * A `ToolProvisioning` layer where the supplied tools are ready and return their
  * resolved installations.
  */
+const defaultReadyInstallations: Record<ToolId, ResolvedTool> = {
+  codeServer: {
+    version: '4.135.0',
+    installRoot: '/tmp/test-tools/code-server/4.135.0',
+    executablePath: '/tmp/test-tools/code-server/4.135.0/bin/code-server',
+  },
+  chromium: {
+    version: '159.0.8154.112',
+    installRoot: '/tmp/test-tools/chrome-headless-shell/159.0.8154.112',
+    executablePath: '/tmp/test-tools/chrome-headless-shell/159.0.8154.112/chrome-headless-shell',
+  },
+};
+
 export function readyToolProvisioningLayer(
-  installations: Record<ToolId, ResolvedTool>,
+  installations: Partial<Record<ToolId, ResolvedTool>>,
 ): Layer.Layer<ToolProvisioning> {
-  const readyState = Object.fromEntries(
-    Object.entries(installations).map(([id, installation]) => [
-      id,
-      { status: 'ready', version: (installation as ResolvedTool).version },
-    ]),
-  ) as ToolsState;
+  const merged: Record<ToolId, ResolvedTool> = {
+    codeServer: installations.codeServer ?? defaultReadyInstallations.codeServer,
+    chromium: installations.chromium ?? defaultReadyInstallations.chromium,
+  };
+  const readyState: ToolsState = {
+    codeServer: { status: 'ready', version: merged.codeServer.version },
+    chromium: { status: 'ready', version: merged.chromium.version },
+  };
   return Layer.succeed(ToolProvisioning, {
     start: Effect.void,
     state: Effect.succeed(readyState),
     retry: (toolId) => Effect.succeed(readyState[toolId]),
-    requireReady: (toolId) => Effect.succeed(installations[toolId]),
+    requireReady: (toolId) => Effect.succeed(merged[toolId]),
   });
 }

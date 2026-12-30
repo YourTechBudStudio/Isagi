@@ -103,6 +103,11 @@ export type InternalEvent =
       readonly editorContextId: number;
     }
   | {
+      /** publishers: browser, environment; subscribers: environment (projection). */
+      readonly type: 'browser_session_changed';
+      readonly browserSessionId: number;
+    }
+  | {
       /** publishers: environment; subscribers: environment (projection). */
       readonly type: 'surface_changed';
       readonly payload: SurfaceChangedPayload;

@@ -1,5 +1,6 @@
 import { agentSessionsEndpoints } from './agent-sessions/api.js';
 import { authEndpoints } from './auth/api.js';
+import { browserEndpoints } from './browser/api.js';
 import { clientSettingsEndpoints } from './client-settings/api.js';
 import { commandsEndpoints } from './commands/api.js';
 import { configEndpoints } from './config/api.js';
@@ -24,6 +25,7 @@ import { worktreesEndpoints } from './worktrees/api.js';
 export interface ApiEndpoints {
   readonly agentSessions: typeof agentSessionsEndpoints;
   readonly auth: typeof authEndpoints;
+  readonly browser: typeof browserEndpoints;
   readonly commands: typeof commandsEndpoints;
   readonly clientSettings: typeof clientSettingsEndpoints;
   readonly config: typeof configEndpoints;
@@ -45,6 +47,7 @@ export interface ApiEndpoints {
 export const apiEndpoints: ApiEndpoints = {
   agentSessions: agentSessionsEndpoints,
   auth: authEndpoints,
+  browser: browserEndpoints,
   commands: commandsEndpoints,
   clientSettings: clientSettingsEndpoints,
   config: configEndpoints,
@@ -350,6 +353,14 @@ export {
   toolRejectedErrorSchema,
   toolRejectionReasonSchema,
   toolsApiErrorSchema,
+  browserApiErrorSchema,
+  browserHostSetupReasonSchema,
+  browserHostSetupRequiredErrorSchema,
+  browserLaunchFailedErrorSchema,
+  browserLaunchFailureReasonSchema,
+  browserRejectedErrorSchema,
+  browserRejectionReasonSchema,
+  browserUploadTooLargeErrorSchema,
   surfaceRejectedErrorSchema,
   surfaceRejectionReasonSchema,
   workspaceActiveContextApiErrorSchema,
@@ -405,6 +416,13 @@ export type {
   EditorRejectionReason,
   ToolRejectedError,
   ToolRejectionReason,
+  BrowserHostSetupReason,
+  BrowserHostSetupRequiredError,
+  BrowserLaunchFailedError,
+  BrowserLaunchFailureReason,
+  BrowserRejectedError,
+  BrowserRejectionReason,
+  BrowserUploadTooLargeError,
   SurfaceRejectedError,
   SurfaceRejectionReason,
   WorktreeCommandsRejectedError,
@@ -562,6 +580,7 @@ export {
   commandChangedEventSchema,
   durableSessionDeletedEventSchema,
   editorContextChangedEventSchema,
+  browserSessionChangedEventSchema,
   workflowRunChangedEventSchema,
   workflowRunEventSchema,
   workflowRunSnapshotEventSchema,
@@ -590,6 +609,7 @@ export type {
   AttentionState,
   DurableSessionDeletedEvent,
   EditorContextChangedEvent,
+  BrowserSessionChangedEvent,
   TerminalAttentionState,
   RuntimeEvent,
   RuntimeEventBase,
@@ -622,6 +642,48 @@ export type {
   ToolState,
   ToolsState,
 } from './tools/types.js';
+export {
+  browserEndpoints,
+  browserOpenPlacementSchema,
+  openBrowserInputSchema,
+} from './browser/api.js';
+export type { BrowserOpenPlacement, OpenBrowserInput } from './browser/api.js';
+export {
+  browserDevicePresetIdSchema,
+  browserFailureReasonSchema,
+  browserNavigationResultSchema,
+  browserOrientationSchema,
+  browserRuntimeStatusSchema,
+  browserSessionFactsSchema,
+  browserSessionMetadataSchema,
+  browserTargetIdSchema,
+  browserTargetRouteParamsSchema,
+  browserViewportStateSchema,
+  navigateBrowserInputSchema,
+  navigateBrowserOutputSchema,
+  openBrowserOutputSchema,
+  reloadBrowserInputSchema,
+  reloadBrowserOutputSchema,
+  restartBrowserOutputSchema,
+} from './browser/types.js';
+export type {
+  BrowserDevicePresetId,
+  BrowserFailureReason,
+  BrowserNavigationResult,
+  BrowserOrientation,
+  BrowserRuntimeStatus,
+  BrowserSessionFacts,
+  BrowserSessionMetadata,
+  BrowserTargetId,
+  BrowserTargetRouteParams,
+  BrowserViewportState,
+  NavigateBrowserInput,
+  NavigateBrowserOutput,
+  OpenBrowserOutput,
+  ReloadBrowserInput,
+  ReloadBrowserOutput,
+  RestartBrowserOutput,
+} from './browser/types.js';
 export { editorEndpoints } from './editor/api.js';
 export {
   editorAttemptFailureReasonSchema,

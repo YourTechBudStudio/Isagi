@@ -22,6 +22,7 @@ const GLYPH_SIZE: Record<ToolIconId, number> = {
   pi: 13,
   terminal: 14,
   code_server: 14,
+  browser: 14,
 };
 
 export type TileDepth = 0 | 1 | 2;
@@ -122,6 +123,8 @@ export function ToolGlyph({ tool }: { readonly tool: ToolIconId }) {
       return <TerminalMark />;
     case 'code_server':
       return <CodeServerMark />;
+    case 'browser':
+      return <BrowserMark />;
   }
 }
 
@@ -331,6 +334,17 @@ function TerminalMark() {
         strokeLinecap="round"
         opacity="0.72"
       />
+    </svg>
+  );
+}
+
+/** Monochrome globe glyph for browser panes, inheriting `--tile-ink` across themes. */
+function BrowserMark() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={SVG_CLASS}>
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2.1" />
+      <path d="M3.4 12H20.6" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+      <ellipse cx="12" cy="12" rx="4.2" ry="9" stroke="currentColor" strokeWidth="1.9" />
     </svg>
   );
 }

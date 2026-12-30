@@ -23,20 +23,10 @@ export interface ToolProvisioningStep {
 }
 
 /**
- * One tool's provisioning step on the boot surface.
- *
- * When only one tool exists, `showHeading` is false so the single-tool failure
- * screen keeps its exact existing hierarchy. With multiple tools, each step
- * carries its own overline heading, status or failure copy, diagnostic, and
- * independent Retry control.
+ * One tool's provisioning step on the boot surface, carrying its own overline
+ * heading, status or failure copy, diagnostic, and independent Retry control.
  */
-export function ToolProvisioningNotice({
-  step,
-  showHeading,
-}: {
-  readonly step: ToolProvisioningStep;
-  readonly showHeading: boolean;
-}) {
+export function ToolProvisioningNotice({ step }: { readonly step: ToolProvisioningStep }) {
   if (step.state.status !== 'failed') {
     return (
       <div className="flex w-full max-w-[52ch] items-baseline justify-between gap-4 border-b border-line/20 py-2.5">
@@ -52,11 +42,9 @@ export function ToolProvisioningNotice({
 
   return (
     <div className="flex flex-col items-center">
-      {showHeading ? (
-        <p className="mt-4 text-[12px] font-medium tracking-[0.02em] text-fg-subtle uppercase">
-          {step.label}
-        </p>
-      ) : null}
+      <p className="mt-4 text-[12px] font-medium tracking-[0.02em] text-fg-subtle uppercase">
+        {step.label}
+      </p>
       <BootTitle>{step.failureTitle}</BootTitle>
       <BootBody>{step.failureBody}</BootBody>
       <p

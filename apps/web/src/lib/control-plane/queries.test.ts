@@ -53,6 +53,7 @@ function snapshot(
     },
     tools: overrides.tools ?? {
       codeServer: overrides.codeServer ?? { status: 'ready', version: '4.135.0' },
+      chromium: { status: 'ready', version: '159.0.8154.112' },
     },
   };
 }

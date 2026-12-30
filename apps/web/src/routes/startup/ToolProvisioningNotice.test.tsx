@@ -80,10 +80,7 @@ describe('ToolProvisioningNotice', () => {
   test('renders every modelled failure with its own copy, diagnostic chip, and retry affordance', () => {
     for (const reason of REASONS) {
       const html = renderToStaticMarkup(
-        <ToolProvisioningNotice
-          step={failedStep(reason, { diagnostic: 'detail from runtime' })}
-          showHeading={false}
-        />,
+        <ToolProvisioningNotice step={failedStep(reason, { diagnostic: 'detail from runtime' })} />,
       );
       assert.ok(html.includes(codeServerCopy.failure.title[reason].replaceAll("'", '&#x27;')));
       assert.ok(html.includes('data-slot="diagnostic-chip"'));
@@ -104,28 +101,11 @@ describe('ToolProvisioningNotice', () => {
           retrying: true,
           retryError: 'The download is already retrying.',
         })}
-        showHeading={false}
       />,
     );
     assert.ok(html.includes('The download is already retrying.'));
     assert.ok(html.includes(toolProvisioningCopy.retrying));
     assert.ok(html.includes('disabled=""'));
-  });
-
-  test('single-tool BootSurface keeps loading layout for transient states and omits step heading on failure', () => {
-    for (const status of ['checking', 'downloading', 'verifying', 'extracting'] as const) {
-      const markup = renderToStaticMarkup(
-        <BootSurface view={{ kind: 'tools_provisioning', steps: [transientStep(status)] }} />,
-      );
-      assert.ok(markup.includes('data-boot-layout="loading"'), status);
-      assert.ok(markup.includes(codeServerCopy.status[status]), status);
-    }
-
-    const failedMarkup = renderToStaticMarkup(
-      <BootSurface view={{ kind: 'tools_provisioning', steps: [failedStep('download_failed')] }} />,
-    );
-    assert.ok(failedMarkup.includes('data-boot-layout="centered"'));
-    assert.ok(!failedMarkup.includes(codeServerCopy.label), 'single tool omits step heading');
   });
 
   test('multi-tool BootSurface shows one step per tool with headings and keeps track live while another moves', () => {

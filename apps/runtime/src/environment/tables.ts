@@ -25,7 +25,7 @@ export const surfacePanes = sqliteTable('surface_panes', {
   title: text('title').notNull(),
   sortOrder: integer('sort_order').notNull(),
   sessionKind: text('session_kind', {
-    enum: ['agent_session', 'terminal_session', 'editor_context'],
+    enum: ['agent_session', 'terminal_session', 'editor_context', 'browser_session'],
   }),
   sessionId: integer('session_id'),
   createdAt: text('created_at').notNull(),

@@ -2,10 +2,13 @@ import { Cause, Context, Effect, Layer } from 'effect';
 
 import type {
   AgentSessionInteraction as AgentSessionInteractionProjection,
+  BrowserSessionFacts,
   CreatePaneOutput,
   CreateSurfaceOutput,
   DeletePaneOutput,
   DeleteSurfaceOutput,
+  OpenBrowserInput,
+  OpenBrowserOutput,
   OpenEditorInput,
   OpenEditorOutput,
   PaneSessionClaimInput,
@@ -27,6 +30,7 @@ import type {
   DurableSessionInventory,
 } from '@isagi/shared/contracts';
 
+import { BrowserService, type BrowserRejected } from '../../browser/index.js';
 import { FluidcastSessions } from '../../controllers/fluidcast/index.js';
 import { ControllerRegistry } from '../../controllers/registry/index.js';
 import {
@@ -65,6 +69,7 @@ import { TerminalSessionService } from '../terminal-sessions/service.js';
 import { planSurfacePaneDelete, type SurfacePaneDeletePlan } from './delete-plan.js';
 import { SurfaceError, SurfaceOrderError } from './errors.js';
 import { decodeSurfaceLayout, setNodeWeights } from './layout.js';
+import { openBrowser } from './open-browser.js';
 import { openEditor } from './open-editor.js';
 import { SurfaceRepository } from './repository.js';
 import type {
@@ -103,6 +108,7 @@ const make = Effect.gen(function* () {
   const lifecycle = yield* SessionLifecycle;
   const eventBus = yield* InternalEvents;
   const editors = yield* EditorContextService;
+  const browsers = yield* BrowserService;
   const registry = yield* ControllerRegistry;
   const fluidcast = yield* FluidcastSessions;
   // The same module-scoped lock value `SessionLifecycle` and
@@ -131,7 +137,7 @@ const make = Effect.gen(function* () {
     if (!target) return emptyPaneDeleteOutput;
     if (!isDeletablePane(target, input)) return emptyPaneDeleteOutput;
     const plan = planSurfacePaneDelete(target, input.paneId);
-    const deps = { repository, pty, eventBus, editors, entityLock, agents };
+    const deps = { repository, pty, eventBus, editors, entityLock, agents, deletionParticipant };
     // The lock decision inspects the pane the plan will actually delete,
     // not whether the surface happens to hold an editor. Deleting an
     // unrelated terminal pane from a surface that also holds one keeps the
@@ -237,17 +243,21 @@ const make = Effect.gen(function* () {
         });
       const panes = yield* repository.listPanesForSurface(surface.id);
       const paneIds = panes.map((pane) => pane.id);
-      const [agentSessions, terminalSessions, editorContexts] = yield* Effect.all([
+      const [agentSessions, terminalSessions, editorContexts, browserSessions] = yield* Effect.all([
         repository.listAgentSessionsForPanes(paneIds),
         repository.listTerminalSessionsForPanes(paneIds),
         repository.listEditorContextsForPanes(paneIds),
+        repository.listBrowserSessionsForPanes(paneIds),
       ]);
       // Readiness is the editor service's in-memory half of the projection:
       // it belongs to the current incarnation and is deliberately not
       // persisted, so it is composed here rather than joined in SQL.
-      const readiness = yield* editors.readinessFor(
-        editorContexts.flatMap((row) => (row.activePtyProcessId ? [row.activePtyProcessId] : [])),
-      );
+      const [readiness, browserFacts] = yield* Effect.all([
+        editors.readinessFor(
+          editorContexts.flatMap((row) => (row.activePtyProcessId ? [row.activePtyProcessId] : [])),
+        ),
+        browsers.factsForSessions(browserSessions),
+      ]);
       const focus = yield* repository.findEnvironmentFocus(surface.worktreeId);
       const activePaneId = activePaneForSurface(surface.id, panes, focus);
       const controls = new Map<number, AgentControl>(
@@ -271,6 +281,7 @@ const make = Effect.gen(function* () {
               agentSessions,
               terminalSessions,
               editorContexts,
+              browserFacts,
               readiness,
               controls,
               // The launch gate stays out of this read: a harness that cannot launch already shows
@@ -285,6 +296,9 @@ const make = Effect.gen(function* () {
     }),
     openEditor: Effect.fn('SurfaceService.openEditor')(function* (input) {
       return yield* openEditor({ repository, editors, entityLock, eventBus }, input);
+    }),
+    openBrowser: Effect.fn('SurfaceService.openBrowser')(function* (input) {
+      return yield* openBrowser({ repository, browsers, eventBus }, input);
     }),
     renameSurface: Effect.fn('SurfaceService.renameSurface')(function* (input) {
       const title = yield* validateSurfaceTitle(input.title);
@@ -573,6 +587,9 @@ interface SurfaceServiceShape {
   readonly openEditor: (
     input: { readonly worktreeId: number } & OpenEditorInput,
   ) => Effect.Effect<OpenEditorOutput, SurfaceServiceError | EditorUnavailable>;
+  readonly openBrowser: (
+    input: OpenBrowserInput,
+  ) => Effect.Effect<OpenBrowserOutput, SurfaceServiceError | BrowserRejected>;
   readonly renameSurface: (input: {
     readonly surfaceId: number;
     readonly title: string;
@@ -650,6 +667,7 @@ export class SurfaceService extends Context.Service<SurfaceService, SurfaceServi
   static readonly layer = SurfaceService.layerNoDeps.pipe(
     Layer.provide([
       AgentSessionService.layer,
+      BrowserService.layer,
       ControllerRegistry.layer,
       EditorContextService.layer,
       EntityLock.layer,
@@ -951,11 +969,18 @@ const assignPaneSession = Effect.fnUntraced(function* (
   );
   if (claimed !== 'claimed')
     return yield* new SurfaceError({
-      code: claimed === 'pane_missing' ? 'pane_not_found' : 'session_not_found',
+      code:
+        claimed === 'pane_missing'
+          ? 'pane_not_found'
+          : claimed === 'pane_occupied_by_browser'
+            ? 'session_already_attached'
+            : 'session_not_found',
       message:
         claimed === 'pane_missing'
           ? `Pane ${input.paneId} was removed before its session could be placed.`
-          : `Session ${input.session.sessionId} was removed before it could be placed.`,
+          : claimed === 'pane_occupied_by_browser'
+            ? `Pane ${input.paneId} holds a browser session and cannot be claimed by a PTY session.`
+            : `Session ${input.session.sessionId} was removed before it could be placed.`,
       worktreeId: input.worktreeId,
       surfaceId: input.surfaceId,
       paneId: input.paneId,
@@ -1185,12 +1210,11 @@ interface SurfaceDeleteDependencies {
   readonly editors: EditorContextService['Service'];
   readonly entityLock: EntityLock['Service'];
   readonly agents: AgentSessionService['Service'];
+  readonly deletionParticipant: EnvironmentDeletionParticipant['Service'];
 }
 
 /** A whole-surface delete also ends the work other modules run on that surface. */
-interface WholeSurfaceDeleteDependencies extends SurfaceDeleteDependencies {
-  readonly deletionParticipant: EnvironmentDeletionParticipant['Service'];
-}
+type WholeSurfaceDeleteDependencies = SurfaceDeleteDependencies;
 
 function loadDeleteTargetOrNull(repository: SurfaceRepository['Service'], surfaceId: number) {
   return loadDeleteTarget(repository, surfaceId).pipe(
@@ -1283,17 +1307,27 @@ const deletePlannedPanes = Effect.fnUntraced(function* (
   held: EntityLockHeld | null,
 ) {
   const requestedPaneId = requested.paneId;
+  let participantFollowUp: Effect.Effect<void> = Effect.void;
   // `plan` only decides the lock. The repository re-plans against the rows
   // inside its transaction and removes only what that says, so a concurrent
   // delete can never leave a stale layout behind, and cleanup acts on the
   // sessions bound to the panes it actually removed.
   const deleted = yield* commitAndFinish(
     deps,
-    deps.repository.deleteSurfacePane({
-      surfaceId: target.surface.id,
-      paneId: requestedPaneId,
-      ifAgentSessionId: requested.ifAgentSessionId,
-    }),
+    deps.repository
+      .deleteSurfacePane({
+        surfaceId: target.surface.id,
+        paneId: requestedPaneId,
+        ifAgentSessionId: requested.ifAgentSessionId,
+        inTransaction: (db, plannedDeletedPaneIds) => {
+          participantFollowUp = deps.deletionParticipant.endInTransaction(db, {
+            kind: 'panes',
+            surfaceId: target.surface.id,
+            paneIds: plannedDeletedPaneIds,
+          });
+        },
+      })
+      .pipe(Effect.tap(() => participantFollowUp)),
     (rows) =>
       rows.deletedPanes.length === 0
         ? null
@@ -1503,6 +1537,8 @@ function publishSessionChanged(
       return eventBus.publish({ type: 'terminal_session_changed', terminalSessionId: sessionId });
     case 'editor_context':
       return eventBus.publish({ type: 'editor_context_changed', editorContextId: sessionId });
+    case 'browser_session':
+      return eventBus.publish({ type: 'browser_session_changed', browserSessionId: sessionId });
   }
 }
 
@@ -1551,13 +1587,14 @@ function sessionForPane(
     readonly agentSessions: readonly AgentSessionRow[];
     readonly terminalSessions: readonly TerminalSessionRow[];
     readonly editorContexts: readonly EditorContextRow[];
+    readonly browserFacts: readonly BrowserSessionFacts[];
     readonly readiness: ReadonlyMap<number, EditorReadinessObservation>;
     readonly controls: ReadonlyMap<number, AgentControl>;
     readonly fluidcastAvailable: (harness: AgentSessionRow['harness']) => boolean;
   },
   pane: SurfacePaneRow,
 ): SurfaceDetail['panes'][number]['session'] {
-  const { agentSessions, terminalSessions, editorContexts, readiness } = sources;
+  const { agentSessions, terminalSessions, editorContexts, browserFacts, readiness } = sources;
   if (pane.sessionKind === 'agent_session' && pane.sessionId !== null) {
     const agent = agentSessions.find((candidate) => candidate.id === pane.sessionId);
     if (!agent) return null;
@@ -1629,6 +1666,17 @@ function sessionForPane(
             ? undefined
             : readiness.get(context.activePtyProcessId),
         ),
+      },
+    };
+  }
+  if (pane.sessionKind === 'browser_session' && pane.sessionId !== null) {
+    const facts = browserFacts.find((candidate) => candidate.id === pane.sessionId);
+    if (!facts) return null;
+    return {
+      kind: 'browser_session',
+      browserSession: {
+        paneId: pane.id,
+        ...facts,
       },
     };
   }

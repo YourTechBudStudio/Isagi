@@ -4,7 +4,7 @@ import { HARNESS_LABELS } from '../harness-labels.js';
 import type { Surface } from './types.js';
 
 /** Canonical tool identity for pane icons and rail stacks. */
-export type ToolIconId = AgentHarness | 'terminal' | 'code_server';
+export type ToolIconId = AgentHarness | 'terminal' | 'code_server' | 'browser';
 
 /** Product names, used as the accessible name of a tool tile or stack. */
 // Harness entries come from the one place the web spells harness names.
@@ -12,6 +12,7 @@ export const TOOL_LABELS: Record<ToolIconId, string> = {
   ...HARNESS_LABELS,
   terminal: 'Terminal',
   code_server: 'code-server',
+  browser: 'Browser',
 };
 
 export interface StackItem {
@@ -33,6 +34,8 @@ export function paneToolIconId(
       return 'terminal';
     case 'editor_context':
       return 'code_server';
+    case 'browser_session':
+      return 'browser';
   }
 }
 
