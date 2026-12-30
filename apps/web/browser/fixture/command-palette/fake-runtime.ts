@@ -17,6 +17,7 @@ import {
   FIXTURE_MANAGED_SUSPENDED,
   FIXTURE_REMOVED_SUSPENDED,
   FIXTURE_SNAPSHOT,
+  FIXTURE_ORIGIN,
   FIXTURE_SURFACE_DETAILS,
   FIXTURE_SUSPENDED_COMMANDS,
 } from './seed.js';
@@ -54,6 +55,12 @@ export interface CommandPaletteRuntimeControls {
    * it would in the app.
    */
   readonly setCatalogUnavailable: (unavailable: boolean) => void;
+  /** Refuse or hold the next command URL opened in the browser. */
+  readonly failNextOpenForUrl: () => void;
+  readonly holdNextOpenForUrl: () => void;
+  readonly releaseOpenForUrl: () => void;
+  /** Ordered command URLs the endpoint was asked to open. */
+  readonly openForUrlRequests: () => readonly unknown[];
   /** Workflow rows, by title. Empty by default, so the group is absent for a real reason. */
   readonly setWorkflows: (titles: readonly string[]) => void;
   /** Reject the next run, so the palette's inline failure can be observed. */
@@ -212,6 +219,10 @@ export function installFakeRuntime(): CommandPaletteRuntimeControls {
   }[] = [];
   let catalogUnavailable = false;
   let failNextRun = false;
+  let failNextOpenForUrl = false;
+  let openForUrlGate: { readonly promise: Promise<void>; readonly release: () => void } | null =
+    null;
+  const openForUrlRequests: unknown[] = [];
   let runDelay = 0;
 
   // Deep-copied, never the shared seed: two page loads in one browser session must
@@ -280,6 +291,18 @@ export function installFakeRuntime(): CommandPaletteRuntimeControls {
         manifest: { title, description: 'a fixture workflow' },
       }));
     },
+    failNextOpenForUrl: () => {
+      failNextOpenForUrl = true;
+    },
+    holdNextOpenForUrl: () => {
+      let release = () => undefined as void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      openForUrlGate = { promise, release };
+    },
+    releaseOpenForUrl: () => openForUrlGate?.release(),
+    openForUrlRequests: () => [...openForUrlRequests],
     failNextRun: () => {
       failNextRun = true;
     },
@@ -387,6 +410,28 @@ export function installFakeRuntime(): CommandPaletteRuntimeControls {
     // the route the fixture's deliberate no-route branch would log an error on
     // every successful registration and the reconcile would report a failure the
     // app never had. The fixture has nothing to reconcile, so: no findings.
+    if (method === 'POST' && path === '/browser/open-for-url') {
+      openForUrlRequests.push(JSON.parse(requestBodyText(init?.body) ?? 'null'));
+      const fails = failNextOpenForUrl;
+      const gate = openForUrlGate;
+      failNextOpenForUrl = false;
+      openForUrlGate = null;
+      await gate?.promise;
+      // The page this fixture stands on plays the app's existing browser pane.
+      return fails
+        ? failure(400, 'browser_rejected', 'The fixture runtime refused this URL.', {
+            reason: 'invalid_url',
+          })
+        : success({
+            worktreeId: FIXTURE_ORIGIN.worktreeId,
+            surfaceId: FIXTURE_ORIGIN.surfaceId,
+            paneId: FIXTURE_ORIGIN.paneId,
+            browserSessionId: 1,
+            targetId: 'durable:1',
+            reused: true,
+          });
+    }
+
     if (method === 'POST' && path === '/workspace/reconcile') return success({ findings: [] });
 
     if (method === 'POST' && path === '/paths/suggestions') {

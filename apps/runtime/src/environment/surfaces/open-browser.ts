@@ -1,8 +1,14 @@
 import { Effect } from 'effect';
 
-import type { BrowserTargetId, OpenBrowserInput, OpenBrowserOutput } from '@isagi/shared/contracts';
+import type {
+  BrowserTargetId,
+  OpenBrowserInput,
+  OpenBrowserOutput,
+  PromoteBrowserInput,
+} from '@isagi/shared/contracts';
 
 import {
+  artifactBrowserUrl,
   durableTargetId,
   type BrowserRejected,
   type BrowserService,
@@ -271,4 +277,67 @@ export const openBrowserPopup = Effect.fnUntraced(function* (
     browserSessionId: row.id,
     targetId: durableTargetId(row.id),
   } satisfies OpenBrowserOutput;
+});
+
+/**
+ * Puts a chat artifact in its own surface. The row and the surface commit together, then the sidebar's live page is
+ * rebound in place. A page that closed first is not an error: the surface stays and opens at its saved address.
+ *
+ * The file has to exist only when there is no live page to move, because a page still on screen can be moved without
+ * loading anything.
+ */
+export const promoteBrowserArtifact = Effect.fnUntraced(function* (
+  deps: OpenBrowserDependencies,
+  input: PromoteBrowserInput,
+): Effect.fn.Return<OpenBrowserOutput, DatabaseError | SurfaceError | BrowserRejected> {
+  const { repository, browsers, eventBus } = deps;
+  const { worktreeId, ephemeralTargetId, artifact, fragment } = input;
+
+  const live =
+    ephemeralTargetId === null
+      ? null
+      : yield* browsers.findSidebarPreview(ephemeralTargetId, worktreeId);
+  const artifactUrl = yield* artifactBrowserUrl(artifact, {
+    fragment,
+    live: live !== null,
+  });
+
+  return yield* Effect.uninterruptible(
+    Effect.gen(function* () {
+      let createdRow: BrowserSessionRow | null = null;
+      const created = yield* repository.createSinglePaneSurface({
+        worktreeId,
+        titleBase: 'Browser',
+        initialSession: {
+          kind: 'browser_session',
+          create: (db) => {
+            const row = browsers.insertInTransaction(db, {
+              worktreeId,
+              lastUrl: live?.url ?? artifactUrl,
+              title: live === null ? artifact.name : live.title,
+              originArtifactKey: artifact.key,
+            });
+            createdRow = row;
+            return row.id;
+          },
+        },
+      });
+      const row: BrowserSessionRow = createdRow!;
+      if (ephemeralTargetId !== null && live !== null) {
+        yield* browsers.rebindEphemeralToDurable(ephemeralTargetId, row);
+      }
+      yield* eventBus.publish({
+        type: 'surface_changed',
+        payload: { worktreeId, surfaceId: created.surfaceId, change: 'created' },
+      });
+      yield* eventBus.publish({ type: 'browser_session_changed', browserSessionId: row.id });
+      return {
+        worktreeId,
+        surfaceId: created.surfaceId,
+        paneId: created.paneId,
+        browserSessionId: row.id,
+        targetId: durableTargetId(row.id),
+      } satisfies OpenBrowserOutput;
+    }),
+  );
 });

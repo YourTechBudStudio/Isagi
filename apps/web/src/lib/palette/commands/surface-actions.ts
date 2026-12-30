@@ -10,7 +10,7 @@ import {
 } from '@isagi/shared/contracts';
 
 import { chatCopy, fluidcastCopy, surfaceActionsCopy } from '../../../copy/index.js';
-import { openBrowserFromPalette } from '../../browser/queries.js';
+import { openBrowserPane } from '../../browser/queries.js';
 import {
   fluidcastToggleTarget,
   interactionOrigin,
@@ -479,7 +479,7 @@ function splitPaneCommand(input: {
       }
       if (sourceKind === 'browser_session') {
         await ctx.app(
-          openBrowserFromPalette({
+          openBrowserPane({
             worktreeId: target.worktreeId,
             placement: {
               kind: 'split',

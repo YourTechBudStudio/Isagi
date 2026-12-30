@@ -12,7 +12,6 @@ import type {
 
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { workbenchCopy } from '../../copy/index.js';
-import { useRuntimeLocality } from '../../lib/runtime/locality.js';
 import { disabledQuery } from '../../lib/state/policy.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { mutationError, queryError } from '../../lib/state/result.js';
@@ -344,10 +343,9 @@ function CommandDetail({
     mutationError(runCommand.result) ??
     mutationError(stopCommand.result);
   const latestRun = Option.getOrUndefined(AsyncResult.value(logMetadata))?.latestRun;
-  const locality = useRuntimeLocality();
   // The separator only earns its place when there is a toggle to separate. A
   // command that declared no ports keeps exactly the header it has today.
-  const endpointsPresent = commandEndpointsPresentation(command.ports, locality) !== null;
+  const endpointsPresent = commandEndpointsPresentation(command.ports) !== null;
   const { canRun, canStop, canRestart } = commandAffordances(command.status, command.presentation);
   const notice = commandDetailNotice({
     status: command.status,
@@ -374,7 +372,11 @@ function CommandDetail({
               it by a rule. Restart and Stop act on the process; this reveals
               information, and an undifferentiated row of grey squares would make
               the first thing a user tries with it an action on their server. */}
-          <CommandEndpoints commandName={command.name} ports={command.ports} locality={locality} />
+          <CommandEndpoints
+            worktreeId={worktreeId}
+            commandName={command.name}
+            ports={command.ports}
+          />
           {endpointsPresent && <span className="h-4 w-px flex-none bg-line/26" />}
           {onRefreshCatalog && (
             <button

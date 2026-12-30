@@ -27,8 +27,14 @@ import {
   type BrowserViewportState,
   type NavigateBrowserInput,
   type NavigateBrowserOutput,
+  type CloseEphemeralBrowserOutput,
+  type CreateEphemeralBrowserInput,
+  type CreateEphemeralBrowserOutput,
+  type OpenBrowserForUrlInput,
+  type OpenBrowserForUrlOutput,
   type OpenBrowserInput,
   type OpenBrowserOutput,
+  type PromoteBrowserInput,
   type ReloadBrowserInput,
   type ReloadBrowserOutput,
   type RestartBrowserOutput,
@@ -572,6 +578,27 @@ export interface RuntimeApiShape {
   readonly openBrowser: (
     input: OpenBrowserInput,
   ) => Effect.Effect<OpenBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.open>>;
+  readonly openBrowserForUrl: (
+    input: OpenBrowserForUrlInput,
+  ) => Effect.Effect<
+    OpenBrowserForUrlOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.openForUrl>
+  >;
+  readonly promoteBrowserArtifact: (
+    input: PromoteBrowserInput,
+  ) => Effect.Effect<OpenBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.promote>>;
+  readonly createEphemeralBrowser: (
+    input: CreateEphemeralBrowserInput,
+  ) => Effect.Effect<
+    CreateEphemeralBrowserOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.createEphemeral>
+  >;
+  readonly closeEphemeralBrowser: (
+    targetId: BrowserTargetId,
+  ) => Effect.Effect<
+    CloseEphemeralBrowserOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.closeEphemeral>
+  >;
   readonly navigateBrowser: (
     targetId: BrowserTargetId,
     input: NavigateBrowserInput,
@@ -991,6 +1018,10 @@ export function makeRuntimeApi(
       request(apiEndpoints.editor.diagnostics, { editorContextId }, { ptyProcessId }),
     retryToolProvisioning: (toolId) => request(apiEndpoints.tools.retry, { toolId }),
     openBrowser: (input) => request(apiEndpoints.browser.open, input),
+    openBrowserForUrl: (input) => request(apiEndpoints.browser.openForUrl, input),
+    promoteBrowserArtifact: (input) => request(apiEndpoints.browser.promote, input),
+    createEphemeralBrowser: (input) => request(apiEndpoints.browser.createEphemeral, input),
+    closeEphemeralBrowser: (targetId) => request(apiEndpoints.browser.closeEphemeral, { targetId }),
     navigateBrowser: (targetId, input) =>
       request(apiEndpoints.browser.navigate, { targetId }, input),
     goBackBrowser: (targetId) => request(apiEndpoints.browser.goBack, { targetId }),

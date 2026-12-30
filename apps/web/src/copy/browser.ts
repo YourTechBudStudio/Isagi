@@ -126,7 +126,7 @@ export const browserCopy = {
     },
     chromiumCrashed: {
       title: 'Chromium stopped unexpectedly.',
-      body: 'Restart this pane to reopen it at its last address.',
+      body: 'Restart to open the page again.',
     },
     launchFailed: {
       title: "Couldn't start Chromium.",

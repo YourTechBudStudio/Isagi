@@ -4,6 +4,7 @@ import { describe, test } from 'node:test';
 import {
   buildMarkdownLinkMenuItems,
   findMarkdownLinkTarget,
+  linkSurfaceTarget,
   type LinkLookupElement,
 } from './markdown-link-menu.js';
 
@@ -85,23 +86,28 @@ describe('buildMarkdownLinkMenuItems', () => {
     const copied: string[] = [];
     const items = buildMarkdownLinkMenuItems(
       { kind: 'web', href: 'https://example.com/docs', text: 'Docs' },
-      { onOpen: (href) => opened.push(href), onCopy: (text) => copied.push(text) },
+      {
+        onOpen: (href) => opened.push(href),
+        onOpenInNewSurface: () => opened.push('new surface'),
+        onCopy: (text) => copied.push(text),
+      },
     );
     assert.deepEqual(
       items.map((item) => item.label),
-      ['Open link', 'Copy link address', 'Copy link text'],
+      ['Open link', 'Open in new surface', 'Copy link address', 'Copy link text'],
     );
     items[0]?.onSelect();
     items[1]?.onSelect();
     items[2]?.onSelect();
-    assert.deepEqual(opened, ['https://example.com/docs']);
+    items[3]?.onSelect();
+    assert.deepEqual(opened, ['https://example.com/docs', 'new surface']);
     assert.deepEqual(copied, ['https://example.com/docs', 'Docs']);
   });
 
   test('omits redundant copy link text when a bare URL is its own label', () => {
     const items = buildMarkdownLinkMenuItems(
       { kind: 'web', href: 'https://example.com', text: 'https://example.com' },
-      { onOpen: () => undefined, onCopy: () => undefined },
+      { onOpen: () => undefined, onOpenInNewSurface: null, onCopy: () => undefined },
     );
     assert.deepEqual(
       items.map((item) => item.label),
@@ -112,7 +118,7 @@ describe('buildMarkdownLinkMenuItems', () => {
   test('omits open link for fragment-only hrefs', () => {
     const items = buildMarkdownLinkMenuItems(
       { kind: 'web', href: '#overview', text: 'Overview' },
-      { onOpen: () => undefined, onCopy: () => undefined },
+      { onOpen: () => undefined, onOpenInNewSurface: null, onCopy: () => undefined },
     );
     assert.deepEqual(
       items.map((item) => item.label),
@@ -120,11 +126,22 @@ describe('buildMarkdownLinkMenuItems', () => {
     );
   });
 
+  test('leads a file link with its surface when there is a page to show', () => {
+    const items = buildMarkdownLinkMenuItems(
+      { kind: 'file', path: 'out/report.html', text: 'the report' },
+      { onOpen: () => undefined, onOpenInNewSurface: () => undefined, onCopy: () => undefined },
+    );
+    assert.deepEqual(
+      items.map((item) => item.label),
+      ['Open in new surface', 'Copy path', 'Copy link text'],
+    );
+  });
+
   test('offers copy path and copy link text for local file links', () => {
     const copied: string[] = [];
     const items = buildMarkdownLinkMenuItems(
       { kind: 'file', path: '/tmp/math.js', text: 'math.js' },
-      { onOpen: () => undefined, onCopy: (text) => copied.push(text) },
+      { onOpen: () => undefined, onOpenInNewSurface: null, onCopy: (text) => copied.push(text) },
     );
     assert.deepEqual(
       items.map((item) => item.label),
@@ -138,11 +155,59 @@ describe('buildMarkdownLinkMenuItems', () => {
   test('omits copy link text when a local file link label matches its path', () => {
     const items = buildMarkdownLinkMenuItems(
       { kind: 'file', path: 'src/a.ts', text: 'src/a.ts' },
-      { onOpen: () => undefined, onCopy: () => undefined },
+      { onOpen: () => undefined, onOpenInNewSurface: null, onCopy: () => undefined },
     );
     assert.deepEqual(
       items.map((item) => item.label),
       ['Copy path'],
     );
+  });
+});
+
+describe('linkSurfaceTarget', () => {
+  const artifact = (location: string, format: 'html' | 'markdown', source: 'file' | 'url') =>
+    ({ key: location, source, format, name: location, displayPath: location, location }) as const;
+  const report = artifact('/w/out/report.html', 'html', 'file');
+  const plan = artifact('/w/plan.md', 'markdown', 'file');
+  const site = artifact('https://example.com/a', 'html', 'url');
+  const byReply = new Map([
+    ['r1', { artifacts: [plan], byCandidate: new Map([['plan.md', plan]]) }],
+    [
+      'r2',
+      {
+        artifacts: [report, site],
+        byCandidate: new Map([
+          ['out/report.html', report],
+          ['https://example.com/a#top', site],
+        ]),
+      },
+    ],
+  ]);
+  const web = (href: string) => linkSurfaceTarget({ kind: 'web', href, text: 'x' }, byReply);
+  const file = (path: string) => linkSurfaceTarget({ kind: 'file', path, text: 'x' }, byReply);
+
+  test('a verified link opens its artifact at the place it names', () => {
+    assert.deepEqual(file('out/report.html#results'), {
+      kind: 'artifact',
+      artifact: report,
+      fragment: 'results',
+    });
+    assert.deepEqual(web('https://example.com/a#top'), {
+      kind: 'artifact',
+      artifact: site,
+      fragment: 'top',
+    });
+  });
+
+  test('any other web address opens as it is, and other files open nowhere', () => {
+    assert.deepEqual(web('https://example.com/b#x'), {
+      kind: 'url',
+      url: 'https://example.com/b#x',
+    });
+    assert.equal(web('mailto:a@example.com'), null);
+    assert.equal(web('#overview'), null);
+    assert.equal(file('plan.md'), null);
+    assert.equal(file('src/a.ts'), null);
+    assert.equal(file('missing.html'), null);
   });
 });

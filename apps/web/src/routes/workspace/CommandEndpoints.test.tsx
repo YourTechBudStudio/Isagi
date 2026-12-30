@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { CommandPort, CommandSummary } from '@isagi/shared/contracts';
 
-import type { RuntimeLocality } from '../../lib/runtime/locality.js';
+import { AppStateProvider } from '../../lib/state/AppStateProvider.js';
+import { makeAppRegistry } from '../../lib/state/registry.js';
 import { CommandEndpoints } from './CommandEndpoints.js';
 
 function port(
@@ -34,9 +35,11 @@ const API = port(
 );
 const INSPECTOR = port(9229);
 
-function render(ports: CommandSummary['ports'], locality: RuntimeLocality) {
+function render(ports: CommandSummary['ports']) {
   return renderToStaticMarkup(
-    <CommandEndpoints commandName="api" ports={ports} locality={locality} />,
+    <AppStateProvider registry={makeAppRegistry()}>
+      <CommandEndpoints worktreeId={12} commandName="api" ports={ports} />
+    </AppStateProvider>,
   );
 }
 
@@ -51,12 +54,11 @@ describe('CommandEndpoints', () => {
   it('renders nothing at all when the command declared no ports', () => {
     // `[]` is authoritative, not degraded. There is nothing to say, so the
     // header keeps exactly the shape every other command has.
-    assert.equal(render([], 'local'), '');
-    assert.equal(render([], 'non_local'), '');
+    assert.equal(render([]), '');
   });
 
-  it('counts URLs quietly when they can actually be offered', () => {
-    const markup = render([API, INSPECTOR], 'local');
+  it('counts URLs quietly', () => {
+    const markup = render([API, INSPECTOR]);
 
     assert.match(markup, />2 urls</);
     assert.match(markup, /text-cyan/);
@@ -64,33 +66,22 @@ describe('CommandEndpoints', () => {
     assert.match(markup, /aria-expanded="false"/);
   });
 
-  it('goes amber and stops counting URLs it is withholding', () => {
-    const markup = render([API, INSPECTOR], 'non_local');
-
-    // The strip renders no URL badges when the runtime is not local, so this
-    // popover is the only channel left — a quiet closed toggle would hide the
-    // one thing that needed to be seen.
-    assert.match(markup, />2 ports · no urls</);
-    assert.match(markup, /text-amber/);
-  });
-
-  it('stays quiet for an all-pathless set, which withholds nothing', () => {
-    const markup = render([INSPECTOR], 'non_local');
+  it('counts ports for an all-pathless set', () => {
+    const markup = render([INSPECTOR]);
 
     assert.match(markup, />1 port</);
-    assert.doesNotMatch(markup, /no urls/);
     assert.doesNotMatch(markup, /text-amber/);
   });
 
   it('voices degraded metadata rather than looking like a command with no ports', () => {
-    const markup = render(null, 'local');
+    const markup = render(null);
 
     assert.match(markup, />ports unknown</);
     assert.match(markup, /text-amber/);
   });
 
   it('keeps the panel closed and its content out of the tree until asked', () => {
-    const markup = render([API], 'local');
+    const markup = render([API]);
 
     // Closed by default, every time: no open-state memory, and no URL text in
     // the header before the user asks for it.
@@ -99,8 +90,7 @@ describe('CommandEndpoints', () => {
   });
 
   it('carries a live region that is not inside the popover', () => {
-    // A confirmed copy dismisses the popover, so a region living inside it would
-    // be announcing against its own teardown.
-    assert.match(render([API], 'local'), /aria-live="polite"/);
+    // A live region that goes away with its trigger announces nothing.
+    assert.match(render([API]), /aria-live="polite"/);
   });
 });

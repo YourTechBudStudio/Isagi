@@ -20,6 +20,7 @@ export { BrowserDownloadsStore } from './session/downloads-gc.js';
 export { BrowserRepository, type InsertBrowserSessionInput } from './session/repository.js';
 export { browserSessionRow, deriveBrowserSessionFacts } from './session/row-mapper.js';
 export { BrowserService } from './session/service.js';
+export { artifactBrowserUrl } from './session/urls.js';
 export {
   DEFAULT_BROWSER_VIEWPORT,
   durableTargetId,

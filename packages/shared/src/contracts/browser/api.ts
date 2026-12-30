@@ -2,6 +2,7 @@ import { Schema } from 'effect';
 
 import { browserApiErrorSchema } from '../api/errors.js';
 import type { ApiContentEndpoint, ApiEndpoint } from '../api/types.js';
+import { artifactDescriptorSchema } from '../gui/types.js';
 import { positiveInteger } from '../scalars.js';
 import { splitPaneDirectionSchema } from '../surfaces/types.js';
 import {
@@ -11,12 +12,17 @@ import {
   browserNavigationResultSchema,
   browserStreamClientMessageSchema,
   browserStreamServerControlMessageSchema,
+  browserTargetIdSchema,
   browserTargetRouteParamsSchema,
   browserUploadOutputSchema,
   browserUploadQuerySchema,
   browserViewportStateSchema,
+  closeEphemeralBrowserOutputSchema,
+  createEphemeralBrowserOutputSchema,
   navigateBrowserInputSchema,
   navigateBrowserOutputSchema,
+  openBrowserForUrlInputSchema,
+  openBrowserForUrlOutputSchema,
   openBrowserOutputSchema,
   reloadBrowserInputSchema,
   reloadBrowserOutputSchema,
@@ -75,8 +81,35 @@ export const openBrowserInputSchema = Schema.Struct({
   initialUrl: Schema.NullOr(Schema.String),
 });
 
+export const BROWSER_FRAGMENT_MAX_LENGTH = 2_048;
+
+/** The `#fragment` a link named. An artifact's descriptor never carries one. */
+const browserFragmentSchema = Schema.optional(
+  Schema.String.check(Schema.isMaxLength(BROWSER_FRAGMENT_MAX_LENGTH)),
+);
+
+/** A live page for the chat sidebar. It closes by itself when nobody has been watching it for 10 seconds. */
+export const createEphemeralBrowserInputSchema = Schema.Struct({
+  worktreeId: positiveInteger,
+  artifact: artifactDescriptorSchema,
+  fragment: browserFragmentSchema,
+});
+
+/**
+ * Puts an artifact in its own surface. `ephemeralTargetId` names the sidebar's live page, which moves without
+ * reloading and keeps its current address, so `fragment` applies only when there is no live page to move.
+ */
+export const promoteBrowserInputSchema = Schema.Struct({
+  worktreeId: positiveInteger,
+  ephemeralTargetId: Schema.NullOr(browserTargetIdSchema),
+  artifact: artifactDescriptorSchema,
+  fragment: browserFragmentSchema,
+});
+
 export type BrowserOpenPlacement = typeof browserOpenPlacementSchema.Type;
 export type OpenBrowserInput = typeof openBrowserInputSchema.Type;
+export type CreateEphemeralBrowserInput = typeof createEphemeralBrowserInputSchema.Type;
+export type PromoteBrowserInput = typeof promoteBrowserInputSchema.Type;
 
 export const browserEndpoints = {
   open: {
@@ -85,6 +118,38 @@ export const browserEndpoints = {
     path: '/browser/open',
     body: openBrowserInputSchema,
     output: openBrowserOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  openForUrl: {
+    id: 'browser.openForUrl',
+    method: 'POST',
+    path: '/browser/open-for-url',
+    body: openBrowserForUrlInputSchema,
+    output: openBrowserForUrlOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  promote: {
+    id: 'browser.promote',
+    method: 'POST',
+    path: '/browser/promote',
+    body: promoteBrowserInputSchema,
+    output: openBrowserOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  createEphemeral: {
+    id: 'browser.createEphemeral',
+    method: 'POST',
+    path: '/browser/ephemeral',
+    body: createEphemeralBrowserInputSchema,
+    output: createEphemeralBrowserOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  closeEphemeral: {
+    id: 'browser.closeEphemeral',
+    method: 'DELETE',
+    path: '/browser/ephemeral/:targetId',
+    params: browserTargetRouteParamsSchema,
+    output: closeEphemeralBrowserOutputSchema,
     errors: browserApiErrorSchema,
   },
   navigate: {
@@ -143,6 +208,27 @@ export const browserEndpoints = {
     typeof openBrowserInputSchema,
     typeof openBrowserOutputSchema,
     typeof browserApiErrorSchema
+  >;
+  readonly openForUrl: ApiEndpoint<
+    typeof openBrowserForUrlInputSchema,
+    typeof openBrowserForUrlOutputSchema,
+    typeof browserApiErrorSchema
+  >;
+  readonly promote: ApiEndpoint<
+    typeof promoteBrowserInputSchema,
+    typeof openBrowserOutputSchema,
+    typeof browserApiErrorSchema
+  >;
+  readonly createEphemeral: ApiEndpoint<
+    typeof createEphemeralBrowserInputSchema,
+    typeof createEphemeralBrowserOutputSchema,
+    typeof browserApiErrorSchema
+  >;
+  readonly closeEphemeral: ApiEndpoint<
+    undefined,
+    typeof closeEphemeralBrowserOutputSchema,
+    typeof browserApiErrorSchema,
+    typeof browserTargetRouteParamsSchema
   >;
   readonly navigate: ApiEndpoint<
     typeof navigateBrowserInputSchema,

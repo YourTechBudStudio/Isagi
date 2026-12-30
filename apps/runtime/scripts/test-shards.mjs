@@ -87,4 +87,5 @@ const results = await Promise.all(
 );
 const failed = results.filter((passed) => !passed).length;
 if (failed > 0) process.stderr.write(`test-shards: ${failed} of ${shardCount} shards failed\n`);
-process.exit(failed > 0 ? 1 : 0);
+// Not `process.exit`: it drops whatever a pipe has not taken yet, which cuts a failing shard's report short.
+process.exitCode = failed > 0 ? 1 : 0;

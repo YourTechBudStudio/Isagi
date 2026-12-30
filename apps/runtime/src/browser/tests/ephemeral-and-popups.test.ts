@@ -3,10 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { Duration, Effect, Fiber, Layer, Stream } from 'effect';
 import { TestClock } from 'effect/testing';
+
+import type { ArtifactDescriptorWire } from '@isagi/shared/contracts';
 
 import { PopupSurfacesLayer } from '../../app/popup-surfaces.js';
 import { CliAccess, CliEntry } from '../../cli-access/index.js';
@@ -18,6 +21,7 @@ import { AgentSessionService, SurfaceService } from '../../environment/index.js'
 import { SessionLifecycle } from '../../environment/sessions/lifecycle.js';
 import { SurfaceRepository } from '../../environment/surfaces/repository.js';
 import { TerminalSessionService } from '../../environment/terminal-sessions/service.js';
+import { AgentObservations } from '../../harnesses/index.js';
 import { InternalEvents } from '../../platform/events/index.js';
 import { EntityLock } from '../../platform/locks/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
@@ -47,6 +51,16 @@ interface FakeTarget {
   closed: boolean;
   dialogReplies: Array<{ dialogId: string; accept: boolean; promptText: string | null }>;
 }
+
+/**
+ * Waits, then lets the event loop turn over. On a busy machine the timer alone can fire before the fibers it was meant
+ * to wait for have run.
+ */
+const settle = (millis: number) =>
+  Effect.promise(async () => {
+    await delay(millis);
+    for (let turn = 0; turn < 50; turn++) await setImmediate();
+  });
 
 function makePopupFakeDriver() {
   let seq = 0;
@@ -206,6 +220,67 @@ function makeTestBrowserLayer(dataRoot: string, driver: BrowserTargetDriverShape
     Layer.provide(events),
   );
   return Layer.mergeAll(database, projects, events, repo, service);
+}
+
+/** `BrowserService` under the real `SurfaceService`, over one fake driver. */
+function makeTestSurfacesLayer(dataRoot: string, driver: BrowserTargetDriverShape) {
+  const dataDir = Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot));
+  const database = RuntimeDatabase.layer.pipe(Layer.provide(dataDir));
+  const projects = ProjectRepository.layer.pipe(Layer.provide(database));
+  const events = InternalEvents.layer;
+  const browserRepo = BrowserRepository.layer.pipe(Layer.provide(database));
+  const browserService = BrowserService.layerNoDeps.pipe(
+    Layer.provide(browserRepo),
+    Layer.provide(Layer.succeed(BrowserTargetDriver, driver)),
+    Layer.provide(stubBrowserDownloadsStoreLayer),
+    Layer.provide(events),
+  );
+  const surfaceRepo = SurfaceRepository.layerNoDeps.pipe(
+    Layer.provide(database),
+    Layer.provide(
+      Layer.succeed(
+        // Unused by browser popup placement tests.
+        AgentObservations,
+        { view: Effect.succeed({ bySessionId: new Map() }) } as never,
+      ),
+    ),
+  );
+  const surfaceService = SurfaceService.layerNoDeps.pipe(
+    Layer.provide(EnvironmentDeletionParticipant.none),
+    Layer.provide(surfaceRepo),
+    Layer.provide(browserService),
+    Layer.provide(events),
+    Layer.provide(EntityLock.layer),
+    Layer.provide(
+      Layer.succeed(AgentSessionService, { releaseControllers: () => Effect.void } as never),
+    ),
+    Layer.provide(Layer.succeed(TerminalSessionService, {} as never)),
+    Layer.provide(
+      Layer.succeed(EditorContextService, {
+        readinessFor: () => Effect.succeed(new Map()),
+      } as never),
+    ),
+    Layer.provide(Layer.succeed(ControllerRegistry, {} as never)),
+    Layer.provide(Layer.succeed(FluidcastSessions, {} as never)),
+    Layer.provide(Layer.succeed(PtyService, { terminateMany: () => Effect.void } as never)),
+    Layer.provide(Layer.succeed(SessionLifecycle, {} as never)),
+    Layer.provide(Layer.succeed(CliAccess, {} as never)),
+    Layer.provide(RuntimeConfig.layer.pipe(Layer.provide(dataDir))),
+  );
+  const base = Layer.mergeAll(
+    database,
+    projects,
+    events,
+    browserRepo,
+    browserService,
+    surfaceRepo,
+    surfaceService,
+    RuntimeConfig.layer,
+  ).pipe(
+    Layer.provideMerge(dataDir),
+    Layer.provideMerge(Layer.succeed(CliEntry, { path: '/tmp/isagi-test-cli.js' })),
+  );
+  return Layer.provideMerge(PopupSurfacesLayer, base);
 }
 
 function seedWorktree(dataRoot: string) {
@@ -382,7 +457,7 @@ test('sidebar preview popups load in place for http/https and block file: from w
           openerId: 'cdp-1',
           initialUrl: 'http://127.0.0.1:41234/next',
         });
-        yield* Effect.sleep(Duration.millis(20));
+        yield* settle(20);
         assert.equal(p1.wasDiscarded(), true);
         assert.ok(webOpener.navigatedUrls.includes('http://127.0.0.1:41234/next'));
 
@@ -398,7 +473,7 @@ test('sidebar preview popups load in place for http/https and block file: from w
           openerId: 'cdp-1',
           initialUrl: localUrl,
         });
-        yield* Effect.sleep(Duration.millis(20));
+        yield* settle(20);
         assert.equal(pFileBlocked.wasDiscarded(), true);
         assert.equal(webOpener.navigatedUrls.includes(localUrl), false);
 
@@ -409,7 +484,7 @@ test('sidebar preview popups load in place for http/https and block file: from w
           origin: 'sidebar_preview',
         });
         const fileOpener = fake.targets.get('cdp-2')!;
-        yield* Effect.sleep(Duration.millis(20));
+        yield* settle(20);
         const siblingUrl = pathToFileURL(join(dataRoot, 'sibling.html')).href;
         fileOpener.callbacks.onEvent({
           kind: 'window_open',
@@ -422,7 +497,7 @@ test('sidebar preview popups load in place for http/https and block file: from w
           openerId: 'cdp-2',
           initialUrl: siblingUrl,
         });
-        yield* Effect.sleep(Duration.millis(20));
+        yield* settle(20);
         assert.equal(pFileAllowed.wasDiscarded(), true);
         assert.ok(fileOpener.navigatedUrls.includes(siblingUrl));
       }).pipe(Effect.scoped, Effect.provide(makeTestBrowserLayer(dataRoot, fake.driver))),
@@ -436,61 +511,7 @@ test('only the clicking viewer receives popupOpened, and a deleted worktree leav
   const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-popup-viewer-'));
   const fake = makePopupFakeDriver();
   try {
-    const dataDir = Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot));
-    const database = RuntimeDatabase.layer.pipe(Layer.provide(dataDir));
-    const projects = ProjectRepository.layer.pipe(Layer.provide(database));
-    const events = InternalEvents.layer;
-    const browserRepo = BrowserRepository.layer.pipe(Layer.provide(database));
-    const browserService = BrowserService.layerNoDeps.pipe(
-      Layer.provide(browserRepo),
-      Layer.provide(Layer.succeed(BrowserTargetDriver, fake.driver)),
-      Layer.provide(stubBrowserDownloadsStoreLayer),
-      Layer.provide(events),
-    );
-    const surfaceRepo = SurfaceRepository.layerNoDeps.pipe(
-      Layer.provide(database),
-      Layer.provide(
-        Layer.succeed(
-          // Unused by browser popup placement tests.
-          (await import('../../harnesses/index.js')).AgentObservations,
-          { view: Effect.succeed({ bySessionId: new Map() }) } as never,
-        ),
-      ),
-    );
-    const surfaceService = SurfaceService.layerNoDeps.pipe(
-      Layer.provide(EnvironmentDeletionParticipant.none),
-      Layer.provide(surfaceRepo),
-      Layer.provide(browserService),
-      Layer.provide(events),
-      Layer.provide(EntityLock.layer),
-      Layer.provide(Layer.succeed(AgentSessionService, {} as never)),
-      Layer.provide(Layer.succeed(TerminalSessionService, {} as never)),
-      Layer.provide(
-        Layer.succeed(EditorContextService, {
-          readinessFor: () => Effect.succeed(new Map()),
-        } as never),
-      ),
-      Layer.provide(Layer.succeed(ControllerRegistry, {} as never)),
-      Layer.provide(Layer.succeed(FluidcastSessions, {} as never)),
-      Layer.provide(Layer.succeed(PtyService, {} as never)),
-      Layer.provide(Layer.succeed(SessionLifecycle, {} as never)),
-      Layer.provide(Layer.succeed(CliAccess, {} as never)),
-      Layer.provide(RuntimeConfig.layer.pipe(Layer.provide(dataDir))),
-    );
-    const base = Layer.mergeAll(
-      database,
-      projects,
-      events,
-      browserRepo,
-      browserService,
-      surfaceRepo,
-      surfaceService,
-      RuntimeConfig.layer,
-    ).pipe(
-      Layer.provideMerge(dataDir),
-      Layer.provideMerge(Layer.succeed(CliEntry, { path: '/tmp/isagi-test-cli.js' })),
-    );
-    const fullLayer = Layer.provideMerge(PopupSurfacesLayer, base);
+    const fullLayer = makeTestSurfacesLayer(dataRoot, fake.driver);
 
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -544,7 +565,7 @@ test('only the clicking viewer receives popupOpened, and a deleted worktree leav
           openerId: 'cdp-1',
           initialUrl: 'http://127.0.0.1:41234/popup',
         });
-        yield* Effect.sleep(Duration.millis(30));
+        yield* settle(30);
         assert.equal(p.wasReleased(), true);
 
         const popupTarget = fake.targets.get('cdp-popup-1')!;
@@ -555,7 +576,7 @@ test('only the clicking viewer receives popupOpened, and a deleted worktree leav
           url: 'http://127.0.0.1:41234/popup',
           navigationSeq: 0,
         });
-        yield* Effect.sleep(Duration.millis(50));
+        yield* settle(50);
 
         // Only viewer-2 (the clicking viewer) receives `popupOpened`!
         assert.equal(v1Popups.length, 0);
@@ -622,7 +643,7 @@ test('late viewers receive open dialogs, reconnect replays open dialogs, and cra
           defaultPrompt: '',
         };
         live.callbacks.onEvent({ kind: 'dialog', dialog });
-        yield* Effect.sleep(Duration.millis(20));
+        yield* settle(20);
 
         // Dialog must NOT be auto-dismissed.
         assert.equal(live.dialogReplies.length, 0);
@@ -652,7 +673,7 @@ test('late viewers receive open dialogs, reconnect replays open dialogs, and cra
           receivedBytes: 128,
           totalBytes: 128,
         });
-        yield* Effect.sleep(Duration.millis(20));
+        yield* settle(20);
 
         yield* v2.detach;
         const v3Dialogs: OpenDialogState[] = [];
@@ -671,7 +692,7 @@ test('late viewers receive open dialogs, reconnect replays open dialogs, and cra
         // Crash clears the open dialog so a restarted target never replays stale prompts,
         // while completed downloads remain available after restart.
         fake.triggerCrash();
-        yield* Effect.sleep(Duration.millis(20));
+        yield* settle(20);
         assert.deepEqual(v3ClosedDialogs, ['dlg-1']);
 
         yield* browsers.restartTarget(targetId);
@@ -836,7 +857,7 @@ test('frame_requested_navigation requires recent trusted viewer input and matche
           openerId: null,
           initialUrl: 'http://127.0.0.1:41234/scripted-mod',
         });
-        yield* Effect.sleep(Duration.millis(80));
+        yield* settle(80);
         assert.equal(scriptedPopup.wasDiscarded(), true);
 
         // 2. Real modified click followed by frame_requested_navigation with MISMATCHED URL -> discarded!
@@ -861,7 +882,7 @@ test('frame_requested_navigation requires recent trusted viewer input and matche
           openerId: null,
           initialUrl: 'http://127.0.0.1:41234/other-page',
         });
-        yield* Effect.sleep(Duration.millis(80));
+        yield* settle(80);
         assert.equal(mismatchedPopup.wasDiscarded(), true);
 
         // 3. Matching URL with recent trusted modified click -> adopted!
@@ -870,7 +891,7 @@ test('frame_requested_navigation requires recent trusted viewer input and matche
           openerId: null,
           initialUrl: 'http://127.0.0.1:41234/expected',
         });
-        yield* Effect.sleep(Duration.millis(40));
+        yield* settle(40);
         assert.equal(matchedPopup.wasReleased(), true);
 
         yield* att1.detach;
@@ -907,7 +928,9 @@ async function makeTestSurfacePopupLayer(dataRoot: string, driver: BrowserTarget
     Layer.provide(browserService),
     Layer.provide(events),
     Layer.provide(EntityLock.layer),
-    Layer.provide(Layer.succeed(AgentSessionService, {} as never)),
+    Layer.provide(
+      Layer.succeed(AgentSessionService, { releaseControllers: () => Effect.void } as never),
+    ),
     Layer.provide(Layer.succeed(TerminalSessionService, {} as never)),
     Layer.provide(
       Layer.succeed(EditorContextService, {
@@ -1143,5 +1166,255 @@ test('adoption setup failure keeps the pane failed and restartable in both destr
     } finally {
       rmSync(dataRoot, { recursive: true, force: true });
     }
+  }
+});
+
+const htmlArtifact = (path: string): ArtifactDescriptorWire => ({
+  key: path,
+  source: 'file',
+  format: 'html',
+  name: 'report.html',
+  displayPath: 'report.html',
+  location: path,
+});
+
+test('promoting a sidebar page moves it and saves where it is now, not where it was opened', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-promote-live-'));
+  const report = join(dataRoot, 'report.html');
+  writeFileSync(report, '<p>report</p>');
+  const fake = makePopupFakeDriver();
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const { wt } = yield* seedWorktree(dataRoot);
+        const surfaces = yield* SurfaceService;
+        const browsers = yield* BrowserService;
+        const repo = yield* BrowserRepository;
+        const artifact = htmlArtifact(report);
+        const fileUrl = pathToFileURL(report).href;
+
+        const preview = yield* browsers.createArtifactPreview({
+          worktreeId: wt.id,
+          artifact,
+          fragment: 'totals',
+        });
+        assert.equal(preview.url, `${fileUrl}#totals`);
+        yield* settle(20);
+        const target = fake.targets.get('cdp-1')!;
+        assert.deepEqual(target.navigatedUrls, [`${fileUrl}#totals`]);
+
+        target.callbacks.onEvent({
+          kind: 'committed',
+          url: 'https://example.com/next',
+          navigationSeq: 0,
+        });
+        target.callbacks.onEvent({ kind: 'title', title: 'Next', navigationSeq: 0 });
+        yield* settle(20);
+
+        // The page is still on screen, so it moves even though its file is gone.
+        rmSync(report);
+        const promoted = yield* surfaces.promoteBrowserArtifact({
+          worktreeId: wt.id,
+          ephemeralTargetId: preview.targetId,
+          artifact,
+          fragment: 'ignored',
+        });
+        assert.equal(target.closed, false);
+        assert.equal(target.navigatedUrls.length, 1);
+        const row = (yield* repo.findById(promoted.browserSessionId))!;
+        assert.equal(row.lastUrl, 'https://example.com/next');
+        assert.equal(row.title, 'Next');
+        assert.equal(row.originArtifactKey, artifact.key);
+        assert.equal((yield* browsers.closeEphemeral(preview.targetId)).closed, false);
+        assert.equal(target.closed, false);
+
+        // Without a live page the file has to exist, and nothing is written when it does not.
+        const missing = yield* Effect.flip(
+          surfaces.promoteBrowserArtifact({
+            worktreeId: wt.id,
+            ephemeralTargetId: null,
+            artifact,
+          }),
+        );
+        assert.ok(missing instanceof BrowserRejected);
+        assert.equal(missing.reason, 'file_not_found');
+        assert.equal((yield* surfaces.listWorkspaceSurfaceMetadata).length, 1);
+      }).pipe(Effect.scoped, Effect.provide(makeTestSurfacesLayer(dataRoot, fake.driver))),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('a rebind saves what the page did after its row was written, but never an unsavable address', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-rebind-address-'));
+  const fake = makePopupFakeDriver();
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const { wt } = yield* seedWorktree(dataRoot);
+        const db = yield* RuntimeDatabase;
+        const browsers = yield* BrowserService;
+        const repo = yield* BrowserRepository;
+        for (const [now, saved] of [
+          ['http://127.0.0.1:41234/later', 'http://127.0.0.1:41234/later'],
+          ['blob:http://127.0.0.1:41234/x', 'http://127.0.0.1:41234/a'],
+        ] as const) {
+          const created = yield* browsers.createEphemeral({
+            worktreeId: wt.id,
+            url: 'http://127.0.0.1:41234/a',
+            origin: 'pending_popup',
+          });
+          yield* settle(20);
+          const row = yield* db.transaction('insert_row', (tx) =>
+            browsers.insertInTransaction(tx, { worktreeId: wt.id, lastUrl: created.url }),
+          );
+          [...fake.targets.values()]
+            .at(-1)!
+            .callbacks.onEvent({ kind: 'committed', url: now, navigationSeq: 0 });
+          yield* settle(20);
+          yield* browsers.rebindEphemeralToDurable(created.targetId, row);
+          assert.equal((yield* repo.findById(row.id))!.lastUrl, saved);
+        }
+      }).pipe(Effect.scoped, Effect.provide(makeTestBrowserLayer(dataRoot, fake.driver))),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('promotion keeps the surface when its page closed first, and refuses pages that are not its own', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-promote-refuse-'));
+  const report = join(dataRoot, 'report.html');
+  writeFileSync(report, '<p>report</p>');
+  const fake = makePopupFakeDriver();
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const { wt } = yield* seedWorktree(dataRoot);
+        const surfaces = yield* SurfaceService;
+        const browsers = yield* BrowserService;
+        const repo = yield* BrowserRepository;
+        const artifact = htmlArtifact(report);
+
+        const popup = yield* browsers.createEphemeral({
+          worktreeId: wt.id,
+          url: 'http://127.0.0.1:41234/popup',
+          origin: 'pending_popup',
+        });
+        const elsewhere = yield* browsers.createArtifactPreview({ worktreeId: 999, artifact });
+        for (const targetId of [popup.targetId, elsewhere.targetId, durableTargetId(1)]) {
+          const refused = yield* Effect.flip(
+            surfaces.promoteBrowserArtifact({
+              worktreeId: wt.id,
+              ephemeralTargetId: targetId,
+              artifact,
+            }),
+          );
+          assert.ok(refused instanceof BrowserRejected);
+          assert.equal(refused.reason, 'target_not_found');
+        }
+        assert.equal((yield* surfaces.listWorkspaceSurfaceMetadata).length, 0);
+
+        const closed = yield* browsers.createArtifactPreview({ worktreeId: wt.id, artifact });
+        yield* browsers.closeEphemeral(closed.targetId);
+        const promoted = yield* surfaces.promoteBrowserArtifact({
+          worktreeId: wt.id,
+          ephemeralTargetId: closed.targetId,
+          artifact,
+          fragment: 'totals',
+        });
+        const row = (yield* repo.findById(promoted.browserSessionId))!;
+        assert.equal(row.lastUrl, `${pathToFileURL(report).href}#totals`);
+        assert.equal(row.title, 'report.html');
+
+        // Racing them never strands a window: either it moved, or it closed and the surface stayed.
+        for (let round = 0; round < 10; round += 1) {
+          const live = yield* browsers.createArtifactPreview({ worktreeId: wt.id, artifact });
+          const target = [...fake.targets.values()].at(-1)!;
+          const [outcome, close] = yield* Effect.all(
+            [
+              surfaces.promoteBrowserArtifact({
+                worktreeId: wt.id,
+                ephemeralTargetId: live.targetId,
+                artifact,
+              }),
+              browsers.closeEphemeral(live.targetId),
+            ],
+            { concurrency: 'unbounded' },
+          );
+          assert.equal(target.closed, close.closed);
+          assert.ok(yield* repo.findById(outcome.browserSessionId));
+        }
+      }).pipe(Effect.scoped, Effect.provide(makeTestSurfacesLayer(dataRoot, fake.driver))),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('opening a URL reuses panes by where their page is now, once per app, and survives deletions', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-open-for-url-'));
+  const fake = makePopupFakeDriver();
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const { wt } = yield* seedWorktree(dataRoot);
+        const surfaces = yield* SurfaceService;
+        const browsers = yield* BrowserService;
+        const repo = yield* BrowserRepository;
+        const open = (url: string, preferredPaneId: number | null = null) =>
+          surfaces.openBrowserForUrl({ worktreeId: wt.id, url, preferredPaneId });
+
+        // A double click finds the pane the first click made.
+        const [first, second] = yield* Effect.all(
+          [open('http://localhost:5173/app'), open('http://localhost:5173/app')],
+          { concurrency: 'unbounded' },
+        );
+        assert.equal(first.paneId, second.paneId);
+        assert.deepEqual([first.reused, second.reused].toSorted(), [false, true]);
+
+        // The live address decides, before it reaches the database.
+        yield* browsers.attachViewer(first.targetId, { id: 'v' });
+        yield* settle(20);
+        fake.targets.get('cdp-1')!.callbacks.onEvent({
+          kind: 'committed',
+          url: 'http://localhost:5173/app/home?x=1',
+          navigationSeq: 9,
+        });
+        yield* settle(20);
+        assert.equal(
+          (yield* repo.findById(first.browserSessionId))!.lastUrl,
+          'http://localhost:5173/app',
+        );
+        const navigations = fake.targets.get('cdp-1')!.navigatedUrls.length;
+        assert.equal((yield* open('http://localhost:5173/app/home')).paneId, first.paneId);
+        assert.equal(fake.targets.get('cdp-1')!.navigatedUrls.length, navigations);
+
+        // Same app, another path: the pane goes there.
+        const docs = yield* open('http://localhost:5173/docs');
+        assert.equal(docs.paneId, first.paneId);
+        yield* settle(20);
+        assert.equal(fake.targets.get('cdp-1')!.navigatedUrls.at(-1), 'http://localhost:5173/docs');
+
+        // Another port: the focused blank pane, then a new one.
+        const blank = yield* surfaces.openBrowser({
+          worktreeId: wt.id,
+          placement: { kind: 'new_surface' },
+          initialUrl: null,
+        });
+        assert.equal((yield* open('http://localhost:6006/', blank.paneId)).paneId, blank.paneId);
+        const fresh = yield* open('http://localhost:7007/');
+        assert.equal(fresh.reused, false);
+
+        yield* surfaces.deleteSurface(fresh.surfaceId);
+        assert.equal((yield* open('http://localhost:7007/')).reused, false);
+
+        const refused = yield* Effect.flip(open('file:///etc/hosts'));
+        assert.ok(refused instanceof BrowserRejected);
+      }).pipe(Effect.scoped, Effect.provide(makeTestSurfacesLayer(dataRoot, fake.driver))),
+    );
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
   }
 });

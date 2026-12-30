@@ -12,7 +12,7 @@ import {
 
 import { browserCopy, worktreeActionsCopy } from '../../../copy/index.js';
 import type { FocusedBrowserPane } from '../../browser/focused-pane.js';
-import { openBrowserFromPalette, pendingAddressFocusPaneIdAtom } from '../../browser/queries.js';
+import { openBrowserPane, pendingAddressFocusPaneIdAtom } from '../../browser/queries.js';
 import type { IconType } from '../../icon.js';
 import type { PaletteCommand, PaletteContext } from '../types.js';
 import { emptySurfaceIdFromValues, worktreeIdFromValues } from './worktree-target.js';
@@ -34,7 +34,7 @@ export const startBrowserSessionCommand: PaletteCommand = {
     }
     const emptySurfaceId = emptySurfaceIdFromValues(values, ctx);
     await ctx.app(
-      openBrowserFromPalette({
+      openBrowserPane({
         worktreeId,
         placement:
           emptySurfaceId !== null

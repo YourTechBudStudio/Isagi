@@ -5,6 +5,7 @@ import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/sh
 
 import { PaneActionCluster } from '../../components/PaneActionCluster.js';
 import { chatScreenCopy, composerCopy, swarmWorkingCopy } from '../../copy/index.js';
+import { promotedArtifactPane } from '../../lib/browser/promoted-artifact.js';
 import { replacementBlock } from '../../lib/chat/activity.js';
 import { dismissedChecklistKeyAtom } from '../../lib/chat/checklist-dismiss.js';
 import {
@@ -26,9 +27,10 @@ import {
   useInteractionSwitchPending,
 } from '../../lib/fluidcast/commits.js';
 import { harnessLabel } from '../../lib/harness-labels.js';
-import { useAppRun } from '../../lib/state/registry.js';
-import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
+import { useAppRun, useRegistry } from '../../lib/state/registry.js';
+import { activatePane, usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
+import { cachedWorkspaceData } from '../../lib/workspace/queries.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import { paneToolIconId } from '../../lib/workspace/surface-presentation.js';
 import type { AttentionState } from '../../lib/workspace/types.js';
@@ -69,7 +71,7 @@ import { TranscriptStream, type TranscriptArtifacts } from './TranscriptStream.j
 import { useEffortCycling } from './useEffortCycling.js';
 import { useEmptyStageMotion } from './useEmptyStageMotion.js';
 import { activeArtifactKey, activeSpawnId, useGuiActivity } from './useGuiActivity.js';
-import { useGuiArtifacts } from './useGuiArtifacts.js';
+import { useGuiArtifacts, type OpenArtifact } from './useGuiArtifacts.js';
 import { useGuiRewind } from './useGuiRewind.js';
 import { useGuiSession } from './useGuiSession.js';
 import { useInteractionAnswer } from './useInteractionAnswer.js';
@@ -297,10 +299,24 @@ export function GuiController({
     onDismissPeek: peek.dismiss,
     onInterrupt: session.interrupt,
   });
+  const registry = useRegistry();
+  const { openArtifact } = activity;
+  const showArtifact = useCallback<OpenArtifact>(
+    (artifact, fragment) => {
+      const promoted = promotedArtifactPane(
+        cachedWorkspaceData(registry),
+        surface.worktreeId,
+        artifact.key,
+      );
+      if (promoted === null) openArtifact(artifact, fragment);
+      else activatePane(registry, promoted);
+    },
+    [registry, surface.worktreeId, openArtifact],
+  );
   const artifacts = useGuiArtifacts({
     agentSessionId: agentSession.id,
     transcript,
-    onOpen: activity.openArtifact,
+    onOpen: showArtifact,
   });
   const activeArtifact = activeArtifactKey(activity.activeTarget);
   const transcriptArtifacts = useMemo<TranscriptArtifacts>(
@@ -813,6 +829,7 @@ export function GuiController({
           </div>
           {chatSession !== null && shown === null ? (
             <RightSidebar
+              worktreeId={surface.worktreeId}
               target={activity.activeTarget}
               chat={session.chat}
               session={chatSession}
@@ -830,7 +847,11 @@ export function GuiController({
           ) : null}
         </div>,
       )}
-      <MarkdownLinkMenu ref={linkMenuRef} />
+      <MarkdownLinkMenu
+        ref={linkMenuRef}
+        worktreeId={surface.worktreeId}
+        byReply={artifacts.byReply}
+      />
     </PaneFrame>
   );
 }

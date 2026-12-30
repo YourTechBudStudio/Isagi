@@ -6,9 +6,8 @@ import type { CommandSummary } from '@isagi/shared/contracts';
 
 import { LiveAnnouncement } from '../../components/LiveAnnouncement.js';
 import { workbenchCopy } from '../../copy/index.js';
-import { useSurfaceCopy } from '../../hooks/useSurfaceCopy.js';
+import { useUrlBadges } from '../../hooks/useUrlBadges.js';
 import { uiTransition } from '../../lib/motion.js';
-import type { RuntimeLocality } from '../../lib/runtime/locality.js';
 import {
   commandBadgeId,
   commandEndpointsPresentation,
@@ -20,16 +19,6 @@ import { CommandUrlBadge } from './CommandUrlBadge.js';
 import { ResolvedPortBadge } from './ResolvedPortBadge.js';
 
 /**
- * How long a confirmed copy stays readable before the popover dismisses itself.
- *
- * The popover is a lookup — you came for a URL, you got it, it goes away — but
- * dismissing instantly would leave ADR 0004's in-badge confirmation nowhere to
- * render. A failed copy does not dismiss at all: closing over a failure would
- * recreate exactly the silent-clipboard behavior this replaces.
- */
-const COPY_DISMISS_DELAY_MS = 700;
-
-/**
  * The command drawer's endpoints affordance: a toggle in the detail header and
  * the popover it opens.
  *
@@ -39,72 +28,42 @@ const COPY_DISMISS_DELAY_MS = 700;
  * the user goes to read logs, so the endpoints panel is a genuine fallback and
  * takes no space from the thing they came for.
  *
- * The toggle changes tone rather than hiding when it is carrying something the
- * strip cannot show. When the runtime is non-local, or `ports` is `null`, the
- * strip renders no URL badges at all and this popover is the *only* channel — a
- * quiet closed toggle there would hide the one thing that needed to be seen.
+ * The toggle changes tone rather than hiding when `ports` is `null`: the strip
+ * renders no badges at all then, so this popover is the *only* channel.
+ *
+ * Opening a URL closes the popover and the drawer, because the user asked to go
+ * to the page. Copying one, or failing to open it, closes neither.
  */
 export function CommandEndpoints({
+  worktreeId,
   commandName,
   ports,
-  locality,
 }: {
+  readonly worktreeId: number;
   readonly commandName: string;
   readonly ports: CommandSummary['ports'];
-  readonly locality: RuntimeLocality;
 }) {
   const [open, setOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const containerRef = useRef<HTMLSpanElement>(null);
-  const dismissTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dismissOwed = useRef(false);
   const panelId = useId();
 
-  const presentation = commandEndpointsPresentation(ports, locality);
+  const presentation = commandEndpointsPresentation(ports);
   const signature = commandPortsSignature(ports);
-
-  // A dismissal is owed only to a copy started during *this* opening, and only
-  // until something supersedes it: a manual close, a reopen, a change to the
-  // command's facts, unmount, or a fresh copy attempt. `dismissOwed` and the
-  // timer are retired together, so there is one thing to reason about rather
-  // than two — a pending timer and a claim that outlived the panel it belonged
-  // to. The attempt case has to be handled at the click, not at the settlement:
-  // a second `writeText` can stay pending past the remaining delay, and waiting
-  // for it would let the first copy's timer close the panel out from under it.
-  const cancelDismiss = useCallback(() => {
-    dismissOwed.current = false;
-    if (dismissTimer.current !== null) {
-      clearTimeout(dismissTimer.current);
-      dismissTimer.current = null;
-    }
-  }, []);
 
   // Close, and return focus to the toggle only when focus is still inside the
   // popover. On an outside click focus is going where the user just clicked;
   // dragging it back to the toggle would be taking it from them.
   const close = useCallback(() => {
-    cancelDismiss();
     setOpen(false);
     const container = containerRef.current;
     if (container && document.activeElement && container.contains(document.activeElement)) {
       toggleRef.current?.focus();
     }
-  }, [cancelDismiss]);
+  }, []);
 
-  // One controller for the whole popover, so a slow write on one URL cannot
-  // settle after a newer one and announce or dismiss over it.
-  const { announcement, copyState, startCopy } = useSurfaceCopy({
-    onAttempt: () => {
-      cancelDismiss();
-      dismissOwed.current = true;
-    },
-    onCopied: () => {
-      if (!dismissOwed.current) {
-        return;
-      }
-      dismissTimer.current = setTimeout(close, COPY_DISMISS_DELAY_MS);
-    },
-  });
+  // The drawer closes with it, and the page takes the keyboard, so focus is not returned here.
+  const { badges, announcement } = useUrlBadges(worktreeId, () => setOpen(false));
 
   // One rule for state that moves underneath an open popover: any change to the
   // command's resolved facts, or to which command is selected, dismisses it. A
@@ -112,11 +71,8 @@ export function CommandEndpoints({
   // popover must never outlive its trigger; and a refetch that reports `null`
   // must not silently re-label a panel the reader is mid-way through.
   useEffect(() => {
-    cancelDismiss();
     setOpen(false);
-  }, [signature, commandName, cancelDismiss]);
-
-  useEffect(() => cancelDismiss, [cancelDismiss]);
+  }, [signature, commandName]);
 
   useEffect(() => {
     if (!open) {
@@ -151,7 +107,7 @@ export function CommandEndpoints({
     return null;
   }
 
-  const { summary, ports: resolved, copyable, withheld, tone } = presentation;
+  const { summary, ports: resolved, tone } = presentation;
 
   return (
     <span ref={containerRef} className="relative flex items-center">
@@ -163,7 +119,6 @@ export function CommandEndpoints({
             close();
             return;
           }
-          cancelDismiss();
           setOpen(true);
         }}
         aria-expanded={open}
@@ -221,31 +176,22 @@ export function CommandEndpoints({
                         {entry.urls.map((url) => {
                           // Labels are unique within a port; paths are not, so
                           // two rows can compose the same URL. The identity that
-                          // keys this row is the identity its copy runs under.
+                          // keys this row is the identity its feedback shows under.
                           const badgeId = commandBadgeId(entry.port, url.label);
                           return (
                             <div key={badgeId} className="flex min-w-0 items-baseline gap-2">
                               <span className="w-12 flex-none font-mono text-[10.5px] text-fg-subtle">
                                 {url.label}
                               </span>
-                              {copyable ? (
-                                <CommandUrlBadge
-                                  port={entry.port}
-                                  label={url.label}
-                                  url={url.url}
-                                  presentation="url"
-                                  state={copyState(badgeId)}
-                                  onCopy={() => startCopy(badgeId, url.url)}
-                                />
-                              ) : (
-                                // Not local: the declared path is a host-independent
-                                // fact and stays, but the composed localhost URL
-                                // would name this machine rather than the one running
-                                // the command, so it is neither shown nor copyable.
-                                <span className="min-w-0 font-mono text-[11px] wrap-anywhere text-fg-subtle opacity-75">
-                                  {url.path}
-                                </span>
-                              )}
+                              <CommandUrlBadge
+                                port={entry.port}
+                                label={url.label}
+                                url={url.url}
+                                presentation="url"
+                                state={badges.stateOf(badgeId)}
+                                onOpen={() => badges.open(badgeId, url.url)}
+                                onCopy={() => badges.copy(badgeId, url.url)}
+                              />
                             </div>
                           );
                         })}
@@ -253,20 +199,14 @@ export function CommandEndpoints({
                     )}
                   </div>
                 ))}
-                {withheld && (
-                  <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-subtle">
-                    {workbenchCopy.commandEndpointsRemoteRuntime}
-                  </p>
-                )}
               </>
             )}
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Outside the popover on purpose: a confirmed copy dismisses the popover,
-          and a live region living inside it would be announcing against its own
-          teardown. */}
+      {/* Outside the popover on purpose: a live region that goes away with its
+          trigger announces nothing. */}
       <LiveAnnouncement announcement={announcement} />
     </span>
   );
@@ -278,8 +218,6 @@ function summaryLabel(summary: CommandEndpointsSummary): string {
       return workbenchCopy.commandEndpointsUrlCount(summary.count);
     case 'ports':
       return workbenchCopy.commandEndpointsPortCount(summary.count);
-    case 'ports_without_urls':
-      return workbenchCopy.commandEndpointsPortsWithoutUrls(summary.count);
     case 'unknown':
       return workbenchCopy.commandEndpointsUnknown;
   }

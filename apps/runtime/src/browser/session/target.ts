@@ -1191,14 +1191,41 @@ async function setupManagedPage(
       Effect.catch(() => Effect.void),
     );
 
+  let metricsRevision = 0;
+  const sendDeviceMetrics = () => {
+    metricsRevision += 1;
+    const viewport = currentViewport;
+    return cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: viewport.width,
+      height: viewport.height,
+      deviceScaleFactor: viewport.deviceScaleFactor,
+      mobile: viewport.mobile,
+      // Omitted for a pane-sized page, which clears a device's orientation.
+      ...(viewport.presetId === 'responsive'
+        ? {}
+        : {
+            screenOrientation:
+              viewport.orientation === 'landscape'
+                ? { type: 'landscapePrimary', angle: 90 }
+                : { type: 'portraitPrimary', angle: 0 },
+          }),
+    });
+  };
+
   const captureScreenshot: LiveBrowserTarget['captureScreenshot'] = (quality) =>
     Effect.tryPromise({
       try: async () => {
+        const startedAt = metricsRevision;
+        // Chromium ends a capture by restoring the metrics it started with, undoing a resize made
+        // meanwhile. `setViewport` cannot wait for it, because a capture of a page that navigates
+        // away may never answer.
+        const restoreViewport = () => {
+          if (metricsRevision !== startedAt) void sendDeviceMetrics().catch(() => undefined);
+        };
         // Never pass `clip.scale` (plan constraint / §4.4).
-        const result = (await cdp.send('Page.captureScreenshot', {
-          format: 'jpeg',
-          quality,
-        })) as { readonly data?: string };
+        const capture = cdp.send('Page.captureScreenshot', { format: 'jpeg', quality });
+        void capture.then(restoreViewport, restoreViewport);
+        const result = (await capture) as { readonly data?: string };
         if (typeof result.data !== 'string' || result.data.length === 0) return null;
         return new Uint8Array(Buffer.from(result.data, 'base64'));
       },
@@ -1212,21 +1239,7 @@ async function setupManagedPage(
         const touchChanged = viewport.mobile !== currentViewport.mobile;
         currentViewport = viewport;
         await Promise.all([
-          cdp.send('Emulation.setDeviceMetricsOverride', {
-            width: viewport.width,
-            height: viewport.height,
-            deviceScaleFactor: viewport.deviceScaleFactor,
-            mobile: viewport.mobile,
-            // Omitted for a pane-sized page, which clears a device's orientation.
-            ...(viewport.presetId === 'responsive'
-              ? {}
-              : {
-                  screenOrientation:
-                    viewport.orientation === 'landscape'
-                      ? { type: 'landscapePrimary', angle: 90 }
-                      : { type: 'portraitPrimary', angle: 0 },
-                }),
-          }),
+          sendDeviceMetrics(),
           // Touch support only: `setEmitTouchEventsForMouse` leaves input commands pending, so
           // clicks stay mouse events.
           ...(touchChanged

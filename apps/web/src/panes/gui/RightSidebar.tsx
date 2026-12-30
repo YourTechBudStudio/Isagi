@@ -19,6 +19,7 @@ import { WorkflowPanel } from './WorkflowPanel.js';
 const copy = activityCopy.sidebar;
 
 export interface RightSidebarProps {
+  readonly worktreeId: number;
   readonly target: SidebarTarget | null;
   readonly chat: ChatState;
   readonly session: ChatSession;
@@ -117,8 +118,10 @@ function renderSidebarPanel(props: RightSidebarProps): ReactNode {
     case 'artifact':
       return (
         <ArtifactPanel
-          key={target.artifact.key}
+          key={JSON.stringify([target.artifact.key, target.fragment])}
+          worktreeId={props.worktreeId}
           artifact={target.artifact}
+          fragment={target.fragment}
           onClose={props.onClose}
           readArtifact={props.readArtifact}
         />

@@ -23,7 +23,11 @@ export type SidebarTarget =
   | { readonly kind: 'shell'; readonly spawn: SpawnRecordWire }
   | { readonly kind: 'workflow'; readonly spawn: SpawnRecordWire }
   | { readonly kind: 'swarm'; readonly swarm: SwarmWire; readonly agentId: string | null }
-  | { readonly kind: 'artifact'; readonly artifact: ArtifactDescriptorWire };
+  | {
+      readonly kind: 'artifact';
+      readonly artifact: ArtifactDescriptorWire;
+      readonly fragment: string | null;
+    };
 
 /**
  * What the user picked for the sidebar. A spawn is named by id and resolved against the live list,
@@ -34,7 +38,11 @@ export type SidebarTarget =
 export type SidebarSelection =
   | { readonly kind: 'spawn'; readonly spawnId: string }
   | { readonly kind: 'swarm'; readonly agentId: string | null }
-  | { readonly kind: 'artifact'; readonly artifact: ArtifactDescriptorWire };
+  | {
+      readonly kind: 'artifact';
+      readonly artifact: ArtifactDescriptorWire;
+      readonly fragment: string | null;
+    };
 
 /** The spawn id the sidebar shows, for highlighting spawn rows. */
 export function activeSpawnId(target: SidebarTarget | null): string | null {
@@ -63,7 +71,7 @@ export function resolveSidebarTarget(
   swarm: SwarmWire | null = null,
 ): SidebarTarget | null {
   if (selection === null) return null;
-  if (selection.kind === 'artifact') return { kind: 'artifact', artifact: selection.artifact };
+  if (selection.kind === 'artifact') return selection;
   if (selection.kind === 'swarm') {
     if (swarm === null) return null;
     // An agent that is gone falls back to the panel it was opened from.
@@ -72,6 +80,26 @@ export function resolveSidebarTarget(
   }
   const spawn = spawns.find((item) => item.id === selection.spawnId);
   return spawn !== undefined ? sidebarTargetForSpawn(spawn) : null;
+}
+
+/**
+ * The sidebar after an artifact is opened. A link names a place in the page (`null` for its start), so another place in
+ * the same artifact is another page. A chip or Overview row passes no `fragment`, and leaves a page that already shows
+ * its artifact where it is.
+ */
+export function selectionForArtifact(
+  current: SidebarSelection | null,
+  artifact: ArtifactDescriptorWire,
+  fragment: string | null | undefined,
+): SidebarSelection {
+  if (
+    current?.kind === 'artifact' &&
+    current.artifact.key === artifact.key &&
+    (fragment === undefined || fragment === current.fragment)
+  ) {
+    return current;
+  }
+  return { kind: 'artifact', artifact, fragment: fragment ?? null };
 }
 
 /** What Escape leaves in the sidebar: an agent's log goes back to the swarm, anything else closes. */
@@ -115,7 +143,7 @@ export interface GuiActivity {
   readonly setOverviewOpen: (open: boolean) => void;
   readonly activeTarget: SidebarTarget | null;
   readonly openSpawn: (spawnId: string) => void;
-  readonly openArtifact: (artifact: ArtifactDescriptorWire) => void;
+  readonly openArtifact: (artifact: ArtifactDescriptorWire, fragment?: string | null) => void;
   /** Opens the swarm panel, or one agent's log over it. */
   readonly openSwarm: (agentId: string | null) => void;
   readonly closeSidebar: () => void;
@@ -202,8 +230,8 @@ export function useGuiActivity({
     setSelection({ kind: 'spawn', spawnId });
     setOverviewPreference(nextOverviewPreferenceOnSidebarOpen);
   }, []);
-  const openArtifact = useCallback((artifact: ArtifactDescriptorWire) => {
-    setSelection({ kind: 'artifact', artifact });
+  const openArtifact = useCallback((artifact: ArtifactDescriptorWire, fragment?: string | null) => {
+    setSelection((current) => selectionForArtifact(current, artifact, fragment));
     setOverviewPreference(nextOverviewPreferenceOnSidebarOpen);
   }, []);
   const openSwarm = useCallback((agentId: string | null) => {

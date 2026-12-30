@@ -848,6 +848,10 @@ export const chatMessageActionsCopy = {
 
 /** Documents and pages an agent reply points to: chips under the reply and the sidebar viewer. */
 export const artifactCopy = {
+  /** The live page's toolbar. */
+  back: 'Back',
+  reload: 'Reload',
+  openInNewSurface: 'Open in new surface',
   badge: { md: 'md', html: 'html', url: 'url' },
   chipTitle: (location: string) => `Open ${location}`,
   more: (count: number) => `+${count} more`,
@@ -857,14 +861,12 @@ export const artifactCopy = {
   rendered: 'Rendered',
   raw: 'Raw',
   refresh: 'Refresh',
-  openExternal: 'Open in browser',
   copyPath: 'Copy path',
   copyUrl: 'Copy URL',
   copy: 'Copy',
   copied: 'Copied',
+  copyFailed: 'Copy failed',
   loading: 'Loading…',
-  htmlStatic: "Static preview: scripts, external resources and links don't work here.",
-  previewTitle: (name: string) => `Preview of ${name}`,
   missing: {
     fileTitle: 'File no longer exists',
     fileBody:
@@ -933,6 +935,7 @@ export const chatRewindCopy = {
 /** Right-click menu labels for links inside rendered agent markdown. */
 export const markdownLinkMenuCopy = {
   openLink: 'Open link',
+  openInNewSurface: 'Open in new surface',
   copyLinkAddress: 'Copy link address',
   copyPath: 'Copy path',
   copyLinkText: 'Copy link text',

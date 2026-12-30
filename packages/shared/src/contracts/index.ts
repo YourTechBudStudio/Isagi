@@ -648,9 +648,17 @@ export {
   browserOpenPlacementSchema,
   browserStreamWebSocketEndpoint,
   browserUploadEndpoint,
+  BROWSER_FRAGMENT_MAX_LENGTH,
+  createEphemeralBrowserInputSchema,
   openBrowserInputSchema,
+  promoteBrowserInputSchema,
 } from './browser/api.js';
-export type { BrowserOpenPlacement, OpenBrowserInput } from './browser/api.js';
+export type {
+  BrowserOpenPlacement,
+  CreateEphemeralBrowserInput,
+  OpenBrowserInput,
+  PromoteBrowserInput,
+} from './browser/api.js';
 export {
   BROWSER_STREAM_CLOSE_CODES,
   BROWSER_UPLOAD_MAX_BYTES,
@@ -682,6 +690,10 @@ export {
   browserViewportStateSchema,
   navigateBrowserInputSchema,
   navigateBrowserOutputSchema,
+  closeEphemeralBrowserOutputSchema,
+  createEphemeralBrowserOutputSchema,
+  openBrowserForUrlInputSchema,
+  openBrowserForUrlOutputSchema,
   openBrowserOutputSchema,
   reloadBrowserInputSchema,
   reloadBrowserOutputSchema,
@@ -714,6 +726,10 @@ export type {
   BrowserViewportState,
   NavigateBrowserInput,
   NavigateBrowserOutput,
+  CloseEphemeralBrowserOutput,
+  CreateEphemeralBrowserOutput,
+  OpenBrowserForUrlInput,
+  OpenBrowserForUrlOutput,
   OpenBrowserOutput,
   ReloadBrowserInput,
   ReloadBrowserOutput,

@@ -3,19 +3,21 @@ import { describe, it } from 'node:test';
 
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import type { UrlBadgeState } from '../../hooks/useUrlBadges.js';
 import { CommandUrlBadge } from './CommandUrlBadge.js';
 import { ResolvedPortBadge } from './ResolvedPortBadge.js';
 
 const noop = () => undefined;
 
-function badge(presentation: 'compact' | 'url') {
+function badge(presentation: 'compact' | 'url', state: UrlBadgeState = { kind: 'idle' }) {
   return renderToStaticMarkup(
     <CommandUrlBadge
       port={51824}
       label="docs"
       url="http://localhost:51824/docs"
       presentation={presentation}
-      state="idle"
+      state={state}
+      onOpen={noop}
       onCopy={noop}
     />,
   );
@@ -29,19 +31,20 @@ describe('CommandUrlBadge', () => {
     // entry, so it rides in front of the label instead of being drawer-only.
     assert.match(markup, /:51824/);
     assert.match(markup, /<\/span> docs<\/span>/);
-    assert.match(markup, /aria-label="Copy http:\/\/localhost:51824\/docs"/);
+    assert.match(markup, /aria-label="Open http:\/\/localhost:51824\/docs"/);
   });
 
   it('renders every state string from first paint so feedback cannot move the badge', () => {
     const markup = badge('compact');
 
-    // All three participate in layout; only visibility differs. Without this a
+    // All four participate in layout; only visibility differs. Without this a
     // click would reflow the badge that was just clicked and shift the strip's
     // scroll position out from under the pointer.
     assert.match(markup, />copied</);
     assert.match(markup, />copy failed</);
-    assert.equal(markup.match(/col-start-1 row-start-1/g)?.length, 3);
-    assert.equal(markup.match(/invisible/g)?.length, 2);
+    assert.match(markup, />open failed</);
+    assert.equal(markup.match(/col-start-1 row-start-1/g)?.length, 4);
+    assert.equal(markup.match(/invisible/g)?.length, 3);
   });
 
   it('keeps the complete URL visible and reserves a trailing feedback slot', () => {
@@ -58,8 +61,16 @@ describe('CommandUrlBadge', () => {
     assert.doesNotMatch(markup, /break-all/);
     assert.match(markup, /· copied/);
     assert.match(markup, /· copy failed/);
-    // Both markers are stacked and hidden; the URL itself is never hidden.
-    assert.equal(markup.match(/invisible/g)?.length, 2);
+    assert.match(markup, /· open failed/);
+    // Every marker is stacked and hidden; the URL itself is never hidden.
+    assert.equal(markup.match(/invisible/g)?.length, 3);
+  });
+
+  it('says why a URL did not open, and never mentions the copy gesture', () => {
+    const failed = badge('compact', { kind: 'open_failed', message: 'Runtime said no.' });
+    assert.match(failed, /title="Runtime said no\."/);
+    assert.match(failed, /text-error/);
+    assert.doesNotMatch(badge('url'), /right-click|title="Copy/i);
   });
 
   it('is a real button in both presentations', () => {

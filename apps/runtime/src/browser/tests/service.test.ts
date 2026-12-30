@@ -19,7 +19,7 @@ import {
   type BrowserTargetDriverShape,
   type LiveBrowserTarget,
 } from '../session/target.js';
-import { canonicalizeUserBrowserUrl } from '../session/urls.js';
+import { artifactBrowserUrl, canonicalizeUserBrowserUrl } from '../session/urls.js';
 import { stubBrowserDownloadsStoreLayer } from '../testing.js';
 
 interface FakeTargetRecord {
@@ -658,5 +658,42 @@ test('crash marks live targets crashed and restartTarget recreates them at lastU
     );
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('artifact addresses: a fragment only ever sets the fragment, and only HTML files and web pages open', async () => {
+  const exists = { isExistingRegularFile: () => true };
+  const file = {
+    key: '/w/a b#c.html',
+    source: 'file',
+    format: 'html',
+    name: 'a b#c.html',
+    displayPath: 'a b#c.html',
+    location: '/w/a b#c.html',
+  } as const;
+  const page = {
+    ...file,
+    source: 'url',
+    location: 'http://localhost:5173/app?x=1',
+  } as const;
+  const url = (artifact: Parameters<typeof artifactBrowserUrl>[0], fragment?: string) =>
+    Effect.runPromise(artifactBrowserUrl(artifact, { fragment }, exists));
+
+  assert.equal(await url(file, 'totals'), 'file:///w/a%20b%23c.html#totals');
+  assert.equal(await url(page, '/cart'), 'http://localhost:5173/app?x=1#/cart');
+  assert.equal(
+    await url(page, '@evil.example/../x'),
+    'http://localhost:5173/app?x=1#@evil.example/../x',
+  );
+  assert.equal(await url(page), page.location);
+
+  for (const refused of [
+    { ...file, format: 'markdown' as const },
+    { ...file, location: '/w/notes.txt' },
+    { ...file, location: 'w/a.html' },
+    { ...page, location: 'file:///etc/hosts' },
+  ]) {
+    const error = await Effect.runPromise(Effect.flip(artifactBrowserUrl(refused, {}, exists)));
+    assert.equal(error.reason, 'artifact_unsupported');
   }
 });

@@ -3,8 +3,10 @@ import { Atom, AtomRegistry } from 'effect/reactivity';
 
 import type {
   BrowserTargetId,
+  CreateEphemeralBrowserInput,
   NavigateBrowserInput,
   OpenBrowserInput,
+  PromoteBrowserInput,
   SetBrowserDevicePresetInput,
 } from '@isagi/shared/contracts';
 
@@ -12,6 +14,8 @@ import { RuntimeApi } from '../runtime/client.js';
 import { revalidate } from '../state/policy.js';
 import { commitLaunchSessionSuccess } from '../workspace/commits.js';
 import { surfaceDetailAtom } from '../workspace/queries.js';
+import { closeDrawer } from '../workspace/store.js';
+import { focusedBrowserPaneAtom } from './focused-pane.js';
 
 const registryNow = AtomRegistry.AtomRegistry;
 
@@ -26,9 +30,8 @@ export const pendingAddressFocusPaneIdAtom = Atom.make<number | null>(null).pipe
   Atom.keepAlive,
 );
 
-export const openBrowserFromPalette = Effect.fn('openBrowserFromPalette')(function* (
-  input: OpenBrowserInput,
-) {
+/** Opens a new browser pane and goes to it. A blank one starts in the address bar. */
+export const openBrowserPane = Effect.fn('openBrowserPane')(function* (input: OpenBrowserInput) {
   const output = yield* Effect.uninterruptible(RuntimeApi.use((api) => api.openBrowser(input)));
   if (input.initialUrl === null) {
     const registry = yield* registryNow;
@@ -37,6 +40,48 @@ export const openBrowserFromPalette = Effect.fn('openBrowserFromPalette')(functi
   if (input.placement.kind === 'split' || input.placement.kind === 'empty_surface') {
     yield* revalidate(surfaceDetailAtom(output.surfaceId));
   }
+  yield* commitLaunchSessionSuccess(output);
+  return output;
+});
+
+/**
+ * Opens a command's URL in Isagi's browser. The runtime reuses the app's pane when it has one. An open command drawer
+ * closes first, because the pane cannot take the keyboard from behind it.
+ */
+export const openCommandUrl = Effect.fn('openCommandUrl')(function* (
+  worktreeId: number,
+  url: string,
+) {
+  const registry = yield* registryNow;
+  const preferredPaneId = registry.get(focusedBrowserPaneAtom)?.paneId ?? null;
+  const output = yield* Effect.uninterruptible(
+    RuntimeApi.use((api) => api.openBrowserForUrl({ worktreeId, url, preferredPaneId })),
+  );
+  closeDrawer(registry);
+  yield* commitLaunchSessionSuccess(output);
+  return output;
+});
+
+/** A live page for the chat sidebar. Whoever asked for it closes it. */
+export const createSidebarPage = Effect.fn('createSidebarPage')(function* (
+  input: CreateEphemeralBrowserInput,
+) {
+  return yield* Effect.uninterruptible(RuntimeApi.use((api) => api.createEphemeralBrowser(input)));
+});
+
+export const closeSidebarPage = Effect.fn('closeSidebarPage')(function* (
+  targetId: BrowserTargetId,
+) {
+  return yield* Effect.uninterruptible(
+    RuntimeApi.use((api) => api.closeEphemeralBrowser(targetId)),
+  );
+});
+
+/** Puts a chat artifact in its own surface and goes there. A live sidebar page moves without reloading. */
+export const promoteArtifact = Effect.fn('promoteArtifact')(function* (input: PromoteBrowserInput) {
+  const output = yield* Effect.uninterruptible(
+    RuntimeApi.use((api) => api.promoteBrowserArtifact(input)),
+  );
   yield* commitLaunchSessionSuccess(output);
   return output;
 });

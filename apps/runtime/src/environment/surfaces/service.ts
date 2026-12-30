@@ -7,8 +7,11 @@ import type {
   CreateSurfaceOutput,
   DeletePaneOutput,
   DeleteSurfaceOutput,
+  OpenBrowserForUrlInput,
+  OpenBrowserForUrlOutput,
   OpenBrowserInput,
   OpenBrowserOutput,
+  PromoteBrowserInput,
   OpenEditorInput,
   OpenEditorOutput,
   PaneSessionClaimInput,
@@ -69,7 +72,13 @@ import { TerminalSessionService } from '../terminal-sessions/service.js';
 import { planSurfacePaneDelete, type SurfacePaneDeletePlan } from './delete-plan.js';
 import { SurfaceError, SurfaceOrderError } from './errors.js';
 import { decodeSurfaceLayout, setNodeWeights } from './layout.js';
-import { openBrowser, openBrowserPopup, type OpenBrowserPopupInput } from './open-browser.js';
+import { openBrowserForUrl } from './open-browser-for-url.js';
+import {
+  openBrowser,
+  openBrowserPopup,
+  promoteBrowserArtifact,
+  type OpenBrowserPopupInput,
+} from './open-browser.js';
 import { openEditor } from './open-editor.js';
 import { SurfaceRepository } from './repository.js';
 import type {
@@ -299,6 +308,12 @@ const make = Effect.gen(function* () {
     }),
     openBrowser: Effect.fn('SurfaceService.openBrowser')(function* (input) {
       return yield* openBrowser({ repository, browsers, eventBus }, input);
+    }),
+    openBrowserForUrl: Effect.fn('SurfaceService.openBrowserForUrl')(function* (input) {
+      return yield* openBrowserForUrl({ repository, browsers, eventBus, entityLock }, input);
+    }),
+    promoteBrowserArtifact: Effect.fn('SurfaceService.promoteBrowserArtifact')(function* (input) {
+      return yield* promoteBrowserArtifact({ repository, browsers, eventBus }, input);
     }),
     openBrowserPopup: Effect.fn('SurfaceService.openBrowserPopup')(function* (input) {
       return yield* openBrowserPopup({ repository, browsers, eventBus, deleteSurface }, input);
@@ -627,6 +642,14 @@ interface SurfaceServiceShape {
   ) => Effect.Effect<OpenEditorOutput, SurfaceServiceError | EditorUnavailable>;
   readonly openBrowser: (
     input: OpenBrowserInput,
+  ) => Effect.Effect<OpenBrowserOutput, SurfaceServiceError | BrowserRejected>;
+  /** Focuses, navigates or creates the browser pane for a command's URL; one worktree at a time. */
+  readonly openBrowserForUrl: (
+    input: OpenBrowserForUrlInput,
+  ) => Effect.Effect<OpenBrowserForUrlOutput, SurfaceServiceError | BrowserRejected>;
+  /** Puts a chat artifact in its own surface, moving the sidebar's live page when there is one. */
+  readonly promoteBrowserArtifact: (
+    input: PromoteBrowserInput,
   ) => Effect.Effect<OpenBrowserOutput, SurfaceServiceError | BrowserRejected>;
   readonly openBrowserPopup: (
     input: OpenBrowserPopupInput,

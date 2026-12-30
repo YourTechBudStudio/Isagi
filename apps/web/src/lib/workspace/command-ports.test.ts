@@ -50,85 +50,43 @@ describe('commandEndpointsPresentation', () => {
   it('renders no toggle at all for an authoritative empty array', () => {
     // `[]` means this incarnation declared no ports. There is nothing to say, so
     // the header keeps exactly the shape it has for every other command.
-    assert.equal(commandEndpointsPresentation([], 'local'), null);
-    assert.equal(commandEndpointsPresentation([], 'non_local'), null);
+    assert.equal(commandEndpointsPresentation([]), null);
   });
 
   it('keeps degraded metadata visible rather than collapsing it into silence', () => {
-    for (const locality of ['local', 'non_local'] as const) {
-      const view = commandEndpointsPresentation(null, locality);
-      assert.ok(view);
-      assert.deepEqual(view.summary, { kind: 'unknown' });
-      // Amber, because the strip shows nothing in this state and the drawer is
-      // the only channel left.
-      assert.equal(view.tone, 'attention');
-      assert.equal(view.copyable, false);
-      assert.equal(view.withheld, false);
-    }
+    // Amber, because the strip shows nothing in this state and the drawer is
+    // the only channel left.
+    assert.deepEqual(commandEndpointsPresentation(null), {
+      ports: [],
+      summary: { kind: 'unknown' },
+      tone: 'attention',
+    });
   });
 
-  it('counts URLs and offers copying when the runtime is local', () => {
-    const view = commandEndpointsPresentation([API, INSPECTOR], 'local');
-    assert.ok(view);
-    assert.deepEqual(view.summary, { kind: 'urls', count: 2 });
-    assert.equal(view.copyable, true);
-    assert.equal(view.withheld, false);
-    assert.equal(view.tone, 'quiet');
-  });
-
-  it('withholds URLs but keeps the port facts when the runtime is not local', () => {
-    const view = commandEndpointsPresentation([API, INSPECTOR], 'non_local');
-    assert.ok(view);
-    // Counts ports, not URLs: counting things the panel cannot offer would be a
-    // promise it does not keep.
-    assert.deepEqual(view.summary, { kind: 'ports_without_urls', count: 2 });
-    assert.equal(view.copyable, false);
-    assert.equal(view.withheld, true);
-    assert.equal(view.tone, 'attention');
-  });
-
-  it('stays quiet for an all-pathless set under both localities', () => {
-    // Nothing is being withheld here, because there were never any URLs to
-    // withhold. Going amber would claim a loss the user has not suffered.
-    for (const locality of ['local', 'non_local'] as const) {
-      const view = commandEndpointsPresentation([INSPECTOR, port(5432)], locality);
-      assert.ok(view);
-      assert.deepEqual(view.summary, { kind: 'ports', count: 2 });
-      assert.equal(view.withheld, false);
-      assert.equal(view.tone, 'quiet');
-      assert.equal(view.copyable, false);
-    }
-  });
-
-  it('speaks singular for a single url and a single port', () => {
-    const single = commandEndpointsPresentation([WEB], 'local');
-    assert.deepEqual(single?.summary, { kind: 'urls', count: 1 });
-    const pathless = commandEndpointsPresentation([INSPECTOR], 'local');
-    assert.deepEqual(pathless?.summary, { kind: 'ports', count: 1 });
+  it('counts URLs, and ports only when none has a URL', () => {
+    const summaryOf = (ports: readonly CommandPort[]) => {
+      const view = commandEndpointsPresentation(ports);
+      assert.equal(view?.tone, 'quiet');
+      return view?.summary;
+    };
+    assert.deepEqual(summaryOf([API, INSPECTOR]), { kind: 'urls', count: 2 });
+    assert.deepEqual(summaryOf([WEB]), { kind: 'urls', count: 1 });
+    assert.deepEqual(summaryOf([INSPECTOR, port(5432)]), { kind: 'ports', count: 2 });
   });
 });
 
 describe('commandStripEndpoints', () => {
   it('emits one badge per URL and one raw token per pathless port, in declaration order', () => {
-    assert.deepEqual(commandStripEndpoints([API, INSPECTOR], 'local'), [
+    assert.deepEqual(commandStripEndpoints([API, INSPECTOR]), [
       { kind: 'url', port: 51824, label: 'docs', url: 'http://localhost:51824/docs' },
       { kind: 'url', port: 51824, label: 'health', url: 'http://localhost:51824/healthz' },
       { kind: 'port', port: 9229 },
     ]);
   });
 
-  it('never reinterprets a withheld port as a pathless one', () => {
-    // The non-local strip drops the URL badges, but a port that *has* paths must
-    // not fall back to a raw token: that would present a withheld endpoint as one
-    // that never had a URL, which is a different and untrue fact.
-    assert.deepEqual(commandStripEndpoints([API, INSPECTOR], 'non_local'), [
-      { kind: 'port', port: 9229 },
-    ]);
-  });
-
   it('shows nothing for degraded metadata', () => {
-    assert.deepEqual(commandStripEndpoints(null, 'local'), []);
-    assert.deepEqual(commandStripEndpoints([], 'local'), []);
+    assert.deepEqual(commandStripEndpoints(null), []);
+    assert.deepEqual(commandStripEndpoints([]), []);
   });
 });
 

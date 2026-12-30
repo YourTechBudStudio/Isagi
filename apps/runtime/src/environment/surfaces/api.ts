@@ -152,10 +152,28 @@ export function registerSurfacesApi(
     ),
   );
 
-  // Opening a browser pane is a placement: `SurfaceService` commits the
+  // Opening or promoting a browser page is a placement: `SurfaceService` commits the
   // `browser_sessions` row and its pane/layout atomically.
   registerApiEndpoint(fastify, runtime, apiEndpoints.browser.open, (request) =>
     SurfaceService.use((surfaces) => surfaces.openBrowser(request.body)).pipe(
+      Effect.catchTags({
+        SurfaceError: (error) => request.reject(surfaceRejection(error)),
+        BrowserRejected: (error) => request.reject(mapBrowserRejectedError(error)),
+      }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.openForUrl, (request) =>
+    SurfaceService.use((surfaces) => surfaces.openBrowserForUrl(request.body)).pipe(
+      Effect.catchTags({
+        SurfaceError: (error) => request.reject(surfaceRejection(error)),
+        BrowserRejected: (error) => request.reject(mapBrowserRejectedError(error)),
+      }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.promote, (request) =>
+    SurfaceService.use((surfaces) => surfaces.promoteBrowserArtifact(request.body)).pipe(
       Effect.catchTags({
         SurfaceError: (error) => request.reject(surfaceRejection(error)),
         BrowserRejected: (error) => request.reject(mapBrowserRejectedError(error)),

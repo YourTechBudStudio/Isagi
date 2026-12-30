@@ -22,28 +22,26 @@ import {
  * own the presentation matrix as data; everything here needs a real DOM: a real
  * clipboard, real focus, a real popover that has to dismiss without taking the
  * drawer with it, and real layout that must not move when a badge confirms.
- *
- * Locality is steered through the fixture rather than the runtime, because it is
- * a client-side capability the runtime does not know. Production derives it in
- * Phase 05; here the fixture is the only place a `local` value exists at all.
  */
 
 const strip = (page: Page) => page.locator('[data-fixture-strip]');
 const drawer = (page: Page) => page.getByRole('complementary', { name: 'Commands' });
-/** Every copyable URL affordance says what it copies — that label *is* the contract. */
-const urlBadge = (page: Page, url: string) => page.getByRole('button', { name: `Copy ${url}` });
+/** Every URL affordance says what it opens. */
+const urlBadge = (page: Page, url: string) => page.getByRole('button', { name: `Open ${url}` });
 const endpointsToggle = (page: Page) =>
   drawer(page).getByRole('button', { name: /^(Show|Hide) endpoints$/ });
 const endpointsPanel = (page: Page) => drawer(page).getByRole('group', { name: 'endpoints' });
 const panelUrl = (page: Page, url: string) =>
-  endpointsPanel(page).getByRole('button', { name: `Copy ${url}` });
+  endpointsPanel(page).getByRole('button', { name: `Open ${url}` });
 
-/**
- * Comfortably past the popover's own dismissal delay, so "still open" means the
- * panel outlived every timer a copy could have scheduled rather than merely
- * being read too early.
- */
-const DISMISS_GRACE_MS = 1200;
+/** Longer than any timer the surface runs, so "still open" is not merely read too early. */
+const SETTLE_MS = 1200;
+
+/** The context menu gesture copies; a click opens. */
+const copyFrom = (badge: ReturnType<Page['getByRole']>) => badge.click({ button: 'right' });
+
+const openedUrls = (page: Page) =>
+  page.evaluate(() => window.commandPaletteFixture!.openForUrlRequests());
 
 const fixture = {
   /**
@@ -56,8 +54,6 @@ const fixture = {
     await page.evaluate((value) => window.commandPaletteFixture!.setCatalog(value), commands);
     await page.evaluate(() => window.commandPaletteFixture!.refetchCommands());
   },
-  setLocality: (page: Page, locality: 'local' | 'non_local') =>
-    page.evaluate((value) => window.commandPaletteFixture!.setLocality(value), locality),
   /** Live runtime state whose config entries are gone — a different fact, kept apart. */
   setRemovedCommands: async (page: Page, commands: readonly CommandSummary[]) => {
     await page.evaluate(
@@ -87,7 +83,6 @@ const DUPLICATE_URL = 'http://localhost:51824/api';
 test.beforeEach(async ({ page }) => {
   await page.goto('./');
   await expect(page.locator(`[data-pane-stand-in="${ORIGIN_WORKTREE}"]`)).toBeAttached();
-  await fixture.setLocality(page, 'local');
 });
 
 /**
@@ -113,9 +108,8 @@ async function settledBox(page: Page, locator: ReturnType<Page['locator']>) {
  * Swap in a clipboard whose outcome the test steers, then reload so the stub is
  * installed before the app mounts.
  *
- * Failure is not a static fixture here: the popover's dismissal rules turn on
- * *sequences* — a success followed by a failure, a success followed by a
- * reopen — so a test has to be able to change the answer mid-scenario.
+ * Failure is not a static fixture here: ordering across badges turns on
+ * *sequences*, so a test has to be able to change the answer mid-scenario.
  */
 async function useSteerableClipboard(page: Page) {
   await page.addInitScript(() => {
@@ -164,7 +158,6 @@ async function useSteerableClipboard(page: Page) {
   });
   await page.reload();
   await expect(page.locator(`[data-pane-stand-in="${ORIGIN_WORKTREE}"]`)).toBeAttached();
-  await fixture.setLocality(page, 'local');
 }
 
 const setClipboardFailing = (page: Page, fail: boolean) =>
@@ -229,7 +222,7 @@ test('the strip anchors each URL badge on its resolved port', async ({ page }) =
   await expect(urlBadge(page, HEALTH_URL)).toContainText('health');
 
   // One badge per URL, not per port.
-  await expect(strip(page).getByRole('button', { name: /^Copy http/ })).toHaveCount(2);
+  await expect(strip(page).getByRole('button', { name: /^Open http/ })).toHaveCount(2);
 
   // The pathless port is present as a fact and is *not* a control.
   await expect(strip(page)).toContainText(':9229');
@@ -250,7 +243,7 @@ test('copying confirms inside the badge without moving its neighbour', async ({ 
   const health = urlBadge(page, HEALTH_URL);
 
   const before = await health.boundingBox();
-  await docs.click();
+  await copyFrom(docs);
 
   await expect(docs).toContainText('copied');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(DOCS_URL);
@@ -269,7 +262,7 @@ test('a clipboard failure is visible in the badge rather than swallowed', async 
   await setClipboardFailing(page, true);
 
   const docs = urlBadge(page, DOCS_URL);
-  await docs.click();
+  await copyFrom(docs);
 
   // Red is earned here: the clipboard genuinely failed, and silence was the
   // pre-existing behavior this replaces.
@@ -288,7 +281,7 @@ test('a badge is keyboard-activatable and scrolls itself into view', async ({ pa
   await metrics.focus();
   await expect(metrics).toBeInViewport();
   await page.keyboard.press('Enter');
-  await expect(metrics).toContainText('copied');
+  await expect.poll(() => openedUrls(page)).toHaveLength(1);
 });
 
 test('a dense strip scrolls instead of clipping its badges', async ({ page }) => {
@@ -306,6 +299,65 @@ test('a dense strip scrolls instead of clipping its badges', async ({ page }) =>
   const queue = urlBadge(page, 'http://localhost:7070/queue');
   await queue.focus();
   await expect(queue).toBeInViewport();
+});
+
+test('a click opens the URL in the browser and goes to its pane', async ({ page }) => {
+  const paneFocus = () =>
+    page.evaluate((id) => window.commandPaletteFixture!.paneFocusCount(id), ORIGIN_WORKTREE);
+  const before = await paneFocus();
+  await urlBadge(page, DOCS_URL).click();
+
+  // No browser pane is active here, so there is none to prefer.
+  await expect
+    .poll(() => openedUrls(page))
+    .toEqual([{ worktreeId: ORIGIN_WORKTREE, url: DOCS_URL, preferredPaneId: null }]);
+  await expect.poll(paneFocus).toBeGreaterThan(before);
+  await expect(urlBadge(page, DOCS_URL)).not.toHaveClass(/text-error/);
+});
+
+test('a URL that did not open says so in its badge, without moving the strip', async ({ page }) => {
+  const docs = urlBadge(page, DOCS_URL);
+  const health = urlBadge(page, HEALTH_URL);
+  const before = await health.boundingBox();
+  await page.evaluate(() => window.commandPaletteFixture!.failNextOpenForUrl());
+  await docs.click();
+
+  await expect(docs).toContainText('open failed');
+  await expect(docs).toHaveClass(/text-error/);
+  await expect(docs).toHaveAttribute('title', /valid URL/);
+  expect(await health.boundingBox()).toEqual(before);
+  await expect(docs).not.toHaveClass(/text-error/, { timeout: 4000 });
+});
+
+test('a slow failure never lands over a newer copy', async ({ page }) => {
+  await page.evaluate(() => {
+    window.commandPaletteFixture!.failNextOpenForUrl();
+    window.commandPaletteFixture!.holdNextOpenForUrl();
+  });
+  await urlBadge(page, DOCS_URL).click();
+  await copyFrom(urlBadge(page, HEALTH_URL));
+  await expect(urlBadge(page, HEALTH_URL)).toContainText('copied');
+  await page.evaluate(() => window.commandPaletteFixture!.releaseOpenForUrl());
+  await page.waitForTimeout(200);
+  await expect(urlBadge(page, DOCS_URL)).not.toHaveClass(/text-error/);
+});
+
+test('a slow copy never lands over a newer open', async ({ page }) => {
+  await useSteerableClipboard(page);
+  await deferClipboard(page);
+  await copyFrom(urlBadge(page, DOCS_URL));
+  await urlBadge(page, HEALTH_URL).click();
+  await expect.poll(async () => (await openedUrls(page)).length).toBe(1);
+
+  await settleDeferredCopy(page, 0, 'failed');
+  await page.waitForTimeout(200);
+  await expect(urlBadge(page, DOCS_URL)).not.toHaveClass(/text-error/);
+});
+
+test('a bare port does nothing when clicked', async ({ page }) => {
+  await strip(page).getByText(':9229').click();
+  await page.waitForTimeout(200);
+  expect(await openedUrls(page)).toEqual([]);
 });
 
 // ---------------------------------------------------------------------------
@@ -348,76 +400,38 @@ test('opening the popover leaves the log area exactly where it was', async ({ pa
   expect(await log.boundingBox()).toEqual(before);
 });
 
-test('a confirmed copy dismisses the popover', async ({ page }) => {
+test('opening a URL closes the popover and the drawer', async ({ page }) => {
   await openCommand(page, 'api');
   await endpointsToggle(page).click();
-
-  const docs = panelUrl(page, DOCS_URL);
-  await docs.click();
-
-  // The confirmation has to be readable before the dismissal — otherwise ADR
-  // 0004's in-badge feedback has nowhere to render at all.
-  await expect(docs).toContainText('copied');
-  await expect(endpointsPanel(page)).toHaveCount(0);
-  await expect(endpointsToggle(page)).toBeFocused();
-});
-
-test('a failed copy inside the popover keeps it open', async ({ page }) => {
-  await useSteerableClipboard(page);
-  await setClipboardFailing(page, true);
-  await openCommand(page, 'api');
-  await endpointsToggle(page).click();
-
-  const docs = panelUrl(page, DOCS_URL);
-  await docs.click();
-  await expect(docs).toContainText('copy failed');
-
-  // Closing over a failure would recreate the silent clipboard this replaces:
-  // the panel goes away and the user is left believing the copy worked.
-  await page.waitForTimeout(DISMISS_GRACE_MS);
-  await expect(endpointsPanel(page)).toBeVisible();
-  await expect(panelUrl(page, DOCS_URL)).toContainText('copy failed');
-});
-
-test('a failure after a success cancels the success dismissal', async ({ page }) => {
-  await useSteerableClipboard(page);
-  await openCommand(page, 'api');
-  await endpointsToggle(page).click();
-
   await panelUrl(page, DOCS_URL).click();
-  await expect(panelUrl(page, DOCS_URL)).toContainText('copied');
 
-  // The success has already scheduled a dismissal. The failure that lands next
-  // owns the panel now, and the earlier timer must not close over it.
-  await setClipboardFailing(page, true);
-  await panelUrl(page, HEALTH_URL).click();
-  await expect(panelUrl(page, HEALTH_URL)).toContainText('copy failed');
+  // The user asked to go to the page, and a pane cannot take the keyboard from behind the drawer.
+  await expect(drawer(page)).toHaveCount(0);
+  await expect(page.locator(`[data-pane-stand-in="${ORIGIN_WORKTREE}"]`)).toBeFocused();
+  expect(await openedUrls(page)).toHaveLength(1);
+});
 
-  await page.waitForTimeout(DISMISS_GRACE_MS);
+test('a URL that did not open leaves the popover and the drawer open', async ({ page }) => {
+  await openCommand(page, 'api');
+  await endpointsToggle(page).click();
+  await page.evaluate(() => window.commandPaletteFixture!.failNextOpenForUrl());
+  await panelUrl(page, DOCS_URL).click();
+
+  await expect(panelUrl(page, DOCS_URL)).toContainText('open failed');
+  await page.waitForTimeout(SETTLE_MS);
   await expect(endpointsPanel(page)).toBeVisible();
 });
 
-test('a copy still in flight is not closed over by the previous copy', async ({ page }) => {
-  await useSteerableClipboard(page);
+test('copying a URL closes neither the popover nor the drawer', async ({ page }) => {
   await openCommand(page, 'api');
   await endpointsToggle(page).click();
+  await copyFrom(panelUrl(page, DOCS_URL));
 
-  await panelUrl(page, DOCS_URL).click();
   await expect(panelUrl(page, DOCS_URL)).toContainText('copied');
-
-  // The second attempt never settles inside the first one's remaining delay.
-  // Intent is expressed at the click, so the click is where the earlier
-  // dismissal has to be retired — cancelling only once this write answers would
-  // be cancelling after the panel had already gone.
-  await deferClipboard(page);
-  await panelUrl(page, HEALTH_URL).click();
-  await page.waitForTimeout(DISMISS_GRACE_MS);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(DOCS_URL);
+  await page.waitForTimeout(SETTLE_MS);
   await expect(endpointsPanel(page)).toBeVisible();
-
-  // And the interaction site is still there for the outcome to land in.
-  await settleDeferredCopy(page, 0, 'failed');
-  await expect(panelUrl(page, HEALTH_URL)).toContainText('copy failed');
-  await expect(endpointsPanel(page)).toBeVisible();
+  expect(await openedUrls(page)).toEqual([]);
 });
 
 test('an older copy cannot settle over a newer one on another badge', async ({ page }) => {
@@ -429,17 +443,16 @@ test('an older copy cannot settle over a newer one on another badge', async ({ p
   // Two writes in flight on two different badges, answered newest first. There
   // is one clipboard and one live region, so ordering has to hold across badges,
   // not just within each of them.
-  await panelUrl(page, DOCS_URL).click();
-  await panelUrl(page, HEALTH_URL).click();
+  await copyFrom(panelUrl(page, DOCS_URL));
+  await copyFrom(panelUrl(page, HEALTH_URL));
 
   await settleDeferredCopy(page, 1, 'failed');
   await expect(panelUrl(page, HEALTH_URL)).toContainText('copy failed');
 
-  // The older write now succeeds. It must announce nothing, dismiss nothing,
-  // and claim nothing in its own badge: the user's last instruction was the one
+  // The older write now succeeds. It must announce nothing and claim nothing in its own badge: the user's last instruction was the one
   // that failed, and that is the outcome the surface is reporting.
   await settleDeferredCopy(page, 0, 'copied');
-  await page.waitForTimeout(DISMISS_GRACE_MS);
+  await page.waitForTimeout(SETTLE_MS);
 
   await expect(endpointsPanel(page)).toBeVisible();
   await expect(panelUrl(page, HEALTH_URL)).toHaveClass(/text-error/);
@@ -457,7 +470,7 @@ test('two badges sharing a URL confirm separately in the popover', async ({ page
   const rows = panelUrl(page, DUPLICATE_URL);
   await expect(rows).toHaveCount(2);
 
-  await rows.nth(0).click();
+  await copyFrom(rows.nth(0));
   // Read both badges in one snapshot. A pair of retrying assertions would pass
   // on its own after the failed state self-resets, whether or not the outcome
   // ever leaked into the second badge.
@@ -469,10 +482,10 @@ test('two badges sharing a URL confirm separately on the strip', async ({ page }
   await setClipboardFailing(page, true);
   await fixture.setCatalog(page, FIXTURE_DUPLICATE_URLS);
 
-  const badges = strip(page).getByRole('button', { name: `Copy ${DUPLICATE_URL}` });
+  const badges = strip(page).getByRole('button', { name: `Open ${DUPLICATE_URL}` });
   await expect(badges).toHaveCount(2);
 
-  await badges.nth(0).click();
+  await copyFrom(badges.nth(0));
   await expect(badges.nth(0)).toHaveClass(/text-error/);
   expect(await failingBadges(badges)).toEqual([true, false]);
 });
@@ -484,39 +497,18 @@ test('strip badges whose identities would collide stay independent', async ({ pa
 
   // Both commands are valid configuration and their tuples flatten to the same
   // string under a delimiter join, so a joined identity would let one click
-  // confirm inside a badge that copies a different URL entirely.
+  // confirm inside a badge for a different URL entirely.
   const first = urlBadge(page, 'http://localhost:5002/x');
   const second = urlBadge(page, 'http://localhost:5001/y');
   await expect(first).toBeVisible();
   await expect(second).toBeVisible();
 
-  await first.click();
+  await copyFrom(first);
   await expect(first).toHaveClass(/text-error/);
-  expect(await failingBadges(strip(page).getByRole('button', { name: /^Copy http/ }))).toEqual([
+  expect(await failingBadges(strip(page).getByRole('button', { name: /^Open http/ }))).toEqual([
     true,
     false,
   ]);
-});
-
-test('reopening the popover survives the previous copy dismissal', async ({ page }) => {
-  await openCommand(page, 'api');
-  await endpointsToggle(page).click();
-
-  // Escape and reopen follow the click with no polled assertion between them,
-  // so the reopen lands inside the dismissal delay the copy just started. The
-  // copy settles on a resolved promise, so the timer is already scheduled by the
-  // time the keypress arrives.
-  await panelUrl(page, DOCS_URL).click();
-  await page.keyboard.press('Escape');
-  await expect(endpointsPanel(page)).toHaveCount(0);
-  await endpointsToggle(page).click();
-  await expect(endpointsPanel(page)).toBeVisible();
-
-  // A timer that outlived the opening that scheduled it closes this second one,
-  // and the popover vanishes under a user who just asked for it again.
-
-  await page.waitForTimeout(DISMISS_GRACE_MS);
-  await expect(endpointsPanel(page)).toBeVisible();
 });
 
 test('Escape closes the popover and leaves the drawer open', async ({ page }) => {
@@ -550,45 +542,15 @@ test('selecting another command closes an open popover', async ({ page }) => {
 });
 
 // ---------------------------------------------------------------------------
-// The states where the strip shows nothing and the drawer is the only channel.
+// The states with no URL to offer.
 // ---------------------------------------------------------------------------
-
-test('a non-local runtime withholds URLs but keeps the host-independent facts', async ({
-  page,
-}) => {
-  await fixture.setLocality(page, 'non_local');
-
-  // Nothing copyable anywhere: a composed localhost URL would name this machine
-  // rather than the one running the command.
-  await expect(strip(page).getByRole('button', { name: /^Copy http/ })).toHaveCount(0);
-  // A port with paths is not reinterpreted as pathless — only the genuinely
-  // pathless one still shows.
-  await expect(strip(page)).toContainText(':9229');
-  await expect(strip(page)).not.toContainText(':51824');
-
-  await openCommand(page, 'api');
-  const toggle = endpointsToggle(page);
-  // Amber and re-worded, because the strip is silent here and this toggle is the
-  // only thing left that can say so.
-  await expect(toggle).toContainText('2 ports · no urls');
-  await expect(toggle).toHaveClass(/text-amber/);
-
-  await toggle.click();
-  const panel = endpointsPanel(page);
-  await expect(panel).toContainText('/docs');
-  await expect(panel).toContainText('$API_PORT');
-  await expect(panel).toContainText(
-    'HTTP URLs are available only when the runtime runs on this machine.',
-  );
-  await expect(panel).not.toContainText('http://localhost');
-});
 
 test('degraded metadata is voiced rather than shown as a command with no ports', async ({
   page,
 }) => {
   await fixture.setCatalog(page, FIXTURE_DEGRADED_PORTS);
 
-  await expect(strip(page).getByRole('button', { name: /^Copy http/ })).toHaveCount(0);
+  await expect(strip(page).getByRole('button', { name: /^Open http/ })).toHaveCount(0);
 
   await openCommand(page, 'api');
   const toggle = endpointsToggle(page);
@@ -606,18 +568,16 @@ test('a command that declared no ports has no toggle at all', async ({ page }) =
   await openCommand(page, 'api');
 
   // `[]` is authoritative, not degraded. Nothing is being hidden, so nothing is
-  // said — the header is exactly what it was before this work.
+  // said.
   await expect(endpointsToggle(page)).toHaveCount(0);
 });
 
-test('an all-pathless set stays quiet, because nothing is being withheld', async ({ page }) => {
+test('an all-pathless set stays quiet', async ({ page }) => {
   await fixture.setCatalog(page, FIXTURE_PATHLESS_ONLY);
-  await fixture.setLocality(page, 'non_local');
   await openCommand(page, 'api');
 
   const toggle = endpointsToggle(page);
   await expect(toggle).toContainText('1 port');
-  await expect(toggle).not.toContainText('no urls');
   await expect(toggle).not.toHaveClass(/text-amber/);
 });
 
@@ -659,7 +619,7 @@ test('strip tab order is the chip, then its own URL badges, left to right', asyn
   await fixture.setCatalog(page, FIXTURE_DENSE_PORTS);
   // Exact, because the root-path URL is a prefix of every other URL on that port.
   await expect(
-    page.getByRole('button', { name: 'Copy http://localhost:5173/', exact: true }),
+    page.getByRole('button', { name: 'Open http://localhost:5173/', exact: true }),
   ).toBeAttached();
 
   // DOM order *is* keyboard order here — there is no tabindex surgery anywhere
@@ -678,8 +638,8 @@ test('strip tab order is the chip, then its own URL badges, left to right', asyn
   expect(order.slice(0, 5)).toEqual([
     'commands',
     'Open web monitor',
-    'Copy http://localhost:5173/',
-    'Copy http://localhost:5173/healthz',
+    'Open http://localhost:5173/',
+    'Open http://localhost:5173/healthz',
     'Open api monitor',
   ]);
 });

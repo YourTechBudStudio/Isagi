@@ -191,6 +191,7 @@ const make = Effect.gen(function* () {
     listEditorContextsForPanes: (paneIds) =>
       listEditorContextsForPanes(database, ptyColumns, paneIds),
     listBrowserSessionsForPanes: (paneIds) => listBrowserSessionsForPanes(database, paneIds),
+    listPlacedBrowserSessions: (worktreeId) => listPlacedBrowserSessions(database, worktreeId),
     findBrowserSessionPlacement: (browserSessionId) =>
       findBrowserSessionPlacement(database, browserSessionId),
     listPaneSessionBindings: listPaneSessionBindings(database),
@@ -590,6 +591,15 @@ interface SurfaceRepositoryShape {
   readonly listBrowserSessionsForPanes: (
     paneIds: readonly number[],
   ) => Effect.Effect<BrowserSessionRow[], DatabaseError>;
+  /** The worktree's browser panes with their sessions, in surface and pane order. */
+  readonly listPlacedBrowserSessions: (worktreeId: number) => Effect.Effect<
+    {
+      readonly session: BrowserSessionRow;
+      readonly surfaceId: number;
+      readonly paneId: number;
+    }[],
+    DatabaseError
+  >;
   readonly findBrowserSessionPlacement: (browserSessionId: number) => Effect.Effect<
     {
       readonly surfaceId: number;
@@ -982,6 +992,35 @@ function listEditorContextsForPanes(
       // readers above map inside `use` because their rows carry no invariants.
       Effect.map((rows) => rows.map((row) => editorContextRow(row.context, row.process))),
     );
+}
+
+function listPlacedBrowserSessions(database: RuntimeDatabase['Service'], worktreeId: number) {
+  return database.use('list_placed_browser_sessions', (db) =>
+    db
+      .select({
+        session: browserSessions,
+        surfaceId: surfacePanes.surfaceId,
+        paneId: surfacePanes.id,
+      })
+      .from(browserSessions)
+      .innerJoin(
+        surfacePanes,
+        and(
+          eq(surfacePanes.sessionKind, 'browser_session'),
+          eq(surfacePanes.sessionId, browserSessions.id),
+        ),
+      )
+      .innerJoin(worktreeSurfaces, eq(surfacePanes.surfaceId, worktreeSurfaces.id))
+      .where(eq(worktreeSurfaces.worktreeId, worktreeId))
+      .orderBy(
+        worktreeSurfaces.sortOrder,
+        worktreeSurfaces.id,
+        surfacePanes.sortOrder,
+        surfacePanes.id,
+      )
+      .all()
+      .map((row) => ({ ...row, session: browserSessionRow(row.session) })),
+  );
 }
 
 function findBrowserSessionPlacement(

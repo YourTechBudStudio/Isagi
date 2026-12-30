@@ -318,6 +318,8 @@ const dyingBrowserService: BrowserService['Service'] = {
   validateUserUrl: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   attachViewer: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   createEphemeral: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  createArtifactPreview: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  findSidebarPreview: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   closeEphemeral: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   rebindEphemeralToDurable: () =>
     Effect.die('BrowserService is not wired in sessionCreationLayerFor'),

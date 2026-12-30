@@ -18,6 +18,7 @@ import type {
   BrowserSessionFacts,
   BrowserStreamClientMessage,
   BrowserTargetId,
+  CreateEphemeralBrowserInput,
   BrowserViewportState,
   SetBrowserDevicePresetInput,
 } from '@isagi/shared/contracts';
@@ -81,7 +82,7 @@ import {
   type ScreencastController,
 } from './screencast.js';
 import { BrowserTargetDriver, type LiveBrowserTarget, type TargetEvent } from './target.js';
-import { canonicalizeUserBrowserUrl, isPersistableBrowserUrl } from './urls.js';
+import { artifactBrowserUrl, canonicalizeUserBrowserUrl, isPersistableBrowserUrl } from './urls.js';
 
 const NAVIGATION_PERSIST_DEBOUNCE = Duration.millis(300);
 
@@ -182,6 +183,24 @@ export interface BrowserServiceShape {
     { readonly targetId: BrowserTargetId; readonly url: string; readonly title: string | null },
     BrowserDomainError
   >;
+  /** Opens a chat artifact as an ephemeral sidebar page. */
+  readonly createArtifactPreview: (
+    input: CreateEphemeralBrowserInput,
+  ) => Effect.Effect<
+    { readonly targetId: BrowserTargetId; readonly url: string; readonly title: string | null },
+    BrowserDomainError
+  >;
+  /**
+   * The sidebar page a promotion is about to move, or `null` when it is already gone. Refuses a target that exists but
+   * is not this worktree's sidebar page.
+   */
+  readonly findSidebarPreview: (
+    targetId: BrowserTargetId,
+    worktreeId: number,
+  ) => Effect.Effect<
+    { readonly url: string | null; readonly title: string | null } | null,
+    BrowserRejected
+  >;
   readonly closeEphemeral: (
     targetId: BrowserTargetId,
   ) => Effect.Effect<{ readonly closed: boolean }, BrowserRejected>;
@@ -192,7 +211,7 @@ export interface BrowserServiceShape {
   readonly navigate: (
     targetId: BrowserTargetId,
     rawUrl: string,
-  ) => Effect.Effect<{ readonly url: string }, BrowserDomainError | DatabaseError>;
+  ) => Effect.Effect<{ readonly url: string }, BrowserRejected | DatabaseError>;
   readonly goBack: (
     targetId: BrowserTargetId,
   ) => Effect.Effect<{ readonly navigated: boolean }, BrowserRejected>;
@@ -2032,23 +2051,56 @@ const make = Effect.gen(function* () {
       state: initialLiveState(canonicalUrl, null, null),
     });
 
-    const liveTarget = yield* driver.createTarget({
-      onEvent: makeTargetCallback(entry, generation),
-    });
-    entry.liveTarget = liveTarget;
-    entry.state = initialLiveState(canonicalUrl, null, liveTarget.cdpTargetId);
-    entry.screencast = makeScreencastController(entry, liveTarget);
-    ephemeralTargets.set(ephemId, entry);
+    // One step: a request dropped in between would leave a window nothing tracks.
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const liveTarget = yield* driver.createTarget({
+          onEvent: makeTargetCallback(entry, generation),
+        });
+        entry.liveTarget = liveTarget;
+        entry.state = initialLiveState(canonicalUrl, null, liveTarget.cdpTargetId);
+        entry.screencast = makeScreencastController(entry, liveTarget);
+        ephemeralTargets.set(ephemId, entry);
 
-    // Start the 10 s idle-expiry fiber immediately at creation (program design §4.7).
-    yield* scheduleEphemeralIdleExpiry(entry);
-    yield* forkTargetNavigation(entry, liveTarget, canonicalUrl);
+        // Start the 10 s idle-expiry fiber immediately at creation (program design §4.7).
+        yield* scheduleEphemeralIdleExpiry(entry);
+        yield* forkTargetNavigation(entry, liveTarget, canonicalUrl);
+      }),
+    );
 
     return {
       targetId: ephemeralTargetId(ephemId),
       url: canonicalUrl,
       title: null,
     };
+  });
+
+  const createArtifactPreview: BrowserServiceShape['createArtifactPreview'] = Effect.fn(
+    'BrowserService.createArtifactPreview',
+  )(function* (input) {
+    const url = yield* artifactBrowserUrl(input.artifact, { fragment: input.fragment });
+    return yield* createEphemeral({ worktreeId: input.worktreeId, url, origin: 'sidebar_preview' });
+  });
+
+  const findSidebarPreview: BrowserServiceShape['findSidebarPreview'] = Effect.fn(
+    'BrowserService.findSidebarPreview',
+  )(function* (targetId, worktreeId) {
+    const ephemId = parseEphemeralTargetId(targetId);
+    const entry = ephemId === null ? null : (ephemeralTargets.get(ephemId) ?? null);
+    if (
+      ephemId === null ||
+      (entry !== null &&
+        (entry.ephemeralOrigin !== 'sidebar_preview' || entry.worktreeId !== worktreeId))
+    ) {
+      return yield* new BrowserRejected({
+        reason: 'target_not_found',
+        message: `Browser target ${targetId} is not a sidebar page of worktree ${worktreeId}.`,
+        targetId,
+      });
+    }
+    if (!entry?.liveTarget) return null;
+    const { url, title } = entry.state;
+    return { url: isPersistableBrowserUrl(url) ? url : null, title };
   });
 
   const closeEphemeral: BrowserServiceShape['closeEphemeral'] = Effect.fn(
@@ -2100,6 +2152,13 @@ const make = Effect.gen(function* () {
           entry.ephemeralOrigin = null;
           entry.worktreeId = row.worktreeId;
           durableTargets.set(row.id, entry);
+
+          // The page may have moved on since the row was written, and none of that was saved while it was ephemeral.
+          const { url, title } = entry.state;
+          const lastUrl = isPersistableBrowserUrl(url) ? url : row.lastUrl;
+          if (lastUrl !== row.lastUrl || title !== row.title) {
+            yield* scheduleNavigationPersist(entry, { lastUrl, title }, true);
+          }
 
           broadcastState(entry);
           yield* syncStreamingAndLifecycle(entry);
@@ -2680,6 +2739,8 @@ const make = Effect.gen(function* () {
     validateUserUrl: (rawUrl) => canonicalizeUserBrowserUrl(rawUrl),
     attachViewer,
     createEphemeral,
+    createArtifactPreview,
+    findSidebarPreview,
     closeEphemeral,
     rebindEphemeralToDurable,
     navigate,

@@ -46,8 +46,6 @@ export type ArtifactLoad =
       readonly status: 'loaded';
       readonly content: string;
       readonly format: ArtifactFormatWire;
-      /** Which read this is; the HTML frame remounts on each, so Refresh always restores it. */
-      readonly revision: number;
     }
   | { readonly status: 'failed'; readonly failure: ArtifactReadFailure };
 
@@ -55,43 +53,9 @@ export type ArtifactLoad =
 export function loadArtifact(
   readArtifact: (artifact: ArtifactDescriptorWire) => Promise<ReadGuiArtifactOutput>,
   artifact: ArtifactDescriptorWire,
-  revision: number,
 ): Promise<Exclude<ArtifactLoad, { readonly status: 'loading' }>> {
   return readArtifact(artifact).then(
-    (output) => ({ status: 'loaded', content: output.content, format: output.format, revision }),
+    (output) => ({ status: 'loaded', content: output.content, format: output.format }),
     (error: unknown) => ({ status: 'failed', failure: artifactReadFailure(error) }),
   );
-}
-
-const doctype = /^\s*<!doctype[^>]*>/i;
-const headOpen = /<head(?:\s[^>]*)?>/i;
-const htmlOpen = /<html(?:\s[^>]*)?>/i;
-const selfTarget = /(\starget\s*=\s*)(["']?)_self\2/gi;
-const metaRefresh = /<meta\b[^>]*http-equiv\s*=\s*["']?refresh\b[^>]*>/gi;
-
-/**
- * An HTML artifact made safe to click around in a sandboxed `srcdoc` frame. `sandbox=""` blocks
- * popups and top-level navigation but not the frame navigating itself, so a plain link would
- * replace the preview with an error page or the host's own URL. Every link is sent to a new browsing
- * context instead, which the sandbox (no `allow-popups`) then refuses, so a click does nothing:
- *
- * - a leading `<base target="_blank">` (no `href`, which `base-uri 'none'` would refuse; the first
- *   `base` with a target wins, so it outranks one the document declares);
- * - `target="_self"` rewritten to `_blank` (`_parent` and `_top` are the host, which the sandbox
- *   already refuses);
- * - `<meta http-equiv="refresh">` dropped.
- *
- * An in-page anchor (`#section`) stops working too; that is the price of a frame that cannot leave.
- */
-export function staticPreviewDocument(html: string): string {
-  const base = '<base target="_blank">';
-  const cleaned = html.replace(metaRefresh, '').replace(selfTarget, '$1$2_blank$2');
-  for (const opener of [headOpen, htmlOpen, doctype]) {
-    const match = opener.exec(cleaned);
-    if (match !== null) {
-      const at = match.index + match[0].length;
-      return `${cleaned.slice(0, at)}${base}${cleaned.slice(at)}`;
-    }
-  }
-  return `${base}${cleaned}`;
 }

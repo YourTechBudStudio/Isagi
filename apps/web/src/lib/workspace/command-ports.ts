@@ -1,15 +1,15 @@
 import type { CommandPort, CommandSummary } from '@isagi/shared/contracts';
 
-import type { RuntimeLocality } from '../runtime/locality.js';
-
 /**
  * How resolved-port facts become endpoint presentation, in one place.
  *
  * Three surfaces read these facts — the status strip, the command drawer, and
  * the palette subtitle — and each of them once had its own opinion about what
- * "no paths" and "not local" mean. Centralizing the rules is what keeps the
- * pathless fallback, the locality gate, and the degraded boundary from drifting
- * apart between them.
+ * "no paths" means. Centralizing the rules is what keeps the pathless fallback
+ * and the degraded boundary from drifting apart between them.
+ *
+ * URLs open in Isagi's own browser, which runs on the runtime's machine, so
+ * `localhost` is right whether that runtime is local or remote.
  */
 
 /**
@@ -25,20 +25,15 @@ export function isPathlessCommandPort(port: CommandPort): boolean {
 export type CommandEndpointsSummary =
   | { readonly kind: 'urls'; readonly count: number }
   | { readonly kind: 'ports'; readonly count: number }
-  | { readonly kind: 'ports_without_urls'; readonly count: number }
   | { readonly kind: 'unknown' };
 
 export interface CommandEndpointsPresentation {
   readonly ports: readonly CommandPort[];
   readonly summary: CommandEndpointsSummary;
-  /** URLs may be rendered as text and copied. False whenever the runtime is not local. */
-  readonly copyable: boolean;
-  /** URLs exist but are being withheld, which is the only thing the locality notice claims. */
-  readonly withheld: boolean;
   /**
    * `attention` means the closed toggle is carrying something the user has not
-   * seen. It matters because the status strip shows nothing in exactly these
-   * states, so the drawer is the only channel left.
+   * seen. It matters because the status strip shows nothing in exactly that
+   * state, so the drawer is the only channel left.
    */
   readonly tone: 'quiet' | 'attention';
 }
@@ -55,51 +50,14 @@ export interface CommandEndpointsPresentation {
  */
 export function commandEndpointsPresentation(
   ports: CommandSummary['ports'],
-  locality: RuntimeLocality,
 ): CommandEndpointsPresentation | null {
-  if (ports === null) {
-    return {
-      ports: [],
-      summary: { kind: 'unknown' },
-      copyable: false,
-      withheld: false,
-      tone: 'attention',
-    };
-  }
-  if (ports.length === 0) {
-    return null;
-  }
-
+  if (ports === null) return { ports: [], summary: { kind: 'unknown' }, tone: 'attention' };
+  if (ports.length === 0) return null;
   const urlCount = ports.reduce((total, entry) => total + entry.urls.length, 0);
-
-  if (urlCount === 0) {
-    // An all-pathless set is identical under both localities: nothing is being
-    // withheld, because there were never any URLs to withhold. Going amber here
-    // would claim a loss the user has not suffered.
-    return {
-      ports,
-      summary: { kind: 'ports', count: ports.length },
-      copyable: false,
-      withheld: false,
-      tone: 'quiet',
-    };
-  }
-
-  if (locality === 'non_local') {
-    return {
-      ports,
-      summary: { kind: 'ports_without_urls', count: ports.length },
-      copyable: false,
-      withheld: true,
-      tone: 'attention',
-    };
-  }
-
   return {
     ports,
-    summary: { kind: 'urls', count: urlCount },
-    copyable: true,
-    withheld: false,
+    summary:
+      urlCount === 0 ? { kind: 'ports', count: ports.length } : { kind: 'urls', count: urlCount },
     tone: 'quiet',
   };
 }
@@ -109,35 +67,20 @@ export type CommandStripEndpoint =
   | { readonly kind: 'url'; readonly port: number; readonly label: string; readonly url: string }
   | { readonly kind: 'port'; readonly port: number };
 
-/**
- * The strip's badges for one command.
- *
- * A non-local runtime hides URL badges but must not reinterpret a port that has
- * paths as pathless — that would present a withheld endpoint as one that never
- * had a URL, which is a different and untrue fact. So a pathful port contributes
- * nothing to the strip when not local, rather than falling back to a raw token.
- */
+/** The strip's badges for one command. */
 export function commandStripEndpoints(
   ports: CommandSummary['ports'],
-  locality: RuntimeLocality,
 ): readonly CommandStripEndpoint[] {
-  if (ports === null) {
-    return [];
-  }
-  return ports.flatMap((entry): readonly CommandStripEndpoint[] => {
-    if (isPathlessCommandPort(entry)) {
-      return [{ kind: 'port', port: entry.port }];
-    }
-    if (locality !== 'local') {
-      return [];
-    }
-    return entry.urls.map((url) => ({
-      kind: 'url',
-      port: entry.port,
-      label: url.label,
-      url: url.url,
-    }));
-  });
+  return (ports ?? []).flatMap((entry): readonly CommandStripEndpoint[] =>
+    isPathlessCommandPort(entry)
+      ? [{ kind: 'port', port: entry.port }]
+      : entry.urls.map((url) => ({
+          kind: 'url',
+          port: entry.port,
+          label: url.label,
+          url: url.url,
+        })),
+  );
 }
 
 /**
@@ -169,7 +112,7 @@ export function commandPortsSignature(ports: CommandSummary['ports']): string {
 }
 
 /**
- * A surface-local identity for one copyable badge, built from the tuple that
+ * A surface-local identity for one URL badge, built from the tuple that
  * actually distinguishes it on that surface.
  *
  * The tuple is JSON-encoded rather than joined on a separator. Command names and

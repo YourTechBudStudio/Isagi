@@ -17,11 +17,9 @@ import {
 import { createPortal } from 'react-dom';
 
 import type {
-  BrowserFailureReason,
   BrowserNavigationError,
   BrowserRuntimeStatus,
   BrowserStreamClientMessage,
-  BrowserStreamErrorCode,
   BrowserStreamMouseButton,
   BrowserTargetId,
   BrowserViewportState,
@@ -29,7 +27,8 @@ import type {
 
 import { Button } from '../../components/Button.js';
 import { MonoAside } from '../../components/MonoAside.js';
-import { browserCopy, browserFailureCopy, browserNavigationErrorCopy } from '../../copy/index.js';
+import { browserCopy, browserNavigationErrorCopy } from '../../copy/index.js';
+import type { BrowserViewFailure } from '../../lib/browser/failure.js';
 import {
   createBrowserStreamClient,
   type BrowserStreamClient,
@@ -45,6 +44,7 @@ import {
 import { hasDesktopHost } from '../../lib/desktop-bridge.js';
 import { RuntimeApi } from '../../lib/runtime/client.js';
 import { useAppRun } from '../../lib/state/registry.js';
+import { BrowserFailurePanel } from './BrowserFailurePanel.js';
 import { DialogOverlay } from './DialogOverlay.js';
 import {
   cdpModifiers,
@@ -58,13 +58,6 @@ const RENDER_SCALE = 2;
 const WHEEL_LINE_PX = 16;
 const MULTI_CLICK_MS = 500;
 const MULTI_CLICK_SLOP_PX = 4;
-
-export interface BrowserViewFailure {
-  readonly code: BrowserStreamErrorCode | null;
-  readonly reason: BrowserFailureReason | string | null;
-  readonly missingLibraries: readonly string[];
-  readonly diagnostic: string | null;
-}
 
 export interface BrowserViewProps {
   readonly targetId: BrowserTargetId | null;
@@ -1210,12 +1203,6 @@ export function BrowserView({
     </>
   );
 
-  const failureCopy = showFailure
-    ? browserFailureCopy(
-        effectiveFailure?.code ?? (effectiveStatus === 'crashed' ? 'chromium_crashed' : null),
-        effectiveFailure?.reason ?? (effectiveStatus === 'crashed' ? 'chromium_crashed' : null),
-      )
-    : null;
   const navErrorCopy = showNavError
     ? browserNavigationErrorCopy(effectiveNavigationError.url, effectiveNavigationError.errorText)
     : null;
@@ -1366,56 +1353,12 @@ export function BrowserView({
         </div>
       )}
 
-      {showFailure && failureCopy && (
-        <div
-          role="alert"
-          data-browser-failure
-          className="absolute inset-0 z-20 grid place-items-center bg-canvas px-6"
-        >
-          <div className="flex w-full max-w-md flex-col gap-3 rounded-lg border border-line/35 bg-elevated/80 p-5 shadow-soft">
-            <div className="flex items-start gap-2.5">
-              <TriangleAlert size={16} className="mt-0.5 flex-none text-error" />
-              <div className="space-y-1">
-                <p className="text-[13.5px] font-medium text-fg">{failureCopy.title}</p>
-                <p className="text-[12.5px] text-fg-muted">{failureCopy.body}</p>
-              </div>
-            </div>
-
-            {effectiveFailure && effectiveFailure.missingLibraries.length > 0 && (
-              <div className="space-y-1 rounded-md border border-line/25 bg-canvas/70 px-3 py-2">
-                <p className="font-mono text-[10.5px] uppercase tracking-wider text-fg-subtle">
-                  {browserCopy.missingLibrariesLabel}
-                </p>
-                <ul className="font-mono text-[11.5px] text-fg-muted">
-                  {effectiveFailure.missingLibraries.map((lib) => (
-                    <li key={lib}>{lib}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {effectiveFailure?.diagnostic && (
-              <div className="space-y-1 rounded-md border border-line/25 bg-canvas/70 px-3 py-2">
-                <p className="font-mono text-[10.5px] uppercase tracking-wider text-fg-subtle">
-                  {browserCopy.diagnosticLabel}
-                </p>
-                <pre className="max-h-32 overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[11px] text-fg-muted">
-                  {effectiveFailure.diagnostic}
-                </pre>
-              </div>
-            )}
-
-            <div className="flex items-center gap-2 pt-1">
-              <Button variant="secondary" size="sm" icon={RefreshCw} onClick={handleRetryOrRestart}>
-                {effectiveStatus === 'crashed' ||
-                effectiveFailure?.code === 'chromium_crashed' ||
-                effectiveFailure?.reason === 'chromium_crashed'
-                  ? browserCopy.actions.restart
-                  : browserCopy.actions.retry}
-              </Button>
-            </div>
-          </div>
-        </div>
+      {showFailure && (
+        <BrowserFailurePanel
+          failure={effectiveFailure}
+          crashed={effectiveStatus === 'crashed'}
+          onRetry={handleRetryOrRestart}
+        />
       )}
 
       {overlayHost ? createPortal(promptOverlays, overlayHost) : promptOverlays}

@@ -8,8 +8,6 @@ import { toolIds, type ToolId, type ToolState } from '@isagi/shared/contracts';
 import { signedOutAtom } from '../../lib/auth/state.js';
 import { deriveStartupGate } from '../../lib/control-plane/launchability.js';
 import { controlPlaneAtom } from '../../lib/control-plane/queries.js';
-import { hasDesktopHost } from '../../lib/desktop-bridge.js';
-import { RuntimeLocalityContext, deriveRuntimeLocality } from '../../lib/runtime/locality.js';
 import { disabledQuery } from '../../lib/state/policy.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { makeRetryToolProvisioningAtom } from '../../lib/tools/queries.js';
@@ -37,12 +35,6 @@ type ToolRetryResults = Record<ToolId, AsyncResult.AsyncResult<ToolState, unknow
  * a Launch is in flight and after it, so a partial or failed reconciliation
  * survives the snapshot flipping to complete; the stage releases it once the
  * user can move on.
- *
- * It is also where runtime locality is derived and provided: the desktop bridge's
- * presence is fixed for the page's life, so the value is known before anything
- * mounts. Only `WorkspacePage` is wrapped: locality decides whether a command's
- * URL is worth offering, which is a question the boot, onboarding, and failure
- * surfaces never ask.
  *
  * The page never waits on the desktop: the desktop loads this page only once its
  * runtime is ready, and shows its own failure page when that runtime fails.
@@ -101,16 +93,7 @@ export function StartupGate() {
 
   return (
     <>
-      {isReady ? (
-        <RuntimeLocalityContext.Provider
-          value={deriveRuntimeLocality({
-            hosted: hasDesktopHost(),
-            browserLocalAssertion: import.meta.env.VITE_ISAGI_RUNTIME_LOCAL,
-          })}
-        >
-          <WorkspacePage />
-        </RuntimeLocalityContext.Provider>
-      ) : null}
+      {isReady ? <WorkspacePage /> : null}
       {!isReady || !splashDone ? (
         <StartupBootStage
           exiting={isReady}

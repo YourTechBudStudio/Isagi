@@ -36,12 +36,21 @@ const cachedChromium = resolve(
 );
 
 /** Saves the runtime a download. Without the cache it provisions Chromium itself, which only takes longer. */
-function seedChromium(dataDirectory: string) {
+export function seedChromium(dataDirectory: string) {
   if (!existsSync(cachedChromium)) return;
   cpSync(cachedChromium, join(dataDirectory, 'tools', 'chrome-headless-shell'), {
     recursive: true,
     verbatimSymlinks: true,
   });
+}
+
+/** This process's environment without anything from the developer's own Isagi setup. */
+export function runtimeEnvironment(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !scrubbed.includes(key)) env[key] = value;
+  }
+  return env;
 }
 
 export interface LaunchedDesktop {
@@ -60,11 +69,7 @@ export async function launchDesktop(
   if (options.config !== undefined)
     writeFileSync(join(dataDirectory, 'config.yaml'), options.config);
   if (options.chromium) seedChromium(dataDirectory);
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !scrubbed.includes(key)) env[key] = value;
-  }
-  env.ISAGI_DATA_DIR = dataDirectory;
+  const env = { ...runtimeEnvironment(), ISAGI_DATA_DIR: dataDirectory };
   const app = await electron.launch({
     executablePath: electronExecutable,
     args: [desktopRoot],

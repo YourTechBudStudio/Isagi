@@ -32,6 +32,7 @@ import { ToolIconTile } from '../../components/ToolIcons.js';
 import { browserCopy } from '../../copy/index.js';
 import { useClipboardCopy } from '../../hooks/useClipboardCopy.js';
 import { editableAddress } from '../../lib/browser/address.js';
+import type { BrowserViewFailure } from '../../lib/browser/failure.js';
 import { useFocusedBrowserPane } from '../../lib/browser/focused-pane.js';
 import { pendingAddressFocusPaneIdAtom } from '../../lib/browser/queries.js';
 import type { BrowserStreamStateMessage } from '../../lib/browser/stream-client.js';
@@ -42,7 +43,7 @@ import { paneFocusAllowed, usePaneFocusTarget } from '../../lib/workspace/activa
 import type { PaneChromeActions } from '../chrome/usePaneChromeActions.js';
 import { usePaneMenu } from '../chrome/usePaneMenu.js';
 import { AddressBar } from './AddressBar.js';
-import { BrowserView, type BrowserViewFailure } from './BrowserView.js';
+import { BrowserView } from './BrowserView.js';
 import { DeviceControls } from './DeviceControls.js';
 import { DeviceStage } from './DeviceStage.js';
 import { DevToolsSplit } from './DevToolsFrame.js';

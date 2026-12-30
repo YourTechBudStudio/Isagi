@@ -120,21 +120,33 @@ export function mapBrowserDomainError(
 
 /**
  * Registers the browser-target routes owned by `BrowserService`.
- * `POST /api/v1/browser/open` is registered in `environment/surfaces/api.ts` because
+ * `open`, `open-for-url` and `promote` are registered in `environment/surfaces/api.ts` because
  * `SurfaceService` owns placement and `browser/` never imports `environment/`.
  */
 export function registerBrowserRoutes(
   fastify: FastifyInstance,
   runtime: RouteRuntime<BrowserService>,
 ): void {
-  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.navigate, (request) =>
-    BrowserService.use((s) => s.navigate(request.params.targetId, request.body.url)).pipe(
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.createEphemeral, (request) =>
+    BrowserService.use((s) => s.createArtifactPreview(request.body)).pipe(
       Effect.catchTags({
         BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
         BrowserUnavailable: (e) => request.reject(mapBrowserDomainError(e)),
         BrowserLaunchFailed: (e) => request.reject(mapBrowserDomainError(e)),
         BrowserHostSetupRequired: (e) => request.reject(mapBrowserDomainError(e)),
       }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.closeEphemeral, (request) =>
+    BrowserService.use((s) => s.closeEphemeral(request.params.targetId)).pipe(
+      Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.navigate, (request) =>
+    BrowserService.use((s) => s.navigate(request.params.targetId, request.body.url)).pipe(
+      Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
     ),
   );
 

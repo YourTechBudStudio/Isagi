@@ -1,8 +1,10 @@
 import { statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { extname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { Effect } from 'effect';
+
+import type { ArtifactDescriptorWire } from '@isagi/shared/contracts';
 
 import { normalizeHomePath } from '../../platform/fs/index.js';
 import { BrowserRejected } from '../errors.js';
@@ -189,4 +191,43 @@ export function canonicalizeUserBrowserUrl(
 
     return Effect.succeed(parsed.href);
   });
+}
+
+const HTML_EXTENSIONS = new Set(['.html', '.htm']);
+
+/**
+ * The address a chat artifact opens at: the web page itself, or the HTML file as `file://`. `fragment` is set through
+ * `URL.hash`, so it can never change the host, path or file. With `live`, a file that is gone is accepted: the caller
+ * already has its page open and only needs an address for it.
+ */
+export function artifactBrowserUrl(
+  artifact: ArtifactDescriptorWire,
+  options: { readonly fragment?: string | undefined; readonly live?: boolean } = {},
+  fileCheck: FileCheck = defaultFileCheck,
+): Effect.Effect<string, BrowserRejected> {
+  const supported =
+    artifact.source === 'url'
+      ? /^https?:/iu.test(artifact.location)
+      : artifact.format === 'html' &&
+        isAbsolute(artifact.location) &&
+        HTML_EXTENSIONS.has(extname(artifact.location).toLowerCase());
+  if (!supported) {
+    return Effect.fail(
+      new BrowserRejected({
+        reason: 'artifact_unsupported',
+        message: 'Only web pages and HTML files open in a browser.',
+      }),
+    );
+  }
+  return canonicalizeUserBrowserUrl(
+    artifact.location,
+    options.live === true ? { isExistingRegularFile: () => true } : fileCheck,
+  ).pipe(
+    Effect.map((canonical) => {
+      if (options.fragment === undefined) return canonical;
+      const url = new URL(canonical);
+      url.hash = options.fragment;
+      return url.href;
+    }),
+  );
 }

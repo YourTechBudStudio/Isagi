@@ -1,62 +1,54 @@
-import { AlertTriangle, ExternalLink, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
-import {
-  guiArtifactMaxBytes,
-  type ArtifactDescriptorWire,
-  type ReadGuiArtifactOutput,
-} from '@isagi/shared/contracts';
+import type { ArtifactDescriptorWire, ReadGuiArtifactOutput } from '@isagi/shared/contracts';
 
 import { artifactCopy as copy } from '../../copy/index.js';
-import type { ArtifactReadFailure } from '../../lib/chat/artifacts.js';
-import { formatBytes } from '../../lib/chat/draft-store.js';
-import {
-  loadArtifact,
-  staticPreviewDocument,
-  type ArtifactLoad,
-  type ArtifactViewMode,
-} from './artifact-model.js';
+import type { ArtifactLoad, ArtifactViewMode } from './artifact-model.js';
+import { RawArtifact } from './artifact-parts.js';
 import { ArtifactIcon } from './artifact-presentation.js';
+import { LiveArtifactPanel } from './LiveArtifactPanel.js';
 import { Markdown } from './Markdown.js';
 import { SidebarHeader } from './sidebar-parts.js';
+import { useArtifactLoad } from './useArtifactLoad.js';
 
 export interface ArtifactPanelProps {
+  readonly worktreeId: number;
   readonly artifact: ArtifactDescriptorWire;
+  /** The place in the page a link named, without its `#`. */
+  readonly fragment: string | null;
   readonly onClose: () => void;
   readonly readArtifact: (artifact: ArtifactDescriptorWire) => Promise<ReadGuiArtifactOutput>;
 }
 
+/** Markdown in the chat's own renderer; everything else as a live page. */
+export function ArtifactPanel(props: ArtifactPanelProps) {
+  const [isPage, setIsPage] = useState(props.artifact.format !== 'markdown');
+  return isPage ? (
+    <LiveArtifactPanel {...props} />
+  ) : (
+    <MarkdownArtifactPanel {...props} onPage={() => setIsPage(true)} />
+  );
+}
+
 /**
- * A read-only viewer for one artifact: fresh content on open and on Refresh (no file watching),
- * Rendered by default with a Raw toggle. Markdown renders through the chat's own renderer; HTML
- * renders in a frame with an empty `sandbox`, so no script runs and nothing it links to loads, and
- * `staticPreviewDocument` keeps a link click from navigating the frame away from the preview.
- * A missing, too large or unreadable artifact says so and offers another try.
+ * A read-only viewer for a Markdown artifact: fresh content on open and on Refresh (no file watching),
+ * Rendered by default with a Raw toggle. A missing, too large or unreadable artifact says so and
+ * offers another try. An address that serves HTML by now is handed to `onPage`.
  */
-export function ArtifactPanel({ artifact, onClose, readArtifact }: ArtifactPanelProps) {
+function MarkdownArtifactPanel({
+  artifact,
+  onClose,
+  readArtifact,
+  onPage,
+}: ArtifactPanelProps & { readonly onPage: () => void }) {
   const [mode, setMode] = useState<ArtifactViewMode>('rendered');
-  const [load, setLoad] = useState<ArtifactLoad>({ status: 'loading' });
-  const [refreshing, setRefreshing] = useState(false);
-  // Only the latest read lands; a late answer for an earlier one is dropped.
-  const requestRef = useRef(0);
-
-  const fetchContent = useCallback(() => {
-    const request = ++requestRef.current;
-    setRefreshing(true);
-    void loadArtifact(readArtifact, artifact, request).then((next) => {
-      if (requestRef.current !== request) return;
-      setLoad(next);
-      setRefreshing(false);
-    });
-  }, [artifact, readArtifact]);
-
+  const { load, refreshing, refresh } = useArtifactLoad(artifact, readArtifact);
+  useEffect(refresh, [refresh]);
+  const servesPage = load.status === 'loaded' && load.format === 'html';
   useEffect(() => {
-    fetchContent();
-    return () => {
-      requestRef.current++;
-    };
-  }, [fetchContent]);
-
+    if (servesPage) onPage();
+  }, [servesPage, onPage]);
   return (
     <ArtifactPanelView
       artifact={artifact}
@@ -64,13 +56,13 @@ export function ArtifactPanel({ artifact, onClose, readArtifact }: ArtifactPanel
       load={load}
       refreshing={refreshing}
       onMode={setMode}
-      onRefresh={fetchContent}
+      onRefresh={refresh}
       onClose={onClose}
     />
   );
 }
 
-/** The viewer as a function of its state, so every state renders in a test without a runtime. */
+/** The Markdown viewer as a function of its state, so every state renders in a test without a runtime. */
 export function ArtifactPanelView({
   artifact,
   mode,
@@ -88,7 +80,6 @@ export function ArtifactPanelView({
   readonly onRefresh: () => void;
   readonly onClose: () => void;
 }) {
-  const isUrl = artifact.source === 'url';
   return (
     <div className="side-main art-panel">
       <SidebarHeader
@@ -123,17 +114,6 @@ export function ArtifactPanelView({
             >
               <RefreshCw size={13} strokeWidth={1.8} className={refreshing ? 'art-spin' : ''} />
             </button>
-            {isUrl ? (
-              <button
-                type="button"
-                className="side-close"
-                title={copy.openExternal}
-                aria-label={copy.openExternal}
-                onClick={() => window.open(artifact.location, '_blank', 'noopener,noreferrer')}
-              >
-                <ExternalLink size={13} strokeWidth={1.8} />
-              </button>
-            ) : null}
           </div>
         }
         onClose={onClose}
@@ -144,154 +124,15 @@ export function ArtifactPanelView({
         </span>
         <CopyLocationButton artifact={artifact} />
       </div>
-      <ArtifactBody artifact={artifact} mode={mode} load={load} onRetry={onRefresh} />
-    </div>
-  );
-}
-
-function ArtifactBody({
-  artifact,
-  mode,
-  load,
-  onRetry,
-}: {
-  readonly artifact: ArtifactDescriptorWire;
-  readonly mode: ArtifactViewMode;
-  readonly load: ArtifactLoad;
-  readonly onRetry: () => void;
-}) {
-  if (load.status === 'loading') {
-    return (
-      <div className="side-body">
-        <div className="side-empty" role="status">
-          {copy.loading}
+      {mode === 'rendered' && load.status === 'loaded' ? (
+        <div className="side-body">
+          <Markdown source={load.content} />
         </div>
-      </div>
-    );
-  }
-  if (load.status === 'failed') {
-    return (
-      <div className="side-body">
-        <ArtifactRecovery artifact={artifact} failure={load.failure} onRetry={onRetry} />
-      </div>
-    );
-  }
-  if (mode === 'raw') {
-    return (
-      <div className="side-body">
-        <RawSource content={load.content} />
-      </div>
-    );
-  }
-  if (load.format === 'markdown') {
-    return (
-      <div className="side-body">
-        <Markdown source={load.content} />
-      </div>
-    );
-  }
-  return (
-    <div className="side-body art-html-body">
-      <p className="art-html-note">{copy.htmlStatic}</p>
-      {/* The key remounts the frame on every read, so Refresh restores it even when the content
-          is unchanged. */}
-      <HtmlPreview key={load.revision} name={artifact.name} content={load.content} />
+      ) : (
+        <RawArtifact artifact={artifact} load={load} onRetry={onRefresh} />
+      )}
     </div>
   );
-}
-
-/**
- * Empty `sandbox`: no scripts, no same origin, no forms, no popups, no top-level navigation. The
- * frame navigating itself is what `staticPreviewDocument` stops.
- */
-function HtmlPreview({ name, content }: { readonly name: string; readonly content: string }) {
-  const previewHtml = useMemo(() => staticPreviewDocument(content), [content]);
-  return (
-    <iframe
-      className="art-html-frame"
-      title={copy.previewTitle(name)}
-      sandbox=""
-      referrerPolicy="no-referrer"
-      srcDoc={previewHtml}
-    />
-  );
-}
-
-function RawSource({ content }: { readonly content: string }) {
-  const lines = content.split('\n');
-  return (
-    <div className="art-raw" data-artifact-raw="true">
-      {lines.map((line, index) => (
-        <div key={index} className="art-raw-line">
-          <span className="art-raw-ln" aria-hidden="true">
-            {index + 1}
-          </span>
-          <span>{line === '' ? ' ' : line}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function ArtifactRecovery({
-  artifact,
-  failure,
-  onRetry,
-}: {
-  readonly artifact: ArtifactDescriptorWire;
-  readonly failure: ArtifactReadFailure;
-  readonly onRetry: () => void;
-}) {
-  const { title, body, action } = recoveryText(artifact, failure);
-  return (
-    <div className="art-recovery" role="alert" data-artifact-failure={failure.kind}>
-      <span className="art-recovery-ic">
-        <AlertTriangle size={16} strokeWidth={1.8} />
-      </span>
-      <div className="art-recovery-title">{title}</div>
-      <div className="art-recovery-body">{body}</div>
-      <button type="button" className="shell-btn" onClick={onRetry}>
-        {action}
-      </button>
-    </div>
-  );
-}
-
-function recoveryText(
-  artifact: ArtifactDescriptorWire,
-  failure: ArtifactReadFailure,
-): { readonly title: string; readonly body: string; readonly action: string } {
-  switch (failure.kind) {
-    case 'not_found':
-      return artifact.source === 'url'
-        ? { title: copy.missing.urlTitle, body: copy.missing.urlBody, action: copy.missing.action }
-        : {
-            title: copy.missing.fileTitle,
-            body: copy.missing.fileBody,
-            action: copy.missing.action,
-          };
-    case 'too_large':
-      return {
-        title: copy.tooLarge.title,
-        body: copy.tooLarge.body(formatBytes(failure.maxBytes ?? guiArtifactMaxBytes)),
-        action: copy.unreadable.action,
-      };
-    case 'unreadable':
-      return {
-        title: copy.unreadable.title,
-        body:
-          failure.reason === null
-            ? copy.unreadable.reasons.read_failed
-            : copy.unreadable.reasons[failure.reason],
-        action: copy.unreadable.action,
-      };
-    case 'failed':
-      return {
-        title: copy.failed.title,
-        body: copy.failed.body(failure.message),
-        action: copy.failed.action,
-      };
-  }
 }
 
 function CopyLocationButton({ artifact }: { readonly artifact: ArtifactDescriptorWire }) {

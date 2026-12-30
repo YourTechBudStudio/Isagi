@@ -111,6 +111,29 @@ export const openBrowserOutputSchema = Schema.Struct({
   targetId: browserTargetIdSchema,
 });
 
+/** Opens or focuses a browser pane for a command's URL. `preferredPaneId` is the focused browser pane. */
+export const openBrowserForUrlInputSchema = Schema.Struct({
+  worktreeId: positiveInteger,
+  url: nonEmptyString,
+  preferredPaneId: Schema.NullOr(positiveInteger),
+});
+
+export const openBrowserForUrlOutputSchema = Schema.Struct({
+  ...openBrowserOutputSchema.fields,
+  /** An existing pane was focused or navigated instead of creating one. */
+  reused: Schema.Boolean,
+});
+
+export const createEphemeralBrowserOutputSchema = Schema.Struct({
+  targetId: browserTargetIdSchema,
+  url: Schema.String,
+  title: Schema.NullOr(Schema.String),
+});
+
+export const closeEphemeralBrowserOutputSchema = Schema.Struct({
+  closed: Schema.Boolean,
+});
+
 export const navigateBrowserInputSchema = Schema.Struct({
   url: nonEmptyString,
 });
@@ -351,6 +374,10 @@ export type BrowserSessionFacts = typeof browserSessionFactsSchema.Type;
 export type BrowserSessionMetadata = typeof browserSessionMetadataSchema.Type;
 export type BrowserTargetRouteParams = typeof browserTargetRouteParamsSchema.Type;
 export type OpenBrowserOutput = typeof openBrowserOutputSchema.Type;
+export type OpenBrowserForUrlInput = typeof openBrowserForUrlInputSchema.Type;
+export type OpenBrowserForUrlOutput = typeof openBrowserForUrlOutputSchema.Type;
+export type CreateEphemeralBrowserOutput = typeof createEphemeralBrowserOutputSchema.Type;
+export type CloseEphemeralBrowserOutput = typeof closeEphemeralBrowserOutputSchema.Type;
 export type NavigateBrowserInput = typeof navigateBrowserInputSchema.Type;
 export type NavigateBrowserOutput = typeof navigateBrowserOutputSchema.Type;
 export type BrowserNavigationResult = typeof browserNavigationResultSchema.Type;

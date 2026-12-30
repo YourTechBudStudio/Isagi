@@ -8,9 +8,7 @@ import type { CommandStatus, CommandSummary } from '@isagi/shared/contracts';
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { LiveAnnouncement } from '../../components/LiveAnnouncement.js';
 import { workbenchCopy } from '../../copy/index.js';
-import type { ClipboardCopyState } from '../../hooks/clipboard-copy.js';
-import { useSurfaceCopy } from '../../hooks/useSurfaceCopy.js';
-import { useRuntimeLocality, type RuntimeLocality } from '../../lib/runtime/locality.js';
+import { useUrlBadges, type UrlBadges } from '../../hooks/useUrlBadges.js';
 import { disabledQuery } from '../../lib/state/policy.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import {
@@ -39,8 +37,8 @@ type CommandChipItem = CommandSummary & {
  *
  * This is the **primary** endpoint surface. A running command's resolved ports
  * follow its chip as port-anchored badges reading `:5173 app`, so the port and
- * the label are both readable without any interaction and one click copies the
- * complete URL. The drawer's endpoints popover is the fallback, not the other
+ * the label are both readable without any interaction and one click opens the
+ * URL in Isagi's browser. The drawer's endpoints popover is the fallback, not the other
  * way round.
  */
 export function StatusStrip() {
@@ -52,11 +50,9 @@ export function StatusStrip() {
     [registry],
   );
   const commands = useAtomValue(worktree ? worktreeCommandsAtom(worktree.id) : disabledQuery);
-  const locality = useRuntimeLocality();
-  // One controller for the whole strip: every badge here writes to the same
-  // clipboard and reports into the same live region, so which copy is the
-  // current one is a strip-wide fact rather than a per-badge one.
-  const { announcement, copyState, startCopy } = useSurfaceCopy();
+  // One controller for the whole strip: its badges share a clipboard and a live region, so which
+  // action is the current one is a strip-wide fact rather than a per-badge one.
+  const { badges, announcement } = useUrlBadges(worktree?.id ?? null);
 
   const commandRead = Option.getOrUndefined(AsyncResult.value(commands));
   const visible =
@@ -88,10 +84,8 @@ export function StatusStrip() {
           {visible.length > 0 && (
             <CommandGroups
               commands={visible}
-              locality={locality}
+              badges={badges}
               onOpen={openDrawer}
-              copyState={copyState}
-              onCopy={startCopy}
               className="opacity-75"
             />
           )}
@@ -105,13 +99,7 @@ export function StatusStrip() {
           >
             commands
           </button>
-          <CommandGroups
-            commands={visible}
-            locality={locality}
-            onOpen={openDrawer}
-            copyState={copyState}
-            onCopy={startCopy}
-          />
+          <CommandGroups commands={visible} badges={badges} onOpen={openDrawer} />
         </>
       ) : (
         <button
@@ -159,17 +147,13 @@ export function StatusStrip() {
  */
 function CommandGroups({
   commands,
-  locality,
+  badges,
   onOpen,
-  copyState,
-  onCopy,
   className = '',
 }: {
   readonly commands: readonly CommandChipItem[];
-  readonly locality: RuntimeLocality;
+  readonly badges: UrlBadges;
   readonly onOpen: (commandName: string) => void;
-  readonly copyState: (badgeId: string) => ClipboardCopyState;
-  readonly onCopy: (badgeId: string, url: string) => void;
   readonly className?: string;
 }) {
   return (
@@ -184,13 +168,13 @@ function CommandGroups({
               not nest a button. */}
           <span className="flex flex-none items-center gap-1.5">
             <CommandChip command={command} onOpen={() => onOpen(command.name)} />
-            {commandStripEndpoints(command.ports, locality).map((endpoint) => {
+            {commandStripEndpoints(command.ports).map((endpoint) => {
               if (endpoint.kind === 'port') {
                 return <ResolvedPortBadge key={`port:${endpoint.port}`} port={endpoint.port} />;
               }
               // Two commands can expose the same URL, and one port's labels can
               // resolve to the same path, so the badge's identity is its place on
-              // the strip rather than the text it copies.
+              // the strip rather than its URL.
               const badgeId = commandBadgeId(
                 command.presentation,
                 command.name,
@@ -204,8 +188,9 @@ function CommandGroups({
                   label={endpoint.label}
                   url={endpoint.url}
                   presentation="compact"
-                  state={copyState(badgeId)}
-                  onCopy={() => onCopy(badgeId, endpoint.url)}
+                  state={badges.stateOf(badgeId)}
+                  onOpen={() => badges.open(badgeId, endpoint.url)}
+                  onCopy={() => badges.copy(badgeId, endpoint.url)}
                 />
               );
             })}

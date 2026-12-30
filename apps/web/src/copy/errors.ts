@@ -385,7 +385,7 @@ const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
     summary: "Couldn't start or reach Chromium.",
     byReason: byReason<BrowserLaunchFailureReason>({
       launch_failed: "Couldn't start Chromium on this host.",
-      chromium_crashed: 'Chromium stopped unexpectedly. Restart the pane to reopen it.',
+      chromium_crashed: 'Chromium stopped unexpectedly. Open the page again.',
       target_create_failed: "Chromium couldn't open a new browser window.",
     }),
   },

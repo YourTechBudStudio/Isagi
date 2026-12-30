@@ -39,6 +39,7 @@ interface Harness {
   readonly settled: ('copied' | 'failed')[];
   readonly timers: ReturnType<typeof fakeTimers>;
   readonly copy: (text: string) => void;
+  readonly cancel: () => void;
   readonly dispose: () => void;
 }
 
@@ -53,7 +54,14 @@ function harness(writeText: ClipboardCopyDeps['writeText']): Harness {
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
   });
-  return { states, settled, timers, copy: controller.copy, dispose: controller.dispose };
+  return {
+    states,
+    settled,
+    timers,
+    copy: controller.copy,
+    cancel: controller.cancel,
+    dispose: controller.dispose,
+  };
 }
 
 /** A promise whose settlement this test decides. */
@@ -117,6 +125,26 @@ describe('createClipboardCopy', () => {
     assert.equal(h.states.at(-1), 'idle');
     await tick();
     assert.equal(h.states.at(-1), 'copied');
+  });
+
+  it('shows nothing more once cancelled, whether still writing or already settled', async () => {
+    const slow = deferred();
+    const writes = [Promise.resolve(), slow.promise];
+    let call = 0;
+    const h = harness(() => writes[call++]!);
+
+    h.copy('settled');
+    await tick();
+    h.cancel();
+    assert.equal(h.states.at(-1), 'idle');
+    assert.equal(h.timers.scheduled, 0);
+
+    h.copy('slow');
+    h.cancel();
+    slow.reject();
+    await tick();
+    assert.equal(h.states.at(-1), 'idle');
+    assert.deepEqual(h.settled, ['copied']);
   });
 
   it('lets the newest invocation win when an older write settles last', async () => {

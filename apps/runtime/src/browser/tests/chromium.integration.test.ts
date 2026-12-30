@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import websocket from '@fastify/websocket';
 import { Duration, Effect, Fiber, Layer } from 'effect';
@@ -2040,6 +2041,11 @@ test(
             live.evaluate<unknown>(
               '[innerWidth, innerHeight, devicePixelRatio, navigator.maxTouchPoints > 0, screen.orientation.type]',
             );
+          // A resize during a still capture is undone and then applied again, so wait for it to settle.
+          const settlesAt = (expected: readonly unknown[]) =>
+            Effect.tryPromise(() =>
+              waitFor(async () => isDeepStrictEqual(await Effect.runPromise(facts()), expected)),
+            );
           const framed = (size: string) =>
             Effect.tryPromise(() => waitFor(() => live.sizes.at(-1) === size));
           yield* live.viewer.handleInput({ type: 'resize', width: 700, height: 500 });
@@ -2055,7 +2061,7 @@ test(
 
           yield* set('mobile_standard', 'portrait');
           yield* framed('780x1688');
-          assert.deepEqual(yield* facts(), [390, 844, 2, true, 'portrait-primary']);
+          yield* settlesAt([390, 844, 2, true, 'portrait-primary']);
 
           // Clicks stay mouse events, so they arrive promptly.
           for (const action of ['down', 'up'] as const)
@@ -2077,11 +2083,11 @@ test(
 
           yield* set('mobile_standard', 'landscape');
           yield* framed('1688x780');
-          assert.deepEqual(yield* facts(), [844, 390, 2, true, 'landscape-primary']);
+          yield* settlesAt([844, 390, 2, true, 'landscape-primary']);
 
           yield* set('tablet_large', 'portrait', 601, 777);
           yield* framed('1202x1554');
-          assert.deepEqual(yield* facts(), [601, 777, 2, true, 'portrait-primary']);
+          yield* settlesAt([601, 777, 2, true, 'portrait-primary']);
 
           // A cap from a small viewer leaves the device at full resolution.
           yield* live.viewer.setFrameCap(300, 300);
@@ -2091,10 +2097,25 @@ test(
           assert.deepEqual([...new Set(live.sizes)], ['1202x1554']);
           yield* live.viewer.setFrameCap(4_000, 4_000);
 
+          // A sharp still is captured 200 ms after motion. A size chosen while one is being taken has to stick.
+          for (let round = 0; round < 12; round += 1) {
+            yield* set('mobile_standard', round % 2 === 0 ? 'landscape' : 'portrait');
+            yield* Effect.sleep(Duration.millis(200 + round * 5));
+            yield* set('tablet_large', 'portrait', 601, 777);
+            yield* framed('1202x1554');
+            yield* Effect.sleep(Duration.millis(400));
+            assert.deepEqual(yield* facts(), [601, 777, 2, true, 'portrait-primary']);
+            assert.equal(live.sizes.at(-1), '1202x1554');
+          }
+
           yield* set('responsive', 'portrait');
           yield* framed('1400x1000');
-          const after = (yield* facts()) as unknown[];
-          assert.deepEqual(after.slice(0, 4), [700, 500, 2, false]);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const after = (await Effect.runPromise(facts())) as unknown[];
+              return isDeepStrictEqual(after.slice(0, 4), [700, 500, 2, false]);
+            }),
+          );
           yield* live.viewer.detach;
         }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
       );
@@ -2209,7 +2230,8 @@ test(
           yield* Effect.tryPromise(() => tools.send('Debugger.enable'));
           yield* stop();
           yield* paused(true);
-          assert.ok(tools.events.includes('Debugger.paused'));
+          // DevTools hears of it on its own socket, which may be a moment behind the pane's.
+          yield* Effect.tryPromise(() => waitFor(() => tools.events.includes('Debugger.paused')));
 
           // Neither clicks nor Reload may hang a request while the page is stopped.
           const startedAt = Date.now();
@@ -3832,6 +3854,344 @@ test(
     } finally {
       await server.close();
       await crossOriginServer.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+async function createLiveWorktree(dataRoot: string) {
+  const rootPath = join(dataRoot, 'repo');
+  mkdirSync(rootPath, { recursive: true });
+  return Effect.gen(function* () {
+    const projects = yield* ProjectRepository;
+    const { id: projectId } = yield* projects.createProject({
+      name: 'repo',
+      rootPath,
+      kind: 'folder',
+    });
+    yield* projects.reconcileProjectWorktrees({
+      projectId,
+      discovered: [{ path: rootPath, branch: null, head: null }],
+    });
+    return (yield* projects.listWorktrees).find((w) => w.projectId === projectId)!;
+  });
+}
+
+const urlArtifact = (url: string) =>
+  ({
+    key: url,
+    source: 'url',
+    format: 'html',
+    name: url,
+    displayPath: url,
+    location: url,
+  }) as const;
+
+const fileArtifact = (path: string) =>
+  ({
+    key: path,
+    source: 'file',
+    format: 'html',
+    name: 'report.html',
+    displayPath: 'out/report.html',
+    location: path,
+  }) as const;
+
+test(
+  '26. Phase 6: promoting a sidebar page keeps typed text, scroll and script state, and requests nothing again',
+  { skip: SKIP_REASON, timeout: 60_000 },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-promote-'));
+    const requests: string[] = [];
+    const server = await startHttpServer((req, res) => {
+      requests.push(req.url ?? '');
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><title>Report</title><body style="height:4000px">
+        <input id="note" style="position:fixed;left:20px;top:20px;width:160px;height:30px">
+        <script>window.loads = (window.loads ?? 0) + 1;</script>`);
+    });
+    try {
+      const seed = await createLiveWorktree(dataRoot);
+      let worktreeId = 0;
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const surfaces = yield* SurfaceService;
+          const browsers = yield* BrowserService;
+          const host = yield* ChromiumHost;
+          const wt = yield* seed;
+          worktreeId = wt.id;
+          const artifact = urlArtifact(`${server.origin}/report`);
+          const sidebar = yield* browsers.createArtifactPreview({
+            worktreeId: wt.id,
+            artifact,
+            fragment: 'results',
+          });
+          assert.equal(sidebar.url, `${server.origin}/report#results`);
+          const states: BrowserLiveState[] = [];
+          const viewer = yield* browsers.attachViewer(sidebar.targetId, {
+            id: 'sidebar',
+            onState: (state) => states.push(state),
+          });
+          yield* Effect.tryPromise(() => waitFor(() => states.at(-1)?.title === 'Report'));
+          const conn = (yield* host.currentConnection)!;
+          const page = conn.context.pages().find((p) => p.url().startsWith(server.origin))!;
+
+          // Typed through the viewer, as a person would.
+          for (const [action, buttons] of [
+            ['down', 1],
+            ['up', 0],
+          ] as const) {
+            yield* viewer.handleInput({
+              type: 'mouse',
+              action,
+              x: 60,
+              y: 35,
+              button: 'left',
+              buttons,
+              clickCount: 1,
+              modifiers: 0,
+            });
+          }
+          yield* viewer.handleInput({ type: 'insertText', text: 'half-written' });
+          yield* Effect.tryPromise(() =>
+            page.evaluate("window.counter = 41; location.hash = 'live'; scrollTo(0, 1200)"),
+          );
+          const read = () =>
+            page.evaluate(
+              '({ text: document.getElementById("note").value, scroll: scrollY, counter: window.counter, loads: window.loads })',
+            );
+          const before = { text: 'half-written', scroll: 1200, counter: 41, loads: 1 };
+          assert.deepEqual(yield* Effect.tryPromise(read), before);
+          const requestsBefore = [...requests];
+
+          const promoted = yield* surfaces.promoteBrowserArtifact({
+            worktreeId: wt.id,
+            ephemeralTargetId: sidebar.targetId,
+            artifact,
+            fragment: 'ignored',
+          });
+          const durableStates: BrowserLiveState[] = [];
+          yield* browsers.attachViewer(promoted.targetId, {
+            id: 'surface',
+            onState: (state) => durableStates.push(state),
+          });
+          yield* Effect.tryPromise(() => waitFor(() => durableStates.at(-1)?.status === 'ready'));
+
+          assert.deepEqual(yield* Effect.tryPromise(read), before);
+          assert.deepEqual(requests, requestsBefore);
+          assert.equal(page.isClosed(), false);
+          assert.equal(yield* Effect.promise(() => countOpenChromiumPages(host)), 1);
+          const detail = yield* surfaces.getSurfaceDetail(promoted.surfaceId);
+          const session = detail.panes[0]?.session;
+          assert.equal(session?.kind, 'browser_session');
+          assert.equal(
+            session?.kind === 'browser_session' ? session.browserSession.lastUrl : null,
+            `${server.origin}/report#live`,
+          );
+          // Past the idle expiry of a sidebar page, which this no longer is.
+          yield* Effect.sleep(Duration.seconds(11));
+          assert.deepEqual(yield* Effect.tryPromise(read), before);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+
+      // After a restart, the pane still says which artifact it came from, which is how the chip finds it.
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const repository = yield* SurfaceRepository;
+          const [placed, ...others] = yield* repository.listPlacedBrowserSessions(worktreeId);
+          assert.deepEqual(others, []);
+          assert.equal(placed?.session.originArtifactKey, `${server.origin}/report`);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '27. Phase 6: an HTML file loads its own styles and scripts, Reload shows an edit, and a deleted file says so until it is back',
+  { skip: SKIP_REASON, timeout: 60_000 },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-report-'));
+    try {
+      const seed = await createLiveWorktree(dataRoot);
+      const file = join(dataRoot, 'repo', 'report one.html');
+      const write = (title: string) =>
+        writeFileSync(
+          file,
+          `<!doctype html><title>${title}</title><link rel="stylesheet" href="style.css"><h1>x</h1><script src="app.js"></script>`,
+        );
+      writeFileSync(join(dataRoot, 'repo', 'style.css'), 'h1 { color: rgb(1, 2, 3) }');
+      writeFileSync(join(dataRoot, 'repo', 'app.js'), "document.body.dataset.ran = 'yes';");
+      write('First');
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const browsers = yield* BrowserService;
+          const surfaces = yield* SurfaceService;
+          const host = yield* ChromiumHost;
+          const wt = yield* seed;
+          const sidebar = yield* browsers.createArtifactPreview({
+            worktreeId: wt.id,
+            artifact: fileArtifact(file),
+          });
+          const states: BrowserLiveState[] = [];
+          yield* browsers.attachViewer(sidebar.targetId, {
+            id: 'sidebar',
+            onState: (state) => states.push(state),
+          });
+          const titled = (title: string) =>
+            Effect.tryPromise(() =>
+              waitFor(() => states.at(-1)?.title === title && !states.at(-1)?.isLoading),
+            );
+          yield* titled('First');
+          const conn = (yield* host.currentConnection)!;
+          const page = conn.context.pages().find((p) => p.url().startsWith('file:'))!;
+          assert.deepEqual(
+            yield* Effect.tryPromise(() =>
+              page.evaluate(
+                '[getComputedStyle(document.querySelector("h1")).color, document.body.dataset.ran]',
+              ),
+            ),
+            ['rgb(1, 2, 3)', 'yes'],
+          );
+
+          write('Second');
+          yield* browsers.reload(sidebar.targetId, false);
+          yield* titled('Second');
+
+          rmSync(file);
+          yield* browsers.reload(sidebar.targetId, false);
+          yield* Effect.tryPromise(() => waitFor(() => states.at(-1)?.navigationError !== null));
+          assert.match(states.at(-1)!.navigationError!.errorText, /ERR_FILE_NOT_FOUND/);
+          assert.equal(states.at(-1)!.navigationError!.url, sidebar.url);
+
+          write('Third');
+          yield* browsers.reload(sidebar.targetId, false);
+          yield* titled('Third');
+          assert.equal(states.at(-1)!.navigationError, null);
+
+          // The page is still on screen, so it can move even though its file has gone.
+          rmSync(file);
+          const promoted = yield* surfaces.promoteBrowserArtifact({
+            worktreeId: wt.id,
+            ephemeralTargetId: sidebar.targetId,
+            artifact: fileArtifact(file),
+          });
+          assert.equal(yield* Effect.tryPromise(() => page.title()), 'Third');
+          assert.equal(promoted.worktreeId, wt.id);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '28. Phase 6: rapid open, close, switch and promote leave only the pages a person can see',
+  { skip: SKIP_REASON, timeout: 90_000 },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-sequences-'));
+    const server = await startHttpServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><title>${req.url}</title>`);
+    });
+    try {
+      const seed = await createLiveWorktree(dataRoot);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const surfaces = yield* SurfaceService;
+          const repository = yield* SurfaceRepository;
+          const browsers = yield* BrowserService;
+          const host = yield* ChromiumHost;
+          const wt = yield* seed;
+          const open = (path: string) =>
+            browsers.createArtifactPreview({
+              worktreeId: wt.id,
+              artifact: urlArtifact(`${server.origin}/${path}`),
+            });
+          const promote = (path: string, targetId: Effect.Success<ReturnType<typeof open>>) =>
+            surfaces.promoteBrowserArtifact({
+              worktreeId: wt.id,
+              ephemeralTargetId: targetId.targetId,
+              artifact: urlArtifact(`${server.origin}/${path}`),
+            });
+
+          // Closed the moment they opened, several at once, and a request abandoned while it was being answered.
+          yield* Effect.forEach(
+            Array.from({ length: 6 }, (_, index) => index),
+            (index) =>
+              open(`closed-${index}`).pipe(
+                Effect.flatMap((page) => browsers.closeEphemeral(page.targetId)),
+              ),
+            { concurrency: 6 },
+          );
+          const abandoned = yield* open('abandoned').pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(abandoned);
+
+          // A promotion raced by a close of the same page.
+          const raced = yield* open('raced');
+          const [racedSurface] = yield* Effect.all(
+            [promote('raced', raced), browsers.closeEphemeral(raced.targetId)],
+            { concurrency: 2 },
+          );
+          // Switching: the next page opens while the last one closes, and the last of them is promoted.
+          let shown = yield* open('switch-0');
+          for (const index of [1, 2, 3]) {
+            const [next] = yield* Effect.all(
+              [open(`switch-${index}`), browsers.closeEphemeral(shown.targetId)],
+              { concurrency: 2 },
+            );
+            shown = next;
+          }
+          const kept = yield* promote('switch-3', shown);
+          // Its owner's late close must not reach the promoted page.
+          yield* browsers.closeEphemeral(shown.targetId);
+
+          const visible = yield* open('visible');
+          yield* browsers.attachViewer(visible.targetId, { id: 'sidebar' });
+          for (const surface of [racedSurface, kept]) {
+            yield* browsers.attachViewer(surface.targetId, { id: `pane-${surface.paneId}` });
+          }
+
+          // Whatever nobody watches expires after 10 seconds.
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await countOpenChromiumPages(host)) === 3, 20_000),
+          );
+          yield* Effect.sleep(Duration.seconds(2));
+          assert.equal(yield* Effect.promise(() => countOpenChromiumPages(host)), 3);
+          const conn = (yield* host.currentConnection)!;
+          assert.deepEqual(
+            conn.context
+              .pages()
+              .map((page) => page.url())
+              .filter((url) => url.startsWith(server.origin))
+              .sort(),
+            ['raced', 'switch-3', 'visible'].map((path) => `${server.origin}/${path}`),
+          );
+          assert.equal((yield* repository.listPlacedBrowserSessions(wt.id)).length, 2);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+    } finally {
+      await server.close();
       rmSync(dataRoot, { recursive: true, force: true });
     }
   },
