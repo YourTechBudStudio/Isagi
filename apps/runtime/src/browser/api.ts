@@ -1,9 +1,29 @@
-import { Effect } from 'effect';
-import type { FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
 
-import { apiEndpoints } from '@isagi/shared/contracts';
+import { Clock, Effect, Fiber, Option, Queue, Schema, Stream } from 'effect';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
-import { registerApiEndpoint, type Rejection, type RouteRuntime } from '../platform/http/index.js';
+import {
+  apiBasePath,
+  apiEndpoints,
+  BROWSER_STREAM_CLOSE_CODES,
+  browserStreamClientMessageSchema,
+  browserStreamWebSocketEndpoint,
+  browserTargetIdSchema,
+  type BrowserStreamClientMessage,
+  type BrowserStreamErrorCode,
+  type BrowserStreamServerControlMessage,
+} from '@isagi/shared/contracts';
+
+import {
+  acquireBinaryWsConnection,
+  isAdmittedRuntimeOrigin,
+  registerApiEndpoint,
+  type BinaryWebSocketLike,
+  type BinaryWsConnection,
+  type Rejection,
+  type RouteRuntime,
+} from '../platform/http/index.js';
 import {
   BrowserHostSetupRequired,
   BrowserLaunchFailed,
@@ -11,7 +31,10 @@ import {
   BrowserUnavailable,
   type BrowserDomainError,
 } from './errors.js';
+import { LATENCY_PROBE, makeFrameWindow, MAX_SOCKET_BUFFER_BYTES } from './session/frame-window.js';
+import { DEFAULT_QUALITY, MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH } from './session/screencast.js';
 import { BrowserService } from './session/service.js';
+import type { BrowserLiveState } from './types.js';
 
 type BrowserTargetRejection = Rejection<typeof apiEndpoints.browser.navigate>;
 
@@ -118,4 +141,353 @@ export function registerBrowserRoutes(
       }),
     ),
   );
+
+  fastify.get(
+    `${apiBasePath}${browserStreamWebSocketEndpoint.path}`,
+    {
+      websocket: true,
+      preValidation: enforceBrowserStreamOrigin,
+    },
+    (socket, request) => {
+      const params = request.params as { readonly targetId?: string };
+      const query = request.query as {
+        readonly maxWidth?: string;
+        readonly maxHeight?: string;
+        readonly quality?: string;
+        readonly paused?: string;
+      };
+      runtime.runFork(
+        Effect.scoped(
+          streamBrowserTarget(socket as unknown as BinaryWebSocketLike, {
+            rawTargetId: params.targetId ?? '',
+            maxWidth: parseOptionalPositiveInt(query.maxWidth, MAX_FRAME_WIDTH),
+            maxHeight: parseOptionalPositiveInt(query.maxHeight, MAX_FRAME_HEIGHT),
+            quality: parseOptionalPositiveInt(query.quality, 100) ?? DEFAULT_QUALITY,
+            paused: query.paused === 'true',
+          }),
+        ),
+      );
+    },
+  );
 }
+
+/**
+ * Browser stream origin guard per program design §3.5: rejects `Origin: null` as well as any
+ * origin not admitted by `isAdmittedRuntimeOrigin`.
+ */
+function enforceBrowserStreamOrigin(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  done: () => void,
+): void {
+  const header = request.headers.origin;
+  const origin = Array.isArray(header) ? header[0] : header;
+  if (origin === 'null' || !isAdmittedRuntimeOrigin(request)) {
+    reply.code(403).send('Forbidden');
+    return;
+  }
+  done();
+}
+
+function parseOptionalPositiveInt(raw: string | undefined, max: number): number | undefined {
+  if (raw === undefined || raw.length === 0) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  return Math.min(Math.round(parsed), max);
+}
+
+type StreamOutboundItem =
+  | {
+      readonly kind: 'frame';
+      readonly data: Uint8Array;
+      readonly ack: Effect.Effect<void>;
+    }
+  | { readonly kind: 'control'; readonly message: BrowserStreamServerControlMessage }
+  | { readonly kind: 'close'; readonly code: number; readonly reason: string };
+
+interface StreamQueryOptions {
+  readonly rawTargetId: string;
+  readonly maxWidth: number | undefined;
+  readonly maxHeight: number | undefined;
+  readonly quality: number;
+  readonly paused: boolean;
+}
+
+function stateToControlMessage(state: BrowserLiveState): BrowserStreamServerControlMessage {
+  return {
+    type: 'state',
+    url: state.url,
+    title: state.title,
+    canGoBack: state.canGoBack,
+    canGoForward: state.canGoForward,
+    isLoading: state.isLoading,
+    status: state.status,
+    devToolsTargetId: state.devToolsTargetId,
+    debuggerPaused: state.debuggerPaused,
+    viewport: state.viewport,
+    navigationError: state.navigationError,
+  };
+}
+
+function decodeClientStreamMessage(raw: string): Option.Option<BrowserStreamClientMessage> {
+  try {
+    return Schema.decodeUnknownOption(browserStreamClientMessageSchema)(JSON.parse(raw));
+  } catch {
+    return Option.none();
+  }
+}
+
+function hostErrorToStreamError(
+  error: BrowserUnavailable | BrowserLaunchFailed | BrowserHostSetupRequired,
+): {
+  readonly code: BrowserStreamErrorCode;
+  readonly reason: string;
+  readonly missingLibraries: readonly string[];
+  readonly diagnostic: string | null;
+} {
+  if (error instanceof BrowserUnavailable) {
+    return {
+      code: 'browser_unavailable',
+      reason: 'browser_unavailable',
+      missingLibraries: [],
+      diagnostic: error.diagnostic,
+    };
+  }
+  if (error instanceof BrowserHostSetupRequired) {
+    return {
+      code: 'browser_host_setup_required',
+      reason: error.reason,
+      missingLibraries: [...error.missingLibraries],
+      diagnostic: error.diagnostic,
+    };
+  }
+  return {
+    code: error.reason === 'chromium_crashed' ? 'chromium_crashed' : 'browser_launch_failed',
+    reason: error.reason,
+    missingLibraries: [],
+    diagnostic: error.diagnostic,
+  };
+}
+
+const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
+  socket: BinaryWebSocketLike,
+  options: StreamQueryOptions,
+) {
+  const ws = yield* acquireBinaryWsConnection(socket);
+  const service = yield* BrowserService;
+
+  if (!Schema.is(browserTargetIdSchema)(options.rawTargetId)) {
+    yield* ws.close(BROWSER_STREAM_CLOSE_CODES.TARGET_CLOSED, 'target_closed');
+    return;
+  }
+  const targetId = options.rawTargetId;
+  const viewerId = `ws:${randomUUID()}`;
+  const outbound = yield* Queue.unbounded<StreamOutboundItem>();
+
+  const attachResult = yield* service
+    .attachViewer(targetId, {
+      id: viewerId,
+      paused: options.paused,
+      maxWidth: options.maxWidth,
+      maxHeight: options.maxHeight,
+      quality: options.quality,
+      onFrame: (frame) => {
+        Queue.offerUnsafe(outbound, { kind: 'frame', data: frame.data, ack: frame.ack });
+      },
+      onClipboard: (text) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'clipboard', text },
+        });
+      },
+      onState: (state) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: stateToControlMessage(state),
+        });
+      },
+      onError: (err) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: {
+            type: 'error',
+            code: err.code,
+            reason: err.reason,
+            missingLibraries: [...err.missingLibraries],
+            diagnostic: err.diagnostic,
+          },
+        });
+      },
+      onClose: (code, reason) => {
+        Queue.offerUnsafe(outbound, { kind: 'close', code, reason });
+      },
+    })
+    .pipe(Effect.result);
+
+  if (attachResult._tag === 'Failure') {
+    const failure = attachResult.failure;
+    if (failure instanceof BrowserRejected) {
+      yield* ws.close(BROWSER_STREAM_CLOSE_CODES.TARGET_CLOSED, 'target_closed');
+      return;
+    }
+    if (
+      failure instanceof BrowserUnavailable ||
+      failure instanceof BrowserLaunchFailed ||
+      failure instanceof BrowserHostSetupRequired
+    ) {
+      const payload = hostErrorToStreamError(failure);
+      yield* ws.sendJson({ type: 'error', ...payload });
+      yield* ws.close(BROWSER_STREAM_CLOSE_CODES.TERMINAL_ERROR, payload.reason);
+      return;
+    }
+    yield* ws.close(BROWSER_STREAM_CLOSE_CODES.RECONNECT, 'reconnect');
+    return;
+  }
+
+  const attachment = attachResult.success;
+
+  // Per-viewer adaptive frame window, 1-slot superseding queue, and 8 MiB slow-viewer cut-off.
+  const window = makeFrameWindow();
+  let streamPaused = options.paused;
+  let pending: { readonly data: Uint8Array; readonly ack: Effect.Effect<void> } | null = null;
+  const held: Array<Effect.Effect<void> | null> = [];
+
+  const checkBufferAndWrite = (
+    wsConn: BinaryWsConnection,
+    estimatedBytes: number,
+    write: Effect.Effect<void>,
+  ): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const buffered = yield* wsConn.bufferedAmount;
+      if (buffered + estimatedBytes > MAX_SOCKET_BUFFER_BYTES) {
+        yield* wsConn.terminate;
+        return false;
+      }
+      yield* write;
+      return true;
+    });
+
+  const sendFrame = (
+    frame: { readonly data: Uint8Array; readonly ack: Effect.Effect<void> },
+    now: number,
+  ) =>
+    Effect.gen(function* () {
+      const probing = window.idle();
+      if (probing) window.sent(now, true);
+      window.sent(now, false);
+      const releaseImmediately = window.fast();
+      held.push(releaseImmediately ? null : frame.ack);
+
+      const ok = yield* checkBufferAndWrite(
+        ws,
+        frame.data.byteLength + (probing ? 28 : 14),
+        probing
+          ? ws.sendBinary(LATENCY_PROBE).pipe(Effect.andThen(ws.sendBinary(frame.data)))
+          : ws.sendBinary(frame.data),
+      );
+      if (releaseImmediately) {
+        yield* Effect.forkScoped(frame.ack);
+      }
+      return ok;
+    });
+
+  yield* Effect.gen(function* () {
+    const outFiber = yield* Effect.forever(
+      Effect.gen(function* () {
+        const item = yield* Queue.take(outbound);
+        switch (item.kind) {
+          case 'frame': {
+            if (streamPaused) {
+              yield* Effect.forkScoped(item.ack);
+              return;
+            }
+            const now = yield* Clock.currentTimeMillis;
+            const superseded = pending;
+            const canSend = window.canSend(now);
+            pending = canSend ? null : item;
+            if (superseded) {
+              yield* Effect.forkScoped(superseded.ack);
+            }
+            if (canSend) {
+              yield* sendFrame(item, now);
+            }
+            return;
+          }
+          case 'control': {
+            const bytes = Buffer.byteLength(JSON.stringify(item.message)) + 14;
+            yield* checkBufferAndWrite(ws, bytes, ws.sendJson(item.message));
+            return;
+          }
+          case 'close': {
+            yield* ws.close(item.code, item.reason);
+            return;
+          }
+        }
+      }),
+    ).pipe(Effect.forkScoped);
+
+    const inFiber = yield* ws.incoming
+      .pipe(
+        Stream.runForEach((raw) =>
+          Effect.gen(function* () {
+            const decoded = decodeClientStreamMessage(raw);
+            if (Option.isNone(decoded)) return;
+            const message = decoded.value;
+
+            if (message.type === 'ack') {
+              const now = yield* Clock.currentTimeMillis;
+              const ackedKind = window.acked(now);
+              const releasedAck = ackedKind === 'frame' ? held.shift() : null;
+              const next = !streamPaused && window.canSend(now) ? pending : null;
+              if (next !== null) pending = null;
+              if (releasedAck) {
+                yield* Effect.forkScoped(releasedAck);
+              }
+              if (next !== null) {
+                yield* sendFrame(next, now);
+              }
+              return;
+            }
+
+            if (message.type === 'pause' || message.type === 'resume') {
+              const nextPaused = message.type === 'pause';
+              streamPaused = nextPaused;
+              if (nextPaused && pending !== null) {
+                const dropped = pending;
+                pending = null;
+                yield* Effect.forkScoped(dropped.ack);
+              }
+              yield* Effect.forkScoped(attachment.setPaused(nextPaused));
+              return;
+            }
+
+            if (message.type === 'frameCap') {
+              yield* Effect.forkScoped(attachment.setFrameCap(message.maxWidth, message.maxHeight));
+              return;
+            }
+
+            yield* Effect.forkScoped(attachment.handleInput(message));
+          }),
+        ),
+      )
+      .pipe(Effect.forkScoped);
+
+    yield* ws.closed;
+    yield* Effect.all([outFiber, inFiber].map((f) => Effect.ignore(Fiber.interrupt(f))));
+  }).pipe(
+    Effect.ensuring(
+      Effect.gen(function* () {
+        if (pending !== null) {
+          const dropped = pending;
+          pending = null;
+          yield* dropped.ack;
+        }
+        while (held.length > 0) {
+          const ack = held.shift();
+          if (ack) yield* ack;
+        }
+        yield* attachment.detach;
+      }),
+    ),
+  );
+});

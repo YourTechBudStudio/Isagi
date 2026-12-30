@@ -1,10 +1,19 @@
-import { Context, Effect, Layer } from 'effect';
+import { randomBytes } from 'node:crypto';
 
-import type { BrowserViewportState } from '@isagi/shared/contracts';
+import { Context, Duration, Effect, Layer } from 'effect';
 
+import type {
+  BrowserStreamKeyAction,
+  BrowserStreamMouseAction,
+  BrowserStreamMouseButton,
+  BrowserViewportState,
+} from '@isagi/shared/contracts';
+
+import { readTextAsset } from '../../platform/assets/index.js';
 import { BrowserLaunchFailed, truncateDiagnostic, type BrowserHostError } from '../errors.js';
 import { ChromiumHost, type ChromiumConnection, type ManagedBrowserPage } from '../host/process.js';
 import { DEFAULT_BROWSER_VIEWPORT } from '../types.js';
+import { CDP_CONTROL_TIMEOUT_MS, editingCommand, MAX_CLIPBOARD_CHARS } from './screencast.js';
 
 /**
  * Distinct page lifecycle events emitted by a live target.
@@ -35,7 +44,50 @@ export type TargetEvent =
       readonly kind: 'title';
       readonly title: string | null;
       readonly navigationSeq: number;
+    }
+  | {
+      readonly kind: 'navigation_failed';
+      readonly url: string;
+      readonly errorText: string;
+      readonly navigationSeq: number;
+    }
+  | {
+      readonly kind: 'screencast_frame';
+      readonly data: Uint8Array;
+      readonly sessionId: number;
+    }
+  | {
+      readonly kind: 'clipboard';
+      readonly text: string;
     };
+
+export interface BrowserMouseInput {
+  readonly action: BrowserStreamMouseAction;
+  readonly x: number;
+  readonly y: number;
+  readonly button: BrowserStreamMouseButton;
+  readonly buttons: number;
+  readonly clickCount: number;
+  readonly modifiers: number;
+}
+
+export interface BrowserWheelInput {
+  readonly x: number;
+  readonly y: number;
+  readonly deltaX: number;
+  readonly deltaY: number;
+  readonly modifiers: number;
+}
+
+export interface BrowserKeyInput {
+  readonly action: BrowserStreamKeyAction;
+  readonly key: string;
+  readonly code: string;
+  readonly text?: string | undefined;
+  readonly windowsVirtualKeyCode: number;
+  readonly modifiers: number;
+  readonly autoRepeat: boolean;
+}
 
 export interface BrowserTargetCallbacks {
   readonly onEvent: (event: TargetEvent) => void;
@@ -54,6 +106,21 @@ export interface LiveBrowserTarget {
   readonly goBack: () => Effect.Effect<boolean>;
   readonly goForward: () => Effect.Effect<boolean>;
   readonly reload: (hard: boolean) => Effect.Effect<boolean>;
+  readonly startScreencast: (options: {
+    readonly maxWidth: number;
+    readonly maxHeight: number;
+    readonly quality: number;
+  }) => Effect.Effect<void>;
+  readonly stopScreencast: () => Effect.Effect<void>;
+  readonly ackScreencastFrame: (sessionId: number) => Effect.Effect<void>;
+  readonly captureScreenshot: (quality: number) => Effect.Effect<Uint8Array | null>;
+  readonly setViewport: (viewport: BrowserViewportState) => Effect.Effect<void>;
+  readonly freeze: () => Effect.Effect<void>;
+  readonly thaw: () => Effect.Effect<void>;
+  readonly dispatchMouse: (input: BrowserMouseInput) => Effect.Effect<void>;
+  readonly dispatchWheel: (input: BrowserWheelInput) => Effect.Effect<void>;
+  readonly dispatchKey: (input: BrowserKeyInput) => Effect.Effect<void>;
+  readonly insertText: (text: string) => Effect.Effect<void>;
   readonly close: () => Effect.Effect<void>;
 }
 
@@ -80,6 +147,21 @@ export interface BrowserTargetDriverShape {
  */
 const TITLE_OBSERVER_WORLD = '__isagi_internal';
 const TITLE_OBSERVER_BINDING = '__isagiTitleChanged';
+const CLIPBOARD_WORLD = 'isagi-browser-clipboard';
+const CLIPBOARD_BINDING = '__isagiBrowserClipboardWrite';
+const CLIPBOARD_MAIN_TEMPLATE = readTextAsset('browser-scripts/browser-clipboard-main.js');
+const CLIPBOARD_ISOLATED_TEMPLATE = readTextAsset('browser-scripts/browser-clipboard.js');
+
+function buildClipboardMainScript(channel: string): string {
+  return CLIPBOARD_MAIN_TEMPLATE.replace('__ISAGI_CLIPBOARD_CHANNEL__', JSON.stringify(channel));
+}
+
+function buildClipboardIsolatedScript(channel: string): string {
+  return CLIPBOARD_ISOLATED_TEMPLATE.replace(
+    '__ISAGI_CLIPBOARD_CHANNEL__',
+    JSON.stringify(channel),
+  ).replace('__ISAGI_CLIPBOARD_BINDING__', JSON.stringify(CLIPBOARD_BINDING));
+}
 const TITLE_OBSERVER_SCRIPT = `(() => {
   if (globalThis !== globalThis.top) return;
   let last = null;
@@ -170,14 +252,22 @@ async function setupManagedPage(
 ): Promise<LiveBrowserTarget> {
   const { page, cdp, targetId } = managed;
   const userAgent = stripHeadlessFromUserAgent(connection.browserUserAgent);
+  const clipboardChannel = `isagi-cb-${randomBytes(16).toString('hex')}`;
+  const clipboardMainScript = buildClipboardMainScript(clipboardChannel);
+  const clipboardIsolatedScript = buildClipboardIsolatedScript(clipboardChannel);
 
   // Zero `Browser.grantPermissions` calls (program design §4.3 step 3).
   await Promise.all([
     cdp.send('Page.enable'),
+    cdp.send('Network.enable'),
     cdp.send('Runtime.enable'),
     cdp.send('Runtime.addBinding', {
       name: TITLE_OBSERVER_BINDING,
       executionContextName: TITLE_OBSERVER_WORLD,
+    }),
+    cdp.send('Runtime.addBinding', {
+      name: CLIPBOARD_BINDING,
+      executionContextName: CLIPBOARD_WORLD,
     }),
     cdp.send('Emulation.setUserAgentOverride', { userAgent }),
     cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -189,6 +279,14 @@ async function setupManagedPage(
     cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
     cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: WORKER_NAVIGATOR_BADGE_STUB,
+    }),
+    cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: clipboardMainScript,
+    }),
+    cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: clipboardIsolatedScript,
+      worldName: CLIPBOARD_WORLD,
+      runImmediately: true,
     }),
     cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: TITLE_OBSERVER_SCRIPT,
@@ -223,9 +321,49 @@ async function setupManagedPage(
     navigateSettled: boolean;
   }
   let pendingUserNav: PendingUserNavigation | null = null;
+  let lastMainDocFailure: { readonly url: string | null; readonly errorText: string } | null = null;
+  const mainDocRequestUrls = new Map<string, string>();
 
   const isMainFrame = (frameId: string | undefined): boolean =>
     !frameId || !mainFrameId || frameId === mainFrameId;
+
+  cdp.on(
+    'Network.requestWillBeSent',
+    (params: {
+      readonly requestId?: string;
+      readonly frameId?: string;
+      readonly type?: string;
+      readonly request?: { readonly url?: string };
+    }) => {
+      if (closed) return;
+      if (params.type !== 'Document' || !isMainFrame(params.frameId)) return;
+      if (typeof params.requestId !== 'string' || typeof params.request?.url !== 'string') return;
+      mainDocRequestUrls.set(params.requestId, params.request.url);
+      if (mainDocRequestUrls.size > 32) {
+        const oldest = mainDocRequestUrls.keys().next().value;
+        if (oldest !== undefined) mainDocRequestUrls.delete(oldest);
+      }
+    },
+  );
+
+  cdp.on(
+    'Network.loadingFailed',
+    (params: {
+      readonly requestId?: string;
+      readonly type?: string;
+      readonly errorText?: string;
+      readonly canceled?: boolean;
+    }) => {
+      if (closed) return;
+      if (params.type !== 'Document' || params.canceled) return;
+      if (typeof params.requestId !== 'string' || !mainDocRequestUrls.has(params.requestId)) return;
+      const failedUrl = mainDocRequestUrls.get(params.requestId) ?? null;
+      mainDocRequestUrls.delete(params.requestId);
+      const errorText = typeof params.errorText === 'string' ? params.errorText : '';
+      if (!errorText || errorText === 'net::ERR_ABORTED') return;
+      lastMainDocFailure = { url: failedUrl, errorText };
+    },
+  );
 
   // Track pending main-frame navigation loaderIds so we can distinguish commits belonging
   // to the latest user navigation from commits belonging to an older in-flight page.
@@ -330,6 +468,7 @@ async function setupManagedPage(
         readonly parentId?: string;
         readonly url?: string;
         readonly urlFragment?: string;
+        readonly unreachableUrl?: string;
         readonly loaderId?: string;
       };
     }) => {
@@ -344,7 +483,43 @@ async function setupManagedPage(
         seenLoaderIds.add(loaderId);
       }
       const baseUrl = params.frame.url;
+      const unreachableUrl =
+        typeof params.frame.unreachableUrl === 'string' && params.frame.unreachableUrl.length > 0
+          ? params.frame.unreachableUrl
+          : null;
       if (!baseUrl || baseUrl === 'about:blank') return;
+
+      // Chromium commits `chrome-error://chromewebdata/` for failed loads (including link clicks,
+      // reloads, and history navigations). Never treat it as a successful commit or clear
+      // `navigationError`; instead report the failure using `unreachableUrl` + network errorText.
+      if (baseUrl.startsWith('chrome-error://') || unreachableUrl !== null) {
+        if (pendingUserNav !== null && loaderId && pendingUserNav.priorLoaderIds.has(loaderId)) {
+          return;
+        }
+        pendingUserNav = null;
+        const seq = currentNavigationSeq;
+        const failedUrl = unreachableUrl ?? lastMainDocFailure?.url ?? null;
+        const errorText = lastMainDocFailure?.errorText ?? 'net::ERR_FAILED';
+        if (failedUrl) {
+          callbacks.onEvent({
+            kind: 'navigation_failed',
+            url: failedUrl,
+            errorText,
+            navigationSeq: seq,
+          });
+        }
+        void readHistoryFlags(cdp).then((history) => {
+          if (closed || seq !== currentNavigationSeq || pendingUserNav !== null) return;
+          callbacks.onEvent({
+            kind: 'history',
+            canGoBack: history.canGoBack,
+            canGoForward: history.canGoForward,
+            navigationSeq: seq,
+          });
+        });
+        return;
+      }
+
       // Chromium strips the fragment from `frame.url` and delivers it separately in `frame.urlFragment`.
       const committedUrl = `${baseUrl}${params.frame.urlFragment ?? ''}`;
 
@@ -358,6 +533,7 @@ async function setupManagedPage(
         pendingUserNav = null;
       }
 
+      lastMainDocFailure = null;
       handleMainFrameCommit(committedUrl);
     },
   );
@@ -392,11 +568,21 @@ async function setupManagedPage(
     });
   });
 
-  // Receive dynamic `document.title` updates from the isolated-world MutationObserver.
+  // Receive dynamic `document.title` updates and isolated-world clipboard writes.
   cdp.on(
     'Runtime.bindingCalled',
     (params: { readonly name?: string; readonly payload?: string }) => {
       if (closed) return;
+      if (params.name === CLIPBOARD_BINDING) {
+        if (
+          typeof params.payload === 'string' &&
+          params.payload.length > 0 &&
+          params.payload.length <= MAX_CLIPBOARD_CHARS
+        ) {
+          callbacks.onEvent({ kind: 'clipboard', text: params.payload });
+        }
+        return;
+      }
       if (params.name !== TITLE_OBSERVER_BINDING) return;
       if (pendingUserNav !== null) return;
       const nextTitle =
@@ -405,6 +591,23 @@ async function setupManagedPage(
         kind: 'title',
         title: nextTitle,
         navigationSeq: currentNavigationSeq,
+      });
+    },
+  );
+
+  cdp.on(
+    'Page.screencastFrame',
+    (params: { readonly data?: string; readonly sessionId?: number }) => {
+      if (closed || typeof params.sessionId !== 'number') return;
+      if (typeof params.data !== 'string' || params.data.length === 0) {
+        void cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
+        return;
+      }
+      const bytes = Buffer.from(params.data, 'base64');
+      callbacks.onEvent({
+        kind: 'screencast_frame',
+        data: bytes,
+        sessionId: params.sessionId,
       });
     },
   );
@@ -441,6 +644,19 @@ async function setupManagedPage(
             // Same-document navigation (e.g. hash change) returns no loaderId.
             pendingUserNav = null;
           }
+        }
+        if (
+          typeof result.errorText === 'string' &&
+          result.errorText.length > 0 &&
+          result.errorText !== 'net::ERR_ABORTED'
+        ) {
+          lastMainDocFailure = { url, errorText: result.errorText };
+          callbacks.onEvent({
+            kind: 'navigation_failed',
+            url,
+            errorText: result.errorText,
+            navigationSeq: seqAtStart,
+          });
         }
       },
       catch: (error) => {
@@ -496,6 +712,179 @@ async function setupManagedPage(
       catch: () => false,
     }).pipe(Effect.catch(() => Effect.succeed(false)));
 
+  let currentViewport: BrowserViewportState = DEFAULT_BROWSER_VIEWPORT;
+
+  const startScreencast: LiveBrowserTarget['startScreencast'] = (options) =>
+    Effect.tryPromise({
+      try: () =>
+        cdp.send('Page.startScreencast', {
+          format: 'jpeg',
+          quality: options.quality,
+          maxWidth: options.maxWidth,
+          maxHeight: options.maxHeight,
+        }),
+      catch: () => undefined,
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const stopScreencast: LiveBrowserTarget['stopScreencast'] = () =>
+    Effect.tryPromise({
+      try: () => cdp.send('Page.stopScreencast'),
+      catch: () => undefined,
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const ackScreencastFrame: LiveBrowserTarget['ackScreencastFrame'] = (sessionId) =>
+    Effect.tryPromise({
+      try: () => cdp.send('Page.screencastFrameAck', { sessionId }),
+      catch: () => undefined,
+    }).pipe(
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const captureScreenshot: LiveBrowserTarget['captureScreenshot'] = (quality) =>
+    Effect.tryPromise({
+      try: async () => {
+        // Never pass `clip.scale` (plan constraint / §4.4).
+        const result = (await cdp.send('Page.captureScreenshot', {
+          format: 'jpeg',
+          quality,
+        })) as { readonly data?: string };
+        if (typeof result.data !== 'string' || result.data.length === 0) return null;
+        return new Uint8Array(Buffer.from(result.data, 'base64'));
+      },
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+
+  const setViewport: LiveBrowserTarget['setViewport'] = (viewport) =>
+    Effect.tryPromise({
+      try: async () => {
+        currentViewport = viewport;
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: viewport.width,
+          height: viewport.height,
+          deviceScaleFactor: viewport.deviceScaleFactor,
+          mobile: viewport.mobile,
+        });
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const freeze: LiveBrowserTarget['freeze'] = () =>
+    Effect.tryPromise({
+      try: async () => {
+        await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+        await cdp.send('Page.setWebLifecycleState', { state: 'frozen' });
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const thaw: LiveBrowserTarget['thaw'] = () =>
+    Effect.tryPromise({
+      try: async () => {
+        await cdp.send('Page.setWebLifecycleState', { state: 'active' });
+        await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const dispatchMouse: LiveBrowserTarget['dispatchMouse'] = (input) =>
+    Effect.tryPromise({
+      try: () =>
+        cdp.send('Input.dispatchMouseEvent', {
+          type:
+            input.action === 'move'
+              ? 'mouseMoved'
+              : input.action === 'down'
+                ? 'mousePressed'
+                : 'mouseReleased',
+          x: input.x,
+          y: input.y,
+          button: input.button,
+          buttons: input.buttons,
+          clickCount: input.clickCount,
+          modifiers: input.modifiers,
+        }),
+      catch: () => undefined,
+    }).pipe(
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const dispatchWheel: LiveBrowserTarget['dispatchWheel'] = (input) =>
+    Effect.tryPromise({
+      try: () =>
+        cdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseWheel',
+          x: input.x,
+          y: input.y,
+          deltaX: input.deltaX,
+          deltaY: input.deltaY,
+          modifiers: input.modifiers,
+        }),
+      catch: () => undefined,
+    }).pipe(
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const dispatchKey: LiveBrowserTarget['dispatchKey'] = (input) =>
+    Effect.tryPromise({
+      try: () => {
+        const commands =
+          input.action === 'down' ? editingCommand(input.key, input.modifiers) : undefined;
+        const hasText =
+          input.action === 'down' &&
+          typeof input.text === 'string' &&
+          input.text.length > 0 &&
+          !commands;
+        const type = input.action === 'up' ? 'keyUp' : hasText ? 'keyDown' : 'rawKeyDown';
+        return cdp.send('Input.dispatchKeyEvent', {
+          type,
+          key: input.key,
+          code: input.code,
+          ...(hasText ? { text: input.text, unmodifiedText: input.text } : {}),
+          windowsVirtualKeyCode: input.windowsVirtualKeyCode,
+          nativeVirtualKeyCode: input.windowsVirtualKeyCode,
+          modifiers: input.modifiers,
+          autoRepeat: input.autoRepeat,
+          ...(commands ? { commands: [...commands] } : {}),
+        });
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const insertText: LiveBrowserTarget['insertText'] = (text) =>
+    Effect.tryPromise({
+      try: () => cdp.send('Input.insertText', { text }),
+      catch: () => undefined,
+    }).pipe(
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
   const close = (): Effect.Effect<void> =>
     Effect.suspend(() => {
       if (closed) return Effect.void;
@@ -505,12 +894,25 @@ async function setupManagedPage(
 
   return {
     cdpTargetId: targetId,
-    viewport: DEFAULT_BROWSER_VIEWPORT,
+    get viewport() {
+      return currentViewport;
+    },
     beginNavigation,
     navigate,
     goBack,
     goForward,
     reload,
+    startScreencast,
+    stopScreencast,
+    ackScreencastFrame,
+    captureScreenshot,
+    setViewport,
+    freeze,
+    thaw,
+    dispatchMouse,
+    dispatchWheel,
+    dispatchKey,
+    insertText,
     close,
   };
 }

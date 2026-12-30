@@ -1,5 +1,6 @@
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
+import { BrowserPaneContainer } from './browser/BrowserPaneContainer.js';
 import { EditorPaneContainer } from './editor/EditorPaneContainer.js';
 import { FluidcastController } from './fluidcast/FluidcastController.js';
 import { GuiController, type GuiAgentSession } from './gui/GuiController.js';
@@ -36,16 +37,14 @@ export function WorkspacePane({ pane, surface, focused, onFocus }: WorkspacePane
         />
       );
     case 'browser_session':
-      // Phase 2 placeholder; replaced by the live browser viewer in Phase 3.
       return (
-        <div
-          data-pane-kind="browser_session"
-          data-browser-target={pane.session.browserSession.targetId}
-          onMouseDown={onFocus}
-          className="flex h-full w-full items-center justify-center bg-canvas text-[13px] text-fg-muted"
-        >
-          Browser
-        </div>
+        <BrowserPaneContainer
+          pane={pane}
+          browserSession={pane.session.browserSession}
+          surface={surface}
+          focused={focused}
+          onFocus={onFocus}
+        />
       );
     case 'agent_session': {
       const { agentSession } = pane.session;

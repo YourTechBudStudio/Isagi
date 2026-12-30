@@ -54,6 +54,14 @@ function syncAssets(assetRoot) {
     resolve(assetRoot, 'chrome-headless-shell.manifest.json'),
   );
 
+  // Browser bridge scripts run inside Chromium targets; copied verbatim so runtime tests and the
+  // bundled build load the exact reviewed source via `readTextAsset`.
+  const browserScriptsRoot = resolve(runtimeRoot, 'src', 'browser', 'scripts');
+  for (const name of readdirSync(browserScriptsRoot)) {
+    if (!name.endsWith('.js')) continue;
+    copyFile(resolve(browserScriptsRoot, name), resolve(assetRoot, 'browser-scripts', name));
+  }
+
   // Every Markdown file ships except the directory's own agent instructions.
   const skillContentRoot = resolve(runtimeRoot, 'src', 'harnesses', 'skill-content');
   for (const name of readdirSync(skillContentRoot)) {

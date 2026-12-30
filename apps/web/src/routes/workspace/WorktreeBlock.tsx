@@ -1,4 +1,4 @@
-import { Bot, Code, Folder, GitBranch, Pencil, SquareTerminal, Trash2 } from 'lucide-react';
+import { Bot, Code, Folder, GitBranch, Globe, Pencil, SquareTerminal, Trash2 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   useCallback,
@@ -357,6 +357,10 @@ const worktreeMenuItemPresentation = {
   'start-agent-session': {
     label: worktreeActionsCopy.menu.startAgent,
     icon: Bot,
+  },
+  'start-browser-session': {
+    label: worktreeActionsCopy.menu.startBrowser,
+    icon: Globe,
   },
   'open-editor': {
     label: worktreeActionsCopy.openEditor,

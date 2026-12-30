@@ -80,6 +80,17 @@ function makeFakeDriver(
           goBack: () => Effect.succeed(true),
           goForward: () => Effect.succeed(false),
           reload: () => Effect.succeed(true),
+          startScreencast: () => Effect.void,
+          stopScreencast: () => Effect.void,
+          ackScreencastFrame: () => Effect.void,
+          captureScreenshot: () => Effect.succeed(null),
+          setViewport: () => Effect.void,
+          freeze: () => Effect.void,
+          thaw: () => Effect.void,
+          dispatchMouse: () => Effect.void,
+          dispatchWheel: () => Effect.void,
+          dispatchKey: () => Effect.void,
+          insertText: () => Effect.void,
           close: () =>
             Effect.sync(() => {
               record.closed = true;

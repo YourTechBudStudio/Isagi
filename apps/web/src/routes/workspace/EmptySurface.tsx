@@ -1,4 +1,4 @@
-import { Bot, Code, SquareTerminal, X } from 'lucide-react';
+import { Bot, Code, Globe, SquareTerminal, X } from 'lucide-react';
 
 import { Button } from '../../components/Button.js';
 import { MonoAside } from '../../components/MonoAside.js';
@@ -41,7 +41,13 @@ export function EmptySurface({
   const closing = isDeletePending(deleteEntry);
   const target = { intoSurfaceId: String(surfaceId) };
 
-  const start = (commandId: 'start-agent-session' | 'start-terminal-session' | 'open-editor') => {
+  const start = (
+    commandId:
+      | 'start-agent-session'
+      | 'start-terminal-session'
+      | 'start-browser-session'
+      | 'open-editor',
+  ) => {
     void dispatchCommand(commandId, target).catch(onDispatchError);
   };
 
@@ -70,6 +76,15 @@ export function EmptySurface({
             onClick={() => start('start-terminal-session')}
           >
             {emptySurfaceCopy.actions.startTerminal}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={Globe}
+            disabled={closing}
+            onClick={() => start('start-browser-session')}
+          >
+            {emptySurfaceCopy.actions.openBrowser}
           </Button>
           {editorAvailable ? (
             <Button

@@ -1256,3 +1256,689 @@ test(
     }
   },
 );
+
+function parseJpegDimensions(
+  bytes: Uint8Array,
+): { readonly width: number; readonly height: number } | null {
+  if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 4 < bytes.byteLength) {
+    if (bytes[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    const marker = bytes[offset + 1]!;
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      if (offset + 9 <= bytes.byteLength) {
+        const height = (bytes[offset + 5]! << 8) | bytes[offset + 6]!;
+        const width = (bytes[offset + 7]! << 8) | bytes[offset + 8]!;
+        return { width, height };
+      }
+      return null;
+    }
+    const len = (bytes[offset + 2]! << 8) | bytes[offset + 3]!;
+    if (len < 2) return null;
+    offset += 2 + len;
+  }
+  return null;
+}
+
+test(
+  '16. Phase 3: live 2x screencast frames, freeze/thaw timer halt and restart, paused viewer keeps page frozen',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-stream-freeze-'));
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+<html>
+<head><title>Freeze Timer Test</title></head>
+<body style="margin:0;background:#1e1e2e;color:#cdd6f4;font:24px sans-serif">
+  <div id="ticks">0</div>
+  <script>
+    window.testTicks = 0;
+    setInterval(() => {
+      window.testTicks += 1;
+      document.getElementById('ticks').textContent = String(window.testTicks);
+    }, 40);
+  </script>
+</body>
+</html>`);
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const events = yield* InternalEvents;
+          const host = yield* ChromiumHost;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+          yield* events.publish({
+            type: 'worktree_activation_change',
+            previousWorktreeId: null,
+            nextWorktreeId: wt.id,
+            cause: 'startup_restored',
+          });
+          yield* Effect.sleep(Duration.millis(50));
+
+          const row = yield* db.transaction('seed-stream', (c) =>
+            browser.insertInTransaction(c, { worktreeId: wt.id, lastUrl: `${server.origin}/` }),
+          );
+          const tid = durableTargetId(row.id);
+
+          const frames: Uint8Array[] = [];
+          const v1 = yield* browser.attachViewer(tid, {
+            id: 'v-stream-1',
+            onFrame: (frame) => {
+              frames.push(frame.data);
+              void Effect.runPromise(frame.ack);
+            },
+          });
+
+          // Resize to 640x480 CSS -> expect exact 2x JPEG frames (1280x960)
+          yield* v1.handleInput({ type: 'resize', width: 640, height: 480 });
+          yield* Effect.tryPromise(() =>
+            waitFor(async () =>
+              frames.some((f) => {
+                const dim = parseJpegDimensions(f);
+                return dim !== null && dim.width === 1280 && dim.height === 960;
+              }),
+            ),
+          );
+
+          const conn = yield* host.ensureStarted;
+          const page = conn.browser.contexts()[0]!.pages()[0]!;
+          const readTicks = () =>
+            Effect.tryPromise(() => page.evaluate('window.testTicks') as Promise<number>);
+
+          // Confirm timers are running while active
+          const t0 = yield* readTicks();
+          yield* Effect.sleep(Duration.millis(250));
+          const t1 = yield* readTicks();
+          assert.ok(t1 > t0, `expected ticks to advance while active (${t0} -> ${t1})`);
+
+          // Detach viewer and switch active worktree away -> target freezes and timers STOP
+          yield* v1.detach;
+          yield* events.publish({
+            type: 'worktree_activation_change',
+            previousWorktreeId: wt.id,
+            nextWorktreeId: wt.id + 999,
+            cause: 'active_context_changed',
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const facts = await Effect.runPromise(browser.factsForSessions([row]));
+              return facts[0]?.status === 'frozen';
+            }),
+          );
+
+          // Wait briefly for in-flight tick, then verify ticks stay frozen
+          yield* Effect.sleep(Duration.millis(100));
+          const frozenA = yield* readTicks();
+          yield* Effect.sleep(Duration.millis(350));
+          const frozenB = yield* readTicks();
+          assert.equal(frozenB, frozenA, `frozen page timers must stop (${frozenA} vs ${frozenB})`);
+
+          // Attach a PAUSED viewer -> must stay frozen and timers must remain stopped
+          const vPaused = yield* browser.attachViewer(tid, { id: 'v-paused', paused: true });
+          const [factsWhilePaused] = yield* browser.factsForSessions([row]);
+          assert.equal(factsWhilePaused?.status, 'frozen', 'paused viewer must not thaw');
+          yield* Effect.sleep(Duration.millis(250));
+          const frozenC = yield* readTicks();
+          assert.equal(frozenC, frozenA, 'paused viewer must keep timers halted');
+
+          // Resume viewer -> thaws and timers restart
+          yield* vPaused.setPaused(false);
+          const [factsAfterThaw] = yield* browser.factsForSessions([row]);
+          assert.equal(factsAfterThaw?.status, 'ready');
+          yield* Effect.sleep(Duration.millis(300));
+          const thawedTicks = yield* readTicks();
+          assert.ok(
+            thawedTicks > frozenC,
+            `expected ticks to resume after thaw (${frozenC} -> ${thawedTicks})`,
+          );
+          yield* vPaused.detach;
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '17. Phase 3: editing commands, all clipboard paths, background refusal, 1 MiB limit, and zero permission grants',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-clipboard-'));
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+<html>
+<head><title>Clipboard & Editing</title></head>
+<body style="margin:0;padding:0">
+  <input id="inp" type="text" value="alpha beta" style="position:absolute;left:10px;top:10px;width:240px;height:30px" />
+  <div id="stop-wrap" style="position:absolute;left:10px;top:50px">
+    <input id="stop-inp" type="text" value="stopped-copy-value" style="width:200px;height:26px" />
+  </div>
+  <button id="btn-stop-exec" style="position:absolute;left:10px;top:90px;width:200px;height:30px">exec copy</button>
+  <button id="btn-write-text" style="position:absolute;left:10px;top:130px;width:200px;height:30px">writeText</button>
+  <button id="btn-oversize" style="position:absolute;left:10px;top:170px;width:200px;height:30px">oversize</button>
+  <script>
+    window.testResults = {};
+    // Attempt a background write on load with no user gesture: must reject with NotAllowedError.
+    setTimeout(async () => {
+      try {
+        await navigator.clipboard.writeText('bg-attempt');
+        window.testResults.bg = { ok: true, name: null };
+      } catch (err) {
+        window.testResults.bg = { ok: false, name: err?.name ?? null };
+      }
+    }, 10);
+    document.getElementById('stop-wrap').addEventListener('copy', (e) => {
+      e.stopPropagation();
+    });
+    document.getElementById('btn-stop-exec').addEventListener('click', () => {
+      const el = document.getElementById('stop-inp');
+      el.focus();
+      el.select();
+      window.testResults.execOk = document.execCommand('copy');
+    });
+    document.getElementById('btn-write-text').addEventListener('click', async () => {
+      await navigator.clipboard.writeText('writeText-button-payload');
+      window.testResults.writeOk = true;
+    });
+    document.getElementById('btn-oversize').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText('x'.repeat(1048577));
+        window.testResults.oversize = { ok: true };
+      } catch (err) {
+        window.testResults.oversize = { ok: false, name: err?.name };
+      }
+    });
+  </script>
+</body>
+</html>`);
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const host = yield* ChromiumHost;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+          const row = yield* db.transaction('seed-cb', (c) =>
+            browser.insertInTransaction(c, { worktreeId: wt.id, lastUrl: `${server.origin}/` }),
+          );
+          const tid = durableTargetId(row.id);
+
+          const clipboardPushes: string[] = [];
+          const viewer = yield* browser.attachViewer(tid, {
+            id: 'v-cb',
+            onClipboard: (text) => clipboardPushes.push(text),
+          });
+
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const facts = await Effect.runPromise(browser.factsForSessions([row]));
+              return facts[0]?.title === 'Clipboard & Editing';
+            }),
+          );
+
+          const conn = yield* host.ensureStarted;
+          const page = conn.browser.contexts()[0]!.pages()[0]!;
+
+          // 1. Background write without user activation must reject with NotAllowedError
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const res = (await page.evaluate('window.testResults.bg')) as
+                | { ok: boolean; name: string | null }
+                | undefined;
+              return res !== undefined;
+            }),
+          );
+          const bgResult = yield* Effect.tryPromise(
+            () =>
+              page.evaluate('window.testResults.bg') as Promise<{
+                ok: boolean;
+                name: string | null;
+              }>,
+          );
+          assert.equal(bgResult.ok, false);
+          assert.equal(bgResult.name, 'NotAllowedError');
+          assert.equal(clipboardPushes.length, 0);
+
+          // 2. Click input, Cmd+A (selectAll), Cmd+C (copy), insertText, Cmd+Z (undo)
+          const clickAt = (x: number, y: number) =>
+            Effect.gen(function* () {
+              yield* viewer.handleInput({
+                type: 'mouse',
+                action: 'down',
+                x,
+                y,
+                button: 'left',
+                buttons: 1,
+                clickCount: 1,
+                modifiers: 0,
+              });
+              yield* viewer.handleInput({
+                type: 'mouse',
+                action: 'up',
+                x,
+                y,
+                button: 'left',
+                buttons: 0,
+                clickCount: 1,
+                modifiers: 0,
+              });
+            });
+
+          const cmdKey = (key: string, code: string, vk: number) =>
+            Effect.gen(function* () {
+              yield* viewer.handleInput({
+                type: 'key',
+                action: 'down',
+                key,
+                code,
+                windowsVirtualKeyCode: vk,
+                modifiers: 4, // Meta
+                autoRepeat: false,
+              });
+              yield* viewer.handleInput({
+                type: 'key',
+                action: 'up',
+                key,
+                code,
+                windowsVirtualKeyCode: vk,
+                modifiers: 4,
+                autoRepeat: false,
+              });
+            });
+
+          yield* clickAt(60, 25);
+          yield* cmdKey('a', 'KeyA', 65);
+          yield* cmdKey('c', 'KeyC', 67);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => clipboardPushes.includes('alpha beta')),
+          );
+
+          // Cut clears the selected input value and pushes to clipboard
+          yield* cmdKey('x', 'KeyX', 88);
+          yield* Effect.sleep(Duration.millis(80));
+          const afterCut = yield* Effect.tryPromise(
+            () => page.evaluate("document.getElementById('inp').value") as Promise<string>,
+          );
+          assert.equal(afterCut, '');
+
+          // insertText + undo
+          yield* viewer.handleInput({ type: 'insertText', text: 'typed-via-insert' });
+          const afterInsert = yield* Effect.tryPromise(
+            () => page.evaluate("document.getElementById('inp').value") as Promise<string>,
+          );
+          assert.equal(afterInsert, 'typed-via-insert');
+
+          yield* cmdKey('z', 'KeyZ', 90);
+          yield* Effect.sleep(Duration.millis(50));
+          const afterUndo = yield* Effect.tryPromise(
+            () => page.evaluate("document.getElementById('inp').value") as Promise<string>,
+          );
+          assert.equal(afterUndo, '');
+
+          // 3. In-page execCommand('copy') with stopPropagation() -> delivered via MessageChannel fallback
+          clipboardPushes.length = 0;
+          yield* clickAt(60, 105);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => clipboardPushes.includes('stopped-copy-value')),
+          );
+          assert.deepEqual(clipboardPushes, ['stopped-copy-value']);
+
+          // 4. In-page navigator.clipboard.writeText button -> delivered via InputEvent relay
+          clipboardPushes.length = 0;
+          yield* clickAt(60, 145);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => clipboardPushes.includes('writeText-button-payload')),
+          );
+          assert.deepEqual(clipboardPushes, ['writeText-button-payload']);
+
+          // 5. > 1 MiB writeText rejects with QuotaExceededError and delivers nothing
+          clipboardPushes.length = 0;
+          yield* clickAt(60, 185);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const res = (await page.evaluate('window.testResults.oversize')) as
+                | { ok: boolean; name: string }
+                | undefined;
+              return res?.ok === false && res?.name === 'QuotaExceededError';
+            }),
+          );
+          assert.equal(clipboardPushes.length, 0);
+
+          yield* viewer.detach;
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '18. Phase 3: hung page deletes promptly; navigation errors persist for attach, navigate, and link click while HTTP 204 keeps the page intact',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-hung-naverr-'));
+    // Reserve and immediately close a loopback port so connections to it fail with ERR_CONNECTION_REFUSED.
+    const refusedServer = await startHttpServer((_req, res) => res.end(''));
+    const refusedOrigin = refusedServer.origin;
+    await refusedServer.close();
+
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/no-content') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url === '/link-page') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          `<!doctype html><title>Link Page</title><a id="dead" href="${refusedOrigin}/from-link" style="display:block;width:240px;height:80px;background:#333;color:#fff">Dead Link</a>`,
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><title>Loop Page</title><h1>ready</h1>');
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const host = yield* ChromiumHost;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+
+          // 1a. Initial attach to a refused port surfaces ERR_CONNECTION_REFUSED and persists >= 1.2 s
+          const rowRefused = yield* db.transaction('seed-refused', (c) =>
+            browser.insertInTransaction(c, {
+              worktreeId: wt.id,
+              lastUrl: `${refusedOrigin}/down`,
+            }),
+          );
+          const tidRefused = durableTargetId(rowRefused.id);
+          const latestNavError: { current: { url: string; errorText: string } | null } = {
+            current: null,
+          };
+          const getLatestNavError = () => latestNavError.current;
+          const vRefused = yield* browser.attachViewer(tidRefused, {
+            id: 'v-refused',
+            onState: (s) => {
+              latestNavError.current = s.navigationError;
+            },
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(
+              async () =>
+                getLatestNavError()?.errorText.includes('ERR_CONNECTION_REFUSED') === true,
+            ),
+          );
+          yield* Effect.sleep(Duration.millis(1_200));
+          assert.ok(
+            getLatestNavError()?.errorText.includes('ERR_CONNECTION_REFUSED') === true,
+            `attach navigationError was cleared after 1.2 s: ${JSON.stringify(getLatestNavError())}`,
+          );
+
+          // 1b. Navigating to a working page clears the error; HTTP 204 (ERR_ABORTED) leaves it null
+          yield* browser.navigate(tidRefused, `${server.origin}/link-page`);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const facts = await Effect.runPromise(browser.factsForSessions([rowRefused]));
+              return facts[0]?.title === 'Link Page' && facts[0]?.navigationError === null;
+            }),
+          );
+          yield* browser.navigate(tidRefused, `${server.origin}/no-content`);
+          yield* Effect.sleep(Duration.millis(400));
+          assert.equal(getLatestNavError(), null, 'HTTP 204 must not set navigationError');
+
+          // 1c. Address-bar navigate to a refused port sets ERR_CONNECTION_REFUSED and persists >= 1.2 s
+          yield* browser.navigate(tidRefused, `${refusedOrigin}/via-bar`);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const err = getLatestNavError();
+              return (
+                err !== null &&
+                err.errorText.includes('ERR_CONNECTION_REFUSED') &&
+                err.url.includes('/via-bar')
+              );
+            }),
+          );
+          yield* Effect.sleep(Duration.millis(1_200));
+          assert.ok(
+            getLatestNavError()?.errorText.includes('ERR_CONNECTION_REFUSED') === true,
+            `address-bar navigationError was cleared after 1.2 s: ${JSON.stringify(getLatestNavError())}`,
+          );
+
+          // 1d. Clicking a link to a refused port sets ERR_CONNECTION_REFUSED and persists >= 1.2 s
+          yield* browser.navigate(tidRefused, `${server.origin}/link-page`);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const facts = await Effect.runPromise(browser.factsForSessions([rowRefused]));
+              return facts[0]?.title === 'Link Page' && getLatestNavError() === null;
+            }),
+          );
+          yield* vRefused.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 40,
+            y: 40,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* vRefused.handleInput({
+            type: 'mouse',
+            action: 'up',
+            x: 40,
+            y: 40,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const err = getLatestNavError();
+              return (
+                err !== null &&
+                err.errorText.includes('ERR_CONNECTION_REFUSED') &&
+                err.url.includes('/from-link')
+              );
+            }),
+          );
+          yield* Effect.sleep(Duration.millis(1_200));
+          assert.ok(
+            getLatestNavError()?.errorText.includes('ERR_CONNECTION_REFUSED') === true,
+            `link-click navigationError was cleared after 1.2 s: ${JSON.stringify(getLatestNavError())}`,
+          );
+
+          yield* vRefused.detach;
+          yield* browser.closeTargetsForSessions([rowRefused.id]);
+
+          // 2. Hung page (`for(;;){}`) with resize sent still deletes promptly
+          const rowHung = yield* db.transaction('seed-hung', (c) =>
+            browser.insertInTransaction(c, {
+              worktreeId: wt.id,
+              lastUrl: `${server.origin}/loop`,
+            }),
+          );
+          const tidHung = durableTargetId(rowHung.id);
+          const vHung = yield* browser.attachViewer(tidHung, { id: 'v-hung' });
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const facts = await Effect.runPromise(browser.factsForSessions([rowHung]));
+              return facts[0]?.title === 'Loop Page';
+            }),
+          );
+          const conn = yield* host.ensureStarted;
+          const page = conn.browser.contexts()[0]!.pages()[0]!;
+          // Trigger an infinite loop in the page's main thread
+          void page.evaluate('setTimeout(() => { for (;;) {} }, 0)').catch(() => {});
+          yield* Effect.sleep(Duration.millis(80));
+          // Send a resize (100 ms debounce) and wait for `setViewport` to be in flight on the hung page
+          yield* vHung.handleInput({ type: 'resize', width: 700, height: 500 });
+          yield* Effect.sleep(Duration.millis(180));
+
+          const startDelete = performance.now();
+          yield* browser.closeTargetsForSessions([rowHung.id]);
+          const deleteElapsedMs = performance.now() - startDelete;
+          assert.ok(
+            deleteElapsedMs < 2_500,
+            `deleting hung browser target took too long: ${deleteElapsedMs.toFixed(1)} ms`,
+          );
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '19. Phase 3: idle static page goes quiet (no screenshot loop) and joining/resuming viewers still receive an initial frame',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-idle-quiet-'));
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><title>Static Quiet</title><h1>Static heading only</h1>');
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const browser = yield* BrowserService;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p',
+            rootPath: dataRoot,
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: dataRoot, branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find(
+            (candidate) => candidate.projectId === projectId,
+          )!;
+          const row = yield* db.transaction('seed-static', (c) =>
+            browser.insertInTransaction(c, {
+              worktreeId: wt.id,
+              lastUrl: `${server.origin}/`,
+            }),
+          );
+          const tid = durableTargetId(row.id);
+
+          const v1Frames: number[] = [];
+          const v1 = yield* browser.attachViewer(tid, {
+            id: 'v-static-1',
+            onFrame: (f) => {
+              v1Frames.push(f.data.byteLength);
+              void Effect.runPromise(f.ack);
+            },
+          });
+
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const facts = await Effect.runPromise(browser.factsForSessions([row]));
+              return facts[0]?.title === 'Static Quiet' && v1Frames.length > 0;
+            }),
+          );
+
+          // Let the 200 ms settle still finish, then verify the quiet window sends 0 frames.
+          yield* Effect.sleep(Duration.millis(700));
+          const countBeforeQuiet = v1Frames.length;
+          yield* Effect.sleep(Duration.millis(1_500));
+          const framesDuringQuiet = v1Frames.length - countBeforeQuiet;
+          assert.equal(
+            framesDuringQuiet,
+            0,
+            `expected idle static page to send 0 frames during 1.5 s quiet window, got ${framesDuringQuiet}`,
+          );
+
+          // A second viewer of the same size joining over the quiet static page immediately gets a frame.
+          const v2Frames: number[] = [];
+          const v2 = yield* browser.attachViewer(tid, {
+            id: 'v-static-2',
+            onFrame: (f) => {
+              v2Frames.push(f.data.byteLength);
+              void Effect.runPromise(f.ack);
+            },
+          });
+          yield* Effect.tryPromise(() => waitFor(async () => v2Frames.length > 0));
+
+          // Pausing and resuming v1 over the quiet static page also delivers a frame immediately.
+          yield* v1.setPaused(true);
+          const countBeforeResume = v1Frames.length;
+          yield* v1.setPaused(false);
+          yield* Effect.tryPromise(() => waitFor(async () => v1Frames.length > countBeforeResume));
+
+          yield* v2.detach;
+          yield* v1.detach;
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);

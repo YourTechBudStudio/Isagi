@@ -10,11 +10,21 @@ import {
   guiEventStreamEndpoints,
   workflowContentEndpoints,
   agentSessionPtyWebSocketEndpoint,
+  browserStreamWebSocketEndpoint,
   commandLogStreamWebSocketEndpoint,
   terminalSessionPtyWebSocketEndpoint,
   runtimeEventsWebSocketEndpoint,
   type AuthLoginInput,
   type AuthSessionOutput,
+  type BrowserNavigationResult,
+  type BrowserTargetId,
+  type NavigateBrowserInput,
+  type NavigateBrowserOutput,
+  type OpenBrowserInput,
+  type OpenBrowserOutput,
+  type ReloadBrowserInput,
+  type ReloadBrowserOutput,
+  type RestartBrowserOutput,
   type CompactGuiSessionInput,
   type CompactGuiSessionOutput,
   type SetAgentSessionInteractionModeInput,
@@ -550,6 +560,41 @@ export interface RuntimeApiShape {
   readonly retryToolProvisioning: (
     toolId: ToolId,
   ) => Effect.Effect<ToolState, RuntimeCallError<typeof apiEndpoints.tools.retry>>;
+  readonly openBrowser: (
+    input: OpenBrowserInput,
+  ) => Effect.Effect<OpenBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.open>>;
+  readonly navigateBrowser: (
+    targetId: BrowserTargetId,
+    input: NavigateBrowserInput,
+  ) => Effect.Effect<NavigateBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.navigate>>;
+  readonly goBackBrowser: (
+    targetId: BrowserTargetId,
+  ) => Effect.Effect<BrowserNavigationResult, RuntimeCallError<typeof apiEndpoints.browser.goBack>>;
+  readonly goForwardBrowser: (
+    targetId: BrowserTargetId,
+  ) => Effect.Effect<
+    BrowserNavigationResult,
+    RuntimeCallError<typeof apiEndpoints.browser.goForward>
+  >;
+  readonly reloadBrowser: (
+    targetId: BrowserTargetId,
+    input: ReloadBrowserInput,
+  ) => Effect.Effect<ReloadBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.reload>>;
+  readonly restartBrowserTarget: (
+    targetId: BrowserTargetId,
+  ) => Effect.Effect<
+    RestartBrowserOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.restartTarget>
+  >;
+  readonly resolveBrowserStreamWebSocketUrl: (
+    targetId: BrowserTargetId,
+    query?: {
+      readonly maxWidth?: number;
+      readonly maxHeight?: number;
+      readonly quality?: number;
+      readonly paused?: boolean;
+    },
+  ) => Effect.Effect<string, RuntimeUrlUnavailable>;
   /**
    * A stable name for the runtime this app is talking to: the normalized runtime URL, since no
    * runtime-issued identifier is on the wire and the app resolves one runtime URL per session.
@@ -908,6 +953,28 @@ export function makeRuntimeApi(
     editorDiagnostics: (editorContextId, ptyProcessId) =>
       request(apiEndpoints.editor.diagnostics, { editorContextId }, { ptyProcessId }),
     retryToolProvisioning: (toolId) => request(apiEndpoints.tools.retry, { toolId }),
+    openBrowser: (input) => request(apiEndpoints.browser.open, input),
+    navigateBrowser: (targetId, input) =>
+      request(apiEndpoints.browser.navigate, { targetId }, input),
+    goBackBrowser: (targetId) => request(apiEndpoints.browser.goBack, { targetId }),
+    goForwardBrowser: (targetId) => request(apiEndpoints.browser.goForward, { targetId }),
+    reloadBrowser: (targetId, input) => request(apiEndpoints.browser.reload, { targetId }, input),
+    restartBrowserTarget: (targetId) => request(apiEndpoints.browser.restartTarget, { targetId }),
+    resolveBrowserStreamWebSocketUrl: (targetId, query) =>
+      atRuntimeUrl((runtimeUrl) => {
+        const ws = new URL(
+          `${apiBasePath}${interpolatePath(browserStreamWebSocketEndpoint.path, { targetId })}`,
+          runtimeUrl,
+        );
+        ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:';
+        if (query?.maxWidth !== undefined) ws.searchParams.set('maxWidth', String(query.maxWidth));
+        if (query?.maxHeight !== undefined) {
+          ws.searchParams.set('maxHeight', String(query.maxHeight));
+        }
+        if (query?.quality !== undefined) ws.searchParams.set('quality', String(query.quality));
+        if (query?.paused) ws.searchParams.set('paused', 'true');
+        return ws.toString();
+      }),
     runtimeIdentity: () => atRuntimeUrl(normalizeRuntimeIdentity),
     resolveRuntimeUrl: () => atRuntimeUrl((runtimeUrl) => new URL(runtimeUrl).href),
     setAgentInteractionMode: (agentSessionId, input) =>

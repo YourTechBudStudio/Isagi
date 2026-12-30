@@ -1,0 +1,268 @@
+import { Option, Schema } from 'effect';
+
+import {
+  BROWSER_STREAM_CLOSE_CODES,
+  browserStreamServerControlMessageSchema,
+  type BrowserStreamClientMessage,
+  type BrowserStreamServerControlMessage,
+} from '@isagi/shared/contracts';
+
+export type BrowserStreamConnectionStatus =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'closed'
+  | 'gone'
+  | 'error';
+
+export type BrowserStreamStateMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'state' }
+>;
+
+export type BrowserStreamErrorMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'error' }
+>;
+
+export interface BrowserStreamClientOptions {
+  readonly resolveUrl: (params: {
+    readonly paused: boolean;
+    readonly maxWidth?: number;
+    readonly maxHeight?: number;
+  }) => Promise<string>;
+  readonly initialPaused?: boolean;
+  readonly initialFrameCap?: { readonly maxWidth: number; readonly maxHeight: number } | null;
+  readonly onFrame: (bitmap: ImageBitmap | null, rawBytes: Uint8Array) => void;
+  readonly onState: (state: BrowserStreamStateMessage) => void;
+  readonly onClipboard: (text: string) => void;
+  readonly onError: (error: BrowserStreamErrorMessage) => void;
+  readonly onTargetGone: () => void;
+  readonly onStatusChange?: (status: BrowserStreamConnectionStatus) => void;
+  readonly webSocketFactory?: (url: string) => WebSocket;
+}
+
+export interface BrowserStreamClient {
+  readonly send: (message: BrowserStreamClientMessage) => void;
+  readonly setPaused: (paused: boolean) => void;
+  readonly setFrameCap: (maxWidth: number, maxHeight: number) => void;
+  readonly reconnect: () => void;
+  readonly dispose: () => void;
+}
+
+const RECONNECT_DELAYS_MS = [250, 500, 1_000, 2_000] as const;
+
+export function createBrowserStreamClient(
+  options: BrowserStreamClientOptions,
+): BrowserStreamClient {
+  const createSocket = options.webSocketFactory ?? ((url: string) => new WebSocket(url));
+
+  let socket: WebSocket | null = null;
+  let disposed = false;
+  let terminalStop = false;
+  let paused = options.initialPaused === true;
+  let frameCap = options.initialFrameCap ?? null;
+  let reconnectAttempt = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let decodeGeneration = 0;
+  let status: BrowserStreamConnectionStatus = 'connecting';
+
+  const setStatus = (next: BrowserStreamConnectionStatus) => {
+    if (status === next) return;
+    status = next;
+    options.onStatusChange?.(next);
+  };
+
+  const clearReconnectTimer = () => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
+
+  const sendRaw = (message: BrowserStreamClientMessage) => {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(message));
+    }
+  };
+
+  const scheduleReconnect = () => {
+    if (disposed || terminalStop) return;
+    clearReconnectTimer();
+    const delay =
+      RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)] ?? 2_000;
+    reconnectAttempt += 1;
+    setStatus('reconnecting');
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      void connect();
+    }, delay);
+  };
+
+  const handleBinaryFrame = (buffer: ArrayBuffer, expectedSocket: WebSocket) => {
+    const bytes = new Uint8Array(buffer);
+    if (bytes.byteLength === 0) {
+      // 0-byte latency probe: ack immediately without painting.
+      if (socket === expectedSocket) sendRaw({ type: 'ack' });
+      return;
+    }
+    const gen = ++decodeGeneration;
+    if (typeof createImageBitmap !== 'function') {
+      if (!disposed && socket === expectedSocket) {
+        options.onFrame(null, bytes);
+        sendRaw({ type: 'ack' });
+      }
+      return;
+    }
+    const blob = new Blob([bytes], { type: 'image/jpeg' });
+    void createImageBitmap(blob).then(
+      (bitmap) => {
+        if (disposed || socket !== expectedSocket || gen !== decodeGeneration) {
+          bitmap.close();
+          if (!disposed && socket === expectedSocket) sendRaw({ type: 'ack' });
+          return;
+        }
+        options.onFrame(bitmap, bytes);
+        sendRaw({ type: 'ack' });
+      },
+      () => {
+        if (!disposed && socket === expectedSocket) sendRaw({ type: 'ack' });
+      },
+    );
+  };
+
+  const decodeServerMessage = Schema.decodeUnknownOption(browserStreamServerControlMessageSchema);
+
+  const handleTextMessage = (raw: string) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const decoded = decodeServerMessage(parsed);
+    if (Option.isNone(decoded)) return;
+    const msg = decoded.value;
+    switch (msg.type) {
+      case 'state':
+        options.onState(msg);
+        return;
+      case 'clipboard':
+        options.onClipboard(msg.text);
+        return;
+      case 'error':
+        terminalStop = true;
+        setStatus('error');
+        options.onError(msg);
+        return;
+    }
+  };
+
+  const connect = async () => {
+    if (disposed || terminalStop) return;
+    clearReconnectTimer();
+    if (socket) {
+      const prev = socket;
+      socket = null;
+      prev.close();
+    }
+
+    let url: string;
+    try {
+      url = await options.resolveUrl({
+        paused,
+        ...(frameCap ? { maxWidth: frameCap.maxWidth, maxHeight: frameCap.maxHeight } : {}),
+      });
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+    if (disposed || terminalStop) return;
+
+    const ws = createSocket(url);
+    ws.binaryType = 'arraybuffer';
+    socket = ws;
+
+    ws.addEventListener('open', () => {
+      if (disposed || socket !== ws) return;
+      reconnectAttempt = 0;
+      setStatus('connected');
+    });
+
+    ws.addEventListener('message', (event) => {
+      if (disposed || socket !== ws) return;
+      if (typeof event.data === 'string') {
+        handleTextMessage(event.data);
+        return;
+      }
+      if (event.data instanceof ArrayBuffer) {
+        handleBinaryFrame(event.data, ws);
+        return;
+      }
+      if (event.data instanceof Blob) {
+        void event.data.arrayBuffer().then((buf) => {
+          if (!disposed && socket === ws) handleBinaryFrame(buf, ws);
+        });
+      }
+    });
+
+    ws.addEventListener('close', (event) => {
+      if (disposed || socket !== ws) return;
+      socket = null;
+      if (event.code === BROWSER_STREAM_CLOSE_CODES.TARGET_CLOSED) {
+        terminalStop = true;
+        setStatus('gone');
+        options.onTargetGone();
+        return;
+      }
+      if (event.code === BROWSER_STREAM_CLOSE_CODES.TERMINAL_ERROR || terminalStop) {
+        terminalStop = true;
+        setStatus('error');
+        return;
+      }
+      scheduleReconnect();
+    });
+
+    ws.addEventListener('error', () => {
+      // `close` fires right after `error` and drives reconnect or terminal state.
+    });
+  };
+
+  void connect();
+
+  return {
+    send: (message) => {
+      sendRaw(message);
+    },
+    setPaused: (nextPaused) => {
+      if (paused === nextPaused) return;
+      paused = nextPaused;
+      sendRaw({ type: paused ? 'pause' : 'resume' });
+    },
+    setFrameCap: (maxWidth, maxHeight) => {
+      const w = Math.max(1, Math.round(maxWidth));
+      const h = Math.max(1, Math.round(maxHeight));
+      if (frameCap && frameCap.maxWidth === w && frameCap.maxHeight === h) return;
+      frameCap = { maxWidth: w, maxHeight: h };
+      sendRaw({ type: 'frameCap', maxWidth: w, maxHeight: h });
+    },
+    reconnect: () => {
+      if (disposed) return;
+      terminalStop = false;
+      reconnectAttempt = 0;
+      setStatus('connecting');
+      void connect();
+    },
+    dispose: () => {
+      disposed = true;
+      terminalStop = true;
+      clearReconnectTimer();
+      const active = socket;
+      socket = null;
+      if (active && active.readyState !== WebSocket.CLOSED) {
+        active.close();
+      }
+      setStatus('closed');
+    },
+  };
+}

@@ -8,6 +8,7 @@ export {
   workAreaCopy,
   workspaceBootCopy,
 } from './workspace.js';
+export { browserCopy, browserFailureCopy, browserNavigationErrorCopy } from './browser.js';
 export {
   editorAttemptFailureCopy,
   editorCopy,

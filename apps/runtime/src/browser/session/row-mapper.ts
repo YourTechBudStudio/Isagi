@@ -42,6 +42,7 @@ export function deriveBrowserSessionFacts(
     devToolsTargetId: live?.devToolsTargetId ?? null,
     debuggerPaused: live?.debuggerPaused ?? false,
     viewport: live?.viewport ?? DEFAULT_BROWSER_VIEWPORT,
+    navigationError: live?.navigationError ?? null,
     failureReason: live?.failureReason ?? null,
     failureDiagnostic: live?.failureDiagnostic ?? null,
     missingLibraries: live ? [...live.missingLibraries] : [],

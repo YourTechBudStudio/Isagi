@@ -141,6 +141,15 @@ export default defineConfig({
       testMatch: /startup-onboarding\.spec\.ts/,
       use: { baseURL: `http://127.0.0.1:${fixturePort}/test-support/startup/` },
     },
+    // Production App with a faked runtime + browser stream WebSocket for live browser pane specs.
+    {
+      name: 'browser-pane',
+      testMatch: /browser-pane\.spec\.ts/,
+      use: {
+        baseURL: `http://127.0.0.1:${fixturePort}/test-support/startup/`,
+        viewport: { width: 1280, height: 860 },
+      },
+    },
     {
       name: 'command-palette',
       testMatch: /command-palette(-path)?\.spec\.ts/,

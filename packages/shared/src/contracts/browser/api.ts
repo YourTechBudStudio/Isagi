@@ -6,6 +6,8 @@ import { positiveInteger } from '../scalars.js';
 import { splitPaneDirectionSchema } from '../surfaces/types.js';
 import {
   browserNavigationResultSchema,
+  browserStreamClientMessageSchema,
+  browserStreamServerControlMessageSchema,
   browserTargetRouteParamsSchema,
   navigateBrowserInputSchema,
   navigateBrowserOutputSchema,
@@ -14,6 +16,14 @@ import {
   reloadBrowserOutputSchema,
   restartBrowserOutputSchema,
 } from './types.js';
+
+export const browserStreamWebSocketEndpoint = {
+  id: 'browser.stream',
+  path: '/browser/targets/:targetId/stream',
+  params: browserTargetRouteParamsSchema,
+  clientMessages: browserStreamClientMessageSchema,
+  serverMessages: browserStreamServerControlMessageSchema,
+} as const;
 
 export const browserOpenPlacementSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('new_surface') }),

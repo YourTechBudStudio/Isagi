@@ -1,6 +1,10 @@
+import type { Effect } from 'effect';
+
 import type {
   BrowserFailureReason,
+  BrowserNavigationError,
   BrowserRuntimeStatus,
+  BrowserStreamClientMessage,
   BrowserTargetId,
   BrowserViewportState,
 } from '@isagi/shared/contracts';
@@ -62,6 +66,7 @@ export interface BrowserLiveState {
   readonly devToolsTargetId: string | null;
   readonly debuggerPaused: boolean;
   readonly viewport: BrowserViewportState;
+  readonly navigationError: BrowserNavigationError | null;
   readonly failureReason: BrowserFailureReason | null;
   readonly failureDiagnostic: string | null;
   readonly missingLibraries: readonly string[];
@@ -69,6 +74,14 @@ export interface BrowserLiveState {
 
 export interface BrowserViewerHandle {
   readonly id: string;
+  readonly paused?: boolean | undefined;
+  readonly maxWidth?: number | undefined;
+  readonly maxHeight?: number | undefined;
+  readonly quality?: number | undefined;
+  readonly onFrame?:
+    | ((frame: { readonly data: Uint8Array; readonly ack: Effect.Effect<void> }) => void)
+    | undefined;
+  readonly onClipboard?: ((text: string) => void) | undefined;
   readonly onState?: ((state: BrowserLiveState) => void) | undefined;
   readonly onClose?: ((code: number, reason: string) => void) | undefined;
   readonly onError?:
@@ -83,4 +96,11 @@ export interface BrowserViewerHandle {
         readonly diagnostic: string | null;
       }) => void)
     | undefined;
+}
+
+export interface BrowserViewerAttachment {
+  readonly detach: Effect.Effect<void>;
+  readonly setPaused: (paused: boolean) => Effect.Effect<void>;
+  readonly setFrameCap: (maxWidth: number, maxHeight: number) => Effect.Effect<void>;
+  readonly handleInput: (message: BrowserStreamClientMessage) => Effect.Effect<void>;
 }
