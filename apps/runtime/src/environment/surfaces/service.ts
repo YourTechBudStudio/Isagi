@@ -69,7 +69,7 @@ import { TerminalSessionService } from '../terminal-sessions/service.js';
 import { planSurfacePaneDelete, type SurfacePaneDeletePlan } from './delete-plan.js';
 import { SurfaceError, SurfaceOrderError } from './errors.js';
 import { decodeSurfaceLayout, setNodeWeights } from './layout.js';
-import { openBrowser } from './open-browser.js';
+import { openBrowser, openBrowserPopup, type OpenBrowserPopupInput } from './open-browser.js';
 import { openEditor } from './open-editor.js';
 import { SurfaceRepository } from './repository.js';
 import type {
@@ -300,6 +300,44 @@ const make = Effect.gen(function* () {
     openBrowser: Effect.fn('SurfaceService.openBrowser')(function* (input) {
       return yield* openBrowser({ repository, browsers, eventBus }, input);
     }),
+    openBrowserPopup: Effect.fn('SurfaceService.openBrowserPopup')(function* (input) {
+      return yield* openBrowserPopup({ repository, browsers, eventBus, deleteSurface }, input);
+    }),
+    closeBrowserPopupSession: Effect.fn('SurfaceService.closeBrowserPopupSession')(
+      function* (browserSessionId) {
+        const placement = yield* repository.findBrowserSessionPlacement(browserSessionId);
+        if (!placement) return;
+        if (placement.paneCount <= 1) {
+          yield* deleteSurface(placement.surfaceId).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning('Failed to delete self-closed popup surface').pipe(
+                Effect.annotateLogs({
+                  surfaceId: placement.surfaceId,
+                  browserSessionId,
+                  cause: describeOperationalCause(error),
+                }),
+              ),
+            ),
+          );
+          return;
+        }
+        yield* deleteSurfacePane({
+          surfaceId: placement.surfaceId,
+          paneId: placement.paneId,
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning('Failed to delete self-closed popup pane').pipe(
+              Effect.annotateLogs({
+                surfaceId: placement.surfaceId,
+                paneId: placement.paneId,
+                browserSessionId,
+                cause: describeOperationalCause(error),
+              }),
+            ),
+          ),
+        );
+      },
+    ),
     renameSurface: Effect.fn('SurfaceService.renameSurface')(function* (input) {
       const title = yield* validateSurfaceTitle(input.title);
       const surface = yield* repository.findSurface(input.surfaceId);
@@ -590,6 +628,12 @@ interface SurfaceServiceShape {
   readonly openBrowser: (
     input: OpenBrowserInput,
   ) => Effect.Effect<OpenBrowserOutput, SurfaceServiceError | BrowserRejected>;
+  readonly openBrowserPopup: (
+    input: OpenBrowserPopupInput,
+  ) => Effect.Effect<OpenBrowserOutput | null, SurfaceServiceError>;
+  readonly closeBrowserPopupSession: (
+    browserSessionId: number,
+  ) => Effect.Effect<void, DatabaseError>;
   readonly renameSurface: (input: {
     readonly surfaceId: number;
     readonly title: string;

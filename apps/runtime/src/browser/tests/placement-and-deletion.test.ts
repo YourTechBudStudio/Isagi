@@ -30,6 +30,7 @@ import {
   type LiveBrowserTarget,
 } from '../session/target.js';
 import { browserSessions } from '../tables.js';
+import { stubBrowserDownloadsStoreLayer } from '../testing.js';
 
 function makeRecordingDriver() {
   let seq = 0;
@@ -43,6 +44,10 @@ function makeRecordingDriver() {
         createdCdpIds.push(cdpTargetId);
         const live: LiveBrowserTarget = {
           cdpTargetId,
+          mainFrameId: cdpTargetId,
+          frameIds: new Set([cdpTargetId]),
+          isInitiallyLoaded: true,
+          syncNavigationSeq: () => {},
           viewport: {
             width: 1280,
             height: 800,
@@ -68,6 +73,16 @@ function makeRecordingDriver() {
           dispatchWheel: () => Effect.void,
           dispatchKey: () => Effect.void,
           insertText: () => Effect.void,
+          replyDialog: () => Effect.succeed(false),
+          replySelect: () => Effect.succeed(false),
+          uploadFiles: () =>
+            Effect.fail(
+              new BrowserRejected({
+                reason: 'file_chooser_not_open',
+                message: 'No file chooser open.',
+              }),
+            ),
+          cancelFileChooser: () => Effect.succeed(false),
           close: () =>
             Effect.sync(() => {
               closedCdpIds.push(cdpTargetId);
@@ -75,7 +90,12 @@ function makeRecordingDriver() {
         };
         return live;
       }),
+    adoptTarget: () => Effect.die('adoptTarget not used'),
+    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
     onCrash: () => () => {},
+    onPopupAttached: () => () => {},
+    onTargetDestroyed: () => () => {},
+    onDownloadEvent: () => () => {},
   };
   return { driver, createdCdpIds, closedCdpIds };
 }
@@ -324,6 +344,7 @@ test('SurfaceService.deleteSurfacePane and deleteSurface drive CompositeEnvironm
             BrowserRepository.layer.pipe(Layer.provide(Layer.succeed(RuntimeDatabase, db))),
           ),
           Layer.provide(Layer.succeed(BrowserTargetDriver, recording.driver)),
+          Layer.provide(stubBrowserDownloadsStoreLayer),
           Layer.provide(Layer.succeed(InternalEvents, ev)),
         );
         const builtBrowser = yield* Layer.build(browserLayer);
@@ -418,6 +439,7 @@ test('WorkspaceService deleteWorktree, reconcileWorkspace, and deleteProject dri
   const browserService = BrowserService.layerNoDeps.pipe(
     Layer.provide(browserRepo),
     Layer.provide(Layer.succeed(BrowserTargetDriver, recording.driver)),
+    Layer.provide(stubBrowserDownloadsStoreLayer),
     Layer.provide(internalEvents),
   );
   const envDeletion = CompositeEnvironmentDeletion.pipe(
@@ -566,6 +588,7 @@ test('all five deletion paths remove the right rows and close only the right tar
   const browserService = BrowserService.layerNoDeps.pipe(
     Layer.provide(browserRepo),
     Layer.provide(Layer.succeed(BrowserTargetDriver, recording.driver)),
+    Layer.provide(stubBrowserDownloadsStoreLayer),
     Layer.provide(internalEvents),
   );
   const envDeletion = CompositeEnvironmentDeletion.pipe(

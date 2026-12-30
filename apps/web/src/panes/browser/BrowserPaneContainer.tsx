@@ -11,6 +11,7 @@ import {
   setBrowserDevicePreset,
 } from '../../lib/browser/queries.js';
 import { useAppRun } from '../../lib/state/registry.js';
+import { commitLaunchSessionSuccess } from '../../lib/workspace/commits.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
 import { BrowserPane, type BrowserPageActions } from './BrowserPane.js';
@@ -58,6 +59,9 @@ export function BrowserPaneContainer({
       },
       setDevice: async (input) => {
         await run(setBrowserDevicePreset(targetId, input));
+      },
+      openPopup: (placement) => {
+        void runApp(commitLaunchSessionSuccess(placement));
       },
     };
   }, [runApp, surface.id, targetId]);

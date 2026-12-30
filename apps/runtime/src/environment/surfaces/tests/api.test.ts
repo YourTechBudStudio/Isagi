@@ -751,6 +751,9 @@ function fakeSurfaceService(
     getSurfaceDetail: () => Effect.succeed(surfaceDetail),
     openEditor: () => Effect.die('openEditor is not used by surfaces API tests'),
     openBrowser: () => Effect.die('openBrowser is not used by surfaces API tests'),
+    openBrowserPopup: () => Effect.die('openBrowserPopup is not used by surfaces API tests'),
+    closeBrowserPopupSession: () =>
+      Effect.die('closeBrowserPopupSession is not used by surfaces API tests'),
     renameSurface: (input) => Effect.succeed({ surfaceId: input.surfaceId, title: input.title }),
     deleteSurface: (surfaceId) =>
       Effect.succeed({

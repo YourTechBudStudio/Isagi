@@ -1,9 +1,14 @@
-import { Context, Effect, Layer, Stream } from 'effect';
+import { Context, Effect, Layer, Option, Schema, Stream } from 'effect';
 import { HttpClient } from 'effect/http';
 
 import {
   apiBasePath,
   apiEndpoints,
+  apiErrorResponseSchema,
+  apiSuccessResponseSchema,
+  browserContentEndpoints,
+  browserUploadEndpoint,
+  browserUploadOutputSchema,
   fluidcastEndpoints,
   guiBinaryUploadEndpoints,
   guiContentEndpoints,
@@ -18,6 +23,7 @@ import {
   type AuthSessionOutput,
   type BrowserNavigationResult,
   type BrowserTargetId,
+  type BrowserUploadOutput,
   type BrowserViewportState,
   type NavigateBrowserInput,
   type NavigateBrowserOutput,
@@ -596,6 +602,23 @@ export interface RuntimeApiShape {
     BrowserViewportState,
     RuntimeCallError<typeof apiEndpoints.browser.setDevicePreset>
   >;
+  readonly uploadBrowserFiles: (
+    targetId: BrowserTargetId,
+    chooserId: string,
+    files: readonly File[],
+  ) => Effect.Effect<
+    | { readonly ok: true; readonly data: BrowserUploadOutput }
+    | {
+        readonly ok: false;
+        readonly code: string;
+        readonly reason: string | null;
+        readonly message: string;
+      },
+    RuntimeUrlUnavailable
+  >;
+  readonly resolveBrowserDownloadUrl: (
+    downloadId: string,
+  ) => Effect.Effect<string, RuntimeUrlUnavailable>;
   readonly resolveBrowserStreamWebSocketUrl: (
     targetId: BrowserTargetId,
     query?: {
@@ -976,6 +999,78 @@ export function makeRuntimeApi(
     restartBrowserTarget: (targetId) => request(apiEndpoints.browser.restartTarget, { targetId }),
     setBrowserDevicePreset: (targetId, input) =>
       request(apiEndpoints.browser.setDevicePreset, { targetId }, input),
+    uploadBrowserFiles: (targetId, chooserId, files) =>
+      Effect.gen(function* () {
+        const uploadUrl = yield* atRuntimeUrl((runtimeUrl) => {
+          const url = new URL(
+            `${apiBasePath}${interpolatePath(browserUploadEndpoint.path, { targetId })}`,
+            runtimeUrl,
+          );
+          url.searchParams.set('chooserId', chooserId);
+          return url.toString();
+        });
+        const formData = new FormData();
+        for (const file of files) {
+          formData.append('files', file, file.name);
+        }
+        return yield* Effect.tryPromise({
+          try: async () => {
+            const response = await fetch(uploadUrl, {
+              method: 'POST',
+              body: formData,
+              credentials: 'include',
+            });
+            if (response.status === 401) {
+              signalAuthRequired();
+            }
+            const payload: unknown = await response.json().catch(() => null);
+            if (!response.ok) {
+              const decodedErr = Schema.decodeUnknownOption(
+                apiErrorResponseSchema(browserUploadEndpoint.errors),
+              )(payload);
+              if (Option.isSome(decodedErr)) {
+                const err = decodedErr.value.error;
+                const data = err.data as { readonly reason?: unknown } | undefined;
+                const reason = typeof data?.reason === 'string' ? data.reason : null;
+                return {
+                  ok: false as const,
+                  code: err.code,
+                  reason,
+                  message: err.message,
+                };
+              }
+              return {
+                ok: false as const,
+                code: response.status === 413 ? 'browser_upload_too_large' : 'upload_failed',
+                reason: null,
+                message: 'Upload failed.',
+              };
+            }
+            const decodedOk = Schema.decodeUnknownOption(
+              apiSuccessResponseSchema(browserUploadOutputSchema),
+            )(payload);
+            if (Option.isNone(decodedOk)) {
+              return {
+                ok: false as const,
+                code: 'unexpected_response',
+                reason: null,
+                message: 'Unexpected upload response.',
+              };
+            }
+            return { ok: true as const, data: decodedOk.value.data };
+          },
+          catch: () => ({
+            ok: false as const,
+            code: 'network_error',
+            reason: null,
+            message: 'Upload request failed.',
+          }),
+        }).pipe(Effect.catch((fallback) => Effect.succeed(fallback)));
+      }),
+    resolveBrowserDownloadUrl: (downloadId) =>
+      atRuntimeUrl((runtimeUrl) =>
+        contentEndpointUrl(runtimeUrl, browserContentEndpoints.downloadFile, { downloadId }),
+      ),
     resolveBrowserStreamWebSocketUrl: (targetId, query) =>
       atRuntimeUrl((runtimeUrl) => {
         const ws = new URL(

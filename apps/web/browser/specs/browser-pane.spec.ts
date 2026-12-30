@@ -514,6 +514,26 @@ async function installFakeBrowserRuntime(
       });
     }
 
+    const uploadMatch = /^\/browser\/targets\/([^/]+)\/upload$/.exec(path);
+    if (method === 'POST' && uploadMatch) {
+      if (url.searchParams.get('chooserId') === 'chooser-too-large') {
+        return route.fulfill({
+          status: 413,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: {
+              code: 'browser_upload_too_large',
+              status: 413,
+              message: 'Too large',
+              requestId: 'browser-spec',
+              data: { maxBytes: 48 * 1024 * 1024, maxFiles: 20 },
+            },
+          }),
+        });
+      }
+      return ok(route, { acceptedCount: 1 });
+    }
+
     const restartMatch = /^\/browser\/targets\/([^/]+)\/restart$/.exec(path);
     if (method === 'POST' && restartMatch) {
       const tid = decodeURIComponent(restartMatch[1]!);
@@ -531,6 +551,16 @@ async function installFakeBrowserRuntime(
     return ok(route, {});
   });
 
+  const pushControl = (message: Record<string, unknown>) => {
+    for (const socket of streamSockets) {
+      try {
+        socket.send(JSON.stringify(message));
+      } catch {
+        // ignore closed sockets
+      }
+    }
+  };
+
   return {
     openCalls,
     navigateCalls,
@@ -539,6 +569,7 @@ async function installFakeBrowserRuntime(
     devToolsLoads,
     presetCalls,
     pushState,
+    pushControl,
     streamClientMessages,
     streamSockets,
     surfaces,
@@ -1232,4 +1263,246 @@ test('the palette acts on the focused browser pane, and only on one', async ({ p
   await expect(address(page)).toBeFocused();
   await choose('Toggle DevTools');
   await expect(page.locator(DEVTOOLS)).toBeVisible();
+});
+
+test('page prompts render in the overlay layer, work by keyboard, handle upload limits, withdraw expired downloads, and popupOpened activates the new surface', async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  const popupSurface = browserSurface({
+    id: 602,
+    surfaceId: 502,
+    title: 'Browser 2',
+    browserSessionId: 2,
+    targetId: 'durable:2',
+    lastUrl: 'http://localhost:3000/popup',
+  });
+  popupSurface.id = 502;
+  popupSurface.activePaneId = 602;
+
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live }), popupSurface],
+  });
+  await page.goto('./');
+  await expect(tool(page, 'DevTools')).toBeEnabled();
+
+  // 1. <select> menu opens in the overlay layer and selects via keyboard (ArrowDown + Enter).
+  runtime.pushControl({
+    type: 'selectMenu',
+    selectId: 'sel-1',
+    x: 40,
+    y: 50,
+    width: 180,
+    height: 32,
+    selectedIndex: 0,
+    options: [
+      { label: 'Alpha', disabled: false },
+      { label: 'Beta', disabled: false },
+      { label: 'Gamma (disabled)', disabled: true },
+    ],
+  });
+  const menu = page.locator('[data-browser-overlay-layer] [data-browser-select-menu="sel-1"]');
+  await expect(menu).toBeVisible();
+  await expect(menu).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveCount(0);
+  expect(runtime.streamClientMessages).toContainEqual({
+    type: 'selectReply',
+    selectId: 'sel-1',
+    index: 1,
+  });
+
+  // 2. Prompt dialog accepts keyboard input + Enter.
+  runtime.pushControl({
+    type: 'dialog',
+    dialogId: 'dlg-1',
+    dialogType: 'prompt',
+    message: 'Enter a label for this build',
+    defaultPrompt: 'v1',
+  });
+  const dialogInput = page.locator('[data-browser-overlay-layer] [data-browser-dialog-input]');
+  await expect(dialogInput).toBeFocused();
+  await dialogInput.fill('v2-release');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-browser-dialog]')).toHaveCount(0);
+  expect(runtime.streamClientMessages).toContainEqual({
+    type: 'dialogReply',
+    dialogId: 'dlg-1',
+    accept: true,
+    promptText: 'v2-release',
+  });
+
+  // 3. Confirm dialog dismisses on Escape.
+  runtime.pushControl({
+    type: 'dialog',
+    dialogId: 'dlg-2',
+    dialogType: 'confirm',
+    message: 'Discard unsaved draft?',
+    defaultPrompt: '',
+  });
+  await expect(page.locator('[data-browser-dialog="confirm"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-browser-dialog]')).toHaveCount(0);
+  expect(runtime.streamClientMessages).toContainEqual({
+    type: 'dialogReply',
+    dialogId: 'dlg-2',
+    accept: false,
+    promptText: null,
+  });
+
+  // 4. File chooser bar shows inline error on 413 and cancels cleanly.
+  runtime.pushControl({
+    type: 'fileChooser',
+    chooserId: 'chooser-too-large',
+    multiple: true,
+    accept: ['.txt'],
+  });
+  const fileBar = page.locator('[data-browser-overlay-layer] [data-browser-file-chooser]');
+  await expect(fileBar).toBeVisible();
+  await fileBar.locator('[data-browser-file-input]').setInputFiles({
+    name: 'big.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hello'),
+  });
+  await expect(fileBar.locator('[data-browser-file-error]')).toContainText('48 MiB');
+  await fileBar.locator('[data-browser-file-cancel]').click();
+  await expect(fileBar).toHaveCount(0);
+  expect(runtime.streamClientMessages).toContainEqual({
+    type: 'fileChooserCancel',
+    chooserId: 'chooser-too-large',
+  });
+
+  // 5. Download bar shows explicit Save on completion, withdraws on expired, and supports local dismiss.
+  runtime.pushControl({
+    type: 'download',
+    downloadId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    fileName: 'report.csv',
+    state: 'completed',
+    receivedBytes: 256,
+    totalBytes: 256,
+  });
+  const saveLink = page.locator(
+    '[data-browser-overlay-layer] [data-browser-download-save="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]',
+  );
+  await expect(saveLink).toBeVisible();
+  await expect(saveLink).toHaveAttribute('download', 'report.csv');
+  runtime.pushControl({
+    type: 'download',
+    downloadId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    fileName: 'report.csv',
+    state: 'expired',
+    receivedBytes: 0,
+    totalBytes: 0,
+  });
+  await expect(saveLink).toHaveCount(0);
+
+  // 6. popupOpened activates the new popup surface for the clicking viewer.
+  runtime.pushControl({
+    type: 'popupOpened',
+    worktreeId: 10,
+    surfaceId: 502,
+    paneId: 602,
+  });
+  await expect(page.locator('[data-browser-target="durable:2"]')).toBeVisible();
+});
+
+test('phase 5 qualitative prompt screenshots (opt-in via ISAGI_CAPTURE_PHASE5_SHOTS)', async ({
+  page,
+}) => {
+  const outDir = process.env.ISAGI_CAPTURE_PHASE5_SHOTS;
+  test.skip(!outDir, 'Only runs when capturing Phase 5 qualitative screenshots');
+
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ live })],
+  });
+  await page.goto('./');
+  await expect(tool(page, 'DevTools')).toBeEnabled();
+
+  const sizes = [
+    { name: 'normal', viewport: { width: 1280, height: 800 }, device: false },
+    { name: 'narrow', viewport: { width: 680, height: 720 }, device: false },
+    { name: 'shrunk-device', viewport: { width: 720, height: 640 }, device: true },
+  ] as const;
+
+  for (const theme of ['dark', 'light'] as const) {
+    await page.evaluate((next) => (document.documentElement.dataset.theme = next), theme);
+    for (const sz of sizes) {
+      await page.setViewportSize(sz.viewport);
+      if (sz.device) {
+        runtime.pushState({
+          viewport: {
+            width: 390,
+            height: 844,
+            deviceScaleFactor: 2,
+            presetId: 'mobile_standard',
+            orientation: 'portrait',
+            mobile: true,
+          },
+        });
+      } else {
+        runtime.pushState({ viewport: PANE_VIEWPORT });
+      }
+      await page.waitForTimeout(100);
+
+      // 1. Select menu
+      runtime.pushControl({
+        type: 'selectMenu',
+        selectId: `sel-${theme}-${sz.name}`,
+        x: 32,
+        y: 60,
+        width: 180,
+        height: 32,
+        selectedIndex: 1,
+        options: [
+          { label: 'Production (us-east)', disabled: false },
+          { label: 'Staging (eu-west)', disabled: false },
+          { label: 'Archive (read-only)', disabled: true },
+        ],
+      });
+      await expect(page.locator('[data-browser-select-menu]')).toBeVisible();
+      await pane(page).screenshot({ path: `${outDir}/select-${theme}-${sz.name}.png` });
+      runtime.pushControl({ type: 'selectMenuClosed', selectId: `sel-${theme}-${sz.name}` });
+
+      // 2. Dialog (prompt)
+      runtime.pushControl({
+        type: 'dialog',
+        dialogId: `dlg-${theme}-${sz.name}`,
+        dialogType: 'prompt',
+        message: 'Name this deployment snapshot before continuing.',
+        defaultPrompt: 'release-2026-12',
+      });
+      await expect(page.locator('[data-browser-dialog="prompt"]')).toBeVisible();
+      await pane(page).screenshot({ path: `${outDir}/dialog-${theme}-${sz.name}.png` });
+      runtime.pushControl({ type: 'dialogClosed', dialogId: `dlg-${theme}-${sz.name}` });
+
+      // 3. File chooser + download bar together
+      runtime.pushControl({
+        type: 'fileChooser',
+        chooserId: `fc-${theme}-${sz.name}`,
+        multiple: true,
+        accept: ['.csv', '.json'],
+      });
+      runtime.pushControl({
+        type: 'download',
+        downloadId: `dl-${theme}-${sz.name}`,
+        fileName: 'monthly-export-2026-12.csv',
+        state: 'completed',
+        receivedBytes: 42_000,
+        totalBytes: 42_000,
+      });
+      await expect(page.locator('[data-browser-file-chooser]')).toBeVisible();
+      await expect(page.locator('[data-browser-download-save]')).toBeVisible();
+      await pane(page).screenshot({ path: `${outDir}/transfers-${theme}-${sz.name}.png` });
+      runtime.pushControl({ type: 'fileChooserClosed', chooserId: `fc-${theme}-${sz.name}` });
+      runtime.pushControl({
+        type: 'download',
+        downloadId: `dl-${theme}-${sz.name}`,
+        fileName: 'monthly-export-2026-12.csv',
+        state: 'expired',
+        receivedBytes: 0,
+        totalBytes: 0,
+      });
+    }
+  }
 });

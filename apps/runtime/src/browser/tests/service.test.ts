@@ -20,6 +20,7 @@ import {
   type LiveBrowserTarget,
 } from '../session/target.js';
 import { canonicalizeUserBrowserUrl } from '../session/urls.js';
+import { stubBrowserDownloadsStoreLayer } from '../testing.js';
 
 interface FakeTargetRecord {
   readonly cdpTargetId: string;
@@ -63,6 +64,10 @@ function makeFakeDriver(
         targets.push(record);
         const live: LiveBrowserTarget = {
           cdpTargetId,
+          mainFrameId: cdpTargetId,
+          frameIds: new Set([cdpTargetId]),
+          isInitiallyLoaded: true,
+          syncNavigationSeq: () => {},
           viewport: {
             width: 1280,
             height: 800,
@@ -92,6 +97,16 @@ function makeFakeDriver(
           dispatchWheel: () => Effect.void,
           dispatchKey: () => Effect.void,
           insertText: () => Effect.void,
+          replyDialog: () => Effect.succeed(false),
+          replySelect: () => Effect.succeed(false),
+          uploadFiles: () =>
+            Effect.fail(
+              new BrowserRejected({
+                reason: 'file_chooser_not_open',
+                message: 'No file chooser open.',
+              }),
+            ),
+          cancelFileChooser: () => Effect.succeed(false),
           close: () =>
             Effect.sync(() => {
               record.closed = true;
@@ -99,12 +114,17 @@ function makeFakeDriver(
         };
         return live;
       }),
+    adoptTarget: () => Effect.die('adoptTarget not used'),
+    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
     onCrash: (listener) => {
       crashListeners.add(listener);
       return () => {
         crashListeners.delete(listener);
       };
     },
+    onPopupAttached: () => () => {},
+    onTargetDestroyed: () => () => {},
+    onDownloadEvent: () => () => {},
   };
 
   return {
@@ -126,6 +146,7 @@ function makeBrowserTestLayer(dataRoot: string, driver: BrowserTargetDriverShape
   const service = BrowserService.layerNoDeps.pipe(
     Layer.provide(repo),
     Layer.provide(Layer.succeed(BrowserTargetDriver, driver)),
+    Layer.provide(stubBrowserDownloadsStoreLayer),
     Layer.provide(events),
   );
   return Layer.mergeAll(database, projects, events, repo, service);

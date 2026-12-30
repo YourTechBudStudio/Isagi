@@ -5,7 +5,7 @@ import { Effect, Layer } from 'effect';
 
 import { ProcessTokens } from '../access/index.js';
 import { BrowserRepository, BrowserService, BrowserUnavailable } from '../browser/index.js';
-import { BrowserTargetDriver } from '../browser/testing.js';
+import { BrowserTargetDriver, stubBrowserDownloadsStoreLayer } from '../browser/testing.js';
 import {
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
@@ -427,10 +427,16 @@ export function testLayer(
         BrowserTargetDriver.of({
           ensureReady: Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
           createTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
+          adoptTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
+          sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
           onCrash: () => () => {},
+          onPopupAttached: () => () => {},
+          onTargetDestroyed: () => () => {},
+          onDownloadEvent: () => () => {},
         }),
       ),
     ),
+    Layer.provide(stubBrowserDownloadsStoreLayer),
     Layer.provide(internalEventsLayer),
   );
   const surfaceService = SurfaceService.layerNoDeps.pipe(

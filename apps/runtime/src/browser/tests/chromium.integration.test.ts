@@ -12,11 +12,25 @@ import websocket from '@fastify/websocket';
 import { Duration, Effect, Fiber, Layer } from 'effect';
 import Fastify from 'fastify';
 
-import { InternalEvents } from '../../platform/events/index.js';
+import { CompositeEnvironmentDeletion } from '../../app/deletion-ports.js';
+import { PopupSurfacesLayer } from '../../app/popup-surfaces.js';
+import { CliAccess, CliEntry } from '../../cli-access/index.js';
+import { FluidcastSessions } from '../../controllers/index.js';
+import { ControllerRegistry } from '../../controllers/registry/index.js';
+import { EditorContextService } from '../../editor/index.js';
+import { AgentSessionService, SurfaceService } from '../../environment/index.js';
+import { SessionLifecycle } from '../../environment/sessions/lifecycle.js';
+import { SurfaceRepository } from '../../environment/surfaces/repository.js';
+import { TerminalSessionService } from '../../environment/terminal-sessions/service.js';
+import { AgentObservations } from '../../harnesses/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { installAllowedOrigins } from '../../platform/http/index.js';
+import { EntityLock } from '../../platform/locks/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
 import { ProjectRepository } from '../../projects/index.js';
+import { PtyService } from '../../pty-processes/index.js';
+import { RuntimeConfig } from '../../runtime-config/index.js';
 import {
   ToolProvisioning,
   ToolProvisioningSettings,
@@ -25,9 +39,17 @@ import {
 } from '../../tools/index.js';
 import { ToolInstallIo } from '../../tools/install-io.js';
 import { readyToolProvisioningLayer } from '../../tools/testing.js';
+import { registerBrowserRoutes } from '../api.js';
 import { chromiumTool } from '../chromium-tool.js';
 import { registerDevToolsProxy } from '../devtools-proxy.js';
 import { CHROMIUM_OWNER_FILE, ChromiumHost, buildChromiumLaunchArgs } from '../host/process.js';
+import type {
+  OpenDialogState,
+  OpenFileChooserState,
+  OpenSelectMenuState,
+  TrackedDownloadState,
+} from '../session/bridges.js';
+import { BrowserDownloadsStore } from '../session/downloads-gc.js';
 import { BrowserRepository } from '../session/repository.js';
 import { BrowserService, durableTargetId } from '../session/service.js';
 import { BrowserTargetDriver } from '../session/target.js';
@@ -100,13 +122,15 @@ function makeLiveBrowserLayer(dataRoot: string, installed: ResolvedTool) {
     Layer.provide(readyToolProvisioningLayer({ chromium: installed })),
   );
   const driver = BrowserTargetDriver.layerNoDeps.pipe(Layer.provide(host));
+  const downloadsStore = BrowserDownloadsStore.layer.pipe(Layer.provide(dirLayer));
   const repo = BrowserRepository.layer.pipe(Layer.provide(database));
   const service = BrowserService.layerNoDeps.pipe(
     Layer.provide(repo),
     Layer.provide(driver),
+    Layer.provide(downloadsStore),
     Layer.provide(events),
   );
-  return Layer.mergeAll(database, projects, events, host, repo, service);
+  return Layer.mergeAll(database, projects, events, host, downloadsStore, repo, service);
 }
 
 async function startHttpServer(
@@ -151,7 +175,9 @@ async function waitFor<T>(fn: () => Promise<T> | T, timeoutMs = 5_000): Promise<
     }
     await Effect.runPromise(Effect.sleep(Duration.millis(50)));
   }
-  throw lastError instanceof Error ? lastError : new Error('Timed out waiting for condition');
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`Timed out waiting for condition: ${fn.toString()}`);
 }
 
 test(
@@ -2271,6 +2297,1541 @@ test(
     } finally {
       await fastify.close();
       await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+function makeLiveBrowserWithSurfacesLayer(dataRoot: string, installed: ResolvedTool) {
+  const dataDir = makeTestDataDirectory(dataRoot);
+  mkdirSync(dataDir.paths.browsersPath, { recursive: true });
+  const dirLayer = Layer.succeed(DataDirectory, dataDir);
+  const database = RuntimeDatabase.layer.pipe(Layer.provide(dirLayer));
+  const projects = ProjectRepository.layer.pipe(Layer.provide(database));
+  const events = InternalEvents.layer;
+  const runtimeEvents = RuntimeEvents.layer;
+  const host = ChromiumHost.layer.pipe(
+    Layer.provide(dirLayer),
+    Layer.provide(readyToolProvisioningLayer({ chromium: installed })),
+  );
+  const driver = BrowserTargetDriver.layerNoDeps.pipe(Layer.provide(host));
+  const downloadsStore = BrowserDownloadsStore.layer.pipe(Layer.provide(dirLayer));
+  const browserRepo = BrowserRepository.layer.pipe(Layer.provide(database));
+  const browserService = BrowserService.layerNoDeps.pipe(
+    Layer.provide(browserRepo),
+    Layer.provide(driver),
+    Layer.provide(downloadsStore),
+    Layer.provide(events),
+  );
+  const envDeletion = CompositeEnvironmentDeletion.pipe(
+    Layer.provide(database),
+    Layer.provide(browserService),
+    Layer.provide(events),
+    Layer.provide(runtimeEvents),
+  );
+  const surfaceRepo = SurfaceRepository.layerNoDeps.pipe(
+    Layer.provide(database),
+    Layer.provide(
+      Layer.succeed(AgentObservations, {
+        view: Effect.succeed({ bySessionId: new Map() }),
+      } as never),
+    ),
+  );
+  const surfaceService = SurfaceService.layerNoDeps.pipe(
+    Layer.provide(envDeletion),
+    Layer.provide(surfaceRepo),
+    Layer.provide(browserService),
+    Layer.provide(events),
+    Layer.provide(EntityLock.layer),
+    Layer.provide(
+      Layer.succeed(AgentSessionService, {
+        holdControllers: () => Effect.void,
+        releaseControllers: () => Effect.void,
+      } as never),
+    ),
+    Layer.provide(Layer.succeed(TerminalSessionService, {} as never)),
+    Layer.provide(
+      Layer.succeed(EditorContextService, {
+        readinessFor: () => Effect.succeed(new Map()),
+      } as never),
+    ),
+    Layer.provide(
+      Layer.succeed(ControllerRegistry, {
+        terminateAll: () => Effect.void,
+      } as never),
+    ),
+    Layer.provide(Layer.succeed(FluidcastSessions, {} as never)),
+    Layer.provide(
+      Layer.succeed(PtyService, {
+        terminate: () => Effect.void,
+        terminateMany: () => Effect.void,
+      } as never),
+    ),
+    Layer.provide(
+      Layer.succeed(SessionLifecycle, {
+        terminateProcesses: () => Effect.void,
+      } as never),
+    ),
+    Layer.provide(Layer.succeed(CliAccess, {} as never)),
+    Layer.provide(RuntimeConfig.layer.pipe(Layer.provide(dirLayer))),
+  );
+  const base = Layer.mergeAll(
+    database,
+    projects,
+    events,
+    runtimeEvents,
+    host,
+    downloadsStore,
+    browserRepo,
+    browserService,
+    surfaceRepo,
+    surfaceService,
+  ).pipe(
+    Layer.provideMerge(dirLayer),
+    Layer.provideMerge(Layer.succeed(CliEntry, { path: '/tmp/isagi-test-cli.js' })),
+  );
+  return Layer.provideMerge(PopupSurfacesLayer, base);
+}
+
+async function countOpenChromiumPages(host: ChromiumHost['Service']): Promise<number> {
+  const conn = await Effect.runPromise(host.currentConnection);
+  if (!conn) return 0;
+  const result = (await conn.raw.send('Target.getTargets')) as {
+    readonly targetInfos?: readonly { readonly type?: string; readonly url?: string }[];
+  };
+  return (result.targetInfos ?? []).filter(
+    (info) => info.type === 'page' && info.url !== 'about:blank',
+  ).length;
+}
+
+test(
+  '22. Phase 5: <select> bridge, all four dialog types, non-deadlocking alert click, late viewer replay, and concurrent pane isolation',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-bridges-'));
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/other') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<title>Other</title><div id="ok">other-page</div>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><html><head><title>BridgesReady</title></head><body style="margin:0;padding:0">
+        <select id="sel" style="position:fixed;left:20px;top:20px;width:160px;height:32px">
+          <option value="a">Alpha</option>
+          <option value="b">Beta</option>
+          <option value="c" disabled>Gamma</option>
+        </select>
+        <div id="sel-log">none</div>
+        <button id="btn-alert" style="position:fixed;left:20px;top:80px;width:120px;height:32px" onclick="alert('hello-alert');window.afterAlert=1">Alert</button>
+        <button id="btn-confirm" style="position:fixed;left:20px;top:130px;width:120px;height:32px" onclick="window.confirmResult=confirm('are-you-sure')">Confirm</button>
+        <button id="btn-prompt" style="position:fixed;left:20px;top:180px;width:120px;height:32px" onclick="window.promptResult=prompt('enter-name','Ada')">Prompt</button>
+        <script>
+          const sel = document.getElementById('sel');
+          sel.addEventListener('change', () => {
+            document.getElementById('sel-log').textContent = sel.value;
+          });
+          window.enableBeforeUnload = () => {
+            window.addEventListener('beforeunload', (e) => {
+              e.preventDefault();
+              e.returnValue = '';
+            });
+          };
+        </script>
+      </body></html>`);
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const projects = yield* ProjectRepository;
+          const surfaces = yield* SurfaceService;
+          const browsers = yield* BrowserService;
+          const host = yield* ChromiumHost;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'bridges',
+            rootPath: join(dataRoot, 'repo'),
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: join(dataRoot, 'repo'), branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find((w) => w.projectId === projectId)!;
+
+          const pane1 = yield* surfaces.openBrowser({
+            worktreeId: wt.id,
+            placement: { kind: 'new_surface' },
+            initialUrl: `${server.origin}/`,
+          });
+          const pane2 = yield* surfaces.openBrowser({
+            worktreeId: wt.id,
+            placement: { kind: 'new_surface' },
+            initialUrl: `${server.origin}/other`,
+          });
+
+          const menus: OpenSelectMenuState[] = [];
+          const closedMenus: string[] = [];
+          const dialogs: OpenDialogState[] = [];
+          const closedDialogs: string[] = [];
+          const states: BrowserLiveState[] = [];
+
+          const v1 = yield* browsers.attachViewer(pane1.targetId, {
+            id: 'v1',
+            onState: (s) => states.push(s),
+            onSelectMenu: (m) => menus.push(m),
+            onSelectMenuClosed: (id) => closedMenus.push(id),
+            onDialog: (d) => dialogs.push(d),
+            onDialogClosed: (id) => closedDialogs.push(id),
+          });
+          let pane2Frames = 0;
+          const v2 = yield* browsers.attachViewer(pane2.targetId, {
+            id: 'v2',
+            onFrame: (f) => {
+              pane2Frames += 1;
+              void Effect.runPromise(f.ack);
+            },
+          });
+
+          yield* Effect.tryPromise(() =>
+            waitFor(() => states.some((s) => s.title === 'BridgesReady')),
+          );
+          const conn = (yield* host.currentConnection)!;
+          const page1 = conn.context.pages().find((p) => p.url() === `${server.origin}/`)!;
+          assert.ok(page1);
+
+          // 1. <select> menu open, dismiss, reopen, and select option 1 ("Beta").
+          yield* v1.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 60,
+            y: 36,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(() => menus.length === 1).catch(() => {
+              throw new Error('Timed out waiting for menus.length === 1');
+            }),
+          );
+          assert.equal(menus[0]!.options.length, 3);
+          assert.equal(menus[0]!.options[1]!.label, 'Beta');
+          assert.equal(menus[0]!.options[2]!.disabled, true);
+          yield* v1.handleInput({ type: 'selectReply', selectId: menus[0]!.selectId, index: null });
+          yield* Effect.tryPromise(() => waitFor(() => closedMenus.length === 1));
+          assert.equal(
+            yield* Effect.tryPromise(() => page1.evaluate("document.getElementById('sel').value")),
+            'a',
+          );
+
+          yield* v1.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 60,
+            y: 36,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* Effect.tryPromise(() => waitFor(() => menus.length === 2));
+          yield* v1.handleInput({ type: 'selectReply', selectId: menus[1]!.selectId, index: 1 });
+          yield* Effect.tryPromise(() => waitFor(() => closedMenus.length === 2));
+          assert.equal(
+            yield* Effect.tryPromise(() =>
+              page1.evaluate("document.getElementById('sel-log')?.textContent"),
+            ),
+            'b',
+          );
+
+          // 2. Click opening alert() must NOT deadlock input; pane2 keeps streaming while alert is open.
+          const clickStart = Date.now();
+          yield* v1.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 60,
+            y: 96,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* v1.handleInput({
+            type: 'mouse',
+            action: 'up',
+            x: 60,
+            y: 96,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          assert.ok(Date.now() - clickStart < 2_500, 'alert click did not deadlock input');
+          yield* Effect.tryPromise(() => waitFor(() => dialogs.length === 1));
+          assert.equal(dialogs[0]!.dialogType, 'alert');
+          assert.equal(dialogs[0]!.message, 'hello-alert');
+
+          // Reconnect during an open dialog replays it to the new viewer.
+          yield* v1.detach;
+          const reconnectedDialogs: OpenDialogState[] = [];
+          const v1b = yield* browsers.attachViewer(pane1.targetId, {
+            id: 'v1b',
+            onDialog: (d) => reconnectedDialogs.push(d),
+            onDialogClosed: (id) => closedDialogs.push(id),
+          });
+          assert.equal(reconnectedDialogs.length, 1);
+          assert.equal(reconnectedDialogs[0]!.dialogId, dialogs[0]!.dialogId);
+
+          // Other pane keeps streaming while pane1's alert is open.
+          yield* Effect.tryPromise(() => waitFor(() => pane2Frames >= 1));
+
+          yield* v1b.handleInput({
+            type: 'dialogReply',
+            dialogId: dialogs[0]!.dialogId,
+            accept: true,
+            promptText: null,
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(() => closedDialogs.includes(dialogs[0]!.dialogId)),
+          );
+          assert.equal(yield* Effect.tryPromise(() => page1.evaluate('window.afterAlert')), 1);
+
+          // 3. confirm() dismissed -> false.
+          yield* v1b.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 60,
+            y: 146,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* v1b.handleInput({
+            type: 'mouse',
+            action: 'up',
+            x: 60,
+            y: 146,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* Effect.tryPromise(() => waitFor(() => reconnectedDialogs.length === 2));
+          assert.equal(reconnectedDialogs[1]!.dialogType, 'confirm');
+          yield* v1b.handleInput({
+            type: 'dialogReply',
+            dialogId: reconnectedDialogs[1]!.dialogId,
+            accept: false,
+            promptText: null,
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await page1.evaluate('window.confirmResult')) === false),
+          );
+
+          // 4. prompt() accepted with custom text.
+          yield* v1b.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 60,
+            y: 196,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* v1b.handleInput({
+            type: 'mouse',
+            action: 'up',
+            x: 60,
+            y: 196,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* Effect.tryPromise(() => waitFor(() => reconnectedDialogs.length === 3));
+          assert.equal(reconnectedDialogs[2]!.dialogType, 'prompt');
+          assert.equal(reconnectedDialogs[2]!.defaultPrompt, 'Ada');
+          yield* v1b.handleInput({
+            type: 'dialogReply',
+            dialogId: reconnectedDialogs[2]!.dialogId,
+            accept: true,
+            promptText: 'Grace',
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await page1.evaluate('window.promptResult')) === 'Grace'),
+          );
+
+          // 5. beforeunload dialog on reload, then delete surface promptly while dialog is open!
+          yield* Effect.tryPromise(() => page1.evaluate('window.enableBeforeUnload()'));
+          yield* browsers.reload(pane1.targetId, false);
+          yield* Effect.tryPromise(() =>
+            waitFor(() => reconnectedDialogs.length === 4).catch(() => {
+              throw new Error(
+                `Timed out waiting for beforeunload; dialogs=${JSON.stringify(reconnectedDialogs.map((d) => d.dialogType))}`,
+              );
+            }),
+          );
+          assert.equal(reconnectedDialogs[3]!.dialogType, 'beforeunload');
+
+          const deleteStart = Date.now();
+          yield* surfaces.deleteSurface(pane1.surfaceId);
+          assert.ok(
+            Date.now() - deleteStart < 3_000,
+            'surface deletion finished promptly with open dialog',
+          );
+
+          yield* v2.detach;
+          yield* surfaces.deleteSurface(pane2.surfaceId);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await countOpenChromiumPages(host)) === 0),
+          );
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '23. Phase 5: file upload at and over limits (48 MiB / 20 files) and download served with attachment and nosniff headers',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-transfer-'));
+    const downloadPayload = Buffer.from('hello-download-bytes-12345', 'utf8');
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/download') {
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="quarterly-report.txt"',
+        });
+        res.end(downloadPayload);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><html><head><title>TransferReady</title></head><body style="margin:0;padding:0">
+        <input id="file" type="file" multiple style="position:fixed;left:20px;top:20px;width:200px;height:36px" />
+        <a id="dl" href="/download" style="position:fixed;left:20px;top:80px;width:160px;height:32px;display:block">Download</a>
+      </body></html>`);
+    });
+
+    const fastify = Fastify({ logger: false });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const projects = yield* ProjectRepository;
+          const surfaces = yield* SurfaceService;
+          const browsers = yield* BrowserService;
+          const host = yield* ChromiumHost;
+
+          installAllowedOrigins(fastify, ['http://127.0.0.1']);
+          yield* Effect.tryPromise(() =>
+            fastify.register(websocket, { options: { perMessageDeflate: false } }),
+          );
+          const services = yield* Effect.context<BrowserService>();
+          registerBrowserRoutes(fastify, {
+            runPromise: (eff) => Effect.runPromise(Effect.provide(eff, services)),
+            runFork: (eff) => {
+              void Effect.runPromise(Effect.provide(eff, services)).catch(() => {});
+            },
+          });
+          yield* Effect.tryPromise(() => fastify.listen({ host: '127.0.0.1', port: 0 }));
+          const addr = fastify.server.address();
+          const apiPort = typeof addr === 'object' && addr ? addr.port : 0;
+          const apiOrigin = `http://127.0.0.1:${apiPort}`;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'transfer',
+            rootPath: join(dataRoot, 'repo'),
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: join(dataRoot, 'repo'), branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find((w) => w.projectId === projectId)!;
+          const pane = yield* surfaces.openBrowser({
+            worktreeId: wt.id,
+            placement: { kind: 'new_surface' },
+            initialUrl: `${server.origin}/`,
+          });
+
+          const choosers: OpenFileChooserState[] = [];
+          const downloads: TrackedDownloadState[] = [];
+          const states: BrowserLiveState[] = [];
+          const viewer = yield* browsers.attachViewer(pane.targetId, {
+            id: 'v1',
+            onState: (s) => states.push(s),
+            onFileChooser: (c) => choosers.push(c),
+            onDownload: (d) => downloads.push(d),
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(() => states.some((s) => s.title === 'TransferReady')),
+          );
+          const conn = (yield* host.currentConnection)!;
+          const page = conn.context.pages().find((p) => p.url() === `${server.origin}/`)!;
+
+          // Open file chooser via click.
+          yield* viewer.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 60,
+            y: 36,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* viewer.handleInput({
+            type: 'mouse',
+            action: 'up',
+            x: 60,
+            y: 36,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* Effect.tryPromise(() => waitFor(() => choosers.length === 1));
+          const chooserId = choosers[0]!.chooserId;
+
+          // Over 20 files -> 413 browser_upload_too_large (chooser stays open for retry!).
+          const tooMany = new FormData();
+          for (let i = 0; i < 21; i++) {
+            tooMany.append('files', new Blob([`f${i}`], { type: 'text/plain' }), `f${i}.txt`);
+          }
+          const res21 = yield* Effect.tryPromise(() =>
+            fetch(
+              `${apiOrigin}/api/v1/browser/targets/${encodeURIComponent(pane.targetId)}/upload?chooserId=${encodeURIComponent(chooserId)}`,
+              { method: 'POST', body: tooMany },
+            ),
+          );
+          assert.equal(res21.status, 413);
+          const body21 = (yield* Effect.tryPromise(() => res21.json())) as {
+            error: { code: string };
+          };
+          assert.equal(body21.error.code, 'browser_upload_too_large');
+
+          // Over 48 MiB -> 413 browser_upload_too_large.
+          const tooBig = new FormData();
+          tooBig.append(
+            'files',
+            new Blob([new Uint8Array(48 * 1024 * 1024 + 1024)], {
+              type: 'application/octet-stream',
+            }),
+            'huge.bin',
+          );
+          const resBig = yield* Effect.tryPromise(() =>
+            fetch(
+              `${apiOrigin}/api/v1/browser/targets/${encodeURIComponent(pane.targetId)}/upload?chooserId=${encodeURIComponent(chooserId)}`,
+              { method: 'POST', body: tooBig },
+            ),
+          );
+          assert.equal(resBig.status, 413);
+          const bodyBig = (yield* Effect.tryPromise(() => resBig.json())) as {
+            error: { code: string };
+          };
+          assert.equal(bodyBig.error.code, 'browser_upload_too_large');
+
+          // Exactly 20 files -> 200 acceptedCount: 20.
+          const exact20 = new FormData();
+          for (let i = 0; i < 20; i++) {
+            exact20.append('files', new Blob([`ok-${i}`], { type: 'text/plain' }), `ok-${i}.txt`);
+          }
+          const res20 = yield* Effect.tryPromise(() =>
+            fetch(
+              `${apiOrigin}/api/v1/browser/targets/${encodeURIComponent(pane.targetId)}/upload?chooserId=${encodeURIComponent(chooserId)}`,
+              { method: 'POST', body: exact20 },
+            ),
+          );
+          assert.equal(res20.status, 200);
+          const body20 = (yield* Effect.tryPromise(() => res20.json())) as {
+            data: { acceptedCount: number };
+          };
+          assert.equal(body20.data.acceptedCount, 20);
+          assert.equal(
+            yield* Effect.tryPromise(() =>
+              page.evaluate("document.getElementById('file').files?.length"),
+            ),
+            20,
+          );
+
+          // Click download link and fetch via GET /api/v1/browser/downloads/:downloadId.
+          yield* viewer.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 60,
+            y: 96,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* viewer.handleInput({
+            type: 'mouse',
+            action: 'up',
+            x: 60,
+            y: 96,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(() => downloads.some((d) => d.state === 'completed')),
+          );
+          const completed = downloads.find((d) => d.state === 'completed')!;
+          assert.equal(completed.fileName, 'quarterly-report.txt');
+
+          const dlRes = yield* Effect.tryPromise(() =>
+            fetch(
+              `${apiOrigin}/api/v1/browser/downloads/${encodeURIComponent(completed.downloadId)}`,
+            ),
+          );
+          assert.equal(dlRes.status, 200);
+          assert.match(dlRes.headers.get('content-disposition') ?? '', /attachment/i);
+          assert.match(dlRes.headers.get('content-disposition') ?? '', /quarterly-report\.txt/);
+          assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(dlRes.headers.get('cache-control'), 'private, no-store');
+          const dlBytes = Buffer.from(yield* Effect.tryPromise(() => dlRes.arrayBuffer()));
+          assert.deepEqual(dlBytes, downloadPayload);
+
+          yield* viewer.detach;
+          yield* surfaces.deleteSurface(pane.surfaceId);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await countOpenChromiumPages(host)) === 0),
+          );
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+    } finally {
+      await fastify.close();
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '24. Phase 5: popups: adoption (window.opener, POST, 1 request), modified click, cross-origin sign-in self-close, alert-on-load, no-gesture/bad-scheme discard (0 requests), attachment popup, closed opener, sidebar file: block, and DevTools on pending vs promoted popup',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-popups-'));
+    const secretFile = join(dataRoot, 'secret.txt');
+    writeFileSync(secretFile, 'TOP-SECRET-FILE', 'utf8');
+    const secretFileUrl = pathToFileURL(secretFile).href;
+
+    const hits: Array<{ method: string; url: string; body: string }> = [];
+    const server = await startHttpServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        const reqUrl = req.url ?? '/';
+        hits.push({ method: req.method ?? 'GET', url: reqUrl, body });
+
+        if (reqUrl === '/post-popup') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end(
+            `<title>PostPopup</title><div id="method">${req.method}</div><div id="body">${body}</div><script>window.hasOpener = Boolean(window.opener);</script>`,
+          );
+          return;
+        }
+        if (reqUrl === '/mod-page') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<title>ModPage</title><div>modified</div>');
+          return;
+        }
+        if (reqUrl === '/signin') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end(
+            `<title>SignIn</title><script>if (window.opener) { window.opener.postMessage('oauth-ok', '*'); } setTimeout(() => window.close(), 120);</script>`,
+          );
+          return;
+        }
+        if (reqUrl === '/alert-on-load') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end(`<title>AlertLoad</title><script>alert('load-alert');window.__done=1;</script>`);
+          return;
+        }
+        if (reqUrl === '/blocked-ad') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<title>Ad</title>');
+          return;
+        }
+        if (reqUrl === '/attachment') {
+          res.writeHead(200, {
+            'content-type': 'application/octet-stream',
+            'content-disposition': 'attachment; filename="popup-dl.bin"',
+          });
+          res.end(Buffer.from('popup-attachment-data', 'utf8'));
+          return;
+        }
+        if (reqUrl === '/redirect-to-file') {
+          res.writeHead(302, { location: secretFileUrl });
+          res.end();
+          return;
+        }
+        if (reqUrl === '/alive-after-opener') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<title>Survivor</title><div>alive</div>');
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<!doctype html><html><head><title>PopupsReady</title></head><body style="margin:0;padding:0">
+          <form method="POST" action="/post-popup" target="_blank" rel="opener">
+            <input type="hidden" name="token" value="once-123" />
+            <button id="btn-post" style="position:fixed;left:10px;top:10px;width:120px;height:28px">Post</button>
+          </form>
+          <a id="link-mod" href="/mod-page" style="position:fixed;left:10px;top:45px;width:120px;height:28px;display:block">Mod</a>
+          <button id="btn-signin" style="position:fixed;left:10px;top:80px;width:120px;height:28px" onclick="window.open('http://other.localhost:${server.port}/signin')">SignIn</button>
+          <button id="btn-alert" style="position:fixed;left:10px;top:115px;width:120px;height:28px" onclick="window.open('/alert-on-load')">AlertPop</button>
+          <a id="link-attach" href="/attachment" target="_blank" style="position:fixed;left:10px;top:150px;width:120px;height:28px;display:block">Attach</a>
+          <button id="btn-bad" style="position:fixed;left:10px;top:185px;width:120px;height:28px" onclick="window.open('javascript:void 0')">Bad</button>
+          <button id="btn-survive" style="position:fixed;left:10px;top:220px;width:120px;height:28px" onclick="window.open('/alive-after-opener')">Survive</button>
+          <button id="btn-file-direct" style="position:fixed;left:10px;top:255px;width:120px;height:28px" onclick="window.open(${JSON.stringify(secretFileUrl)})">FileDirect</button>
+          <button id="btn-file-redir" style="position:fixed;left:10px;top:290px;width:120px;height:28px" onclick="window.open('/redirect-to-file')">FileRedir</button>
+          <script>
+            window.receivedMessages = [];
+            window.addEventListener('message', (e) => window.receivedMessages.push(e.data));
+            setTimeout(() => { window.open('/blocked-ad'); }, 20);
+          </script>
+        </body></html>`);
+      });
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const projects = yield* ProjectRepository;
+          const surfaces = yield* SurfaceService;
+          const surfaceRepo = yield* SurfaceRepository;
+          const browsers = yield* BrowserService;
+          const host = yield* ChromiumHost;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'popups',
+            rootPath: join(dataRoot, 'repo'),
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: join(dataRoot, 'repo'), branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find((w) => w.projectId === projectId)!;
+
+          const openerPane = yield* surfaces.openBrowser({
+            worktreeId: wt.id,
+            placement: { kind: 'new_surface' },
+            initialUrl: `http://app.localhost:${server.port}/`,
+          });
+
+          const openerStates: BrowserLiveState[] = [];
+          const openerPopups: Array<{ worktreeId: number; surfaceId: number; paneId: number }> = [];
+          const openerDownloads: TrackedDownloadState[] = [];
+          const openerViewer = yield* browsers.attachViewer(openerPane.targetId, {
+            id: 'opener-v1',
+            onState: (s) => openerStates.push(s),
+            onPopupOpened: (p) => openerPopups.push(p),
+            onDownload: (d) => openerDownloads.push(d),
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(() => openerStates.some((s) => s.title === 'PopupsReady')),
+          );
+
+          const clickAt = (
+            x: number,
+            y: number,
+            extra?: { button?: 'left' | 'middle'; modifiers?: number },
+          ) =>
+            Effect.gen(function* () {
+              const button = extra?.button ?? 'left';
+              const modifiers = extra?.modifiers ?? 0;
+              yield* openerViewer.handleInput({
+                type: 'mouse',
+                action: 'down',
+                x,
+                y,
+                button,
+                buttons: button === 'middle' ? 4 : 1,
+                clickCount: 1,
+                modifiers,
+              });
+              yield* openerViewer.handleInput({
+                type: 'mouse',
+                action: 'up',
+                x,
+                y,
+                button,
+                buttons: 0,
+                clickCount: 1,
+                modifiers,
+              });
+            });
+
+          // 0. Page-initiated no-gesture popup on load makes 0 requests and leaves no target/surface.
+          yield* Effect.sleep(Duration.millis(250));
+          assert.equal(hits.filter((h) => h.url === '/blocked-ad').length, 0);
+          assert.equal((yield* surfaceRepo.listWorkspaceSurfaceMetadata).length, 1);
+
+          // 1. POST form popup: exactly 1 POST request with intact body, working window.opener, and DevTools works once promoted!
+          yield* clickAt(50, 24);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 1, 8_000));
+          const postHits = hits.filter((h) => h.url === '/post-popup');
+          assert.equal(postHits.length, 1);
+          assert.equal(postHits[0]!.method, 'POST');
+          assert.equal(postHits[0]!.body, 'token=once-123');
+
+          const postDetail = yield* surfaces.getSurfaceDetail(openerPopups[0]!.surfaceId);
+          assert.match(postDetail.title, /^Browser/);
+          // DevTools resolves cleanly once the promoted popup's live target finishes binding.
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const detail = await Effect.runPromise(
+                surfaces.getSurfaceDetail(openerPopups[0]!.surfaceId),
+              );
+              const sess = detail.panes[0]?.session;
+              if (sess?.kind !== 'browser_session' || !sess.browserSession.devToolsTargetId) {
+                return false;
+              }
+              return await Effect.runPromise(
+                browsers.resolveDevToolsTarget(sess.browserSession.devToolsTargetId),
+              );
+            }, 5_000),
+          );
+          const conn = (yield* host.currentConnection)!;
+          const postPage = conn.context.pages().find((p) => p.url().endsWith('/post-popup'))!;
+          assert.equal(yield* Effect.tryPromise(() => postPage.evaluate('window.hasOpener')), true);
+          yield* surfaces.deleteSurface(openerPopups[0]!.surfaceId);
+
+          // 2. Modified click (middle-click) opens a popup surface.
+          yield* clickAt(50, 58, { button: 'middle' });
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 2, 8_000));
+          assert.equal(hits.filter((h) => h.url === '/mod-page').length, 1);
+          yield* surfaces.deleteSurface(openerPopups[1]!.surfaceId);
+
+          // 3. Cross-origin sign-in posts message back to opener and closes itself (removing its surface!).
+          yield* clickAt(50, 94);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 3, 8_000));
+          const signInSurfaceId = openerPopups[2]!.surfaceId;
+          const openerPage = conn.context
+            .pages()
+            .find((p) => p.url() === `http://app.localhost:${server.port}/`)!;
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const msgs = (await openerPage.evaluate('window.receivedMessages')) as string[];
+              return msgs.includes('oauth-ok');
+            }, 8_000),
+          );
+          // Self-close removes the single-pane surface automatically.
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const all = await Effect.runPromise(surfaceRepo.listWorkspaceSurfaceMetadata);
+              return !all.some((s) => s.id === signInSurfaceId);
+            }, 8_000),
+          );
+
+          // 4. Popup that calls alert() while loading -> surface opens, viewer receives alert, answering unblocks it.
+          yield* clickAt(50, 128);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 4, 8_000));
+          const alertDetail = yield* surfaces.getSurfaceDetail(openerPopups[3]!.surfaceId);
+          const alertSession = alertDetail.panes[0]!.session;
+          if (alertSession?.kind !== 'browser_session') {
+            throw new Error('Expected browser_session on alert popup pane');
+          }
+          const alertDialogs: OpenDialogState[] = [];
+          const alertViewer = yield* browsers.attachViewer(alertSession.browserSession.targetId, {
+            id: 'alert-v1',
+            onDialog: (d) => alertDialogs.push(d),
+          });
+          yield* Effect.tryPromise(() => waitFor(() => alertDialogs.length === 1, 8_000));
+          assert.equal(alertDialogs[0]!.message, 'load-alert');
+          yield* alertViewer.handleInput({
+            type: 'dialogReply',
+            dialogId: alertDialogs[0]!.dialogId,
+            accept: true,
+            promptText: null,
+          });
+          yield* alertViewer.detach;
+          yield* surfaces.deleteSurface(openerPopups[3]!.surfaceId);
+
+          // 5. Attachment popup leaves 1 download on opener and NO surface.
+          const surfacesBeforeAttach = (yield* surfaceRepo.listWorkspaceSurfaceMetadata).length;
+          yield* clickAt(50, 164);
+          yield* Effect.tryPromise(() =>
+            waitFor(() => openerDownloads.some((d) => d.state === 'completed'), 8_000),
+          );
+          assert.equal(openerDownloads.filter((d) => d.state === 'completed').length, 1);
+          assert.equal(
+            openerDownloads.find((d) => d.state === 'completed')!.fileName,
+            'popup-dl.bin',
+          );
+          assert.equal(
+            (yield* surfaceRepo.listWorkspaceSurfaceMetadata).length,
+            surfacesBeforeAttach,
+          );
+
+          // 6. Unsupported scheme (`javascript:`) makes 0 requests and leaves no target/surface.
+          yield* clickAt(50, 198); // javascript:void 0
+          yield* Effect.sleep(Duration.millis(400));
+          assert.equal(hits.filter((h) => h.url === '/blocked-ad').length, 0);
+          assert.equal(
+            (yield* surfaceRepo.listWorkspaceSurfaceMetadata).length,
+            surfacesBeforeAttach,
+          );
+
+          // 7. Sidebar preview refuses DevTools and blocks direct + redirected file: popups from web pages.
+          const sidebar = yield* browsers.createEphemeral({
+            worktreeId: wt.id,
+            url: `http://app.localhost:${server.port}/`,
+            origin: 'sidebar_preview',
+          });
+          const sidebarStates: BrowserLiveState[] = [];
+          const sidebarViewer = yield* browsers.attachViewer(sidebar.targetId, {
+            id: 'sidebar-v1',
+            onState: (s) => sidebarStates.push(s),
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(() => sidebarStates.some((s) => s.title === 'PopupsReady')),
+          );
+          // Ephemeral sidebar target is refused by DevTools.
+          const sidebarCdpId = sidebarStates.at(-1)!.devToolsTargetId!;
+          assert.equal(yield* browsers.resolveDevToolsTarget(sidebarCdpId), false);
+
+          // Direct file: popup from web sidebar -> blocked.
+          yield* sidebarViewer.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 50,
+            y: 268,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* sidebarViewer.handleInput({
+            type: 'mouse',
+            action: 'up',
+            x: 50,
+            y: 268,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          // Redirected file: popup from web sidebar -> blocked by Chromium unsafe redirect.
+          yield* sidebarViewer.handleInput({
+            type: 'mouse',
+            action: 'down',
+            x: 50,
+            y: 304,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* sidebarViewer.handleInput({
+            type: 'mouse',
+            action: 'up',
+            x: 50,
+            y: 304,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+            modifiers: 0,
+          });
+          yield* Effect.sleep(Duration.millis(400));
+          assert.equal(
+            sidebarStates.some((s) => s.url?.startsWith('file:')),
+            false,
+          );
+          yield* sidebarViewer.detach;
+          yield* browsers.closeEphemeral(sidebar.targetId);
+
+          // 8. Closed opener leaves its popup alive; splitting popup surface and self-closing removes only its pane.
+          yield* clickAt(50, 234);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 5, 8_000));
+          const survivorSurfaceId = openerPopups[4]!.surfaceId;
+          const survivorPaneId = openerPopups[4]!.paneId;
+
+          // Close the opener surface -> survivor popup stays alive!
+          yield* openerViewer.detach;
+          yield* surfaces.deleteSurface(openerPane.surfaceId);
+          yield* Effect.sleep(Duration.millis(200));
+          const survivorDetail = yield* surfaces.getSurfaceDetail(survivorSurfaceId);
+          assert.equal(survivorDetail.panes.length, 1);
+
+          // Split the survivor surface so it has 2 panes, then let the popup close itself -> only its pane is removed!
+          yield* surfaces.openBrowser({
+            worktreeId: wt.id,
+            placement: { kind: 'split', paneId: survivorPaneId, direction: 'right' },
+            initialUrl: null,
+          });
+          const survivorPage = conn.context
+            .pages()
+            .find((p) => p.url().endsWith('/alive-after-opener'))!;
+          yield* Effect.tryPromise(() => survivorPage.evaluate('window.close()'));
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const d = await Effect.runPromise(surfaces.getSurfaceDetail(survivorSurfaceId));
+              return d.panes.length === 1 && d.panes[0]!.id !== survivorPaneId;
+            }, 8_000),
+          );
+
+          yield* surfaces.deleteSurface(survivorSurfaceId);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await countOpenChromiumPages(host)) === 0),
+          );
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '25. Phase 5 review regressions: scripted modified click (0 req), slow popup (>2s fallback), iframe downloads (same-origin + cross-origin), and adopted popup clipboard writeText + execCommand',
+  { skip: SKIP_REASON, timeout: 60_000 },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-p5-regressions-'));
+    let scriptedModRequests = 0;
+    let slowPopupRequests = 0;
+    let typedPageRequests = 0;
+    let slowAttachmentRequests = 0;
+    let iframeSameOriginDownloadRequests = 0;
+    let iframeCrossOriginDownloadRequests = 0;
+
+    // Reserve and immediately close a local port to test refused popup loads.
+    const refusedServer = await startHttpServer((_req, res) => {
+      res.end();
+    });
+    const refusedUrl = `http://127.0.0.1:${refusedServer.port}/down`;
+    await refusedServer.close();
+
+    // Second HTTP server on a different port to test cross-origin OOPIF iframe downloads.
+    const crossOriginServer = await startHttpServer((req, res) => {
+      if (req.url === '/cross-dl.txt') {
+        iframeCrossOriginDownloadRequests += 1;
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="cross-iframe.txt"',
+        });
+        res.end('cross-origin-iframe-payload');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><a id="x" href="/cross-dl.txt">x</a>');
+    });
+
+    const crossUrl = `http://127.0.0.1:${crossOriginServer.port}`;
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/scripted-mod-target') {
+        scriptedModRequests += 1;
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<!doctype html><title>Should Not Load</title>');
+        return;
+      }
+      if (req.url === '/slow-popup') {
+        slowPopupRequests += 1;
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<!doctype html><title>Slow Popup Loaded</title><p>finally ready</p>');
+        }, 3_000);
+        return;
+      }
+      if (req.url === '/slow-nav-popup') {
+        setTimeout(() => {
+          if (res.writableEnded) return;
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<!doctype html><title>Slow Unwanted</title>');
+        }, 6_000);
+        return;
+      }
+      if (req.url === '/typed') {
+        typedPageRequests += 1;
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<!doctype html><title>Typed Page</title><p>typed ok</p>');
+        return;
+      }
+      if (req.url === '/slow-attachment') {
+        slowAttachmentRequests += 1;
+        setTimeout(() => {
+          res.writeHead(200, {
+            'content-type': 'application/octet-stream',
+            'content-disposition': 'attachment; filename="slow-report.txt"',
+          });
+          res.end('slow-attachment-payload');
+        }, 2_600);
+        return;
+      }
+      if (req.url === '/same-iframe-dl.txt') {
+        iframeSameOriginDownloadRequests += 1;
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="same-iframe.txt"',
+        });
+        res.end('same-origin-iframe-payload');
+        return;
+      }
+      if (req.url === '/same-iframe-page') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(
+          '<!doctype html><a id="dl" href="/same-iframe-dl.txt" style="position:fixed;inset:0;display:block">Download</a>',
+        );
+        return;
+      }
+      if (req.url === '/clip-popup-1') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<!doctype html><title>Clip Popup 1</title>
+          <button id="wt" style="position:fixed;left:10px;top:10px;width:120px;height:30px">WriteText</button>
+          <button id="ec" style="position:fixed;left:10px;top:50px;width:120px;height:30px">ExecCopy</button>
+          <a id="nav2" href="/clip-popup-2" style="position:fixed;left:10px;top:90px;width:120px;height:30px">Next</a>
+          <textarea id="src" style="position:fixed;left:10px;top:130px;width:120px;height:30px">FIRST-EXEC</textarea>
+          <script>
+            window.wtOk = 0;
+            document.getElementById('wt').addEventListener('click', async () => {
+              await navigator.clipboard.writeText('FIRST-WT');
+              window.wtOk += 1;
+            });
+            document.getElementById('ec').addEventListener('click', () => {
+              const t = document.getElementById('src');
+              t.focus(); t.select();
+              document.execCommand('copy');
+            });
+          </script>`);
+        return;
+      }
+      if (req.url === '/clip-popup-2') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<!doctype html><title>Clip Popup 2</title>
+          <button id="wt2" style="position:fixed;left:10px;top:10px;width:120px;height:30px">WriteText2</button>
+          <button id="ec2" style="position:fixed;left:10px;top:50px;width:120px;height:30px">ExecCopy2</button>
+          <textarea id="src2" style="position:fixed;left:10px;top:130px;width:120px;height:30px">SECOND-EXEC</textarea>
+          <script>
+            document.getElementById('wt2').addEventListener('click', () => navigator.clipboard.writeText('SECOND-WT'));
+            document.getElementById('ec2').addEventListener('click', () => {
+              const t = document.getElementById('src2');
+              t.focus(); t.select();
+              document.execCommand('copy');
+            });
+          </script>`);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><title>Regressions Opener</title>
+        <a id="scripted-mod" href="/scripted-mod-target" style="position:fixed;left:10px;top:10px;width:120px;height:30px">ScriptedMod</a>
+        <button id="open-slow" style="position:fixed;left:10px;top:50px;width:120px;height:30px" onclick="window.open('/slow-popup','_blank')">Slow</button>
+        <button id="open-clip" style="position:fixed;left:10px;top:90px;width:120px;height:30px" onclick="window.open('/clip-popup-1','_blank')">Clip</button>
+        <iframe id="same-frame" src="/same-iframe-page" style="position:fixed;left:10px;top:140px;width:120px;height:40px;border:0"></iframe>
+        <button id="open-slow-nav" style="position:fixed;left:10px;top:190px;width:120px;height:30px" onclick="window.open('/slow-nav-popup','_blank')">SlowNav</button>
+        <button id="open-slow-dl" style="position:fixed;left:10px;top:230px;width:120px;height:30px" onclick="window.open('/slow-attachment','_blank')">SlowDl</button>
+        <button id="open-slow-close" style="position:fixed;left:10px;top:270px;width:120px;height:30px" onclick="window.pendingWin = window.open('/slow-nav-popup','_blank')">SlowClose</button>
+        <button id="open-refused" style="position:fixed;left:10px;top:310px;width:120px;height:30px" onclick="window.open('${refusedUrl}','_blank')">Refused</button>
+        <script>
+          window.fireScriptedMod = () => {
+            document.getElementById('scripted-mod').dispatchEvent(
+              new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true, ctrlKey: true }),
+            );
+          };
+          window.triggerHiddenCrossOriginDownload = () => {
+            const f = document.createElement('iframe');
+            f.style.display = 'none';
+            f.src = '${crossUrl}/cross-dl.txt';
+            document.body.appendChild(f);
+          };
+        </script>`);
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const projects = yield* ProjectRepository;
+          const surfaces = yield* SurfaceService;
+          const browsers = yield* BrowserService;
+          const host = yield* ChromiumHost;
+
+          const { id: projectId } = yield* projects.createProject({
+            name: 'p5-regressions',
+            rootPath: join(dataRoot, 'repo'),
+            kind: 'folder',
+          });
+          yield* projects.reconcileProjectWorktrees({
+            projectId,
+            discovered: [{ path: join(dataRoot, 'repo'), branch: null, head: null }],
+          });
+          const wt = (yield* projects.listWorktrees).find((w) => w.projectId === projectId)!;
+
+          const baseUrl = `http://127.0.0.1:${server.port}`;
+          const openerPane = yield* surfaces.openBrowser({
+            worktreeId: wt.id,
+            placement: { kind: 'new_surface' },
+            initialUrl: baseUrl,
+          });
+          const openerPopups: { worktreeId: number; surfaceId: number; paneId: number }[] = [];
+          const openerDownloads: TrackedDownloadState[] = [];
+          const openerViewer = yield* browsers.attachViewer(openerPane.targetId, {
+            id: 'v-reg-opener',
+            onPopupOpened: (p) => openerPopups.push(p),
+            onDownload: (dl) => openerDownloads.push(dl),
+          });
+          const conn = (yield* host.currentConnection)!;
+          yield* Effect.tryPromise(() =>
+            waitFor(() => conn.context.pages().some((p) => p.url().startsWith(baseUrl))),
+          );
+          const openerPage = conn.context.pages().find((p) => p.url().startsWith(baseUrl))!;
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await openerPage.title()) === 'Regressions Opener'),
+          );
+
+          const clickViewer = (viewer: typeof openerViewer, x: number, y: number) =>
+            Effect.gen(function* () {
+              yield* viewer.handleInput({
+                type: 'mouse',
+                action: 'down',
+                x,
+                y,
+                button: 'left',
+                buttons: 1,
+                clickCount: 1,
+                modifiers: 0,
+              });
+              yield* viewer.handleInput({
+                type: 'mouse',
+                action: 'up',
+                x,
+                y,
+                button: 'left',
+                buttons: 0,
+                clickCount: 1,
+                modifiers: 0,
+              });
+            });
+
+          // 1. Scripted modified click with NO viewer input -> discarded, 0 requests, 0 surfaces.
+          yield* Effect.tryPromise(() =>
+            openerPage.evaluate('setTimeout(() => window.fireScriptedMod(), 0)'),
+          );
+          yield* Effect.sleep(Duration.millis(400));
+          assert.equal(scriptedModRequests, 0, 'scripted modified click must make 0 requests');
+          assert.equal(openerPopups.length, 0, 'scripted modified click must open 0 surfaces');
+
+          // 2. Downloads from visible same-origin iframe AND hidden cross-origin iframe both reach opener!
+          yield* clickViewer(openerViewer, 50, 160);
+          yield* Effect.tryPromise(() =>
+            waitFor(
+              () =>
+                openerDownloads.some(
+                  (d) => d.fileName === 'same-iframe.txt' && d.state === 'completed',
+                ),
+              8_000,
+            ),
+          );
+          assert.equal(iframeSameOriginDownloadRequests, 1);
+
+          yield* Effect.tryPromise(() =>
+            openerPage.evaluate('window.triggerHiddenCrossOriginDownload()'),
+          );
+          yield* Effect.tryPromise(() =>
+            waitFor(
+              () =>
+                openerDownloads.some(
+                  (d) => d.fileName === 'cross-iframe.txt' && d.state === 'completed',
+                ),
+              8_000,
+            ),
+          );
+          assert.equal(iframeCrossOriginDownloadRequests, 1);
+
+          // 3. Adopted popup clipboard: writeText AND execCommand('copy') each emit EXACTLY ONCE
+          //    on the first document AND after navigating to a second document.
+          yield* clickViewer(openerViewer, 50, 105);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 1, 8_000));
+          const clipSurfaceId = openerPopups[0]!.surfaceId;
+          const clipDetail = yield* surfaces.getSurfaceDetail(clipSurfaceId);
+          const clipSession = clipDetail.panes[0]?.session;
+          if (clipSession?.kind !== 'browser_session') {
+            throw new Error('Expected browser_session on clip popup pane');
+          }
+          const clipEvents: string[] = [];
+          const clipStates: BrowserLiveState[] = [];
+          const clipViewer = yield* browsers.attachViewer(clipSession.browserSession.targetId, {
+            id: 'v-clip-popup',
+            onClipboard: (text) => clipEvents.push(text),
+            onState: (s) => clipStates.push(s),
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(() => conn.context.pages().some((p) => p.url().endsWith('/clip-popup-1'))),
+          );
+          const clipPage = conn.context.pages().find((p) => p.url().endsWith('/clip-popup-1'))!;
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await clipPage.title()) === 'Clip Popup 1'),
+          );
+          // Fast adopted popup must settle to status: 'ready' and isLoading: false.
+          yield* Effect.tryPromise(() =>
+            waitFor(() => {
+              const latest = clipStates[clipStates.length - 1];
+              return latest?.status === 'ready' && latest.isLoading === false;
+            }, 5_000),
+          );
+
+          // First document: writeText -> ['FIRST-WT'] (exactly 1)
+          yield* clickViewer(clipViewer, 50, 25);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await clipPage.evaluate('window.wtOk')) === 1, 5_000),
+          );
+          yield* Effect.tryPromise(() => waitFor(() => clipEvents.length >= 1, 5_000));
+          yield* Effect.sleep(Duration.millis(150));
+          assert.deepEqual(clipEvents, ['FIRST-WT']);
+
+          // First document: execCommand('copy') -> ['FIRST-WT', 'FIRST-EXEC'] (no duplicate!)
+          yield* clickViewer(clipViewer, 50, 65);
+          yield* Effect.tryPromise(() => waitFor(() => clipEvents.length >= 2, 5_000));
+          yield* Effect.sleep(Duration.millis(150));
+          assert.deepEqual(clipEvents, ['FIRST-WT', 'FIRST-EXEC']);
+
+          // Navigate popup to /clip-popup-2, then test writeText + execCommand('copy') again!
+          yield* clickViewer(clipViewer, 50, 105);
+          yield* Effect.tryPromise(() =>
+            waitFor(() => conn.context.pages().some((p) => p.url().endsWith('/clip-popup-2'))),
+          );
+          yield* clickViewer(clipViewer, 50, 25);
+          yield* Effect.tryPromise(() => waitFor(() => clipEvents.length >= 3, 5_000));
+          yield* Effect.sleep(Duration.millis(150));
+          assert.deepEqual(clipEvents, ['FIRST-WT', 'FIRST-EXEC', 'SECOND-WT']);
+
+          yield* clickViewer(clipViewer, 50, 65);
+          yield* Effect.tryPromise(() => waitFor(() => clipEvents.length >= 4, 5_000));
+          yield* Effect.sleep(Duration.millis(150));
+          assert.deepEqual(clipEvents, ['FIRST-WT', 'FIRST-EXEC', 'SECOND-WT', 'SECOND-EXEC']);
+
+          yield* clipViewer.detach;
+          yield* surfaces.deleteSurface(clipSurfaceId);
+
+          // 4. Slow popup (3 s server response): surface appears at ~2 s while still loading,
+          //    honors a 700x500 resize sent while pending, and settles to status: 'ready', isLoading: false.
+          const slowStart = Date.now();
+          yield* clickViewer(openerViewer, 50, 65);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 2, 5_000));
+          const appearedAfterMs = Date.now() - slowStart;
+          assert.ok(
+            appearedAfterMs < 2_850,
+            `slow popup surface should appear around 2 s fallback (appeared at ${appearedAfterMs} ms)`,
+          );
+          const slowSurfaceId = openerPopups[1]!.surfaceId;
+          const slowDetail = yield* surfaces.getSurfaceDetail(slowSurfaceId);
+          const slowSession = slowDetail.panes[0]?.session;
+          if (slowSession?.kind !== 'browser_session') {
+            throw new Error('Expected browser_session on slow popup pane');
+          }
+          const slowStates: BrowserLiveState[] = [];
+          const slowViewer = yield* browsers.attachViewer(slowSession.browserSession.targetId, {
+            id: 'v-slow-popup',
+            onState: (s) => slowStates.push(s),
+          });
+          // Send resize while popup is still pending!
+          yield* slowViewer.handleInput({ type: 'resize', width: 700, height: 500 });
+          yield* Effect.tryPromise(() =>
+            waitFor(() => {
+              const latest = slowStates[slowStates.length - 1];
+              return (
+                latest?.title === 'Slow Popup Loaded' &&
+                latest.status === 'ready' &&
+                latest.isLoading === false &&
+                latest.viewport.width === 700 &&
+                latest.viewport.height === 500
+              );
+            }, 6_000),
+          );
+          const slowPage = conn.context.pages().find((p) => p.url().endsWith('/slow-popup'))!;
+          yield* Effect.tryPromise(() =>
+            waitFor(
+              async () =>
+                (await slowPage.evaluate(
+                  'window.innerWidth === 700 && window.innerHeight === 500',
+                )) === true,
+              4_000,
+            ),
+          );
+          assert.equal(slowPopupRequests, 1);
+
+          yield* slowViewer.detach;
+          yield* surfaces.deleteSurface(slowSurfaceId);
+
+          // 5. Navigating a pending slow popup to /typed aborts the slow response and loads /typed once.
+          yield* clickViewer(openerViewer, 50, 205);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 3, 5_000));
+          const navSurfaceId = openerPopups[2]!.surfaceId;
+          const navDetail = yield* surfaces.getSurfaceDetail(navSurfaceId);
+          const navSession = navDetail.panes[0]?.session;
+          if (navSession?.kind !== 'browser_session') {
+            throw new Error('Expected browser_session on slow-nav popup pane');
+          }
+          const navStates: BrowserLiveState[] = [];
+          const navViewer = yield* browsers.attachViewer(navSession.browserSession.targetId, {
+            id: 'v-slow-nav',
+            onState: (s) => navStates.push(s),
+          });
+          yield* browsers.navigate(navSession.browserSession.targetId, `${baseUrl}/typed`);
+          yield* Effect.tryPromise(() =>
+            waitFor(() => {
+              const latest = navStates[navStates.length - 1];
+              return (
+                latest?.title === 'Typed Page' &&
+                latest.status === 'ready' &&
+                latest.isLoading === false
+              );
+            }, 6_000),
+          );
+          assert.equal(typedPageRequests, 1);
+          yield* navViewer.detach;
+          yield* surfaces.deleteSurface(navSurfaceId);
+
+          // 6. Slow attachment popup (2.6 s -> surface at 2 s, download at 2.6 s) settles isLoading: false and status: 'ready'.
+          yield* clickViewer(openerViewer, 50, 245);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 4, 5_000));
+          const slowDlSurfaceId = openerPopups[3]!.surfaceId;
+          const slowDlDetail = yield* surfaces.getSurfaceDetail(slowDlSurfaceId);
+          const slowDlSession = slowDlDetail.panes[0]?.session;
+          if (slowDlSession?.kind !== 'browser_session') {
+            throw new Error('Expected browser_session on slow-attachment popup pane');
+          }
+          const slowDlStates: BrowserLiveState[] = [];
+          const slowDlItems: TrackedDownloadState[] = [];
+          const slowDlViewer = yield* browsers.attachViewer(slowDlSession.browserSession.targetId, {
+            id: 'v-slow-dl',
+            onState: (s) => slowDlStates.push(s),
+            onDownload: (d) => slowDlItems.push(d),
+          });
+          yield* Effect.tryPromise(() =>
+            waitFor(
+              () =>
+                slowDlItems.some(
+                  (d) => d.fileName === 'slow-report.txt' && d.state === 'completed',
+                ),
+              6_000,
+            ),
+          );
+          yield* Effect.tryPromise(() =>
+            waitFor(() => {
+              const latest = slowDlStates[slowDlStates.length - 1];
+              return latest?.status === 'ready' && latest.isLoading === false;
+            }, 5_000),
+          );
+          assert.equal(slowAttachmentRequests, 1);
+          yield* slowDlViewer.detach;
+          yield* surfaces.deleteSurface(slowDlSurfaceId);
+
+          // 7. Pending slow popup closed by opener (`w.close()`) removes its surface cleanly.
+          yield* clickViewer(openerViewer, 50, 285);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 5, 5_000));
+          const closedPendingSurfaceId = openerPopups[4]!.surfaceId;
+          yield* Effect.tryPromise(() => openerPage.evaluate('window.pendingWin?.close()'));
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => {
+              const res = await Effect.runPromise(
+                surfaces.getSurfaceDetail(closedPendingSurfaceId).pipe(Effect.result),
+              );
+              return res._tag === 'Failure';
+            }, 5_000),
+          );
+
+          // 8. Popup whose first load hits a refused port reports `navigationError` instead of ready.
+          yield* clickViewer(openerViewer, 50, 325);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 6, 5_000));
+          const refusedSurfaceId = openerPopups[5]!.surfaceId;
+          const refusedDetail = yield* surfaces.getSurfaceDetail(refusedSurfaceId);
+          const refusedSession = refusedDetail.panes[0]?.session;
+          if (refusedSession?.kind !== 'browser_session') {
+            throw new Error('Expected browser_session on refused popup pane');
+          }
+          const refusedStates: BrowserLiveState[] = [];
+          const refusedViewer = yield* browsers.attachViewer(
+            refusedSession.browserSession.targetId,
+            {
+              id: 'v-refused-first',
+              onState: (s) => refusedStates.push(s),
+            },
+          );
+          yield* Effect.tryPromise(() =>
+            waitFor(() => {
+              const latest = refusedStates[refusedStates.length - 1];
+              return (
+                latest?.navigationError !== null &&
+                latest?.navigationError !== undefined &&
+                /ERR_CONNECTION_REFUSED|ERR_FAILED/.test(latest.navigationError.errorText) &&
+                latest.isLoading === false
+              );
+            }, 6_000),
+          );
+          yield* refusedViewer.detach;
+          yield* surfaces.deleteSurface(refusedSurfaceId);
+
+          // 9. Refused address typed into a pending slow popup reports `navigationError`.
+          yield* clickViewer(openerViewer, 50, 205);
+          yield* Effect.tryPromise(() => waitFor(() => openerPopups.length === 7, 5_000));
+          const refusedTypedSurfaceId = openerPopups[6]!.surfaceId;
+          const refusedTypedDetail = yield* surfaces.getSurfaceDetail(refusedTypedSurfaceId);
+          const refusedTypedSession = refusedTypedDetail.panes[0]?.session;
+          if (refusedTypedSession?.kind !== 'browser_session') {
+            throw new Error('Expected browser_session on refused-typed popup pane');
+          }
+          const refusedTypedStates: BrowserLiveState[] = [];
+          const refusedTypedViewer = yield* browsers.attachViewer(
+            refusedTypedSession.browserSession.targetId,
+            {
+              id: 'v-refused-typed',
+              onState: (s) => refusedTypedStates.push(s),
+            },
+          );
+          yield* browsers.navigate(refusedTypedSession.browserSession.targetId, refusedUrl);
+          yield* Effect.tryPromise(() =>
+            waitFor(() => {
+              const latest = refusedTypedStates[refusedTypedStates.length - 1];
+              return (
+                latest?.navigationError !== null &&
+                latest?.navigationError !== undefined &&
+                latest.navigationError.url === refusedUrl &&
+                /ERR_CONNECTION_REFUSED|ERR_FAILED/.test(latest.navigationError.errorText) &&
+                latest.isLoading === false
+              );
+            }, 6_000),
+          );
+          yield* refusedTypedViewer.detach;
+          yield* surfaces.deleteSurface(refusedTypedSurfaceId);
+
+          yield* openerViewer.detach;
+          yield* surfaces.deleteSurface(openerPane.surfaceId);
+          yield* Effect.tryPromise(() =>
+            waitFor(async () => (await countOpenChromiumPages(host)) === 0),
+          );
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+    } finally {
+      await server.close();
+      await crossOriginServer.close();
       rmSync(dataRoot, { recursive: true, force: true });
     }
   },

@@ -25,6 +25,31 @@ export type BrowserStreamErrorMessage = Extract<
   { readonly type: 'error' }
 >;
 
+export type BrowserStreamSelectMenuMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'selectMenu' }
+>;
+
+export type BrowserStreamDialogMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'dialog' }
+>;
+
+export type BrowserStreamFileChooserMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'fileChooser' }
+>;
+
+export type BrowserStreamDownloadMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'download' }
+>;
+
+export type BrowserStreamPopupOpenedMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'popupOpened' }
+>;
+
 export interface BrowserStreamClientOptions {
   readonly resolveUrl: (params: {
     readonly paused: boolean;
@@ -36,6 +61,14 @@ export interface BrowserStreamClientOptions {
   readonly onFrame: (bitmap: ImageBitmap | null, rawBytes: Uint8Array) => void;
   readonly onState: (state: BrowserStreamStateMessage) => void;
   readonly onClipboard: (text: string) => void;
+  readonly onSelectMenu?: (menu: BrowserStreamSelectMenuMessage) => void;
+  readonly onSelectMenuClosed?: (selectId: string) => void;
+  readonly onDialog?: (dialog: BrowserStreamDialogMessage) => void;
+  readonly onDialogClosed?: (dialogId: string) => void;
+  readonly onFileChooser?: (chooser: BrowserStreamFileChooserMessage) => void;
+  readonly onFileChooserClosed?: (chooserId: string) => void;
+  readonly onDownload?: (download: BrowserStreamDownloadMessage) => void;
+  readonly onPopupOpened?: (popup: BrowserStreamPopupOpenedMessage) => void;
   readonly onError: (error: BrowserStreamErrorMessage) => void;
   readonly onTargetGone: () => void;
   readonly onStatusChange?: (status: BrowserStreamConnectionStatus) => void;
@@ -149,6 +182,30 @@ export function createBrowserStreamClient(
         return;
       case 'clipboard':
         options.onClipboard(msg.text);
+        return;
+      case 'selectMenu':
+        options.onSelectMenu?.(msg);
+        return;
+      case 'selectMenuClosed':
+        options.onSelectMenuClosed?.(msg.selectId);
+        return;
+      case 'dialog':
+        options.onDialog?.(msg);
+        return;
+      case 'dialogClosed':
+        options.onDialogClosed?.(msg.dialogId);
+        return;
+      case 'fileChooser':
+        options.onFileChooser?.(msg);
+        return;
+      case 'fileChooserClosed':
+        options.onFileChooserClosed?.(msg.chooserId);
+        return;
+      case 'download':
+        options.onDownload?.(msg);
+        return;
+      case 'popupOpened':
+        options.onPopupOpened?.(msg);
         return;
       case 'error':
         terminalStop = true;

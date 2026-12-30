@@ -10,20 +10,26 @@ export {
   BrowserLaunchFailed,
   BrowserRejected,
   BrowserUnavailable,
+  BrowserUploadTooLarge,
   truncateDiagnostic,
   type BrowserDomainError,
   type BrowserHostError,
 } from './errors.js';
 export { BrowserLayer } from './layer.js';
+export { BrowserDownloadsStore } from './session/downloads-gc.js';
 export { BrowserRepository, type InsertBrowserSessionInput } from './session/repository.js';
 export { browserSessionRow, deriveBrowserSessionFacts } from './session/row-mapper.js';
 export { BrowserService } from './session/service.js';
 export {
   DEFAULT_BROWSER_VIEWPORT,
   durableTargetId,
+  ephemeralTargetId,
   parseDurableTargetId,
+  parseEphemeralTargetId,
   safeUrlForLog,
   type BrowserLiveState,
   type BrowserSessionRow,
   type BrowserViewerHandle,
+  type EphemeralOrigin,
+  type PopupEvent,
 } from './types.js';

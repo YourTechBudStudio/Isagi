@@ -281,7 +281,19 @@ export interface AttachedPageInfo {
   readonly targetId: string;
   readonly sessionId: string;
   readonly openerId: string | null;
+  readonly initialUrl?: string;
   readonly waitingForDebugger: boolean;
+}
+
+export interface HeldPopupInfo {
+  readonly targetId: string;
+  readonly sessionId: string;
+  readonly session: RawCdpSession;
+  readonly openerId: string | null;
+  readonly initialUrl: string;
+  readonly waitingForDebugger: boolean;
+  readonly release: () => void;
+  readonly safeDiscard: () => void;
 }
 
 export interface PopupGateActions {
@@ -373,6 +385,8 @@ export const installPopupGate = Effect.fnUntraced(function* (input: {
   readonly raw: RawCdpClient;
   readonly gate: GatedPlaywrightTransport;
   readonly scope: Scope.Scope;
+  readonly downloadPath?: string;
+  readonly onPopupAttached?: (popup: HeldPopupInfo) => void;
   readonly scheduleFallbackClose?: (close: () => void) => void;
 }) {
   const { raw, gate, scope } = input;
@@ -433,9 +447,26 @@ export const installPopupGate = Effect.fnUntraced(function* (input: {
     }
   };
 
+  const handlePopup = (info: AttachedPageInfo) => {
+    if (!input.onPopupAttached) {
+      safeDiscard(info);
+      return;
+    }
+    input.onPopupAttached({
+      targetId: info.targetId,
+      sessionId: info.sessionId,
+      session: raw.session(info.sessionId),
+      openerId: info.openerId,
+      initialUrl: info.initialUrl ?? '',
+      waitingForDebugger: info.waitingForDebugger,
+      release: () => releaseOwn(info),
+      safeDiscard: () => safeDiscard(info),
+    });
+  };
+
   const machine = new PopupGateStateMachine({
     release: releaseOwn,
-    discard: safeDiscard,
+    discard: handlePopup,
   });
 
   const unsubscribeAttach = raw.on('Target.attachedToTarget', (params, parentSessionId) => {
@@ -445,6 +476,7 @@ export const installPopupGate = Effect.fnUntraced(function* (input: {
           readonly type?: string;
           readonly targetId?: string;
           readonly openerId?: string;
+          readonly url?: string;
         }
       | undefined;
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId : null;
@@ -467,6 +499,7 @@ export const installPopupGate = Effect.fnUntraced(function* (input: {
         typeof targetInfo.openerId === 'string' && targetInfo.openerId.length > 0
           ? targetInfo.openerId
           : null,
+      initialUrl: typeof targetInfo.url === 'string' ? targetInfo.url : '',
       waitingForDebugger,
     });
   });
@@ -487,8 +520,15 @@ export const installPopupGate = Effect.fnUntraced(function* (input: {
         flatten: true,
         filter: [{ type: 'page', exclude: false }, { exclude: true }],
       });
-      // Phase 2 denies downloads; Phase 5 switches to allowAndName with the collector.
-      await raw.send('Browser.setDownloadBehavior', { behavior: 'deny' });
+      if (input.downloadPath) {
+        await raw.send('Browser.setDownloadBehavior', {
+          behavior: 'allowAndName',
+          downloadPath: input.downloadPath,
+          eventsEnabled: true,
+        });
+      } else {
+        await raw.send('Browser.setDownloadBehavior', { behavior: 'deny' });
+      }
     },
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   });

@@ -1,8 +1,10 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { Context, Duration, Effect, Layer } from 'effect';
+import type { FileChooser } from 'playwright-core';
 
 import type {
+  BrowserDialogType,
   BrowserStreamKeyAction,
   BrowserStreamMouseAction,
   BrowserStreamMouseButton,
@@ -10,9 +12,28 @@ import type {
 } from '@isagi/shared/contracts';
 
 import { readTextAsset } from '../../platform/assets/index.js';
-import { BrowserLaunchFailed, truncateDiagnostic, type BrowserHostError } from '../errors.js';
-import { ChromiumHost, type ChromiumConnection, type ManagedBrowserPage } from '../host/process.js';
+import {
+  BrowserLaunchFailed,
+  BrowserRejected,
+  truncateDiagnostic,
+  type BrowserHostError,
+} from '../errors.js';
+import type { HeldPopupInfo, RawCdpSession } from '../host/popup-gate.js';
+import {
+  ChromiumHost,
+  type ChromiumConnection,
+  type ChromiumDownloadEvent,
+  type ManagedBrowserPage,
+} from '../host/process.js';
 import { DEFAULT_BROWSER_VIEWPORT } from '../types.js';
+import {
+  SELECT_LABEL_LIMIT,
+  SELECT_OPTION_LIMIT,
+  type OpenDialogState,
+  type OpenFileChooserState,
+  type OpenSelectMenuState,
+  type ParsedUploadFile,
+} from './bridges.js';
 import {
   CDP_CONTROL_TIMEOUT_MS,
   editingCommand,
@@ -68,6 +89,48 @@ export type TargetEvent =
   | {
       readonly kind: 'debugger';
       readonly paused: boolean;
+    }
+  | {
+      readonly kind: 'dialog';
+      readonly dialog: OpenDialogState;
+    }
+  | {
+      readonly kind: 'dialog_closed';
+      readonly dialogId: string;
+    }
+  | {
+      readonly kind: 'select_menu';
+      readonly menu: OpenSelectMenuState;
+    }
+  | {
+      readonly kind: 'select_menu_closed';
+      readonly selectId: string;
+    }
+  | {
+      readonly kind: 'file_chooser';
+      readonly chooser: OpenFileChooserState;
+    }
+  | {
+      readonly kind: 'file_chooser_closed';
+      readonly chooserId: string;
+    }
+  | {
+      readonly kind: 'window_open';
+      readonly url: string;
+      readonly userGesture: boolean;
+    }
+  | {
+      readonly kind: 'frame_requested_navigation';
+      readonly url: string;
+      readonly disposition: string;
+    }
+  | {
+      readonly kind: 'frame_attached';
+      readonly frameId: string;
+    }
+  | {
+      readonly kind: 'frame_detached';
+      readonly frameId: string;
     };
 
 export interface BrowserMouseInput {
@@ -104,6 +167,10 @@ export interface BrowserTargetCallbacks {
 
 export interface LiveBrowserTarget {
   readonly cdpTargetId: string;
+  readonly mainFrameId: string | null;
+  readonly frameIds: ReadonlySet<string>;
+  /** True when an adopted popup's document had already reached `readyState === 'complete'` at attach time. */
+  readonly isInitiallyLoaded: boolean;
   readonly viewport: BrowserViewportState;
   /**
    * Advances the target's navigation sequence and registers the pending user navigation URL
@@ -111,6 +178,11 @@ export interface LiveBrowserTarget {
    * the user's address while the new navigation is pending.
    */
   readonly beginNavigation: (navigationSeq: number, url: string) => void;
+  /**
+   * Aligns the target's navigation sequence with the service without creating a pending navigation
+   * (covers any navigation arriving in the window between `setupManagedPage` and adoption lock).
+   */
+  readonly syncNavigationSeq: (navigationSeq: number) => void;
   readonly navigate: (url: string) => Effect.Effect<void, BrowserLaunchFailed>;
   readonly goBack: () => Effect.Effect<boolean>;
   readonly goForward: () => Effect.Effect<boolean>;
@@ -135,6 +207,17 @@ export interface LiveBrowserTarget {
   readonly dispatchWheel: (input: BrowserWheelInput) => Effect.Effect<void>;
   readonly dispatchKey: (input: BrowserKeyInput) => Effect.Effect<void>;
   readonly insertText: (text: string) => Effect.Effect<void>;
+  readonly replyDialog: (
+    dialogId: string,
+    accept: boolean,
+    promptText: string | null,
+  ) => Effect.Effect<boolean>;
+  readonly replySelect: (selectId: string, index: number | null) => Effect.Effect<boolean>;
+  readonly uploadFiles: (
+    chooserId: string,
+    files: readonly ParsedUploadFile[],
+  ) => Effect.Effect<{ readonly acceptedCount: number }, BrowserRejected>;
+  readonly cancelFileChooser: (chooserId: string) => Effect.Effect<boolean>;
   readonly close: () => Effect.Effect<void>;
 }
 
@@ -151,7 +234,31 @@ export interface BrowserTargetDriverShape {
   readonly createTarget: (
     callbacks: BrowserTargetCallbacks,
   ) => Effect.Effect<LiveBrowserTarget, BrowserHostError>;
+  /**
+   * Binds a Playwright/CDP target controller to a popup target Chromium already created.
+   */
+  readonly adoptTarget: (
+    cdpTargetId: string,
+    callbacks: BrowserTargetCallbacks,
+    options?: {
+      readonly clipboardChannel?: string;
+      readonly getNavigationSeq?: () => number;
+      readonly getInitialErrorText?: () => string | null;
+      /** Invoked synchronously before `adoptTarget` closes an acquired page on setup failure. */
+      readonly onAdoptCleanup?: () => void;
+    },
+  ) => Effect.Effect<LiveBrowserTarget, BrowserHostError>;
+  /**
+   * Sends non-blocking overrides to a held popup before releasing it (program design §4.3),
+   * returning the clipboard channel token shared with `adoptTarget`.
+   */
+  readonly sendHeldPopupOverrides: (session: RawCdpSession) => {
+    readonly clipboardChannel: string;
+  };
   readonly onCrash: (listener: () => void) => () => void;
+  readonly onPopupAttached: (listener: (popup: HeldPopupInfo) => void) => () => void;
+  readonly onTargetDestroyed: (listener: (targetId: string) => void) => () => void;
+  readonly onDownloadEvent: (listener: (event: ChromiumDownloadEvent) => void) => () => void;
 }
 
 /**
@@ -165,6 +272,9 @@ const CLIPBOARD_WORLD = 'isagi-browser-clipboard';
 const CLIPBOARD_BINDING = '__isagiBrowserClipboardWrite';
 const CLIPBOARD_MAIN_TEMPLATE = readTextAsset('browser-scripts/browser-clipboard-main.js');
 const CLIPBOARD_ISOLATED_TEMPLATE = readTextAsset('browser-scripts/browser-clipboard.js');
+const GUARD_SELECT_SCRIPT = readTextAsset('browser-scripts/guard-select-at-point.js');
+const OFFER_SELECT_SCRIPT = readTextAsset('browser-scripts/offer-select-menu.js');
+const CHOOSE_SELECT_SCRIPT = readTextAsset('browser-scripts/choose-select-option.js');
 
 function buildClipboardMainScript(channel: string): string {
   return CLIPBOARD_MAIN_TEMPLATE.replace('__ISAGI_CLIPBOARD_CHANNEL__', JSON.stringify(channel));
@@ -217,6 +327,89 @@ export function stripHeadlessFromUserAgent(browserUserAgent: string): string {
   return browserUserAgent.replace(/HeadlessChrome\//g, 'Chrome/');
 }
 
+function buildUserAgentMetadata(userAgent: string) {
+  const match = /Chrome\/(\d+)\.(\d+\.\d+\.\d+)/.exec(userAgent);
+  const major = match?.[1] ?? '159';
+  const fullVersion = match ? `${match[1]}.${match[2]}` : '159.0.0.0';
+  const platform = process.platform === 'darwin' ? 'macOS' : 'Linux';
+  return {
+    brands: [
+      { brand: 'Chromium', version: major },
+      { brand: 'Google Chrome', version: major },
+      { brand: 'Not.A/Brand', version: '99' },
+    ],
+    fullVersionList: [
+      { brand: 'Chromium', version: fullVersion },
+      { brand: 'Google Chrome', version: fullVersion },
+      { brand: 'Not.A/Brand', version: '99.0.0.0' },
+    ],
+    fullVersion,
+    platform,
+    platformVersion: '',
+    architecture: process.arch === 'arm64' ? 'arm' : 'x86',
+    model: '',
+    mobile: false,
+  };
+}
+
+/**
+ * Emulation overrides and main-world new-document scripts sent once per target (either on the
+ * held popup session before release, or during `setupManagedPage` for newly created targets).
+ */
+function buildTargetPreReleaseCommands(
+  browserUserAgent: string,
+  clipboardChannel: string,
+): readonly (readonly [string, Record<string, unknown>])[] {
+  const userAgent = stripHeadlessFromUserAgent(browserUserAgent);
+  const userAgentMetadata = buildUserAgentMetadata(userAgent);
+  return [
+    ['Emulation.setUserAgentOverride', { userAgent, userAgentMetadata }],
+    [
+      'Emulation.setDeviceMetricsOverride',
+      {
+        width: DEFAULT_BROWSER_VIEWPORT.width,
+        height: DEFAULT_BROWSER_VIEWPORT.height,
+        deviceScaleFactor: DEFAULT_BROWSER_VIEWPORT.deviceScaleFactor,
+        mobile: DEFAULT_BROWSER_VIEWPORT.mobile,
+      },
+    ],
+    ['Emulation.setFocusEmulationEnabled', { enabled: true }],
+    ['Page.addScriptToEvaluateOnNewDocument', { source: WORKER_NAVIGATOR_BADGE_STUB }],
+    [
+      'Page.addScriptToEvaluateOnNewDocument',
+      { source: buildClipboardMainScript(clipboardChannel) },
+    ],
+  ];
+}
+
+/**
+ * Fires Chrome UA + device metrics + main-world bridge scripts to a held popup without awaiting
+ * replies: some commands never answer until the popup is resumed (program design §4.3).
+ *
+ * Returns `clipboardChannel` so `setupManagedPage` installs the paired isolated-world clipboard
+ * script once on Playwright's CDP session (where `Runtime.addBinding` lives) with `runImmediately`.
+ */
+export function sendHeldPopupOverrides(
+  session: RawCdpSession,
+  browserUserAgent: string,
+): { readonly clipboardChannel: string } {
+  const clipboardChannel = `isagi-cb-${randomBytes(16).toString('hex')}`;
+  const commands: readonly (readonly [string, Record<string, unknown>])[] = [
+    ['Page.enable', {}],
+    ['Network.enable', {}],
+    ...buildTargetPreReleaseCommands(browserUserAgent, clipboardChannel),
+  ];
+  for (const [method, params] of commands) {
+    void session.send(method, params).catch(() => {});
+  }
+  return { clipboardChannel };
+}
+
+function normalizeDialogType(raw: string): BrowserDialogType {
+  if (raw === 'confirm' || raw === 'prompt' || raw === 'beforeunload') return raw;
+  return 'alert';
+}
+
 async function readHistoryFlags(
   cdp: ManagedBrowserPage['cdp'],
 ): Promise<{ readonly canGoBack: boolean; readonly canGoForward: boolean }> {
@@ -263,13 +456,21 @@ async function setupManagedPage(
   connection: ChromiumConnection,
   managed: ManagedBrowserPage,
   callbacks: BrowserTargetCallbacks,
+  setupOptions: {
+    readonly adopted?: boolean;
+    readonly clipboardChannel?: string;
+    readonly getNavigationSeq?: () => number;
+    readonly getInitialErrorText?: () => string | null;
+  } = {},
 ): Promise<LiveBrowserTarget> {
   const { page, cdp, targetId } = managed;
-  const userAgent = stripHeadlessFromUserAgent(connection.browserUserAgent);
-  const clipboardChannel = `isagi-cb-${randomBytes(16).toString('hex')}`;
-  const clipboardMainScript = buildClipboardMainScript(clipboardChannel);
-  const clipboardIsolatedScript = buildClipboardIsolatedScript(clipboardChannel);
+  const clipboardChannel =
+    setupOptions.clipboardChannel ?? `isagi-cb-${randomBytes(16).toString('hex')}`;
 
+  // Register CDP domain enablement and bindings first, then install the isolated-world scripts
+  // (using `runImmediately: true` so adopted popups bind cleanly on their already-loaded first
+  // document). For newly created targets, also install the emulation overrides and main-world
+  // scripts; adopted popups already installed those once via `sendHeldPopupOverrides`.
   // Zero `Browser.grantPermissions` calls (program design §4.3 step 3).
   await Promise.all([
     cdp.send('Page.enable'),
@@ -283,49 +484,252 @@ async function setupManagedPage(
       name: CLIPBOARD_BINDING,
       executionContextName: CLIPBOARD_WORLD,
     }),
-    cdp.send('Emulation.setUserAgentOverride', { userAgent }),
-    cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: DEFAULT_BROWSER_VIEWPORT.width,
-      height: DEFAULT_BROWSER_VIEWPORT.height,
-      deviceScaleFactor: DEFAULT_BROWSER_VIEWPORT.deviceScaleFactor,
-      mobile: DEFAULT_BROWSER_VIEWPORT.mobile,
-    }),
-    cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
+  ]);
+
+  const scriptPromises: Promise<unknown>[] = [
     cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: WORKER_NAVIGATOR_BADGE_STUB,
-    }),
-    cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: clipboardMainScript,
-    }),
-    cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: clipboardIsolatedScript,
+      source: buildClipboardIsolatedScript(clipboardChannel),
       worldName: CLIPBOARD_WORLD,
       runImmediately: true,
     }),
     cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: TITLE_OBSERVER_SCRIPT,
       worldName: TITLE_OBSERVER_WORLD,
+      runImmediately: true,
     }),
-  ]);
+  ];
+  if (!setupOptions.adopted) {
+    for (const [method, params] of buildTargetPreReleaseCommands(
+      connection.browserUserAgent,
+      clipboardChannel,
+    )) {
+      scriptPromises.push(
+        (cdp as unknown as { send(m: string, p?: Record<string, unknown>): Promise<unknown> }).send(
+          method,
+          params,
+        ),
+      );
+    }
+  }
+  await Promise.all(scriptPromises);
 
-  const frameTree = (await cdp.send('Page.getFrameTree')) as {
-    readonly frameTree?: {
-      readonly frame?: { readonly id?: string; readonly loaderId?: string };
+  interface CdpFrameTreeNode {
+    readonly frame?: {
+      readonly id?: string;
+      readonly loaderId?: string;
+      readonly url?: string;
+      readonly unreachableUrl?: string;
     };
+    readonly childFrames?: readonly CdpFrameTreeNode[];
+  }
+  const frameTree = (await cdp.send('Page.getFrameTree')) as {
+    readonly frameTree?: CdpFrameTreeNode;
   };
   let mainFrameId: string | null = frameTree.frameTree?.frame?.id ?? null;
+  const frameIds = new Set<string>();
+  const collectFrames = (node: CdpFrameTreeNode | undefined) => {
+    if (!node) return;
+    if (typeof node.frame?.id === 'string' && node.frame.id.length > 0) {
+      frameIds.add(node.frame.id);
+    }
+    if (Array.isArray(node.childFrames)) {
+      for (const child of node.childFrames) {
+        collectFrames(child);
+      }
+    }
+  };
+  collectFrames(frameTree.frameTree);
   const seenLoaderIds = new Set<string>();
   if (frameTree.frameTree?.frame?.loaderId) {
     seenLoaderIds.add(frameTree.frameTree.frame.loaderId);
   }
 
-  // Phase 2 auto-dismisses JS dialogs so none can wedge a page; Phase 5 replaces this with the dialog bridge.
-  page.on('dialog', (dialog) => {
-    void dialog.dismiss().catch(() => {});
-  });
-
   let closed = false;
   let currentNavigationSeq = 0;
+
+  // Track child frames (same-origin and out-of-process iframes) so downloads started inside any
+  // iframe attribute cleanly to this target.
+  cdp.on('Page.frameAttached', (params: { readonly frameId?: string }) => {
+    if (closed || typeof params.frameId !== 'string' || params.frameId.length === 0) return;
+    frameIds.add(params.frameId);
+    callbacks.onEvent({ kind: 'frame_attached', frameId: params.frameId });
+  });
+  cdp.on('Page.frameDetached', (params: { readonly frameId?: string }) => {
+    if (closed || typeof params.frameId !== 'string' || params.frameId.length === 0) return;
+    if (params.frameId !== mainFrameId) {
+      frameIds.delete(params.frameId);
+      callbacks.onEvent({ kind: 'frame_detached', frameId: params.frameId });
+    }
+  });
+
+  // --- Dialog bridge (via CDP Page.javascriptDialogOpening so it works with noDefaults & early popup alerts) ---
+  let activeDialog: { readonly dialogId: string } | null = null;
+  const dialogWaiters = new Set<() => void>();
+
+  const notifyDialogOpened = () => {
+    for (const waiter of [...dialogWaiters]) {
+      dialogWaiters.delete(waiter);
+      waiter();
+    }
+  };
+
+  const raceAgainstDialog = <T>(promise: Promise<T>): Promise<T | undefined> => {
+    if (activeDialog !== null) {
+      void promise.catch(() => {});
+      return Promise.resolve(undefined);
+    }
+    return new Promise<T | undefined>((resolve, reject) => {
+      let settled = false;
+      const onDialog = () => {
+        if (settled) return;
+        settled = true;
+        resolve(undefined);
+      };
+      dialogWaiters.add(onDialog);
+      promise.then(
+        (value) => {
+          dialogWaiters.delete(onDialog);
+          if (!settled) {
+            settled = true;
+            resolve(value);
+          }
+        },
+        (error) => {
+          dialogWaiters.delete(onDialog);
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
+        },
+      );
+    });
+  };
+
+  // Prevent Playwright from auto-dismissing JS dialogs; our CDP listener below owns them.
+  page.on('dialog', () => {});
+
+  cdp.on(
+    'Page.javascriptDialogOpening',
+    (params: {
+      readonly message?: string;
+      readonly type?: string;
+      readonly defaultPrompt?: string;
+    }) => {
+      if (closed) {
+        void cdp.send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {});
+        return;
+      }
+      const dialogId = randomUUID();
+      activeDialog = { dialogId };
+      notifyDialogOpened();
+      callbacks.onEvent({
+        kind: 'dialog',
+        dialog: {
+          dialogId,
+          dialogType: normalizeDialogType(typeof params.type === 'string' ? params.type : 'alert'),
+          message: typeof params.message === 'string' ? params.message : '',
+          defaultPrompt: typeof params.defaultPrompt === 'string' ? params.defaultPrompt : '',
+        },
+      });
+    },
+  );
+
+  cdp.on('Page.javascriptDialogClosed', () => {
+    if (!activeDialog) return;
+    const { dialogId } = activeDialog;
+    activeDialog = null;
+    callbacks.onEvent({ kind: 'dialog_closed', dialogId });
+  });
+
+  // --- Native <select> bridge ---
+  let activeSelect: { readonly selectId: string; readonly guardObjectId: string } | null = null;
+  let suppressNextLeftMouseUp = false;
+
+  const dismissSelect = () => {
+    if (!activeSelect) return;
+    const { selectId, guardObjectId } = activeSelect;
+    activeSelect = null;
+    void cdp.send('Runtime.releaseObject', { objectId: guardObjectId }).catch(() => {});
+    callbacks.onEvent({ kind: 'select_menu_closed', selectId });
+  };
+
+  // --- File chooser bridge ---
+  let activeFileChooser: { readonly chooserId: string; readonly chooser: FileChooser } | null =
+    null;
+
+  const dismissFileChooser = () => {
+    if (!activeFileChooser) return;
+    const { chooserId } = activeFileChooser;
+    activeFileChooser = null;
+    callbacks.onEvent({ kind: 'file_chooser_closed', chooserId });
+  };
+
+  page.on('filechooser', (chooser) => {
+    if (closed) return;
+    if (activeFileChooser) {
+      const prevId = activeFileChooser.chooserId;
+      activeFileChooser = null;
+      callbacks.onEvent({ kind: 'file_chooser_closed', chooserId: prevId });
+    }
+    const chooserId = randomUUID();
+    activeFileChooser = { chooserId, chooser };
+    void chooser
+      .element()
+      .getAttribute('accept')
+      .then(
+        (rawAccept) => {
+          if (closed || activeFileChooser?.chooserId !== chooserId) return;
+          const accept = rawAccept
+            ? rawAccept
+                .split(',')
+                .map((token) => token.trim())
+                .filter((token) => token.length > 0)
+            : [];
+          callbacks.onEvent({
+            kind: 'file_chooser',
+            chooser: {
+              chooserId,
+              multiple: chooser.isMultiple(),
+              accept,
+            },
+          });
+        },
+        () => {
+          if (closed || activeFileChooser?.chooserId !== chooserId) return;
+          callbacks.onEvent({
+            kind: 'file_chooser',
+            chooser: {
+              chooserId,
+              multiple: chooser.isMultiple(),
+              accept: [],
+            },
+          });
+        },
+      );
+  });
+
+  // --- Popup opener signals ---
+  cdp.on('Page.windowOpen', (params: { readonly url?: string; readonly userGesture?: boolean }) => {
+    if (closed) return;
+    callbacks.onEvent({
+      kind: 'window_open',
+      url: typeof params.url === 'string' ? params.url : '',
+      userGesture: params.userGesture === true,
+    });
+  });
+
+  cdp.on(
+    'Page.frameRequestedNavigation',
+    (params: { readonly url?: string; readonly disposition?: string }) => {
+      if (closed) return;
+      if (typeof params.url !== 'string' || typeof params.disposition !== 'string') return;
+      callbacks.onEvent({
+        kind: 'frame_requested_navigation',
+        url: params.url,
+        disposition: params.disposition,
+      });
+    },
+  );
 
   interface PendingUserNavigation {
     readonly seq: number;
@@ -487,8 +891,20 @@ async function setupManagedPage(
       };
     }) => {
       if (closed) return;
-      if (!params.frame || params.frame.parentId) return;
+      if (!params.frame) return;
+      if (
+        typeof params.frame.id === 'string' &&
+        params.frame.id.length > 0 &&
+        !frameIds.has(params.frame.id)
+      ) {
+        frameIds.add(params.frame.id);
+        callbacks.onEvent({ kind: 'frame_attached', frameId: params.frame.id });
+      }
+      if (params.frame.parentId) return;
       if (params.frame.id) mainFrameId = params.frame.id;
+      // Navigating away closes any open <select> menu or file chooser from the previous document.
+      dismissSelect();
+      dismissFileChooser();
       // A page reloaded or left while paused runs again, and Chromium never reports it as resumed.
       callbacks.onEvent({ kind: 'debugger', paused: false });
       const loaderId =
@@ -650,10 +1066,13 @@ async function setupManagedPage(
     Effect.tryPromise({
       try: async () => {
         const seqAtStart = currentNavigationSeq;
-        const result = (await cdp.send('Page.navigate', { url })) as {
-          readonly loaderId?: string;
-          readonly errorText?: string;
-        };
+        const result = (await raceAgainstDialog(cdp.send('Page.navigate', { url }))) as
+          | {
+              readonly loaderId?: string;
+              readonly errorText?: string;
+            }
+          | undefined;
+        if (!result) return;
         if (pendingUserNav && pendingUserNav.seq === seqAtStart) {
           pendingUserNav.navigateSettled = true;
           if (result.errorText) {
@@ -704,7 +1123,7 @@ async function setupManagedPage(
         const currentIndex = history.currentIndex ?? 0;
         const target = history.entries?.[currentIndex - 1];
         if (!target || target.url === 'about:blank') return false;
-        await cdp.send('Page.navigateToHistoryEntry', { entryId: target.id });
+        await raceAgainstDialog(cdp.send('Page.navigateToHistoryEntry', { entryId: target.id }));
         return true;
       },
       catch: () => false,
@@ -720,7 +1139,7 @@ async function setupManagedPage(
         const currentIndex = history.currentIndex ?? 0;
         const target = history.entries?.[currentIndex + 1];
         if (!target) return false;
-        await cdp.send('Page.navigateToHistoryEntry', { entryId: target.id });
+        await raceAgainstDialog(cdp.send('Page.navigateToHistoryEntry', { entryId: target.id }));
         return true;
       },
       catch: () => false,
@@ -729,7 +1148,7 @@ async function setupManagedPage(
   const reload = (hard: boolean): Effect.Effect<boolean> =>
     Effect.tryPromise({
       try: async () => {
-        await cdp.send('Page.reload', { ignoreCache: hard });
+        await raceAgainstDialog(cdp.send('Page.reload', { ignoreCache: hard }));
         return true;
       },
       catch: () => false,
@@ -789,6 +1208,7 @@ async function setupManagedPage(
   const setViewport: LiveBrowserTarget['setViewport'] = (viewport) =>
     Effect.tryPromise({
       try: async () => {
+        dismissSelect();
         const touchChanged = viewport.mobile !== currentViewport.mobile;
         currentViewport = viewport;
         await Promise.all([
@@ -870,21 +1290,127 @@ async function setupManagedPage(
 
   const dispatchMouse: LiveBrowserTarget['dispatchMouse'] = (input) =>
     Effect.tryPromise({
-      try: () =>
-        cdp.send('Input.dispatchMouseEvent', {
-          type:
-            input.action === 'move'
-              ? 'mouseMoved'
-              : input.action === 'down'
-                ? 'mousePressed'
-                : 'mouseReleased',
-          x: input.x,
-          y: input.y,
-          button: input.button,
-          buttons: input.buttons,
-          clickCount: input.clickCount,
-          modifiers: input.modifiers,
-        }),
+      try: async () => {
+        if (input.action === 'up' && input.button === 'left' && suppressNextLeftMouseUp) {
+          suppressNextLeftMouseUp = false;
+          return;
+        }
+        if (input.action === 'down') {
+          suppressNextLeftMouseUp = false;
+        }
+        if (input.action === 'down' && input.button === 'left' && input.modifiers === 0) {
+          dismissSelect();
+          // Probe whether a same-origin native <select> sits at (x, y).
+          let guardObjectId: string | null = null;
+          try {
+            const evalResult = (await raceAgainstDialog(
+              cdp.send('Runtime.evaluate', {
+                expression: `(${GUARD_SELECT_SCRIPT})(${JSON.stringify(input.x)}, ${JSON.stringify(input.y)}, ${SELECT_OPTION_LIMIT})`,
+                returnByValue: false,
+              }),
+            )) as { readonly result?: { readonly objectId?: string } } | undefined;
+            if (typeof evalResult?.result?.objectId === 'string') {
+              guardObjectId = evalResult.result.objectId;
+            }
+          } catch {
+            guardObjectId = null;
+          }
+
+          if (guardObjectId !== null) {
+            let keptGuard = false;
+            try {
+              await raceAgainstDialog(
+                cdp.send('Input.dispatchMouseEvent', {
+                  type: 'mousePressed',
+                  x: input.x,
+                  y: input.y,
+                  button: input.button,
+                  buttons: input.buttons,
+                  clickCount: input.clickCount,
+                  modifiers: input.modifiers,
+                }),
+              );
+              await cdp.send('Runtime.callFunctionOn', {
+                objectId: guardObjectId,
+                functionDeclaration: 'function() { this.stop(); }',
+                returnByValue: true,
+              });
+              await raceAgainstDialog(
+                cdp.send('Input.dispatchMouseEvent', {
+                  type: 'mouseReleased',
+                  x: input.x,
+                  y: input.y,
+                  button: input.button,
+                  buttons: 0,
+                  clickCount: input.clickCount,
+                  modifiers: input.modifiers,
+                }),
+              );
+              suppressNextLeftMouseUp = true;
+              const offerResult = (await cdp.send('Runtime.callFunctionOn', {
+                objectId: guardObjectId,
+                functionDeclaration: OFFER_SELECT_SCRIPT,
+                arguments: [{ value: SELECT_LABEL_LIMIT }, { value: SELECT_OPTION_LIMIT }],
+                returnByValue: true,
+              })) as {
+                readonly result?: {
+                  readonly value?: {
+                    readonly options: readonly {
+                      readonly label: string;
+                      readonly disabled: boolean;
+                    }[];
+                    readonly selectedIndex: number;
+                    readonly x: number;
+                    readonly y: number;
+                    readonly width: number;
+                    readonly height: number;
+                  } | null;
+                };
+              };
+              const offered = offerResult.result?.value ?? null;
+              if (offered && Array.isArray(offered.options) && offered.options.length > 0) {
+                const selectId = randomUUID();
+                activeSelect = { selectId, guardObjectId };
+                keptGuard = true;
+                callbacks.onEvent({
+                  kind: 'select_menu',
+                  menu: {
+                    selectId,
+                    x: offered.x,
+                    y: offered.y,
+                    width: offered.width,
+                    height: offered.height,
+                    selectedIndex: offered.selectedIndex,
+                    options: offered.options,
+                  },
+                });
+              }
+            } finally {
+              if (!keptGuard) {
+                void cdp.send('Runtime.releaseObject', { objectId: guardObjectId }).catch(() => {});
+              }
+            }
+            return;
+          }
+        }
+
+        await raceAgainstDialog(
+          cdp.send('Input.dispatchMouseEvent', {
+            type:
+              input.action === 'move'
+                ? 'mouseMoved'
+                : input.action === 'down'
+                  ? 'mousePressed'
+                  : 'mouseReleased',
+            x: input.x,
+            y: input.y,
+            button: input.button,
+            buttons: input.buttons,
+            clickCount: input.clickCount,
+            modifiers: input.modifiers,
+          }),
+        );
+      },
       catch: () => undefined,
     }).pipe(
       Effect.timeoutOption(Duration.millis(INPUT_TIMEOUT_MS)),
@@ -894,15 +1420,19 @@ async function setupManagedPage(
 
   const dispatchWheel: LiveBrowserTarget['dispatchWheel'] = (input) =>
     Effect.tryPromise({
-      try: () =>
-        cdp.send('Input.dispatchMouseEvent', {
-          type: 'mouseWheel',
-          x: input.x,
-          y: input.y,
-          deltaX: input.deltaX,
-          deltaY: input.deltaY,
-          modifiers: input.modifiers,
-        }),
+      try: () => {
+        dismissSelect();
+        return raceAgainstDialog(
+          cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseWheel',
+            x: input.x,
+            y: input.y,
+            deltaX: input.deltaX,
+            deltaY: input.deltaY,
+            modifiers: input.modifiers,
+          }),
+        );
+      },
       catch: () => undefined,
     }).pipe(
       Effect.timeoutOption(Duration.millis(INPUT_TIMEOUT_MS)),
@@ -921,17 +1451,19 @@ async function setupManagedPage(
           input.text.length > 0 &&
           !commands;
         const type = input.action === 'up' ? 'keyUp' : hasText ? 'keyDown' : 'rawKeyDown';
-        return cdp.send('Input.dispatchKeyEvent', {
-          type,
-          key: input.key,
-          code: input.code,
-          ...(hasText ? { text: input.text, unmodifiedText: input.text } : {}),
-          windowsVirtualKeyCode: input.windowsVirtualKeyCode,
-          nativeVirtualKeyCode: input.windowsVirtualKeyCode,
-          modifiers: input.modifiers,
-          autoRepeat: input.autoRepeat,
-          ...(commands ? { commands: [...commands] } : {}),
-        });
+        return raceAgainstDialog(
+          cdp.send('Input.dispatchKeyEvent', {
+            type,
+            key: input.key,
+            code: input.code,
+            ...(hasText ? { text: input.text, unmodifiedText: input.text } : {}),
+            windowsVirtualKeyCode: input.windowsVirtualKeyCode,
+            nativeVirtualKeyCode: input.windowsVirtualKeyCode,
+            modifiers: input.modifiers,
+            autoRepeat: input.autoRepeat,
+            ...(commands ? { commands: [...commands] } : {}),
+          }),
+        );
       },
       catch: () => undefined,
     }).pipe(
@@ -942,7 +1474,7 @@ async function setupManagedPage(
 
   const insertText: LiveBrowserTarget['insertText'] = (text) =>
     Effect.tryPromise({
-      try: () => cdp.send('Input.insertText', { text }),
+      try: () => raceAgainstDialog(cdp.send('Input.insertText', { text })),
       catch: () => undefined,
     }).pipe(
       Effect.timeoutOption(Duration.millis(INPUT_TIMEOUT_MS)),
@@ -950,19 +1482,186 @@ async function setupManagedPage(
       Effect.catch(() => Effect.void),
     );
 
+  const replyDialog: LiveBrowserTarget['replyDialog'] = (dialogId, accept, promptText) =>
+    Effect.tryPromise({
+      try: async () => {
+        if (!activeDialog || activeDialog.dialogId !== dialogId) return false;
+        activeDialog = null;
+        try {
+          await cdp.send('Page.handleJavaScriptDialog', {
+            accept,
+            ...(promptText !== null ? { promptText } : {}),
+          });
+        } catch {
+          // Dialog may have already closed if the page navigated or crashed.
+        }
+        callbacks.onEvent({ kind: 'dialog_closed', dialogId });
+        return true;
+      },
+      catch: () => false,
+    }).pipe(Effect.catch(() => Effect.succeed(false)));
+
+  const replySelect: LiveBrowserTarget['replySelect'] = (selectId, index) =>
+    Effect.tryPromise({
+      try: async () => {
+        if (!activeSelect || activeSelect.selectId !== selectId) return false;
+        const { guardObjectId } = activeSelect;
+        activeSelect = null;
+        try {
+          if (index !== null) {
+            await cdp.send('Runtime.callFunctionOn', {
+              objectId: guardObjectId,
+              functionDeclaration: CHOOSE_SELECT_SCRIPT,
+              arguments: [{ value: index }],
+              returnByValue: true,
+            });
+          }
+        } finally {
+          void cdp.send('Runtime.releaseObject', { objectId: guardObjectId }).catch(() => {});
+          callbacks.onEvent({ kind: 'select_menu_closed', selectId });
+        }
+        return true;
+      },
+      catch: () => false,
+    }).pipe(Effect.catch(() => Effect.succeed(false)));
+
+  const uploadFiles: LiveBrowserTarget['uploadFiles'] = (chooserId, files) =>
+    Effect.suspend(() => {
+      if (!activeFileChooser || activeFileChooser.chooserId !== chooserId) {
+        return Effect.fail(
+          new BrowserRejected({
+            reason: 'file_chooser_not_open',
+            message: 'No matching file chooser is currently open.',
+          }),
+        );
+      }
+      const { chooser } = activeFileChooser;
+      activeFileChooser = null;
+      return Effect.tryPromise({
+        try: async () => {
+          try {
+            await chooser.setFiles(
+              files.map((file) => ({
+                name: file.name,
+                mimeType: file.mimeType,
+                buffer: file.buffer,
+              })),
+            );
+            return { acceptedCount: files.length };
+          } finally {
+            callbacks.onEvent({ kind: 'file_chooser_closed', chooserId });
+          }
+        },
+        catch: () =>
+          new BrowserRejected({
+            reason: 'file_chooser_not_open',
+            message: 'The file chooser closed before files could be applied.',
+          }),
+      });
+    });
+
+  const cancelFileChooser: LiveBrowserTarget['cancelFileChooser'] = (chooserId) =>
+    Effect.sync(() => {
+      if (!activeFileChooser || activeFileChooser.chooserId !== chooserId) return false;
+      activeFileChooser = null;
+      callbacks.onEvent({ kind: 'file_chooser_closed', chooserId });
+      return true;
+    });
+
   const close = (): Effect.Effect<void> =>
     Effect.suspend(() => {
       if (closed) return Effect.void;
       closed = true;
+      if (activeDialog) {
+        const pending = activeDialog;
+        activeDialog = null;
+        notifyDialogOpened();
+        void cdp.send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {});
+        callbacks.onEvent({ kind: 'dialog_closed', dialogId: pending.dialogId });
+      }
+      dismissSelect();
+      dismissFileChooser();
       return managed.close();
     });
 
+  // For an adopted popup that already committed before we attached, seed its URL/title/readyState
+  // (or report its load failure if Chromium already committed an internal error page).
+  let isInitiallyLoaded = false;
+  if (setupOptions.adopted) {
+    if (setupOptions.getNavigationSeq) {
+      currentNavigationSeq = Math.max(currentNavigationSeq, setupOptions.getNavigationSeq());
+    }
+    const initialFrame = frameTree.frameTree?.frame;
+    const initialFrameUrl = initialFrame?.url;
+    const initialUnreachableUrl =
+      typeof initialFrame?.unreachableUrl === 'string' && initialFrame.unreachableUrl.length > 0
+        ? initialFrame.unreachableUrl
+        : null;
+    if (
+      (typeof initialFrameUrl === 'string' && initialFrameUrl.startsWith('chrome-error://')) ||
+      initialUnreachableUrl !== null
+    ) {
+      isInitiallyLoaded = true;
+      const failedUrl = initialUnreachableUrl ?? initialFrameUrl ?? '';
+      const errorText = setupOptions.getInitialErrorText?.() || 'net::ERR_FAILED';
+      callbacks.onEvent({
+        kind: 'navigation_failed',
+        url: failedUrl,
+        errorText,
+        navigationSeq: currentNavigationSeq,
+      });
+      callbacks.onEvent({
+        kind: 'loading',
+        isLoading: false,
+        flushNow: true,
+        navigationSeq: currentNavigationSeq,
+      });
+    } else {
+      if (
+        typeof initialFrameUrl === 'string' &&
+        initialFrameUrl.length > 0 &&
+        initialFrameUrl !== 'about:blank'
+      ) {
+        handleMainFrameCommit(initialFrameUrl);
+      }
+      try {
+        const readyEval = (await cdp.send('Runtime.evaluate', {
+          expression: 'document.readyState',
+          returnByValue: true,
+        })) as { readonly result?: { readonly value?: unknown } };
+        isInitiallyLoaded = readyEval.result?.value === 'complete';
+      } catch {
+        isInitiallyLoaded = false;
+      }
+      if (isInitiallyLoaded) {
+        callbacks.onEvent({
+          kind: 'loading',
+          isLoading: false,
+          flushNow: true,
+          navigationSeq: currentNavigationSeq,
+        });
+      }
+    }
+  }
+
+  const syncNavigationSeq = (navigationSeq: number) => {
+    if (navigationSeq > currentNavigationSeq) {
+      currentNavigationSeq = navigationSeq;
+    }
+  };
+
   return {
     cdpTargetId: targetId,
+    get mainFrameId() {
+      return mainFrameId;
+    },
+    frameIds,
+    isInitiallyLoaded,
     get viewport() {
       return currentViewport;
     },
     beginNavigation,
+    syncNavigationSeq,
     navigate,
     goBack,
     goForward,
@@ -979,15 +1678,25 @@ async function setupManagedPage(
     dispatchWheel,
     dispatchKey,
     insertText,
+    replyDialog,
+    replySelect,
+    uploadFiles,
+    cancelFileChooser,
     close,
   };
 }
 
 const make = Effect.gen(function* () {
   const host = yield* ChromiumHost;
+  let lastKnownUserAgent =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36';
 
   return BrowserTargetDriver.of({
-    ensureReady: Effect.asVoid(host.ensureStarted),
+    ensureReady: Effect.tap(host.ensureStarted, (conn) =>
+      Effect.sync(() => {
+        lastKnownUserAgent = conn.browserUserAgent;
+      }),
+    ).pipe(Effect.asVoid),
     createTarget: (callbacks) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -1001,6 +1710,7 @@ const make = Effect.gen(function* () {
               status: 503,
             });
           }
+          lastKnownUserAgent = connection.browserUserAgent;
           // Own the page from the moment `createPage` succeeds through `setupManagedPage`
           // so any failure or interruption closes the page immediately with zero leaks.
           let acquiredPage: ManagedBrowserPage | null = null;
@@ -1039,7 +1749,75 @@ const make = Effect.gen(function* () {
           );
         }),
       ),
+    adoptTarget: (cdpTargetId, callbacks, options) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const connection = yield* host.currentConnection;
+          if (!connection) {
+            return yield* new BrowserLaunchFailed({
+              reason: 'chromium_crashed',
+              diagnostic: 'Chromium is not running.',
+              status: 503,
+            });
+          }
+          lastKnownUserAgent = connection.browserUserAgent;
+          let acquiredPage: ManagedBrowserPage | null = null;
+          let setupSucceeded = false;
+          return yield* Effect.gen(function* () {
+            const managed = yield* restore(
+              connection.attachPage(cdpTargetId).pipe(
+                Effect.tap((page) =>
+                  Effect.sync(() => {
+                    acquiredPage = page;
+                  }),
+                ),
+              ),
+            );
+            const live = yield* restore(
+              Effect.tryPromise({
+                try: () =>
+                  setupManagedPage(connection, managed, callbacks, {
+                    adopted: true,
+                    ...(options?.clipboardChannel
+                      ? { clipboardChannel: options.clipboardChannel }
+                      : {}),
+                    ...(options?.getNavigationSeq
+                      ? { getNavigationSeq: options.getNavigationSeq }
+                      : {}),
+                    ...(options?.getInitialErrorText
+                      ? { getInitialErrorText: options.getInitialErrorText }
+                      : {}),
+                  }),
+                catch: (error) =>
+                  new BrowserLaunchFailed({
+                    reason: 'target_create_failed',
+                    diagnostic: truncateDiagnostic(
+                      error instanceof Error ? error.message : String(error),
+                    ),
+                    status: 503,
+                  }),
+              }),
+            );
+            setupSucceeded = true;
+            return live;
+          }).pipe(
+            Effect.ensuring(
+              Effect.suspend(() => {
+                if (!setupSucceeded && acquiredPage !== null) {
+                  options?.onAdoptCleanup?.();
+                  return acquiredPage.close();
+                }
+                return Effect.void;
+              }),
+            ),
+          );
+        }),
+      ),
+    sendHeldPopupOverrides: (session) => sendHeldPopupOverrides(session, lastKnownUserAgent),
     onCrash: (listener) => host.onCrash(listener),
+    onPopupAttached: (listener) => host.onPopupAttached(listener),
+    onTargetDestroyed: (listener) => host.onTargetDestroyed(listener),
+    onDownloadEvent: (listener) => host.onDownloadEvent(listener),
   });
 });
 

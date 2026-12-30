@@ -1,22 +1,31 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import test from 'node:test';
 
 import websocket from '@fastify/websocket';
-import { Context, Effect } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import Fastify, { type FastifyInstance } from 'fastify';
 
+import { InternalEvents } from '../../platform/events/index.js';
 import { installAllowedOrigins, type RouteRuntime } from '../../platform/http/index.js';
+import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
+import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
+import { ProjectRepository } from '../../projects/index.js';
 import { classifyDevToolsRequest, registerDevToolsProxy } from '../devtools-proxy.js';
+import { BrowserRejected } from '../errors.js';
 import { ChromiumHost } from '../host/process.js';
+import { BrowserRepository } from '../session/repository.js';
 import { BrowserService } from '../session/service.js';
+import { BrowserTargetDriver, type LiveBrowserTarget } from '../session/target.js';
+import { stubBrowserDownloadsStoreLayer } from '../testing.js';
 
 const LIVE = 'A1B2C3D4E5F60718293A4B5C6D7E8F90';
-/** A sidebar preview's window: Chromium knows it, the runtime's live pages do not. */
-const EPHEMERAL = 'EEEE0000EEEE0000EEEE0000EEEE0000';
 
 interface SeenRequest {
   readonly method: string;
@@ -138,6 +147,9 @@ async function withProxy(
         return debugPort;
       }),
       onCrash: () => () => {},
+      onPopupAttached: () => () => {},
+      onTargetDestroyed: () => () => {},
+      onDownloadEvent: () => () => {},
     }),
   );
   const runtime: RouteRuntime<BrowserService | ChromiumHost> = {
@@ -456,12 +468,155 @@ test('the page window closing ends the DevTools socket and detaches', async () =
   });
 });
 
-test('unknown and ephemeral windows are refused before the debug port is contacted', async () => {
+test('a real pending popup is refused by the DevTools proxy and upgrades once promoted to a durable surface', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-devtools-popup-'));
+  const upstream = await startDebugPort();
+  const fastify: FastifyInstance = Fastify({ logger: false });
+  const pendingCdpId = 'AABBCCDD11223344AABBCCDD11223344';
+
+  const makeLive = (): LiveBrowserTarget => ({
+    cdpTargetId: pendingCdpId,
+    mainFrameId: pendingCdpId,
+    frameIds: new Set([pendingCdpId]),
+    isInitiallyLoaded: true,
+    syncNavigationSeq: () => {},
+    viewport: {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 2,
+      presetId: 'responsive',
+      orientation: 'portrait',
+      mobile: false,
+    },
+    beginNavigation: () => {},
+    navigate: () => Effect.void,
+    goBack: () => Effect.succeed(false),
+    goForward: () => Effect.succeed(false),
+    reload: () => Effect.succeed(false),
+    startScreencast: () => Effect.void,
+    stopScreencast: () => Effect.void,
+    ackScreencastFrame: () => Effect.void,
+    captureScreenshot: () => Effect.succeed(null),
+    setViewport: () => Effect.void,
+    setDebuggerWatch: () => Effect.void,
+    freeze: () => Effect.void,
+    thaw: () => Effect.void,
+    dispatchMouse: () => Effect.void,
+    dispatchWheel: () => Effect.void,
+    dispatchKey: () => Effect.void,
+    insertText: () => Effect.void,
+    replyDialog: () => Effect.succeed(false),
+    replySelect: () => Effect.succeed(false),
+    uploadFiles: () =>
+      Effect.fail(
+        new BrowserRejected({ reason: 'file_chooser_not_open', message: 'No chooser open.' }),
+      ),
+    cancelFileChooser: () => Effect.succeed(false),
+    close: () => Effect.void,
+  });
+
+  const dataDir = Layer.succeed(DataDirectory, makeTestDataDirectory(dataRoot));
+  const database = RuntimeDatabase.layer.pipe(Layer.provide(dataDir));
+  const projects = ProjectRepository.layer.pipe(Layer.provide(database));
+  const events = InternalEvents.layer;
+  const repo = BrowserRepository.layer.pipe(Layer.provide(database));
+  const driver = Layer.succeed(BrowserTargetDriver, {
+    ensureReady: Effect.void,
+    createTarget: () => Effect.sync(makeLive),
+    adoptTarget: () => Effect.sync(makeLive),
+    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
+    onCrash: () => () => {},
+    onPopupAttached: () => () => {},
+    onTargetDestroyed: () => () => {},
+    onDownloadEvent: () => () => {},
+  });
+  const host = Layer.succeed(ChromiumHost, {
+    ensureStarted: Effect.die('the proxy never launches Chromium'),
+    currentConnection: Effect.succeed(null),
+    debugPort: Effect.succeed(upstream.port),
+    onCrash: () => () => {},
+    onPopupAttached: () => () => {},
+    onTargetDestroyed: () => () => {},
+    onDownloadEvent: () => () => {},
+  });
+  const browserService = BrowserService.layerNoDeps.pipe(
+    Layer.provide([repo, driver, stubBrowserDownloadsStoreLayer, events]),
+  );
+  const fullLayer = Layer.mergeAll(database, projects, events, repo, host, browserService);
+
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* RuntimeDatabase;
+        const proj = yield* ProjectRepository;
+        const browsers = yield* BrowserService;
+        const services = yield* Effect.context<BrowserService | ChromiumHost>();
+
+        installAllowedOrigins(fastify, ['http://allowed.test']);
+        yield* Effect.tryPromise(() =>
+          fastify.register(websocket, { options: { perMessageDeflate: false } }),
+        );
+        registerDevToolsProxy(fastify, {
+          runPromise: (eff) => Effect.runPromise(Effect.provide(eff, services)),
+          runFork: (eff) => {
+            void Effect.runPromise(Effect.provide(eff, services)).catch(() => {});
+          },
+        });
+        yield* Effect.tryPromise(() => fastify.listen({ host: '127.0.0.1', port: 0 }));
+        const proxyPort = (fastify.server.address() as AddressInfo).port;
+
+        const repoPath = join(dataRoot, 'repo');
+        const { id: projectId } = yield* proj.createProject({
+          name: 'dt',
+          rootPath: repoPath,
+          kind: 'folder',
+        });
+        yield* proj.reconcileProjectWorktrees({
+          projectId,
+          discovered: [{ path: repoPath, branch: null, head: null }],
+        });
+        const wt = (yield* proj.listWorktrees).find((w) => w.projectId === projectId)!;
+
+        // 1. Real pending popup: DevTools proxy refuses with 404 before touching Chromium's debug port.
+        const pending = yield* browsers.createEphemeral({
+          worktreeId: wt.id,
+          url: 'http://127.0.0.1:41234/popup',
+          origin: 'pending_popup',
+        });
+        const refused = yield* Effect.tryPromise(() =>
+          upgrade(proxyPort, `/devtools/page/${pendingCdpId}`),
+        );
+        assert.equal(refused.status, 404);
+        assert.equal(upstream.connections(), 0);
+
+        // 2. Once promoted to a durable surface, DevTools upgrades cleanly (101).
+        const row = yield* db.transaction('insert_promoted', (tx) =>
+          browsers.insertInTransaction(tx, {
+            worktreeId: wt.id,
+            lastUrl: 'http://127.0.0.1:41234/popup',
+          }),
+        );
+        const { rebound } = yield* browsers.rebindEphemeralToDurable(pending.targetId, row);
+        assert.equal(rebound, true);
+
+        const upgraded = yield* Effect.tryPromise(() =>
+          upgrade(proxyPort, `/devtools/page/${pendingCdpId}`),
+        );
+        assert.equal(upgraded.status, 101);
+        upgraded.socket.destroy();
+      }).pipe(Effect.scoped, Effect.provide(fullLayer)),
+    );
+  } finally {
+    await fastify.close();
+    await upstream.close();
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('unknown windows are refused before the debug port is contacted', async () => {
   await withProxy(async ({ port, upstream, calls, setLive }) => {
-    for (const id of ['00000000000000000000000000000000', EPHEMERAL]) {
-      const refused = await upgrade(port, `/devtools/page/${id}`);
-      assert.equal(refused.status, 404);
-    }
+    const refused = await upgrade(port, `/devtools/page/00000000000000000000000000000000`);
+    assert.equal(refused.status, 404);
     // The page closed between the lookup and the attach.
     setLive(false);
     assert.equal((await upgrade(port, `/devtools/page/${LIVE}`)).status, 404);

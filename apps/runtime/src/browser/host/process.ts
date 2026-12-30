@@ -26,6 +26,7 @@ import {
   GatedPlaywrightTransport,
   installPopupGate,
   RawCdpClient,
+  type HeldPopupInfo,
   type InstalledPopupGate,
 } from './popup-gate.js';
 
@@ -69,6 +70,22 @@ export interface ManagedBrowserPage {
   readonly close: () => Effect.Effect<void>;
 }
 
+export type ChromiumDownloadEvent =
+  | {
+      readonly kind: 'will_begin';
+      readonly guid: string;
+      readonly frameId: string;
+      readonly url: string;
+      readonly suggestedFilename: string;
+    }
+  | {
+      readonly kind: 'progress';
+      readonly guid: string;
+      readonly state: 'inProgress' | 'completed' | 'canceled';
+      readonly receivedBytes: number;
+      readonly totalBytes: number;
+    };
+
 /**
  * Internal handle owned by `ChromiumHost`. Never exported outside `apps/runtime/src/browser/`.
  */
@@ -81,6 +98,7 @@ export interface ChromiumConnection {
   readonly browser: Browser;
   readonly context: BrowserContext;
   readonly createPage: () => Effect.Effect<ManagedBrowserPage, BrowserLaunchFailed>;
+  readonly attachPage: (targetId: string) => Effect.Effect<ManagedBrowserPage, BrowserLaunchFailed>;
 }
 
 export interface ChromiumHostShape {
@@ -89,6 +107,9 @@ export interface ChromiumHostShape {
   readonly currentConnection: Effect.Effect<ChromiumConnection | null>;
   readonly debugPort: Effect.Effect<number | null>;
   readonly onCrash: (listener: () => void) => () => void;
+  readonly onPopupAttached: (listener: (popup: HeldPopupInfo) => void) => () => void;
+  readonly onTargetDestroyed: (listener: (targetId: string) => void) => () => void;
+  readonly onDownloadEvent: (listener: (event: ChromiumDownloadEvent) => void) => () => void;
 }
 
 export interface ProcessInspectorShape {
@@ -390,6 +411,12 @@ async function targetIdOfPlaywrightPage(
   }
 }
 
+class TargetDestroyedBeforeBindError extends Error {
+  constructor(targetId: string) {
+    super(`Target ${targetId} was destroyed before page bound`);
+  }
+}
+
 /**
  * Finds the exact Playwright `Page` corresponding to `expectedTargetId` by verifying
  * `Target.getTargetInfo().targetInfo.targetId`, preventing concurrent creates or discarded
@@ -402,14 +429,18 @@ function bindPageForTargetId(
   context: BrowserContext,
   expectedTargetId: string,
   observedPages: readonly Page[],
+  onTargetDestroyed?: (listener: (targetId: string) => void) => () => void,
 ): Effect.Effect<{ readonly page: Page; readonly cdp: CDPSession }, Error> {
   return Effect.callback((resume) => {
     const checked = new WeakSet<Page>();
     let settled = false;
+    let unsubscribeDestroyed: (() => void) | null = null;
 
     const cleanup = () => {
       context.off('page', onPage);
       context.off('close', onClose);
+      unsubscribeDestroyed?.();
+      unsubscribeDestroyed = null;
     };
 
     const finish = (
@@ -451,6 +482,13 @@ function bindPageForTargetId(
     // Subscribe BEFORE scanning so an event arriving mid-scan is never missed.
     context.on('page', onPage);
     context.once('close', onClose);
+    if (onTargetDestroyed) {
+      unsubscribeDestroyed = onTargetDestroyed((destroyedId) => {
+        if (destroyedId === expectedTargetId) {
+          finish(Effect.fail(new TargetDestroyedBeforeBindError(expectedTargetId)));
+        }
+      });
+    }
 
     for (const candidate of [...observedPages, ...context.pages()]) {
       inspectCandidate(candidate);
@@ -473,8 +511,12 @@ const make = Effect.gen(function* () {
   const launchLock = yield* Semaphore.make(1);
   const currentRef = yield* Ref.make<RunningProcessState | null>(null);
   const crashListeners = new Set<() => void>();
+  const popupListeners = new Set<(popup: HeldPopupInfo) => void>();
+  const destroyedListeners = new Set<(targetId: string) => void>();
+  const downloadListeners = new Set<(event: ChromiumDownloadEvent) => void>();
 
   const profilePath = join(dataDir.paths.browsersPath, 'profiles', 'default');
+  const downloadsPath = join(dataDir.paths.browsersPath, 'downloads');
   const ownerPath = join(profilePath, CHROMIUM_OWNER_FILE);
 
   // ADR 0011: callbacks push onto this scope-owned queue rather than calling `Effect.runFork`.
@@ -522,6 +564,7 @@ const make = Effect.gen(function* () {
       );
 
     mkdirSync(profilePath, { recursive: true, mode: 0o700 });
+    mkdirSync(downloadsPath, { recursive: true, mode: 0o700 });
     yield* reapOrphanedChromium({ inspector, profilePath });
 
     // Own the spawned process and all partial resources from the instant of `spawn`:
@@ -610,7 +653,25 @@ const make = Effect.gen(function* () {
         const gate = new GatedPlaywrightTransport();
         gateToClean = gate;
 
-        const popupGate = yield* installPopupGate({ raw, gate, scope: hostScope }).pipe(
+        const popupGate = yield* installPopupGate({
+          raw,
+          gate,
+          scope: hostScope,
+          downloadPath: downloadsPath,
+          onPopupAttached: (popup) => {
+            if (popupListeners.size === 0) {
+              popup.safeDiscard();
+              return;
+            }
+            for (const listener of [...popupListeners]) {
+              try {
+                listener(popup);
+              } catch {
+                // isolate listener errors
+              }
+            }
+          },
+        }).pipe(
           Effect.mapError(
             (error) =>
               new BrowserLaunchFailed({
@@ -621,6 +682,73 @@ const make = Effect.gen(function* () {
           ),
         );
         popupGateToClean = popupGate;
+
+        raw.on('Target.targetDestroyed', (params) => {
+          const targetId = typeof params.targetId === 'string' ? params.targetId : null;
+          if (!targetId) return;
+          for (const listener of [...destroyedListeners]) {
+            try {
+              listener(targetId);
+            } catch {
+              // isolate listener errors
+            }
+          }
+        });
+
+        raw.on('Browser.downloadWillBegin', (params) => {
+          const guid = typeof params.guid === 'string' ? params.guid : null;
+          const frameId = typeof params.frameId === 'string' ? params.frameId : '';
+          const url = typeof params.url === 'string' ? params.url : '';
+          const suggestedFilename =
+            typeof params.suggestedFilename === 'string' ? params.suggestedFilename : '';
+          if (!guid) return;
+          const event: ChromiumDownloadEvent = {
+            kind: 'will_begin',
+            guid,
+            frameId,
+            url,
+            suggestedFilename,
+          };
+          for (const listener of [...downloadListeners]) {
+            try {
+              listener(event);
+            } catch {
+              // isolate listener errors
+            }
+          }
+        });
+
+        raw.on('Browser.downloadProgress', (params) => {
+          const guid = typeof params.guid === 'string' ? params.guid : null;
+          const rawState = params.state;
+          const state =
+            rawState === 'completed' || rawState === 'canceled' || rawState === 'inProgress'
+              ? rawState
+              : null;
+          if (!guid || !state) return;
+          const receivedBytes =
+            typeof params.receivedBytes === 'number' && Number.isFinite(params.receivedBytes)
+              ? params.receivedBytes
+              : 0;
+          const totalBytes =
+            typeof params.totalBytes === 'number' && Number.isFinite(params.totalBytes)
+              ? params.totalBytes
+              : 0;
+          const event: ChromiumDownloadEvent = {
+            kind: 'progress',
+            guid,
+            state,
+            receivedBytes,
+            totalBytes,
+          };
+          for (const listener of [...downloadListeners]) {
+            try {
+              listener(event);
+            } catch {
+              // isolate listener errors
+            }
+          }
+        });
 
         // 2. Playwright connects SECOND through the gated transport with `{ noDefaults: true }`.
         const { browser, context, browserUserAgent } = yield* Effect.tryPromise({
@@ -633,6 +761,9 @@ const make = Effect.gen(function* () {
             if (!defaultContext) {
               throw new Error('Chromium exposed no default browser context');
             }
+            // Prevent Playwright from auto-dismissing JS dialogs on any page (including
+            // newly created popups that call alert() while loading); our CDP bridge owns them.
+            defaultContext.on('dialog', () => {});
             const versionInfo = await raw.send('Browser.getVersion');
             const ua =
               typeof versionInfo.userAgent === 'string' && versionInfo.userAgent.length > 0
@@ -757,6 +888,48 @@ const make = Effect.gen(function* () {
             }),
           );
 
+        const attachPage = (
+          targetId: string,
+        ): Effect.Effect<ManagedBrowserPage, BrowserLaunchFailed> =>
+          bindPageForTargetId(context, targetId, [], (listener) => {
+            destroyedListeners.add(listener);
+            return () => {
+              destroyedListeners.delete(listener);
+            };
+          }).pipe(
+            Effect.mapError(
+              (error) =>
+                new BrowserLaunchFailed({
+                  reason: 'target_create_failed',
+                  diagnostic: truncateDiagnostic(error.message),
+                  status: 503,
+                  ...(error instanceof TargetDestroyedBeforeBindError
+                    ? { targetDestroyed: true }
+                    : {}),
+                }),
+            ),
+            Effect.timeoutOrElse({
+              duration: Duration.minutes(5),
+              orElse: () =>
+                Effect.fail(
+                  new BrowserLaunchFailed({
+                    reason: 'target_create_failed',
+                    diagnostic: `Timed out binding Playwright page for popup target ${targetId}`,
+                    status: 503,
+                  }),
+                ),
+            }),
+            Effect.map(
+              ({ page, cdp }) =>
+                ({
+                  targetId,
+                  page,
+                  cdp,
+                  close: () => closeOrphanTargetId(targetId),
+                }) satisfies ManagedBrowserPage,
+            ),
+          );
+
         const connection: ChromiumConnection = {
           debugPort,
           wsEndpoint,
@@ -766,6 +939,7 @@ const make = Effect.gen(function* () {
           browser,
           context,
           createPage,
+          attachPage,
         };
 
         const runningState: RunningProcessState = {
@@ -830,6 +1004,24 @@ const make = Effect.gen(function* () {
       crashListeners.add(listener);
       return () => {
         crashListeners.delete(listener);
+      };
+    },
+    onPopupAttached: (listener) => {
+      popupListeners.add(listener);
+      return () => {
+        popupListeners.delete(listener);
+      };
+    },
+    onTargetDestroyed: (listener) => {
+      destroyedListeners.add(listener);
+      return () => {
+        destroyedListeners.delete(listener);
+      };
+    },
+    onDownloadEvent: (listener) => {
+      downloadListeners.add(listener);
+      return () => {
+        downloadListeners.delete(listener);
       };
     },
   });

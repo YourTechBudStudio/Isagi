@@ -24,6 +24,7 @@ import { makeToolsLayer } from '../tools/index.js';
 import { WorkflowsLayer } from '../workflows/index.js';
 import { StateFile, WorkspaceLayer } from '../workspace/index.js';
 import { CompositeEnvironmentDeletion, CompositeProjectDeletion } from './deletion-ports.js';
+import { PopupSurfacesLayer } from './popup-surfaces.js';
 
 /**
  * The services every module layer leaves open: they own a process-wide handle or the data root, and tests always
@@ -104,7 +105,8 @@ export const AppLayer = appLayer(PlatformLayer) satisfies Layer.Layer<
 
 /** Every module over `platform`: `AppLayer` with the live platform, or a test runtime's `platformLayer(...)`. */
 export function appLayer(platform: ReturnType<typeof platformLayer>) {
-  return ModulesLayer.pipe(Layer.provide(PortsLayer), Layer.provideMerge(platform));
+  const wired = ModulesLayer.pipe(Layer.provide(PortsLayer), Layer.provideMerge(platform));
+  return Layer.provideMerge(PopupSurfacesLayer, wired);
 }
 
 /** Every service the routes and startup can use. */

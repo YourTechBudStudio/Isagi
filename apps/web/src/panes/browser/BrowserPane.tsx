@@ -57,6 +57,11 @@ export interface BrowserPageActions {
   readonly reload: (hard: boolean) => void;
   readonly restart: () => Promise<void>;
   readonly setDevice: (input: SetBrowserDevicePresetInput) => Promise<void>;
+  readonly openPopup?: (placement: {
+    readonly worktreeId: number;
+    readonly surfaceId: number;
+    readonly paneId: number;
+  }) => void;
 }
 
 const copy = browserCopy.toolbar;
@@ -379,7 +384,7 @@ export function BrowserPane({
         onActivate={focused || chrome.locked ? null : onFocus}
       >
         <DeviceStage device={framed} fit={fit} onResize={device.resize} onScaleChange={setScale}>
-          {(area) => (
+          {(area, overlayHost) => (
             <BrowserView
               targetId={browserSession.targetId}
               initialUrl={browserSession.lastUrl}
@@ -387,10 +392,13 @@ export function BrowserPane({
               navigationError={browserSession.navigationError}
               onRestartTarget={page.restart}
               onRetryNavigation={(failedUrl) => void page.navigate(failedUrl)}
+              onPopupOpened={page.openPopup}
               onStateChange={setLiveState}
               onInteract={onFocus}
+              paneFocused={focused}
               inputRef={pageInputRef}
               pageSize={area}
+              overlayHost={overlayHost}
             />
           )}
         </DeviceStage>
@@ -430,7 +438,7 @@ function useBrowserShortcuts(input: {
   useShortcut('browser-forward', { enabled: outsideText, run: input.forward });
 }
 
-/** Whether the user is already working inside the pane: docked DevTools, the address bar or a size field. */
+/** Whether the user is already working inside the pane: docked DevTools, the address bar, a size field, or an open prompt. */
 const holdsOwnFocus = (pane: HTMLElement | null) => {
   const active = document.activeElement;
   return (
@@ -438,7 +446,8 @@ const holdsOwnFocus = (pane: HTMLElement | null) => {
     active !== null &&
     active !== pane &&
     pane.contains(active) &&
-    !(active instanceof HTMLButtonElement)
+    (active.closest('[data-browser-overlay-layer]') !== null ||
+      !(active instanceof HTMLButtonElement))
   );
 };
 

@@ -33,10 +33,11 @@ export function DeviceStage({
   /** Settles once the page has the new size, or refused it. */
   readonly onResize: (size: Size) => Promise<void>;
   readonly onScaleChange: (scale: number) => void;
-  /** Given the size of the pane's page area, which is what a pane-sized page takes. */
-  readonly children: (area: Size | null) => ReactNode;
+  /** Given the size of the pane's page area and the overlay host covering it outside the device frame. */
+  readonly children: (area: Size | null, overlayHost: HTMLDivElement | null) => ReactNode;
 }) {
   const areaRef = useRef<HTMLDivElement>(null);
+  const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const [area, setArea] = useState<Size | null>(null);
   const [draft, setDraft] = useState<Size | null>(null);
   const drag = useRef<{
@@ -154,7 +155,7 @@ export function DeviceStage({
               className={device ? 'relative size-full overflow-hidden' : 'size-full'}
               style={device ? { borderRadius: screenRadius } : undefined}
             >
-              {children(area)}
+              {children(area, overlayHost)}
             </div>
             {draft ? (
               // Covers the page so it cannot take the pointer, and says what release will apply.
@@ -193,6 +194,12 @@ export function DeviceStage({
           </div>
         </div>
       </div>
+      {/* Covers the pane's page area outside the device frame and its scrolling so prompts stay readable and unclipped. */}
+      <div
+        ref={setOverlayHost}
+        data-browser-overlay-layer
+        className="pointer-events-none absolute inset-0 z-40 overflow-hidden"
+      />
     </div>
   );
 }

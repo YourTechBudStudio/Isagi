@@ -24,6 +24,12 @@ export class BrowserRejected extends Data.TaggedError('BrowserRejected')<{
   readonly diagnostic?: string | null | undefined;
 }> {}
 
+export class BrowserUploadTooLarge extends Data.TaggedError('BrowserUploadTooLarge')<{
+  readonly maxBytes: number;
+  readonly maxFiles: number;
+  readonly message: string;
+}> {}
+
 export class BrowserUnavailable extends Data.TaggedError('BrowserUnavailable')<{
   readonly diagnostic: string | null;
 }> {}
@@ -32,6 +38,7 @@ export class BrowserLaunchFailed extends Data.TaggedError('BrowserLaunchFailed')
   readonly reason: BrowserLaunchFailureReason;
   readonly diagnostic: string | null;
   readonly status?: 409 | 503 | undefined;
+  readonly targetDestroyed?: boolean | undefined;
 }> {}
 
 export class BrowserHostSetupRequired extends Data.TaggedError('BrowserHostSetupRequired')<{

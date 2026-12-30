@@ -1,8 +1,14 @@
 import { Effect } from 'effect';
 
-import type { OpenBrowserInput, OpenBrowserOutput } from '@isagi/shared/contracts';
+import type { BrowserTargetId, OpenBrowserInput, OpenBrowserOutput } from '@isagi/shared/contracts';
 
-import { durableTargetId, type BrowserRejected, type BrowserService } from '../../browser/index.js';
+import {
+  durableTargetId,
+  type BrowserRejected,
+  type BrowserService,
+  type BrowserSessionRow,
+} from '../../browser/index.js';
+import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import type { InternalEvents } from '../../platform/events/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import { SurfaceError } from './errors.js';
@@ -169,4 +175,100 @@ export const openBrowser = Effect.fnUntraced(function* (
       } satisfies OpenBrowserOutput;
     }
   }
+});
+
+export interface OpenBrowserPopupInput {
+  readonly worktreeId: number;
+  readonly ephemeralTargetId: BrowserTargetId;
+  readonly url: string | null;
+  readonly title: string | null;
+}
+
+/**
+ * Turns a ready pending popup into a durable single-pane surface (always titled `'Browser'`),
+ * rebinding the live ephemeral target in place. If the worktree is gone or the popup already
+ * closed/expired before rebind, cleans up so zero targets, rows, or surfaces leak.
+ */
+export const openBrowserPopup = Effect.fnUntraced(function* (
+  deps: OpenBrowserDependencies & {
+    readonly deleteSurface: (surfaceId: number) => Effect.Effect<unknown, unknown>;
+  },
+  input: OpenBrowserPopupInput,
+): Effect.fn.Return<OpenBrowserOutput | null, DatabaseError | SurfaceError> {
+  const { repository, browsers, eventBus, deleteSurface } = deps;
+  const { worktreeId, ephemeralTargetId, url, title } = input;
+
+  const exists = yield* repository.worktreeExists(worktreeId);
+  if (!exists) {
+    yield* browsers.closeEphemeral(ephemeralTargetId).pipe(Effect.ignore);
+    return null;
+  }
+
+  let createdRow: BrowserSessionRow | null = null;
+  const created = yield* repository
+    .createSinglePaneSurface({
+      worktreeId,
+      titleBase: 'Browser',
+      initialSession: {
+        kind: 'browser_session',
+        create: (db) => {
+          const row = browsers.insertInTransaction(db, {
+            worktreeId,
+            lastUrl: url,
+            title,
+          });
+          createdRow = row;
+          return row.id;
+        },
+      },
+    })
+    .pipe(
+      Effect.catchTag('SurfaceError', (err) => {
+        if (err.code === 'worktree_not_found') {
+          return browsers.closeEphemeral(ephemeralTargetId).pipe(Effect.ignore, Effect.as(null));
+        }
+        return Effect.fail(err);
+      }),
+    );
+
+  if (!created || !createdRow) {
+    return null;
+  }
+  const row: BrowserSessionRow = createdRow;
+
+  const { rebound } = yield* browsers.rebindEphemeralToDurable(ephemeralTargetId, row);
+  if (!rebound) {
+    // Popup closed or expired before the surface committed: remove the just-created surface so
+    // no orphan surface or browser_sessions row remains.
+    yield* deleteSurface(created.surfaceId).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning('Failed to delete orphan popup surface after failed rebind').pipe(
+          Effect.annotateLogs({
+            surfaceId: created.surfaceId,
+            cause: describeOperationalCause(error),
+          }),
+        ),
+      ),
+    );
+    return null;
+  }
+
+  yield* eventBus.publish({
+    type: 'surface_changed',
+    payload: { worktreeId, surfaceId: created.surfaceId, change: 'created' },
+  });
+  yield* eventBus.publish({ type: 'browser_session_changed', browserSessionId: row.id });
+  yield* browsers.announcePopupOpened(row.id, {
+    worktreeId,
+    surfaceId: created.surfaceId,
+    paneId: created.paneId,
+  });
+
+  return {
+    worktreeId,
+    surfaceId: created.surfaceId,
+    paneId: created.paneId,
+    browserSessionId: row.id,
+    targetId: durableTargetId(row.id),
+  } satisfies OpenBrowserOutput;
 });

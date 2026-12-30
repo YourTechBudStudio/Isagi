@@ -124,6 +124,8 @@ const runtimeApiMembers = {
   guiEvents: true,
   uploadGuiAttachment: true,
   guiAttachmentUrl: true,
+  uploadBrowserFiles: true,
+  resolveBrowserDownloadUrl: true,
 } satisfies Record<keyof RuntimeApiShape, true>;
 
 /**

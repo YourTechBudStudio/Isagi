@@ -23,6 +23,67 @@ export function isPersistableBrowserUrl(url: string | null | undefined): url is 
   }
 }
 
+export function isFileUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    return new URL(url).protocol === 'file:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks whether a popup target URL is allowed to be adopted as a new browser surface.
+ * Allows `http:`, `https:`, `blob:`, `about:blank` / empty (deliberate blank popup),
+ * and `file:` ONLY when the opener itself is a `file:` page.
+ * Rejects `javascript:`, `data:`, `mailto:`, `chrome:`, `devtools:`, and unknown schemes.
+ */
+export function isAllowedPopupUrl(
+  rawUrl: string | null | undefined,
+  openerUrl: string | null | undefined,
+): boolean {
+  if (!rawUrl || rawUrl.trim() === '' || rawUrl === 'about:blank') {
+    return true;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'blob:') {
+    return true;
+  }
+  if (parsed.protocol === 'file:') {
+    return isFileUrl(openerUrl);
+  }
+  return false;
+}
+
+/**
+ * Checks whether a URL from a sidebar popup may be loaded in place via `Page.navigate`.
+ * A web page can never use sidebar load-in-place to reach a `file:` address.
+ */
+export function isAllowedSidebarLoadInPlaceUrl(
+  rawUrl: string | null | undefined,
+  openerUrl: string | null | undefined,
+): boolean {
+  if (!rawUrl || rawUrl.trim() === '') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    return true;
+  }
+  if (parsed.protocol === 'file:') {
+    return isFileUrl(openerUrl);
+  }
+  return false;
+}
+
 export interface FileCheck {
   readonly isExistingRegularFile: (filePath: string) => boolean;
 }

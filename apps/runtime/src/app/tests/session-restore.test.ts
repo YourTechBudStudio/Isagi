@@ -416,6 +416,7 @@ function fakeSurfaceRepository(
     listTerminalSessionsForPanes: () => Effect.die('listTerminalSessionsForPanes is not used'),
     listEditorContextsForPanes: () => Effect.die('listEditorContextsForPanes is not used'),
     listBrowserSessionsForPanes: () => Effect.die('listBrowserSessionsForPanes is not used'),
+    findBrowserSessionPlacement: () => Effect.die('findBrowserSessionPlacement is not used'),
     findPaneForSession: () => Effect.die('findPaneForSession is not used'),
     findSurfaceDeleteTarget: () => Effect.die('findSurfaceDeleteTarget is not used'),
     renameSurface: () => Effect.die('renameSurface is not used'),

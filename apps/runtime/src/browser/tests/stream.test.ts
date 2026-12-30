@@ -29,7 +29,7 @@ import {
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
 import { ProjectRepository } from '../../projects/repository.js';
 import { registerBrowserRoutes } from '../api.js';
-import { BrowserHostSetupRequired, BrowserLaunchFailed } from '../errors.js';
+import { BrowserHostSetupRequired, BrowserLaunchFailed, BrowserRejected } from '../errors.js';
 import {
   makeFrameWindow,
   MAX_SOCKET_BUFFER_BYTES,
@@ -45,6 +45,7 @@ import {
   type BrowserTargetDriverShape,
   type LiveBrowserTarget,
 } from '../session/target.js';
+import { stubBrowserDownloadsStoreLayer } from '../testing.js';
 
 interface RecordedFakeTarget {
   readonly cdpTargetId: string;
@@ -108,6 +109,10 @@ function makeStreamingFakeDriver(
         targets.push(record);
         const live: LiveBrowserTarget = {
           cdpTargetId,
+          mainFrameId: cdpTargetId,
+          frameIds: new Set([cdpTargetId]),
+          isInitiallyLoaded: true,
+          syncNavigationSeq: () => {},
           get viewport() {
             return record.viewport;
           },
@@ -162,6 +167,16 @@ function makeStreamingFakeDriver(
             Effect.sync(() => {
               record.insertedTexts.push(text);
             }),
+          replyDialog: () => Effect.succeed(false),
+          replySelect: () => Effect.succeed(false),
+          uploadFiles: () =>
+            Effect.fail(
+              new BrowserRejected({
+                reason: 'file_chooser_not_open',
+                message: 'No file chooser open.',
+              }),
+            ),
+          cancelFileChooser: () => Effect.succeed(false),
           close: () =>
             Effect.sync(() => {
               record.closed = true;
@@ -169,10 +184,15 @@ function makeStreamingFakeDriver(
         };
         return live;
       }),
+    adoptTarget: () => Effect.die('adoptTarget not used'),
+    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
     onCrash: (listener) => {
       crashListeners.add(listener);
       return () => crashListeners.delete(listener);
     },
+    onPopupAttached: () => () => {},
+    onTargetDestroyed: () => () => {},
+    onDownloadEvent: () => () => {},
   };
 
   return {
@@ -191,7 +211,9 @@ function makeTestLayer(dataRoot: string, driver: BrowserTargetDriverShape) {
   const projects = ProjectRepository.layer.pipe(Layer.provide(database));
   const repo = BrowserRepository.layer.pipe(Layer.provide(database));
   const fakeDriver = Layer.succeed(BrowserTargetDriver, driver);
-  const service = BrowserService.layerNoDeps.pipe(Layer.provide([repo, fakeDriver, events]));
+  const service = BrowserService.layerNoDeps.pipe(
+    Layer.provide([repo, fakeDriver, stubBrowserDownloadsStoreLayer, events]),
+  );
   return Layer.mergeAll(database, events, projects, repo, service);
 }
 

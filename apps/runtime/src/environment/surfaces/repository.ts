@@ -191,6 +191,8 @@ const make = Effect.gen(function* () {
     listEditorContextsForPanes: (paneIds) =>
       listEditorContextsForPanes(database, ptyColumns, paneIds),
     listBrowserSessionsForPanes: (paneIds) => listBrowserSessionsForPanes(database, paneIds),
+    findBrowserSessionPlacement: (browserSessionId) =>
+      findBrowserSessionPlacement(database, browserSessionId),
     listPaneSessionBindings: listPaneSessionBindings(database),
     listSessionsBoundTo: (panes) =>
       listSessionsBoundTo(observations.view, database, ptyColumns, panes),
@@ -588,6 +590,14 @@ interface SurfaceRepositoryShape {
   readonly listBrowserSessionsForPanes: (
     paneIds: readonly number[],
   ) => Effect.Effect<BrowserSessionRow[], DatabaseError>;
+  readonly findBrowserSessionPlacement: (browserSessionId: number) => Effect.Effect<
+    {
+      readonly surfaceId: number;
+      readonly paneId: number;
+      readonly paneCount: number;
+    } | null,
+    DatabaseError
+  >;
   readonly listPaneSessionBindings: Effect.Effect<PaneSessionBinding[], DatabaseError>;
   /**
    * The sessions named by pane bindings, by session id. For cleanup after a
@@ -972,6 +982,35 @@ function listEditorContextsForPanes(
       // readers above map inside `use` because their rows carry no invariants.
       Effect.map((rows) => rows.map((row) => editorContextRow(row.context, row.process))),
     );
+}
+
+function findBrowserSessionPlacement(
+  database: RuntimeDatabase['Service'],
+  browserSessionId: number,
+) {
+  return database.use('find_browser_session_placement', (db) => {
+    const pane = db
+      .select({ id: surfacePanes.id, surfaceId: surfacePanes.surfaceId })
+      .from(surfacePanes)
+      .where(
+        and(
+          eq(surfacePanes.sessionKind, 'browser_session'),
+          eq(surfacePanes.sessionId, browserSessionId),
+        ),
+      )
+      .get();
+    if (!pane) return null;
+    const siblingPanes = db
+      .select({ id: surfacePanes.id })
+      .from(surfacePanes)
+      .where(eq(surfacePanes.surfaceId, pane.surfaceId))
+      .all();
+    return {
+      surfaceId: pane.surfaceId,
+      paneId: pane.id,
+      paneCount: siblingPanes.length,
+    };
+  });
 }
 
 function listBrowserSessionsForPanes(

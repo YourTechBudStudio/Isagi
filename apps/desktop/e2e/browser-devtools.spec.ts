@@ -3,7 +3,7 @@
 //
 // Playwright types into the renderer, never into the native menu, so a menu shortcut is checked in two halves: the item
 // that owns the accelerator, and what activating that item does.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -240,4 +240,89 @@ test('macOS keeps the Hide, Minimize and Quit shortcuts', async () => {
   const exited = new Promise<void>((resolve) => app.process().once('exit', () => resolve()));
   await send('terminate:').catch(() => undefined);
   await exited;
+});
+
+test('clicking Save on a completed download writes the file while Isagi stays on the app', async () => {
+  const payload = 'desktop-download-payload-ok';
+  let downloadRequests = 0;
+  site = createServer((request, response) => {
+    if (request.url === '/report.txt') {
+      downloadRequests += 1;
+      response.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="desktop-report.txt"',
+      });
+      response.end(payload);
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(
+      '<!doctype html><title>Downloads</title><a id="dl" href="/report.txt" style="position:fixed;left:20px;top:20px;width:160px;height:40px;display:block">Download</a>',
+    );
+  });
+  await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+
+  folder = mkdtempSync(join(tmpdir(), 'isagi-desktop-e2e-download-'));
+  const savedFilePath = join(folder, 'desktop-report.txt');
+  desktop = await launchDesktop({ config: ONBOARDED_CONFIG, chromium: true });
+  const { app, window: page } = desktop;
+  await expect.poll(() => windowUrl(app)).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//u);
+  const initialWindowUrl = await windowUrl(app);
+
+  await callRuntime(page, '/projects', { path: folder });
+  const workspace = await callRuntime<{ projects: { worktrees: { id: number }[] }[] }>(
+    page,
+    '/workspace',
+  );
+  await expect
+    .poll(
+      async () =>
+        (await callRuntime<{ tools: { chromium: { status: string } } }>(page, '/control-plane'))
+          .tools.chromium.status,
+      { timeout: 240_000 },
+    )
+    .toBe('ready');
+
+  await callRuntime(page, '/browser/open', {
+    worktreeId: workspace.projects[0]!.worktrees[0]!.id,
+    placement: { kind: 'new_surface' },
+    initialUrl: url,
+  });
+  await page.reload();
+  await page.getByRole('button', { name: /^Browser/u }).click();
+  const pane = page.locator('[data-pane-kind="browser_session"]');
+  await expect(pane).toBeVisible();
+  await expect(pane.getByRole('button', { name: 'DevTools', exact: true }).first()).toBeEnabled();
+
+  // Direct Electron's download handler to write into our temp directory instead of opening a native Save dialog.
+  await app.evaluate(({ session }, destPath) => {
+    session.defaultSession.once('will-download', (_event, item) => {
+      item.setSavePath(destPath);
+    });
+  }, savedFilePath);
+
+  // Wait until the first frame has painted before clicking inside the streamed page.
+  await expect(pane.locator('[data-browser-loading]')).toBeHidden({ timeout: 15_000 });
+  const canvas = pane.locator('[data-browser-canvas]');
+  await canvas.click({ position: { x: 60, y: 36 } });
+  await expect.poll(() => downloadRequests, { timeout: 10_000 }).toBe(1);
+
+  const saveLink = pane.locator('[data-browser-download-save]').first();
+  await expect(saveLink).toBeVisible({ timeout: 15_000 });
+  await saveLink.click();
+
+  await expect
+    .poll(() => {
+      try {
+        return readFileSync(savedFilePath, 'utf8');
+      } catch {
+        return null;
+      }
+    })
+    .toBe(payload);
+
+  // Isagi's main window must stay on the app URL without navigating away.
+  expect(await windowUrl(app)).toBe(initialWindowUrl);
+  await expect(pane).toBeVisible();
 });

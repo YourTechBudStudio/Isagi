@@ -1,10 +1,11 @@
-import { RefreshCw, TriangleAlert, X } from 'lucide-react';
+import { Download, FileUp, RefreshCw, TriangleAlert, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
   useRef,
   useState,
   useSyncExternalStore,
+  type ChangeEvent,
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -13,6 +14,7 @@ import {
   type RefObject,
   type WheelEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 
 import type {
   BrowserFailureReason,
@@ -32,17 +34,24 @@ import {
   createBrowserStreamClient,
   type BrowserStreamClient,
   type BrowserStreamConnectionStatus,
+  type BrowserStreamDialogMessage,
+  type BrowserStreamDownloadMessage,
   type BrowserStreamErrorMessage,
+  type BrowserStreamFileChooserMessage,
+  type BrowserStreamPopupOpenedMessage,
+  type BrowserStreamSelectMenuMessage,
   type BrowserStreamStateMessage,
 } from '../../lib/browser/stream-client.js';
 import { hasDesktopHost } from '../../lib/desktop-bridge.js';
 import { RuntimeApi } from '../../lib/runtime/client.js';
 import { useAppRun } from '../../lib/state/registry.js';
+import { DialogOverlay } from './DialogOverlay.js';
 import {
   cdpModifiers,
   classifyBrowserTextareaKey,
   resolveBrowserKeyDispatch,
 } from './input-keys.js';
+import { SelectMenuOverlay, type SelectMenuAnchorRect } from './SelectMenuOverlay.js';
 
 const INPUT_SENTINEL = '\u200b';
 const RENDER_SCALE = 2;
@@ -62,6 +71,7 @@ export interface BrowserViewProps {
   readonly onRestartTarget?: () => Promise<void> | void;
   readonly onRetryNavigation?: ((url: string) => void) | undefined;
   readonly onTargetGone?: () => void;
+  readonly onPopupOpened?: ((placement: BrowserStreamPopupOpenedMessage) => void) | undefined;
   readonly paused?: boolean;
   readonly statusOverride?: BrowserRuntimeStatus;
   readonly failure?: BrowserViewFailure | null;
@@ -72,6 +82,13 @@ export interface BrowserViewProps {
   readonly onInteract?: () => void;
   readonly inputRef?: RefObject<HTMLTextAreaElement | null>;
   readonly className?: string;
+  /**
+   * Optional overlay host covering the pane's page area outside any device frame and its
+   * scrolling. When omitted (e.g. chat sidebar), prompts render inside `<BrowserView>` itself.
+   */
+  readonly overlayHost?: HTMLDivElement | null;
+  /** Whether the hosting browser pane currently holds keyboard focus; prompts only auto-focus when true. */
+  readonly paneFocused?: boolean;
   /**
    * The size a pane-sized page should take, when that is not this view's own box: a device is drawn smaller than the
    * pane around it. `null` while it is still being measured; omitted, the view's box is the page's size.
@@ -119,6 +136,7 @@ export function BrowserView({
   onRestartTarget,
   onRetryNavigation,
   onTargetGone,
+  onPopupOpened,
   paused = false,
   statusOverride,
   failure = null,
@@ -127,8 +145,10 @@ export function BrowserView({
   interactive = true,
   onStateChange,
   onInteract,
+  paneFocused,
   inputRef: externalInputRef,
   className = '',
+  overlayHost = null,
   pageSize,
   resolveStreamUrl,
   webSocketFactory,
@@ -150,6 +170,19 @@ export function BrowserView({
   const [streamState, setStreamState] = useState<BrowserStreamStateMessage | null>(null);
   const [streamError, setStreamError] = useState<BrowserStreamErrorMessage | null>(null);
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
+  const [selectMenu, setSelectMenu] = useState<BrowserStreamSelectMenuMessage | null>(null);
+  const [dialog, setDialog] = useState<BrowserStreamDialogMessage | null>(null);
+  const [fileChooser, setFileChooser] = useState<BrowserStreamFileChooserMessage | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [downloads, setDownloads] = useState<
+    readonly (BrowserStreamDownloadMessage & { readonly url?: string })[]
+  >([]);
+  const [dismissedDownloads, setDismissedDownloads] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isIntersecting, setIsIntersecting] = useState(true);
   const [hasPaintedFrame, setHasPaintedFrame] = useState(false);
   const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(
@@ -170,6 +203,8 @@ export function BrowserView({
   onStateChangeRef.current = onStateChange;
   const onTargetGoneRef = useRef(onTargetGone);
   onTargetGoneRef.current = onTargetGone;
+  const onPopupOpenedRef = useRef(onPopupOpened);
+  onPopupOpenedRef.current = onPopupOpened;
 
   const pageSizeRef = useRef(pageSize);
   pageSizeRef.current = pageSize;
@@ -297,11 +332,19 @@ export function BrowserView({
     if (!targetId) {
       setStreamState(null);
       setStreamError(null);
+      setSelectMenu(null);
+      setDialog(null);
+      setFileChooser(null);
+      setUploadError(null);
       setHasPaintedFrame(false);
       return;
     }
 
     setStreamError(null);
+    setSelectMenu(null);
+    setDialog(null);
+    setFileChooser(null);
+    setUploadError(null);
     setConnectionStatus('connecting');
     setHasPaintedFrame(false);
 
@@ -355,10 +398,76 @@ export function BrowserView({
         onStateChangeRef.current?.(nextState);
       },
       onClipboard: handleClipboardPush,
+      onSelectMenu: (menu) => {
+        setSelectMenu(menu);
+      },
+      onSelectMenuClosed: (selectId) => {
+        setSelectMenu((prev) => (prev?.selectId === selectId ? null : prev));
+      },
+      onDialog: (nextDialog) => {
+        setDialog(nextDialog);
+      },
+      onDialogClosed: (dialogId) => {
+        setDialog((prev) => (prev?.dialogId === dialogId ? null : prev));
+      },
+      onFileChooser: (chooser) => {
+        setUploadError(null);
+        setUploadNotice(null);
+        setUploading(false);
+        setFileChooser(chooser);
+      },
+      onFileChooserClosed: (chooserId) => {
+        setFileChooser((prev) => (prev?.chooserId === chooserId ? null : prev));
+        setUploading(false);
+      },
+      onDownload: (nextDownload) => {
+        if (nextDownload.state === 'expired') {
+          setDownloads((prev) =>
+            prev.filter((item) => item.downloadId !== nextDownload.downloadId),
+          );
+          return;
+        }
+        setDownloads((prev) => {
+          const existing = prev.find((item) => item.downloadId === nextDownload.downloadId);
+          if (existing) {
+            return prev.map((item) =>
+              item.downloadId === nextDownload.downloadId
+                ? { ...nextDownload, ...(existing.url ? { url: existing.url } : {}) }
+                : item,
+            );
+          }
+          return [...prev, nextDownload];
+        });
+        if (nextDownload.state === 'completed') {
+          void runApp(
+            RuntimeApi.use((api) => api.resolveBrowserDownloadUrl(nextDownload.downloadId)),
+          ).then(
+            (url) => {
+              setDownloads((prev) =>
+                prev.map((item) =>
+                  item.downloadId === nextDownload.downloadId ? { ...item, url } : item,
+                ),
+              );
+            },
+            () => {
+              // ignore url resolution failure
+            },
+          );
+        }
+      },
+      onPopupOpened: (placement) => {
+        onPopupOpenedRef.current?.(placement);
+      },
       onError: (err) => {
         setStreamError(err);
+        setSelectMenu(null);
+        setDialog(null);
+        setFileChooser(null);
       },
       onTargetGone: () => {
+        setSelectMenu(null);
+        setDialog(null);
+        setFileChooser(null);
         onTargetGoneRef.current?.();
       },
       onStatusChange: (nextStatus) => {
@@ -802,6 +911,305 @@ export function BrowserView({
     } as const;
   })();
 
+  const holdsFocusInside = useCallback(() => {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!active) return false;
+    if (containerRef.current?.contains(active)) return true;
+    if (overlayHost?.contains(active)) return true;
+    return false;
+  }, [overlayHost]);
+
+  const canTakePromptFocus = useCallback(
+    () => paneFocused === true || holdsFocusInside(),
+    [paneFocused, holdsFocusInside],
+  );
+
+  const handleSelectOption = (index: number) => {
+    if (!selectMenu) return;
+    const id = selectMenu.selectId;
+    setSelectMenu(null);
+    clientRef.current?.send({ type: 'selectReply', selectId: id, index });
+    if (canTakePromptFocus()) focusInput();
+  };
+
+  const handleDismissSelect = () => {
+    if (!selectMenu) return;
+    const id = selectMenu.selectId;
+    setSelectMenu(null);
+    clientRef.current?.send({ type: 'selectReply', selectId: id, index: null });
+    if (canTakePromptFocus()) focusInput();
+  };
+
+  const handleDialogReply = (accept: boolean, promptText: string | null) => {
+    if (!dialog) return;
+    const id = dialog.dialogId;
+    setDialog(null);
+    clientRef.current?.send({ type: 'dialogReply', dialogId: id, accept, promptText });
+    if (canTakePromptFocus()) focusInput();
+  };
+
+  const handleCancelFileChooser = () => {
+    if (!fileChooser) return;
+    const id = fileChooser.chooserId;
+    setFileChooser(null);
+    setUploadError(null);
+    setUploading(false);
+    clientRef.current?.send({ type: 'fileChooserCancel', chooserId: id });
+    if (canTakePromptFocus()) focusInput();
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = '';
+    if (!fileChooser || !targetId || selected.length === 0) return;
+    const chooserId = fileChooser.chooserId;
+    setUploading(true);
+    setUploadError(null);
+    void runApp(
+      RuntimeApi.use((api) => api.uploadBrowserFiles(targetId, chooserId, selected)),
+    ).then(
+      (result) => {
+        setUploading(false);
+        if (result.ok) {
+          setFileChooser((prev) => (prev?.chooserId === chooserId ? null : prev));
+          if (canTakePromptFocus()) focusInput();
+          return;
+        }
+        if (result.code === 'browser_upload_too_large') {
+          setUploadError(browserCopy.fileChooser.tooLarge);
+        } else if (result.reason === 'file_chooser_not_open') {
+          setFileChooser((prev) => (prev?.chooserId === chooserId ? null : prev));
+          setUploadError(null);
+          setUploadNotice(browserCopy.fileChooser.chooserClosed);
+        } else if (result.reason === 'target_not_found') {
+          setFileChooser((prev) => (prev?.chooserId === chooserId ? null : prev));
+          setUploadError(null);
+          setUploadNotice(browserCopy.fileChooser.pageGone);
+        } else {
+          setUploadError(browserCopy.fileChooser.failed);
+        }
+      },
+      () => {
+        setUploading(false);
+        setUploadError(browserCopy.fileChooser.failed);
+      },
+    );
+  };
+
+  const handleDismissDownload = (downloadId: string) => {
+    setDismissedDownloads((prev) => {
+      const next = new Set(prev);
+      next.add(downloadId);
+      return next;
+    });
+  };
+
+  const visibleDownloads = downloads.filter((item) => !dismissedDownloads.has(item.downloadId));
+
+  // Map the <select> control's page coordinates through the drawn canvas rectangle relative to
+  // the overlay host so the menu stays anchored under device zoom and letterboxing.
+  const selectAnchor: SelectMenuAnchorRect | null = (() => {
+    if (!selectMenu) return null;
+    const canvas = canvasRef.current;
+    const host = overlayHost ?? containerRef.current;
+    if (!canvas || !host) return null;
+    const canvasRect = canvas.getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    if (
+      canvasRect.width <= 0 ||
+      canvasRect.height <= 0 ||
+      hostRect.width <= 0 ||
+      hostRect.height <= 0
+    ) {
+      return {
+        left: selectMenu.x,
+        top: selectMenu.y,
+        width: selectMenu.width,
+        height: selectMenu.height,
+        hostWidth: hostRect.width > 0 ? hostRect.width : 400,
+        hostHeight: hostRect.height > 0 ? hostRect.height : 300,
+      };
+    }
+    const vp = viewportRef.current;
+    const scaleX = vp && vp.width > 0 ? canvasRect.width / vp.width : 1;
+    const scaleY = vp && vp.height > 0 ? canvasRect.height / vp.height : 1;
+    return {
+      left: canvasRect.left - hostRect.left + selectMenu.x * scaleX,
+      top: canvasRect.top - hostRect.top + selectMenu.y * scaleY,
+      width: selectMenu.width * scaleX,
+      height: selectMenu.height * scaleY,
+      hostWidth: hostRect.width,
+      hostHeight: hostRect.height,
+    };
+  })();
+
+  const shouldAutoFocusPrompt = paneFocused === true || holdsFocusInside();
+  const hasBottomBars =
+    fileChooser !== null || uploadNotice !== null || visibleDownloads.length > 0;
+  const promptOverlays = (
+    <>
+      {selectMenu && selectAnchor ? (
+        <SelectMenuOverlay
+          menu={selectMenu}
+          anchor={selectAnchor}
+          autoFocus={shouldAutoFocusPrompt}
+          onSelect={handleSelectOption}
+          onDismiss={handleDismissSelect}
+        />
+      ) : null}
+
+      {dialog ? (
+        <DialogOverlay
+          dialog={dialog}
+          autoFocus={shouldAutoFocusPrompt}
+          onReply={handleDialogReply}
+        />
+      ) : null}
+
+      {hasBottomBars ? (
+        <div
+          data-browser-prompt-tray
+          className="pointer-events-none absolute inset-x-2 bottom-2 z-25 flex flex-col items-center gap-1.5"
+        >
+          {fileChooser ? (
+            <div
+              role="region"
+              aria-label={
+                fileChooser.multiple
+                  ? browserCopy.fileChooser.multiplePrompt
+                  : browserCopy.fileChooser.singlePrompt
+              }
+              data-browser-file-chooser={fileChooser.chooserId}
+              className="pointer-events-auto flex w-full max-w-md flex-col gap-1.5 rounded-lg border border-line/40 bg-elevated/95 px-3 py-2 shadow-lift backdrop-blur-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2 text-[12.5px] text-fg">
+                  <FileUp size={14} aria-hidden className="shrink-0 text-blue" />
+                  <span className="truncate">
+                    {fileChooser.multiple
+                      ? browserCopy.fileChooser.multiplePrompt
+                      : browserCopy.fileChooser.singlePrompt}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple={fileChooser.multiple}
+                    accept={
+                      fileChooser.accept.length > 0 ? fileChooser.accept.join(',') : undefined
+                    }
+                    onChange={handleFileInputChange}
+                    data-browser-file-input
+                    className="sr-only"
+                  />
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                    data-browser-file-choose
+                  >
+                    {uploading
+                      ? browserCopy.fileChooser.uploading
+                      : fileChooser.multiple
+                        ? browserCopy.fileChooser.chooseMultiple
+                        : browserCopy.fileChooser.chooseSingle}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={uploading}
+                    onClick={handleCancelFileChooser}
+                    data-browser-file-cancel
+                  >
+                    {browserCopy.fileChooser.cancel}
+                  </Button>
+                </div>
+              </div>
+              {uploadError ? (
+                <p role="alert" data-browser-file-error className="text-[12px] text-error">
+                  {uploadError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {uploadNotice !== null ? (
+            <div
+              role="alert"
+              data-browser-upload-notice
+              className="pointer-events-auto flex w-full max-w-md items-center gap-2 rounded-lg border border-error/35 bg-elevated/95 px-3 py-2 text-[12.5px] text-fg shadow-lift backdrop-blur-sm"
+            >
+              <TriangleAlert size={14} aria-hidden className="shrink-0 text-error" />
+              <span className="min-w-0 flex-1">{uploadNotice}</span>
+              <button
+                type="button"
+                aria-label={browserCopy.actions.dismiss}
+                onClick={() => setUploadNotice(null)}
+                className="grid size-6 shrink-0 place-items-center rounded text-fg-muted transition-colors duration-fast ease-expo hover:bg-tint/10 hover:text-fg"
+              >
+                <X size={13} aria-hidden />
+              </button>
+            </div>
+          ) : null}
+
+          {visibleDownloads.length > 0 ? (
+            <div
+              data-browser-downloads
+              className="pointer-events-auto flex w-full max-w-md flex-col gap-1"
+            >
+              {visibleDownloads.map((item) => (
+                <div
+                  key={item.downloadId}
+                  role="status"
+                  data-browser-download={item.downloadId}
+                  data-browser-download-state={item.state}
+                  className="flex items-center gap-2 rounded-lg border border-line/40 bg-elevated/95 px-3 py-1.5 text-[12.5px] text-fg shadow-lift backdrop-blur-sm"
+                >
+                  <Download size={14} aria-hidden className="shrink-0 text-blue" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium text-fg">{item.fileName}</p>
+                    <p className="font-mono text-[11px] text-fg-muted">
+                      {item.state === 'started'
+                        ? item.totalBytes > 0
+                          ? `${Math.min(100, Math.round((item.receivedBytes / item.totalBytes) * 100))}%`
+                          : browserCopy.download.started
+                        : item.state === 'completed'
+                          ? browserCopy.download.completed
+                          : browserCopy.download.canceled}
+                    </p>
+                  </div>
+                  {item.state === 'completed' && item.url ? (
+                    <a
+                      href={item.url}
+                      download={item.fileName}
+                      data-browser-download-save={item.downloadId}
+                      className="inline-flex shrink-0 items-center rounded-md border border-blue/32 bg-blue/15 px-3 py-1.5 text-[12.5px] font-medium text-fg transition duration-micro ease-expo hover:bg-blue/22 focus-visible:outline-2 focus-visible:outline-blue"
+                    >
+                      {browserCopy.download.save}
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={browserCopy.download.dismiss}
+                    data-browser-download-dismiss={item.downloadId}
+                    onClick={() => handleDismissDownload(item.downloadId)}
+                    className="grid size-6 shrink-0 place-items-center rounded text-fg-muted transition-colors duration-fast ease-expo hover:bg-tint/10 hover:text-fg"
+                  >
+                    <X size={13} aria-hidden />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+
   const failureCopy = showFailure
     ? browserFailureCopy(
         effectiveFailure?.code ?? (effectiveStatus === 'crashed' ? 'chromium_crashed' : null),
@@ -1009,6 +1417,8 @@ export function BrowserView({
           </div>
         </div>
       )}
+
+      {overlayHost ? createPortal(promptOverlays, overlayHost) : promptOverlays}
     </div>
   );
 }

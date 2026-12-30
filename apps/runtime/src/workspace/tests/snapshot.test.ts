@@ -75,6 +75,9 @@ const testSurfaceService = {
   moveSurfaceOrder: () => Effect.die('surface reorder is not used by workspace tests'),
   openEditor: () => Effect.die('openEditor is not used by workspace tests'),
   openBrowser: () => Effect.die('openBrowser is not used by workspace tests'),
+  openBrowserPopup: () => Effect.die('openBrowserPopup is not used by workspace tests'),
+  closeBrowserPopupSession: () =>
+    Effect.die('closeBrowserPopupSession is not used by workspace tests'),
 } satisfies SurfaceService['Service'];
 
 const testCommandService = {

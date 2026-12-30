@@ -9,6 +9,13 @@ import type {
   BrowserViewportState,
 } from '@isagi/shared/contracts';
 
+import type {
+  OpenDialogState,
+  OpenFileChooserState,
+  OpenSelectMenuState,
+  TrackedDownloadState,
+} from './session/bridges.js';
+
 export const DEFAULT_BROWSER_VIEWPORT: BrowserViewportState = Object.freeze({
   width: 1280,
   height: 800,
@@ -33,12 +40,36 @@ export function durableTargetId(browserSessionId: number): BrowserTargetId {
   return `durable:${browserSessionId}`;
 }
 
+export function ephemeralTargetId(id: string): BrowserTargetId {
+  return `ephemeral:${id}`;
+}
+
 export function parseDurableTargetId(targetId: string): number | null {
   const match = /^durable:([1-9][0-9]*)$/u.exec(targetId);
   if (!match) return null;
   const parsed = Number(match[1]);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
+
+export function parseEphemeralTargetId(targetId: string): string | null {
+  const match = /^ephemeral:([0-9a-f-]{8,64})$/iu.exec(targetId);
+  return match?.[1] ?? null;
+}
+
+export type EphemeralOrigin = 'sidebar_preview' | 'pending_popup';
+
+export type PopupEvent =
+  | {
+      readonly kind: 'popup_ready';
+      readonly ephemeralTargetId: BrowserTargetId;
+      readonly worktreeId: number;
+      readonly url: string | null;
+      readonly title: string | null;
+    }
+  | {
+      readonly kind: 'popup_closed';
+      readonly browserSessionId: number;
+    };
 
 /**
  * Redacts a URL for structured logs per program design §5.3:
@@ -82,6 +113,20 @@ export interface BrowserViewerHandle {
     | ((frame: { readonly data: Uint8Array; readonly ack: Effect.Effect<void> }) => void)
     | undefined;
   readonly onClipboard?: ((text: string) => void) | undefined;
+  readonly onSelectMenu?: ((menu: OpenSelectMenuState) => void) | undefined;
+  readonly onSelectMenuClosed?: ((selectId: string) => void) | undefined;
+  readonly onDialog?: ((dialog: OpenDialogState) => void) | undefined;
+  readonly onDialogClosed?: ((dialogId: string) => void) | undefined;
+  readonly onFileChooser?: ((chooser: OpenFileChooserState) => void) | undefined;
+  readonly onFileChooserClosed?: ((chooserId: string) => void) | undefined;
+  readonly onDownload?: ((download: TrackedDownloadState) => void) | undefined;
+  readonly onPopupOpened?:
+    | ((placement: {
+        readonly worktreeId: number;
+        readonly surfaceId: number;
+        readonly paneId: number;
+      }) => void)
+    | undefined;
   readonly onState?: ((state: BrowserLiveState) => void) | undefined;
   readonly onClose?: ((code: number, reason: string) => void) | undefined;
   readonly onError?:

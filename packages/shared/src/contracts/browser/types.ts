@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-import { nonEmptyString, positiveInteger } from '../scalars.js';
+import { nonEmptyString, nonNegativeInteger, positiveInteger } from '../scalars.js';
 
 /**
  * Opaque target id: `durable:<browserSessionId>` for durable panes, `ephemeral:<uuid>` for
@@ -146,6 +146,41 @@ export const setBrowserDevicePresetInputSchema = Schema.Struct({
   height: Schema.NullOr(positiveInteger),
 });
 
+/** Upload limits enforced by the runtime before forwarding to Playwright `setFiles`. */
+export const BROWSER_UPLOAD_MAX_BYTES = 48 * 1024 * 1024;
+export const BROWSER_UPLOAD_MAX_FILES = 20;
+
+export const browserDialogTypeSchema = Schema.Literals([
+  'alert',
+  'confirm',
+  'prompt',
+  'beforeunload',
+]);
+
+export const browserSelectOptionSchema = Schema.Struct({
+  label: Schema.String,
+  disabled: Schema.Boolean,
+});
+
+export const browserDownloadStateSchema = Schema.Literals([
+  'started',
+  'completed',
+  'canceled',
+  'expired',
+]);
+
+export const browserUploadQuerySchema = Schema.Struct({
+  chooserId: nonEmptyString,
+});
+
+export const browserUploadOutputSchema = Schema.Struct({
+  acceptedCount: nonNegativeInteger,
+});
+
+export const browserDownloadRouteParamsSchema = Schema.Struct({
+  downloadId: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{8,64}$/iu)),
+});
+
 export const BROWSER_STREAM_CLOSE_CODES = {
   /** Target no longer exists (deleted or closed). Clients stop reconnecting. */
   TARGET_CLOSED: 4404,
@@ -179,6 +214,55 @@ export const browserStreamServerControlMessageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal('clipboard'),
     text: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal('selectMenu'),
+    selectId: nonEmptyString,
+    x: Schema.Number,
+    y: Schema.Number,
+    width: Schema.Number,
+    height: Schema.Number,
+    selectedIndex: Schema.Int,
+    options: Schema.Array(browserSelectOptionSchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal('selectMenuClosed'),
+    selectId: nonEmptyString,
+  }),
+  Schema.Struct({
+    type: Schema.Literal('dialog'),
+    dialogId: nonEmptyString,
+    dialogType: browserDialogTypeSchema,
+    message: Schema.String,
+    defaultPrompt: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal('dialogClosed'),
+    dialogId: nonEmptyString,
+  }),
+  Schema.Struct({
+    type: Schema.Literal('fileChooser'),
+    chooserId: nonEmptyString,
+    multiple: Schema.Boolean,
+    accept: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal('fileChooserClosed'),
+    chooserId: nonEmptyString,
+  }),
+  Schema.Struct({
+    type: Schema.Literal('download'),
+    downloadId: nonEmptyString,
+    fileName: Schema.String,
+    state: browserDownloadStateSchema,
+    receivedBytes: Schema.Number,
+    totalBytes: Schema.Number,
+  }),
+  Schema.Struct({
+    type: Schema.Literal('popupOpened'),
+    worktreeId: positiveInteger,
+    surfaceId: positiveInteger,
+    paneId: positiveInteger,
   }),
   Schema.Struct({
     type: Schema.Literal('error'),
@@ -239,6 +323,21 @@ export const browserStreamClientMessageSchema = Schema.Union([
     type: Schema.Literal('insertText'),
     text: Schema.String,
   }),
+  Schema.Struct({
+    type: Schema.Literal('dialogReply'),
+    dialogId: nonEmptyString,
+    accept: Schema.Boolean,
+    promptText: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal('selectReply'),
+    selectId: nonEmptyString,
+    index: Schema.NullOr(Schema.Int),
+  }),
+  Schema.Struct({
+    type: Schema.Literal('fileChooserCancel'),
+    chooserId: nonEmptyString,
+  }),
 ]);
 
 export type BrowserTargetId = typeof browserTargetIdSchema.Type;
@@ -259,6 +358,12 @@ export type ReloadBrowserInput = typeof reloadBrowserInputSchema.Type;
 export type ReloadBrowserOutput = typeof reloadBrowserOutputSchema.Type;
 export type SetBrowserDevicePresetInput = typeof setBrowserDevicePresetInputSchema.Type;
 export type RestartBrowserOutput = typeof restartBrowserOutputSchema.Type;
+export type BrowserDialogType = typeof browserDialogTypeSchema.Type;
+export type BrowserSelectOption = typeof browserSelectOptionSchema.Type;
+export type BrowserDownloadState = typeof browserDownloadStateSchema.Type;
+export type BrowserUploadQuery = typeof browserUploadQuerySchema.Type;
+export type BrowserUploadOutput = typeof browserUploadOutputSchema.Type;
+export type BrowserDownloadRouteParams = typeof browserDownloadRouteParamsSchema.Type;
 export type BrowserStreamErrorCode = typeof browserStreamErrorCodeSchema.Type;
 export type BrowserStreamServerControlMessage = typeof browserStreamServerControlMessageSchema.Type;
 export type BrowserStreamMouseAction = typeof browserStreamMouseActionSchema.Type;

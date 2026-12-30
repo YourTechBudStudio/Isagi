@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { Effect, Layer, Logger, References } from 'effect';
+import { Effect, Layer, Logger, References, Stream } from 'effect';
 
 import { ProcessTokens } from '../../access/index.js';
 import { BrowserService } from '../../browser/index.js';
@@ -317,12 +317,20 @@ const dyingBrowserService: BrowserService['Service'] = {
   },
   validateUserUrl: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   attachViewer: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  createEphemeral: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  closeEphemeral: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  rebindEphemeralToDurable: () =>
+    Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   navigate: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   goBack: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   goForward: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   reload: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   restartTarget: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   setDevicePreset: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  uploadFiles: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  openDownload: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  popupEvents: Stream.empty,
+  announcePopupOpened: () => Effect.void,
   resolveDevToolsTarget: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   onDevToolsAttach: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   onDevToolsDetach: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),

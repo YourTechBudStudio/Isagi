@@ -6,10 +6,18 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   apiBasePath,
   apiEndpoints,
+  apiSuccessResponseSchema,
   BROWSER_STREAM_CLOSE_CODES,
+  BROWSER_UPLOAD_MAX_BYTES,
+  BROWSER_UPLOAD_MAX_FILES,
+  browserContentEndpoints,
   browserStreamClientMessageSchema,
   browserStreamWebSocketEndpoint,
   browserTargetIdSchema,
+  browserTargetRouteParamsSchema,
+  browserUploadEndpoint,
+  browserUploadOutputSchema,
+  browserUploadQuerySchema,
   type BrowserStreamClientMessage,
   type BrowserStreamErrorCode,
   type BrowserStreamServerControlMessage,
@@ -19,6 +27,8 @@ import {
   acquireBinaryWsConnection,
   isAdmittedRuntimeOrigin,
   registerApiEndpoint,
+  registerContentEndpoint,
+  sendApiError,
   type BinaryWebSocketLike,
   type BinaryWsConnection,
   type Rejection,
@@ -29,8 +39,10 @@ import {
   BrowserLaunchFailed,
   BrowserRejected,
   BrowserUnavailable,
+  BrowserUploadTooLarge,
   type BrowserDomainError,
 } from './errors.js';
+import { parseMultipartUpload, UPLOAD_MULTIPART_BODY_LIMIT } from './session/bridges.js';
 import { LATENCY_PROBE, makeFrameWindow, MAX_SOCKET_BUFFER_BYTES } from './session/frame-window.js';
 import { DEFAULT_QUALITY, MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH } from './session/screencast.js';
 import { BrowserService } from './session/service.js';
@@ -51,9 +63,22 @@ export function mapBrowserRejectedError(error: BrowserRejected) {
   };
 }
 
-export function mapBrowserDomainError(error: BrowserDomainError): BrowserTargetRejection {
+export function mapBrowserDomainError(
+  error: BrowserDomainError | BrowserUploadTooLarge,
+): BrowserTargetRejection {
   if (error instanceof BrowserRejected) {
     return mapBrowserRejectedError(error);
+  }
+  if (error instanceof BrowserUploadTooLarge) {
+    return {
+      code: 'browser_upload_too_large',
+      status: 413,
+      message: error.message,
+      data: {
+        maxBytes: error.maxBytes,
+        maxFiles: error.maxFiles,
+      },
+    };
   }
   if (error instanceof BrowserUnavailable) {
     return {
@@ -146,6 +171,162 @@ export function registerBrowserRoutes(
     BrowserService.use((s) => s.setDevicePreset(request.params.targetId, request.body)).pipe(
       Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
     ),
+  );
+
+  // Multipart file upload endpoint: encapsulated plugin with 50 MiB buffer headroom and a
+  // scoped error handler mapping Fastify's body-limit error to `413 browser_upload_too_large`.
+  const encodeUploadSuccess = Schema.encodeSync(
+    apiSuccessResponseSchema(browserUploadOutputSchema),
+  );
+  fastify.register((scope, _opts, done) => {
+    scope.removeAllContentTypeParsers();
+    scope.addContentTypeParser(
+      'multipart/form-data',
+      { parseAs: 'buffer', bodyLimit: UPLOAD_MULTIPART_BODY_LIMIT },
+      (_req, body, parserDone) => {
+        parserDone(null, body);
+      },
+    );
+
+    scope.setErrorHandler((error, request, reply) => {
+      const requestId = String(request.id);
+      const code = (error as { readonly code?: string }).code;
+      if (code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+        return sendApiError(reply, {
+          code: 'browser_upload_too_large',
+          status: 413,
+          message: `Uploads are limited to ${BROWSER_UPLOAD_MAX_BYTES} bytes total.`,
+          data: {
+            maxBytes: BROWSER_UPLOAD_MAX_BYTES,
+            maxFiles: BROWSER_UPLOAD_MAX_FILES,
+          },
+          requestId,
+        });
+      }
+      if (code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE') {
+        return sendApiError(reply, {
+          code: 'api_validation_failed',
+          status: 400,
+          message: 'Upload requires multipart/form-data.',
+          data: {
+            part: 'body',
+            issues: [{ path: '', message: 'Expected multipart/form-data content type.' }],
+          },
+          requestId,
+        });
+      }
+      return sendApiError(reply, {
+        code: 'api_internal_error',
+        status: 500,
+        message: 'Unexpected upload error.',
+        data: {},
+        requestId,
+      });
+    });
+
+    scope.post(`${apiBasePath}${browserUploadEndpoint.path}`, async (request, reply) => {
+      const requestId = String(request.id);
+      const params = Schema.decodeUnknownOption(browserTargetRouteParamsSchema)(request.params);
+      if (Option.isNone(params)) {
+        return sendApiError(reply, {
+          code: 'api_validation_failed',
+          status: 400,
+          message: 'Invalid browser target id.',
+          data: {
+            part: 'params',
+            issues: [{ path: 'targetId', message: 'Invalid browser target id.' }],
+          },
+          requestId,
+        });
+      }
+      const query = Schema.decodeUnknownOption(browserUploadQuerySchema)(request.query);
+      if (Option.isNone(query)) {
+        return sendApiError(reply, {
+          code: 'api_validation_failed',
+          status: 400,
+          message: 'Missing or invalid chooserId.',
+          data: {
+            part: 'query',
+            issues: [{ path: 'chooserId', message: 'chooserId is required.' }],
+          },
+          requestId,
+        });
+      }
+      const contentType = request.headers['content-type'];
+      const body = request.body;
+      if (typeof contentType !== 'string' || !Buffer.isBuffer(body)) {
+        return sendApiError(reply, {
+          code: 'api_validation_failed',
+          status: 400,
+          message: 'Upload requires multipart/form-data.',
+          data: {
+            part: 'body',
+            issues: [{ path: '', message: 'Expected multipart/form-data body.' }],
+          },
+          requestId,
+        });
+      }
+
+      let parsedFiles;
+      try {
+        parsedFiles = await parseMultipartUpload(body, contentType);
+      } catch (err) {
+        if (err instanceof BrowserUploadTooLarge || err instanceof BrowserRejected) {
+          const mapped = mapBrowserDomainError(err);
+          return sendApiError(reply, { ...mapped, requestId });
+        }
+        return sendApiError(reply, {
+          code: 'api_validation_failed',
+          status: 400,
+          message: 'Could not parse multipart upload payload.',
+          data: {
+            part: 'body',
+            issues: [{ path: '', message: 'Malformed multipart/form-data body.' }],
+          },
+          requestId,
+        });
+      }
+
+      const outcome = await runtime.runPromise(
+        BrowserService.use((s) =>
+          s.uploadFiles(params.value.targetId, query.value.chooserId, parsedFiles),
+        ).pipe(Effect.result),
+      );
+
+      if (outcome._tag === 'Failure') {
+        const mapped = mapBrowserDomainError(outcome.failure);
+        return sendApiError(reply, { ...mapped, requestId });
+      }
+
+      return reply.code(200).send(
+        encodeUploadSuccess({
+          data: outcome.success,
+          meta: { requestId },
+        }),
+      );
+    });
+
+    done();
+  });
+
+  // Flat download content endpoint (ADR 0010, attachment + nosniff + private no-store).
+  registerContentEndpoint(
+    fastify,
+    runtime,
+    browserContentEndpoints.downloadFile,
+    (request) =>
+      BrowserService.use((s) => s.openDownload(request.params.downloadId)).pipe(
+        Effect.map((opened) => ({
+          stream: opened.stream,
+          mediaType: 'application/octet-stream',
+          byteSize: opened.byteSize,
+          filename: opened.fileName,
+          cacheControl: 'private, no-store',
+          noSniff: true,
+        })),
+        Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
+      ),
+    { attachment: () => true },
   );
 
   fastify.get(
@@ -306,6 +487,54 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
           message: { type: 'clipboard', text },
         });
       },
+      onSelectMenu: (menu) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'selectMenu', ...menu },
+        });
+      },
+      onSelectMenuClosed: (selectId) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'selectMenuClosed', selectId },
+        });
+      },
+      onDialog: (dialog) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'dialog', ...dialog },
+        });
+      },
+      onDialogClosed: (dialogId) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'dialogClosed', dialogId },
+        });
+      },
+      onFileChooser: (chooser) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'fileChooser', ...chooser },
+        });
+      },
+      onFileChooserClosed: (chooserId) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'fileChooserClosed', chooserId },
+        });
+      },
+      onDownload: (download) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'download', ...download },
+        });
+      },
+      onPopupOpened: (placement) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'popupOpened', ...placement },
+        });
+      },
       onState: (state) => {
         Queue.offerUnsafe(outbound, {
           kind: 'control',
@@ -432,6 +661,11 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
       }),
     ).pipe(Effect.forkScoped);
 
+    const inputQueue = yield* Queue.unbounded<BrowserStreamClientMessage>();
+    const inputFiber = yield* Stream.fromQueue(inputQueue)
+      .pipe(Stream.runForEach((message) => attachment.handleInput(message)))
+      .pipe(Effect.forkScoped);
+
     const inFiber = yield* ws.incoming
       .pipe(
         Stream.runForEach((raw) =>
@@ -472,14 +706,25 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
               return;
             }
 
-            yield* Effect.forkScoped(attachment.handleInput(message));
+            if (
+              message.type === 'dialogReply' ||
+              message.type === 'selectReply' ||
+              message.type === 'fileChooserCancel'
+            ) {
+              yield* Effect.forkScoped(attachment.handleInput(message));
+              return;
+            }
+
+            Queue.offerUnsafe(inputQueue, message);
           }),
         ),
       )
       .pipe(Effect.forkScoped);
 
     yield* ws.closed;
-    yield* Effect.all([outFiber, inFiber].map((f) => Effect.ignore(Fiber.interrupt(f))));
+    yield* Effect.all(
+      [outFiber, inFiber, inputFiber].map((f) => Effect.ignore(Fiber.interrupt(f))),
+    );
   }).pipe(
     Effect.ensuring(
       Effect.gen(function* () {
