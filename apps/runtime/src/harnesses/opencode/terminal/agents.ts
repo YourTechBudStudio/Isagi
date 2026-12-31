@@ -5,7 +5,7 @@
  */
 import { Effect } from 'effect';
 
-import { runUserShellCommand, userShellBaseEnv } from '../../../platform/process/index.js';
+import { launchEnv, runUserShellCommand } from '../../../platform/process/index.js';
 import { openCodeCliConfigContent } from '../launch.js';
 
 export interface OpenCodeAgentEntry {
@@ -87,7 +87,7 @@ export const checkOpenCodeAgent = Effect.fn('harnesses.checkOpenCodeAgent')(func
   readonly agent: string;
   readonly cwd: string;
 }) {
-  const { OPENCODE_CONFIG_CONTENT: _inherited, ...base } = userShellBaseEnv();
+  const { OPENCODE_CONFIG_CONTENT: _inherited, ...base } = launchEnv();
   const result = yield* runUserShellCommand(
     {
       command: 'opencode',
