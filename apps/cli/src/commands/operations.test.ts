@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, test } from 'node:test';
 
-import { fakeRuntime, onlyJsonDocument, runIsagi } from '../testing/cli-harness.js';
+import { RuntimeApiError } from '@isagi/shared/runtime-client';
+
+import { fail, fakeRuntime, onlyJsonDocument, runIsagi } from '../testing/cli-harness.js';
 import { resolveProjectPath } from './target-resolution.js';
 
 const roots: string[] = [];
@@ -95,6 +97,56 @@ test('workspace show and reconcile (whole-workspace default vs --project)', asyn
     endpointId: 'workspace.reconcile',
     args: [{ projectId: 2 }],
   });
+});
+
+test('workspace context returns runtime payload and maps not_in_isagi_context with recovery', async () => {
+  const payload = {
+    project: { id: 2, name: 'repo', rootPath: '/work/repo' },
+    worktree: { id: 21, title: 'feat', path: '/work/repo/.wt/feat' },
+    surface: { id: 7, title: 'Main' },
+    pane: {
+      id: 12,
+      title: 'Codex',
+      kind: 'agent_session',
+      content: { agentSessionId: 4, harness: 'codex', interfaceMode: 'terminal' },
+    },
+    command: null,
+  };
+  const okRuntime = fakeRuntime({
+    'workspace.context': () => payload,
+  });
+
+  const ok = await runIsagi(['workspace', 'context', '--json'], { runtime: okRuntime });
+  assert.equal(ok.code, 0, ok.stdout);
+  assert.equal(ok.stderr, '');
+  assert.deepEqual(okRuntime.calls, [{ endpointId: 'workspace.context', args: [] }]);
+  assert.deepEqual(onlyJsonDocument(ok.stdout), payload);
+
+  const outsideRuntime = fakeRuntime({
+    'workspace.context': () =>
+      fail(
+        new RuntimeApiError({
+          endpointId: 'workspace.context',
+          apiError: {
+            code: 'not_in_isagi_context',
+            status: 400,
+            message: 'Request is not associated with an active Isagi process.',
+            requestId: 'req-ctx-1',
+          },
+        }),
+      ),
+  });
+
+  const outside = await runIsagi(['workspace', 'context', '--json'], { runtime: outsideRuntime });
+  assert.equal(outside.code, 1);
+  assert.equal(outside.stderr, '');
+  const errorDoc = onlyJsonDocument(outside.stdout) as {
+    error: { code: string; message: string; recovery: string; requestId: string };
+  };
+  assert.equal(errorDoc.error.code, 'not_in_isagi_context');
+  assert.equal(errorDoc.error.requestId, 'req-ctx-1');
+  assert.match(errorDoc.error.recovery, /inside an Isagi pane or command/);
+  assert.match(errorDoc.error.recovery, /isagi workspace show --json/);
 });
 
 test('projects add, relocate, and delete apply path rules cleanly', async () => {
