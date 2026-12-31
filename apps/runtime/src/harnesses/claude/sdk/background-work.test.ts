@@ -415,6 +415,7 @@ describe('Claude background shells', () => {
         name: 'Bash',
         input: JSON.stringify({ command: 'pnpm dev', description: 'Dev server' }),
         truncated: false,
+        startedAt: undefined,
         category: 'cmd',
         summary: 'pnpm dev',
       },

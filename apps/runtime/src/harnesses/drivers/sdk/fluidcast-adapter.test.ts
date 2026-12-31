@@ -134,6 +134,7 @@ test('asFluidcastWorker narrows events strictly to the 5 Fluidcast tags, caps to
             name: 'Read',
             input: longInput,
             truncated: false,
+            startedAt: undefined,
             category: 'explore',
             summary: 'README.md',
           },

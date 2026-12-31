@@ -301,7 +301,7 @@ export const toolCallEntry = (
     truncated: false,
     category: swarmFormat?.category ?? classified.category,
     summary: swarmFormat?.summary ?? classified.summary,
-    ...(startedAt !== null ? { startedAt } : {}),
+    startedAt: startedAt ?? undefined,
     ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
   };
 };
@@ -386,7 +386,8 @@ export const toolResultEntry = (
     truncated: false,
     isError,
     detail,
-    ...(finishedAt !== null ? { finishedAt } : {}),
+    finishedAt: finishedAt ?? undefined,
+    durationMs: undefined,
   };
 };
 
@@ -571,7 +572,7 @@ export function childStepsToEntries(
             truncated: false,
             category,
             summary,
-            ...(startedAt !== null ? { startedAt } : {}),
+            startedAt: startedAt ?? undefined,
             ...(classified.spawn && child.swarmMember !== true
               ? { spawnId: classified.spawn.id }
               : {}),
@@ -612,7 +613,8 @@ export function childStepsToEntries(
           truncated: false,
           isError,
           detail,
-          ...(finishedAt !== null ? { finishedAt } : {}),
+          finishedAt: finishedAt ?? undefined,
+          durationMs: undefined,
         };
         const taskId = wasCancelled ? null : backgroundTaskId(step);
         if (taskId === undefined) entries.push(entry);

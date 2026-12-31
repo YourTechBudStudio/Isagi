@@ -71,6 +71,8 @@ test('sanitizeEventForRecording keeps only bounded observation envelopes and str
       content: 'x'.repeat(maxContentLength + 100),
       truncated: false,
       isError: false,
+      finishedAt: undefined,
+      durationMs: undefined,
       detail: { kind: 'output', label: 'heavy', text: 'very heavy' },
     },
   }) as { readonly _tag: string; readonly entry: Record<string, unknown> };

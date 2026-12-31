@@ -834,9 +834,8 @@ export const makeLiveSdkSession = (
                 content: redacted,
                 truncated: false,
                 isError: event.entry.isError,
-                ...(event.entry.finishedAt !== undefined
-                  ? { finishedAt: event.entry.finishedAt }
-                  : {}),
+                finishedAt: event.entry.finishedAt,
+                durationMs: event.entry.durationMs,
               },
             };
           }

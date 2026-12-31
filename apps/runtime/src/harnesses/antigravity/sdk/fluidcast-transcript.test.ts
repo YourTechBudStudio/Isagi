@@ -155,6 +155,7 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       truncated: false,
       category: 'explore',
       summary: '/a',
+      startedAt: undefined,
     },
     {
       _tag: 'toolCall',
@@ -165,6 +166,7 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       truncated: false,
       category: 'cmd',
       summary: 'ls',
+      startedAt: undefined,
     },
     {
       _tag: 'toolResult',
@@ -174,6 +176,8 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       truncated: false,
       isError: false,
       detail: { kind: 'output', label: '/a', text: 'file a' },
+      finishedAt: undefined,
+      durationMs: undefined,
     },
   ]);
   const [, second] = childStepsToEntries(
@@ -194,6 +198,8 @@ test('childStepsToEntries: deterministic call IDs, results paired in order acros
       truncated: false,
       isError: true,
       detail: { kind: 'command', label: 'ls', command: 'ls', exitCode: null, stdout: 'exit 1' },
+      finishedAt: undefined,
+      durationMs: undefined,
     },
     { _tag: 'status', parentToolUseId: 'call_A', text: 'HTTP 503' },
   ]);

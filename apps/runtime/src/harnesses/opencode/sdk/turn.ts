@@ -347,7 +347,7 @@ export function projectOpenCodeToolCallEntry(input: {
     summary: classified.summary,
     input: inputJson,
     truncated: false,
-    ...(input.startedAt !== null ? { startedAt: input.startedAt } : {}),
+    startedAt: input.startedAt ?? undefined,
   };
 }
 
@@ -385,7 +385,8 @@ export function projectOpenCodeToolResultEntry(input: {
     truncated: false,
     isError: input.isError,
     detail,
-    ...(input.finishedAt !== null ? { finishedAt: input.finishedAt } : {}),
+    finishedAt: input.finishedAt ?? undefined,
+    durationMs: undefined,
   };
 }
 

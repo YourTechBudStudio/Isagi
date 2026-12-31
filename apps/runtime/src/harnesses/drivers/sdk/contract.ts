@@ -147,12 +147,31 @@ export type HarnessCapabilities = HarnessCapabilitiesWire;
 export type DriverCapabilities = Omit<HarnessCapabilities, 'skills' | 'supportsResume'>;
 /** How a harness surfaces mid-session skill updates: `'push'` emits `SkillsUpdated`, `'pull'` re-runs `discoverSkills`. */
 export type SkillRefreshMode = 'push' | 'pull';
-export type LiveSdkEntry = LiveSdkEntryWire;
-export type SpawnRecord = SpawnRecordWire;
+
+/**
+ * A tool's timing is evidence only its driver holds, so a driver must state every part of it:
+ * `undefined` says the harness recorded nothing, and leaving a key out does not compile. The wire keeps
+ * the fields optional, so clients and runtimes of different versions still understand each other.
+ */
+type StatesToolTiming<Entry> = Entry extends { readonly _tag: 'toolCall' }
+  ? Omit<Entry, 'startedAt'> & { readonly startedAt: number | undefined }
+  : Entry extends { readonly _tag: 'toolResult' }
+    ? Omit<Entry, 'finishedAt' | 'durationMs'> & {
+        readonly finishedAt: number | undefined;
+        readonly durationMs: number | undefined;
+      }
+    : Entry;
+export type LiveSdkEntry = StatesToolTiming<LiveSdkEntryWire>;
+export type SpawnRecord = Omit<SpawnRecordWire, 'entries'> & {
+  readonly entries?: readonly LiveSdkEntry[] | undefined;
+};
 export type JobStretch = JobStretchWire;
 export type BackgroundTaskBreakdown = BackgroundTaskBreakdownWire;
 export type LiveSdkSnapshot = LiveSdkSnapshotWire;
-export type LiveSdkEvent = LiveSdkEventWire;
+export type LiveSdkEvent =
+  | Exclude<LiveSdkEventWire, { readonly _tag: 'Entry' | 'SpawnUpserted' }>
+  | { readonly _tag: 'Entry'; readonly entry: LiveSdkEntry }
+  | { readonly _tag: 'SpawnUpserted'; readonly spawn: SpawnRecord };
 export type LiveSdkObservation = LiveSdkObservationWire;
 
 // Compile-time invariants ensuring Fluidcast `Skill`/`Modifier` stay assignable to wire schemas.
