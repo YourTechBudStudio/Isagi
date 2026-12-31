@@ -82,7 +82,7 @@ const DUPLICATE_URL = 'http://localhost:51824/api';
 
 test.beforeEach(async ({ page }) => {
   await page.goto('./');
-  await expect(page.locator(`[data-pane-stand-in="${ORIGIN_WORKTREE}"]`)).toBeAttached();
+  await expect(page.locator('[data-fixture-ready]')).toBeAttached();
 });
 
 /**
@@ -157,7 +157,7 @@ async function useSteerableClipboard(page: Page) {
     });
   });
   await page.reload();
-  await expect(page.locator(`[data-pane-stand-in="${ORIGIN_WORKTREE}"]`)).toBeAttached();
+  await expect(page.locator('[data-fixture-ready]')).toBeAttached();
 }
 
 const setClipboardFailing = (page: Page, fail: boolean) =>

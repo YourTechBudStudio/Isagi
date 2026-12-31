@@ -152,9 +152,8 @@ const DESTINATION_WORKTREE = 13;
 
 test.beforeEach(async ({ page }) => {
   await page.goto('./');
-  // The workspace snapshot has to have landed before the palette can assemble a
-  // worktree's rows at all; the stand-in is the page's own canvas.
-  await expect(page.locator(`[data-pane-stand-in="${ORIGIN_WORKTREE}"]`)).toBeAttached();
+  // The shell paints before the palette mounts, and a shortcut pressed in between is lost.
+  await expect(page.locator('[data-fixture-ready]')).toBeAttached();
 });
 
 // ---------------------------------------------------------------------------
@@ -780,7 +779,7 @@ for (const client of clientPlatforms) {
     test.beforeEach(async ({ page }) => {
       await emulateClientPlatform(page, client);
       await page.goto('./');
-      await expect(page.locator(`[data-pane-stand-in="${ORIGIN_WORKTREE}"]`)).toBeAttached();
+      await expect(page.locator('[data-fixture-ready]')).toBeAttached();
     });
 
     test('Mod+K opens the palette with focus in a text input', async ({ page }) => {

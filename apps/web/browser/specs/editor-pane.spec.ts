@@ -133,6 +133,12 @@ test('a slow ensure cannot install its notice over an incarnation that replaced 
 }) => {
   await page.goto('./?failFirstEnsure=database&ensureDelay=700');
 
+  // The pane has to have mounted on the old incarnation: one that mounts on the new
+  // one sees no change, and the notice would rightly be its own.
+  await expect
+    .poll(() => page.evaluate(() => window.editorTestSupport?.ensureRequests().length))
+    .toBe(1);
+
   // While that first ensure is still in flight, the incarnation changes under the
   // pane and the client *learns about it* — in production, an
   // `editor_context_changed` event invalidating surface detail. The read has to
