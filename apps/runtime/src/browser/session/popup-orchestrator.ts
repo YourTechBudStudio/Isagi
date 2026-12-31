@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 
 import { Deferred, Effect, Fiber, PubSub, type Scope } from 'effect';
 
+import type { BrowserViewportState } from '@isagi/shared/contracts';
+
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import type { BrowserHostError } from '../errors.js';
 import type { HeldPopupInfo, RawCdpSession } from '../host/popup-gate.js';
 import {
+  DEFAULT_BROWSER_VIEWPORT,
   ephemeralTargetId,
   type BrowserLiveState,
   type EphemeralOrigin,
@@ -81,6 +84,7 @@ export interface PopupOrchestratorDeps<TEntry extends PopupTargetEntry> {
     readonly generation: number;
     readonly url: string | null;
     readonly isLoading: boolean;
+    readonly viewport: BrowserViewportState;
     readonly openerCdpTargetId: string | null;
     readonly triggeringViewerId: string | null;
     readonly pendingCdpTargetId: string;
@@ -246,7 +250,11 @@ export function createPopupOrchestrator<TEntry extends PopupTargetEntry>(
       }
 
       // Send overrides WITHOUT awaiting replies before releasing (program design §4.3).
-      const { clipboardChannel } = deps.driver.sendHeldPopupOverrides(popup.session);
+      // A device page's popup is the same device. Otherwise the popup follows its own pane's size.
+      const openerViewport = openerEntry.state.viewport;
+      const viewport =
+        openerViewport.presetId === 'responsive' ? DEFAULT_BROWSER_VIEWPORT : openerViewport;
+      const held = deps.driver.sendHeldPopupOverrides(popup.session, viewport);
       const worktreeId = openerEntry.worktreeId;
       const triggeringViewerId = openerEntry.lastActiveViewerId;
       const ephemId = randomUUID();
@@ -258,6 +266,7 @@ export function createPopupOrchestrator<TEntry extends PopupTargetEntry>(
         generation,
         url: isPersistableBrowserUrl(decision.url) ? decision.url : null,
         isLoading: !decision.deliberateBlank,
+        viewport,
         openerCdpTargetId: openerCdpId,
         triggeringViewerId,
         pendingCdpTargetId: popup.targetId,
@@ -286,7 +295,7 @@ export function createPopupOrchestrator<TEntry extends PopupTargetEntry>(
       );
       // Capture main-document network errors (e.g. ERR_CONNECTION_REFUSED) that fire before
       // Playwright binds `setupManagedPage` so the error page reports the exact errorText.
-      entry.unsubscribeRawPopupNetwork = popup.session.on('Network.loadingFailed', (params) => {
+      const stopWatchingFailures = popup.session.on('Network.loadingFailed', (params) => {
         if (entry.liveTarget !== null) return;
         if (params.type !== 'Document' || params.canceled === true) return;
         if (
@@ -297,6 +306,10 @@ export function createPopupOrchestrator<TEntry extends PopupTargetEntry>(
           entry.rawPopupErrorText = params.errorText;
         }
       });
+      entry.unsubscribeRawPopupNetwork = () => {
+        stopWatchingFailures();
+        held.stopWatching();
+      };
 
       deps.ephemeralTargets.set(ephemId, entry);
       yield* deps.scheduleEphemeralIdleExpiry(entry);
@@ -331,7 +344,7 @@ export function createPopupOrchestrator<TEntry extends PopupTargetEntry>(
               popup.targetId,
               { onEvent: deps.makeTargetCallback(entry, generation) },
               {
-                clipboardChannel,
+                held,
                 getNavigationSeq: () => entry.navigationSeq,
                 getInitialErrorText: () => entry.rawPopupErrorText,
                 onAdoptCleanup: () => {

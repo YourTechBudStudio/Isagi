@@ -57,6 +57,7 @@ import type {
 } from './bridges.js';
 import { createDownloadTracker } from './download-tracker.js';
 import { BrowserDownloadsStore } from './downloads-gc.js';
+import { deviceKind } from './emulation.js';
 import { createPopupOrchestrator } from './popup-orchestrator.js';
 import {
   EPHEMERAL_IDLE_EXPIRY,
@@ -1148,6 +1149,7 @@ const make = Effect.gen(function* () {
         state: {
           ...initialLiveState(input.url, null, null),
           isLoading: input.isLoading,
+          viewport: input.viewport,
         },
         openedAsPopup: true,
         openerCdpTargetId: input.openerCdpTargetId,
@@ -2637,6 +2639,7 @@ const make = Effect.gen(function* () {
           const target = entry.liveTarget;
           if (!target || durableTargets.get(sessionId) !== entry) return yield* notLive;
           yield* cancelPendingResize(entry);
+          const kindBefore = deviceKind(entry.state.viewport);
           const viewport = presetViewport(input, responsiveSizeFor(entry));
           yield* target.setViewport(viewport);
           return yield* withDurableLock(
@@ -2649,6 +2652,11 @@ const make = Effect.gen(function* () {
               broadcastState(entry);
               if (entry.screencast && activeUnpausedViewers(entry).length > 0) {
                 yield* entry.screencast.start(computeScreencastConfig(entry), { restart: true });
+              }
+              // Sites choose their page when it is requested, so a new kind of device needs a new request.
+              if (deviceKind(viewport) !== kindBefore) {
+                yield* thawEntryIfFrozen(entry);
+                yield* target.reloadForDevice();
               }
               return viewport;
             }),

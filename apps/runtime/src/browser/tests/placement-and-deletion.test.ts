@@ -30,7 +30,7 @@ import {
   type LiveBrowserTarget,
 } from '../session/target.js';
 import { browserSessions } from '../tables.js';
-import { stubBrowserDownloadsStoreLayer } from '../testing.js';
+import { stubBrowserDownloadsStoreLayer, stubHeldPopupOverrides } from '../testing.js';
 
 function makeRecordingDriver() {
   let seq = 0;
@@ -65,6 +65,7 @@ function makeRecordingDriver() {
           stopScreencast: () => Effect.void,
           ackScreencastFrame: () => Effect.void,
           captureScreenshot: () => Effect.succeed(null),
+          reloadForDevice: () => Effect.void,
           setViewport: () => Effect.void,
           setDebuggerWatch: () => Effect.void,
           freeze: () => Effect.void,
@@ -91,7 +92,7 @@ function makeRecordingDriver() {
         return live;
       }),
     adoptTarget: () => Effect.die('adoptTarget not used'),
-    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
+    sendHeldPopupOverrides: stubHeldPopupOverrides,
     onCrash: () => () => {},
     onPopupAttached: () => () => {},
     onTargetDestroyed: () => () => {},

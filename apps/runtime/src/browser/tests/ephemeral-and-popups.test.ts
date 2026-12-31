@@ -41,7 +41,7 @@ import {
   type BrowserTargetDriverShape,
   type LiveBrowserTarget,
 } from '../session/target.js';
-import { stubBrowserDownloadsStoreLayer } from '../testing.js';
+import { stubBrowserDownloadsStoreLayer, stubHeldPopupOverrides } from '../testing.js';
 import type { BrowserLiveState, PopupEvent } from '../types.js';
 
 interface FakeTarget {
@@ -106,6 +106,7 @@ function makePopupFakeDriver() {
       stopScreencast: () => Effect.void,
       ackScreencastFrame: () => Effect.void,
       captureScreenshot: () => Effect.succeed(null),
+      reloadForDevice: () => Effect.void,
       setViewport: () => Effect.void,
       setDebuggerWatch: () => Effect.void,
       freeze: () => Effect.void,
@@ -140,7 +141,7 @@ function makePopupFakeDriver() {
     ensureReady: Effect.void,
     createTarget: (callbacks) => Effect.sync(() => buildLive(`cdp-${++seq}`, callbacks)),
     adoptTarget: (cdpTargetId, callbacks) => Effect.sync(() => buildLive(cdpTargetId, callbacks)),
-    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
+    sendHeldPopupOverrides: stubHeldPopupOverrides,
     onCrash: (l) => {
       crashListeners.add(l);
       return () => crashListeners.delete(l);

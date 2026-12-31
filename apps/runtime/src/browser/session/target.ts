@@ -34,6 +34,14 @@ import {
   type OpenSelectMenuState,
   type ParsedUploadFile,
 } from './bridges.js';
+import { createDeviceReload } from './device-reload.js';
+import {
+  deviceIdentityCommands,
+  deviceKind,
+  deviceKindOfUserAgent,
+  deviceMetricsCommand,
+  type CdpCommand,
+} from './emulation.js';
 import {
   CDP_CONTROL_TIMEOUT_MS,
   editingCommand,
@@ -195,7 +203,14 @@ export interface LiveBrowserTarget {
   readonly stopScreencast: () => Effect.Effect<void>;
   readonly ackScreencastFrame: (sessionId: number) => Effect.Effect<void>;
   readonly captureScreenshot: (quality: number) => Effect.Effect<Uint8Array | null>;
+  /** Applies the size and, when the kind of device changes, the identity the page reports. */
   readonly setViewport: (viewport: BrowserViewportState) => Effect.Effect<void>;
+  /**
+   * Reloads a page that was loaded as another kind of device, so its site can serve the right one. Waits for a
+   * navigation in flight, and leaves a form's result page alone because reloading it would submit the form again.
+   * A later navigation that brings back another device's page, as Back does from the cache, reloads by itself.
+   */
+  readonly reloadForDevice: () => Effect.Effect<void>;
   /**
    * Watches for DevTools pauses while DevTools is attached. If the page is already paused, Chromium
    * reports it at once. Turning it off resumes a page that DevTools left paused.
@@ -221,6 +236,21 @@ export interface LiveBrowserTarget {
   readonly close: () => Effect.Effect<void>;
 }
 
+/** What a held popup was given before its release, which its adoption continues from. */
+export interface HeldPopupSetup {
+  readonly clipboardChannel: string;
+  readonly viewport: BrowserViewportState;
+  /**
+   * The session that set the popup's identity. It stays attached, and an identity set from another session cannot
+   * replace the one it holds, so later device changes go through it too.
+   */
+  readonly identitySession: RawCdpSession;
+  /** Documents that answered a form submission before the popup was adopted. */
+  readonly submittedLoaderIds: ReadonlySet<string>;
+  /** Stops watching the held session's requests, once adopted or discarded. */
+  readonly stopWatching: () => void;
+}
+
 export interface BrowserTargetDriverShape {
   /**
    * Ensures Chromium is running (calling `ToolProvisioning.requireReady('chromium')` and
@@ -241,7 +271,7 @@ export interface BrowserTargetDriverShape {
     cdpTargetId: string,
     callbacks: BrowserTargetCallbacks,
     options?: {
-      readonly clipboardChannel?: string;
+      readonly held?: HeldPopupSetup;
       readonly getNavigationSeq?: () => number;
       readonly getInitialErrorText?: () => string | null;
       /** Invoked synchronously before `adoptTarget` closes an acquired page on setup failure. */
@@ -250,11 +280,12 @@ export interface BrowserTargetDriverShape {
   ) => Effect.Effect<LiveBrowserTarget, BrowserHostError>;
   /**
    * Sends non-blocking overrides to a held popup before releasing it (program design §4.3),
-   * returning the clipboard channel token shared with `adoptTarget`.
+   * returning what `adoptTarget` continues from.
    */
-  readonly sendHeldPopupOverrides: (session: RawCdpSession) => {
-    readonly clipboardChannel: string;
-  };
+  readonly sendHeldPopupOverrides: (
+    session: RawCdpSession,
+    viewport: BrowserViewportState,
+  ) => HeldPopupSetup;
   readonly onCrash: (listener: () => void) => () => void;
   readonly onPopupAttached: (listener: (popup: HeldPopupInfo) => void) => () => void;
   readonly onTargetDestroyed: (listener: (targetId: string) => void) => () => void;
@@ -323,56 +354,18 @@ const WORKER_NAVIGATOR_BADGE_STUB = `(() => {
   }
 })();`;
 
-export function stripHeadlessFromUserAgent(browserUserAgent: string): string {
-  return browserUserAgent.replace(/HeadlessChrome\//g, 'Chrome/');
-}
-
-function buildUserAgentMetadata(userAgent: string) {
-  const match = /Chrome\/(\d+)\.(\d+\.\d+\.\d+)/.exec(userAgent);
-  const major = match?.[1] ?? '159';
-  const fullVersion = match ? `${match[1]}.${match[2]}` : '159.0.0.0';
-  const platform = process.platform === 'darwin' ? 'macOS' : 'Linux';
-  return {
-    brands: [
-      { brand: 'Chromium', version: major },
-      { brand: 'Google Chrome', version: major },
-      { brand: 'Not.A/Brand', version: '99' },
-    ],
-    fullVersionList: [
-      { brand: 'Chromium', version: fullVersion },
-      { brand: 'Google Chrome', version: fullVersion },
-      { brand: 'Not.A/Brand', version: '99.0.0.0' },
-    ],
-    fullVersion,
-    platform,
-    platformVersion: '',
-    architecture: process.arch === 'arm64' ? 'arm' : 'x86',
-    model: '',
-    mobile: false,
-  };
-}
-
 /**
  * Emulation overrides and main-world new-document scripts sent once per target (either on the
  * held popup session before release, or during `setupManagedPage` for newly created targets).
  */
 function buildTargetPreReleaseCommands(
   browserUserAgent: string,
+  viewport: BrowserViewportState,
   clipboardChannel: string,
-): readonly (readonly [string, Record<string, unknown>])[] {
-  const userAgent = stripHeadlessFromUserAgent(browserUserAgent);
-  const userAgentMetadata = buildUserAgentMetadata(userAgent);
+): readonly CdpCommand[] {
   return [
-    ['Emulation.setUserAgentOverride', { userAgent, userAgentMetadata }],
-    [
-      'Emulation.setDeviceMetricsOverride',
-      {
-        width: DEFAULT_BROWSER_VIEWPORT.width,
-        height: DEFAULT_BROWSER_VIEWPORT.height,
-        deviceScaleFactor: DEFAULT_BROWSER_VIEWPORT.deviceScaleFactor,
-        mobile: DEFAULT_BROWSER_VIEWPORT.mobile,
-      },
-    ],
+    ...deviceIdentityCommands(deviceKind(viewport), browserUserAgent),
+    deviceMetricsCommand(viewport),
     ['Emulation.setFocusEmulationEnabled', { enabled: true }],
     ['Page.addScriptToEvaluateOnNewDocument', { source: WORKER_NAVIGATOR_BADGE_STUB }],
     [
@@ -383,26 +376,35 @@ function buildTargetPreReleaseCommands(
 }
 
 /**
- * Fires Chrome UA + device metrics + main-world bridge scripts to a held popup without awaiting
+ * Fires device identity + metrics + main-world bridge scripts to a held popup without awaiting
  * replies: some commands never answer until the popup is resumed (program design §4.3).
  *
- * Returns `clipboardChannel` so `setupManagedPage` installs the paired isolated-world clipboard
+ * Returns the `clipboardChannel` so `setupManagedPage` installs the paired isolated-world clipboard
  * script once on Playwright's CDP session (where `Runtime.addBinding` lives) with `runImmediately`.
  */
 export function sendHeldPopupOverrides(
   session: RawCdpSession,
   browserUserAgent: string,
-): { readonly clipboardChannel: string } {
+  viewport: BrowserViewportState,
+): HeldPopupSetup {
   const clipboardChannel = `isagi-cb-${randomBytes(16).toString('hex')}`;
-  const commands: readonly (readonly [string, Record<string, unknown>])[] = [
+  const submittedLoaderIds = new Set<string>();
+  const stopWatching = session.on('Network.requestWillBeSent', (params) => {
+    if (params.type !== 'Document' || typeof params.loaderId !== 'string') return;
+    const { method } = (params.request ?? {}) as { readonly method?: unknown };
+    // A redirect reports the same id again with its own method.
+    if (method === 'GET') submittedLoaderIds.delete(params.loaderId);
+    else submittedLoaderIds.add(params.loaderId);
+  });
+  const commands: readonly CdpCommand[] = [
     ['Page.enable', {}],
     ['Network.enable', {}],
-    ...buildTargetPreReleaseCommands(browserUserAgent, clipboardChannel),
+    ...buildTargetPreReleaseCommands(browserUserAgent, viewport, clipboardChannel),
   ];
   for (const [method, params] of commands) {
     void session.send(method, params).catch(() => {});
   }
-  return { clipboardChannel };
+  return { clipboardChannel, viewport, identitySession: session, submittedLoaderIds, stopWatching };
 }
 
 function normalizeDialogType(raw: string): BrowserDialogType {
@@ -458,14 +460,20 @@ async function setupManagedPage(
   callbacks: BrowserTargetCallbacks,
   setupOptions: {
     readonly adopted?: boolean;
-    readonly clipboardChannel?: string;
+    readonly held?: HeldPopupSetup;
     readonly getNavigationSeq?: () => number;
     readonly getInitialErrorText?: () => string | null;
   } = {},
 ): Promise<LiveBrowserTarget> {
   const { page, cdp, targetId } = managed;
-  const clipboardChannel =
-    setupOptions.clipboardChannel ?? `isagi-cb-${randomBytes(16).toString('hex')}`;
+  const { held } = setupOptions;
+  let currentViewport: BrowserViewportState = held?.viewport ?? DEFAULT_BROWSER_VIEWPORT;
+  const sendCommand = ([method, params]: CdpCommand): Promise<unknown> =>
+    (cdp as unknown as { send(m: string, p?: Record<string, unknown>): Promise<unknown> }).send(
+      method,
+      params,
+    );
+  const clipboardChannel = held?.clipboardChannel ?? `isagi-cb-${randomBytes(16).toString('hex')}`;
 
   // Register CDP domain enablement and bindings first, then install the isolated-world scripts
   // (using `runImmediately: true` so adopted popups bind cleanly on their already-loaded first
@@ -499,16 +507,12 @@ async function setupManagedPage(
     }),
   ];
   if (!setupOptions.adopted) {
-    for (const [method, params] of buildTargetPreReleaseCommands(
+    for (const command of buildTargetPreReleaseCommands(
       connection.browserUserAgent,
+      currentViewport,
       clipboardChannel,
     )) {
-      scriptPromises.push(
-        (cdp as unknown as { send(m: string, p?: Record<string, unknown>): Promise<unknown> }).send(
-          method,
-          params,
-        ),
-      );
+      scriptPromises.push(sendCommand(command));
     }
   }
   await Promise.all(scriptPromises);
@@ -742,6 +746,19 @@ async function setupManagedPage(
   let lastMainDocFailure: { readonly url: string | null; readonly errorText: string } | null = null;
   const mainDocRequestUrls = new Map<string, string>();
 
+  const loadedFrame = frameTree.frameTree?.frame;
+  const deviceReload = createDeviceReload({
+    kind: deviceKind(currentViewport),
+    initial: {
+      loaderId: loadedFrame?.loaderId ?? null,
+      url: loadedFrame?.unreachableUrl ? null : (loadedFrame?.url ?? null),
+    },
+    wasSubmitted: (loaderId) => held?.submittedLoaderIds.has(loaderId) === true,
+    isUserNavigationPending: () => pendingUserNav !== null,
+    // Not awaited: a page busy in script or asking to stay answers late or never.
+    reload: () => void cdp.send('Page.reload', { ignoreCache: false }).catch(() => {}),
+  });
+
   const isMainFrame = (frameId: string | undefined): boolean =>
     !frameId || !mainFrameId || frameId === mainFrameId;
 
@@ -750,17 +767,48 @@ async function setupManagedPage(
     (params: {
       readonly requestId?: string;
       readonly frameId?: string;
+      readonly loaderId?: string;
       readonly type?: string;
-      readonly request?: { readonly url?: string };
+      readonly request?: {
+        readonly url?: string;
+        readonly method?: string;
+        readonly headers?: Readonly<Record<string, string>>;
+      };
     }) => {
       if (closed) return;
       if (params.type !== 'Document' || !isMainFrame(params.frameId)) return;
       if (typeof params.requestId !== 'string' || typeof params.request?.url !== 'string') return;
       mainDocRequestUrls.set(params.requestId, params.request.url);
+      if (params.loaderId) {
+        deviceReload.requestSent(params.loaderId, {
+          method: params.request.method ?? 'GET',
+          kind: deviceKindOfUserAgent(
+            params.request.headers?.['User-Agent'] ?? '',
+            connection.browserUserAgent,
+          ),
+        });
+      }
       if (mainDocRequestUrls.size > 32) {
         const oldest = mainDocRequestUrls.keys().next().value;
         if (oldest !== undefined) mainDocRequestUrls.delete(oldest);
       }
+    },
+  );
+
+  cdp.on(
+    'Network.responseReceived',
+    (params: {
+      readonly frameId?: string;
+      readonly loaderId?: string;
+      readonly type?: string;
+      readonly response?: { readonly url?: string; readonly fromDiskCache?: boolean };
+    }) => {
+      if (closed || params.type !== 'Document' || !isMainFrame(params.frameId)) return;
+      if (!params.loaderId || typeof params.response?.url !== 'string') return;
+      deviceReload.responseReceived(params.loaderId, {
+        url: params.response.url,
+        fromCache: params.response.fromDiskCache === true,
+      });
     },
   );
 
@@ -773,6 +821,15 @@ async function setupManagedPage(
       readonly canceled?: boolean;
     }) => {
       if (closed) return;
+      // A document request's id is its loader id. A failed one still commits an error page; a canceled
+      // one (a 204, a download) leaves the current page in place.
+      if (
+        params.type === 'Document' &&
+        typeof params.requestId === 'string' &&
+        (params.canceled || params.errorText === 'net::ERR_ABORTED')
+      ) {
+        deviceReload.requestCanceled(params.requestId);
+      }
       if (params.type !== 'Document' || params.canceled) return;
       if (typeof params.requestId !== 'string' || !mainDocRequestUrls.has(params.requestId)) return;
       const failedUrl = mainDocRequestUrls.get(params.requestId) ?? null;
@@ -787,12 +844,18 @@ async function setupManagedPage(
   // to the latest user navigation from commits belonging to an older in-flight page.
   cdp.on(
     'Page.frameStartedNavigating',
-    (params: { readonly frameId?: string; readonly url?: string; readonly loaderId?: string }) => {
+    (params: {
+      readonly frameId?: string;
+      readonly url?: string;
+      readonly loaderId?: string;
+      readonly navigationType?: string;
+    }) => {
       if (closed || !isMainFrame(params.frameId)) return;
       const loaderId =
         typeof params.loaderId === 'string' && params.loaderId.length > 0 ? params.loaderId : null;
       if (loaderId) {
         seenLoaderIds.add(loaderId);
+        deviceReload.navigationStarted(loaderId, params.navigationType);
       }
       if (!pendingUserNav || !loaderId) return;
 
@@ -841,6 +904,7 @@ async function setupManagedPage(
         if (!pendingUserNav.navigateSettled) return;
         pendingUserNav = null;
       }
+      deviceReload.loadingStopped();
       callbacks.onEvent({
         kind: 'loading',
         isLoading: false,
@@ -876,6 +940,67 @@ async function setupManagedPage(
         navigationSeq: seq,
       });
     });
+  };
+
+  /** Publishes a new main-frame document, unless it belongs to an older navigation than the user's. */
+  const publishMainDocument = (document: {
+    readonly loaderId: string | null;
+    readonly baseUrl: string | undefined;
+    readonly unreachableUrl: string | null;
+    readonly isErrorPage: boolean;
+    readonly urlFragment: string | undefined;
+  }) => {
+    const { loaderId, baseUrl, unreachableUrl, isErrorPage } = document;
+    if (!baseUrl || baseUrl === 'about:blank') return;
+
+    // Chromium commits `chrome-error://chromewebdata/` for failed loads (including link clicks,
+    // reloads, and history navigations). Never treat it as a successful commit or clear
+    // `navigationError`; instead report the failure using `unreachableUrl` + network errorText.
+    if (isErrorPage) {
+      if (pendingUserNav !== null && loaderId && pendingUserNav.priorLoaderIds.has(loaderId)) {
+        return;
+      }
+      pendingUserNav = null;
+      const seq = currentNavigationSeq;
+      const failedUrl = unreachableUrl ?? lastMainDocFailure?.url ?? null;
+      const errorText = lastMainDocFailure?.errorText ?? 'net::ERR_FAILED';
+      if (failedUrl) {
+        callbacks.onEvent({
+          kind: 'navigation_failed',
+          url: failedUrl,
+          errorText,
+          navigationSeq: seq,
+        });
+      }
+      void readHistoryFlags(cdp).then((history) => {
+        if (closed || seq !== currentNavigationSeq || pendingUserNav !== null) return;
+        callbacks.onEvent({
+          kind: 'history',
+          canGoBack: history.canGoBack,
+          canGoForward: history.canGoForward,
+          navigationSeq: seq,
+        });
+      });
+      return;
+    }
+
+    // Chromium strips the fragment from `frame.url` and delivers it separately in `frame.urlFragment`.
+    const committedUrl = `${baseUrl}${document.urlFragment ?? ''}`;
+
+    if (pendingUserNav !== null) {
+      const isPriorCommit =
+        (loaderId !== null && pendingUserNav.priorLoaderIds.has(loaderId)) ||
+        (pendingUserNav.loaderId !== null
+          ? loaderId !== null && loaderId !== pendingUserNav.loaderId
+          : !urlsMatchForNavigation(committedUrl, pendingUserNav.url));
+      if (isPriorCommit) {
+        return;
+      }
+      pendingUserNav = null;
+    }
+
+    lastMainDocFailure = null;
+    handleMainFrameCommit(committedUrl);
   };
 
   cdp.on(
@@ -919,54 +1044,17 @@ async function setupManagedPage(
         typeof params.frame.unreachableUrl === 'string' && params.frame.unreachableUrl.length > 0
           ? params.frame.unreachableUrl
           : null;
-      if (!baseUrl || baseUrl === 'about:blank') return;
-
-      // Chromium commits `chrome-error://chromewebdata/` for failed loads (including link clicks,
-      // reloads, and history navigations). Never treat it as a successful commit or clear
-      // `navigationError`; instead report the failure using `unreachableUrl` + network errorText.
-      if (baseUrl.startsWith('chrome-error://') || unreachableUrl !== null) {
-        if (pendingUserNav !== null && loaderId && pendingUserNav.priorLoaderIds.has(loaderId)) {
-          return;
-        }
-        pendingUserNav = null;
-        const seq = currentNavigationSeq;
-        const failedUrl = unreachableUrl ?? lastMainDocFailure?.url ?? null;
-        const errorText = lastMainDocFailure?.errorText ?? 'net::ERR_FAILED';
-        if (failedUrl) {
-          callbacks.onEvent({
-            kind: 'navigation_failed',
-            url: failedUrl,
-            errorText,
-            navigationSeq: seq,
-          });
-        }
-        void readHistoryFlags(cdp).then((history) => {
-          if (closed || seq !== currentNavigationSeq || pendingUserNav !== null) return;
-          callbacks.onEvent({
-            kind: 'history',
-            canGoBack: history.canGoBack,
-            canGoForward: history.canGoForward,
-            navigationSeq: seq,
-          });
-        });
-        return;
-      }
-
-      // Chromium strips the fragment from `frame.url` and delivers it separately in `frame.urlFragment`.
-      const committedUrl = `${baseUrl}${params.frame.urlFragment ?? ''}`;
-
-      if (pendingUserNav !== null) {
-        if (loaderId && pendingUserNav.priorLoaderIds.has(loaderId)) return;
-        if (pendingUserNav.loaderId !== null) {
-          if (loaderId && loaderId !== pendingUserNav.loaderId) return;
-        } else if (!urlsMatchForNavigation(committedUrl, pendingUserNav.url)) {
-          return;
-        }
-        pendingUserNav = null;
-      }
-
-      lastMainDocFailure = null;
-      handleMainFrameCommit(committedUrl);
+      const isErrorPage =
+        unreachableUrl !== null || baseUrl?.startsWith('chrome-error://') === true;
+      publishMainDocument({
+        loaderId,
+        baseUrl,
+        unreachableUrl,
+        isErrorPage,
+        urlFragment: params.frame.urlFragment,
+      });
+      // Last, because it may reload, which waits for the user navigation settled above.
+      deviceReload.committed(loaderId, isErrorPage ? null : (baseUrl ?? null));
     },
   );
 
@@ -1086,6 +1174,7 @@ async function setupManagedPage(
             // Same-document navigation (e.g. hash change) returns no loaderId.
             pendingUserNav = null;
           }
+          deviceReload.settle();
         }
         if (
           typeof result.errorText === 'string' &&
@@ -1104,6 +1193,7 @@ async function setupManagedPage(
       catch: (error) => {
         if (pendingUserNav && pendingUserNav.seq === currentNavigationSeq) {
           pendingUserNav = null;
+          deviceReload.settle();
         }
         return new BrowserLaunchFailed({
           reason: 'launch_failed',
@@ -1154,8 +1244,6 @@ async function setupManagedPage(
       catch: () => false,
     }).pipe(Effect.catch(() => Effect.succeed(false)));
 
-  let currentViewport: BrowserViewportState = DEFAULT_BROWSER_VIEWPORT;
-
   const startScreencast: LiveBrowserTarget['startScreencast'] = (options) =>
     Effect.tryPromise({
       try: () =>
@@ -1194,22 +1282,7 @@ async function setupManagedPage(
   let metricsRevision = 0;
   const sendDeviceMetrics = () => {
     metricsRevision += 1;
-    const viewport = currentViewport;
-    return cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: viewport.width,
-      height: viewport.height,
-      deviceScaleFactor: viewport.deviceScaleFactor,
-      mobile: viewport.mobile,
-      // Omitted for a pane-sized page, which clears a device's orientation.
-      ...(viewport.presetId === 'responsive'
-        ? {}
-        : {
-            screenOrientation:
-              viewport.orientation === 'landscape'
-                ? { type: 'landscapePrimary', angle: 90 }
-                : { type: 'portraitPrimary', angle: 0 },
-          }),
-    });
+    return sendCommand(deviceMetricsCommand(currentViewport));
   };
 
   const captureScreenshot: LiveBrowserTarget['captureScreenshot'] = (quality) =>
@@ -1232,18 +1305,24 @@ async function setupManagedPage(
       catch: () => null,
     }).pipe(Effect.catch(() => Effect.succeed(null)));
 
+  const sendIdentityCommand = (command: CdpCommand): Promise<unknown> =>
+    held ? held.identitySession.send(command[0], command[1]) : sendCommand(command);
+
+  const reloadForDevice: LiveBrowserTarget['reloadForDevice'] = () =>
+    Effect.sync(() => deviceReload.request());
+
   const setViewport: LiveBrowserTarget['setViewport'] = (viewport) =>
     Effect.tryPromise({
       try: async () => {
         dismissSelect();
-        const touchChanged = viewport.mobile !== currentViewport.mobile;
+        const kind = deviceKind(viewport);
+        const kindChanged = kind !== deviceKind(currentViewport);
         currentViewport = viewport;
+        deviceReload.setKind(kind);
         await Promise.all([
           sendDeviceMetrics(),
-          // Touch support only: `setEmitTouchEventsForMouse` leaves input commands pending, so
-          // clicks stay mouse events.
-          ...(touchChanged
-            ? [cdp.send('Emulation.setTouchEmulationEnabled', { enabled: viewport.mobile })]
+          ...(kindChanged
+            ? deviceIdentityCommands(kind, connection.browserUserAgent).map(sendIdentityCommand)
             : []),
         ]);
       },
@@ -1684,6 +1763,7 @@ async function setupManagedPage(
     ackScreencastFrame,
     captureScreenshot,
     setViewport,
+    reloadForDevice,
     setDebuggerWatch,
     freeze,
     thaw,
@@ -1791,9 +1871,7 @@ const make = Effect.gen(function* () {
                 try: () =>
                   setupManagedPage(connection, managed, callbacks, {
                     adopted: true,
-                    ...(options?.clipboardChannel
-                      ? { clipboardChannel: options.clipboardChannel }
-                      : {}),
+                    ...(options?.held ? { held: options.held } : {}),
                     ...(options?.getNavigationSeq
                       ? { getNavigationSeq: options.getNavigationSeq }
                       : {}),
@@ -1826,7 +1904,8 @@ const make = Effect.gen(function* () {
           );
         }),
       ),
-    sendHeldPopupOverrides: (session) => sendHeldPopupOverrides(session, lastKnownUserAgent),
+    sendHeldPopupOverrides: (session, viewport) =>
+      sendHeldPopupOverrides(session, lastKnownUserAgent, viewport),
     onCrash: (listener) => host.onCrash(listener),
     onPopupAttached: (listener) => host.onPopupAttached(listener),
     onTargetDestroyed: (listener) => host.onTargetDestroyed(listener),
