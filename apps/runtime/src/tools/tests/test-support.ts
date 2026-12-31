@@ -17,6 +17,10 @@ export const testArtifact: ToolArtifact = {
   executablePath: 'bin/sample-tool',
 };
 
+/**
+ * Every platform pins the same digest, the one `recordingInstallIo` reports by default: the service picks the artifact
+ * for the host running the tests, so per-platform digests would verify on only one of them.
+ */
 export const testManifest: ToolManifest = {
   manifestVersion: 1,
   version: pinnedVersion,
@@ -25,12 +29,10 @@ export const testManifest: ToolManifest = {
     'darwin-x64': {
       ...testArtifact,
       url: 'https://example.invalid/releases/v4.135.0/tool-darwin-x64.tar.gz',
-      sha256: '71738fb5bd886bca3d792d819bfdaa4698b27569d69c494c538a9ec1c0d6bb5b',
     },
     'linux-x64': {
       ...testArtifact,
       url: 'https://example.invalid/releases/v4.135.0/tool-linux-x64.tar.gz',
-      sha256: '300ef4e37e469e6368a4673c6a623e1c9ba8a34f42b394fb49c431a8900bc7d1',
     },
   },
 };

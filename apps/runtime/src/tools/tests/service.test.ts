@@ -512,6 +512,8 @@ test('a retry from ready withdraws readiness for as long as it is running', asyn
         return yield* withService({ directory: roots.directory, io }, (service) =>
           Effect.gen(function* () {
             const first = yield* service.retry('codeServer');
+            // Checked here: without an install to reuse, the next retry never reaches the block and this would hang.
+            assert.equal(first.status, 'ready');
             blocking.value = true;
             const fiber = yield* Effect.forkChild(service.retry('codeServer'));
             yield* Deferred.await(blocked);
@@ -520,13 +522,12 @@ test('a retry from ready withdraws readiness for as long as it is running', asyn
             yield* Deferred.succeed(release, undefined);
             const settled = yield* Fiber.join(fiber);
             const after = yield* Effect.result(service.requireReady('codeServer'));
-            return { first, during: during.codeServer, guard, settled, after };
+            return { during: during.codeServer, guard, settled, after };
           }),
         );
       }),
     );
 
-    assert.equal(outcome.first.status, 'ready');
     assert.equal(outcome.during.status, 'checking');
     assert.ok(outcome.guard._tag === 'Failure');
     assert.equal(outcome.settled.status, 'ready');
@@ -645,7 +646,7 @@ test('with two tools, one failing leaves the other running, and retrying one lea
           // Release beta and confirm it finishes without being re-downloaded.
           yield* Deferred.succeed(releaseBeta, undefined);
           yield* Effect.repeat(service.state, {
-            until: (state) => state.beta.status === 'ready',
+            until: (state) => state.beta.status === 'ready' || state.beta.status === 'failed',
             schedule: Schedule.spaced(Duration.millis(1)),
           });
           const finalState = yield* service.state;
