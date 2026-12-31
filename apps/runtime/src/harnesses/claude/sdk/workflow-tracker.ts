@@ -20,7 +20,6 @@
  * 1-click `agent-<agentId>.jsonl` drill-down is path-traversal validated with flush-lag retry.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import type { SDKMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -42,52 +41,10 @@ import {
   type WorkflowPhaseRecord,
   type WorkflowViewTab,
 } from '../../drivers/sdk/index.js';
-import { nativeClaudeTranscriptPath } from '../conversation.js';
 import { isRecord, stringOrNull, type UnknownRecord } from './blocks.js';
+import { isSafePathSegment, resolveClaudeSessionProjectDir } from './session-files.js';
 import { endNotifiedClaudeTask, updatedClaudeTaskEnd } from './task-end.js';
 import { storedMessageEntries } from './transcript.js';
-
-export function resolveClaudeSessionProjectDir(
-  sessionId: string,
-  cwd: string,
-  environment?: NodeJS.ProcessEnv,
-): { readonly projectDir: string; readonly sessionJsonlPath: string } {
-  const home = environment?.HOME || homedir();
-  const claudeDirectory = environment?.CLAUDE_CONFIG_DIR || join(home, '.claude');
-  const directJsonl = nativeClaudeTranscriptPath({
-    claudeDirectory,
-    cwd,
-    harnessSessionId: sessionId,
-  });
-  if (existsSync(directJsonl)) {
-    return { projectDir: dirname(directJsonl), sessionJsonlPath: directJsonl };
-  }
-  const directProjectDir = dirname(directJsonl);
-  if (existsSync(join(directProjectDir, sessionId, 'workflows'))) {
-    return { projectDir: directProjectDir, sessionJsonlPath: directJsonl };
-  }
-  // Fallback scan across `<claudeDirectory>/projects/*` (matches `discoverNativeTranscriptPaths` in conversation.ts)
-  const projectsRoot = join(claudeDirectory, 'projects');
-  if (existsSync(projectsRoot)) {
-    try {
-      for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const candidateDir = join(projectsRoot, entry.name);
-        const candidateJsonl = join(candidateDir, `${sessionId}.jsonl`);
-        if (existsSync(candidateJsonl) || existsSync(join(candidateDir, sessionId, 'workflows'))) {
-          return { projectDir: candidateDir, sessionJsonlPath: candidateJsonl };
-        }
-      }
-    } catch {
-      // ignore unreadable projects directory
-    }
-  }
-  return { projectDir: directProjectDir, sessionJsonlPath: directJsonl };
-}
-
-function isSafePathSegment(value: string): boolean {
-  return VALID_AGENT_ID.test(value);
-}
 
 function sanitizeTranscriptDir(value: string | null): string | null {
   if (!value) return null;
@@ -95,7 +52,6 @@ function sanitizeTranscriptDir(value: string | null): string | null {
   return value;
 }
 
-const VALID_AGENT_ID = /^[A-Za-z0-9_-]+$/;
 const FLUSH_LAG_WINDOW_MS = 500;
 const FLUSH_LAG_RETRY_MS = 200;
 
@@ -235,7 +191,7 @@ function parseAgentItem(
 }
 
 function canDrillDown(transcriptDir: string | null, agentId: string | null): boolean {
-  return Boolean(transcriptDir && agentId && VALID_AGENT_ID.test(agentId));
+  return Boolean(transcriptDir && agentId && isSafePathSegment(agentId));
 }
 
 /** A full agent list (record-form `workflow_progress.agents`): replaces the list, merging by index. */
@@ -397,7 +353,7 @@ function readJournalAgents(transcriptDir: string): readonly JournalAgent[] | nul
     }
     if (!isRecord(entry)) continue;
     const agentId = stringOrNull(entry['agentId']) ?? stringOrNull(entry['agent_id']);
-    if (!agentId || !VALID_AGENT_ID.test(agentId)) continue;
+    if (!agentId || !isSafePathSegment(agentId)) continue;
     let known = entries.get(agentId);
     if (!known) {
       known = { label: null, phase: null, outcome: 'started', result: undefined, error: null };
@@ -940,7 +896,7 @@ export class ClaudeWorkflowTracker {
   ): Effect.Effect<readonly LiveSdkEntry[], ToolFault> {
     const bySpawnId = this.bySpawnId;
     return Effect.gen(function* () {
-      if (!VALID_AGENT_ID.test(agentId)) {
+      if (!isSafePathSegment(agentId)) {
         return yield* new ToolFault({ reason: 'InvalidWorkflowAgentId' });
       }
       const run = bySpawnId.get(spawnId);

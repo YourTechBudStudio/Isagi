@@ -17,10 +17,11 @@ import { describeOperationalCause } from '../../../platform/diagnostics/index.js
 import { WorkerSetupError, type LiveSdkEntry, type SpawnRecord } from '../../drivers/sdk/index.js';
 import type { PersistedClaudeRewindPoint } from '../rewind-point.js';
 import { stitchClaudeSessionJsonl } from './history-jsonl.js';
+import { resolveClaudeSessionProjectDir } from './session-files.js';
+import { readClaudeSubagentRun } from './subagent-run.js';
 import type { ClaudeTaskTracker } from './tasks.js';
 import { historyWithSpawns } from './transcript.js';
 import {
-  resolveClaudeSessionProjectDir,
   restoreClaudeWorkflowSpawnsWithMeta,
   type RestoredWorkflowMeta,
 } from './workflow-tracker.js';
@@ -109,7 +110,11 @@ export const projectClaudeSession = (
     const agentIds = yield* read(() => store.listSubagents(sessionId, { dir }));
     const subagents = yield* Effect.forEach(agentIds, (agentId) =>
       read(() => store.getSubagentMessages(sessionId, agentId, { dir })).pipe(
-        Effect.map((messages) => ({ agentId, messages })),
+        Effect.map((messages) => ({
+          agentId,
+          messages,
+          run: readClaudeSubagentRun({ sessionId, agentId, cwd: dir, environment }),
+        })),
       ),
     );
 

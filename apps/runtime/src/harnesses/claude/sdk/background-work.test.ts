@@ -6,6 +6,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { LiveSdkEvent, SpawnRecord } from '../../drivers/sdk/index.js';
 import { ClaudeBackgroundWork } from './background-work.js';
 import { assistant, toolResult, toolUse } from './frames-testing.js';
+import type { ClaudeSubagentRun, ReadSubagentRun } from './subagent-run.js';
 
 const frame = (value: Readonly<Record<string, unknown>>) => value as unknown as SDKMessage;
 
@@ -66,8 +67,11 @@ const userResult = (
   });
 
 /** Drives `ClaudeBackgroundWork` the way the Claude worker does. */
-function harness(readOutputTail: (path: string) => string | null = () => null) {
-  const work = new ClaudeBackgroundWork();
+function harness(
+  readOutputTail: (path: string) => string | null = () => null,
+  readSubagentRun?: ReadSubagentRun,
+) {
+  const work = new ClaudeBackgroundWork(undefined, readSubagentRun);
   const spawns = new Map<string, SpawnRecord>();
   const emit = (events: ReadonlyArray<LiveSdkEvent>) => {
     for (const event of events) {
@@ -835,5 +839,108 @@ describe('live job times', () => {
       ran('local_bash', [hour, ended('t', { status: 'stopped', reason: 'worker_restart' })]),
       [{ state: 'endUnknown', startedAt: 1_000, lastSeenAt: null }],
     );
+  });
+});
+
+describe("a sub-agent's model and effort, from its transcript", () => {
+  const reply = (toolUseId: string, model: string) =>
+    frame({
+      type: 'assistant',
+      parent_tool_use_id: toolUseId,
+      message: { role: 'assistant', model, content: [{ type: 'text', text: 'Working.' }] },
+    });
+  const setup = () => {
+    const runs = new Map<string, ClaudeSubagentRun>();
+    const h = harness(undefined, (agentId) => runs.get(agentId) ?? null);
+    const shown = (id: string) => {
+      const spawn = h.spawns.get(id);
+      return [spawn?.model, spawn?.effort];
+    };
+    return { h, runs, shown };
+  };
+
+  test('appear at the first frame after they are recorded, and are not repeated', () => {
+    const { h, runs, shown } = setup();
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+    h.frame(reply('agent_1', 'opus-x'));
+    assert.deepEqual(shown('agent_1'), ['opus-x', undefined]);
+
+    runs.set('a1', { model: 'opus-x', effort: 'high' });
+    h.frame(userResult([toolResult('call_1', 'ok')], undefined, 'agent_1'));
+    assert.deepEqual(shown('agent_1'), ['opus-x', 'high']);
+    assert.deepEqual(h.frame(reply('agent_1', 'opus-x')), []);
+  });
+
+  test('are kept apart between sub-agents running at once', () => {
+    const { h, runs, shown } = setup();
+    runs.set('a1', { model: 'opus-x', effort: 'high' });
+    runs.set('a2', { model: 'haiku-x', effort: 'medium' });
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+    h.frame(taskStarted('a2', 'agent_2', 'local_agent'));
+    assert.deepEqual(shown('agent_1'), ['opus-x', 'high']);
+    assert.deepEqual(shown('agent_2'), ['haiku-x', 'medium']);
+  });
+
+  test('are read when it finishes, in the background or the foreground', () => {
+    const { h, runs, shown } = setup();
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+    h.intercepted(spawnOf('agent_2', 'subagent'));
+    runs.set('a1', { model: 'opus-x', effort: 'high' });
+    runs.set('a2', { model: 'haiku-x', effort: 'medium' });
+    h.frame(notification('a1'));
+    h.frame(userResult([toolResult('agent_2', 'Report.')], { status: 'completed', agentId: 'a2' }));
+    assert.deepEqual(shown('agent_1'), ['opus-x', 'high']);
+    assert.deepEqual(shown('agent_2'), ['haiku-x', 'medium']);
+    assert.equal(h.spawns.get('agent_1')?.status, 'completed');
+    assert.equal(h.spawns.get('agent_2')?.status, 'completed');
+  });
+
+  test('follow a resumed sub-agent onto another model, dropping an effort it no longer has', () => {
+    const { h, runs, shown } = setup();
+    runs.set('a1', { model: 'opus-x', effort: 'high' });
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+    h.frame(notification('a1'));
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+    runs.set('a1', { model: 'haiku-x', effort: null });
+    h.frame(reply('agent_1', 'haiku-x'));
+    assert.deepEqual(shown('agent_1'), ['haiku-x', undefined]);
+  });
+
+  test('a transcript behind the frames neither restores the old model nor lends its effort', () => {
+    const { h, runs, shown } = setup();
+    runs.set('a1', { model: 'opus-x', effort: 'high' });
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+    h.frame(notification('a1'));
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+
+    assert.equal(h.frame(reply('agent_1', 'haiku-x')).length, 1);
+    assert.deepEqual(shown('agent_1'), ['haiku-x', undefined]);
+    h.frame(userResult([toolResult('call_1', 'ok')], undefined, 'agent_1'));
+    assert.deepEqual(shown('agent_1'), ['haiku-x', undefined]);
+
+    runs.set('a1', { model: 'haiku-x', effort: 'medium' });
+    assert.equal(h.frame(notification('a1')).length, 1);
+    assert.deepEqual(shown('agent_1'), ['haiku-x', 'medium']);
+    assert.equal(h.spawns.get('agent_1')?.status, 'completed');
+  });
+
+  test('is not read for partial messages', () => {
+    let reads = 0;
+    const h = harness(undefined, () => {
+      reads += 1;
+      return null;
+    });
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+    const before = reads;
+    h.frame(frame({ type: 'stream_event', parent_tool_use_id: 'agent_1', event: {} }));
+    assert.equal(reads, before);
+  });
+
+  test('a synthetic reply does not replace the model', () => {
+    const { h, shown } = setup();
+    h.frame(taskStarted('a1', 'agent_1', 'local_agent'));
+    h.frame(reply('agent_1', 'opus-x'));
+    h.frame(reply('agent_1', '<synthetic>'));
+    assert.deepEqual(shown('agent_1'), ['opus-x', undefined]);
   });
 });

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import type { SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Effect, Exit } from 'effect';
 
 import { WorkerSetupError } from '../../drivers/sdk/index.js';
+import { nativeClaudeTranscriptPath } from '../conversation.js';
 import { attachWith, type SessionStore } from './attach.js';
 import { stored, text, toolUse } from './frames-testing.js';
 
@@ -74,6 +78,54 @@ describe('attach', () => {
       { _tag: 'prompt', parentToolUseId: null, text: 'Start.', isMeta: false, id: 'u' },
       { _tag: 'text', parentToolUseId: null, text: 'Main answer.' },
     ]);
+  });
+
+  it("restores a sub-agent's model and effort from its own transcript", async () => {
+    const claudeDirectory = mkdtempSync(join(tmpdir(), 'isagi-attach-'));
+    try {
+      const main = nativeClaudeTranscriptPath({
+        claudeDirectory,
+        cwd: '/recorded',
+        harnessSessionId: 'session',
+      });
+      const subagents = join(dirname(main), 'session', 'subagents');
+      mkdirSync(subagents, { recursive: true });
+      writeFileSync(
+        join(subagents, 'agent-sub1.jsonl'),
+        JSON.stringify({
+          type: 'assistant',
+          message: { model: 'claude-haiku-5-5' },
+          effort: 'low',
+        }),
+      );
+      const fake = store({
+        info: info('/recorded'),
+        main: [
+          stored('user', 'Start.'),
+          stored('assistant', [
+            toolUse('call_a', 'Agent', { model: 'haiku' }),
+            toolUse('call_b', 'Agent', { model: 'opus' }),
+          ]),
+        ],
+        // `sub2` has no transcript on disk.
+        subagents: {
+          sub1: [stored('user', 'Explore.', 'call_a')],
+          sub2: [stored('user', 'Explore.', 'call_b')],
+        },
+      });
+      const attached = await Effect.runPromise(
+        attachWith(fake.sessions, '/c', { CLAUDE_CONFIG_DIR: claudeDirectory })('session'),
+      );
+      assert.deepEqual(
+        attached.spawns.map((spawn) => [spawn.id, spawn.model, spawn.effort ?? null]),
+        [
+          ['call_a', 'claude-haiku-5-5', 'low'],
+          ['call_b', 'opus', null],
+        ],
+      );
+    } finally {
+      rmSync(claudeDirectory, { recursive: true, force: true });
+    }
   });
 
   it('falls back to the configured directory', async () => {
