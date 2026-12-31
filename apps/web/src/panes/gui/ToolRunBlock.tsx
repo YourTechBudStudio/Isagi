@@ -11,6 +11,7 @@ import {
   type ToolRowItem,
   type ToolRunGroupItem,
 } from '../../lib/chat/transcript.js';
+import { useNow } from '../../lib/chat/useNow.js';
 
 const DIGITS = Array.from({ length: 10 }, (_, digit) => digit);
 /** One odometer digit's height in the strip, matching `.odo-win`. */
@@ -51,12 +52,30 @@ function rowLabel(row: ToolRowItem): { readonly verb: string; readonly arg: stri
 
 /** How long a finished row or group ran, or `null` when there is nothing to show. */
 function ranFor(
-  span: Pick<ToolRowItem, 'startedAt' | 'finishedAt'>,
+  span: Pick<ToolRowItem, 'startedAt' | 'finishedAt'> & Partial<Pick<ToolRowItem, 'durationMs'>>,
   wholeSeconds: boolean,
 ): string | null {
-  if (span.startedAt === null || span.finishedAt === null) return null;
-  const ms = Math.max(0, span.finishedAt - span.startedAt);
-  return wholeSeconds ? formatWholeSeconds(ms) : formatDuration(ms);
+  const recorded =
+    span.startedAt === null || span.finishedAt === null ? null : span.finishedAt - span.startedAt;
+  const ms = span.durationMs ?? recorded;
+  if (ms === null) return null;
+  return wholeSeconds ? formatWholeSeconds(Math.max(0, ms)) : formatDuration(Math.max(0, ms));
+}
+
+/**
+ * How long a tool or group has been running, in whole seconds; `fallback` until the first one. It ticks
+ * alone, so a long chat's rows do not re-render each second, and is hidden from assistive technology
+ * because it sits in a button whose name would otherwise change every second.
+ */
+function RunningFor({
+  since,
+  fallback = null,
+}: {
+  readonly since: number;
+  readonly fallback?: string | null;
+}) {
+  const text = formatWholeSeconds(Math.max(0, useNow(true) - since)) ?? fallback;
+  return text === null ? null : <span aria-hidden="true">{text}</span>;
 }
 
 /** What a row opens to: its structured result when the runtime gave one, else its raw output. */
@@ -144,7 +163,12 @@ function ToolRow({
   readonly className?: string;
 }) {
   const { verb, arg } = rowLabel(row);
-  const duration = ranFor(row, wholeSeconds);
+  const duration =
+    row.status === 'running' && row.startedAt !== null ? (
+      <RunningFor since={row.startedAt} />
+    ) : (
+      ranFor(row, wholeSeconds)
+    );
   return (
     <div className={`t-item ${className}`.trim()} data-open={open}>
       <button
@@ -289,8 +313,22 @@ export function ToolRunBlock({
                 );
               })}
             </span>
-            <span style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--color-fg-subtle)' }}>
-              {isActive ? (
+            <span
+              style={{
+                marginLeft: 'auto',
+                flex: 'none',
+                whiteSpace: 'nowrap',
+                fontVariantNumeric: 'tabular-nums',
+                fontSize: 10.5,
+                color: 'var(--color-fg-subtle)',
+              }}
+            >
+              {isExecuting && group.startedAt !== null ? (
+                <>
+                  <span className="sr-only">{chatTranscriptCopy.live}</span>
+                  <RunningFor since={group.startedAt} fallback={chatTranscriptCopy.live} />
+                </>
+              ) : isActive ? (
                 chatTranscriptCopy.live
               ) : (
                 <>

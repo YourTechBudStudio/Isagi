@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import type { ArtifactDescriptorWire } from '@isagi/shared/contracts';
 
@@ -105,6 +105,51 @@ async function open(page: Page, query = '') {
 test.afterEach(async ({ page }) => {
   const unmatched = await page.evaluate(() => window.guiChat?.unmatched() ?? []);
   expect(unmatched).toEqual([]);
+});
+
+test.describe('running tool time', () => {
+  const pushRunning = (page: Page, parentToolUseId: string | null) =>
+    page.evaluate((parent) => {
+      window.guiChat!.push({
+        _tag: 'Entry',
+        entry: {
+          _tag: 'toolCall',
+          parentToolUseId: parent,
+          toolUseId: 'call-running',
+          name: 'Bash',
+          input: '{}',
+          truncated: false,
+          category: 'cmd',
+          summary: 'long command',
+          startedAt: Date.now() - 20_000,
+        },
+      } as never);
+    }, parentToolUseId);
+  const seconds = async (target: Locator) =>
+    Number(/(\d+)s$/.exec((await target.innerText()).trim())?.[1] ?? Number.NaN);
+  /** Reads a time already past the start, then a later one. */
+  const expectTicking = async (target: Locator) => {
+    await expect.poll(() => seconds(target)).toBeGreaterThanOrEqual(20);
+    const first = await seconds(target);
+    await expect.poll(() => seconds(target)).toBeGreaterThan(first);
+  };
+
+  test('a running row and its group header count up', async ({ page }) => {
+    await open(page);
+    await pushRunning(page, null);
+    const group = pane(page).locator('.medium-only:visible', { hasText: 'long command' }).last();
+    await expectTicking(group.locator('.t-row', { hasText: 'long command' }));
+    await expectTicking(group.locator('.acc-btn'));
+  });
+
+  test('a sub-agent’s running row counts up in the sidebar', async ({ page }) => {
+    await open(page);
+    await play(page, 'spawns');
+    await pushRunning(page, 'call-task-1');
+    await page.locator('.spawn-btn', { hasText: 'Audit driver handoff' }).click();
+    const sidebar = page.getByRole('complementary', { name: 'Activity sidebar' });
+    await expectTicking(sidebar.locator('.t-row:visible', { hasText: 'long command' }).last());
+  });
 });
 
 test.describe('approval shelf', () => {
