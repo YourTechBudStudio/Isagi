@@ -60,6 +60,13 @@ export const workspaceActiveContextRejectedErrorSchema = Schema.Struct({
   }),
 });
 
+export const notInIsagiContextErrorSchema = Schema.Struct({
+  code: Schema.Literal('not_in_isagi_context'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({}),
+});
+
 export const workspaceReconcileRejectionReasonSchema = Schema.Literals([
   'project_not_found',
   'command_cleanup_failed',
@@ -632,6 +639,11 @@ export const workspaceGetApiErrorSchema = Schema.Union([
   runtimeDataDirectoryFailedErrorSchema,
 ]);
 
+export const workspaceContextApiErrorSchema = Schema.Union([
+  notInIsagiContextErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+]);
+
 export const workspaceActiveContextApiErrorSchema = Schema.Union([
   workspaceActiveContextRejectedErrorSchema,
   gitCommandFailedErrorSchema,
@@ -940,6 +952,7 @@ export type SurfaceOrderRejectedError = typeof surfaceOrderRejectedErrorSchema.T
 export type ProjectPathRejectedError = typeof projectPathRejectedErrorSchema.Type;
 export type WorkspaceActiveContextRejectedError =
   typeof workspaceActiveContextRejectedErrorSchema.Type;
+export type NotInIsagiContextError = typeof notInIsagiContextErrorSchema.Type;
 export type WorkspaceReconcileRejectedError = typeof workspaceReconcileRejectedErrorSchema.Type;
 export type SurfaceRejectedError = typeof surfaceRejectedErrorSchema.Type;
 export type ToolRejectedError = typeof toolRejectedErrorSchema.Type;

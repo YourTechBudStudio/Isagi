@@ -2,6 +2,20 @@
 
 Use `isagi agents` to list agents, inspect live status, send prompts, wait for turn outcomes, read replies or full history, interrupt active turns, and switch an agent between terminal, GUI chat, and Fluidcast voice mode. For runtime targeting, `--json` output, exit codes, and CLI error codes, see [CLI basics](cli-investigate-runs.md#runtime-and-output). Run `isagi agents <command> --help` for exact flags.
 
+## Start a new agent
+
+```sh
+isagi workspace context --json
+isagi panes split 12 --direction right --agent codex --json
+isagi agents send 7 "Review the changes in this worktree" --wait --json
+```
+
+Read your current `pane.id`, `surface.id`, `pane.content.harness`, and `worktree.id` from `workspace context`, then split with `panes split` (pass `--worktree <worktree.id>` if your current directory is outside that worktree) and drive the returned `agentSessionId` with `agents send --wait`. When the user did not name a harness, use your own `pane.content.harness` (ask only when not in an agent pane and no harness was given), and omit `--model` and `--effort` unless specified.
+
+Default to `--direction right` when your surface has a single pane. When spawning multiple agents, or when unsure what panes are already on the surface, inspect `isagi surfaces show <surfaceId> --json` and use `--direction down` on a side pane (to stack cleanly in a column or grid) or `surfaces create` for a fresh surface rather than stacking narrow right-splits.
+
+If `pane` is `null`, use the returned `worktree.id` with `surfaces create --worktree` and `panes start` (or split an existing pane); if `workspace context` fails with `not_in_isagi_context`, inspect `isagi workspace show --json` first. See [CLI workspace and layout](cli-workspace-and-layout.md#surfaces-and-panes) for other split directions, `panes start`, and OpenCode model formatting.
+
 ## Choosing a session
 
 To find which agents are waiting on the user or busy on a turn, run `isagi agents list` with `--attention waiting` or `--attention working` rather than checking agents one by one. A surface also needs the user when a workflow run on it waits on them; `isagi workflows runs list --status waiting --json` names each run's `surfaceId` and `current.wait`.

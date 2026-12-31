@@ -100,6 +100,7 @@ test('the postmortem and reconstruction command lines parse', async () => {
     'workflows runs advance 42 --execution 137 --answers {"approve":true} --json',
     'workflows runs dismiss 42 --json',
     'workspace show --json',
+    'workspace context --json',
     'workspace reconcile --json',
     'workspace reconcile --project 1 --json',
     'projects add . --json',

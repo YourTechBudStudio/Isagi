@@ -58,6 +58,8 @@ export function runtimeRecovery({ code, reason }: RuntimeErrorHintInput): string
       return reason === 'project_not_found'
         ? 'Run `isagi workspace show --json` to check `--project <projectId>`, or omit `--project` to reconcile all projects.'
         : 'Stop active commands and retry `isagi workspace reconcile --json`.';
+    case 'not_in_isagi_context':
+      return 'Run this command from inside an Isagi pane or command, or use `isagi workspace show --json` to inspect projects, worktrees, and surfaces.';
     case 'worktree_commands_rejected':
       return worktreeCommandsRecovery(reason);
     case 'surface_rejected':

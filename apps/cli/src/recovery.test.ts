@@ -35,6 +35,11 @@ test('runtimeRecovery maps every operational domain code and reason to an action
     ['project_relocation_rejected', 'project_path_already_registered', /conflictingProjectId/],
     ['project_delete_rejected', 'command_cleanup_failed', /commands stop <name>/],
     ['workspace_reconcile_rejected', 'project_not_found', /omit `--project`/],
+    [
+      'not_in_isagi_context',
+      undefined,
+      /inside an Isagi pane or command.*isagi workspace show --json/,
+    ],
     ['worktree_commands_rejected', 'worktree_not_found', /workspace show --json/],
     ['worktree_commands_rejected', 'command_not_found', /commands list --json/],
     ['worktree_commands_rejected', 'command_config_invalid', /\.isagi\/config\.yaml/],

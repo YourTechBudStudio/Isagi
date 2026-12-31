@@ -12,6 +12,7 @@ Commands that accept `--project` or `--worktree` default to the project or workt
 
 ```sh
 isagi workspace show --json
+isagi workspace context --json
 isagi workspace reconcile --json
 isagi workspace reconcile --project 1 --json
 isagi projects add . --json
@@ -20,7 +21,7 @@ isagi projects relocate 1 /new/path/to/repo --json
 isagi projects delete 1 --json
 ```
 
-Start with `isagi workspace show --json` to read project, worktree, and surface IDs. Only projects whose status is `missing` after reconciliation can be relocated; `projects delete` unregisters the project from Isagi without deleting files on disk.
+Start with `isagi workspace show --json` to read project, worktree, and surface IDs. When running inside an Isagi pane or command, `isagi workspace context --json` returns the current project, worktree, surface, pane, or command (and fails with `not_in_isagi_context` outside Isagi). Only projects whose status is `missing` after reconciliation can be relocated; `projects delete` unregisters the project from Isagi without deleting files on disk.
 
 ## Worktrees and setup trust
 

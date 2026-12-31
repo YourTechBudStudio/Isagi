@@ -9,7 +9,10 @@ import {
   type WorktreeSetupRejectionReason,
 } from '@isagi/shared/contracts';
 
+import type { ProcessTokens } from '../access/index.js';
+import type { ControllerRegistry } from '../controllers/registry/index.js';
 import { registerApiEndpoint, type RouteRuntime } from '../platform/http/index.js';
+import type { RuntimeDatabase } from '../platform/persistence/index.js';
 import type { ProjectConfigError } from '../projects/index.js';
 import { workspaceRejections } from './api-errors.js';
 import {
@@ -23,18 +26,22 @@ import {
   worktreeDeleteReasons,
   worktreeOperationReasons,
 } from './api-reasons.js';
+import { registerWorkspaceContextApi } from './context-api.js';
 import type { WorkspaceError } from './errors.js';
 import type { WorkspaceLayer } from './layer.js';
 import { registerPathsApi } from './path-suggestions-api.js';
 import { WorkspaceService } from './service.js';
 import type { WorktreeSetupError } from './setup/service.js';
 
-/** The workspace module's routes: projects, worktrees, the workspace snapshot and path suggestions. */
+/** The workspace module's routes: projects, worktrees, the workspace snapshot, caller context and path suggestions. */
 export function registerWorkspaceRoutes(
   fastify: FastifyInstance,
-  runtime: RouteRuntime<Layer.Success<typeof WorkspaceLayer>>,
+  runtime: RouteRuntime<
+    Layer.Success<typeof WorkspaceLayer> | RuntimeDatabase | ProcessTokens | ControllerRegistry
+  >,
 ) {
   registerWorkspaceApi(fastify, runtime);
+  registerWorkspaceContextApi(fastify, runtime);
   registerPathsApi(fastify, runtime);
 }
 

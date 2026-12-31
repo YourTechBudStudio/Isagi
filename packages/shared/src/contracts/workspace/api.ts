@@ -1,5 +1,6 @@
 import {
   workspaceActiveContextApiErrorSchema,
+  workspaceContextApiErrorSchema,
   workspaceGetApiErrorSchema,
   workspaceReconcileApiErrorSchema,
 } from '../api/errors.js';
@@ -9,6 +10,7 @@ import {
   activeContextPersistenceInputSchema,
   reconcileWorkspaceInputSchema,
   reconcileWorkspaceOutputSchema,
+  workspaceContextSchema,
   workspaceSnapshotSchema,
   durableSessionInventorySchema,
 } from './types.js';
@@ -20,6 +22,13 @@ export const workspaceEndpoints = {
     path: '/workspace',
     output: workspaceSnapshotSchema,
     errors: workspaceGetApiErrorSchema,
+  },
+  context: {
+    id: 'workspace.context',
+    method: 'GET',
+    path: '/workspace/context',
+    output: workspaceContextSchema,
+    errors: workspaceContextApiErrorSchema,
   },
   getActiveContext: {
     id: 'workspace.getActiveContext',
@@ -56,6 +65,11 @@ export const workspaceEndpoints = {
     undefined,
     typeof workspaceSnapshotSchema,
     typeof workspaceGetApiErrorSchema
+  >;
+  readonly context: ApiEndpoint<
+    undefined,
+    typeof workspaceContextSchema,
+    typeof workspaceContextApiErrorSchema
   >;
   readonly getActiveContext: ApiEndpoint<
     undefined,

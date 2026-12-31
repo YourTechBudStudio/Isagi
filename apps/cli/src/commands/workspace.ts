@@ -15,6 +15,14 @@ const show = clientCommand('show', {
   run: () => call(workspace.get),
 });
 
+const context = clientCommand('context', {
+  summary:
+    'Show the current Isagi project, worktree, surface, pane, or command for the session running the CLI; fails outside Isagi.',
+  examples: [{ command: 'isagi workspace context --json' }],
+  config: {},
+  run: () => call(workspace.context),
+});
+
 const reconcile = clientCommand('reconcile', {
   summary: 'Reconcile all projects, or one project when --project is given, against Git on disk.',
   examples: [
@@ -33,7 +41,8 @@ export const workspaceGroup = group('workspace', {
   summary: 'Inspect and reconcile the workspace.',
   examples: [
     { command: 'isagi workspace show --json' },
+    { command: 'isagi workspace context --json' },
     { command: 'isagi workspace reconcile --json' },
   ],
-  commands: [show, reconcile],
+  commands: [show, context, reconcile],
 });

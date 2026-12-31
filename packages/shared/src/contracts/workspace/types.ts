@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
 import { positiveInteger } from '../scalars.js';
-import { agentHarnessSchema } from '../surfaces/types.js';
+import { agentHarnessSchema, harnessInterfaceSchema } from '../surfaces/types.js';
 
 export const projectStatusSchema = Schema.Literals(['present', 'missing']);
 
@@ -181,6 +181,61 @@ export const reconcileWorkspaceOutputSchema = Schema.Struct({
   findings: Schema.Array(reconciliationFindingSchema),
 });
 
+export const workspaceContextPaneSchema = Schema.Union([
+  Schema.Struct({
+    id: positiveInteger,
+    title: Schema.String,
+    kind: Schema.Literal('agent_session'),
+    content: Schema.Struct({
+      agentSessionId: positiveInteger,
+      harness: agentHarnessSchema,
+      interfaceMode: harnessInterfaceSchema,
+    }),
+  }),
+  Schema.Struct({
+    id: positiveInteger,
+    title: Schema.String,
+    kind: Schema.Literal('terminal_session'),
+    content: Schema.Struct({
+      terminalSessionId: positiveInteger,
+    }),
+  }),
+  Schema.Struct({
+    id: positiveInteger,
+    title: Schema.String,
+    kind: Schema.Literal('editor_context'),
+    content: Schema.Struct({
+      editorContextId: positiveInteger,
+    }),
+  }),
+]);
+
+export const workspaceContextSchema = Schema.Struct({
+  project: Schema.Struct({
+    id: positiveInteger,
+    name: Schema.String,
+    rootPath: Schema.String,
+  }),
+  worktree: Schema.Struct({
+    id: positiveInteger,
+    title: Schema.String,
+    path: Schema.String,
+  }),
+  surface: Schema.NullOr(
+    Schema.Struct({
+      id: positiveInteger,
+      title: Schema.String,
+    }),
+  ),
+  pane: Schema.NullOr(workspaceContextPaneSchema),
+  command: Schema.NullOr(
+    Schema.Struct({
+      name: Schema.String,
+      runId: positiveInteger,
+    }),
+  ),
+});
+
 export type ProjectStatus = typeof projectStatusSchema.Type;
 export type ProjectKind = typeof projectKindSchema.Type;
 export type WorkspaceSnapshot = typeof workspaceSnapshotSchema.Type;
@@ -199,3 +254,5 @@ export type Worktree = typeof worktreeSchema.Type;
 export type ActiveContext = typeof activeContextSchema.Type;
 export type SurfacePaneSummary = typeof surfacePaneSummarySchema.Type;
 export type WorkspaceSurfaceMetadata = typeof surfaceSchema.Type;
+export type WorkspaceContextPane = typeof workspaceContextPaneSchema.Type;
+export type WorkspaceContext = typeof workspaceContextSchema.Type;

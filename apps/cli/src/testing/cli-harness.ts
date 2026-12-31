@@ -268,6 +268,7 @@ export const minimalCommandLines: Readonly<Record<string, readonly string[]>> = 
   'workflows checkpoints read': ['7', 'scratch/plan.md'],
   'workflows checkpoints export': ['7', '--output', 'rebuilt'],
   'workspace show': [],
+  'workspace context': [],
   'workspace reconcile': [],
   'projects add': ['.'],
   'projects relocate': ['1', '/tmp/repo'],
