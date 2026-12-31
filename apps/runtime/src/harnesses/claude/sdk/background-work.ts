@@ -1,5 +1,5 @@
 /**
- * Background sub-agents and shells after their launching tool call returns. Pure, apart from the output reader the
+ * Background sub-agents and shells after their launching tool call returns. Pure, apart from the readers the
  * caller passes in.
  *
  * A backgrounded `Agent` or `Bash` call answers at once ("Async agent launched", "Command running in background"), so
@@ -11,6 +11,10 @@
  * - A background shell writes to an output file that Claude reads with `Read`, and its notification names that file
  *   and the exit code. Those reads and the final file content become the spawn's `outputTail` (bounded by
  *   `LiveSdkSession`).
+ *
+ * A sub-agent's latest reply frame names its model; its own transcript supplies the effort, and the model until a
+ * reply arrives. The transcript is read again whenever a frame concerns the sub-agent, since Claude may write a reply
+ * there after sending its frame, and a resumed agent can run on something else.
  */
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
@@ -34,6 +38,7 @@ import {
   settledTaskStatus,
   type UnknownRecord,
 } from './blocks.js';
+import { replyModel, type ReadSubagentRun } from './subagent-run.js';
 import { endClaudeTask, endNotifiedClaudeTask, updatedClaudeTaskEnd } from './task-end.js';
 import type { TrackedToolCallMeta } from './transcript.js';
 
@@ -80,8 +85,14 @@ export class ClaudeBackgroundWork {
   /** Foreground `local_bash` tasks (`is_backgrounded: false`) awaiting either completion or promotion. */
   private readonly pendingShellBySpawn = new Map<string, PendingForegroundShell>();
 
-  constructor(toolMeta?: ReadonlyMap<string, TrackedToolCallMeta>) {
+  private readonly readSubagentRun: ReadSubagentRun;
+
+  constructor(
+    toolMeta?: ReadonlyMap<string, TrackedToolCallMeta>,
+    readSubagentRun: ReadSubagentRun = () => null,
+  ) {
     this.toolMeta = toolMeta;
+    this.readSubagentRun = readSubagentRun;
   }
   /** Each background task's launching tool call. */
   private readonly toolUseOfTask = new Map<string, string>();
@@ -95,6 +106,8 @@ export class ClaudeBackgroundWork {
   private readonly endTimeByTask = new Map<string, number>();
   /** When each paused sub-agent was last known to be working: its newest interim notification. */
   private readonly lastSeenAtBySpawn = new Map<string, number>();
+  /** The model of each sub-agent's latest reply frame since it last started work. */
+  private readonly liveModelBySpawn = new Map<string, string>();
   /** A background shell's output file, to its spawn. */
   private readonly shellByOutputPath = new Map<string, string>();
   /** A `Read` of a background shell's output file, to that shell's spawn. */
@@ -171,11 +184,28 @@ export class ClaudeBackgroundWork {
     readOutputTail: ReadOutputTail,
     nowMs = Date.now(),
   ): ReadonlyArray<LiveSdkEvent> {
+    // Partial messages arrive per token and settle nothing, so they must not cost a transcript read.
+    if (frame.type !== 'assistant' && frame.type !== 'user' && frame.type !== 'system') return [];
+    const events = this.observeFrame(frame, readOutputTail, nowMs);
+    const runs = this.observeSubagentRuns(frame as unknown as UnknownRecord);
+    // A run's record already holds the frame's other changes to that spawn, so it stands for both.
+    const settled = new Set(runs.map((event) => event._tag === 'SpawnUpserted' && event.spawn.id));
+    return [
+      ...events.filter((event) => event._tag !== 'SpawnUpserted' || !settled.has(event.spawn.id)),
+      ...runs,
+    ];
+  }
+
+  private observeFrame(
+    frame: SDKMessage,
+    readOutputTail: ReadOutputTail,
+    nowMs: number,
+  ): ReadonlyArray<LiveSdkEvent> {
     const raw = frame as unknown as UnknownRecord;
     if (frame.type === 'assistant') {
       const parentToolUseId = frame.parent_tool_use_id ?? null;
       this.observeToolCalls(frame.message.content, parentToolUseId);
-      return this.observeSubagentModel(parentToolUseId, frame.message);
+      return [];
     }
     if (frame.type === 'user') {
       return this.observeToolResults(raw, nowMs);
@@ -211,6 +241,8 @@ export class ClaudeBackgroundWork {
         const changed =
           needsRevival || nextSubtitle !== existing.subtitle || nextPrompt !== existing.prompt;
         if (!changed) return [];
+        // What it ran on before says nothing about the replies to come.
+        if (needsRevival) this.liveModelBySpawn.delete(canonicalSpawnId);
         const updated: SpawnRecord = {
           ...existing,
           status: 'running',
@@ -347,18 +379,36 @@ export class ClaudeBackgroundWork {
     }
   }
 
-  private observeSubagentModel(
-    parentToolUseId: string | null,
-    message: unknown,
-  ): ReadonlyArray<LiveSdkEvent> {
-    if (parentToolUseId === null || !isRecord(message)) return [];
-    const existing = this.spawns.get(parentToolUseId);
-    if (existing === undefined || existing.kind !== 'subagent') return [];
-    const model = asString(message['model']);
-    if (model === undefined || existing.model === model) return [];
-    const updated: SpawnRecord = { ...existing, model };
-    this.spawns.set(parentToolUseId, updated);
-    return [{ _tag: 'SpawnUpserted', spawn: updated }];
+  /**
+   * Settles the model and effort of each sub-agent `raw` concerns. The transcript may lag the frames, so a reply's
+   * frame names the model and the transcript supplies the effort only once it agrees; until then an effort
+   * belonging to another model is dropped.
+   */
+  private observeSubagentRuns(raw: UnknownRecord): ReadonlyArray<LiveSdkEvent> {
+    const message = isRecord(raw['message']) ? raw['message'] : {};
+    const parentToolUseId = asString(raw['parent_tool_use_id']);
+    if (raw['type'] === 'assistant' && parentToolUseId !== undefined) {
+      const model = replyModel(message);
+      if (model !== null) this.liveModelBySpawn.set(parentToolUseId, model);
+    }
+    const spawnIds = new Set([
+      parentToolUseId,
+      this.toolUseOfTask.get(asString(raw['task_id']) ?? ''),
+      ...blocksOf(message['content']).map((block) => asString(block['tool_use_id'])),
+    ]);
+    return [...spawnIds].flatMap((spawnId): ReadonlyArray<LiveSdkEvent> => {
+      const existing = spawnId === undefined ? undefined : this.spawns.get(spawnId);
+      if (existing?.kind !== 'subagent') return [];
+      const agentId = this.taskIdBySpawnId.get(existing.id);
+      const run = agentId === undefined ? null : this.readSubagentRun(agentId);
+      const model = this.liveModelBySpawn.get(existing.id) ?? run?.model ?? existing.model;
+      const known = existing.model === model ? (existing.effort ?? null) : null;
+      const effort = run !== null && run.model === model ? run.effort : known;
+      if (existing.model === model && (existing.effort ?? null) === effort) return [];
+      const updated: SpawnRecord = { ...existing, model, effort: effort ?? undefined };
+      this.spawns.set(existing.id, updated);
+      return [{ _tag: 'SpawnUpserted', spawn: updated }];
+    });
   }
 
   private observeToolResults(raw: UnknownRecord, nowMs: number): ReadonlyArray<LiveSdkEvent> {
@@ -409,7 +459,11 @@ export class ClaudeBackgroundWork {
           isAsyncAgentLaunchText(text);
 
         let updated = tracked;
-        if (resolvedModel !== undefined && updated.model !== resolvedModel) {
+        if (
+          resolvedModel !== undefined &&
+          !this.liveModelBySpawn.has(toolUseId) &&
+          updated.model !== resolvedModel
+        ) {
           updated = { ...updated, model: resolvedModel };
         }
         if (

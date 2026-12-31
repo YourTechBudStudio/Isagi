@@ -3,7 +3,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import type { SpawnRecordWire } from '@isagi/shared/contracts';
 
 import { activityCopy } from '../../copy/index.js';
-import { spawnThreadParent, workingSince } from '../../lib/chat/activity.js';
+import { jobElapsed, spawnThreadParent, workingSince } from '../../lib/chat/activity.js';
 import type { ChatSession, ChatState } from '../../lib/chat/reducer.js';
 import {
   entryItems,
@@ -12,6 +12,7 @@ import {
   type TranscriptItem,
 } from '../../lib/chat/transcript.js';
 import { AgentThread } from './AgentThread.js';
+import { JobTime } from './JobTime.js';
 import {
   SidebarErrorBanner,
   SidebarHeader,
@@ -36,8 +37,8 @@ export interface SubagentPanelProps {
 }
 
 /**
- * Right-sidebar panel for a sub-agent spawn: status dot, metadata strip, collapsible initial
- * prompt, live thread transcript, and optional Stop / Reply controls.
+ * Right-sidebar panel for a sub-agent spawn: status dot, metadata strip with how long it has worked,
+ * collapsible initial prompt, live thread transcript, and optional Stop / Reply controls.
  */
 export function SubagentPanel({
   spawn,
@@ -81,9 +82,14 @@ export function SubagentPanel({
         actions={canStop ? <SpawnStopButton stopping={stopping} onStop={stop} /> : null}
         onClose={onClose}
       />
-      {metaLine !== null ? (
-        <div className="side-meta-bar" title={metaLine}>
-          {metaLine}
+      {metaLine !== null || jobElapsed(spawn.stretches, Date.now()) !== null ? (
+        <div className="side-meta-bar timed">
+          {metaLine !== null ? (
+            <span className="side-meta-text" title={metaLine}>
+              {metaLine}
+            </span>
+          ) : null}
+          <JobTime stretches={spawn.stretches} />
         </div>
       ) : null}
       <div className="side-body">

@@ -3720,6 +3720,22 @@
   text-overflow: ellipsis;
 }
 
+.gui-pane .side-meta-bar.timed {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.gui-pane .side-meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gui-pane .side-meta-bar .job-time {
+  margin-left: auto;
+}
+
 .gui-pane .side-close {
   appearance: none;
   flex: none;

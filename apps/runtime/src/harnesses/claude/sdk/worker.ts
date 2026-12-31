@@ -89,6 +89,7 @@ import {
   writeClaudeRewindPoint,
 } from './rewind-state.js';
 import { claudeSkillOf } from './skills.js';
+import { readClaudeSubagentRun, type ReadSubagentRun } from './subagent-run.js';
 import { makeClaudeTaskTracker } from './tasks.js';
 import type { TrackedToolCallMeta } from './transcript.js';
 import { initialTurnState } from './turn.js';
@@ -242,7 +243,16 @@ export const claudeWorkerSource = (
 
     const toolMeta = new Map<string, TrackedToolCallMeta>();
     let workflowTracker = new ClaudeWorkflowTracker(attached.spawns, attached.workflowMeta);
-    let backgroundWork = new ClaudeBackgroundWork(toolMeta);
+    const readSubagentRun: ReadSubagentRun = (agentId) =>
+      currentSessionId === null
+        ? null
+        : readClaudeSubagentRun({
+            sessionId: currentSessionId,
+            agentId,
+            cwd: attached.cwd,
+            environment: env,
+          });
+    let backgroundWork = new ClaudeBackgroundWork(toolMeta, readSubagentRun);
     for (const spawn of attached.spawns) backgroundWork.register(spawn);
     backgroundWork.hydrateTaskBindings(attached.spawnIdByTaskId);
     backgroundWork.hydrateParents(attached.history);
@@ -1633,7 +1643,7 @@ export const claudeWorkerSource = (
               }
               workflowTracker = new ClaudeWorkflowTracker(rebuilt.spawns, rebuilt.workflowMeta);
               seedToolMeta(rebuilt.history);
-              backgroundWork = new ClaudeBackgroundWork(toolMeta);
+              backgroundWork = new ClaudeBackgroundWork(toolMeta, readSubagentRun);
               for (const spawn of rebuilt.spawns) backgroundWork.register(spawn);
               backgroundWork.hydrateTaskBindings(rebuilt.spawnIdByTaskId);
               backgroundWork.hydrateParents(rebuilt.history);

@@ -40,6 +40,7 @@ import {
   isCompletedLocalCommandRow,
   type ClaudeRowKind,
 } from './history-jsonl.js';
+import { replyModel, type ClaudeSubagentRun } from './subagent-run.js';
 import { endClaudeTask } from './task-end.js';
 import { makeClaudeTaskTracker, type ClaudeTaskTracker } from './tasks.js';
 
@@ -559,6 +560,7 @@ export const historyWithSpawns = (
   subagents: ReadonlyArray<{
     readonly agentId: string;
     readonly messages: ReadonlyArray<SessionMessage>;
+    readonly run?: ClaudeSubagentRun | null | undefined;
   }>,
   options?: {
     readonly rowKinds?: ReadonlyMap<string, ClaudeRowKind> | undefined;
@@ -625,6 +627,7 @@ export const historyWithSpawns = (
     unanswered.filter((call) => !started.has(call.toolUseId)).map((call) => call.toolUseId),
   );
   const messagesOf = new Map(subagents.map(({ agentId, messages }) => [agentId, messages]));
+  const runOf = new Map(subagents.map(({ agentId, run }) => [agentId, run]));
 
   const toolMeta = new Map<string, TrackedToolCallMeta>();
   const tasks = makeClaudeTaskTracker();
@@ -669,26 +672,36 @@ export const historyWithSpawns = (
     if (e._tag === 'toolCall') toolCallById.set(e.toolUseId, e);
     if (e._tag === 'toolResult') toolResultById.set(e.toolUseId, e);
   }
-  const childMetaFor = (spawnId: string): { readonly model?: string; readonly prompt?: string } => {
-    let model: string | undefined;
-    let prompt: string | undefined;
-    for (const agentId of started.get(spawnId) ?? []) {
-      for (const msg of messagesOf.get(agentId) ?? []) {
-        if (!isRecord(msg.message)) continue;
-        if (model === undefined && msg.type === 'assistant') {
-          model = asString(msg.message['model']);
-        }
-        if (prompt === undefined && msg.type === 'user') {
-          const text = blockText({ content: msg.message['content'] }).trim();
-          if (text.length > 0 && !isMetaUserMessage(msg, text)) {
-            prompt = text;
-          }
-        }
-        if (model !== undefined && prompt !== undefined) return { model, prompt };
-      }
-    }
+  /** What a sub-agent's own transcript says about it. */
+  const childMetaFor = (
+    spawnId: string,
+  ): {
+    readonly model?: string;
+    readonly run?: ClaudeSubagentRun;
+    readonly prompt?: string;
+  } => {
+    const agents = (started.get(spawnId) ?? []).map((agentId) => ({
+      messages: messagesOf.get(agentId) ?? [],
+      run: runOf.get(agentId) ?? null,
+    }));
+    const messages = agents.flatMap((agent) => agent.messages);
+    const run = agents.findLast((agent) => agent.run !== null)?.run;
+    const model =
+      run?.model ??
+      messages
+        .filter((message) => message.type === 'assistant')
+        .map((message) => replyModel(message.message))
+        .findLast((candidate) => candidate !== null);
+    const prompt = messages
+      .filter((message) => message.type === 'user' && isRecord(message.message))
+      .map((message) => ({
+        message,
+        text: blockText({ content: (message.message as UnknownRecord)['content'] }).trim(),
+      }))
+      .find(({ message, text }) => text.length > 0 && !isMetaUserMessage(message, text))?.text;
     return {
-      ...(model !== undefined ? { model } : {}),
+      ...(model !== undefined && model !== null ? { model } : {}),
+      ...(run !== undefined && run !== null ? { run } : {}),
       ...(prompt !== undefined ? { prompt } : {}),
     };
   };
@@ -726,20 +739,13 @@ export const historyWithSpawns = (
       let s = rawSpawn;
       if (s.kind === 'subagent') {
         const child = childMetaFor(s.id);
-        const resolvedModel = child.model ?? s.model;
-        const resolvedPrompt =
-          s.prompt !== undefined && s.prompt !== null ? s.prompt : child.prompt;
-        if (resolvedModel !== s.model || resolvedPrompt !== s.prompt) {
-          s = {
-            ...s,
-            ...(resolvedModel !== undefined && resolvedModel !== null
-              ? { model: resolvedModel }
-              : {}),
-            ...(resolvedPrompt !== undefined && resolvedPrompt !== null
-              ? { prompt: resolvedPrompt }
-              : {}),
-          };
-        }
+        const prompt = s.prompt ?? child.prompt;
+        s = {
+          ...s,
+          ...(child.model !== undefined ? { model: child.model } : {}),
+          ...(child.run !== undefined ? { effort: child.run.effort ?? undefined } : {}),
+          ...(prompt !== undefined ? { prompt } : {}),
+        };
       }
       const final = settled.get(s.id);
       if (final !== undefined && (s.kind === 'shell' || s.kind === 'subagent')) {
