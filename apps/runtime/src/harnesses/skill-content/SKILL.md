@@ -49,10 +49,10 @@ The project root is the project's main checkout; from inside an Isagi worktree, 
 | Task | Read |
 | --- | --- |
 | Pause, Resume, Retry, Cancel, Advance, Dismiss, and runs after an app restart | [Run recovery](references/run-recovery.md) |
-| Read what a run did, wait for it, advance user waits, or control/dismiss it (`isagi workflows runs wait\|advance\|dismiss`) | [CLI investigation](references/cli-investigate-runs.md) |
-| Launch a run from the CLI (`isagi workflows runs launch`), or rebuild a checkpoint in a new worktree and launch there | [CLI reconstruction](references/cli-reconstruct-and-launch.md) |
-| Operate workspace, projects, worktrees, setup trust, commands and logs, surfaces, and agent/terminal panes in the background, or bring a surface or pane into focus in the app (`isagi workspace\|projects\|worktrees\|commands\|surfaces\|panes`) | [CLI workspace and layout](references/cli-workspace-and-layout.md) |
-| Start a new agent, find which agents are waiting on the user or working, and inspect, prompt, await, read, interrupt, restart, or switch an interactive agent between terminal, GUI chat, and Fluidcast (`isagi workspace context`, `isagi panes split`, `isagi agents list\|status\|send\|wait\|reply\|history\|interrupt\|mode`) | [CLI agent sessions](references/cli-agent-sessions.md) |
-| Run a runtime yourself (`isagi serve`): address, port, data directory, which setting wins; remote access and login (`server.auth`, `auth_required`) | [CLI serve](references/cli-serve.md) |
+| Read what a run did, wait for it, advance user waits, or control/dismiss it | [CLI investigation](references/cli-investigate-runs.md) |
+| Launch a run from the CLI, or rebuild a checkpoint in a new worktree and launch there | [CLI reconstruction](references/cli-reconstruct-and-launch.md) |
+| Operate workspace, projects, worktrees, setup trust, commands and logs, surfaces, and agent/terminal panes in the background, or bring a surface or pane into focus in the app | [CLI workspace and layout](references/cli-workspace-and-layout.md) |
+| Start a new agent, find which agents are waiting on the user or working, and inspect, prompt, await, read, interrupt, restart, or switch an interactive agent between terminal, GUI chat, and Fluidcast | [CLI agent sessions](references/cli-agent-sessions.md) |
+| Run a runtime yourself: address, port, data directory, which setting wins; remote access and login (`server.auth`, `auth_required`) | [CLI serve](references/cli-serve.md) |
 
 Report a request as unsupported when neither the schemas, the SDK nor these references support it; do not infer support from this index alone.
