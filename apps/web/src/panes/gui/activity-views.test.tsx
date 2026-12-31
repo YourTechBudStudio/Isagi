@@ -189,10 +189,24 @@ describe('RightSidebar', () => {
     });
     assert.match(html, /class="g-dot run"[^>]*aria-label="running"/);
     assert.match(html, /class="side-head-live">live</);
-    assert.match(html, /class="side-meta-bar"[^>]*>Opus · high · Explore</);
+    assert.match(html, /class="side-meta-text"[^>]*>Opus · high · Explore</);
     assert.match(html, /class="user-band side-prompt"/);
     assert.match(html, /class="side-prompt-text clamped"/);
     assert.match(html, /show full prompt/);
+  });
+
+  test('sub-agent sidebar shows how long it worked, with or without a model', () => {
+    const ran = [{ state: 'ended', startedAt: 0, endedAt: 95_000 }] as const;
+    for (const model of ['opus', null]) {
+      const html = renderSidebar({
+        spawn: spawn({ status: 'completed', model, stretches: ran }),
+      });
+      assert.match(html, /class="side-meta-bar timed">.*class="job-time"[^>]*>1m 35s</);
+    }
+    const untimed = renderSidebar({
+      spawn: spawn({ status: 'completed', model: null, subtitle: null, stretches: [] }),
+    });
+    assert.doesNotMatch(untimed, /side-meta-bar/);
   });
 
   test('sub-agent sidebar does not duplicate initial prompt when thread already starts with a user entry', () => {
@@ -673,6 +687,9 @@ describe('spawn status agrees across row, Overview and sidebar', () => {
     );
     assert.match(recentOverview, /class="ov-row-age">3m ago<\/span>/);
     assert.doesNotMatch(recentOverview, /class="ov-row-age">4m ago<\/span>/);
+    const jobTimes = [...recentOverview.matchAll(/class="job-time"[^>]*>(.*?)<\/span>/g)];
+    assert.equal(jobTimes.length, 1, 'only the running spawn shows how long it has worked');
+    assert.match(jobTimes[0]![1]!, /^4m 0\ds$/);
     assert.match(recentOverview, /class="ov-sec-live">1 live<\/span>/);
     assert.ok(
       recentOverview.indexOf('Active worker') < recentOverview.indexOf('Researcher'),

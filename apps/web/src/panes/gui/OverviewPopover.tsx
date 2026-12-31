@@ -434,11 +434,10 @@ function OverviewRow({
   readonly reducedMotion: boolean;
   readonly onOpen: (spawnId: string) => void;
 }) {
+  // One time per row, since two side by side read as one: how long a running spawn has worked, or how
+  // long ago a finished one was last active.
   const lastActivityAt = spawnLastActivityAt(spawn);
-  const age =
-    spawn.status === 'running' || lastActivityAt === null
-      ? ''
-      : formatRelativeAge(lastActivityAt, nowMs);
+  const age = lastActivityAt === null ? '' : formatRelativeAge(lastActivityAt, nowMs);
   return (
     <motion.div
       layout={reducedMotion ? false : 'position'}
@@ -457,8 +456,11 @@ function OverviewRow({
         <span className="ov-row-meta">
           <span className="ov-row-head">
             <span className="ov-row-title">{spawn.title}</span>
-            <JobTime stretches={spawn.stretches} />
-            {age !== '' ? <span className="ov-row-age">{age}</span> : null}
+            {spawn.status === 'running' ? (
+              <JobTime stretches={spawn.stretches} />
+            ) : age !== '' ? (
+              <span className="ov-row-age">{age}</span>
+            ) : null}
           </span>
           <span className="ov-row-sub">{spawnStatusLine(spawn, models)}</span>
         </span>
