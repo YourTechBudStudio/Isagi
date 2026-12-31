@@ -17,8 +17,8 @@ const holderKey = (holder: ProcessTokenHolder) =>
 
 const make = Effect.gen(function* () {
   const events = yield* InternalEvents;
-  /** token → holder key, and holder key → token; single-threaded, so no lock. In memory only. */
-  const byToken = new Map<string, string>();
+  /** token → holder, and holder key → token; single-threaded, so no lock. In memory only. */
+  const byToken = new Map<string, ProcessTokenHolder>();
   const byHolder = new Map<string, string>();
 
   const release = (holder: ProcessTokenHolder) =>
@@ -50,11 +50,12 @@ const make = Effect.gen(function* () {
         if (existing !== undefined) return existing;
         const token = randomBytes(32).toString('hex');
         byHolder.set(key, token);
-        byToken.set(token, key);
+        byToken.set(token, holder);
         return token;
       }),
     release,
     isLive: (token) => token !== '' && byToken.has(token),
+    resolve: (token) => (token === '' ? undefined : byToken.get(token)),
   });
 });
 
@@ -72,6 +73,8 @@ export class ProcessTokens extends Context.Service<
     readonly release: (holder: ProcessTokenHolder) => Effect.Effect<void>;
     /** Synchronous: the access guard calls it on every bearer request. */
     readonly isLive: (token: string) => boolean;
+    /** Synchronous: resolves a live process token to its holder, or undefined if unknown or released. */
+    readonly resolve: (token: string) => ProcessTokenHolder | undefined;
   }
 >()('isagi/runtime/access/ProcessTokens') {
   static readonly layerNoDeps = Layer.effect(ProcessTokens, make);

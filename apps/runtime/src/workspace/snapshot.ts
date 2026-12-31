@@ -119,7 +119,10 @@ function buildWorktreeSnapshot(
   };
 }
 
-function worktreeTitle(project: ProjectRow, worktree: WorktreeRow) {
+export function worktreeTitle(
+  project: Pick<ProjectRow, 'kind'>,
+  worktree: Pick<WorktreeRow, 'branch' | 'path'>,
+) {
   if (project.kind === 'folder') {
     return FOLDER_ENVIRONMENT_TITLE;
   }

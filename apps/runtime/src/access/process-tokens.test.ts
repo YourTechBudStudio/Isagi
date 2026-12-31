@@ -31,6 +31,10 @@ test('issue is idempotent per holder and distinct across holders', () =>
       assert.equal(tokens.isLive(sdk), true);
       assert.equal(tokens.isLive(''), false);
       assert.equal(tokens.isLive('not-a-token'), false);
+      assert.deepEqual(tokens.resolve(first), { _tag: 'pty', ptyProcessId: 7 });
+      assert.deepEqual(tokens.resolve(sdk), { _tag: 'sdk', executionId: '7' });
+      assert.equal(tokens.resolve(''), undefined);
+      assert.equal(tokens.resolve('not-a-token'), undefined);
     }),
   ));
 
@@ -42,11 +46,13 @@ test('a released token is refused, release is idempotent and an unknown holder i
       const token = yield* tokens.issue(holder);
       yield* tokens.release(holder);
       assert.equal(tokens.isLive(token), false);
+      assert.equal(tokens.resolve(token), undefined);
       yield* tokens.release(holder);
       yield* tokens.release({ _tag: 'pty', ptyProcessId: 404 });
       const next = yield* tokens.issue(holder);
       assert.notEqual(next, token);
       assert.equal(tokens.isLive(next), true);
+      assert.deepEqual(tokens.resolve(next), holder);
     }),
   ));
 
@@ -89,5 +95,10 @@ test('PTY exited, killed and failed events release that PTY’s token only', () 
       assert.equal(tokens.isLive(failed), false);
       assert.equal(tokens.isLive(running), true);
       assert.equal(tokens.isLive(sdk), true);
+      assert.equal(tokens.resolve(exited), undefined);
+      assert.equal(tokens.resolve(killed), undefined);
+      assert.equal(tokens.resolve(failed), undefined);
+      assert.deepEqual(tokens.resolve(running), { _tag: 'pty', ptyProcessId: 4 });
+      assert.deepEqual(tokens.resolve(sdk), { _tag: 'sdk', executionId: '1' });
     }),
   ));
