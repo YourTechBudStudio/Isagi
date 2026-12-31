@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 import websocket from '@fastify/websocket';
-import { Duration, Effect, Fiber, Layer } from 'effect';
+import { Duration, Effect, Fiber, Layer, Stream } from 'effect';
 import Fastify from 'fastify';
 
 import { CompositeEnvironmentDeletion } from '../../app/deletion-ports.js';
@@ -54,7 +54,7 @@ import { BrowserDownloadsStore } from '../session/downloads-gc.js';
 import { BrowserRepository } from '../session/repository.js';
 import { BrowserService, durableTargetId } from '../session/service.js';
 import { BrowserTargetDriver } from '../session/target.js';
-import type { BrowserLiveState } from '../types.js';
+import type { BrowserLiveState, PopupEvent } from '../types.js';
 
 const RUN_LIVE = process.env.ISAGI_RUN_CHROMIUM_TESTS === '1';
 const SKIP_REASON = RUN_LIVE ? false : 'Run via pnpm -C apps/runtime test:chromium';
@@ -2115,6 +2115,215 @@ test(
               const after = (await Effect.runPromise(facts())) as unknown[];
               return isDeepStrictEqual(after.slice(0, 4), [700, 500, 2, false]);
             }),
+          );
+          yield* live.viewer.detach;
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '20b. choosing a device reloads the page with its identity, popups inherit it, and forms and navigations in flight survive',
+  { skip: SKIP_REASON },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-live-device-'));
+    const requests: { readonly line: string; readonly device: string }[] = [];
+    let releaseSlow: (() => void) | null = null;
+    const server = await startHttpServer((req, res) => {
+      if (req.url === '/favicon.ico') return void res.writeHead(404).end();
+      const userAgent = req.headers['user-agent'] ?? '';
+      const device = !userAgent.includes('Android')
+        ? 'desktop'
+        : userAgent.includes('Mobile')
+          ? 'phone'
+          : 'tablet';
+      assert.equal(req.headers['sec-ch-ua-mobile'], device === 'phone' ? '?1' : '?0');
+      assert.equal(req.headers['sec-ch-ua-platform'] === '"Android"', device !== 'desktop');
+      requests.push({ line: `${req.method} ${req.url}`, device });
+      if (req.url === '/empty') return void res.writeHead(204).end();
+      const respond = () => {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          `<!doctype html><meta name="viewport" content="width=device-width"><title>Page</title><script>window.served=${JSON.stringify(`${device} ${req.url}`)}</script><form method="post" action="/result"></form><button style="position:fixed;left:0;top:0;width:100px;height:100px" onclick="window.open('/popup')">x</button>`,
+        );
+      };
+      if (req.url === '/slow') releaseSlow = respond;
+      else respond();
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const live = yield* openLivePage(dataRoot, `${server.origin}/`);
+          const host = yield* ChromiumHost;
+          const until = (check: () => boolean | Promise<boolean>) =>
+            Effect.tryPromise(() => waitFor(async () => check()));
+          const served = (expected: string) =>
+            until(() =>
+              Effect.runPromise(live.evaluate<string>('window.served')).then(
+                (value) => value === expected,
+                () => false,
+              ),
+            );
+          const set = (
+            presetId: BrowserLiveState['viewport']['presetId'],
+            targetId = live.targetId,
+          ) =>
+            live.browser.setDevicePreset(targetId, {
+              presetId,
+              orientation: 'portrait',
+              width: null,
+              height: null,
+            });
+          const quiet = Effect.sleep(Duration.millis(500));
+          const lines = () => requests.splice(0).map(({ line, device }) => `${device} ${line}`);
+          lines();
+
+          yield* set('mobile_standard');
+          yield* served('phone /');
+          assert.deepEqual(
+            yield* live.evaluate(
+              "[navigator.userAgentData.mobile, navigator.userAgentData.platform, navigator.platform, 'ontouchstart' in window]",
+            ),
+            [true, 'Android', 'Linux armv81', true],
+          );
+          yield* set('mobile_compact');
+          yield* quiet;
+          assert.deepEqual(lines(), ['phone GET /'], 'another phone does not reload');
+          yield* set('tablet_standard');
+          yield* served('tablet /');
+          yield* set('responsive');
+          yield* served('desktop /');
+          assert.equal(yield* live.evaluate("navigator.platform.startsWith('Linux arm')"), false);
+          lines();
+
+          // The latest choice wins however soon it follows another, even over a reload already sent.
+          for (const gap of [0, 0, 1, 3, 10, 20]) {
+            yield* set('mobile_standard');
+            if (gap > 0) yield* Effect.sleep(Duration.millis(gap));
+            yield* set('responsive');
+            yield* quiet;
+            assert.equal(yield* live.evaluate('window.served'), 'desktop /', `gap ${gap}`);
+          }
+
+          // Back takes the desktop page from the cache, so it is fetched again as a phone, once.
+          yield* live.browser.navigate(live.targetId, `${server.origin}/next`);
+          yield* served('desktop /next');
+          yield* set('mobile_standard');
+          yield* served('phone /next');
+          lines();
+          yield* live.browser.goBack(live.targetId);
+          yield* served('phone /');
+          yield* quiet;
+          assert.deepEqual(lines(), ['phone GET /']);
+          yield* live.browser.goForward(live.targetId);
+          yield* served('phone /next');
+          yield* quiet;
+          assert.deepEqual(lines(), [], 'the phone page comes from the cache');
+          yield* set('responsive');
+          yield* served('desktop /next');
+          yield* live.browser.navigate(live.targetId, `${server.origin}/`);
+          yield* served('desktop /');
+          lines();
+
+          // The page a form answered with is kept, going back to it included.
+          yield* live.evaluate('document.forms[0].submit()');
+          yield* served('desktop /result');
+          yield* set('mobile_standard');
+          yield* quiet;
+          assert.deepEqual(lines(), ['desktop POST /result']);
+          yield* live.browser.navigate(live.targetId, `${server.origin}/next`);
+          yield* served('phone /next');
+          yield* live.browser.goBack(live.targetId);
+          yield* served('desktop /result');
+          lines();
+          yield* set('responsive');
+          yield* quiet;
+          assert.deepEqual(lines(), []);
+
+          // A link on its way arrives, then reloads as the new device.
+          yield* live.browser.navigate(live.targetId, `${server.origin}/`);
+          yield* served('desktop /');
+          yield* live.evaluate("void (location.href = '/slow')");
+          yield* until(() => releaseSlow !== null);
+          yield* set('mobile_standard');
+          yield* quiet;
+          releaseSlow!();
+          releaseSlow = null;
+          yield* until(() => releaseSlow !== null);
+          releaseSlow!();
+          yield* served('phone /slow');
+          assert.deepEqual(lines().slice(-2), ['desktop GET /slow', 'phone GET /slow']);
+
+          // A navigation that leaves the page in place does not hold back later changes.
+          yield* live.evaluate("void (location.href = '/empty')");
+          yield* until(() => requests.some(({ line }) => line === 'GET /empty'));
+          yield* quiet;
+          yield* live.browser.navigate(live.targetId, `${server.origin}/`);
+          yield* served('phone /');
+          yield* live.evaluate("void (location.href = '/empty')");
+          yield* quiet;
+          yield* set('responsive');
+          yield* served('desktop /');
+          yield* set('mobile_standard');
+          yield* served('phone /');
+          lines();
+
+          // A popup is the same device, and can change like any other page.
+          const popups: PopupEvent[] = [];
+          yield* live.browser.popupEvents.pipe(
+            Stream.runForEach((event) => Effect.sync(() => popups.push(event))),
+            Effect.forkScoped,
+          );
+          yield* Effect.sleep(Duration.millis(50));
+          for (const action of ['down', 'up'] as const)
+            yield* live.viewer.handleInput({
+              type: 'mouse',
+              action,
+              x: 50,
+              y: 50,
+              button: 'left',
+              buttons: action === 'down' ? 1 : 0,
+              clickCount: 1,
+              modifiers: 0,
+            });
+          yield* until(() => popups.length > 0);
+          const ready = popups[0]!;
+          assert.ok(ready.kind === 'popup_ready');
+          assert.deepEqual(lines(), ['phone GET /popup']);
+          const popupPage = (yield* host.ensureStarted).browser
+            .contexts()[0]!
+            .pages()
+            .find((page) => page.url().endsWith('/popup'))!;
+          assert.deepEqual(
+            yield* Effect.tryPromise(() =>
+              popupPage.evaluate('[innerWidth, navigator.maxTouchPoints > 0]'),
+            ),
+            [390, true],
+          );
+          const db = yield* RuntimeDatabase;
+          const projects = yield* ProjectRepository;
+          const worktree = (yield* projects.listWorktrees)[0]!;
+          const row = yield* db.transaction('seed-popup', (tx) =>
+            live.browser.insertInTransaction(tx, {
+              worktreeId: worktree.id,
+              lastUrl: `${server.origin}/popup`,
+            }),
+          );
+          yield* live.browser.rebindEphemeralToDurable(ready.ephemeralTargetId, row);
+          yield* set('responsive', durableTargetId(row.id));
+          yield* until(() => requests.length > 0);
+          yield* quiet;
+          assert.deepEqual(lines(), ['desktop GET /popup']);
+          assert.deepEqual(
+            yield* Effect.tryPromise(() =>
+              popupPage.evaluate('[window.served, navigator.maxTouchPoints > 0]'),
+            ),
+            ['desktop /popup', false],
           );
           yield* live.viewer.detach;
         }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),

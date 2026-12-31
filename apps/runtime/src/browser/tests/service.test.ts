@@ -20,7 +20,7 @@ import {
   type LiveBrowserTarget,
 } from '../session/target.js';
 import { artifactBrowserUrl, canonicalizeUserBrowserUrl } from '../session/urls.js';
-import { stubBrowserDownloadsStoreLayer } from '../testing.js';
+import { stubBrowserDownloadsStoreLayer, stubHeldPopupOverrides } from '../testing.js';
 
 interface FakeTargetRecord {
   readonly cdpTargetId: string;
@@ -89,6 +89,7 @@ function makeFakeDriver(
           stopScreencast: () => Effect.void,
           ackScreencastFrame: () => Effect.void,
           captureScreenshot: () => Effect.succeed(null),
+          reloadForDevice: () => Effect.void,
           setViewport: () => Effect.void,
           setDebuggerWatch: () => Effect.void,
           freeze: () => Effect.void,
@@ -115,7 +116,7 @@ function makeFakeDriver(
         return live;
       }),
     adoptTarget: () => Effect.die('adoptTarget not used'),
-    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
+    sendHeldPopupOverrides: stubHeldPopupOverrides,
     onCrash: (listener) => {
       crashListeners.add(listener);
       return () => {

@@ -23,7 +23,7 @@ import { ChromiumHost } from '../host/process.js';
 import { BrowserRepository } from '../session/repository.js';
 import { BrowserService } from '../session/service.js';
 import { BrowserTargetDriver, type LiveBrowserTarget } from '../session/target.js';
-import { stubBrowserDownloadsStoreLayer } from '../testing.js';
+import { stubBrowserDownloadsStoreLayer, stubHeldPopupOverrides } from '../testing.js';
 
 const LIVE = 'A1B2C3D4E5F60718293A4B5C6D7E8F90';
 
@@ -497,6 +497,7 @@ test('a real pending popup is refused by the DevTools proxy and upgrades once pr
     stopScreencast: () => Effect.void,
     ackScreencastFrame: () => Effect.void,
     captureScreenshot: () => Effect.succeed(null),
+    reloadForDevice: () => Effect.void,
     setViewport: () => Effect.void,
     setDebuggerWatch: () => Effect.void,
     freeze: () => Effect.void,
@@ -524,7 +525,7 @@ test('a real pending popup is refused by the DevTools proxy and upgrades once pr
     ensureReady: Effect.void,
     createTarget: () => Effect.sync(makeLive),
     adoptTarget: () => Effect.sync(makeLive),
-    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
+    sendHeldPopupOverrides: stubHeldPopupOverrides,
     onCrash: () => () => {},
     onPopupAttached: () => () => {},
     onTargetDestroyed: () => () => {},

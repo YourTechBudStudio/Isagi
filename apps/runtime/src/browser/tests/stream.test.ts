@@ -45,7 +45,7 @@ import {
   type BrowserTargetDriverShape,
   type LiveBrowserTarget,
 } from '../session/target.js';
-import { stubBrowserDownloadsStoreLayer } from '../testing.js';
+import { stubBrowserDownloadsStoreLayer, stubHeldPopupOverrides } from '../testing.js';
 
 interface RecordedFakeTarget {
   readonly cdpTargetId: string;
@@ -138,6 +138,7 @@ function makeStreamingFakeDriver(
               record.screenshotCalls += 1;
               return options.stillBytes ?? null;
             }),
+          reloadForDevice: () => Effect.void,
           setViewport: (vp) =>
             Effect.gen(function* () {
               record.viewports.push(vp);
@@ -185,7 +186,7 @@ function makeStreamingFakeDriver(
         return live;
       }),
     adoptTarget: () => Effect.die('adoptTarget not used'),
-    sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
+    sendHeldPopupOverrides: stubHeldPopupOverrides,
     onCrash: (listener) => {
       crashListeners.add(listener);
       return () => crashListeners.delete(listener);

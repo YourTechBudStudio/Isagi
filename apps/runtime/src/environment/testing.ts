@@ -5,7 +5,11 @@ import { Effect, Layer } from 'effect';
 
 import { ProcessTokens } from '../access/index.js';
 import { BrowserRepository, BrowserService, BrowserUnavailable } from '../browser/index.js';
-import { BrowserTargetDriver, stubBrowserDownloadsStoreLayer } from '../browser/testing.js';
+import {
+  BrowserTargetDriver,
+  stubBrowserDownloadsStoreLayer,
+  stubHeldPopupOverrides,
+} from '../browser/testing.js';
 import {
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
@@ -428,7 +432,7 @@ export function testLayer(
           ensureReady: Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
           createTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
           adoptTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
-          sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
+          sendHeldPopupOverrides: stubHeldPopupOverrides,
           onCrash: () => () => {},
           onPopupAttached: () => () => {},
           onTargetDestroyed: () => () => {},
