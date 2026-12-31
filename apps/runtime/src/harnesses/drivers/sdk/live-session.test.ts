@@ -454,6 +454,8 @@ test('isSecret answers redact echoed toolResult content/detail and InteractionRe
             content: 'User answered: super-secret-value',
             truncated: false,
             isError: false,
+            finishedAt: undefined,
+            durationMs: 1_200,
             detail: { kind: 'output', label: 'AskUserQuestion', text: 'super-secret-value' },
           },
         });
@@ -468,6 +470,7 @@ test('isSecret answers redact echoed toolResult content/detail and InteractionRe
         assert.ok(tr && tr._tag === 'toolResult');
         assert.equal(tr.content, '••••••••');
         assert.equal(tr.detail, undefined);
+        assert.equal(tr.durationMs, 1_200);
       }),
     ),
   );
@@ -938,6 +941,7 @@ test('resolved interactions, skips, approved plans and prompt tags survive a fre
     name: 'Bash',
     input: '{}',
     truncated: false,
+    startedAt: undefined,
   });
   const result = (toolUseId: string): LiveSdkEntry => ({
     _tag: 'toolResult',
@@ -946,6 +950,8 @@ test('resolved interactions, skips, approved plans and prompt tags survive a fre
     content: 'ok',
     truncated: false,
     isError: false,
+    finishedAt: undefined,
+    durationMs: undefined,
   });
   try {
     const live = await runMarkerSession({
@@ -2072,6 +2078,7 @@ test('threadThinkingStartedAt clears by linked toolCall.toolUseId, spawn.toolUse
             name: 'collabAgentToolCall',
             input: '{}',
             truncated: false,
+            startedAt: undefined,
             spawnId: 'codex:t1:turn1:0',
           },
         });
@@ -2345,6 +2352,7 @@ test('live Entry, ToolCallDelta, and BackgroundTasks broadcasts carry runtime-st
             name: 'Bash',
             input: '{"command":"ls"}',
             truncated: false,
+            startedAt: undefined,
           },
         });
         yield* Queue.offer(eventsQueue, {
@@ -2356,6 +2364,8 @@ test('live Entry, ToolCallDelta, and BackgroundTasks broadcasts carry runtime-st
             content: 'ok',
             truncated: false,
             isError: false,
+            finishedAt: undefined,
+            durationMs: undefined,
           },
         });
         yield* Queue.offer(eventsQueue, {

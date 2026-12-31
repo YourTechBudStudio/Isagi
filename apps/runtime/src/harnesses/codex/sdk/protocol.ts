@@ -96,9 +96,11 @@ export const Item = Schema.Struct({
   kind: maybe(Schema.String),
   agentThreadId: maybe(Schema.String),
   agentPath: maybe(Schema.String),
-  // contextCompaction
+  // every item, when recorded
   startedAtMs: maybe(Schema.Number),
   completedAtMs: maybe(Schema.Number),
+  // commandExecution, mcpToolCall, dynamicToolCall
+  durationMs: maybe(Schema.Number),
 });
 export type Item = typeof Item.Type;
 

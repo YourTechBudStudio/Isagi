@@ -1276,6 +1276,7 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
           truncated: bounded.truncated,
           category: classified.category,
           summary: classified.summary,
+          startedAt: nowMs,
         },
         state.finalSettledEmitted,
       );
@@ -1318,6 +1319,8 @@ function stepPiRpcEvent(state: PiTurnState, event: PiRpcEvent, nowMs: number): P
           truncated: bounded.truncated,
           isError,
           ...(detail ? { detail } : {}),
+          finishedAt: nowMs,
+          durationMs: asNumber(event.durationMs) ?? undefined,
         },
         state.finalSettledEmitted,
       );

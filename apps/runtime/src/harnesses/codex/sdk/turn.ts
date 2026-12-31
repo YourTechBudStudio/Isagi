@@ -601,7 +601,8 @@ const onItem = (
       }
     }
   }
-  outputs.push(entry(toolResult(item, parent, nowMs)));
+  // A call first seen as it completes has no observed start, so only its own measurement can time it.
+  outputs.push(entry(toolResult(item, parent, nowMs, shown ? null : (item.durationMs ?? null))));
   return [
     {
       ...next,

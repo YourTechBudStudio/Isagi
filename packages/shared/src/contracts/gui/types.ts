@@ -264,6 +264,8 @@ export const liveSdkEntrySchema = Schema.Union([
     isError: Schema.Boolean,
     detail: Schema.optional(toolResultDetailSchema),
     finishedAt: Schema.optional(Schema.Number),
+    /** The harness's own measurement of the run. It wins over the span between the two timestamps. */
+    durationMs: Schema.optional(Schema.Number),
   }),
   Schema.Struct({
     _tag: Schema.Literal('thinking'),

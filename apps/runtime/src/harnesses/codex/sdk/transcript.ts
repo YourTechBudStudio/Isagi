@@ -361,7 +361,7 @@ export const toolCall = (
       truncated: false,
       category: classified.category,
       summary: summaryOf(item, name) ?? classified.summary,
-      ...(startedAt !== null ? { startedAt } : {}),
+      startedAt: startedAt ?? undefined,
       ...(spawn ? { spawnId: spawn.id } : {}),
     },
     spawn,
@@ -372,6 +372,7 @@ export const toolResult = (
   item: Item,
   parentToolUseId: string | null,
   finishedAt: number | null,
+  durationMs: number | null,
 ): NonPromptEntry => {
   const { name, input } = callOf(item);
   const { content, isError } = resultOf(item);
@@ -399,7 +400,8 @@ export const toolResult = (
     truncated: false,
     isError,
     detail,
-    ...(finishedAt !== null ? { finishedAt } : {}),
+    finishedAt: finishedAt ?? undefined,
+    durationMs: durationMs ?? undefined,
   };
 };
 
@@ -664,7 +666,13 @@ export const historyWithSpawns = (
       return [
         mapped.entry,
         ...children.flatMap((child) => render(child, item.id, mapped.spawn?.prompt)),
-        toolResult(item, parentToolUseId, completedAt),
+        toolResult(
+          item,
+          parentToolUseId,
+          completedAt,
+          // The recorded span is what the live view showed; the item's own measurement fills in for it.
+          startedAt === null || completedAt === null ? (item.durationMs ?? null) : null,
+        ),
       ];
     });
   };

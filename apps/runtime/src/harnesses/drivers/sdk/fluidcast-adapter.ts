@@ -24,12 +24,9 @@ import {
 } from '@yourtechbudstudio/fluidcast-tool-agent/schema';
 import { Effect, Stream } from 'effect';
 
-import type {
-  LiveSdkEntry,
-  LiveSdkObservation,
-  LiveSdkSession,
-  PendingInteraction,
-} from './contract.js';
+import type { LiveSdkEntryWire } from '@isagi/shared/contracts';
+
+import type { LiveSdkObservation, LiveSdkSession, PendingInteraction } from './contract.js';
 import { capped, classifyPromptFault } from './shared.js';
 
 export function projectInteractionForFluidcast(
@@ -39,7 +36,7 @@ export function projectInteractionForFluidcast(
   return interaction;
 }
 
-export function projectEntryForFluidcast(entry: LiveSdkEntry): WorkerEntry {
+export function projectEntryForFluidcast(entry: LiveSdkEntryWire): WorkerEntry {
   switch (entry._tag) {
     case 'prompt':
       return {

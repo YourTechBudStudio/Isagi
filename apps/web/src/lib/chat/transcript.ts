@@ -44,6 +44,8 @@ export interface ToolRowItem {
   readonly inputTruncated: boolean;
   readonly startedAt: number | null;
   readonly finishedAt: number | null;
+  /** The harness's own measurement, when it made one. */
+  readonly durationMs: number | null;
   readonly status: 'streaming' | 'running' | 'ok' | 'error' | 'unfinished';
   readonly result: {
     readonly content: string;
@@ -346,6 +348,7 @@ function buildItems({
           inputTruncated: entry.truncated,
           startedAt: entry.startedAt ?? null,
           finishedAt: result?.finishedAt ?? null,
+          durationMs: result?.durationMs ?? null,
           status:
             result === undefined
               ? stillRunning
@@ -454,6 +457,7 @@ function buildItems({
         inputTruncated: false,
         startedAt: st.startedAt,
         finishedAt: null,
+        durationMs: null,
         status: 'streaming',
         result: null,
         liveOutput: null,
@@ -498,7 +502,9 @@ function groupItem(group: OpenGroup, settledByContext: boolean): ToolRunGroupIte
     if (row.status === 'error') errorCount += 1;
     if (row.status === 'running') running = row;
     if (row.status === 'streaming') streaming = row;
-    if (row.startedAt !== null) startedAt = Math.min(startedAt ?? row.startedAt, row.startedAt);
+    // A call still streaming its arguments has not begun to run.
+    if (row.status !== 'streaming' && row.startedAt !== null)
+      startedAt = Math.min(startedAt ?? row.startedAt, row.startedAt);
     if (row.finishedAt !== null)
       finishedAt = Math.max(finishedAt ?? row.finishedAt, row.finishedAt);
   }

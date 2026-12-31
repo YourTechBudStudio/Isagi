@@ -23,6 +23,7 @@ const tool = (name: string): LiveSdkEntry => ({
   name,
   input: '{}',
   truncated: false,
+  startedAt: undefined,
   category: 'cmd',
 });
 

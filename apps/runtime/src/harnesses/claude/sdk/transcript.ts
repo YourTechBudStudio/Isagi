@@ -115,7 +115,7 @@ const assistantEntries = (
         truncated: false,
         category: classified.category,
         summary: classified.summary,
-        ...(at !== null ? { startedAt: at } : {}),
+        startedAt: at ?? undefined,
         ...(classified.spawn ? { spawnId: classified.spawn.id } : {}),
       },
     ];
@@ -152,7 +152,8 @@ const toolResultEntries = (
         truncated: false,
         isError,
         ...(detail !== undefined ? { detail } : {}),
-        ...(at !== null ? { finishedAt: at } : {}),
+        finishedAt: at ?? undefined,
+        durationMs: undefined,
       },
     ];
   });
