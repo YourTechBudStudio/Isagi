@@ -4,21 +4,21 @@ This document describes how Isagi starts, owns, and diagnoses its development ru
 
 ## Commands
 
-| Command                                                        | Behavior                                                                                                          |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `pnpm dev`                                                     | Prepares and starts the complete worktree-local development stack. This is the normal development command.        |
-| `pnpm dev:install-launcher`                                    | Installs or updates this worktree's user-level Linux launcher so GNOME can resolve the development icon and name. |
-| `pnpm dev:prepare`                                             | Builds the workspace in dependency order and assembles the canonical Electron-targeted runtime stage.             |
-| `pnpm dev:uninstall-launcher`                                  | Removes the user-level Linux launcher only when it is owned by Isagi development integration.                     |
-| `pnpm --filter @isagi/web dev`                                 | Starts only Vite with HMR. It proxies `/api` and `/editor` to `ISAGI_DEV_RUNTIME_URL` when that is set.           |
-| `pnpm dev:runtime`                                             | Starts one runtime from source through the CLI's `serve`, on an ephemeral loopback port.                          |
-| `pnpm --filter @isagi/desktop stage:runtime`                   | Builds the CLI and the packages it bundles, then assembles the canonical Electron-targeted runtime stage.         |
-| `pnpm --filter @isagi/desktop stage:runtime -- --force-native` | Removes and rebuilds the matching Electron-native cache before assembling the stage.                              |
-| `pnpm --filter @isagi/desktop smoke:runtime-stage`             | Validates and smokes the canonical stage and a relocated copy under Electron Node mode.                           |
-| `pnpm pack:desktop`                                            | Builds an unsigned unpacked application only, checks stage parity, and smokes the packaged runtime.               |
-| `pnpm package:desktop:linux`                                   | On Linux x64, builds the stable AppImage release set and runs the complete Linux artifact verifier.               |
-| `pnpm package:desktop:mac -- --arm64`                          | On native Apple Silicon, builds and verifies the signed/notarized arm64 DMG, ZIP, blockmaps, and update metadata. |
-| `pnpm package:desktop:mac -- --x64`                            | On native Intel macOS, builds and verifies the signed/notarized x64 DMG, ZIP, blockmaps, and update metadata.     |
+| Command                                                        | Behavior                                                                                                              |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                                                     | Prepares and starts the complete worktree-local development stack. This is the normal development command.            |
+| `pnpm dev:install-launcher`                                    | Installs or updates this worktree's user-level Linux launcher so GNOME can resolve the development icon and name.     |
+| `pnpm dev:prepare`                                             | Builds the workspace in dependency order and assembles the canonical Electron-targeted runtime stage.                 |
+| `pnpm dev:uninstall-launcher`                                  | Removes the user-level Linux launcher only when it is owned by Isagi development integration.                         |
+| `pnpm --filter @isagi/web dev`                                 | Starts only Vite with HMR. It proxies `/api`, `/editor`, and `/devtools` to `ISAGI_DEV_RUNTIME_URL` when that is set. |
+| `pnpm dev:runtime`                                             | Starts one runtime from source through the CLI's `serve`, on an ephemeral loopback port.                              |
+| `pnpm --filter @isagi/desktop stage:runtime`                   | Builds the CLI and the packages it bundles, then assembles the canonical Electron-targeted runtime stage.             |
+| `pnpm --filter @isagi/desktop stage:runtime -- --force-native` | Removes and rebuilds the matching Electron-native cache before assembling the stage.                                  |
+| `pnpm --filter @isagi/desktop smoke:runtime-stage`             | Validates and smokes the canonical stage and a relocated copy under Electron Node mode.                               |
+| `pnpm pack:desktop`                                            | Builds an unsigned unpacked application only, checks stage parity, and smokes the packaged runtime.                   |
+| `pnpm package:desktop:linux`                                   | On Linux x64, builds the stable AppImage release set and runs the complete Linux artifact verifier.                   |
+| `pnpm package:desktop:mac -- --arm64`                          | On native Apple Silicon, builds and verifies the signed/notarized arm64 DMG, ZIP, blockmaps, and update metadata.     |
+| `pnpm package:desktop:mac -- --x64`                            | On native Intel macOS, builds and verifies the signed/notarized x64 DMG, ZIP, blockmaps, and update metadata.         |
 
 Packaging has three closed entry points. `pnpm pack:desktop` always uses the unsigned local configuration and can emit only an unpacked directory; it cannot inherit signing, notarization, DMG, ZIP, or update-metadata behavior. `pnpm package:desktop:linux` is the only Linux distribution path and emits the x64 AppImage release set. `pnpm package:desktop:mac` is the only macOS distribution path, requires one explicit architecture equal to the native host, requires all release credentials before staging or Electron Builder starts, writes into an architecture-isolated directory, and runs the complete signed artifact verifier. The retired generic `pnpm package:desktop` command has no compatibility alias because an unsigned distribution-shaped output is unsafe ambiguity.
 
