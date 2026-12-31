@@ -1,4 +1,4 @@
-import { Download, FileUp, RefreshCw, TriangleAlert, X } from 'lucide-react';
+import { Download, FileUp, TriangleAlert, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -44,6 +44,7 @@ import {
 import { hasDesktopHost } from '../../lib/desktop-bridge.js';
 import { RuntimeApi } from '../../lib/runtime/client.js';
 import { useAppRun } from '../../lib/state/registry.js';
+import { BrowserErrorCard } from './BrowserErrorCard.js';
 import { BrowserFailurePanel } from './BrowserFailurePanel.js';
 import { DialogOverlay } from './DialogOverlay.js';
 import {
@@ -1294,41 +1295,18 @@ export function BrowserView({
         )}
 
       {showNavError && navErrorCopy && effectiveNavigationError && (
-        <div
-          role="alert"
+        <BrowserErrorCard
           data-browser-navigation-failure
-          className="absolute inset-0 z-20 grid place-items-center bg-canvas px-6"
-        >
-          <div className="flex w-full max-w-md flex-col gap-3 rounded-lg border border-line/35 bg-elevated/80 p-5 shadow-soft">
-            <div className="flex items-start gap-2.5">
-              <TriangleAlert size={16} className="mt-0.5 flex-none text-error" />
-              <div className="space-y-1">
-                <p className="text-[13.5px] font-medium text-fg">{navErrorCopy.title}</p>
-                <p className="text-[12.5px] text-fg-muted">{navErrorCopy.body}</p>
-              </div>
-            </div>
-            <div className="space-y-1 rounded-md border border-line/25 bg-canvas/70 px-3 py-2">
-              <p className="font-mono text-[10.5px] uppercase tracking-wider text-fg-subtle">
-                {browserCopy.diagnosticLabel}
-              </p>
-              <pre className="overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[11px] text-fg-muted">
-                {effectiveNavigationError.errorText}
-              </pre>
-            </div>
-            {onRetryNavigation && (
-              <div className="flex items-center gap-2 pt-1">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={RefreshCw}
-                  onClick={() => onRetryNavigation(effectiveNavigationError.url)}
-                >
-                  {browserCopy.actions.retry}
-                </Button>
-              </div>
-            )}
-          </div>
-        </div>
+          title={navErrorCopy.title}
+          body={navErrorCopy.body}
+          diagnostic={effectiveNavigationError.errorText}
+          action={
+            onRetryNavigation && {
+              label: browserCopy.actions.retry,
+              run: () => onRetryNavigation(effectiveNavigationError.url),
+            }
+          }
+        />
       )}
 
       {showBlank && (

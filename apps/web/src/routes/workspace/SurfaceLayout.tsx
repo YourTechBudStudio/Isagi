@@ -6,7 +6,12 @@ import type { SurfaceDetail, SurfaceLayoutNode, SurfacePane } from '@isagi/share
 
 import { useRegistry } from '../../lib/state/registry.js';
 import { runApp } from '../../lib/state/runtime.js';
-import { activatePane, syncActivePaneFromSurfaceDetail } from '../../lib/workspace/activation.js';
+import {
+  activatePane,
+  paneFocusKey,
+  syncActivePaneFromSurfaceDetail,
+  trackPointerPress,
+} from '../../lib/workspace/activation.js';
 import { setSplitWeightsFromSurface } from '../../lib/workspace/commits.js';
 import {
   resolveActivePaneId,
@@ -72,6 +77,9 @@ export function SurfaceLayout({ detail, renderPane }: SurfaceLayoutProps) {
     () => collectLayoutDiagnostics(detail.layout, detail.panes),
     [detail.layout, detail.panes],
   );
+
+  // Pane focus waits for the pointer's release, so it never cuts a text selection short.
+  useEffect(() => trackPointerPress(registry, window), [registry]);
 
   useEffect(() => {
     const nextFocusedPaneId = resolvePaneFocusAfterDetailChange({
@@ -166,7 +174,12 @@ export function SurfaceLayout({ detail, renderPane }: SurfaceLayoutProps) {
           return null;
         }
         return (
-          <div key={pane.id} className="absolute flex min-h-0 min-w-0 p-1" style={rectStyle(rect)}>
+          <div
+            key={pane.id}
+            data-pane-focus-key={paneFocusKey(detail.id, pane.id)}
+            className="absolute flex min-h-0 min-w-0 p-1"
+            style={rectStyle(rect)}
+          >
             {renderPane({
               pane,
               focused: pane.id === focusedPaneId,

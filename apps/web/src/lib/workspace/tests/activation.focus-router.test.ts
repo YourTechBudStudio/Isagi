@@ -13,6 +13,7 @@ import {
   registerPaneFocusTarget,
   restoreActivePaneFocus,
   restoreWorkbenchFocus,
+  trackPointerPress,
 } from '../activation.js';
 import { cachedWorkspaceData, workspaceAtom } from '../queries.js';
 import {
@@ -226,6 +227,57 @@ describe('pane focus ownership guard', () => {
     // returns. The dropped request cleared `pendingFocusKey` for exactly this.
     closeDrawer(registry);
 
+    assert.deepEqual(calls, []);
+  });
+});
+
+describe('pane focus during a pointer press', () => {
+  const activate = () =>
+    activatePane(
+      registry,
+      { worktreeId: WORKTREE_ID, surfaceId: SURFACE_ID, paneId: PANE_ID },
+      { persist: false },
+    );
+  const pointer = () => {
+    const target = new EventTarget();
+    cleanups.push(trackPointerPress(registry, target));
+    return (type: string, button = 0) =>
+      target.dispatchEvent(Object.assign(new Event(type), { button }));
+  };
+
+  for (const release of ['pointerup', 'pointercancel', 'blur']) {
+    it(`waits for the press to end with ${release}, then focuses once`, () => {
+      seedWorkspace();
+      const calls = recordingPaneTarget();
+      const dispatch = pointer();
+
+      dispatch('pointerdown');
+      activate();
+      activate();
+      assert.deepEqual(calls, [], 'focus during the press would end a text selection');
+
+      dispatch(release);
+      dispatch(release);
+      assert.deepEqual(calls, ['pane']);
+    });
+  }
+
+  it('does not wait for a secondary button, whose menu may swallow the release', () => {
+    seedWorkspace();
+    const calls = recordingPaneTarget();
+    pointer()('pointerdown', 2);
+    activate();
+    assert.deepEqual(calls, ['pane']);
+  });
+
+  it('drops the waiting request when an overlay owns focus by the release', () => {
+    seedWorkspace();
+    const calls = recordingPaneTarget();
+    const dispatch = pointer();
+    dispatch('pointerdown');
+    activate();
+    openPalette(registry);
+    dispatch('pointerup');
     assert.deepEqual(calls, []);
   });
 });

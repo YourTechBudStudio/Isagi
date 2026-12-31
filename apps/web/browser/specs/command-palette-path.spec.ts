@@ -147,7 +147,7 @@ const HIGHLIGHTED = /border-blue/;
 
 test.beforeEach(async ({ page }) => {
   await page.goto('./');
-  await expect(page.locator('[data-fixture-shell]')).toBeVisible();
+  await expect(page.locator('[data-fixture-ready]')).toBeAttached();
 });
 
 // --- AC1: suggestions come from the runtime, verbatim ------------------------

@@ -118,7 +118,7 @@ async function outcome(page: Page, id: string) {
 }
 
 async function openPalette(page: Page) {
-  await page.keyboard.press('Meta+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await expect(palette(page)).toBeVisible();
   // The palette takes focus in the same commit as the open (layout effects; the
   // early-typing specs in command-palette.spec.ts pin that keys pressed straight

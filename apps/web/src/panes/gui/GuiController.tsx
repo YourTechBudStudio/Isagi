@@ -21,6 +21,7 @@ import {
   transcriptItems,
 } from '../../lib/chat/transcript.js';
 import { useChatVerbosity } from '../../lib/client-settings/queries.js';
+import { holdsSelection } from '../../lib/dom-selection.js';
 import {
   interactionOrigin,
   setPaneInteraction,
@@ -118,16 +119,6 @@ function usePaneWidth(element: React.RefObject<HTMLElement | null>): number | nu
   return width;
 }
 
-/** True when the user has an active non-collapsed text selection inside `shell`. */
-function hasSelectionIn(shell: HTMLElement): boolean {
-  const selection = window.getSelection();
-  if (!selection || selection.isCollapsed) return false;
-  return (
-    (selection.anchorNode !== null && shell.contains(selection.anchorNode)) ||
-    (selection.focusNode !== null && shell.contains(selection.focusNode))
-  );
-}
-
 /**
  * Routes pane activation and non-dragging primary clicks on the pane shell to its keyboard home
  * (waiting shelf, else composer, else shell), leaving interactive descendants, active text
@@ -144,7 +135,7 @@ function usePaneClickFocus(
   }, [options.skip]);
 
   const focusKeyboardHome = useCallback((shell: HTMLElement) => {
-    if (skipRef.current || hasSelectionIn(shell)) return;
+    if (skipRef.current || holdsSelection(shell)) return;
     const active = document.activeElement;
     if (active !== null && active !== shell && shell.contains(active)) return;
     focusPaneKeyboardHome(shell);

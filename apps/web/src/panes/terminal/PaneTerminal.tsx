@@ -48,11 +48,14 @@ export function PaneTerminal({
   // While covered the host is `inert`, so every focus attempt made before the reveal (the effect
   // above, the activation frame's self-assert, the focus router's deferred call) lands nowhere and
   // keys go to whatever held focus before. Re-assert once the reveal has un-inerted the host;
-  // `setFocused` keeps the overlay-ownership gate, so an open palette or drawer keeps focus.
+  // `setFocused` keeps the overlay-ownership gate, so an open palette or drawer keeps focus; the
+  // router's request covers a reveal during a pointer press, which it holds until the release.
   const revealed = snapshot.readiness.phase === 'revealed';
   useEffect(() => {
-    if (revealed && focused) presentation.setFocused(true);
-  }, [revealed, focused, presentation]);
+    if (!revealed || !focused) return;
+    presentation.setFocused(true);
+    reassertActivePaneFocus(registry);
+  }, [revealed, focused, presentation, registry]);
 
   return <TerminalRevealSlot revealed={revealed} hostRef={destinationRef} />;
 }

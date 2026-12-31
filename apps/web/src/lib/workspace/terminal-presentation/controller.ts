@@ -127,7 +127,8 @@ export interface CreateTerminalPresentationControllerInput {
    * never gated — it only arrives through ownership-aware paths, and it is how
    * an overlay's close path hands focus back. Production injects the shared
    * workbench owner predicate — no focus-owning overlay (palette, drawer) is
-   * open — and tests inject fakes. Required so no construction site can
+   * open, and the user is not pressing the pointer or holding a selection in the
+   * pane — and tests inject fakes. Required so no construction site can
    * silently omit the decision.
    */
   readonly paneFocusAllowed: () => boolean;

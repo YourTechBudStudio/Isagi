@@ -1,5 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 
+import { dragAcross, selectedText } from './support/select-text.js';
+
 /**
  * Production browser pane & BrowserView integration specs against a faked runtime + WebSocket
  * stream on the existing `/test-support/startup/` production App fixture.
@@ -814,6 +816,127 @@ test('inline recovery, navigation failure, and rejected address draft preservati
   await expect(page.locator('[data-browser-address]')).toHaveText('localhost:3000/followed-link');
 });
 
+const DIAGNOSTIC = 'error while loading shared libraries: libnss3.so';
+/** What reveals the copy button: the wrapper whose opacity changes. */
+const copyReveal = (page: Page) =>
+  page.getByRole('button', { name: 'Copy message' }).locator('xpath=..');
+const pageInput = (page: Page) => page.locator('textarea[data-browser-input="true"]').first();
+
+for (const [name, marker, failing, text] of [
+  [
+    'startup failure',
+    '[data-browser-failure]',
+    {
+      status: 'failed',
+      failureReason: 'missing_libraries',
+      failureDiagnostic: DIAGNOSTIC,
+      missingLibraries: ['libnss3.so'],
+    },
+    'loading shared libraries',
+  ],
+  [
+    'navigation failure',
+    '[data-browser-navigation-failure]',
+    {
+      navigationError: { url: 'http://localhost:3000/', errorText: 'net::ERR_CONNECTION_REFUSED' },
+    },
+    'ERR_CONNECTION_REFUSED',
+  ],
+] as const) {
+  test(`a ${name} can be selected by mouse and copied, by hand or with its button`, async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await installFakeBrowserRuntime(page, {
+      initialSurfaces: [
+        browserSurface({ ...failing, missingLibraries: [...(failing.missingLibraries ?? [])] }),
+      ],
+    });
+    await page.goto('./');
+    const card = page.locator(marker);
+    await expect(card).toBeVisible();
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+
+    await dragAcross(page, card, text);
+    expect(await selectedText(page)).toBe(text);
+    await page.keyboard.press('ControlOrMeta+C');
+    await expect.poll(clipboard).toBe(text);
+
+    // A plain click drops the selection, and the page takes the keyboard again.
+    await card.getByRole('paragraph').first().click();
+    await expect(pageInput(page)).toBeFocused();
+
+    const copyButton = card.getByRole('button', { name: 'Copy message' });
+    await page.mouse.move(0, 0);
+    await expect(copyReveal(page)).toHaveCSS('opacity', '0');
+    await card.getByRole('paragraph').first().hover();
+    await expect(copyReveal(page)).toHaveCSS('opacity', '1');
+    await copyButton.click();
+    await expect(card.getByRole('button', { name: 'Copied' })).toBeVisible();
+    const copied = await clipboard();
+    expect(copied).toContain(text);
+    expect(copied).toContain((await card.getByRole('paragraph').first().textContent())!);
+  });
+}
+
+test('the copy button shows on keyboard focus and says when it could not copy', async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }),
+  );
+  await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ status: 'failed', failureReason: 'launch_failed' })],
+  });
+  await page.goto('./');
+  const card = page.locator('[data-browser-failure]');
+  await card.getByRole('button', { name: 'Retry' }).focus();
+  await page.keyboard.press('Shift+Tab');
+  const copyButton = card.getByRole('button', { name: 'Copy message' });
+  await expect(copyButton).toBeFocused();
+  await expect(copyReveal(page)).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Enter');
+  await expect(card.getByRole('button', { name: 'Copy failed' })).toBeVisible();
+});
+
+test('selecting text in a pane that was not active keeps it once the activation is saved', async ({
+  page,
+}) => {
+  const first = browserSurface({ status: 'failed', failureReason: 'launch_failed' });
+  first.panes.push({
+    ...first.panes[0]!,
+    id: 602,
+    sortOrder: 1,
+    browserSessionId: 2,
+    targetId: 'durable:2',
+    status: 'ready',
+    failureReason: null,
+  });
+  first.activePaneId = 602;
+  await installFakeBrowserRuntime(page, { initialSurfaces: [first] });
+  await page.goto('./');
+  const card = page.locator('[data-browser-target="durable:1"] [data-browser-failure]');
+  await expect(card).toBeVisible();
+  await activated(page, () => dragAcross(page, card, 'headless browser'));
+  expect(await selectedText(page)).toBe('headless browser');
+});
+
+test('coming back to a pane ends the selection left in it and gives it the keyboard', async ({
+  page,
+}) => {
+  await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ status: 'failed', failureReason: 'launch_failed' })],
+  });
+  await page.goto('./');
+  const card = page.locator('[data-browser-failure]');
+  await dragAcross(page, card, 'headless browser');
+  expect(await selectedText(page)).toBe('headless browser');
+  await page.getByRole('button', { name: /^main/ }).first().click();
+  await expect(pageInput(page)).toBeFocused();
+  expect(await selectedText(page)).toBe('');
+});
+
 test('launching from EmptySurface, worktree menu, and palette, and splitting from header, pane menu, and palette all focus the address bar', async ({
   page,
 }) => {
@@ -956,6 +1079,41 @@ test('the toolbar keeps every tool in a wide pane and folds the rest into More i
   ]);
   await page.getByRole('menuitem', { name: 'Forward' }).click();
   await expect.poll(() => runtime.pageCalls.at(-1)).toBe('forward');
+});
+
+for (const hold of [0, 100, 200]) {
+  test(`a menu opened by a ${hold} ms click keeps the keyboard`, async ({ page }) => {
+    await page.setViewportSize(NARROW);
+    await installFakeBrowserRuntime(page, { initialSurfaces: [browserSurface({ live })] });
+    await page.goto('./');
+    await activated(page, () => pane(page).locator('[data-browser-canvas]').click());
+
+    await activated(page, () => tool(page, 'More').click({ delay: hold }));
+    const menu = page.getByRole('menu');
+    await expect(menu).toBeVisible();
+    await expect.poll(() => menu.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+  });
+}
+
+test('a click inside selected text drops the selection and gives the page the keyboard', async ({
+  page,
+}) => {
+  await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ status: 'failed', failureReason: 'launch_failed' })],
+  });
+  await page.goto('./');
+  const card = page.locator('[data-browser-failure]');
+  await dragAcross(page, card, 'headless browser');
+  expect(await selectedText(page)).toBe('headless browser');
+  const inside = await page.evaluate(() => {
+    const box = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  });
+  await page.mouse.click(inside.x, inside.y, { delay: 100 });
+  await expect(pageInput(page)).toBeFocused();
+  expect(await selectedText(page)).toBe('');
 });
 
 test('the address bar completes folders, opens files, and submits an untouched address as it was', async ({

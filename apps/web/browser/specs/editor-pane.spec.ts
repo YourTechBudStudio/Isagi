@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { clientPlatforms, emulateClientPlatform } from './support/client-platform.js';
+import { dragAcross, selectedText } from './support/select-text.js';
 
 /**
  * The editor pane, mounted through the production `Surface` against a fake
@@ -131,6 +132,12 @@ test('a slow ensure cannot install its notice over an incarnation that replaced 
   page,
 }) => {
   await page.goto('./?failFirstEnsure=database&ensureDelay=700');
+
+  // The pane has to have mounted on the old incarnation: one that mounts on the new
+  // one sees no change, and the notice would rightly be its own.
+  await expect
+    .poll(() => page.evaluate(() => window.editorTestSupport?.ensureRequests().length))
+    .toBe(1);
 
   // While that first ensure is still in flight, the incarnation changes under the
   // pane and the client *learns about it* — in production, an
@@ -326,6 +333,14 @@ test('the focus router can land keyboard focus back inside the workbench', async
   await expect
     .poll(() => page.evaluate(() => document.activeElement?.tagName ?? null))
     .toBe('IFRAME');
+});
+
+test('the header title can be selected without the workbench taking focus mid-drag', async ({
+  page,
+}) => {
+  await expect(workbench(page).locator('.status')).toBeVisible();
+  await dragAcross(page, header(page), 'feat/embedded-editor');
+  expect(await selectedText(page)).toBe('feat/embedded-editor');
 });
 
 test('with no workbench up, focus lands on the pane itself', async ({ page }) => {

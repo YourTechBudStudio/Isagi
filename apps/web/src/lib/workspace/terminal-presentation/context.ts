@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'r
 import { useRegistry } from '../../state/registry.js';
 import { runApp } from '../../state/runtime.js';
 import { clipboardWriteFailedToast } from '../../toast/index.js';
-import { paneFocusAllowed } from '../activation.js';
+import { paneFocusAllowed, paneFocusInterruptsUser } from '../activation.js';
 import {
   type TerminalPlacement,
   type TerminalSessionIdentity,
@@ -273,7 +273,9 @@ export function useTerminalAttachmentResource(input: {
         // The focus scheduler's own rule, bound to this app session: both
         // enforcement points (the focus scheduler and this controller) read the
         // identical owner rule and cannot drift.
-        paneFocusAllowed: () => paneFocusAllowed(registry),
+        paneFocusAllowed: () =>
+          paneFocusAllowed(registry) &&
+          !paneFocusInterruptsUser(registry, input.placement.surfaceId, input.placement.paneId),
         onClipboardWriteFailed: () => clipboardWriteFailedToast(registry),
         isCancelled,
       }).then((result) => {

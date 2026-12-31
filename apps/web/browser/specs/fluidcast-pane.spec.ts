@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { silentWav } from '../fixture/test-support/fluidcast/silent-wav.js';
+import { dragAcross, selectedText } from './support/select-text.js';
 
 /**
  * Fluidcast panes over real in-page Harness sessions: what only a browser can show. Visibility
@@ -197,6 +198,12 @@ test('blurring a visible pane, or the window, sends no Pause', async ({ page }) 
   await page.waitForTimeout(300);
 
   expect((await commands(page)).filter((command) => command.tag === 'Pause')).toEqual([]);
+});
+
+test('the header title can be selected without the player taking focus', async ({ page }) => {
+  await open(page);
+  await dragAcross(page, paneA(page), 'voice A');
+  expect(await selectedText(page)).toBe('voice A');
 });
 
 test('Escape in a focused player changes only that player’s session', async ({ page }) => {

@@ -37,6 +37,8 @@ export function CommandPaletteFixtureApp({
   readonly runtime: CommandPaletteRuntimeControls;
 }) {
   const [ready, setReady] = useState(false);
+  // Set after `ready`'s children have run their effects, which is when shortcuts are bound.
+  const [listening, setListening] = useState(false);
   // Counted through a ref so the stand-in focus closures stay stable and a
   // re-render cannot lose a count that a queued animation frame just recorded.
   const paneFocusCounts = useRef<Record<number, number>>({});
@@ -62,6 +64,10 @@ export function CommandPaletteFixtureApp({
     selectWorktree(fixtureRegistry, FIXTURE_ORIGIN.projectId, FIXTURE_ORIGIN.worktreeId);
     setReady(true);
   }, []);
+
+  useEffect(() => {
+    if (ready) setListening(true);
+  }, [ready]);
 
   useEffect(() => {
     window.commandPaletteFixture = {
@@ -97,7 +103,11 @@ export function CommandPaletteFixtureApp({
       {/* `relative` because the drawer is absolutely positioned inside the work
             area in production; without a positioned ancestor it would anchor to the
             viewport and this fixture would be judging a drawer the app never renders. */}
-      <div data-fixture-shell className="relative h-screen overflow-hidden bg-canvas text-fg">
+      <div
+        data-fixture-shell
+        data-fixture-ready={listening ? '' : undefined}
+        className="relative h-screen overflow-hidden bg-canvas text-fg"
+      >
         {FIXTURE_PANES.map((place) => (
           <PaneStandIn key={place.paneId} place={place} counts={paneFocusCounts} />
         ))}
