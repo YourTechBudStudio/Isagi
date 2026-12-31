@@ -1,6 +1,7 @@
 {
   "$schema": "../../node_modules/oxlint/configuration_schema.json",
   "extends": ["../../.oxlintrc.json"],
+  "ignorePatterns": ["src/browser/inspector-overlay/inspector-overlay.js"],
   "plugins": ["eslint", "typescript", "oxc", "import"],
   "overrides": [
     {

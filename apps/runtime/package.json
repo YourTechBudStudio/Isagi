@@ -13,6 +13,7 @@
     "check": "pnpm build && pnpm typecheck:built && pnpm test:built",
     "db:generate": "cross-env NODE_OPTIONS=--conditions=import drizzle-kit generate",
     "prepare:source": "pnpm workspace-deps && node scripts/sync-runtime-assets.mjs",
+    "refresh:inspector-overlay": "node --import tsx scripts/refresh-inspector-overlay.mts",
     "test": "pnpm prepare:source && pnpm test:built",
     "test:built": "node scripts/check-harness-boundaries.mjs && node scripts/test-shards.mjs",
     "test:chromium": "pnpm prepare:source && node scripts/test-chromium.mjs",

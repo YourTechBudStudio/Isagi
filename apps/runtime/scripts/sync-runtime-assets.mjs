@@ -54,6 +54,15 @@ function syncAssets(assetRoot) {
     resolve(assetRoot, 'chrome-headless-shell.manifest.json'),
   );
 
+  // Chromium's element-highlight script, which the runtime adds to the pinned shell. Its license
+  // travels with it.
+  for (const name of ['inspector-overlay.js', 'inspector-overlay.json', 'LICENSE']) {
+    copyFile(
+      resolve(runtimeRoot, 'src', 'browser', 'inspector-overlay', name),
+      resolve(assetRoot, 'inspector-overlay', name),
+    );
+  }
+
   // Browser bridge scripts run inside Chromium targets; copied verbatim so runtime tests and the
   // bundled build load the exact reviewed source via `readTextAsset`.
   const browserScriptsRoot = resolve(runtimeRoot, 'src', 'browser', 'scripts');

@@ -13,6 +13,7 @@
     ".pi",
     "apps/runtime/.generated",
     "apps/runtime/drizzle/meta",
+    "apps/runtime/src/browser/inspector-overlay/inspector-overlay.js",
     "apps/runtime/src/harnesses/skill-content/*.md"
   ],
   "semi": true,

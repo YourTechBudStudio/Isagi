@@ -4196,3 +4196,106 @@ test(
     }
   },
 );
+
+test(
+  '29. DevTools element highlights are painted into delivered frames, by node and by inspect mode',
+  { skip: SKIP_REASON, timeout: 60_000 },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-highlight-'));
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><title>Highlight</title>
+        <body style="margin:0;padding:150px 0 0 200px;background:#fff">
+        <div id="box" style="width:200px;height:150px;background:#ccc"></div>`);
+    });
+    try {
+      const seed = await createLiveWorktree(dataRoot);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const surfaces = yield* SurfaceService;
+          const browsers = yield* BrowserService;
+          const host = yield* ChromiumHost;
+          const wt = yield* seed;
+          const pane = yield* surfaces.openBrowser({
+            worktreeId: wt.id,
+            placement: { kind: 'new_surface' },
+            initialUrl: `${server.origin}/`,
+          });
+          let latest: Uint8Array | null = null;
+          const viewer = yield* browsers.attachViewer(pane.targetId, {
+            id: 'viewer',
+            onFrame: (frame) => {
+              latest = frame.data;
+              void Effect.runPromise(frame.ack);
+            },
+          });
+          yield* viewer.handleInput({ type: 'resize', width: 640, height: 480 });
+
+          const conn = yield* host.ensureStarted;
+          const page = (yield* Effect.tryPromise(() =>
+            waitFor(() => conn.context.pages().find((p) => p.url() === `${server.origin}/`)),
+          ))!;
+          /** How much bluer than grey the box's centre is in the newest frame: 0 plain, about 70 highlighted. */
+          const boxBlueness = async () => {
+            if (!latest) return null;
+            const base64 = Buffer.from(latest).toString('base64');
+            return (await page.evaluate(`(async () => {
+              const blob = await (await fetch('data:image/jpeg;base64,${base64}')).blob();
+              const bitmap = await createImageBitmap(blob);
+              if (bitmap.width !== 1280) return null;
+              const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+              context.drawImage(bitmap, 0, 0);
+              const [r, , b] = context.getImageData(600, 450, 1, 1).data;
+              return b - r;
+            })()`)) as number | null;
+          };
+          const waitForBox = (highlighted: boolean) =>
+            Effect.tryPromise(() =>
+              waitFor(async () => {
+                const blueness = await boxBlueness();
+                return blueness !== null && (highlighted ? blueness > 30 : Math.abs(blueness) < 10);
+              }),
+            );
+          yield* waitForBox(false);
+
+          const highlightConfig = { contentColor: { r: 111, g: 168, b: 220, a: 0.66 } };
+          yield* Effect.tryPromise(async () => {
+            const cdp = await conn.context.newCDPSession(page);
+            await cdp.send('DOM.enable');
+            await cdp.send('Overlay.enable');
+            const { root } = await cdp.send('DOM.getDocument');
+            const { nodeId } = await cdp.send('DOM.querySelector', {
+              nodeId: root.nodeId,
+              selector: '#box',
+            });
+            await cdp.send('Overlay.highlightNode', { nodeId, highlightConfig });
+            await Effect.runPromise(waitForBox(true));
+            await cdp.send('Overlay.hideHighlight');
+            await Effect.runPromise(waitForBox(false));
+            await cdp.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig });
+          });
+          for (const x of [280, 290, 300]) {
+            yield* viewer.handleInput({
+              type: 'mouse',
+              action: 'move',
+              x,
+              y: 225,
+              button: 'none',
+              buttons: 0,
+              clickCount: 0,
+              modifiers: 0,
+            });
+          }
+          yield* waitForBox(true);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(makeLiveBrowserWithSurfacesLayer(dataRoot, installed)),
+        ),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
