@@ -20,6 +20,11 @@ export type BrowserStreamStateMessage = Extract<
   { readonly type: 'state' }
 >;
 
+export type BrowserStreamAgentCursorMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'agentCursor' }
+>;
+
 export type BrowserStreamErrorMessage = Extract<
   BrowserStreamServerControlMessage,
   { readonly type: 'error' }
@@ -60,6 +65,7 @@ export interface BrowserStreamClientOptions {
   readonly initialFrameCap?: { readonly maxWidth: number; readonly maxHeight: number } | null;
   readonly onFrame: (bitmap: ImageBitmap | null, rawBytes: Uint8Array) => void;
   readonly onState: (state: BrowserStreamStateMessage) => void;
+  readonly onAgentCursor?: (cursor: BrowserStreamAgentCursorMessage) => void;
   readonly onClipboard: (text: string) => void;
   readonly onSelectMenu?: (menu: BrowserStreamSelectMenuMessage) => void;
   readonly onSelectMenuClosed?: (selectId: string) => void;
@@ -179,6 +185,9 @@ export function createBrowserStreamClient(
     switch (msg.type) {
       case 'state':
         options.onState(msg);
+        return;
+      case 'agentCursor':
+        options.onAgentCursor?.(msg);
         return;
       case 'clipboard':
         options.onClipboard(msg.text);

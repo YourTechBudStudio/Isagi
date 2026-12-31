@@ -51,6 +51,7 @@ function makeFakeDriver(
       ensureReadyCalls += 1;
       if (options.onEnsureReady) yield* options.onEnsureReady();
     }),
+    wsEndpoint: Effect.succeed('ws://127.0.0.1:9222/devtools/browser/fake'),
     createTarget: (callbacks) =>
       Effect.gen(function* () {
         if (options.onCreateTarget) yield* options.onCreateTarget(callbacks);
@@ -91,6 +92,8 @@ function makeFakeDriver(
           captureScreenshot: () => Effect.succeed(null),
           reloadForDevice: () => Effect.void,
           setViewport: () => Effect.void,
+          mirrorAgentDeviceMetrics: () => Effect.void,
+          restoreDeviceState: () => Effect.void,
           setDebuggerWatch: () => Effect.void,
           freeze: () => Effect.void,
           thaw: () => Effect.void,

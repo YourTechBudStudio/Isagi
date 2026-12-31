@@ -880,6 +880,12 @@ function browserSurfaceDetail({ id, url, originArtifactKey }: BrowserSurface): S
             failureReason: null,
             failureDiagnostic: null,
             missingLibraries: [],
+            control: {
+              mode: 'unclaimed',
+              idleExpiresAt: null,
+              leaseExpiresAt: null,
+              pendingRequest: null,
+            },
           },
         },
       },

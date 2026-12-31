@@ -79,6 +79,7 @@ function makeStreamingFakeDriver(
 
   const driver: BrowserTargetDriverShape = {
     ensureReady: options.failEnsure ? Effect.fail(options.failEnsure) : Effect.void,
+    wsEndpoint: Effect.succeed('ws://127.0.0.1:9222/devtools/browser/fake'),
     createTarget: (callbacks) =>
       Effect.sync(() => {
         const cdpTargetId = `cdp-stream-${++seq}`;
@@ -146,6 +147,8 @@ function makeStreamingFakeDriver(
               if (gate) yield* Effect.promise(() => gate);
               record.viewport = vp;
             }),
+          mirrorAgentDeviceMetrics: () => Effect.void,
+          restoreDeviceState: () => Effect.void,
           setDebuggerWatch: (watching) =>
             Effect.sync(() => {
               record.debuggerWatch.push(watching);
@@ -391,6 +394,7 @@ test('shouldFreezeTarget enforces every condition in program design §4.4', () =
     devToolsAttachmentCount: 0,
     hasActiveDialog: false,
     activeTransferCount: 0,
+    hasAgentControl: false,
     status: 'ready',
   };
   assert.equal(shouldFreezeTarget(base), true);
@@ -407,6 +411,7 @@ test('shouldFreezeTarget enforces every condition in program design §4.4', () =
   );
   assert.equal(shouldFreezeTarget({ ...base, hasActiveDialog: true }), false, 'active dialog');
   assert.equal(shouldFreezeTarget({ ...base, activeTransferCount: 1 }), false, 'active transfer');
+  assert.equal(shouldFreezeTarget({ ...base, hasAgentControl: true }), false, 'agent control');
   assert.equal(shouldFreezeTarget({ ...base, status: 'frozen' }), false, 'already frozen');
   assert.equal(shouldFreezeTarget({ ...base, status: 'crashed' }), false, 'crashed');
 });

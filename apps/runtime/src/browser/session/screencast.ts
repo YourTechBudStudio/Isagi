@@ -23,13 +23,15 @@ export interface FreezeEligibilityInput {
   readonly devToolsAttachmentCount: number;
   readonly hasActiveDialog: boolean;
   readonly activeTransferCount: number;
+  readonly hasAgentControl: boolean;
   readonly status: string;
 }
 
 /**
  * Pure freeze predicate per program design §4.4.
  * A durable target freezes iff it belongs to an inactive worktree, has zero unpaused viewers,
- * no attached DevTools, no active JS dialog, no in-flight file transfer, and is currently `ready`.
+ * no attached DevTools, no active JS dialog, no in-flight file transfer, is not under agent
+ * control, and is currently `ready`.
  */
 export function shouldFreezeTarget(input: FreezeEligibilityInput): boolean {
   return (
@@ -38,6 +40,7 @@ export function shouldFreezeTarget(input: FreezeEligibilityInput): boolean {
     input.devToolsAttachmentCount === 0 &&
     !input.hasActiveDialog &&
     input.activeTransferCount === 0 &&
+    !input.hasAgentControl &&
     input.status === 'ready'
   );
 }

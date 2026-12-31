@@ -1,9 +1,14 @@
 import type { Effect } from 'effect';
 
 import type {
+  BrowserAgentCursorAction,
+  BrowserAgentCursorButton,
+  BrowserControlMode,
+  BrowserControlState,
   BrowserFailureReason,
   BrowserNavigationError,
   BrowserRuntimeStatus,
+  BrowserStreamAgentCursorMessage,
   BrowserStreamClientMessage,
   BrowserTargetId,
   BrowserViewportState,
@@ -127,7 +132,10 @@ export interface BrowserViewerHandle {
         readonly paneId: number;
       }) => void)
     | undefined;
-  readonly onState?: ((state: BrowserLiveState) => void) | undefined;
+  readonly onState?:
+    | ((state: BrowserLiveState, control?: BrowserControlState | null) => void)
+    | undefined;
+  readonly onAgentCursor?: ((cursor: BrowserStreamAgentCursorMessage) => void) | undefined;
   readonly onClose?: ((code: number, reason: string) => void) | undefined;
   readonly onError?:
     | ((error: {
@@ -149,3 +157,39 @@ export interface BrowserViewerAttachment {
   readonly setFrameCap: (maxWidth: number, maxHeight: number) => Effect.Effect<void>;
   readonly handleInput: (message: BrowserStreamClientMessage) => Effect.Effect<void>;
 }
+
+export interface AgentCdpCursorSample {
+  readonly x: number;
+  readonly y: number;
+  readonly action: BrowserAgentCursorAction;
+  readonly button: BrowserAgentCursorButton | null;
+}
+
+export type AttachEvictorResult =
+  | { readonly attached: true }
+  | { readonly attached: false; readonly closeCode: number; readonly closeReason: string };
+
+export interface AgentCdpLease {
+  readonly browserSessionId: number;
+  readonly connectionId: string;
+  readonly cdpTargetId: string;
+  readonly chromiumWsEndpoint: string;
+  /** Synchronously re-checks that `connectionId` still holds the slot, then attaches the eviction callback. */
+  readonly attachEvictor: (evict: (code: number, reason: string) => void) => AttachEvictorResult;
+  /** Idempotently marks departure when client closes (before upstream closes) so reconnects wait cleanly. */
+  readonly beginDeparture: () => Effect.Effect<void>;
+  /** Ignored unless `connectionId` is still the active non-departing holder. */
+  readonly reportCursor: (sample: AgentCdpCursorSample | 'hidden') => void;
+  /** Moves `leaseExpiresAtMs` to now + `AGENT_LEASE_MS`; ignored unless `connectionId` is active and non-departing. */
+  readonly renew: () => void;
+  /** Mirrors raw agent `Emulation.setDeviceMetricsOverride` params (`null` for clear) under `viewportLock`. */
+  readonly mirrorAgentViewport: (rawParams: Record<string, unknown> | null) => Effect.Effect<void>;
+  /**
+   * Called strictly AFTER upstream Chromium WebSocket close (or 500 ms close bound, or immediately
+   * if aborted before upstream opened). Runs unconditional post-departure restore (when target is
+   * live), releases control only if `departing.endsControl`, and always completes `departing.done`.
+   */
+  readonly releaseAfterUpstreamClose: () => Effect.Effect<void>;
+}
+
+export type { BrowserControlMode, BrowserControlState };

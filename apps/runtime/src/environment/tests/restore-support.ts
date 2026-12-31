@@ -323,6 +323,16 @@ const dyingBrowserService: BrowserService['Service'] = {
   closeEphemeral: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   rebindEphemeralToDurable: () =>
     Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  initializeControl: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  ensureLiveTarget: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  controlStateForSession: () =>
+    Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  cdpEndpointForSession: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  takeControl: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  releaseControl: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  requestControl: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  respondControlRequest: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
+  acquireAgentCdpLease: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   navigate: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   goBack: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),
   goForward: () => Effect.die('BrowserService is not wired in sessionCreationLayerFor'),

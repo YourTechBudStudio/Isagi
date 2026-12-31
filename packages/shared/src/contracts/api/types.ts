@@ -20,7 +20,11 @@ export type AnyApiContentEndpoint = ApiContentEndpoint<
   WireSchema | undefined
 >;
 
-export type AnyApiEventStreamEndpoint = ApiEventStreamEndpoint<WireSchema, WireSchema | undefined>;
+export type AnyApiEventStreamEndpoint = ApiEventStreamEndpoint<
+  WireSchema,
+  WireSchema | undefined,
+  WireSchema | undefined
+>;
 
 export type AnyApiBinaryUploadEndpoint = ApiBinaryUploadEndpoint<
   WireSchema,
@@ -131,16 +135,24 @@ export type ApiContentEndpointError<Endpoint> = PartType<Endpoint, 'errors'>;
 export interface ApiEventStreamEndpoint<
   Errors extends WireSchema,
   Params extends WireSchema | undefined = undefined,
+  Body extends WireSchema | undefined = undefined,
 > {
   readonly id: string;
-  readonly method: 'GET';
+  readonly method: 'GET' | 'POST';
   readonly path: `/${string}`;
   readonly params?: Params;
+  readonly body?: Body;
   readonly errors: Errors;
 }
 
 export type ApiEventStreamEndpointParams<Endpoint> = PartType<Endpoint, 'params'>;
+export type ApiEventStreamEndpointBody<Endpoint> = PartType<Endpoint, 'body'>;
 export type ApiEventStreamEndpointError<Endpoint> = PartType<Endpoint, 'errors'>;
+
+export type ApiEventStreamEndpointRequestArgs<Endpoint> =
+  ApiEventStreamEndpointBody<Endpoint> extends undefined
+    ? [params: ApiEventStreamEndpointParams<Endpoint>]
+    : [params: ApiEventStreamEndpointParams<Endpoint>, body: ApiEventStreamEndpointBody<Endpoint>];
 
 /**
  * A route whose request body is raw binary bytes (such as an image upload) rather than JSON,

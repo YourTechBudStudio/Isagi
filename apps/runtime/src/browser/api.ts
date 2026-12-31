@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Clock, Effect, Fiber, Option, Queue, Schema, Stream } from 'effect';
+import { Clock, Duration, Effect, Fiber, Option, Queue, Schema, Stream } from 'effect';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 import {
@@ -11,6 +11,7 @@ import {
   BROWSER_UPLOAD_MAX_BYTES,
   BROWSER_UPLOAD_MAX_FILES,
   browserContentEndpoints,
+  browserEventStreamEndpoints,
   browserStreamClientMessageSchema,
   browserStreamWebSocketEndpoint,
   browserTargetIdSchema,
@@ -18,6 +19,8 @@ import {
   browserUploadEndpoint,
   browserUploadOutputSchema,
   browserUploadQuerySchema,
+  type BrowserControlRequestEvent,
+  type BrowserControlState,
   type BrowserStreamClientMessage,
   type BrowserStreamErrorCode,
   type BrowserStreamServerControlMessage,
@@ -28,6 +31,7 @@ import {
   isAdmittedRuntimeOrigin,
   registerApiEndpoint,
   registerContentEndpoint,
+  registerEventStreamEndpoint,
   sendApiError,
   type BinaryWebSocketLike,
   type BinaryWsConnection,
@@ -35,11 +39,14 @@ import {
   type RouteRuntime,
 } from '../platform/http/index.js';
 import {
+  BrowserControlHeldByAgent,
+  BrowserControlHeldByHuman,
   BrowserHostSetupRequired,
   BrowserLaunchFailed,
   BrowserRejected,
   BrowserUnavailable,
   BrowserUploadTooLarge,
+  type BrowserControlError,
   type BrowserDomainError,
 } from './errors.js';
 import { parseMultipartUpload, UPLOAD_MULTIPART_BODY_LIMIT } from './session/bridges.js';
@@ -58,16 +65,39 @@ export function mapBrowserRejectedError(error: BrowserRejected) {
     data: {
       reason: error.reason,
       ...(error.targetId === undefined ? {} : { targetId: error.targetId }),
+      ...(error.browserSessionId === undefined ? {} : { browserSessionId: error.browserSessionId }),
       ...(error.diagnostic === undefined ? {} : { diagnostic: error.diagnostic }),
     },
   };
 }
 
 export function mapBrowserDomainError(
-  error: BrowserDomainError | BrowserUploadTooLarge,
+  error: BrowserDomainError | BrowserControlError | BrowserUploadTooLarge,
 ): BrowserTargetRejection {
   if (error instanceof BrowserRejected) {
     return mapBrowserRejectedError(error);
+  }
+  if (error instanceof BrowserControlHeldByHuman) {
+    return {
+      code: 'BROWSER_CONTROL_HELD_BY_HUMAN',
+      status: 423,
+      message: 'Browser control is currently held by a human.',
+      data: {
+        browserSessionId: error.browserSessionId,
+        idleExpiresAt: error.idleExpiresAt,
+      },
+    };
+  }
+  if (error instanceof BrowserControlHeldByAgent) {
+    return {
+      code: 'BROWSER_CONTROL_HELD_BY_AGENT',
+      status: 423,
+      message: 'Browser control is currently held by an agent.',
+      data: {
+        browserSessionId: error.browserSessionId,
+        leaseExpiresAt: error.leaseExpiresAt,
+      },
+    };
   }
   if (error instanceof BrowserUploadTooLarge) {
     return {
@@ -87,6 +117,9 @@ export function mapBrowserDomainError(
       message: 'Chromium is not ready yet.',
       data: {
         reason: 'browser_unavailable',
+        ...(error.browserSessionId === undefined
+          ? {}
+          : { browserSessionId: error.browserSessionId }),
         ...(error.diagnostic === null ? {} : { diagnostic: error.diagnostic }),
       },
     };
@@ -98,6 +131,9 @@ export function mapBrowserDomainError(
       message: 'Could not start or reach Chromium.',
       data: {
         reason: error.reason,
+        ...(error.browserSessionId === undefined
+          ? {}
+          : { browserSessionId: error.browserSessionId }),
         diagnostic: error.diagnostic,
       },
     };
@@ -109,6 +145,9 @@ export function mapBrowserDomainError(
       message: 'Host setup is required before Chromium can run.',
       data: {
         reason: error.reason,
+        ...(error.browserSessionId === undefined
+          ? {}
+          : { browserSessionId: error.browserSessionId }),
         missingLibraries: [...error.missingLibraries],
         diagnostic: error.diagnostic,
       },
@@ -146,25 +185,37 @@ export function registerBrowserRoutes(
 
   registerApiEndpoint(fastify, runtime, apiEndpoints.browser.navigate, (request) =>
     BrowserService.use((s) => s.navigate(request.params.targetId, request.body.url)).pipe(
-      Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
+      Effect.catchTags({
+        BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
+        BrowserControlHeldByAgent: (e) => request.reject(mapBrowserDomainError(e)),
+      }),
     ),
   );
 
   registerApiEndpoint(fastify, runtime, apiEndpoints.browser.goBack, (request) =>
     BrowserService.use((s) => s.goBack(request.params.targetId)).pipe(
-      Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
+      Effect.catchTags({
+        BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
+        BrowserControlHeldByAgent: (e) => request.reject(mapBrowserDomainError(e)),
+      }),
     ),
   );
 
   registerApiEndpoint(fastify, runtime, apiEndpoints.browser.goForward, (request) =>
     BrowserService.use((s) => s.goForward(request.params.targetId)).pipe(
-      Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
+      Effect.catchTags({
+        BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
+        BrowserControlHeldByAgent: (e) => request.reject(mapBrowserDomainError(e)),
+      }),
     ),
   );
 
   registerApiEndpoint(fastify, runtime, apiEndpoints.browser.reload, (request) =>
     BrowserService.use((s) => s.reload(request.params.targetId, request.body.hard)).pipe(
-      Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
+      Effect.catchTags({
+        BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
+        BrowserControlHeldByAgent: (e) => request.reject(mapBrowserDomainError(e)),
+      }),
     ),
   );
 
@@ -172,6 +223,7 @@ export function registerBrowserRoutes(
     BrowserService.use((s) => s.restartTarget(request.params.targetId)).pipe(
       Effect.catchTags({
         BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
+        BrowserControlHeldByAgent: (e) => request.reject(mapBrowserDomainError(e)),
         BrowserUnavailable: (e) => request.reject(mapBrowserDomainError(e)),
         BrowserLaunchFailed: (e) => request.reject(mapBrowserDomainError(e)),
         BrowserHostSetupRequired: (e) => request.reject(mapBrowserDomainError(e)),
@@ -181,8 +233,67 @@ export function registerBrowserRoutes(
 
   registerApiEndpoint(fastify, runtime, apiEndpoints.browser.setDevicePreset, (request) =>
     BrowserService.use((s) => s.setDevicePreset(request.params.targetId, request.body)).pipe(
+      Effect.catchTags({
+        BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
+        BrowserControlHeldByAgent: (e) => request.reject(mapBrowserDomainError(e)),
+      }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.takeControl, (request) =>
+    BrowserService.use((s) => s.takeControl(request.params.browserSessionId)).pipe(
       Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e))),
     ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.releaseControl, (request) =>
+    BrowserService.use((s) =>
+      s.releaseControl(request.params.browserSessionId, request.body.actor),
+    ).pipe(
+      Effect.catchTags({
+        BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
+        BrowserControlHeldByHuman: (e) => request.reject(mapBrowserDomainError(e)),
+        BrowserControlHeldByAgent: (e) => request.reject(mapBrowserDomainError(e)),
+      }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.respondControlRequest, (request) =>
+    BrowserService.use((s) =>
+      s.respondControlRequest(
+        request.params.browserSessionId,
+        request.params.requestId,
+        request.body.decision,
+      ),
+    ).pipe(Effect.catchTag('BrowserRejected', (e) => request.reject(mapBrowserDomainError(e)))),
+  );
+
+  registerEventStreamEndpoint(
+    fastify,
+    runtime,
+    browserEventStreamEndpoints.requestControl,
+    (request) =>
+      BrowserService.use((s) =>
+        s.requestControl(request.params.browserSessionId, request.body.timeoutSeconds),
+      ).pipe(
+        Effect.map((stream) =>
+          Stream.map(stream, (event): BrowserControlRequestEvent => {
+            if (event.type !== 'failed') return event;
+            const mapped = mapBrowserDomainError(event.error);
+            return {
+              type: 'failed',
+              error: {
+                ...mapped,
+                requestId: request.requestId,
+              },
+            };
+          }),
+        ),
+        Effect.catchTags({
+          BrowserRejected: (e) => request.reject(mapBrowserDomainError(e)),
+          BrowserControlHeldByAgent: (e) => request.reject(mapBrowserDomainError(e)),
+        }),
+      ),
   );
 
   // Multipart file upload endpoint: encapsulated plugin with 50 MiB buffer headroom and a
@@ -412,7 +523,10 @@ interface StreamQueryOptions {
   readonly paused: boolean;
 }
 
-function stateToControlMessage(state: BrowserLiveState): BrowserStreamServerControlMessage {
+function stateToControlMessage(
+  state: BrowserLiveState,
+  control: BrowserControlState | null,
+): BrowserStreamServerControlMessage {
   return {
     type: 'state',
     url: state.url,
@@ -425,6 +539,7 @@ function stateToControlMessage(state: BrowserLiveState): BrowserStreamServerCont
     debuggerPaused: state.debuggerPaused,
     viewport: state.viewport,
     navigationError: state.navigationError,
+    control,
   };
 }
 
@@ -547,10 +662,16 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
           message: { type: 'popupOpened', ...placement },
         });
       },
-      onState: (state) => {
+      onState: (state, control) => {
         Queue.offerUnsafe(outbound, {
           kind: 'control',
-          message: stateToControlMessage(state),
+          message: stateToControlMessage(state, control ?? null),
+        });
+      },
+      onAgentCursor: (cursor) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: cursor,
         });
       },
       onError: (err) => {
@@ -718,6 +839,11 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
               return;
             }
 
+            if (message.type === 'leave') {
+              yield* Effect.uninterruptible(attachment.handleInput(message));
+              return;
+            }
+
             if (
               message.type === 'dialogReply' ||
               message.type === 'selectReply' ||
@@ -734,6 +860,9 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
       .pipe(Effect.forkScoped);
 
     yield* ws.closed;
+    // Drain `inFiber` before interrupting/detaching so a `leave` frame sent immediately before
+    // socket close finishes releasing human control before `detach` removes the viewer.
+    yield* Effect.ignore(Fiber.await(inFiber).pipe(Effect.timeoutOption(Duration.millis(1_000))));
     yield* Effect.all(
       [outFiber, inFiber, inputFiber].map((f) => Effect.ignore(Fiber.interrupt(f))),
     );

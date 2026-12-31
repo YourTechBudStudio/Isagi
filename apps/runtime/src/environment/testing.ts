@@ -430,6 +430,7 @@ export function testLayer(
         BrowserTargetDriver,
         BrowserTargetDriver.of({
           ensureReady: Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
+          wsEndpoint: Effect.succeed(null),
           createTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
           adoptTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
           sendHeldPopupOverrides: stubHeldPopupOverrides,

@@ -2,11 +2,14 @@ import { Cause, Context, Effect, Layer } from 'effect';
 
 import type {
   AgentSessionInteraction as AgentSessionInteractionProjection,
+  BrowserInfoOutput,
   BrowserSessionFacts,
+  CloseBrowserOutput,
   CreatePaneOutput,
   CreateSurfaceOutput,
   DeletePaneOutput,
   DeleteSurfaceOutput,
+  ListBrowsersOutput,
   OpenBrowserForUrlInput,
   OpenBrowserForUrlOutput,
   OpenBrowserInput,
@@ -33,7 +36,7 @@ import type {
   DurableSessionInventory,
 } from '@isagi/shared/contracts';
 
-import { BrowserService, type BrowserRejected } from '../../browser/index.js';
+import { BrowserRejected, BrowserService, type BrowserDomainError } from '../../browser/index.js';
 import { FluidcastSessions } from '../../controllers/fluidcast/index.js';
 import { ControllerRegistry } from '../../controllers/registry/index.js';
 import {
@@ -317,6 +320,91 @@ const make = Effect.gen(function* () {
     }),
     openBrowserPopup: Effect.fn('SurfaceService.openBrowserPopup')(function* (input) {
       return yield* openBrowserPopup({ repository, browsers, eventBus, deleteSurface }, input);
+    }),
+    listBrowsers: Effect.fn('SurfaceService.listBrowsers')(function* (worktreeId) {
+      const exists = yield* repository.worktreeExists(worktreeId);
+      if (!exists) {
+        return yield* new SurfaceError({
+          code: 'worktree_not_found',
+          message: `Worktree ${worktreeId} was not found.`,
+          worktreeId,
+        });
+      }
+      const placed = yield* repository.listPlacedBrowserSessions(worktreeId);
+      const facts = yield* browsers.factsForSessions(placed.map((p) => p.session));
+      return {
+        worktreeId,
+        browsers: placed.map((pane, index) => {
+          const fact = facts[index]!;
+          return {
+            id: fact.id,
+            worktreeId: fact.worktreeId,
+            surfaceId: pane.surfaceId,
+            paneId: pane.paneId,
+            url: fact.lastUrl,
+            title: fact.title,
+            status: fact.status,
+            control: fact.control,
+          };
+        }),
+      } satisfies ListBrowsersOutput;
+    }),
+    getBrowserInfo: Effect.fn('SurfaceService.getBrowserInfo')(function* (browserSessionId) {
+      const placement = yield* repository.findBrowserSessionPlacement(browserSessionId);
+      if (!placement) {
+        return yield* new BrowserRejected({
+          reason: 'target_not_found',
+          message: `Browser session ${browserSessionId} was not found.`,
+          browserSessionId,
+        });
+      }
+      const [facts, cdp] = yield* Effect.all([
+        browsers.factsForSessions([placement.session]),
+        browsers.cdpEndpointForSession(browserSessionId),
+      ]);
+      const fact = facts[0]!;
+      return {
+        id: fact.id,
+        worktreeId: fact.worktreeId,
+        surfaceId: placement.surfaceId,
+        paneId: placement.paneId,
+        url: fact.lastUrl,
+        title: fact.title,
+        status: fact.status,
+        control: fact.control,
+        cdp,
+      } satisfies BrowserInfoOutput;
+    }),
+    closeBrowser: Effect.fn('SurfaceService.closeBrowser')(function* (browserSessionId) {
+      const placement = yield* repository.findBrowserSessionPlacement(browserSessionId);
+      if (!placement) {
+        return yield* new BrowserRejected({
+          reason: 'target_not_found',
+          message: `Browser session ${browserSessionId} was not found.`,
+          browserSessionId,
+        });
+      }
+      if (placement.paneCount <= 1) {
+        yield* deleteSurface(placement.surfaceId);
+        return {
+          browserSessionId,
+          surfaceId: placement.surfaceId,
+          paneId: placement.paneId,
+          closed: true,
+          deletedSurface: true,
+        } satisfies CloseBrowserOutput;
+      }
+      yield* deleteSurfacePane({
+        surfaceId: placement.surfaceId,
+        paneId: placement.paneId,
+      });
+      return {
+        browserSessionId,
+        surfaceId: placement.surfaceId,
+        paneId: placement.paneId,
+        closed: true,
+        deletedSurface: false,
+      } satisfies CloseBrowserOutput;
     }),
     closeBrowserPopupSession: Effect.fn('SurfaceService.closeBrowserPopupSession')(
       function* (browserSessionId) {
@@ -642,7 +730,7 @@ interface SurfaceServiceShape {
   ) => Effect.Effect<OpenEditorOutput, SurfaceServiceError | EditorUnavailable>;
   readonly openBrowser: (
     input: OpenBrowserInput,
-  ) => Effect.Effect<OpenBrowserOutput, SurfaceServiceError | BrowserRejected>;
+  ) => Effect.Effect<OpenBrowserOutput, SurfaceServiceError | BrowserDomainError>;
   /** Focuses, navigates or creates the browser pane for a command's URL; one worktree at a time. */
   readonly openBrowserForUrl: (
     input: OpenBrowserForUrlInput,
@@ -654,6 +742,15 @@ interface SurfaceServiceShape {
   readonly openBrowserPopup: (
     input: OpenBrowserPopupInput,
   ) => Effect.Effect<OpenBrowserOutput | null, SurfaceServiceError>;
+  readonly listBrowsers: (
+    worktreeId: number,
+  ) => Effect.Effect<ListBrowsersOutput, SurfaceServiceError>;
+  readonly getBrowserInfo: (
+    browserSessionId: number,
+  ) => Effect.Effect<BrowserInfoOutput, BrowserRejected | DatabaseError>;
+  readonly closeBrowser: (
+    browserSessionId: number,
+  ) => Effect.Effect<CloseBrowserOutput, SurfaceServiceError | BrowserRejected>;
   readonly closeBrowserPopupSession: (
     browserSessionId: number,
   ) => Effect.Effect<void, DatabaseError>;

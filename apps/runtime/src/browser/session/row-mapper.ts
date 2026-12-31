@@ -1,4 +1,4 @@
-import type { BrowserSessionFacts } from '@isagi/shared/contracts';
+import type { BrowserControlState, BrowserSessionFacts } from '@isagi/shared/contracts';
 
 import type { browserSessions } from '../tables.js';
 import {
@@ -7,6 +7,7 @@ import {
   type BrowserLiveState,
   type BrowserSessionRow,
 } from '../types.js';
+import { UNCLAIMED_CONTROL_STATE } from './control.js';
 
 export type RawBrowserSessionRow = typeof browserSessions.$inferSelect;
 
@@ -26,6 +27,7 @@ export function browserSessionRow(row: RawBrowserSessionRow): BrowserSessionRow 
 export function deriveBrowserSessionFacts(
   row: BrowserSessionRow,
   live: BrowserLiveState | null,
+  control: BrowserControlState = UNCLAIMED_CONTROL_STATE,
 ): BrowserSessionFacts {
   return {
     id: row.id,
@@ -46,5 +48,6 @@ export function deriveBrowserSessionFacts(
     failureReason: live?.failureReason ?? null,
     failureDiagnostic: live?.failureDiagnostic ?? null,
     missingLibraries: live ? [...live.missingLibraries] : [],
+    control,
   };
 }

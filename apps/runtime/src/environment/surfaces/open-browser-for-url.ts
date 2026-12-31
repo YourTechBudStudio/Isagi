@@ -12,6 +12,8 @@ export interface BrowserPaneCandidate {
   readonly paneId: number;
   /** Where the page is now, or `null` for a blank pane. */
   readonly url: string | null;
+  /** False when the pane is agent-controlled (focus-only match allowed, navigation skipped). */
+  readonly canNavigate?: boolean;
 }
 
 export type BrowserPaneMatch<C> =
@@ -60,10 +62,12 @@ export function matchBrowserPane<C extends BrowserPaneCandidate>(
   const focus = preferred(exact) ?? preferred(under);
   if (focus) return { kind: 'focus', pane: focus.pane };
 
-  const navigate = preferred(sameApp);
+  const navigate = preferred(sameApp.filter(({ pane }) => pane.canNavigate !== false));
   if (navigate) return { kind: 'navigate', pane: navigate.pane };
 
-  const blank = candidates.find((pane) => pane.paneId === preferredPaneId && pane.url === null);
+  const blank = candidates.find(
+    (pane) => pane.paneId === preferredPaneId && pane.url === null && pane.canNavigate !== false,
+  );
   return blank ? { kind: 'navigate', pane: blank } : null;
 }
 
@@ -96,6 +100,7 @@ export const openBrowserForUrl = Effect.fnUntraced(function* (
         surfaceId: pane.surfaceId,
         paneId: pane.paneId,
         url: facts[index]?.lastUrl ?? null,
+        canNavigate: facts[index]?.control?.mode !== 'agent',
       }));
 
       for (;;) {
@@ -105,7 +110,34 @@ export const openBrowserForUrl = Effect.fnUntraced(function* (
             worktreeId,
             placement: { kind: 'new_surface' },
             initialUrl: url,
-          });
+          }).pipe(
+            Effect.catchTags({
+              BrowserUnavailable: (e) =>
+                Effect.fail(
+                  new BrowserRejected({
+                    reason: 'browser_unavailable',
+                    message: 'Chromium is not ready yet.',
+                    diagnostic: e.diagnostic,
+                  }),
+                ),
+              BrowserLaunchFailed: (e) =>
+                Effect.fail(
+                  new BrowserRejected({
+                    reason: 'browser_unavailable',
+                    message: 'Could not start or reach Chromium.',
+                    diagnostic: e.diagnostic,
+                  }),
+                ),
+              BrowserHostSetupRequired: (e) =>
+                Effect.fail(
+                  new BrowserRejected({
+                    reason: 'browser_unavailable',
+                    message: 'Host setup is required before Chromium can run.',
+                    diagnostic: e.diagnostic,
+                  }),
+                ),
+            }),
+          );
           return { ...opened, reused: false };
         }
         const { browserSessionId, surfaceId, paneId } = match.pane;
@@ -113,12 +145,14 @@ export const openBrowserForUrl = Effect.fnUntraced(function* (
         if (match.kind === 'navigate') {
           const navigated = yield* browsers.navigate(targetId, url).pipe(
             Effect.as(true),
-            Effect.catchTag('BrowserRejected', (error) =>
-              error.reason === 'target_not_found' ? Effect.succeed(false) : Effect.fail(error),
-            ),
+            Effect.catchTags({
+              BrowserRejected: (error) =>
+                error.reason === 'target_not_found' ? Effect.succeed(false) : Effect.fail(error),
+              BrowserControlHeldByAgent: () => Effect.succeed(false),
+            }),
           );
           if (!navigated) {
-            // Deleted since it was listed. Every pass drops one candidate, so this ends.
+            // Deleted or taken by an agent since it was listed. Every pass drops one candidate.
             candidates = candidates.filter((pane) => pane.paneId !== paneId);
             continue;
           }

@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
 import { editorAttemptFailureReasonSchema } from '../editor/types.js';
-import { nonEmptyString, positiveInteger } from '../scalars.js';
+import { isoTimestampSchema, nonEmptyString, positiveInteger } from '../scalars.js';
 import { harnessLaunchBlockReasonSchema } from '../surfaces/types.js';
 import {
   workflowStructureDiagnosticSchema,
@@ -89,6 +89,9 @@ export const browserRejectionReasonSchema = Schema.Literals([
   'target_not_found',
   'file_chooser_not_open',
   'download_not_found',
+  'control_request_pending',
+  'browser_starting',
+  'browser_not_running',
 ]);
 
 export const browserLaunchFailureReasonSchema = Schema.Literals([
@@ -690,6 +693,7 @@ export const browserRejectedErrorSchema = Schema.Struct({
   data: Schema.Struct({
     reason: browserRejectionReasonSchema,
     targetId: Schema.optional(Schema.String),
+    browserSessionId: Schema.optional(positiveInteger),
     diagnostic: Schema.optional(Schema.NullOr(Schema.String)),
   }),
 });
@@ -710,6 +714,7 @@ export const browserLaunchFailedErrorSchema = Schema.Struct({
   ...errorEnvelopeFields,
   data: Schema.Struct({
     reason: browserLaunchFailureReasonSchema,
+    browserSessionId: Schema.optional(positiveInteger),
     diagnostic: Schema.NullOr(Schema.String),
   }),
 });
@@ -720,8 +725,29 @@ export const browserHostSetupRequiredErrorSchema = Schema.Struct({
   ...errorEnvelopeFields,
   data: Schema.Struct({
     reason: browserHostSetupReasonSchema,
+    browserSessionId: Schema.optional(positiveInteger),
     missingLibraries: Schema.Array(nonEmptyString),
     diagnostic: Schema.NullOr(Schema.String),
+  }),
+});
+
+export const browserControlHeldByHumanErrorSchema = Schema.Struct({
+  code: Schema.Literal('BROWSER_CONTROL_HELD_BY_HUMAN'),
+  status: Schema.Literal(423),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    browserSessionId: positiveInteger,
+    idleExpiresAt: isoTimestampSchema,
+  }),
+});
+
+export const browserControlHeldByAgentErrorSchema = Schema.Struct({
+  code: Schema.Literal('BROWSER_CONTROL_HELD_BY_AGENT'),
+  status: Schema.Literal(423),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    browserSessionId: positiveInteger,
+    leaseExpiresAt: Schema.NullOr(isoTimestampSchema),
   }),
 });
 
@@ -731,6 +757,8 @@ export const browserApiErrorSchema = Schema.Union([
   browserUploadTooLargeErrorSchema,
   browserLaunchFailedErrorSchema,
   browserHostSetupRequiredErrorSchema,
+  browserControlHeldByHumanErrorSchema,
+  browserControlHeldByAgentErrorSchema,
   surfaceRejectedErrorSchema,
   runtimeDatabaseFailedErrorSchema,
 ]);
@@ -960,6 +988,8 @@ export type BrowserRejectedError = typeof browserRejectedErrorSchema.Type;
 export type BrowserUploadTooLargeError = typeof browserUploadTooLargeErrorSchema.Type;
 export type BrowserLaunchFailedError = typeof browserLaunchFailedErrorSchema.Type;
 export type BrowserHostSetupRequiredError = typeof browserHostSetupRequiredErrorSchema.Type;
+export type BrowserControlHeldByHumanError = typeof browserControlHeldByHumanErrorSchema.Type;
+export type BrowserControlHeldByAgentError = typeof browserControlHeldByAgentErrorSchema.Type;
 export type EditorRejectedError = typeof editorRejectedErrorSchema.Type;
 export type EditorLaunchFailedError = typeof editorLaunchFailedErrorSchema.Type;
 export type EditorDiagnosticsUnavailableError = typeof editorDiagnosticsUnavailableErrorSchema.Type;

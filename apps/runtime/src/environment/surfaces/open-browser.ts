@@ -9,8 +9,12 @@ import type {
 
 import {
   artifactBrowserUrl,
+  BrowserHostSetupRequired,
+  BrowserLaunchFailed,
+  BrowserRejected,
+  BrowserUnavailable,
   durableTargetId,
-  type BrowserRejected,
+  type BrowserDomainError,
   type BrowserService,
   type BrowserSessionRow,
 } from '../../browser/index.js';
@@ -26,20 +30,55 @@ export interface OpenBrowserDependencies {
   readonly eventBus: InternalEvents['Service'];
 }
 
+function attachBrowserSessionId(
+  error: BrowserDomainError,
+  browserSessionId: number,
+): BrowserDomainError {
+  if (error instanceof BrowserUnavailable) {
+    return new BrowserUnavailable({ diagnostic: error.diagnostic, browserSessionId });
+  }
+  if (error instanceof BrowserLaunchFailed) {
+    return new BrowserLaunchFailed({
+      reason: error.reason,
+      diagnostic: error.diagnostic,
+      status: error.status,
+      targetDestroyed: error.targetDestroyed,
+      browserSessionId,
+    });
+  }
+  if (error instanceof BrowserHostSetupRequired) {
+    return new BrowserHostSetupRequired({
+      reason: error.reason,
+      missingLibraries: error.missingLibraries,
+      diagnostic: error.diagnostic,
+      browserSessionId,
+    });
+  }
+  return new BrowserRejected({
+    reason: error.reason,
+    message: error.message,
+    targetId: error.targetId,
+    diagnostic: error.diagnostic,
+    browserSessionId,
+  });
+}
+
 /**
  * Placement for a durable browser session: commits the `browser_sessions` row and its
  * `surface_panes` binding in one SQLite transaction across all three placements
  * (`new_surface`, `empty_surface`, `split`), so no unplaced `browser_sessions` row can exist.
  *
- * Does not require Chromium to be provisioned or running: opening a pane only persists rows,
- * while attaching a viewer or restarting a target starts Chromium lazily.
+ * With default `initialControl: 'human'`, opening only persists rows and starts Chromium lazily on
+ * viewer attach or restart. With `initialControl: 'agent'`, opening eagerly boots the live target
+ * via `ensureLiveTarget` before returning.
  */
 export const openBrowser = Effect.fnUntraced(function* (
   deps: OpenBrowserDependencies,
   input: OpenBrowserInput,
-): Effect.fn.Return<OpenBrowserOutput, DatabaseError | SurfaceError | BrowserRejected> {
+): Effect.fn.Return<OpenBrowserOutput, DatabaseError | SurfaceError | BrowserDomainError> {
   const { repository, browsers, eventBus } = deps;
   const { worktreeId, placement, initialUrl } = input;
+  const initialControl = input.initialControl ?? 'human';
 
   // Validate and canonicalize `initialUrl` before any DB write so invalid schemes or missing
   // local files fail with `browser_rejected` and leave zero residue.
@@ -67,6 +106,10 @@ export const openBrowser = Effect.fnUntraced(function* (
     },
   };
 
+  let surfaceId: number;
+  let paneId: number;
+  let surfaceChange: 'created' | 'layout_changed';
+
   switch (placement.kind) {
     case 'new_surface': {
       const created = yield* repository.createSinglePaneSurface({
@@ -74,19 +117,10 @@ export const openBrowser = Effect.fnUntraced(function* (
         titleBase: 'Browser',
         initialSession,
       });
-      const browserSessionId = createdSessionId!;
-      yield* eventBus.publish({
-        type: 'surface_changed',
-        payload: { worktreeId, surfaceId: created.surfaceId, change: 'created' },
-      });
-      yield* eventBus.publish({ type: 'browser_session_changed', browserSessionId });
-      return {
-        worktreeId,
-        surfaceId: created.surfaceId,
-        paneId: created.paneId,
-        browserSessionId,
-        targetId: durableTargetId(browserSessionId),
-      } satisfies OpenBrowserOutput;
+      surfaceId = created.surfaceId;
+      paneId = created.paneId;
+      surfaceChange = 'created';
+      break;
     }
 
     case 'empty_surface': {
@@ -115,19 +149,10 @@ export const openBrowser = Effect.fnUntraced(function* (
           surfaceId: placement.surfaceId,
         });
       }
-      const browserSessionId = createdSessionId!;
-      yield* eventBus.publish({
-        type: 'surface_changed',
-        payload: { worktreeId, surfaceId: started.surfaceId, change: 'layout_changed' },
-      });
-      yield* eventBus.publish({ type: 'browser_session_changed', browserSessionId });
-      return {
-        worktreeId,
-        surfaceId: started.surfaceId,
-        paneId: started.paneId,
-        browserSessionId,
-        targetId: durableTargetId(browserSessionId),
-      } satisfies OpenBrowserOutput;
+      surfaceId = started.surfaceId;
+      paneId = started.paneId;
+      surfaceChange = 'layout_changed';
+      break;
     }
 
     case 'split': {
@@ -166,21 +191,39 @@ export const openBrowser = Effect.fnUntraced(function* (
           paneId: placement.paneId,
         });
       }
-      const browserSessionId = createdSessionId!;
-      yield* eventBus.publish({
-        type: 'surface_changed',
-        payload: { worktreeId, surfaceId: split.surfaceId, change: 'layout_changed' },
-      });
-      yield* eventBus.publish({ type: 'browser_session_changed', browserSessionId });
-      return {
-        worktreeId,
-        surfaceId: split.surfaceId,
-        paneId: split.paneId,
-        browserSessionId,
-        targetId: durableTargetId(browserSessionId),
-      } satisfies OpenBrowserOutput;
+      surfaceId = split.surfaceId;
+      paneId = split.paneId;
+      surfaceChange = 'layout_changed';
+      break;
     }
   }
+
+  const browserSessionId = createdSessionId!;
+  yield* browsers.initializeControl(browserSessionId, initialControl);
+  yield* eventBus.publish({
+    type: 'surface_changed',
+    payload: { worktreeId, surfaceId, change: surfaceChange },
+  });
+  yield* eventBus.publish({ type: 'browser_session_changed', browserSessionId });
+
+  if (initialControl === 'agent') {
+    yield* browsers.ensureLiveTarget(browserSessionId).pipe(
+      Effect.catchTags({
+        BrowserRejected: (e) => Effect.fail(attachBrowserSessionId(e, browserSessionId)),
+        BrowserUnavailable: (e) => Effect.fail(attachBrowserSessionId(e, browserSessionId)),
+        BrowserLaunchFailed: (e) => Effect.fail(attachBrowserSessionId(e, browserSessionId)),
+        BrowserHostSetupRequired: (e) => Effect.fail(attachBrowserSessionId(e, browserSessionId)),
+      }),
+    );
+  }
+
+  return {
+    worktreeId,
+    surfaceId,
+    paneId,
+    browserSessionId,
+    targetId: durableTargetId(browserSessionId),
+  } satisfies OpenBrowserOutput;
 });
 
 export interface OpenBrowserPopupInput {
@@ -324,7 +367,14 @@ export const promoteBrowserArtifact = Effect.fnUntraced(function* (
       });
       const row: BrowserSessionRow = createdRow!;
       if (ephemeralTargetId !== null && live !== null) {
-        yield* browsers.rebindEphemeralToDurable(ephemeralTargetId, row);
+        const { rebound } = yield* browsers.rebindEphemeralToDurable(ephemeralTargetId, row, {
+          initialControl: 'human',
+        });
+        if (!rebound) {
+          yield* browsers.initializeControl(row.id, 'human');
+        }
+      } else {
+        yield* browsers.initializeControl(row.id, 'human');
       }
       yield* eventBus.publish({
         type: 'surface_changed',

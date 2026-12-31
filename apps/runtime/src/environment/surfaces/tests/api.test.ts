@@ -755,6 +755,9 @@ function fakeSurfaceService(
     promoteBrowserArtifact: () =>
       Effect.die('promoteBrowserArtifact is not used by surfaces API tests'),
     openBrowserPopup: () => Effect.die('openBrowserPopup is not used by surfaces API tests'),
+    listBrowsers: () => Effect.die('listBrowsers is not used by surfaces API tests'),
+    getBrowserInfo: () => Effect.die('getBrowserInfo is not used by surfaces API tests'),
+    closeBrowser: () => Effect.die('closeBrowser is not used by surfaces API tests'),
     closeBrowserPopupSession: () =>
       Effect.die('closeBrowserPopupSession is not used by surfaces API tests'),
     renameSurface: (input) => Effect.succeed({ surfaceId: input.surfaceId, title: input.title }),

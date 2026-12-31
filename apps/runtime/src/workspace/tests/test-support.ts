@@ -106,6 +106,9 @@ export const testSurfaceService = {
   openBrowserForUrl: () => Effect.die('openBrowserForUrl is not used by workspace tests'),
   promoteBrowserArtifact: () => Effect.die('promoteBrowserArtifact is not used by workspace tests'),
   openBrowserPopup: () => Effect.die('openBrowserPopup is not used by workspace tests'),
+  listBrowsers: () => Effect.die('listBrowsers is not used by workspace tests'),
+  getBrowserInfo: () => Effect.die('getBrowserInfo is not used by workspace tests'),
+  closeBrowser: () => Effect.die('closeBrowser is not used by workspace tests'),
   closeBrowserPopupSession: () =>
     Effect.die('closeBrowserPopupSession is not used by workspace tests'),
 } satisfies SurfaceService['Service'];
