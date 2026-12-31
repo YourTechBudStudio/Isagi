@@ -7,15 +7,32 @@ export function terminalShellCommand() {
 }
 
 /**
- * The environment a user process is launched with: the sanitized user environment, with the
- * runtime's own Node on `PATH` so the `isagi` CLI shim and Node-based tools resolve.
+ * Isagi is always remote from the user, who sits at a client, not at the host running the process. Declaring an
+ * SSH-style session has two effects, and both must hold for every process launched with `launchEnv`, with or without a
+ * terminal (`UserShell.run` and worktree setup hooks do not use it, so they declare no remote session):
+ *
+ * - TUIs such as Codex copy via OSC 52, which the client writes to the user's own clipboard, not only to the host's.
+ * - Tools that pick a credential store by it (agy uses a token file over SSH and the system keyring otherwise) find the
+ *   same sign-in from a terminal, an SDK worker and a quota probe.
+ *
+ * Tools check that the variable is present. `/dev/tty` is the controlling terminal: valid inside every PTY, and not
+ * openable in a process without one. `SSH_CONNECTION` is deliberately not set: tools parse its structured value, and
+ * the runtime has no honest one to give.
  */
-export function launchEnv(environment: NodeJS.ProcessEnv = process.env) {
+const remoteSessionEnvironment = { SSH_TTY: '/dev/tty' } as const;
+
+/**
+ * The environment a user process is launched with: the sanitized user environment, declared as a remote session (see
+ * `remoteSessionEnvironment`), with the runtime's own Node on `PATH` so the `isagi` CLI shim and Node-based tools
+ * resolve.
+ */
+export function launchEnv(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const sanitized = userShellBaseEnv(environment);
   return {
     ...sanitized,
+    ...remoteSessionEnvironment,
     PATH: pathWithRuntimeNodeBin(sanitized.PATH),
-  } satisfies NodeJS.ProcessEnv;
+  };
 }
 
 /**

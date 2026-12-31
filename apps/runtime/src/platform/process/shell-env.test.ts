@@ -25,6 +25,12 @@ test('launch env falls back to just the runtime node bin when PATH is unset', ()
   assert.equal(launchEnv({}).PATH, nodeBin);
 });
 
+test('launch env declares a remote session, replacing an inherited one', () => {
+  assert.equal(launchEnv({}).SSH_TTY, '/dev/tty');
+  assert.equal(launchEnv({ SSH_TTY: '/dev/pts/0' }).SSH_TTY, '/dev/tty');
+  assert.equal(launchEnv({}).SSH_CONNECTION, undefined);
+});
+
 test('user process environment removes runtime-owned controls without losing user identity', () => {
   const environment = userShellBaseEnv({
     USER: 'yourtechbud',

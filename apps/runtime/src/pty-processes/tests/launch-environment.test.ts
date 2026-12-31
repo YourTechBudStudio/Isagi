@@ -52,8 +52,8 @@ test('a process environment is the sanitized login shell plus CLI access, resolv
   assert.equal(before.ISAGI_RUNTIME_URL, undefined);
   assert.equal(before.ISAGI_RUNTIME_TOKEN, 'token-1', 'the CLI token is in the environment');
   assert.equal(after.ISAGI_RUNTIME_URL, 'http://127.0.0.1:4100');
-  // `SSH_TTY` is a PTY-only fact added by the PTY launch, so SDK workers and other non-PTY processes never get it.
-  assert.equal(before.SSH_TTY, undefined, 'a non-PTY launch declares no SSH session');
+  // Not PTY-only: tools such as agy pick their credential store by it, so SDK workers must see what terminals see.
+  assert.equal(before.SSH_TTY, '/dev/tty', 'every launch declares a remote session');
   assert.deepEqual(holders, [holder, holder], 'each call asks CLI access for that holder');
 });
 
@@ -67,6 +67,7 @@ test('the user environment carries no CLI variables and issues no token', async 
   );
 
   assert.equal(user.HOME, '/home/developer');
+  assert.equal(user.SSH_TTY, '/dev/tty', 'resume reads see the same remote session');
   assert.doesNotMatch(user.PATH ?? '', /isagi/, 'the shim directory is not on PATH');
   assert.equal(user.ISAGI_RUNTIME_TOKEN, undefined);
   assert.equal(user.ISAGI_RUNTIME_URL, undefined);
