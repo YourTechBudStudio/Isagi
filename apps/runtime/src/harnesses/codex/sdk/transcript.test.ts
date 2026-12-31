@@ -33,14 +33,14 @@ describe('tool items', () => {
       summary: 'ls',
       startedAt: 1000,
     });
-    const mappedResult = toolResult(ok, null, 2000);
+    const mappedResult = toolResult(ok, null, 2000, null);
     assert.equal(mappedResult._tag, 'toolResult');
     assert.equal(mappedResult.content, 'a.txt');
     assert.equal(mappedResult.isError, false);
     assert.equal(mappedResult.truncated, false);
     assert.equal(mappedResult.detail?.kind, 'command');
     const exit = (value: unknown) => {
-      const entry = toolResult(item(value), null, null);
+      const entry = toolResult(item(value), null, null, null);
       return entry._tag === 'toolResult' && entry.isError;
     };
     assert.equal(exit(command('cmd', { exitCode: 2 })), true);
@@ -138,7 +138,7 @@ describe('tool items', () => {
     for (const [value, name, input, content, isError] of cases) {
       const decoded = item(value);
       const call = toolCall(decoded, 'parent', null).entry;
-      const result = toolResult(decoded, 'parent', null);
+      const result = toolResult(decoded, 'parent', null, null);
       assert.deepEqual(call._tag === 'toolCall' && [call.name, call.input], [name, input], name);
       assert.deepEqual(
         result._tag === 'toolResult' && [result.content, result.isError, result.parentToolUseId],
@@ -307,7 +307,7 @@ describe('tool items', () => {
 
   it('passes long inputs and results through without 4000-char capping', () => {
     const long = item(command('cmd', { output: 'x'.repeat(maxContentLength + 5) }));
-    const result = toolResult(long, null, null);
+    const result = toolResult(long, null, null, null);
     assert.equal(result._tag === 'toolResult' && result.content.length, maxContentLength + 5);
     assert.equal(result._tag === 'toolResult' && result.truncated, false);
   });

@@ -24,7 +24,7 @@ import {
   estimatePiMessagesContext,
   parsePiSessionStats,
 } from './capabilities.js';
-import { asRecord, asString, extractTextFromContent } from './json.js';
+import { asFiniteNumber as asNumber, asRecord, asString, extractTextFromContent } from './json.js';
 import type { PiRpcClient } from './rpc.js';
 import {
   projectForegroundSubagentResult,
@@ -167,6 +167,16 @@ export type PiHistoryInput =
   | Readonly<Record<string, unknown>>;
 
 /**
+ * When an assistant message was complete, which is when its tools start. Pi stamps a message as it
+ * begins, so without a measured duration the end is unknown: the span would count the model's own time.
+ */
+function messageEndedAt(message: Readonly<Record<string, unknown>>): number | null {
+  const beganAt = parseTimestampMs(message.timestamp);
+  const durationMs = asNumber(message.durationMs);
+  return beganAt === null || durationMs === null ? null : beganAt + durationMs;
+}
+
+/**
  * Unified projector converting Pi `AgentMessage[]` into `LiveSdkEntry[]` (and optional spawns for
  * hydrated `pi-subagents` tool results).
  *
@@ -204,9 +214,9 @@ export function projectPiMessagesToEntries(
       ? (item as PiMessageInput).message
       : (item as Readonly<Record<string, unknown>>);
     const entryId = wrapped ? (item as PiMessageInput).entryId : undefined;
-    const timestampMs =
-      (wrapped ? (item as PiMessageInput).timestampMs : undefined) ??
-      parseTimestampMs(message.timestamp);
+    /** When a stored session wrote the message, which is once it was complete. */
+    const recordedAt = wrapped ? (item as PiMessageInput).timestampMs : undefined;
+    const timestampMs = recordedAt ?? parseTimestampMs(message.timestamp);
 
     const role = asString(message.role);
     if (!role || role === 'system' || role === 'custom') continue;
@@ -235,6 +245,7 @@ export function projectPiMessagesToEntries(
         continue;
       }
       if (!Array.isArray(content)) continue;
+      const calledAt = recordedAt ?? messageEndedAt(message);
       for (const part of content) {
         const rec = asRecord(part);
         if (!rec) continue;
@@ -261,14 +272,14 @@ export function projectPiMessagesToEntries(
             rawInput: rawObj,
             inputText: inputJson,
             parentToolUseId: null,
-            startedAt: timestampMs,
+            startedAt: calledAt,
           });
           if (toolUseId) {
             toolMeta.set(toolUseId, {
               name,
               category: classified.category,
               rawInput: rawObj,
-              startedAt: timestampMs,
+              startedAt: calledAt,
             });
           }
           const bounded = boundStart(inputJson);
@@ -281,6 +292,7 @@ export function projectPiMessagesToEntries(
             truncated: bounded.truncated,
             category: classified.category,
             summary: classified.summary,
+            startedAt: calledAt ?? undefined,
           });
         }
       }
@@ -309,6 +321,9 @@ export function projectPiMessagesToEntries(
         truncated: bounded.truncated,
         isError,
         ...(detail ? { detail } : {}),
+        finishedAt: timestampMs ?? undefined,
+        // Pi writes parallel results together, once the slowest is done, so its own measurement matters.
+        durationMs: asNumber(message.durationMs) ?? undefined,
       });
 
       if (options?.collectSpawns && toolEndIndicatesPiSubagents(toolName, message.details)) {
@@ -427,7 +442,7 @@ export function projectPiEntriesToHistory(
     historyInputs.push({
       message: entry.message,
       entryId: entry.id,
-      timestampMs: parseTimestampMs(entry.timestamp ?? entry.message.timestamp),
+      timestampMs: parseTimestampMs(entry.timestamp),
     });
   }
 
