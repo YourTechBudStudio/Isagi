@@ -4,37 +4,6 @@ import { sessionStatusSchema } from '../processes/types.js';
 import { positiveInteger } from '../scalars.js';
 
 // ---------------------------------------------------------------------------
-// Provisioning
-// ---------------------------------------------------------------------------
-
-export const editorProvisioningFailureReasonSchema = Schema.Literals([
-  'unsupported_platform',
-  'release_unavailable',
-  'download_failed',
-  'integrity_mismatch',
-  'extract_failed',
-  'install_unusable',
-]);
-
-/**
- * `checking | downloading | verifying | extracting` are the transient states the
- * startup gate polls on; `ready` and `failed` are settled.
- */
-export const editorProvisioningStateSchema = Schema.Union([
-  Schema.Struct({
-    status: Schema.Literals(['checking', 'downloading', 'verifying', 'extracting']),
-    version: Schema.String,
-  }),
-  Schema.Struct({ status: Schema.Literal('ready'), version: Schema.String }),
-  Schema.Struct({
-    status: Schema.Literal('failed'),
-    version: Schema.String,
-    reason: editorProvisioningFailureReasonSchema,
-    diagnostic: Schema.NullOr(Schema.String),
-  }),
-]);
-
-// ---------------------------------------------------------------------------
 // The three projected facts
 // ---------------------------------------------------------------------------
 
@@ -183,10 +152,6 @@ export const ensureEditorRuntimeOutputSchema = Schema.Struct({
   editorContext: editorContextFactsSchema,
 });
 
-export const retryEditorProvisioningOutputSchema = Schema.Struct({
-  provisioning: editorProvisioningStateSchema,
-});
-
 /**
  * A bounded read of the incarnation's retained startup output. Fetched on demand
  * from a settled pane, never streamed and never composed into surface detail.
@@ -217,8 +182,6 @@ export const editorDiagnosticsOutputSchema = Schema.Struct({
   totalBytes: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
 });
 
-export type EditorProvisioningFailureReason = typeof editorProvisioningFailureReasonSchema.Type;
-export type EditorProvisioningState = typeof editorProvisioningStateSchema.Type;
 export type EditorAttemptFailureReason = typeof editorAttemptFailureReasonSchema.Type;
 export type EditorAttempt = typeof editorAttemptSchema.Type;
 export type EditorProcessDiagnostic = typeof editorProcessDiagnosticSchema.Type;
@@ -232,6 +195,5 @@ export type OpenEditorInput = typeof openEditorInputSchema.Type;
 export type OpenEditorOutput = typeof openEditorOutputSchema.Type;
 export type EnsureEditorRuntimeInput = typeof ensureEditorRuntimeInputSchema.Type;
 export type EnsureEditorRuntimeOutput = typeof ensureEditorRuntimeOutputSchema.Type;
-export type RetryEditorProvisioningOutput = typeof retryEditorProvisioningOutputSchema.Type;
 export type EditorDiagnosticsQuery = typeof editorDiagnosticsQuerySchema.Type;
 export type EditorDiagnosticsOutput = typeof editorDiagnosticsOutputSchema.Type;

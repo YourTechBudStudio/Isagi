@@ -1,5 +1,6 @@
 import type { AgentSessionMetadata, SurfaceDetail, SurfacePane } from '@isagi/shared/contracts';
 
+import { BrowserPaneContainer } from './browser/BrowserPaneContainer.js';
 import { EditorPaneContainer } from './editor/EditorPaneContainer.js';
 import { FluidcastController } from './fluidcast/FluidcastController.js';
 import { GuiController, type GuiAgentSession } from './gui/GuiController.js';
@@ -20,41 +21,64 @@ export interface WorkspacePaneProps {
  * its failure) otherwise, so switching interfaces never leaves one attached behind another.
  */
 export function WorkspacePane({ pane, surface, focused, onFocus }: WorkspacePaneProps) {
-  if (pane.session?.kind === 'editor_context') {
-    return (
-      <EditorPaneContainer
-        pane={pane}
-        editorContext={pane.session.editorContext}
-        surface={surface}
-        focused={focused}
-        onFocus={onFocus}
-      />
-    );
+  if (!pane.session) {
+    // Sessionless panes still belong to `TerminalController`, which owns starting a session.
+    return <TerminalController pane={pane} surface={surface} focused={focused} onFocus={onFocus} />;
   }
-  const agentSession = pane.session?.kind === 'agent_session' ? pane.session.agentSession : null;
-  if (agentSession && isUnderFluidcast(agentSession)) {
-    return (
-      <FluidcastController
-        pane={pane}
-        surface={surface}
-        agentSession={agentSession}
-        focused={focused}
-        onFocus={onFocus}
-      />
-    );
+  switch (pane.session.kind) {
+    case 'editor_context':
+      return (
+        <EditorPaneContainer
+          pane={pane}
+          editorContext={pane.session.editorContext}
+          surface={surface}
+          focused={focused}
+          onFocus={onFocus}
+        />
+      );
+    case 'browser_session':
+      return (
+        <BrowserPaneContainer
+          pane={pane}
+          browserSession={pane.session.browserSession}
+          surface={surface}
+          focused={focused}
+          onFocus={onFocus}
+        />
+      );
+    case 'agent_session': {
+      const { agentSession } = pane.session;
+      if (isUnderFluidcast(agentSession)) {
+        return (
+          <FluidcastController
+            pane={pane}
+            surface={surface}
+            agentSession={agentSession}
+            focused={focused}
+            onFocus={onFocus}
+          />
+        );
+      }
+      if (isGuiMode(agentSession)) {
+        return (
+          <GuiController
+            pane={pane}
+            surface={surface}
+            agentSession={agentSession}
+            focused={focused}
+            onFocus={onFocus}
+          />
+        );
+      }
+      return (
+        <TerminalController pane={pane} surface={surface} focused={focused} onFocus={onFocus} />
+      );
+    }
+    case 'terminal_session':
+      return (
+        <TerminalController pane={pane} surface={surface} focused={focused} onFocus={onFocus} />
+      );
   }
-  if (agentSession && isGuiMode(agentSession)) {
-    return (
-      <GuiController
-        pane={pane}
-        surface={surface}
-        agentSession={agentSession}
-        focused={focused}
-        onFocus={onFocus}
-      />
-    );
-  }
-  return <TerminalController pane={pane} surface={surface} focused={focused} onFocus={onFocus} />;
 }
 
 function isUnderFluidcast(

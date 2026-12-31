@@ -10,6 +10,7 @@ import {
 } from '@isagi/shared/contracts';
 
 import { chatCopy, fluidcastCopy, surfaceActionsCopy } from '../../../copy/index.js';
+import { openBrowserPane } from '../../browser/queries.js';
 import {
   fluidcastToggleTarget,
   interactionOrigin,
@@ -472,6 +473,20 @@ function splitPaneCommand(input: {
               direction: input.direction,
               newPane: { kind: 'terminal_session' },
             },
+          }),
+        );
+        return;
+      }
+      if (sourceKind === 'browser_session') {
+        await ctx.app(
+          openBrowserPane({
+            worktreeId: target.worktreeId,
+            placement: {
+              kind: 'split',
+              paneId,
+              direction: input.direction,
+            },
+            initialUrl: null,
           }),
         );
       }

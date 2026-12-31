@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { apiEndpoints, type SessionLaunchRejectedError } from '@isagi/shared/contracts';
 
+import { mapBrowserRejectedError } from '../../browser/index.js';
 import { editorRejection } from '../../editor/index.js';
 import type {
   HarnessAdapterError,
@@ -147,6 +148,35 @@ export function registerSurfacesApi(
         SurfaceError: (error) => request.reject(editorOpenSurfaceRejection(error)),
         EditorUnavailable: (error) => request.reject(editorRejection(error)),
         DatabaseError: (error) => request.reject(editorRejection(error)),
+      }),
+    ),
+  );
+
+  // Opening or promoting a browser page is a placement: `SurfaceService` commits the
+  // `browser_sessions` row and its pane/layout atomically.
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.open, (request) =>
+    SurfaceService.use((surfaces) => surfaces.openBrowser(request.body)).pipe(
+      Effect.catchTags({
+        SurfaceError: (error) => request.reject(surfaceRejection(error)),
+        BrowserRejected: (error) => request.reject(mapBrowserRejectedError(error)),
+      }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.openForUrl, (request) =>
+    SurfaceService.use((surfaces) => surfaces.openBrowserForUrl(request.body)).pipe(
+      Effect.catchTags({
+        SurfaceError: (error) => request.reject(surfaceRejection(error)),
+        BrowserRejected: (error) => request.reject(mapBrowserRejectedError(error)),
+      }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.promote, (request) =>
+    SurfaceService.use((surfaces) => surfaces.promoteBrowserArtifact(request.body)).pipe(
+      Effect.catchTags({
+        SurfaceError: (error) => request.reject(surfaceRejection(error)),
+        BrowserRejected: (error) => request.reject(mapBrowserRejectedError(error)),
       }),
     ),
   );

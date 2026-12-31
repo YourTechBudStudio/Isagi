@@ -10,6 +10,7 @@
 import type { Token } from 'markdown-it';
 
 import {
+  BROWSER_FRAGMENT_MAX_LENGTH,
   guiArtifactProbeMaxCandidates,
   type ArtifactDescriptorWire,
   type ArtifactProbeMatchWire,
@@ -52,6 +53,21 @@ export function linkCandidate(
   if (link.kind === 'web') return webUrl.test(link.href) ? link.href : null;
   const path = fileCandidate(link.path);
   return artifactExtension.test(path) ? path : null;
+}
+
+/**
+ * The `#fragment` a rendered link names, without its `#`, or `null`. The runtime puts it on the verified address; one
+ * too long for it is dropped, so the link still opens.
+ */
+export function linkFragment(
+  link:
+    | { readonly kind: 'web'; readonly href: string }
+    | { readonly kind: 'file'; readonly path: string },
+): string | null {
+  const text = link.kind === 'web' ? link.href : link.path;
+  const at = text.indexOf('#');
+  const fragment = at === -1 ? '' : text.slice(at + 1);
+  return fragment === '' || fragment.length > BROWSER_FRAGMENT_MAX_LENGTH ? null : fragment;
 }
 
 function hrefCandidate(href: string): string | null {
@@ -245,7 +261,7 @@ const unreadableReasons: readonly ArtifactUnreadableReason[] = [
   'timeout',
 ];
 
-/** Maps a failed `readArtifact` call to the viewer's recovery state. */
+/** Maps a failed read, or a page that failed to open, to the viewer's recovery state. */
 export function artifactReadFailure(error: unknown): ArtifactReadFailure {
   if (error instanceof RuntimeApiError) {
     const apiError = error.apiError as {
@@ -255,6 +271,10 @@ export function artifactReadFailure(error: unknown): ArtifactReadFailure {
     switch (apiError.code) {
       case 'artifact_not_found':
         return { kind: 'not_found' };
+      case 'browser_rejected':
+        // Opening the file as a live page found nothing there.
+        if (apiError.data?.reason === 'file_not_found') return { kind: 'not_found' };
+        break;
       case 'artifact_too_large': {
         const maxBytes = apiError.data?.maxBytes;
         return { kind: 'too_large', maxBytes: typeof maxBytes === 'number' ? maxBytes : null };

@@ -3,6 +3,9 @@ import { Schema } from 'effect';
 import { workflowRejectedErrorSchema } from '@isagi/shared/contracts';
 import type {
   ApiError,
+  BrowserHostSetupReason,
+  BrowserLaunchFailureReason,
+  BrowserRejectionReason,
   EditorAttemptFailureReason,
   EditorRejectionReason,
   ProjectOrderRejectionReason,
@@ -11,6 +14,7 @@ import type {
   PtyWebSocketErrorCode,
   SessionLaunchRejectionReason,
   SurfaceOrderRejectionReason,
+  ToolRejectionReason,
   WorktreeDeleteRejectionReason,
   WorktreeOperationRejectionReason,
   WorktreeOrderRejectionReason,
@@ -364,13 +368,50 @@ const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
       surface_not_found: surfaceGone,
     }),
   },
+  browser_rejected: {
+    summary: "Isagi couldn't open that address.",
+    byReason: byReason<BrowserRejectionReason>({
+      browser_unavailable: 'Chromium is not ready yet. Wait for provisioning to finish and retry.',
+      invalid_url: "That doesn't look like a valid URL or file path.",
+      scheme_not_allowed: 'Only http, https, and file addresses can be opened here.',
+      artifact_unsupported: "That file type can't be previewed in the browser.",
+      file_not_found: "Isagi couldn't find that file on the machine running the runtime.",
+      target_not_found: 'This browser page is no longer open.',
+      file_chooser_not_open: 'The page is no longer waiting for files.',
+      download_not_found: 'That download is no longer available.',
+    }),
+  },
+  browser_launch_failed: {
+    summary: "Couldn't start or reach Chromium.",
+    byReason: byReason<BrowserLaunchFailureReason>({
+      launch_failed: "Couldn't start Chromium on this host.",
+      chromium_crashed: 'Chromium stopped unexpectedly. Open the page again.',
+      target_create_failed: "Chromium couldn't open a new browser window.",
+    }),
+  },
+  browser_host_setup_required: {
+    summary: 'Host setup is required before Chromium can run.',
+    byReason: byReason<BrowserHostSetupReason>({
+      missing_libraries: 'Chromium is missing required shared libraries on this host.',
+      sandbox_blocked: 'Linux sandboxing blocked Chromium on this host.',
+      root_sandbox_unsupported: "Chromium won't run as root.",
+    }),
+  },
+  browser_upload_too_large: {
+    summary: 'Those files exceed the 48 MiB / 20 file upload limit.',
+  },
+  tool_rejected: {
+    summary: "Couldn't retry the download.",
+    byReason: byReason<ToolRejectionReason>({
+      tool_provisioning_busy: 'The download is already retrying.',
+    }),
+  },
   editor_rejected: {
     summary: "Couldn't open the editor.",
     byReason: byReason<EditorRejectionReason>({
       worktree_not_found: worktreeGone,
       editor_context_not_found: "That editor isn't here anymore.",
       editor_unavailable: "The editor isn't installed yet.",
-      editor_provisioning_busy: 'The editor download is already retrying.',
       editor_incarnation_superseded: 'That editor process has already been replaced.',
     }),
   },

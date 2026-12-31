@@ -116,7 +116,9 @@ export interface LiveWorkspaceOptions {
 export const NoDeletionParticipants = Layer.mergeAll(
   Layer.succeed(
     ProjectDeletionParticipant,
-    ProjectDeletionParticipant.of({ eraseInTransaction: () => 0 }),
+    ProjectDeletionParticipant.of({
+      eraseInTransaction: () => ({ erasedWorkflowRuns: 0, afterCommit: Effect.void }),
+    }),
   ),
   EnvironmentDeletionParticipant.none,
 );
@@ -211,7 +213,9 @@ export function liveWorkspaceLayer(dataRoot: string, options: LiveWorkspaceOptio
         options.projectDeletionParticipant ??
           Layer.succeed(
             ProjectDeletionParticipant,
-            ProjectDeletionParticipant.of({ eraseInTransaction: () => 0 }),
+            ProjectDeletionParticipant.of({
+              eraseInTransaction: () => ({ erasedWorkflowRuns: 0, afterCommit: Effect.void }),
+            }),
           ),
         (options.environmentDeletionParticipant ?? EnvironmentDeletionParticipant.none).pipe(
           Layer.provide(database),

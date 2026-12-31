@@ -64,6 +64,7 @@ const renderSidebar = ({
   assert.ok(session);
   return renderToStaticMarkup(
     <RightSidebar
+      worktreeId={1}
       target={spawnRecord !== null ? sidebarTargetForSpawn(spawnRecord) : null}
       chat={chat}
       session={session}

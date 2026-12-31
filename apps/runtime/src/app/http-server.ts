@@ -117,7 +117,9 @@ export const HttpServerLayer = Layer.effect(
     //    host's preflight would be answered with CORS headers.
     // 4. The access guard (only with `server.auth` on) comes after CORS: preflights carry no credentials and are
     //    already answered, and a 401 carries the CORS headers a cross-origin client needs to read it.
-    yield* tryPromise(() => fastify.register(websocket));
+    // Pin `perMessageDeflate: false` explicitly so JPEG frames are never re-compressed and
+    // `socket.bufferedAmount` reflects the true socket send queue (program design §3.5).
+    yield* tryPromise(() => fastify.register(websocket, { options: { perMessageDeflate: false } }));
     installHostGuard(fastify, config.server.allowedHosts);
     yield* tryPromise(() =>
       fastify.register(cors, {

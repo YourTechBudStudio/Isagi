@@ -8,15 +8,16 @@ export {
   workAreaCopy,
   workspaceBootCopy,
 } from './workspace.js';
+export { browserCopy, browserFailureCopy, browserNavigationErrorCopy } from './browser.js';
 export {
   editorAttemptFailureCopy,
   editorCopy,
   editorPaneStatusCopy,
   editorProcessDiagnosticCopy,
-  editorProvisioningCopy,
   editorSettledCopy,
   editorSettledStatusLabel,
 } from './editor.js';
+export { toolProvisioningCopy, type ToolCopyEntry } from './tools.js';
 export {
   apiErrorDiagnostic,
   endpointDiagnostic,

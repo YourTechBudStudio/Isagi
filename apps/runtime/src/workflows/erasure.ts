@@ -1,4 +1,4 @@
-import { Layer } from 'effect';
+import { Effect, Layer } from 'effect';
 
 import { ProjectDeletionParticipant } from '../workspace/index.js';
 import { deleteRunsOfProject } from './store/runs.js';
@@ -11,5 +11,10 @@ import { deleteRunsOfProject } from './store/runs.js';
  */
 export const WorkflowProjectErasure = Layer.succeed(
   ProjectDeletionParticipant,
-  ProjectDeletionParticipant.of({ eraseInTransaction: deleteRunsOfProject }),
+  ProjectDeletionParticipant.of({
+    eraseInTransaction: (db, projectId) => ({
+      erasedWorkflowRuns: deleteRunsOfProject(db, projectId),
+      afterCommit: Effect.void,
+    }),
+  }),
 );

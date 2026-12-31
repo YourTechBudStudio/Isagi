@@ -4,7 +4,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { Cause, Effect, Exit, ManagedRuntime, Redacted, SubscriptionRef } from 'effect';
-import { app, BrowserWindow, ipcMain, screen, session, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, screen, session, shell } from 'electron';
 
 import {
   HOST_RUNTIME_STATUS_PROTOCOL_VERSION,
@@ -21,6 +21,7 @@ import { resolveDesktopDataDirectory, resolveDesktopMode } from './desktop-mode.
 import { readDesktopTheme, windowBackgroundColor } from './desktop-theme.js';
 import { configureUnpackagedUserData, resolveDevelopmentRoot } from './development.js';
 import { assertAuthorizedIpcSender } from './ipc-security.js';
+import { applicationMenuTemplate, routeDevToolsShortcut } from './menu.js';
 import { runtimeRequestHeaders } from './runtime-authorization.js';
 import { destroyRendererForExit } from './runtime-ipc.js';
 import { RuntimeProcess } from './runtime-process/index.js';
@@ -436,6 +437,12 @@ ipcMain.handle('isagi:host-chrome-visible', (event, visible: unknown) => {
   );
 });
 
+// The UI's answer to the DevTools shortcut when no browser pane has focus (`menu.ts`).
+ipcMain.handle('isagi:toggle-host-devtools', (event) => {
+  assertAuthorizedIpcSender(mainWindow, event, senderIsUi);
+  mainWindow?.webContents.toggleDevTools();
+});
+
 ipcMain.handle('isagi:quit-app', async (event) => {
   assertAuthorizedIpcSender(mainWindow, event, senderIsWindowDocument);
   console.info('[desktop] quit requested by the window');
@@ -468,6 +475,14 @@ process.once('SIGTERM', () => void requestExit({ code: 143 }));
 app
   .whenReady()
   .then(async () => {
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate(
+        applicationMenuTemplate({
+          isMac,
+          toggleDevTools: () => routeDevToolsShortcut(mainWindow?.webContents, senderIsUi),
+        }),
+      ),
+    );
     if (isDev && app.dock) app.dock.setIcon(DEVELOPMENT_ICON_PATH);
     // A quit before the app was ready, or during the build, has already disposed the desktop runtime.
     await startDesktop({

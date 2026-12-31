@@ -26,6 +26,8 @@ export interface ClipboardCopyDeps {
 
 export interface ClipboardCopy {
   readonly copy: (text: string) => void;
+  /** Retires the current copy: nothing it settles to is shown. The write itself cannot be taken back. */
+  readonly cancel: () => void;
   readonly dispose: () => void;
 }
 
@@ -84,6 +86,12 @@ export function createClipboardCopy(deps: ClipboardCopyDeps): ClipboardCopy {
         () => settle(invocation, 'copied'),
         () => settle(invocation, 'failed'),
       );
+    },
+    cancel() {
+      if (disposed) return;
+      token += 1;
+      clearPending();
+      deps.onState('idle');
     },
     dispose() {
       disposed = true;

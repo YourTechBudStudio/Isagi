@@ -7,6 +7,7 @@ import type {
   WorkflowRunSummary,
 } from '@isagi/shared/contracts';
 
+import type { FocusedBrowserPane } from '../browser/focused-pane.js';
 import type { IconType } from '../icon.js';
 import type { AppRun } from '../state/registry.js';
 import type { StackItem } from '../workspace/surface-presentation.js';
@@ -24,6 +25,7 @@ import type { Project, Surface, Worktree } from '../workspace/types.js';
  */
 export type PaletteGroup =
   | 'global'
+  | 'browser'
   | 'workflows'
   | 'worktree-commands'
   | 'project-actions'
@@ -72,6 +74,8 @@ export interface PaletteContext {
    * silent "no facts yet" that an availability check could mistake for a yes.
    */
   readonly editorAvailable: boolean;
+  /** The active pane when it is a browser. Required like the facts above: no browser reads as `null`. */
+  readonly focusedBrowserPane: FocusedBrowserPane | null;
   readonly workflowDescriptors?: readonly WorkflowDescriptorResult[] | undefined;
   readonly activeSurfaceWorkflowSummary?: WorkflowRunSummary | undefined;
   /**

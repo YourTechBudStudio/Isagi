@@ -48,6 +48,14 @@ function exposeHostBridge() {
       ipcRenderer.invoke('isagi:host-chrome-visible', visible) as Promise<void>,
     quitApp: () => ipcRenderer.invoke('isagi:quit-app') as Promise<void>,
 
+    // The DevTools shortcut: main asks, and the UI either toggles docked DevTools or sends it back.
+    subscribeToggleDevTools: (listener: () => void) => {
+      const receive = () => listener();
+      ipcRenderer.on('isagi:toggle-devtools', receive);
+      return () => void ipcRenderer.off('isagi:toggle-devtools', receive);
+    },
+    toggleHostDevTools: () => ipcRenderer.invoke('isagi:toggle-host-devtools') as Promise<void>,
+
     getDesktopUpdate: () =>
       ipcRenderer.invoke('isagi:desktop-update') as Promise<DesktopUpdateSnapshot>,
     subscribeDesktopUpdate: (listener: (snapshot: DesktopUpdateSnapshot) => void) => {

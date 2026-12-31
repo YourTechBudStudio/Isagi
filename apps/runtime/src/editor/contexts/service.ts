@@ -17,9 +17,17 @@ import {
   PtyService,
   type PtyTerminateOutcome,
 } from '../../pty-processes/index.js';
-import { type ResolvedEditorInstallation } from '../provisioning/install.js';
-import { EditorProvisioning, type EditorUnavailable } from '../provisioning/service.js';
-import { EditorDiagnosticsUnavailable, EditorError, EditorLaunchFailed } from './errors.js';
+import { ToolProvisioning } from '../../tools/index.js';
+import {
+  EditorSharedState,
+  type ResolvedEditorInstallation,
+} from '../provisioning/editor-state.js';
+import {
+  EditorDiagnosticsUnavailable,
+  EditorError,
+  EditorLaunchFailed,
+  EditorUnavailable,
+} from './errors.js';
 import { launchEditorIncarnation, type EditorLaunchDependencies } from './launch.js';
 import { deriveEditorContextFacts } from './projection.js';
 import { EditorReadinessProbe, type EditorReadinessSettlement } from './readiness.js';
@@ -64,7 +72,8 @@ const make = Effect.gen(function* () {
   const repository = yield* EditorContextRepository;
   const workspace = yield* ProjectRepository;
   const pty = yield* PtyService;
-  const provisioning = yield* EditorProvisioning;
+  const provisioning = yield* ToolProvisioning;
+  const sharedState = yield* EditorSharedState;
   const entityLock = yield* EntityLock;
   const eventBus = yield* InternalEvents;
   const probe = yield* EditorReadinessProbe;
@@ -362,8 +371,20 @@ const make = Effect.gen(function* () {
     if (row) yield* publishChanged(editorContextId);
   });
 
+  const requireInstallation: Effect.Effect<ResolvedEditorInstallation, EditorUnavailable> =
+    provisioning.requireReady('codeServer').pipe(
+      Effect.map((installed) => ({ ...installed, ...sharedState.paths })),
+      Effect.mapError(
+        (error) =>
+          new EditorUnavailable({
+            reason: 'editor_unavailable',
+            diagnostic: error.diagnostic,
+          }),
+      ),
+    );
+
   const service = EditorContextService.of({
-    requireAvailable: provisioning.requireReady,
+    requireAvailable: requireInstallation,
 
     findForWorktree: repository.findByWorktree,
 
@@ -381,7 +402,7 @@ const make = Effect.gen(function* () {
     }) {
       // The availability refusal comes first: an operation on a runtime whose
       // editor is not ready should not take a lock to find that out.
-      const installation = yield* provisioning.requireReady;
+      const installation = yield* requireInstallation;
       const row = yield* requireRow(editorContextId);
       return yield* entityLock.withLock(editorLockKey(row.worktreeId), () =>
         runEnsure(editorContextId, intent, installation),
@@ -596,7 +617,7 @@ export class EditorContextService extends Context.Service<
   static readonly layer = EditorContextService.layerNoDeps.pipe(
     Layer.provide([
       EditorContextRepository.layer,
-      EditorProvisioning.layer,
+      EditorSharedState.layer,
       EntityLock.layer,
       InternalEvents.layer,
       ProjectRepository.layer,

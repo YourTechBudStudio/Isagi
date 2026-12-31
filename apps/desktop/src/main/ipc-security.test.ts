@@ -123,6 +123,7 @@ test('every renderer-invokable channel authorizes its sender first', async () =>
     'isagi:host-chrome-visible',
     'isagi:open-logs',
     'isagi:quit-app',
+    'isagi:toggle-host-devtools',
   ]);
 
   for (const [body, channel] of handlers)
@@ -144,6 +145,7 @@ test('the renderer is never handed a general invoke, a channel name, or a destin
     'confirmUpdateRestart',
     'cancelUpdateRestart',
     'openUpdateDownloadPage',
+    'toggleHostDevTools',
   ])
     assert.match(exposed, new RegExp(`${method}: \\(\\) =>`, 'u'), method);
 

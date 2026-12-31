@@ -191,16 +191,20 @@ export const surfaceActionsCopy = {
 const startTerminalLabel = 'Start terminal';
 const startAgentSessionLabel = 'Start agent session';
 const openEditorLabel = 'Open editor';
+const startBrowserLabel = 'New browser';
 
 export const worktreeActionsCopy = {
   startTerminal: startTerminalLabel,
   startAgentSession: startAgentSessionLabel,
   openEditor: openEditorLabel,
+  startBrowser: startBrowserLabel,
   /** The palette row's second line: what "editor" actually means here. */
   openEditorHint: 'open in code-server',
+  startBrowserHint: 'open worktree browser',
   menu: {
     startTerminal: startTerminalLabel,
     startAgent: `${startAgentSessionLabel}…`,
+    startBrowser: startBrowserLabel,
     delete: 'Delete worktree…',
   },
   deleteWorktree: {

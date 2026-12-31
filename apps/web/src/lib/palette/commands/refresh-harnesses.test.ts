@@ -217,6 +217,7 @@ function session(t: TestContext, api: Partial<RuntimeApiShape>) {
     ...paletteTestSession(registry),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
   };
   return { context, registry };
 }
@@ -287,6 +288,9 @@ function snapshot(
       lastAppliedFingerprint: null,
       lastResult,
     },
-    editorProvisioning: { status: 'ready', version: '4.135.0' },
+    tools: {
+      codeServer: { status: 'ready', version: '4.135.0' },
+      chromium: { status: 'ready', version: '159.0.8154.112' },
+    },
   };
 }

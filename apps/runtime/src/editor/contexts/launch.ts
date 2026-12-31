@@ -8,7 +8,7 @@ import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import type { DatabaseError } from '../../platform/persistence/index.js';
 import type { ProjectRepository } from '../../projects/index.js';
 import type { PtyService } from '../../pty-processes/index.js';
-import type { ResolvedEditorInstallation } from '../provisioning/install.js';
+import type { ResolvedEditorInstallation } from '../provisioning/editor-state.js';
 import { EditorError, EditorLaunchFailed } from './errors.js';
 import {
   editorIncarnationSockets,

@@ -603,7 +603,8 @@ describe('Antigravity LiveSdkSessionSource', () => {
             // Finish session/resume -> relaunch completes and drains the queued prompt in order!
             (releaseResume as (() => void) | null)?.();
             yield* Fiber.join(relaunchFiber);
-            yield* Effect.sleep('40 millis');
+            // Short steps, not one long sleep: the turn must end first, or leaving Bypass is deferred instead of tried.
+            yield* Effect.sleep('10 millis').pipe(Effect.repeat({ times: 9 }));
             assert.deepEqual(promptOrder, ['resumed', 'prompt']);
 
             // Leaving Bypass fails AND restore fails -> session must fault with AntigravityExited

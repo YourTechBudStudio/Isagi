@@ -76,7 +76,7 @@ export type InternalEvent =
       readonly reason: 'session_died' | 'harness_error' | 'new_start_supersedes';
     }
   | {
-      /** publishers: workspace (incl. `publishRestoredActivation`); subscribers: commands. */
+      /** publishers: workspace (incl. `publishRestoredActivation`); subscribers: commands, browser. */
       readonly type: 'worktree_activation_change';
       readonly previousWorktreeId: number | null;
       readonly nextWorktreeId: number | null;
@@ -101,6 +101,11 @@ export type InternalEvent =
        */
       readonly type: 'editor_context_changed';
       readonly editorContextId: number;
+    }
+  | {
+      /** publishers: browser, environment; subscribers: environment (projection). */
+      readonly type: 'browser_session_changed';
+      readonly browserSessionId: number;
     }
   | {
       /** publishers: environment; subscribers: environment (projection). */

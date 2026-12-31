@@ -3,6 +3,7 @@ import type { AtomRegistry } from 'effect/reactivity';
 import { useCallback, useMemo } from 'react';
 
 import { toastCopy } from '../../copy/index.js';
+import { focusedBrowserPaneAtom } from '../browser/focused-pane.js';
 import { useEditorAvailable, useLaunchableHarnesses } from '../control-plane/queries.js';
 import { keys } from '../state/keys.js';
 import { useAppRun, useRegistry } from '../state/registry.js';
@@ -113,6 +114,7 @@ const emptyPaletteContext = (ctx: PaletteContext): PaletteContext => ({
   activePaneId: null,
   launchableHarnesses: [],
   editorAvailable: false,
+  focusedBrowserPane: null,
 });
 
 export async function resolveCommandPreflight(
@@ -133,6 +135,7 @@ export function useCommandDispatcher() {
   const activePaneBySurfaceId = useAtomValue(activePaneBySurfaceAtom);
   const launchableHarnesses = useLaunchableHarnesses();
   const editorAvailable = useEditorAvailable();
+  const focusedBrowserPane = useAtomValue(focusedBrowserPaneAtom);
   const ctx = useMemo(
     () =>
       buildPaletteContext(projects, activeWorktreeId, {
@@ -140,6 +143,7 @@ export function useCommandDispatcher() {
         app,
         launchableHarnesses,
         editorAvailable,
+        focusedBrowserPane,
         activeSurfaceByWorktreeId,
         activePaneBySurfaceId,
       }),
@@ -150,6 +154,7 @@ export function useCommandDispatcher() {
       activeWorktreeId,
       launchableHarnesses,
       editorAvailable,
+      focusedBrowserPane,
       activeSurfaceByWorktreeId,
       activePaneBySurfaceId,
     ],

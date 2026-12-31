@@ -17,11 +17,16 @@ import { openGuiArtifact, probeGuiArtifacts, readGuiArtifact } from '../../lib/c
 import { useRegistry } from '../../lib/state/registry.js';
 import { runApp } from '../../lib/state/runtime.js';
 
+export type OpenArtifact = (artifact: ArtifactDescriptorWire, fragment?: string | null) => void;
+
 export interface GuiArtifacts {
   /** Verified artifacts per settled main-thread reply, by transcript item key. */
   readonly byReply: ReadonlyMap<string, ReplyArtifacts>;
-  /** Opens an artifact in the sidebar and records it in the native session's Overview list. */
-  readonly open: (artifact: ArtifactDescriptorWire) => void;
+  /**
+   * Opens an artifact and records it in the native session's Overview list. A link says which `fragment` it names
+   * (`null` for none); a chip or Overview row leaves it out.
+   */
+  readonly open: OpenArtifact;
   /** Reads an artifact's current content through the runtime. */
   readonly read: (artifact: ArtifactDescriptorWire) => Promise<ReadGuiArtifactOutput>;
 }
@@ -58,7 +63,7 @@ export function useGuiArtifacts({
   readonly agentSessionId: number;
   /** Main-thread items only (`transcriptItems`), so sub-agent replies never count. */
   readonly transcript: readonly TranscriptItem[];
-  readonly onOpen: (artifact: ArtifactDescriptorWire) => void;
+  readonly onOpen: OpenArtifact;
 }): GuiArtifacts {
   const registry = useRegistry();
   const [probe, setProbe] = useState<{
@@ -164,9 +169,9 @@ export function useGuiArtifacts({
     return out;
   }, [settled, cache]);
 
-  const open = useCallback(
-    (artifact: ArtifactDescriptorWire) => {
-      onOpen(artifact);
+  const open = useCallback<OpenArtifact>(
+    (artifact, fragment) => {
+      onOpen(artifact, fragment);
       // The Overview list arrives as `OpenedArtifactsChanged`; the response body is not used, so a
       // late answer never overwrites a newer list. A refused write leaves the viewer open.
       void runApp(registry, openGuiArtifact(agentSessionId, artifact)).catch(() => undefined);

@@ -176,7 +176,10 @@ async function playRuntime(page: Page): Promise<FakeRuntime> {
         lastAppliedFingerprint: null,
         lastResult: null,
       },
-      editorProvisioning: { status: 'ready', version: '4.135.0' },
+      tools: {
+        codeServer: { status: 'ready', version: '4.135.0' },
+        chromium: { status: 'ready', version: '159.0.8154.112' },
+      },
     },
     harnesses: {
       antigravity: { availability: 'missing' },
@@ -602,7 +605,10 @@ test('Launch hands off to the provisioning gate while the editor is still downlo
     const answer = commit(runtime, SUCCEEDED);
     runtime.snapshot = {
       ...runtime.snapshot,
-      editorProvisioning: { status: 'downloading', version: '4.135.0' },
+      tools: {
+        codeServer: { status: 'downloading', version: '4.135.0' },
+        chromium: { status: 'ready', version: '159.0.8154.112' },
+      },
     };
     return answer;
   };
@@ -611,15 +617,18 @@ test('Launch hands off to the provisioning gate while the editor is still downlo
   await page.getByRole('button', { name: 'Launch Isagi →' }).click();
   await expect(page.getByText('Fetching the editor…')).toBeVisible();
   await expect(step3(page)).toHaveCount(0);
-  await expect(page.locator('.boot-stage')).toHaveAttribute('data-boot-layout', 'loading');
+  await expect(page.locator('.boot-stage')).toHaveAttribute('data-boot-layout', 'centered');
 
   runtime.snapshot = {
     ...runtime.snapshot,
-    editorProvisioning: {
-      status: 'failed',
-      version: '4.135.0',
-      reason: 'download_failed',
-      diagnostic: null,
+    tools: {
+      codeServer: {
+        status: 'failed',
+        version: '4.135.0',
+        reason: 'download_failed',
+        diagnostic: null,
+      },
+      chromium: { status: 'ready', version: '159.0.8154.112' },
     },
   };
   await expect(page.getByText("The editor download didn't finish.")).toBeVisible();

@@ -1,7 +1,7 @@
 // Launches the unpackaged desktop app for one test: a fresh data directory (and so a fresh Electron profile beside
 // it), an optional `config.yaml`, and an environment with nothing from the developer's own Isagi setup.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -27,7 +27,39 @@ const scrubbed = [
   'ISAGI_DEV_DATA_DIR',
   'ISAGI_LAUNCHER_TOKEN',
   'ELECTRON_RUN_AS_NODE',
+  'PI_CODING_AGENT_DIR',
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
+  'OPENCODE_CONFIG_DIR',
+  'OPENCODE_DB',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
 ];
+
+/** The Chromium the runtime's own live tests downloaded, when they ran on this machine. */
+const cachedChromium = resolve(
+  desktopRoot,
+  '../runtime/.cache/chromium-test-tools/tools/chrome-headless-shell',
+);
+
+/** Saves the runtime a download. Without the cache it provisions Chromium itself, which only takes longer. */
+export function seedChromium(dataDirectory: string) {
+  if (!existsSync(cachedChromium)) return;
+  cpSync(cachedChromium, join(dataDirectory, 'tools', 'chrome-headless-shell'), {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+}
+
+/** This process's environment without anything from the developer's own Isagi setup. */
+export function runtimeEnvironment(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !scrubbed.includes(key)) env[key] = value;
+  }
+  return env;
+}
 
 export interface LaunchedDesktop {
   readonly app: ElectronApplication;
@@ -39,16 +71,19 @@ export interface LaunchedDesktop {
 }
 
 export async function launchDesktop(
-  options: { readonly config?: string } = {},
+  options: { readonly config?: string; readonly chromium?: boolean } = {},
 ): Promise<LaunchedDesktop> {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'isagi-desktop-e2e-'));
+  const homeDirectory = mkdtempSync(join(tmpdir(), 'isagi-desktop-e2e-home-'));
   if (options.config !== undefined)
     writeFileSync(join(dataDirectory, 'config.yaml'), options.config);
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !scrubbed.includes(key)) env[key] = value;
-  }
-  env.ISAGI_DATA_DIR = dataDirectory;
+  if (options.chromium) seedChromium(dataDirectory);
+  const env = {
+    ...runtimeEnvironment(),
+    HOME: homeDirectory,
+    USERPROFILE: homeDirectory,
+    ISAGI_DATA_DIR: dataDirectory,
+  };
   const app = await electron.launch({
     executablePath: electronExecutable,
     args: [desktopRoot],
@@ -71,6 +106,7 @@ export async function launchDesktop(
         await app.close().catch(() => undefined);
       }
       rmSync(dataDirectory, { recursive: true, force: true });
+      rmSync(homeDirectory, { recursive: true, force: true });
     },
   };
 }
@@ -87,6 +123,25 @@ export function windowUrl(app: ElectronApplication): Promise<string> {
   return app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0]!.webContents.getURL(),
   );
+}
+
+/** Calls the runtime's API from the page, so the request carries the same credentials as the UI's own. */
+export async function callRuntime<Data>(page: Page, path: string, body?: unknown): Promise<Data> {
+  const data = await page.evaluate(
+    async ([url, json]) => {
+      const response = await fetch(
+        url,
+        json === null
+          ? {}
+          : { method: 'POST', headers: { 'content-type': 'application/json' }, body: json },
+      );
+      const text = await response.text();
+      if (!response.ok) throw new Error(`${url}: ${response.status} ${text}`);
+      return (JSON.parse(text) as { data: unknown }).data;
+    },
+    [`/api/v1${path}`, body === undefined ? null : JSON.stringify(body)] as const,
+  );
+  return data as Data;
 }
 
 /** Holds a loopback port so a runtime configured for it cannot bind. */

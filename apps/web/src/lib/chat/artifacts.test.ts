@@ -8,6 +8,7 @@ import {
   artifactReadFailure,
   extractArtifactCandidates,
   linkCandidate,
+  linkFragment,
   probeBatches,
   replyArtifacts,
   probeRequest,
@@ -245,5 +246,18 @@ describe('artifactReadFailure', () => {
       { kind: 'unreadable', reason: 'timeout' },
     );
     assert.equal(artifactReadFailure(new Error('offline')).kind, 'failed');
+  });
+});
+
+describe('linkFragment', () => {
+  test('is what follows the #, and one too long for the runtime is dropped', () => {
+    assert.equal(linkFragment({ kind: 'file', path: 'a.html#set%20up' }), 'set%20up');
+    assert.equal(
+      linkFragment({ kind: 'web', href: 'https://x.test/a#/route?b=1#c' }),
+      '/route?b=1#c',
+    );
+    assert.equal(linkFragment({ kind: 'web', href: 'https://x.test/a' }), null);
+    assert.equal(linkFragment({ kind: 'file', path: 'a.html#' }), null);
+    assert.equal(linkFragment({ kind: 'file', path: `a.html#${'x'.repeat(2_049)}` }), null);
   });
 });

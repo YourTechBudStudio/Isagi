@@ -106,5 +106,6 @@ function ctx(input: { readonly activeProject: PaletteContext['activeProject'] })
     ...paletteTestSession(),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
   };
 }

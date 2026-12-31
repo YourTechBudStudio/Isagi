@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { WorkflowQuestionSpecDto } from '@isagi/shared/contracts';
 
-import { RuntimeLocalityContext, type RuntimeLocality } from '../../../src/lib/runtime/locality.js';
 import { AppStateProvider } from '../../../src/lib/state/AppStateProvider.js';
 import { revalidate } from '../../../src/lib/state/policy.js';
 import { runApp } from '../../../src/lib/state/runtime.js';
@@ -38,8 +37,6 @@ export function CommandPaletteFixtureApp({
   readonly runtime: CommandPaletteRuntimeControls;
 }) {
   const [ready, setReady] = useState(false);
-  // Locality is a client capability, so the app owns this control.
-  const [locality, setLocality] = useState<RuntimeLocality>('local');
   // Counted through a ref so the stand-in focus closures stay stable and a
   // re-render cannot lose a count that a queued animation frame just recorded.
   const paneFocusCounts = useRef<Record<number, number>>({});
@@ -77,7 +74,6 @@ export function CommandPaletteFixtureApp({
         selectWorktree(fixtureRegistry, FIXTURE_ORIGIN.projectId, worktreeId);
       },
       paneFocusCount: (worktreeId) => paneFocusCounts.current[worktreeId] ?? 0,
-      setLocality,
       // The palette refetches when it opens, so its specs can seed a catalog and
       // then open. The status strip is always mounted and holds its read, so a
       // spec that changes the catalog behind it needs to say so — this is the
@@ -98,49 +94,47 @@ export function CommandPaletteFixtureApp({
 
   return (
     <AppStateProvider registry={fixtureRegistry}>
-      <RuntimeLocalityContext.Provider value={locality}>
-        {/* `relative` because the drawer is absolutely positioned inside the work
+      {/* `relative` because the drawer is absolutely positioned inside the work
             area in production; without a positioned ancestor it would anchor to the
             viewport and this fixture would be judging a drawer the app never renders. */}
-        <div data-fixture-shell className="relative h-screen overflow-hidden bg-canvas text-fg">
-          {FIXTURE_PANES.map((place) => (
-            <PaneStandIn key={place.paneId} place={place} counts={paneFocusCounts} />
-          ))}
-          {/* Declared in the production order — the drawer before the palette — so
+      <div data-fixture-shell className="relative h-screen overflow-hidden bg-canvas text-fg">
+        {FIXTURE_PANES.map((place) => (
+          <PaneStandIn key={place.paneId} place={place} counts={paneFocusCounts} />
+        ))}
+        {/* Declared in the production order — the drawer before the palette — so
               the effect flush order this page observes is the app's own. */}
-          {ready && (
-            <>
-              <WorkbenchDrawer />
-              <CommandPalette />
-              <ZenShortcut />
-              {/* The strip is the always-on surface, so it sits at the foot of the
+        {ready && (
+          <>
+            <WorkbenchDrawer />
+            <CommandPalette />
+            <ZenShortcut />
+            {/* The strip is the always-on surface, so it sits at the foot of the
                   work area exactly as the app places it. It shares the drawer's
                   catalog query, which is the point: a command's chip and its drawer
                   row must never disagree about the same read. */}
-              <div data-fixture-strip className="absolute inset-x-0 bottom-0 z-10">
-                <StatusStrip />
+            <div data-fixture-strip className="absolute inset-x-0 bottom-0 z-10">
+              <StatusStrip />
+            </div>
+            {workflowQuestions && (
+              <div
+                data-fixture-workflow
+                className="absolute inset-x-0 top-0 z-20 mx-auto mt-10 max-w-xl rounded-md border border-line bg-elevated"
+              >
+                <WorkflowInputFlow
+                  questions={workflowQuestions}
+                  autoFocus
+                  onSubmit={(answers) => {
+                    workflowEvents.current.submissions.push(answers);
+                  }}
+                  onBack={() => {
+                    workflowEvents.current.backCount += 1;
+                  }}
+                />
               </div>
-              {workflowQuestions && (
-                <div
-                  data-fixture-workflow
-                  className="absolute inset-x-0 top-0 z-20 mx-auto mt-10 max-w-xl rounded-md border border-line bg-elevated"
-                >
-                  <WorkflowInputFlow
-                    questions={workflowQuestions}
-                    autoFocus
-                    onSubmit={(answers) => {
-                      workflowEvents.current.submissions.push(answers);
-                    }}
-                    onBack={() => {
-                      workflowEvents.current.backCount += 1;
-                    }}
-                  />
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </RuntimeLocalityContext.Provider>
+            )}
+          </>
+        )}
+      </div>
     </AppStateProvider>
   );
 }
@@ -205,8 +199,6 @@ declare global {
       readonly setActiveWorktree: (worktreeId: number | null) => void;
       /** How many times that worktree's pane stand-in was asked to take focus. */
       readonly paneFocusCount: (worktreeId: number) => number;
-      /** Client/runtime co-location, which decides whether URLs may be offered. */
-      readonly setLocality: (locality: RuntimeLocality) => void;
       /** Force the always-mounted strip to re-read a catalog changed behind it. */
       readonly refetchCommands: (worktreeId?: number) => Promise<void>;
       /**

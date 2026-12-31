@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
+import type { ArtifactDescriptorWire } from '@isagi/shared/contracts';
+
 /**
  * Chat UI panes over a scripted hosted SDK session: what only a browser can show. The shelf's
  * keyboard state machine and its coexistence with app shortcuts, the plan reader's scroll-spy and
@@ -2564,7 +2566,7 @@ test.describe('chat artifacts', () => {
   async function setArtifact(
     page: Page,
     candidates: readonly string[],
-    artifact: typeof plan | typeof report,
+    artifact: ArtifactDescriptorWire,
     content: string | null,
   ) {
     await page.evaluate(
@@ -2649,34 +2651,436 @@ test.describe('chat artifacts', () => {
     expect(await reads(page)).toHaveLength(4);
   });
 
-  test('clicking links in an HTML preview leaves the preview in place', async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 860 });
-    await open(page);
-    const popups: string[] = [];
-    page.on('popup', (popup) => popups.push(popup.url()));
-    await setArtifact(
-      page,
-      ['out/report.html'],
-      report,
-      [
-        '<!doctype html><html><head><title>r</title></head><body>',
-        '<h1 id="top">Report</h1>',
-        '<a id="ext" href="https://example.com/">ext</a>',
-        '<a id="rel" href="page2.html">rel</a>',
-        '<a id="anchor" href="#top">anchor</a>',
-        '<a id="self" target="_self" href="page3.html">self</a>',
-        '</body></html>',
-      ].join(''),
-    );
-    await pushReply(page, 'Report at out/report.html.');
-    await page.locator('.art-chip').click();
-    const frame = sidebar(page).frameLocator('iframe.art-html-frame');
-    await expect(frame.locator('h1')).toHaveText('Report');
-    for (const id of ['ext', 'rel', 'anchor', 'self']) {
-      await frame.locator(`#${id}`).click();
-      await expect(frame.locator('h1')).toHaveText('Report');
+  test.describe('as a live page', () => {
+    const site = {
+      key: 'https://example.com/a',
+      source: 'url',
+      format: 'html',
+      name: 'example.com/a',
+      displayPath: 'example.com/a',
+      location: 'https://example.com/a',
+    } as const;
+    const REPORT_URL = 'file:///work/repo/out/report.html';
+    const pageId = (count: number) => `ephemeral:${String(count).padStart(8, '0')}`;
+
+    interface FakeStream {
+      readonly targetId: string;
+      readonly state: (patch?: Record<string, unknown>) => void;
+      readonly close: (code: number) => void;
+      readonly messages: unknown[];
     }
-    expect(popups).toEqual([]);
+
+    /** Every stream the page opened, oldest first. `answers` decides whether one reports itself ready. */
+    async function fakeStreams(page: Page, answers: () => boolean = () => true) {
+      const streams: FakeStream[] = [];
+      await page.routeWebSocket(/\/api\/v1\/browser\/targets\/([^/?]+)\/stream/, (ws) => {
+        const targetId = decodeURIComponent(/\/targets\/([^/?]+)\/stream/.exec(ws.url())![1]!);
+        const messages: unknown[] = [];
+        const state = (patch: Record<string, unknown> = {}) =>
+          ws.send(
+            JSON.stringify({
+              type: 'state',
+              url: REPORT_URL,
+              title: 'Report',
+              canGoBack: false,
+              canGoForward: false,
+              isLoading: false,
+              status: 'ready',
+              devToolsTargetId: 'A1',
+              debuggerPaused: false,
+              viewport: {
+                width: 440,
+                height: 700,
+                deviceScaleFactor: 2,
+                presetId: 'responsive',
+                orientation: 'portrait',
+                mobile: false,
+              },
+              navigationError: null,
+              ...patch,
+            }),
+          );
+        streams.push({ targetId, state, messages, close: (code) => void ws.close({ code }) });
+        ws.onMessage((message) => {
+          if (typeof message === 'string') messages.push(JSON.parse(message));
+        });
+        if (answers()) state();
+        else void ws.close({ code: 4404 });
+      });
+      return streams;
+    }
+
+    const created = (page: Page) => bodiesOf(page, 'POST', /^\/browser\/ephemeral$/);
+    const promoted = (page: Page) => bodiesOf(page, 'POST', /^\/browser\/promote$/);
+    const closed = async (page: Page) =>
+      (await requests(page))
+        .filter((request) => request.method === 'DELETE')
+        .map((request) => decodeURIComponent(request.path.replace('/browser/ephemeral/', '')));
+    const activated = (page: Page) => bodiesOf(page, 'PUT', /\/environment-focus$/);
+    const address = (page: Page) => sidebar(page).locator('[data-artifact-address]');
+    const tool = (page: Page, name: string) => sidebar(page).getByRole('button', { name });
+    const chip = (page: Page, name: string) => page.locator('.art-chip', { hasText: name });
+    const link = (page: Page, name: string) => page.locator('.reply-wrap').getByText(name);
+    const menuItem = (page: Page, name: string) => page.getByRole('menuitem', { name });
+
+    /** Opens the chat with the report verified, and shows it in the sidebar. */
+    async function openReport(page: Page, reply = 'Report at out/report.html.', query = '') {
+      await page.setViewportSize({ width: 1600, height: 860 });
+      await open(page, query);
+      await setArtifact(page, ['out/report.html'], report, '<h1>Report</h1>');
+      await pushReply(page, reply);
+      await expect(chip(page, 'report.html')).toBeVisible();
+    }
+    async function showReport(page: Page) {
+      await openReport(page);
+      await chip(page, 'report.html').click();
+      await expect(sidebar(page).locator('[data-browser-connection="connected"]')).toBeVisible();
+    }
+
+    test('one row of controls follows the page: Back only with history, and its address', async ({
+      page,
+    }) => {
+      const streams = await fakeStreams(page);
+      await showReport(page);
+      expect(await created(page)).toEqual([{ worktreeId: 12, artifact: report }]);
+      await expect(address(page)).toHaveText('/work/repo/out/report.html');
+      await expect(tool(page, 'Back')).toHaveCount(0);
+      for (const absent of ['Forward', 'Device size', 'DevTools', 'Open in browser']) {
+        await expect(tool(page, absent)).toHaveCount(0);
+      }
+      await expect(sidebar(page).locator('iframe')).toHaveCount(0);
+
+      streams[0]!.state({
+        url: 'http://localhost:5173/next',
+        canGoBack: true,
+        isLoading: true,
+      });
+      await expect(address(page)).toHaveText('localhost:5173/next');
+      await expect(address(page)).toHaveAttribute('title', 'http://localhost:5173/next');
+      await expect(sidebar(page).locator('[data-artifact-loading]')).toBeAttached();
+      await tool(page, 'Back').click();
+      await expect
+        .poll(() => bodiesOf(page, 'POST', /\/browser\/targets\/.+\/back$/))
+        .toHaveLength(1);
+      await tool(page, 'Reload').click();
+      await expect
+        .poll(() => bodiesOf(page, 'POST', /\/browser\/targets\/.+\/reload$/))
+        .toEqual([{ hard: false }]);
+
+      // A path too long for the row loses its start, never the file name.
+      const long = `/work/${'deeply/nested/'.repeat(12)}final-report.html`;
+      streams[0]!.state({ url: `file://${long}` });
+      await expect(address(page)).toHaveAttribute('title', long);
+      const row = (await address(page).boundingBox())!;
+      const text = (await address(page).locator('bdi').boundingBox())!;
+      expect(text.x + text.width).toBeLessThanOrEqual(row.x + row.width + 1);
+      expect(text.width).toBeGreaterThan(row.width);
+    });
+
+    test('Copy takes the address shown, and says when it could not', async ({ page }) => {
+      await fakeStreams(page);
+      await page.addInitScript(() => {
+        const state = { text: '', fail: false };
+        (window as unknown as { clip: typeof state }).clip = state;
+        Object.defineProperty(navigator, 'clipboard', {
+          value: {
+            writeText: (value: string) => {
+              if (state.fail) return Promise.reject(new Error('denied'));
+              state.text = value;
+              return Promise.resolve();
+            },
+          },
+        });
+      });
+      await showReport(page);
+      await tool(page, 'Copy path').click();
+      await expect(tool(page, 'Copied')).toBeVisible();
+      expect(
+        await page.evaluate(() => (window as unknown as { clip: { text: string } }).clip.text),
+      ).toBe('/work/repo/out/report.html');
+      await page.evaluate(() => {
+        (window as unknown as { clip: { fail: boolean } }).clip.fail = true;
+      });
+      await tool(page, 'Copied').click();
+      await expect(tool(page, 'Copy failed')).toBeVisible();
+    });
+
+    test('Raw shows the file over the same page, and Reload refreshes both', async ({ page }) => {
+      const streams = await fakeStreams(page);
+      await showReport(page);
+      const canvas = await sidebar(page).locator('canvas').elementHandle();
+      await tool(page, 'Raw').click();
+      await expect(sidebar(page).locator('[data-artifact-raw]')).toContainText('<h1>Report</h1>');
+      await expect(sidebar(page).locator('canvas')).toBeHidden();
+      await expect.poll(() => streams[0]!.messages).toContainEqual({ type: 'pause' });
+
+      await setArtifact(page, ['out/report.html'], report, '<h1>Edited</h1>');
+      await tool(page, 'Reload').click();
+      await expect(sidebar(page).locator('[data-artifact-raw]')).toContainText('<h1>Edited</h1>');
+      await expect
+        .poll(() => bodiesOf(page, 'POST', /\/browser\/targets\/.+\/reload$/))
+        .toHaveLength(1);
+
+      await tool(page, 'Raw').click();
+      await expect(sidebar(page).locator('canvas')).toBeVisible();
+      // The same element and the same stream: nothing was mounted again.
+      expect(await canvas!.evaluate((node) => node.isConnected)).toBe(true);
+      expect(streams).toHaveLength(1);
+      expect(await created(page)).toHaveLength(1);
+    });
+
+    test('a file that is gone says so, whether it went before opening or since', async ({
+      page,
+    }) => {
+      const streams = await fakeStreams(page);
+      await openReport(page);
+      await page.evaluate(() => window.guiChat!.failPages('file_not_found'));
+      await chip(page, 'report.html').click();
+      await expect(sidebar(page).getByRole('alert')).toContainText('File no longer exists');
+      await expect(address(page)).toHaveText('/work/repo/out/report.html');
+
+      await page.evaluate(() => window.guiChat!.failPages(null));
+      await tool(page, 'Check again').click();
+      await expect.poll(() => streams.length).toBe(1);
+      await expect(sidebar(page).getByRole('alert')).toHaveCount(0);
+
+      const missing = (url: string) =>
+        streams[0]!.state({ navigationError: { url, errorText: 'net::ERR_FILE_NOT_FOUND' } });
+      missing(REPORT_URL);
+      await expect(sidebar(page).locator('[data-artifact-failure="not_found"]')).toBeVisible();
+      // A missing file the page itself went to is named instead.
+      missing('file:///work/repo/out/other.html');
+      await expect(sidebar(page).locator('[data-artifact-failure]')).toHaveCount(0);
+      await expect(sidebar(page)).toContainText('/work/repo/out/other.html');
+    });
+
+    test('a host that cannot run Chromium is told what to install, and Retry opens the page', async ({
+      page,
+    }) => {
+      const streams = await fakeStreams(page);
+      await openReport(page);
+      await page.evaluate(() => window.guiChat!.failPages('missing_libraries'));
+      await chip(page, 'report.html').click();
+      const alert = sidebar(page).getByRole('alert');
+      await expect(alert).toContainText('Chromium needs system libraries on this host.');
+      await expect(alert).toContainText('Install the missing shared libraries');
+      await expect(alert.getByRole('listitem')).toHaveText(['libnss3.so', 'libgbm.so.1']);
+      await expect(alert).toContainText('error while loading shared libraries: libnss3.so');
+
+      await page.evaluate(() => window.guiChat!.failPages(null));
+      await alert.getByRole('button', { name: 'Retry' }).click();
+      await expect.poll(() => streams.length).toBe(1);
+      await expect(alert).toHaveCount(0);
+    });
+
+    test('closing, switching and a late answer leave no page behind', async ({ page }) => {
+      await fakeStreams(page);
+      await openReport(page, 'See out/report.html and https://example.com/a for more.');
+      await setArtifact(page, ['https://example.com/a'], site, '');
+      await pushReply(page, 'Again: https://example.com/a.');
+      await chip(page, 'report.html').first().click();
+      await expect.poll(() => created(page)).toHaveLength(1);
+      await expect(sidebar(page).locator('[data-browser-connection="connected"]')).toBeVisible();
+      await chip(page, 'example.com/a').last().click();
+      await expect.poll(() => closed(page)).toEqual([pageId(1)]);
+      await expect(sidebar(page).locator('[data-browser-connection="connected"]')).toBeVisible();
+      await tool(page, 'Close').click();
+      await expect.poll(() => closed(page)).toEqual([pageId(1), pageId(2)]);
+
+      await page.evaluate(() => window.guiChat!.holdPages());
+      await chip(page, 'report.html').first().click();
+      await expect.poll(() => created(page)).toHaveLength(3);
+      await tool(page, 'Close').click();
+      await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+      await page.evaluate(() => window.guiChat!.releasePages());
+      await expect.poll(() => closed(page)).toEqual([pageId(1), pageId(2), pageId(3)]);
+    });
+
+    test('a page the runtime lost comes back once, then says so', async ({ page }) => {
+      let answers = true;
+      const streams = await fakeStreams(page, () => answers);
+      await showReport(page);
+      streams[0]!.close(4404);
+      await expect.poll(() => streams.length).toBe(2);
+      await expect(sidebar(page).locator('[data-browser-connection="connected"]')).toBeVisible();
+      await expect(sidebar(page).getByRole('alert')).toHaveCount(0);
+
+      // It connected in between, so this is a new loss; the page that replaces it never connects.
+      answers = false;
+      streams[1]!.close(4404);
+      await expect(sidebar(page).getByRole('alert')).toContainText('This browser page was closed.');
+      expect(streams).toHaveLength(3);
+      answers = true;
+      await tool(page, 'Retry').click();
+      await expect(sidebar(page).locator('[data-browser-connection="connected"]')).toBeVisible();
+    });
+
+    test('a crashed page is opened again as a new one', async ({ page }) => {
+      const streams = await fakeStreams(page);
+      await showReport(page);
+      streams[0]!.state({ status: 'crashed' });
+      await tool(page, 'Restart').click();
+      await expect.poll(() => streams.length).toBe(2);
+      expect(streams[1]!.targetId).toBe(pageId(2));
+      await expect(sidebar(page).getByRole('alert')).toHaveCount(0);
+    });
+
+    test('promoting hands the page over; the chip then goes there until it is deleted', async ({
+      page,
+    }) => {
+      const streams = await fakeStreams(page);
+      await showReport(page);
+      await page.evaluate(() => window.guiChat!.holdPromotions());
+      await tool(page, 'Open in new surface').click();
+      await expect(tool(page, 'Open in new surface')).toBeDisabled();
+      // The runtime moving the page out from under the sidebar is not a lost page.
+      streams[0]!.close(4404);
+      await page.waitForTimeout(200);
+      expect(await created(page)).toHaveLength(1);
+      await page.evaluate(() => window.guiChat!.releasePromotions());
+
+      await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+      expect(await promoted(page)).toEqual([
+        { worktreeId: 12, ephemeralTargetId: pageId(1), artifact: report },
+      ]);
+      await expect
+        .poll(async () => (await activated(page)).at(-1))
+        .toEqual({ activeSurfaceId: 951, activePaneId: 951 });
+      expect(await closed(page)).toEqual([]);
+
+      const before = (await activated(page)).length;
+      await chip(page, 'report.html').click();
+      await expect.poll(async () => (await activated(page)).length).toBeGreaterThan(before);
+      expect(await created(page)).toHaveLength(1);
+      await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+
+      // Another client deleted the surface; the next workspace read is what tells this one.
+      await page.evaluate(() => window.guiChat!.deletePromoted());
+      await pushReply(page, 'See [other](https://example.com/b).');
+      await link(page, 'other').click({ button: 'right' });
+      await menuItem(page, 'Open in new surface').click();
+      await expect
+        .poll(async () => (await activated(page)).at(-1))
+        .toEqual({ activeSurfaceId: 952, activePaneId: 952 });
+      await chip(page, 'report.html').click();
+      await expect.poll(async () => (await created(page)).length).toBe(2);
+      await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'open');
+    });
+
+    test('a freshly loaded client finds the surface of an artifact promoted before', async ({
+      page,
+    }) => {
+      const promotedBefore = `?promoted=${encodeURIComponent(report.key)}`;
+      await openReport(page, undefined, promotedBefore);
+      expect(await activated(page)).toEqual([]);
+
+      await chip(page, 'report.html').click();
+      await expect
+        .poll(async () => (await activated(page)).at(-1))
+        .toEqual({ activeSurfaceId: 951, activePaneId: 951 });
+      expect(await created(page)).toEqual([]);
+      expect(await promoted(page)).toEqual([]);
+      await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+    });
+
+    test('a refused promotion keeps the page, or brings back one lost meanwhile', async ({
+      page,
+    }) => {
+      const streams = await fakeStreams(page);
+      await showReport(page);
+      await page.evaluate(() => window.guiChat!.failPromotions(true));
+      await tool(page, 'Open in new surface').click();
+      await expect(sidebar(page).getByRole('alert')).toContainText("couldn't find that file");
+      expect(await created(page)).toHaveLength(1);
+      await expect(tool(page, 'Open in new surface')).toBeEnabled();
+
+      await page.evaluate(() => window.guiChat!.holdPromotions());
+      await tool(page, 'Open in new surface').click();
+      streams[0]!.close(4404);
+      await page.waitForTimeout(100);
+      await page.evaluate(() => window.guiChat!.releasePromotions());
+      await expect.poll(() => streams.length).toBe(2);
+    });
+
+    test('a link opens the place it names; a chip leaves the open page alone', async ({ page }) => {
+      await fakeStreams(page);
+      await openReport(
+        page,
+        '[results](out/report.html#results), [setup](out/report.html#setup) and out/report.html.',
+      );
+      await link(page, 'results').click();
+      await expect
+        .poll(() => created(page))
+        .toEqual([{ worktreeId: 12, artifact: report, fragment: 'results' }]);
+      await chip(page, 'report.html').click();
+      await page.waitForTimeout(200);
+      expect(await created(page)).toHaveLength(1);
+      await link(page, 'setup').click();
+      await expect.poll(async () => (await created(page)).length).toBe(2);
+      expect((await created(page))[1]).toMatchObject({ fragment: 'setup' });
+      await expect.poll(() => closed(page)).toEqual([pageId(1)]);
+    });
+
+    test('right-clicking the page never opens the pane menu, and Escape belongs to it', async ({
+      page,
+    }) => {
+      const streams = await fakeStreams(page);
+      await showReport(page);
+      const canvas = sidebar(page).locator('canvas');
+      await canvas.click({ button: 'right' });
+      await expect(page.getByRole('menu')).toHaveCount(0);
+
+      await canvas.click();
+      await page.keyboard.press('Escape');
+      await expect
+        .poll(() => streams[0]!.messages)
+        .toContainEqual(expect.objectContaining({ type: 'key', key: 'Escape' }));
+      await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'open');
+      await page.keyboard.press('Shift+Escape');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.pane-split')).toHaveAttribute('data-side', 'closed');
+    });
+
+    test('the link menu opens a surface: artifacts by their place, other web links as they are', async ({
+      page,
+    }) => {
+      await openReport(
+        page,
+        '[results](out/report.html#results), [other](https://example.com/b#x), [code](src/a.ts) and out/report.html.',
+      );
+      const openFrom = async (name: string) => {
+        await link(page, name).click({ button: 'right' });
+        await menuItem(page, 'Open in new surface').click();
+      };
+      await openFrom('results');
+      await expect
+        .poll(() => promoted(page))
+        .toEqual([
+          { worktreeId: 12, ephemeralTargetId: null, artifact: report, fragment: 'results' },
+        ]);
+      await openFrom('other');
+      await expect
+        .poll(() => bodiesOf(page, 'POST', /^\/browser\/open$/))
+        .toEqual([
+          {
+            worktreeId: 12,
+            placement: { kind: 'new_surface' },
+            initialUrl: 'https://example.com/b#x',
+          },
+        ]);
+      // Asking again makes another surface, even though the report already has one.
+      await openFrom('results');
+      await expect.poll(async () => (await promoted(page)).length).toBe(2);
+
+      await link(page, 'code').click({ button: 'right' });
+      await expect(menuItem(page, 'Copy path')).toBeVisible();
+      await expect(menuItem(page, 'Open in new surface')).toHaveCount(0);
+      await page.keyboard.press('Escape');
+
+      await page.evaluate(() => window.guiChat!.failPromotions(true));
+      await openFrom('results');
+      await expect(page.getByText('Could not open that link.')).toBeVisible();
+    });
   });
 });
 

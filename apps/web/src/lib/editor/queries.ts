@@ -3,17 +3,11 @@ import { Atom } from 'effect/reactivity';
 
 import type { EnsureEditorRuntimeInput } from '@isagi/shared/contracts';
 
-import { controlPlaneQuery } from '../control-plane/queries.js';
 import { query, revalidate } from '../state/policy.js';
 import { appRuntime } from '../state/runtime.js';
 import { commitLaunchSessionSuccess } from '../workspace/commits.js';
 import { surfaceDetailAtom } from '../workspace/queries.js';
-import {
-  editorDiagnostics,
-  ensureEditorRuntime,
-  openEditor,
-  retryEditorProvisioning,
-} from '../workspace/runtime-data.js';
+import { editorDiagnostics, ensureEditorRuntime, openEditor } from '../workspace/runtime-data.js';
 
 /**
  * The palette's entry point, shaped like `startTerminalSessionFromPalette`: call
@@ -77,22 +71,3 @@ export const editorDiagnosticsAtom = Atom.family(
       staleTime: Duration.infinity,
     }),
 );
-
-/**
- * Settles on **both** outcomes, unlike the refresh and policy-save paths
- * beside it. One fn atom per mounted gate (build it with `useMemo`).
- *
- * A retry can legitimately be refused with `editor_provisioning_busy` when
- * another client already restarted the work — and at that moment the
- * authoritative state is transient, not the failure this client still has
- * cached. Nothing else would correct it: a cached `failed` gate does not poll,
- * and the runtime event subscription only mounts inside `WorkspacePage`, which
- * this gate is holding closed. Refreshing on success alone would strand the
- * client on a stale failure indefinitely.
- */
-export const makeRetryEditorProvisioningAtom = () =>
-  appRuntime.fn(() =>
-    Effect.uninterruptible(retryEditorProvisioning()).pipe(
-      Effect.ensuring(revalidate(controlPlaneQuery)),
-    ),
-  );

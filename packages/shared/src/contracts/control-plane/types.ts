@@ -1,11 +1,11 @@
 import { Schema } from 'effect';
 
-import { editorProvisioningStateSchema } from '../editor/types.js';
 import {
   agentHarnessSchema,
   harnessInterfaceSchema,
   harnessLaunchBlockReasonSchema,
 } from '../surfaces/types.js';
+import { toolsStateSchema } from '../tools/types.js';
 
 export const harnessPolicyEntrySchema = Schema.Struct({
   enabled: Schema.Boolean,
@@ -98,7 +98,7 @@ export const controlPlaneSnapshotSchema = Schema.Struct({
   ]),
   harnesses: Schema.Array(harnessControlPlaneEntrySchema),
   reconciliation: reconciliationStatusSchema,
-  editorProvisioning: editorProvisioningStateSchema,
+  tools: toolsStateSchema,
 });
 export const refreshInventoryOutputSchema = Schema.Struct({
   generation: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),

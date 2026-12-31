@@ -9,18 +9,13 @@ import { RuntimeApiError } from '@isagi/shared/runtime-client';
 import { foldObservation, initialChatState, type ChatSession } from '../../lib/chat/reducer.js';
 import { snapshot, text } from '../../lib/chat/test-support.js';
 import type { TranscriptItem } from '../../lib/chat/transcript.js';
-import {
-  loadArtifact,
-  staticPreviewDocument,
-  visibleArtifactChips,
-  type ArtifactLoad,
-} from './artifact-model.js';
+import { loadArtifact, visibleArtifactChips, type ArtifactLoad } from './artifact-model.js';
 import { ArtifactChips } from './artifact-presentation.js';
 import { ArtifactPanelView } from './ArtifactPanel.js';
 import { OverviewPopover } from './OverviewPopover.js';
 import { SidebarTranscript } from './sidebar-parts.js';
 import { TranscriptRow, type TranscriptArtifacts } from './TranscriptStream.js';
-import { resolveSidebarTarget } from './useGuiActivity.js';
+import { resolveSidebarTarget, selectionForArtifact } from './useGuiActivity.js';
 
 const artifact = (name: string, overrides: Partial<ArtifactDescriptorWire> = {}) =>
   ({
@@ -176,8 +171,23 @@ describe('Overview → Artifacts', () => {
   });
 
   test('an open artifact stays in the sidebar when spawns reset', () => {
-    const target = resolveSidebarTarget([], { kind: 'artifact', artifact: plan });
-    assert.deepEqual(target, { kind: 'artifact', artifact: plan });
+    const selection = { kind: 'artifact', artifact: plan, fragment: null } as const;
+    assert.deepEqual(resolveSidebarTarget([], selection), selection);
+  });
+
+  test('a link to another place opens it; a chip leaves the open page where it is', () => {
+    const open = selectionForArtifact(null, page, 'results');
+    assert.deepEqual(open, { kind: 'artifact', artifact: page, fragment: 'results' });
+    // The same place, or a chip, keeps the same selection and so the same page.
+    assert.equal(selectionForArtifact(open, page, 'results'), open);
+    assert.equal(selectionForArtifact(open, page, undefined), open);
+    assert.deepEqual(selectionForArtifact(open, page, 'setup'), { ...open, fragment: 'setup' });
+    assert.deepEqual(selectionForArtifact(open, page, null), { ...open, fragment: null });
+    assert.deepEqual(selectionForArtifact(open, site, undefined), {
+      kind: 'artifact',
+      artifact: site,
+      fragment: null,
+    });
   });
 });
 
@@ -204,7 +214,6 @@ describe('ArtifactPanel', () => {
       status: 'loaded',
       content: '# Title\n\nbody',
       format: 'markdown',
-      revision: 1,
     };
     const rendered = renderPanel(loaded);
     assert.match(rendered, /<h1>Title<\/h1>/);
@@ -214,24 +223,10 @@ describe('ArtifactPanel', () => {
     );
     assert.match(rendered, /\/w\/docs\/plan\.md/);
     assert.match(rendered, />Copy</);
-    assert.doesNotMatch(rendered, /Open in browser/);
     const raw = renderPanel(loaded, 'raw');
     assert.match(raw, /data-artifact-raw="true"/);
     assert.match(raw, /class="art-raw-ln" aria-hidden="true">3</);
     assert.doesNotMatch(raw, /<h1>/);
-  });
-
-  test('HTML renders static in an empty sandbox with a note; a URL offers its browser', () => {
-    const html = renderPanel(
-      { status: 'loaded', content: '<p>hi</p><script>x()</script>', format: 'html', revision: 1 },
-      'rendered',
-      site,
-    );
-    assert.match(html, /<iframe[^>]*sandbox=""/);
-    assert.doesNotMatch(html, /allow-same-origin|allow-scripts/);
-    assert.match(html, /scripts, external resources and links don(&#x27;|')t work/);
-    assert.match(html, /Open in browser/);
-    assert.match(html, /Copy URL/);
   });
 
   test('a missing file says so and offers to check again', () => {
@@ -264,17 +259,15 @@ describe('ArtifactPanel', () => {
         format: 'markdown' as const,
         byteSize: 5,
       });
-    assert.deepEqual(await loadArtifact(read, plan, 1), {
+    assert.deepEqual(await loadArtifact(read, plan), {
       status: 'loaded',
       content: 'first',
       format: 'markdown',
-      revision: 1,
     });
-    assert.deepEqual(await loadArtifact(read, plan, 2), {
+    assert.deepEqual(await loadArtifact(read, plan), {
       status: 'loaded',
       content: 'second',
       format: 'markdown',
-      revision: 2,
     });
     const missing = () =>
       Promise.reject(
@@ -283,44 +276,9 @@ describe('ArtifactPanel', () => {
           apiError: { code: 'artifact_not_found', message: 'gone' } as never,
         }),
       );
-    assert.deepEqual(await loadArtifact(missing, plan, 3), {
+    assert.deepEqual(await loadArtifact(missing, plan), {
       status: 'failed',
       failure: { kind: 'not_found' },
     });
-  });
-});
-
-describe('staticPreviewDocument', () => {
-  test('sends every link to a new context the sandbox refuses, ahead of any declared base', () => {
-    const preview = staticPreviewDocument(
-      '<!doctype html><html><head><base target="frame"><title>t</title></head><body><a href="#t">t</a></body></html>',
-    );
-    assert.match(
-      preview,
-      /^<!doctype html><html><head><base target="_blank"><base target="frame">/,
-    );
-  });
-
-  test('without a head, the base still leads the document, after any doctype', () => {
-    assert.equal(staticPreviewDocument('<p>x</p>'), '<base target="_blank"><p>x</p>');
-    assert.equal(
-      staticPreviewDocument('<!DOCTYPE html>\n<p>x</p>'),
-      '<!DOCTYPE html><base target="_blank">\n<p>x</p>',
-    );
-    assert.match(
-      staticPreviewDocument('<html lang="en"><body></body></html>'),
-      /^<html lang="en"><base/,
-    );
-    // `<header>` is not a head.
-    assert.match(staticPreviewDocument('<header>h</header>'), /^<base target="_blank"><header>/);
-  });
-
-  test('rewrites explicit _self targets and drops meta refresh', () => {
-    const preview = staticPreviewDocument(
-      `<head><meta http-equiv="refresh" content="0;url=x"></head><a target="_self" href="a">a</a><a target='_SELF' href="b">b</a><a target=_self href="c">c</a>`,
-    );
-    assert.doesNotMatch(preview, /refresh/);
-    assert.doesNotMatch(preview, /_self/i);
-    assert.equal(preview.match(/target=(["']?)_blank\1/g)?.length, 4);
   });
 });

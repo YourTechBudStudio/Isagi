@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 1,
+  "version": "159.0.8154.112",
+  "artifacts": {
+    "darwin-arm64": {
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+      "sha256": "8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d8fddc9714a54",
+      "stripComponents": 1,
+      "executablePath": "chrome-headless-shell"
+    },
+    "darwin-x64": {
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-x64/chrome-headless-shell-mac-x64.zip",
+      "sha256": "07deeee4d25bd2e561f7c5c215dd777e0d691f2088956f73d473323a8d3075a8",
+      "stripComponents": 1,
+      "executablePath": "chrome-headless-shell"
+    },
+    "linux-x64": {
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip",
+      "sha256": "698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802",
+      "stripComponents": 1,
+      "executablePath": "chrome-headless-shell"
+    }
+  }
+}

@@ -11,6 +11,7 @@ import { activateSurface, restoreActivePaneFocus } from '../workspace/activation
 import { compactHomePath } from '../workspace/selectors.js';
 import { readStackRecency, surfaceStack } from '../workspace/stack-mru.js';
 import { selectWorktree } from '../workspace/store.js';
+import { browserActionCommands, focusedBrowserCommands } from './commands/browser-actions.js';
 import { editorActionCommands } from './commands/editor-actions.js';
 import { projectActionCommands } from './commands/project-actions.js';
 import { sessionActionCommands } from './commands/session-actions.js';
@@ -56,6 +57,19 @@ export function assembleEntries(ctx: PaletteContext): PaletteEntry[] {
       label: command.label,
       icon: command.icon,
       group: 'global',
+      command,
+      run: () => command.run({}, ctx),
+    });
+  }
+
+  // Directly after `Global`: they act on the pane the user came from.
+  for (const command of focusedBrowserCommands) {
+    if (!(command.available?.(ctx) ?? true)) continue;
+    entries.push({
+      id: command.id,
+      label: command.label,
+      icon: command.icon,
+      group: command.group,
       command,
       run: () => command.run({}, ctx),
     });
@@ -163,6 +177,9 @@ export function assembleEntries(ctx: PaletteContext): PaletteEntry[] {
     const activeEditorCommands = editorActionCommands.filter(
       (command) => command.available?.(ctx) ?? true,
     );
+    const activeBrowserCommands = browserActionCommands.filter(
+      (command) => command.available?.(ctx) ?? true,
+    );
 
     for (const command of activeWorktreeCommands) {
       const values = {
@@ -238,6 +255,23 @@ export function assembleEntries(ctx: PaletteContext): PaletteEntry[] {
         values,
         run: () => command.run(values, ctx),
         sub: worktreeActionsCopy.openEditorHint,
+      });
+    }
+
+    for (const command of activeBrowserCommands) {
+      const values = {
+        projectId: String(worktree.projectId),
+        worktreeId: String(worktree.id),
+      };
+      entries.push({
+        id: command.id,
+        label: command.label,
+        icon: command.icon,
+        group: command.group,
+        command,
+        values,
+        run: () => command.run(values, ctx),
+        sub: worktreeActionsCopy.startBrowserHint,
       });
     }
 

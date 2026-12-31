@@ -70,9 +70,12 @@ export function installFakeRuntime(registry: AtomRegistry.AtomRegistry) {
     setEditorAvailable: async (available) => {
       controlPlane = {
         ...controlPlane,
-        editorProvisioning: available
-          ? { status: 'ready', version: '1.0.0' }
-          : { status: 'checking', version: '1.0.0' },
+        tools: {
+          ...controlPlane.tools,
+          codeServer: available
+            ? { status: 'ready', version: '1.0.0' }
+            : { status: 'checking', version: '1.0.0' },
+        },
       };
       await runApp(registry, revalidate(controlPlaneQuery));
     },

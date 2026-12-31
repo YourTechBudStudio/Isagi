@@ -17,6 +17,8 @@ import {
 export function useClipboardCopy(onSettled?: (state: 'copied' | 'failed') => void): {
   readonly state: ClipboardCopyState;
   readonly copy: (text: string) => void;
+  /** Stops the current copy from showing its outcome. */
+  readonly cancel: () => void;
 } {
   const [state, setState] = useState<ClipboardCopyState>('idle');
   const settledRef = useRef(onSettled);
@@ -49,5 +51,9 @@ export function useClipboardCopy(onSettled?: (state: 'copied' | 'failed') => voi
     controllerRef.current?.copy(text);
   }, []);
 
-  return { state, copy };
+  const cancel = useCallback(() => {
+    controllerRef.current?.cancel();
+  }, []);
+
+  return { state, copy, cancel };
 }

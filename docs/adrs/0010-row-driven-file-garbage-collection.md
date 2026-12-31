@@ -2,6 +2,7 @@
 
 status: accepted
 date: 2026-10-08
+amended: 2026-12-30 (browsers/downloads/ collected; browsers/profiles/ exempt)
 
 ## Decision
 
@@ -24,9 +25,10 @@ Collectors follow these safety rules:
 - Files and folders under the runtime data directory only. Files Isagi writes elsewhere, such as the `isagi-docs` skill folders that ADR 0007 permits in harness configuration, are outside this rule.
 - Process cleanup is out of scope and unchanged: PTY garbage collection of processes (ADR 0005), command stops and headless process timeouts keep their own rules.
 - `worktrees/` is never collected. Isagi-created worktrees stay on disk until the user removes them.
+- `browsers/profiles/` is never collected. It holds the runtime's persistent shared browser profile across restarts.
 - Not yet collected: `workflow-artifacts/` (the workflow build cache), old `tools/` versions and `$TMPDIR/isagi-editor-*`.
 
-The collected areas today are checkpoint content (`workflow-content/`, including crash-leftover temporary files), agent session folders (`sessions/agent-sessions/`) and shell-integration folders (`sessions/shell-integration/`). Each collector's grace period, timer and in-memory hold are documented next to its code; the PTY log sweep in `pty-processes/service/logs.ts` is the original shape they follow.
+The collected areas today are checkpoint content (`workflow-content/`, including crash-leftover temporary files), agent session folders (`sessions/agent-sessions/`), shell-integration folders (`sessions/shell-integration/`) and browser downloads (`browsers/downloads/`). Each collector's grace period, timer and in-memory hold are documented next to its code; the PTY log sweep in `pty-processes/service/logs.ts` is the original shape they follow.
 
 ## Motivation
 

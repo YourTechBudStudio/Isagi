@@ -23,6 +23,7 @@ const ctx: PaletteContext = {
   ...paletteTestSession(),
   launchableHarnesses: [],
   editorAvailable: false,
+  focusedBrowserPane: null,
 };
 
 test('opens into search and tracks query', () => {

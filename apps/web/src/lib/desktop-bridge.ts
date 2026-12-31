@@ -34,6 +34,16 @@ export function requestQuit(): void {
   void window.isagi?.quitApp?.();
 }
 
+/** Listens for the desktop's DevTools shortcut. Outside the desktop there is none, and nothing happens. */
+export function subscribeToggleDevTools(listener: () => void): () => void {
+  return window.isagi?.subscribeToggleDevTools?.(listener) ?? (() => {});
+}
+
+/** Opens or closes the DevTools of Isagi's own window. */
+export function toggleHostDevTools(): void {
+  void invokeHostAction(window.isagi?.toggleHostDevTools);
+}
+
 /**
  * The desktop update capability. A hosted web build has no bridge at all and
  * renders no update chrome; an unpackaged desktop build has the bridge and

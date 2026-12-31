@@ -3,9 +3,9 @@ import process from 'node:process';
 import { Effect } from 'effect';
 
 import { CliAccess } from '../cli-access/index.js';
-import { EditorProvisioning } from '../editor/index.js';
 import { SurfaceService } from '../environment/index.js';
 import { HarnessControlPlane } from '../harnesses/index.js';
+import { ToolProvisioning } from '../tools/index.js';
 
 const readyPrefix = 'ISAGI_RUNTIME_READY ';
 
@@ -23,9 +23,9 @@ export const startup = Effect.fn('Runtime.startup')(function* (url: string) {
   yield* CliAccess.use((cliAccess) => cliAccess.publishRuntimeUrl(url));
   // 2. Forks into the control plane's own layer scope.
   yield* HarnessControlPlane.use((controlPlane) => controlPlane.start);
-  // 3. Forks into the provisioning layer's scope and returns immediately: the pinned Code Server artifacts are
-  //    200–235 MB, so a first-run download must never sit between this point and the ready line.
-  yield* EditorProvisioning.use((provisioning) => provisioning.start);
+  // 3. Forks into the provisioning layer's scope and returns immediately: the pinned tool artifacts are
+  //    large, so a first-run download must never sit between this point and the ready line.
+  yield* ToolProvisioning.use((provisioning) => provisioning.start);
   // 4. Pane-bound sessions come back with new process incarnations.
   yield* SurfaceService.use((surfaces) => surfaces.restorePaneBoundSessions);
   // 5. A protocol line for the host, not a log entry, so it never passes through the logger's format.

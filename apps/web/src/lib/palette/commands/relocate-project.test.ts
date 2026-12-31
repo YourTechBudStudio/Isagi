@@ -79,5 +79,6 @@ function ctx(projects: readonly Project[]): PaletteContext {
     ...paletteTestSession(),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
   };
 }

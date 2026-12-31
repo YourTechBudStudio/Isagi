@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import { registerAccessRoutes, type Access } from '../access/index.js';
+import { registerBrowserRoutes, registerDevToolsProxy } from '../browser/index.js';
 import { registerCommandsRoutes } from '../commands/index.js';
 import { registerFluidcastRoutes, registerGuiRoutes } from '../controllers/index.js';
 import { registerEditorRoutes } from '../editor/index.js';
@@ -12,6 +13,7 @@ import { registerQuotasRoutes } from '../quotas/index.js';
 // `api.ts` composes `HarnessControlPlane` (which depends on `runtime-config/index.js`).
 import { registerRuntimeConfigRoutes } from '../runtime-config/api.js';
 import { registerRuntimeEventsRoutes } from '../runtime-events/index.js';
+import { registerToolsRoutes } from '../tools/index.js';
 import { registerWorkflowsRoutes } from '../workflows/index.js';
 import { registerWorkspaceRoutes } from '../workspace/index.js';
 import { registerHealthRoutes } from './health.js';
@@ -34,7 +36,10 @@ export function registerRuntimeRoutes(
   registerCommandsRoutes(fastify, runtime);
   registerWorkspaceRoutes(fastify, runtime);
   registerRuntimeEventsRoutes(fastify, runtime);
+  registerToolsRoutes(fastify, runtime);
   registerEditorRoutes(fastify, runtime);
+  registerBrowserRoutes(fastify, runtime);
+  registerDevToolsProxy(fastify, runtime);
   registerWorkflowsRoutes(fastify, runtime);
   registerFluidcastRoutes(fastify, runtime);
   registerGuiRoutes(fastify, runtime);

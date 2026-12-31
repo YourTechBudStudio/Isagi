@@ -3722,6 +3722,7 @@
 
 .gui-pane .side-close {
   appearance: none;
+  flex: none;
   border: 0;
   background: transparent;
   color: var(--color-fg-muted);
@@ -5780,30 +5781,6 @@
   opacity: 0.65;
   user-select: none;
   font-variant-numeric: tabular-nums;
-}
-
-.gui-pane .art-html-body {
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-}
-.gui-pane .art-html-note {
-  margin: 0;
-  flex: none;
-  padding: 5px 12px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--color-fg-subtle);
-  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 14%, transparent);
-}
-/* A page assumes a light canvas: the frame paints the system light canvas behind it in both themes. */
-.gui-pane .art-html-frame {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  border: 0;
-  color-scheme: light;
-  background: Canvas;
 }
 
 .gui-pane .art-recovery {

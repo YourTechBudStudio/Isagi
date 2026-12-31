@@ -1,7 +1,7 @@
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 
 import { workbenchCopy } from '../../copy/index.js';
-import type { ClipboardCopyState } from '../../hooks/clipboard-copy.js';
+import type { UrlBadgeState } from '../../hooks/useUrlBadges.js';
 
 /**
  * `compact` is the status-strip badge — port-anchored, showing `:5173 app`.
@@ -10,15 +10,14 @@ import type { ClipboardCopyState } from '../../hooks/clipboard-copy.js';
 export type CommandUrlBadgePresentation = 'compact' | 'url';
 
 /**
- * One copyable URL, in the two places a URL appears. Both presentations render
- * the same states from the same props, so the confirmation and failure
- * presentation exists once (ADR 0004: feedback belongs at the interaction site,
- * and a clipboard failure is never swallowed). The behavior behind it —
- * writing, ordering, announcing — belongs to the surface.
+ * One command URL, in the two places a URL appears. A click opens it in Isagi's browser, and the
+ * context menu gesture copies it. Both presentations render the same states from the same props, so
+ * feedback presentation exists once (ADR 0004: it belongs at the interaction site, and a failure is
+ * never swallowed). The behavior behind it belongs to the surface (`useUrlBadges`).
  *
  * **Layout stability is the load-bearing detail.** Every string a state can show
  * participates in layout from first paint and a state change toggles visibility
- * only. Without that, clicking a badge whose `copied` text is wider than its
+ * only. Without that, using a badge whose feedback is wider than its
  * label would shove its neighbours — and in the strip, shift the scroll position
  * out from under the pointer that just clicked.
  */
@@ -28,68 +27,89 @@ export function CommandUrlBadge({
   url,
   presentation,
   state,
+  onOpen,
   onCopy,
 }: {
   readonly port: number;
   readonly label: string;
   readonly url: string;
   readonly presentation: CommandUrlBadgePresentation;
-  /**
-   * Handed down by the surface rather than held here.
-   *
-   * One clipboard, one current copy: ordering across badges can only be decided
-   * where all of them are visible, so the surface owns the controller and this
-   * renders what it is told. See `useSurfaceCopy`.
-   */
-  readonly state: ClipboardCopyState;
-  /** Bound by the surface, which holds this badge's identity alongside its URL. */
+  /** Handed down by the surface, which alone knows which badge was used last. */
+  readonly state: UrlBadgeState;
+  readonly onOpen: () => void;
   readonly onCopy: () => void;
 }) {
-  const title = workbenchCopy.commandUrlCopyTitle(url);
+  const failed = state.kind === 'copy_failed' || state.kind === 'open_failed';
+  const button = {
+    type: 'button',
+    onClick: onOpen,
+    onContextMenu: (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onCopy();
+    },
+    title: state.kind === 'open_failed' ? state.message : workbenchCopy.commandUrlOpenTitle(url),
+    'aria-label': workbenchCopy.commandUrlOpenTitle(url),
+  } as const;
 
   if (presentation === 'compact') {
     return (
       <button
-        type="button"
-        onClick={onCopy}
-        title={title}
-        aria-label={title}
+        {...button}
         className={`grid flex-none items-center rounded-md border px-1.5 py-px font-mono text-[10px] transition-colors duration-micro ease-expo ${
-          state === 'failed'
+          failed
             ? 'border-error/24 bg-error/10 text-error'
             : 'border-cyan/28 bg-cyan/10 text-cyan hover:border-cyan/45'
         }`}
       >
-        <Stacked visible={state === 'idle'}>
+        <Stacked visible={state.kind === 'idle'}>
           <span className="text-cyan/60">:{port}</span> {label}
         </Stacked>
-        <Stacked visible={state === 'copied'}>{workbenchCopy.commandUrlCopied}</Stacked>
-        <Stacked visible={state === 'failed'}>{workbenchCopy.commandUrlCopyFailed}</Stacked>
+        <Feedback state={state} />
       </button>
     );
   }
 
-  // The `url` presentation keeps the complete URL visible in every state — that
-  // visibility *is* the acceptance criterion, so feedback may not replace it.
-  // The marker sits in a trailing slot that exists from first paint and is sized
-  // to the wider of the two markers, so nothing is appended at settlement time
-  // and a long URL's wrap point never moves.
+  // The `url` presentation keeps the complete URL visible in every state, so feedback may not
+  // replace it. The marker sits in a trailing slot that exists from first paint and is sized to the
+  // widest marker, so nothing is appended at settlement time and a long URL's wrap point never moves.
   return (
     <button
-      type="button"
-      onClick={onCopy}
-      title={title}
-      aria-label={title}
+      {...button}
       className={`-mx-1.5 inline-flex max-w-full items-baseline gap-1.5 rounded-md px-1.5 py-px text-left font-mono text-[11.5px] transition-colors duration-micro ease-expo ${
-        state === 'failed' ? 'text-error hover:bg-error/10' : 'text-cyan hover:bg-cyan/10'
+        failed ? 'text-error hover:bg-error/10' : 'text-cyan hover:bg-cyan/10'
       }`}
     >
       <span className="wrap-anywhere">{url}</span>
       <span className="grid flex-none text-[10px]">
-        <Stacked visible={state === 'copied'}>· {workbenchCopy.commandUrlCopied}</Stacked>
-        <Stacked visible={state === 'failed'}>· {workbenchCopy.commandUrlCopyFailed}</Stacked>
+        <Feedback state={state} prefix="· " />
       </span>
     </button>
+  );
+}
+
+function Feedback({
+  state,
+  prefix = '',
+}: {
+  readonly state: UrlBadgeState;
+  readonly prefix?: string;
+}) {
+  return (
+    <>
+      <Stacked visible={state.kind === 'copied'}>
+        {prefix}
+        {workbenchCopy.commandUrlCopied}
+      </Stacked>
+      <Stacked visible={state.kind === 'copy_failed'}>
+        {prefix}
+        {workbenchCopy.commandUrlCopyFailed}
+      </Stacked>
+      <Stacked visible={state.kind === 'open_failed'}>
+        {prefix}
+        {workbenchCopy.commandUrlOpenFailed}
+      </Stacked>
+    </>
   );
 }
 

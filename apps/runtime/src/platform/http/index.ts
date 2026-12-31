@@ -39,5 +39,11 @@ export {
   isAdmittedRuntimeOrigin,
   isAllowedRuntimeOrigin,
 } from './origin.js';
-export { acquireWsConnection } from './websocket.js';
-export type { WebSocketLike, WsConnection } from './websocket.js';
+export { acquireBinaryWsConnection, acquireWsConnection } from './websocket.js';
+export type {
+  BinaryWebSocketLike,
+  BinaryWsConnection,
+  WebSocketLike,
+  WsConnection,
+} from './websocket.js';
+export { forwardHttp, forwardUpgrade } from './reverse-proxy.js';

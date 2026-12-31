@@ -142,7 +142,7 @@ export const commandPortPathSchema = Schema.Struct({
     }),
   ).annotate({
     description:
-      'URL path served on this port, starting with "/". "/" alone is the root. Resolved URLs are http://localhost:<port><path>, shown only when the client and runtime run on the same machine.',
+      'URL path served on this port, starting with "/". "/" alone is the root. Resolved URLs appear as clickable badges in the bottom strip on both local and remote runtimes and open directly in a worktree browser pane.',
   }),
 }).annotate({
   description: 'One labelled URL path served by this HTTP port.',
@@ -159,7 +159,7 @@ export const commandPortSchema = Schema.Struct({
   }),
   paths: Schema.optional(Schema.Array(commandPortPathSchema)).annotate({
     description:
-      'Labelled URL paths served on this port. Defaults to an empty list; a pathless port still resolves, and an allocated pathless port still injects its value, but neither produces URLs.',
+      'Labelled URL paths served on this port (each with a short label and path). Declare paths for every web UI or HTTP endpoint a human should inspect so it appears as a clickable browser badge in the bottom strip; a pathless port still resolves and allocates its variable, but displays only as a read-only port badge.',
   }),
 }).annotate({
   description:

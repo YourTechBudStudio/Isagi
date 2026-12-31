@@ -165,8 +165,8 @@ export async function registerWebUi(
 const fileExtensionPath = /\/[^/]+\.[^/]+$/;
 
 /**
- * A `GET` or `HEAD` whose path is a page route rather than the API, the editor proxy, or a static file: `/api`,
- * `/api/…`, `/editor/…`, and any path whose last segment has a file extension (other than `/index.html`) stay
+ * A `GET` or `HEAD` whose path is a page route rather than the API, a proxied backend, or a static file: `/api`,
+ * `/api/…`, `/editor/…`, `/devtools`, `/devtools/…`, and any path whose last segment has a file extension (other than `/index.html`) stay
  * contract errors, so API and missing-file misses never return HTML.
  */
 export function isWebUiDocumentRequest(request: FastifyRequest): boolean {
@@ -178,6 +178,8 @@ export function isWebUiDocumentRequest(request: FastifyRequest): boolean {
     path === '/api' ||
     path.startsWith('/api/') ||
     path.startsWith('/editor/') ||
+    path === '/devtools' ||
+    path.startsWith('/devtools/') ||
     fileExtensionPath.test(path)
   );
 }

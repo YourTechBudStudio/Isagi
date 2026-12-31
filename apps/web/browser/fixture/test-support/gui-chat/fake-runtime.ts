@@ -87,8 +87,42 @@ export interface GuiChatControls {
   readonly onCompact: (behavior: 'start' | 'queue' | 'lost' | (string & {})) => void;
   /** Answers every rewind preview now waiting; each one waits until this names the first prompt to go, or `null` refuses it. */
   readonly answerRewindPreview: (firstRemovedPromptId: string | null) => void;
+  /** Holds every sidebar page being opened (still recorded) until `releasePages`. */
+  readonly holdPages: () => void;
+  readonly releasePages: () => void;
+  /** While set, opening a sidebar page is refused with this reason; `null` allows it again. */
+  readonly failPages: (reason: string | null) => void;
+  /** Holds promotions unanswered (still recorded) until `releasePromotions`. */
+  readonly holdPromotions: () => void;
+  readonly releasePromotions: () => void;
+  /** While true, a promotion is refused. */
+  readonly failPromotions: (fail: boolean) => void;
+  /** Deletes the surfaces promotions made. */
+  readonly deletePromoted: () => void;
   readonly requests: () => readonly RecordedRequest[];
   readonly unmatched: () => readonly string[];
+}
+
+/** The first surface a promotion or a link makes; later ones count up from it. */
+const FIRST_BROWSER_SURFACE = 951;
+
+interface BrowserSurface {
+  readonly id: number;
+  readonly url: string | null;
+  readonly originArtifactKey: string | null;
+}
+
+interface Gate {
+  readonly promise: Promise<void>;
+  readonly release: () => void;
+}
+
+function createGate(): Gate {
+  let release = () => undefined as void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
 }
 
 interface Stream {
@@ -127,6 +161,35 @@ export function installFakeRuntime(): GuiChatControls {
   let respondGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
   let settingsGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
   const streams = new Set<Stream>();
+  let pageGate: Gate | null = null;
+  let pageFailure: string | null = null;
+  let promotionGate: Gate | null = null;
+  let promotionsFail = false;
+  let pagesOpened = 0;
+  // `?promoted=<artifact key>`: the runtime already has that artifact's surface when the page loads.
+  const promotedKey = params.get('promoted');
+  let browserSurfaces: readonly BrowserSurface[] =
+    promotedKey === null
+      ? []
+      : [
+          {
+            id: FIRST_BROWSER_SURFACE,
+            url: `file://${promotedKey}`,
+            originArtifactKey: promotedKey,
+          },
+        ];
+  let surfacesMade = browserSurfaces.length;
+  const openBrowserSurface = (url: string | null, originArtifactKey: string | null) => {
+    const id = FIRST_BROWSER_SURFACE + surfacesMade++;
+    browserSurfaces = [...browserSurfaces, { id, url, originArtifactKey }];
+    return success({
+      worktreeId: WORKTREE_ID,
+      surfaceId: id,
+      paneId: id,
+      browserSessionId: id,
+      targetId: `durable:${id}`,
+    });
+  };
   const requests: RecordedRequest[] = [];
   const unmatched: string[] = [];
   const rewindPreviews: ((firstRemovedPromptId: string | null) => void)[] = [];
@@ -200,6 +263,29 @@ export function installFakeRuntime(): GuiChatControls {
     answerRewindPreview: (firstRemovedPromptId) => {
       for (const answerPreview of rewindPreviews.splice(0)) answerPreview(firstRemovedPromptId);
     },
+    holdPages: () => {
+      pageGate = createGate();
+    },
+    releasePages: () => {
+      pageGate?.release();
+      pageGate = null;
+    },
+    failPages: (reason) => {
+      pageFailure = reason;
+    },
+    holdPromotions: () => {
+      promotionGate = createGate();
+    },
+    releasePromotions: () => {
+      promotionGate?.release();
+      promotionGate = null;
+    },
+    failPromotions: (fail) => {
+      promotionsFail = fail;
+    },
+    deletePromoted: () => {
+      browserSurfaces = [];
+    },
     requests: () => [...requests],
     unmatched: () => [...unmatched],
   };
@@ -254,7 +340,8 @@ export function installFakeRuntime(): GuiChatControls {
     const body: unknown = text === undefined ? null : JSON.parse(text);
     requests.push({ method, path, body });
 
-    if (method === 'GET' && path === '/workspace') return success(workspaceSnapshot());
+    if (method === 'GET' && path === '/workspace')
+      return success(workspaceSnapshot(browserSurfaces));
     if (method === 'GET' && path === '/control-plane') return success(controlPlane());
     if (method === 'GET' && path === '/workspace/durable-sessions') {
       return success({ agentSessions: [], terminalSessions: [] });
@@ -490,6 +577,63 @@ export function installFakeRuntime(): GuiChatControls {
       return success({ artifacts });
     }
 
+    if (method === 'POST' && path === '/browser/ephemeral') {
+      const { artifact, fragment } = body as {
+        readonly artifact: ArtifactDescriptorWire;
+        readonly fragment?: string;
+      };
+      const targetId = `ephemeral:${String(++pagesOpened).padStart(8, '0')}`;
+      const refusal = pageFailure;
+      await pageGate?.promise;
+      if (refusal === 'missing_libraries') {
+        return failure(503, 'browser_host_setup_required', 'Host setup is required.', {
+          reason: refusal,
+          missingLibraries: ['libnss3.so', 'libgbm.so.1'],
+          diagnostic: 'error while loading shared libraries: libnss3.so',
+        });
+      }
+      if (refusal !== null) {
+        return failure(400, 'browser_rejected', 'The fixture refused this page.', {
+          reason: refusal,
+        });
+      }
+      const base = artifact.source === 'url' ? artifact.location : `file://${artifact.location}`;
+      return success({
+        targetId,
+        url: fragment === undefined ? base : `${base}#${fragment}`,
+        title: null,
+      });
+    }
+    if (method === 'DELETE' && path.startsWith('/browser/ephemeral/')) {
+      return success({ closed: true });
+    }
+    if (method === 'POST' && /^\/browser\/targets\/[^/]+\/reload$/.test(path)) {
+      return success({ reloaded: true });
+    }
+    if (method === 'POST' && /^\/browser\/targets\/[^/]+\/back$/.test(path)) {
+      return success({ navigated: true });
+    }
+    if (method === 'POST' && /^\/browser\/targets\/[^/]+\/navigate$/.test(path)) {
+      return success({ url: (body as { readonly url: string }).url });
+    }
+    if (method === 'POST' && path === '/browser/promote') {
+      const refused = promotionsFail;
+      await promotionGate?.promise;
+      const { artifact } = body as { readonly artifact: ArtifactDescriptorWire };
+      return refused
+        ? failure(400, 'browser_rejected', 'The fixture refused this promotion.', {
+            reason: 'file_not_found',
+          })
+        : openBrowserSurface(artifact.location, artifact.key);
+    }
+    if (method === 'POST' && path === '/browser/open') {
+      return openBrowserSurface((body as { readonly initialUrl: string | null }).initialUrl, null);
+    }
+    const browserSurface = browserSurfaces.find((item) => path === `/surfaces/${item.id}`);
+    if (method === 'GET' && browserSurface !== undefined) {
+      return success(browserSurfaceDetail(browserSurface));
+    }
+
     unmatched.push(`${method} ${path}`);
     console.error('[gui-chat test support] no route for', method, path);
     return failure(404, 'api_route_not_found', `No fixture route for ${method} ${path}`);
@@ -694,7 +838,56 @@ function surface(agentSession: AgentSessionMetadata, split: boolean): SurfaceDet
   };
 }
 
-function workspaceSnapshot(): WorkspaceSnapshot {
+function browserSurfaceDetail({ id, url, originArtifactKey }: BrowserSurface): SurfaceDetail {
+  return {
+    id,
+    worktreeId: WORKTREE_ID,
+    title: 'Browser',
+    layout: leaf('only', id),
+    activePaneId: id,
+    panes: [
+      {
+        id,
+        surfaceId: id,
+        title: 'Browser',
+        sortOrder: 0,
+        session: {
+          kind: 'browser_session',
+          browserSession: {
+            paneId: id,
+            id,
+            worktreeId: WORKTREE_ID,
+            targetId: `durable:${id}`,
+            lastUrl: url,
+            title: null,
+            profileId: 'default',
+            originArtifactKey,
+            status: 'ready',
+            canGoBack: false,
+            canGoForward: false,
+            isLoading: false,
+            devToolsTargetId: null,
+            debuggerPaused: false,
+            viewport: {
+              width: 1000,
+              height: 700,
+              deviceScaleFactor: 2,
+              presetId: 'responsive',
+              orientation: 'portrait',
+              mobile: false,
+            },
+            navigationError: null,
+            failureReason: null,
+            failureDiagnostic: null,
+            missingLibraries: [],
+          },
+        },
+      },
+    ],
+  };
+}
+
+function workspaceSnapshot(browserSurfaces: readonly BrowserSurface[]): WorkspaceSnapshot {
   return {
     projects: [
       {
@@ -721,6 +914,20 @@ function workspaceSnapshot(): WorkspaceSnapshot {
                 activePaneId: PANE_ID,
                 panes: [{ id: PANE_ID, kind: 'agent_session', harness: 'claude' }],
               },
+              ...browserSurfaces.map((item) => ({
+                id: item.id,
+                title: 'Browser',
+                activePaneId: null,
+                panes: [
+                  {
+                    id: item.id,
+                    kind: 'browser_session' as const,
+                    browserSessionId: item.id,
+                    originArtifactKey: item.originArtifactKey,
+                    lastUrl: item.url,
+                  },
+                ],
+              })),
             ],
           },
         ],
@@ -744,7 +951,10 @@ function controlPlane(): ControlPlaneSnapshot {
       lastAppliedFingerprint: null,
       lastResult: null,
     },
-    editorProvisioning: { status: 'ready', version: '4.135.0' },
+    tools: {
+      codeServer: { status: 'ready', version: '4.135.0' },
+      chromium: { status: 'ready', version: '159.0.8154.112' },
+    },
   };
 }
 

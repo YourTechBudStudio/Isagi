@@ -73,25 +73,18 @@ export const workbenchCopy = {
   commandEndpointsLabel: 'endpoints',
   commandEndpointsShow: 'Show endpoints',
   commandEndpointsHide: 'Hide endpoints',
-  /**
-   * The closed toggle's word. It counts URLs when there are URLs to offer, and
-   * falls back to counting ports when there are not — a count of things the user
-   * cannot act on would be a promise the panel does not keep.
-   */
+  /** The closed toggle's word: URLs when there are any to open, ports otherwise. */
   commandEndpointsUrlCount: (count: number) => (count === 1 ? '1 url' : `${count} urls`),
   commandEndpointsPortCount: (count: number) => (count === 1 ? '1 port' : `${count} ports`),
-  commandEndpointsPortsWithoutUrls: (count: number) =>
-    `${count === 1 ? '1 port' : `${count} ports`} · no urls`,
   commandEndpointsUnknown: 'ports unknown',
   /** Said of a resolved port that declared no paths — a real port with nothing to open. */
   commandPortNoPaths: 'no paths declared',
-  commandUrlCopyTitle: (url: string) => `Copy ${url}`,
+  commandUrlOpenTitle: (url: string) => `Open ${url}`,
+  commandUrlOpenFailed: 'open failed',
   commandUrlCopied: 'copied',
   commandUrlCopyFailed: 'copy failed',
   commandPortsUnavailable:
     'Port metadata is unavailable for this run. It will resolve on the next launch.',
-  commandEndpointsRemoteRuntime:
-    'HTTP URLs are available only when the runtime runs on this machine.',
   commandConfigDiagnosticTitle: 'Command config needs a look.',
   commandConfigDiagnosticBody:
     'Fix .isagi/config.yaml in this worktree, then refresh the command drawer.',

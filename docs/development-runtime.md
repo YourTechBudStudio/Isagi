@@ -4,21 +4,21 @@ This document describes how Isagi starts, owns, and diagnoses its development ru
 
 ## Commands
 
-| Command                                                        | Behavior                                                                                                          |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `pnpm dev`                                                     | Prepares and starts the complete worktree-local development stack. This is the normal development command.        |
-| `pnpm dev:install-launcher`                                    | Installs or updates this worktree's user-level Linux launcher so GNOME can resolve the development icon and name. |
-| `pnpm dev:prepare`                                             | Builds the workspace in dependency order and assembles the canonical Electron-targeted runtime stage.             |
-| `pnpm dev:uninstall-launcher`                                  | Removes the user-level Linux launcher only when it is owned by Isagi development integration.                     |
-| `pnpm --filter @isagi/web dev`                                 | Starts only Vite with HMR. It proxies `/api` and `/editor` to `ISAGI_DEV_RUNTIME_URL` when that is set.           |
-| `pnpm dev:runtime`                                             | Starts one runtime from source through the CLI's `serve`, on an ephemeral loopback port.                          |
-| `pnpm --filter @isagi/desktop stage:runtime`                   | Builds the CLI and the packages it bundles, then assembles the canonical Electron-targeted runtime stage.         |
-| `pnpm --filter @isagi/desktop stage:runtime -- --force-native` | Removes and rebuilds the matching Electron-native cache before assembling the stage.                              |
-| `pnpm --filter @isagi/desktop smoke:runtime-stage`             | Validates and smokes the canonical stage and a relocated copy under Electron Node mode.                           |
-| `pnpm pack:desktop`                                            | Builds an unsigned unpacked application only, checks stage parity, and smokes the packaged runtime.               |
-| `pnpm package:desktop:linux`                                   | On Linux x64, builds the stable AppImage release set and runs the complete Linux artifact verifier.               |
-| `pnpm package:desktop:mac -- --arm64`                          | On native Apple Silicon, builds and verifies the signed/notarized arm64 DMG, ZIP, blockmaps, and update metadata. |
-| `pnpm package:desktop:mac -- --x64`                            | On native Intel macOS, builds and verifies the signed/notarized x64 DMG, ZIP, blockmaps, and update metadata.     |
+| Command                                                        | Behavior                                                                                                              |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                                                     | Prepares and starts the complete worktree-local development stack. This is the normal development command.            |
+| `pnpm dev:install-launcher`                                    | Installs or updates this worktree's user-level Linux launcher so GNOME can resolve the development icon and name.     |
+| `pnpm dev:prepare`                                             | Builds the workspace in dependency order and assembles the canonical Electron-targeted runtime stage.                 |
+| `pnpm dev:uninstall-launcher`                                  | Removes the user-level Linux launcher only when it is owned by Isagi development integration.                         |
+| `pnpm --filter @isagi/web dev`                                 | Starts only Vite with HMR. It proxies `/api`, `/editor`, and `/devtools` to `ISAGI_DEV_RUNTIME_URL` when that is set. |
+| `pnpm dev:runtime`                                             | Starts one runtime from source through the CLI's `serve`, on an ephemeral loopback port.                              |
+| `pnpm --filter @isagi/desktop stage:runtime`                   | Builds the CLI and the packages it bundles, then assembles the canonical Electron-targeted runtime stage.             |
+| `pnpm --filter @isagi/desktop stage:runtime -- --force-native` | Removes and rebuilds the matching Electron-native cache before assembling the stage.                                  |
+| `pnpm --filter @isagi/desktop smoke:runtime-stage`             | Validates and smokes the canonical stage and a relocated copy under Electron Node mode.                               |
+| `pnpm pack:desktop`                                            | Builds an unsigned unpacked application only, checks stage parity, and smokes the packaged runtime.                   |
+| `pnpm package:desktop:linux`                                   | On Linux x64, builds the stable AppImage release set and runs the complete Linux artifact verifier.                   |
+| `pnpm package:desktop:mac -- --arm64`                          | On native Apple Silicon, builds and verifies the signed/notarized arm64 DMG, ZIP, blockmaps, and update metadata.     |
+| `pnpm package:desktop:mac -- --x64`                            | On native Intel macOS, builds and verifies the signed/notarized x64 DMG, ZIP, blockmaps, and update metadata.         |
 
 Packaging has three closed entry points. `pnpm pack:desktop` always uses the unsigned local configuration and can emit only an unpacked directory; it cannot inherit signing, notarization, DMG, ZIP, or update-metadata behavior. `pnpm package:desktop:linux` is the only Linux distribution path and emits the x64 AppImage release set. `pnpm package:desktop:mac` is the only macOS distribution path, requires one explicit architecture equal to the native host, requires all release credentials before staging or Electron Builder starts, writes into an architecture-isolated directory, and runs the complete signed artifact verifier. The retired generic `pnpm package:desktop` command has no compatibility alias because an unsigned distribution-shaped output is unsafe ambiguity.
 
@@ -27,10 +27,6 @@ Every packaging invocation must pass `--publish never` exactly once, and the wra
 The wrapper recognizes one exact long-form spelling per flag — `--linux`, `--mac`, `--win`, `--x64`, `--arm64`, `--ia32`, `--armv7l`, `--universal`, `--dir`, and `--publish` — and refuses anything else. Alternative Electron Builder syntax such as `--linux=AppImage`, `-l=AppImage`, `--x64=true`, a combined `-mwl`, or short aliases such as `-l` and `-p` is rejected rather than guessed at. Only the argument combinations used by the documented commands are accepted.
 
 Direct package commands are composable primitives, not replacements for root supervision. A direct desktop launch needs an already running web origin, for example `ISAGI_WEB_URL=http://127.0.0.1:5173 pnpm --filter @isagi/desktop dev`. Plain-browser web development starts the runtime with a fixed `ISAGI_PORT` and Vite with `ISAGI_DEV_RUNTIME_URL` naming it (see `apps/web/vite.config.ts`).
-
-For plain-browser development only, `VITE_ISAGI_RUNTIME_LOCAL=true` asserts that the runtime addressed by `VITE_ISAGI_RUNTIME_URL` runs on the browser's machine. Only the exact literal `true` enables copyable localhost command URLs; an absent value, an empty value, or any other spelling is conservatively non-local. A wrong assertion produces URLs whose `localhost` points at the wrong machine.
-
-When the Electron bridge is present, host ownership always takes precedence and `VITE_ISAGI_RUNTIME_LOCAL` is ignored. A managed runtime is local under the current same-machine process model; an externally owned runtime remains non-local even when its configured URL looks local. Isagi never infers locality by inspecting a URL.
 
 ## Release process
 

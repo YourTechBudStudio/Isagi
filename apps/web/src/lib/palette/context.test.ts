@@ -24,6 +24,7 @@ test('palette context carries active surface and frontend active pane target', (
     ...paletteTestSession(),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
     activeSurfaceByWorktreeId: { 10: surfaceB.id },
     activePaneBySurfaceId: { [surfaceB.id]: 501 },
   });
@@ -46,6 +47,7 @@ test('palette context ignores stale active surface overrides', () => {
     ...paletteTestSession(),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
     activeSurfaceByWorktreeId: { 10: 999 },
     activePaneBySurfaceId: { [surfaceA.id]: 501 },
   });
@@ -62,6 +64,7 @@ test('configured command fields thread through buildPaletteContext', () => {
     ...paletteTestSession(),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
     configuredCommands: commands,
     configuredCommandsFailure: 'unavailable',
   });
@@ -75,6 +78,7 @@ test('omitted configured command options leave both context fields undefined', (
     ...paletteTestSession(),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
   });
 
   assert.equal(ctx.configuredCommands, undefined);

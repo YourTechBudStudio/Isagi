@@ -9,7 +9,7 @@ import {
   editorContextFactsSchema,
   editorContextMetadataSchema,
   editorEndpoints,
-  editorProvisioningStateSchema,
+  toolStateSchema,
   paneSessionClaimInputSchema,
   paneSessionCreateInputSchema,
   paneSessionKindSchema,
@@ -44,11 +44,12 @@ const facts: EditorContextFacts = {
 };
 
 describe('pane-content vocabulary', () => {
-  it('accepts an editor as projected pane content', () => {
+  it('accepts an editor and browser as projected pane content', () => {
     assert.deepEqual(paneSessionKindSchema.literals, [
       'agent_session',
       'terminal_session',
       'editor_context',
+      'browser_session',
     ]);
     const decoded = Schema.decodeUnknownSync(surfacePaneSessionSchema)({
       kind: 'editor_context',
@@ -62,13 +63,18 @@ describe('an editor context is not generically creatable or claimable', () => {
   // Editors are minted by the editor domain under its own per-worktree lock. If
   // any of these widened, a generic create, split, or claim could bring one into
   // existence outside that lock.
-  it('paneSessionSpecSchema rejects editor_context', () => {
+  it('paneSessionSpecSchema rejects editor_context and browser_session', () => {
     assert.equal(Schema.is(paneSessionSpecSchema)({ kind: 'editor_context' }), false);
+    assert.equal(Schema.is(paneSessionSpecSchema)({ kind: 'browser_session' }), false);
   });
 
-  it('paneSessionCreateInputSchema rejects editor_context', () => {
+  it('paneSessionCreateInputSchema rejects editor_context and browser_session', () => {
     assert.equal(
       Schema.is(paneSessionCreateInputSchema)({ kind: 'editor_context', paneId: 1 }),
+      false,
+    );
+    assert.equal(
+      Schema.is(paneSessionCreateInputSchema)({ kind: 'browser_session', paneId: 1 }),
       false,
     );
   });
@@ -88,10 +94,18 @@ describe('an editor context is not generically creatable or claimable', () => {
 describe('the durable PTY-session vocabulary stays two-kind', () => {
   // This identity backs `durable_session_deleted` and the web's terminal cache.
   // An editor owns no attachment for either to service.
-  it('durableSessionIdentitySchema rejects editor_context', () => {
+  it('durableSessionIdentitySchema rejects editor_context and browser_session', () => {
     assert.equal(
       Schema.is(durableSessionIdentitySchema)({
         kind: 'editor_context',
+        sessionId: 1,
+        worktreeId: 1,
+      }),
+      false,
+    );
+    assert.equal(
+      Schema.is(durableSessionIdentitySchema)({
+        kind: 'browser_session',
         sessionId: 1,
         worktreeId: 1,
       }),
@@ -147,16 +161,13 @@ describe('editor DTOs round-trip', () => {
 
   it('models provisioning as settled or versioned-transient', () => {
     // `not_applicable` was the old gate's state and no runtime produces it anymore.
-    assert.equal(Schema.is(editorProvisioningStateSchema)({ status: 'not_applicable' }), false);
+    assert.equal(Schema.is(toolStateSchema)({ status: 'not_applicable' }), false);
     // The worktree branch-removal `not_applicable` is a different value with a live producer.
     assert.equal(Schema.is(worktreeBranchRemovalSchema)({ status: 'not_applicable' }), true);
-    assert.equal(
-      Schema.is(editorProvisioningStateSchema)({ status: 'downloading', version: '4.135.0' }),
-      true,
-    );
+    assert.equal(Schema.is(toolStateSchema)({ status: 'downloading', version: '4.135.0' }), true);
     // A transient state without the version it is working towards is not a state
     // the startup gate could report on.
-    assert.equal(Schema.is(editorProvisioningStateSchema)({ status: 'downloading' }), false);
+    assert.equal(Schema.is(toolStateSchema)({ status: 'downloading' }), false);
   });
 });
 

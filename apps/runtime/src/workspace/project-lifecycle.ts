@@ -172,6 +172,7 @@ export const projectLifecycle = Effect.gen(function* () {
           // one. The workflows domain owns the erasure SQL (ADR 0008); this service only owns the
           // transaction boundary.
           let erasedRuns = 0;
+          let participantAfterCommit: Effect.Effect<void> = Effect.void;
           // Read *before* the delete: `worktrees.project_id` cascades from `projects`, so after the
           // commit there is no way to enumerate which worktrees went with it, and the
           // `project_deleted` event names exactly those ids.
@@ -188,8 +189,11 @@ export const projectLifecycle = Effect.gen(function* () {
           });
           const doomed = yield* sessionDeletions.inWorktrees(new Set(doomedWorktreeIds));
           const deleted = yield* repository.deleteProject(projectId, (db) => {
-            erasedRuns = deletionParticipant.eraseInTransaction(db, projectId);
+            const erasure = deletionParticipant.eraseInTransaction(db, projectId);
+            erasedRuns = erasure.erasedWorkflowRuns;
+            participantAfterCommit = erasure.afterCommit;
           });
+          yield* participantAfterCommit;
           if (deleted) {
             yield* sessionDeletions.publish(doomed);
             yield* internalEvents.publish({

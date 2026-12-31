@@ -14,7 +14,7 @@ import {
   type HarnessControlPlaneEntry,
 } from '@isagi/shared/contracts';
 
-import { docsResultCopy, editorProvisioningCopy, onboardingCopy } from '../../copy/index.js';
+import { docsResultCopy, onboardingCopy, toolProvisioningCopy } from '../../copy/index.js';
 import { OnboardingStepTabs } from './OnboardingChrome.js';
 import { OnboardingExperienceStep } from './OnboardingExperienceStep.js';
 import { OnboardingHarnessesStep } from './OnboardingHarnessesStep.js';
@@ -220,7 +220,7 @@ describe('Screen 3 · skills', () => {
     assert.match(markup, /aria-pressed="true"/);
     assert.match(markup, /Launch Isagi →/);
     assert.ok(markup.includes(html(onboardingCopy.skills.moreSoon)));
-    for (const title of Object.values(editorProvisioningCopy.failure.title)) {
+    for (const title of Object.values(toolProvisioningCopy.byTool.codeServer.failure.title)) {
       assert.ok(!markup.includes(html(title)), 'no inline provisioning notice');
     }
   });

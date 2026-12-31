@@ -5,8 +5,8 @@ import type {
   ApiError,
   EditorAttemptFailureReason,
   EditorProcessDiagnostic,
-  EditorProvisioningFailureReason,
   EditorRejectionReason,
+  ToolProvisioningFailureReason,
 } from '@isagi/shared/contracts';
 
 import { runtimeErrorCopy } from './errors.js';
@@ -14,9 +14,9 @@ import {
   editorAttemptFailureCopy,
   editorCopy,
   editorProcessDiagnosticCopy,
-  editorProvisioningCopy,
   editorSettledCopy,
   editorSettledStatusLabel,
+  toolProvisioningCopy,
 } from './index.js';
 
 const ATTEMPT_REASONS: readonly EditorAttemptFailureReason[] = [
@@ -35,7 +35,7 @@ const DIAGNOSTICS: readonly EditorProcessDiagnostic[] = [
   'killed',
 ];
 
-const PROVISIONING_REASONS: readonly EditorProvisioningFailureReason[] = [
+const PROVISIONING_REASONS: readonly ToolProvisioningFailureReason[] = [
   'unsupported_platform',
   'release_unavailable',
   'download_failed',
@@ -43,6 +43,8 @@ const PROVISIONING_REASONS: readonly EditorProvisioningFailureReason[] = [
   'extract_failed',
   'install_unusable',
 ];
+
+const codeServerCopy = toolProvisioningCopy.byTool.codeServer;
 
 const editorError = (code: string, data: Record<string, unknown>): ApiError =>
   ({ code, status: 500, message: 'diagnostic message', requestId: 'req-1', data }) as ApiError;
@@ -55,8 +57,8 @@ test('every editor reason has a sentence, and none is left to a fallback', () =>
     assert.ok(editorProcessDiagnosticCopy[diagnostic].length > 0, diagnostic);
   }
   for (const reason of PROVISIONING_REASONS) {
-    assert.ok(editorProvisioningCopy.failure.title[reason].length > 0, reason);
-    assert.ok(editorProvisioningCopy.failure.body[reason].length > 0, reason);
+    assert.ok(codeServerCopy.failure.title[reason].length > 0, reason);
+    assert.ok(codeServerCopy.failure.body[reason].length > 0, reason);
   }
 });
 
@@ -73,12 +75,11 @@ test('a launch failure reads identically as a response and as a projection', () 
   }
 });
 
-test('every editor rejection reason maps to copy rather than the generic line', () => {
+test('every editor and tool rejection reason maps to copy rather than the generic line', () => {
   const reasons: readonly EditorRejectionReason[] = [
     'worktree_not_found',
     'editor_context_not_found',
     'editor_unavailable',
-    'editor_provisioning_busy',
     'editor_incarnation_superseded',
   ];
   for (const reason of reasons) {
@@ -86,6 +87,11 @@ test('every editor rejection reason maps to copy rather than the generic line', 
     assert.notEqual(copy, 'The runtime ran into a problem.', reason);
     assert.notEqual(copy, "Couldn't open the editor.", `${reason} should refine the summary`);
   }
+  const toolBusyCopy = runtimeErrorCopy.fromApiError(
+    editorError('tool_rejected', { reason: 'tool_provisioning_busy' }),
+  );
+  assert.notEqual(toolBusyCopy, 'The runtime ran into a problem.');
+  assert.notEqual(toolBusyCopy, "Couldn't retry the download.");
 });
 
 test('a failed diagnostics read has its own sentence', () => {
@@ -106,9 +112,9 @@ test('a settled pane says what settled it, not merely that something did', () =>
 });
 
 test('only a genuinely retryable provisioning failure claims to be retryable', () => {
-  assert.equal(editorProvisioningCopy.retryable.unsupported_platform, false);
+  assert.equal(toolProvisioningCopy.retryable.unsupported_platform, false);
   for (const reason of PROVISIONING_REASONS.filter((r) => r !== 'unsupported_platform')) {
-    assert.equal(editorProvisioningCopy.retryable[reason], true, reason);
+    assert.equal(toolProvisioningCopy.retryable[reason], true, reason);
   }
 });
 
@@ -123,10 +129,10 @@ test('humour stays out of the failures and the working chrome', () => {
     ...ATTEMPT_REASONS.map((reason) => editorAttemptFailureCopy[reason]),
     ...DIAGNOSTICS.map((diagnostic) => editorProcessDiagnosticCopy[diagnostic]),
     ...PROVISIONING_REASONS.flatMap((reason) => [
-      editorProvisioningCopy.failure.title[reason],
-      editorProvisioningCopy.failure.body[reason],
+      codeServerCopy.failure.title[reason],
+      codeServerCopy.failure.body[reason],
     ]),
-    ...Object.values(editorProvisioningCopy.status),
+    ...Object.values(codeServerCopy.status),
     editorCopy.launching,
     editorCopy.waitingForWorkbench,
     editorCopy.frameLoading,

@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import type { ResolvedEditorInstallation } from '../provisioning/install.js';
+import type { ResolvedEditorInstallation } from '../provisioning/editor-state.js';
 
 /**
  * The host every request to an incarnation names. Code Server listens on a UNIX

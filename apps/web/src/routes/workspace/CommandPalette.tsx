@@ -27,6 +27,7 @@ import {
 } from '../../components/input-flow/index.js';
 import { paletteCopy } from '../../copy/index.js';
 import { useKeyboardSelection } from '../../hooks/useKeyboardSelection.js';
+import { focusedBrowserPaneAtom } from '../../lib/browser/focused-pane.js';
 import { useEditorAvailable, useLaunchableHarnesses } from '../../lib/control-plane/queries.js';
 import { surfaceTransition, uiTransition } from '../../lib/motion.js';
 import { configuredCommandSection } from '../../lib/palette/configured-commands.js';
@@ -119,6 +120,7 @@ export function CommandPalette() {
   const activePaneBySurfaceId = useAtomValue(activePaneBySurfaceAtom);
   const launchableHarnesses = useLaunchableHarnesses();
   const editorAvailable = useEditorAvailable();
+  const focusedBrowserPane = useAtomValue(focusedBrowserPaneAtom);
   const baseCtx = useMemo(
     () =>
       buildPaletteContext(projects, activeWorktreeId, {
@@ -126,6 +128,7 @@ export function CommandPalette() {
         app,
         launchableHarnesses,
         editorAvailable,
+        focusedBrowserPane,
         activeSurfaceByWorktreeId,
         activePaneBySurfaceId,
       }),
@@ -136,6 +139,7 @@ export function CommandPalette() {
       activeWorktreeId,
       launchableHarnesses,
       editorAvailable,
+      focusedBrowserPane,
       activeSurfaceByWorktreeId,
       activePaneBySurfaceId,
     ],
@@ -209,6 +213,7 @@ export function CommandPalette() {
         app,
         launchableHarnesses,
         editorAvailable,
+        focusedBrowserPane,
         activeSurfaceByWorktreeId,
         activePaneBySurfaceId,
         workflowDescriptors: workflowDescriptorsData?.workflows,
@@ -224,6 +229,7 @@ export function CommandPalette() {
       activeWorktreeId,
       launchableHarnesses,
       editorAvailable,
+      focusedBrowserPane,
       activeSurfaceByWorktreeId,
       activePaneBySurfaceId,
       workflowDescriptorsData?.workflows,

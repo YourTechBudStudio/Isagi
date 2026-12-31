@@ -77,23 +77,32 @@ export function surfaceExists(db: Db, surfaceId: number): boolean {
  * deleting transaction, before the delete nulls `surface_id`.
  */
 export function listRunsIn(db: Db, doomed: DoomedEnvironment): readonly RunRow[] {
-  const placed =
-    doomed.kind === 'surface'
-      ? eq(workflowRuns.surfaceId, doomed.surfaceId)
-      : doomed.worktreeIds.length === 0
-        ? undefined
-        : or(
-            inArray(workflowRuns.worktreeId, [...doomed.worktreeIds]),
-            inArray(
-              workflowRuns.surfaceId,
-              db
-                .select({ id: worktreeSurfaces.id })
-                .from(worktreeSurfaces)
-                .where(inArray(worktreeSurfaces.worktreeId, [...doomed.worktreeIds])),
-            ),
-          );
-  if (placed === undefined) return [];
-  return db.select().from(workflowRuns).where(placed).orderBy(asc(workflowRuns.id)).all();
+  switch (doomed.kind) {
+    case 'panes':
+      // Workflows are surface- or worktree-scoped, never single-pane-scoped.
+      return [];
+    case 'surface':
+      return db
+        .select()
+        .from(workflowRuns)
+        .where(eq(workflowRuns.surfaceId, doomed.surfaceId))
+        .orderBy(asc(workflowRuns.id))
+        .all();
+    case 'worktrees': {
+      if (doomed.worktreeIds.length === 0) return [];
+      const placed = or(
+        inArray(workflowRuns.worktreeId, [...doomed.worktreeIds]),
+        inArray(
+          workflowRuns.surfaceId,
+          db
+            .select({ id: worktreeSurfaces.id })
+            .from(worktreeSurfaces)
+            .where(inArray(worktreeSurfaces.worktreeId, [...doomed.worktreeIds])),
+        ),
+      );
+      return db.select().from(workflowRuns).where(placed).orderBy(asc(workflowRuns.id)).all();
+    }
+  }
 }
 
 export function getRun(db: Db, runId: number): RunRow | null {

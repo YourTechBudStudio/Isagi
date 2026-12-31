@@ -4,8 +4,8 @@ import { Context, Effect, Layer, Semaphore } from 'effect';
 // same durable entity. It lives in `platform` so every domain that takes it
 // shares one set of semantics: durable sessions (`environment/sessions/lifecycle.ts`),
 // editor contexts (`editor/contexts/service.ts`, and `environment/surfaces`
-// when it opens or releases an editor) and project commands
-// (`commands/service.ts`).
+// when it opens or releases an editor), browser panes opened for a URL
+// (`environment/surfaces`) and project commands (`commands/service.ts`).
 //
 // The keys are deliberately one closed union rather than an opaque string: a
 // lock is only useful when every caller agrees on what it names, and a free-form
@@ -15,6 +15,9 @@ export type EntityLockKey =
   | { readonly kind: 'agent_session'; readonly id: number }
   | { readonly kind: 'terminal_session'; readonly id: number }
   | { readonly kind: 'editor_context'; readonly id: number }
+  // Finding or creating the browser pane for a command's URL, by worktree. Taken before any browser
+  // target lock; the editor lock is never taken inside it.
+  | { readonly kind: 'browser_open_for_url'; readonly id: number }
   // A project command has no row id of its own that outlives a run, so it is named by the worktree it belongs to and
   // its configured name.
   | { readonly kind: 'command'; readonly worktreeId: number; readonly commandName: string };

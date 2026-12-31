@@ -44,6 +44,21 @@ export const appKeymap = {
     phase: 'capture',
     when: (event) => !event.defaultPrevented && !isEditableEventTarget(event.target),
   },
+  // The browser pane's own shortcuts, bound only by the active one and only for keys pressed inside
+  // it (its bindings own that check). Capture so the page's key forwarding sees them as claimed.
+  'browser-focus-address': {
+    chord: 'Mod+L',
+    phase: 'capture',
+    when: (event) => !event.defaultPrevented,
+  },
+  'browser-reload': { chord: 'Mod+R', phase: 'capture', when: (event) => !event.defaultPrevented },
+  'browser-hard-reload': {
+    chord: 'Mod+Shift+R',
+    phase: 'capture',
+    when: (event) => !event.defaultPrevented,
+  },
+  'browser-back': { chord: 'Mod+[', phase: 'capture', when: (event) => !event.defaultPrevented },
+  'browser-forward': { chord: 'Mod+]', phase: 'capture', when: (event) => !event.defaultPrevented },
   // Bubble so Escape-to-dismiss handlers (reader, popovers, sidebar, overview, slash menu) run
   // first. The GUI chat binding owns the editable-target check so its own composer can interrupt
   // while every other text input still yields.

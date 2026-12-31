@@ -1,3 +1,4 @@
+import { browserActionCommands } from './browser-actions.js';
 import { editorActionCommands } from './editor-actions.js';
 import { projectActionCommands } from './project-actions.js';
 import { sessionActionCommands } from './session-actions.js';
@@ -10,4 +11,5 @@ export const workbenchActionCommands = [
   ...worktreeActionCommands,
   ...sessionActionCommands,
   ...editorActionCommands,
+  ...browserActionCommands,
 ] as const;

@@ -304,6 +304,7 @@ function ctx(options: Partial<PaletteContext> = {}): PaletteContext {
     ...paletteTestSession(),
     launchableHarnesses: [],
     editorAvailable: false,
+    focusedBrowserPane: null,
     ...options,
   };
 }

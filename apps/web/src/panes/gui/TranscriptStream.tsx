@@ -20,7 +20,7 @@ import {
   swarmWorkingCopy,
 } from '../../copy/index.js';
 import { replacementBlock, type ReplacementBlock } from '../../lib/chat/activity.js';
-import { linkCandidate, type ReplyArtifacts } from '../../lib/chat/artifacts.js';
+import { linkCandidate, linkFragment, type ReplyArtifacts } from '../../lib/chat/artifacts.js';
 import { isCompactionNotice, type CompactionNoticeCode } from '../../lib/chat/compaction-run.js';
 import { formatClock, formatMessageTime } from '../../lib/chat/format.js';
 import { splitMarkdownBlocks } from '../../lib/chat/markdown.js';
@@ -45,6 +45,7 @@ import { SnapshotCard } from './SnapshotCard.js';
 import { StepRow } from './StepRow.js';
 import { ToolRunBlock } from './ToolRunBlock.js';
 import { TranscriptPlan } from './TranscriptPlan.js';
+import type { OpenArtifact } from './useGuiArtifacts.js';
 import { useStreamingReveal } from './useStreamingReveal.js';
 
 export interface TranscriptStreamProps {
@@ -78,7 +79,7 @@ export interface TranscriptStreamProps {
 export interface TranscriptArtifacts {
   readonly byReply: ReadonlyMap<string, ReplyArtifacts>;
   readonly activeKey: string | null;
-  readonly onOpen: (artifact: ArtifactDescriptorWire) => void;
+  readonly onOpen: OpenArtifact;
 }
 
 /**
@@ -562,7 +563,7 @@ function Reply({
   readonly wholeSeconds?: boolean;
   readonly artifacts?: ReplyArtifacts | undefined;
   readonly activeArtifactKey?: string | null;
-  readonly onOpenArtifact?: ((artifact: ArtifactDescriptorWire) => void) | undefined;
+  readonly onOpenArtifact?: OpenArtifact | undefined;
 }) {
   const duration =
     turnDurationMs === null
@@ -577,7 +578,7 @@ function Reply({
     const root = mdRef.current;
     if (root === null) return;
     for (const link of root.querySelectorAll<HTMLElement>('a[href], .md-file-link')) {
-      if (verifiedLinkArtifact(link, artifacts) !== null) link.dataset.artifact = 'true';
+      if (verifiedLink(link, artifacts) !== null) link.dataset.artifact = 'true';
       else delete link.dataset.artifact;
     }
   }, [mdRef, artifacts, blocks]);
@@ -588,10 +589,10 @@ function Reply({
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
         return;
       }
-      const artifact = verifiedLinkArtifact(event.target, artifacts);
-      if (artifact === null) return;
+      const verified = verifiedLink(event.target, artifacts);
+      if (verified === null) return;
       event.preventDefault();
-      onOpenArtifact(artifact);
+      onOpenArtifact(verified.artifact, verified.fragment);
     },
     [artifacts, onOpenArtifact],
   );
@@ -636,15 +637,17 @@ function Reply({
   );
 }
 
-/** The verified artifact a rendered link (or a node inside one) names, if any. */
-function verifiedLinkArtifact(
+/** The verified artifact a rendered link (or a node inside one) names, and where in it, if any. */
+function verifiedLink(
   target: EventTarget | null,
   artifacts: ReplyArtifacts | undefined,
-): ArtifactDescriptorWire | null {
+): { readonly artifact: ArtifactDescriptorWire; readonly fragment: string | null } | null {
   if (artifacts === undefined) return null;
   const link = findMarkdownLinkTarget(target);
   const candidate = link === null ? null : linkCandidate(link);
-  return candidate === null ? null : (artifacts.byCandidate.get(candidate) ?? null);
+  const artifact = candidate === null ? undefined : artifacts.byCandidate.get(candidate);
+  if (link === null || artifact === undefined) return null;
+  return { artifact, fragment: linkFragment(link) };
 }
 
 function StepList({ steps }: { readonly steps: readonly StatusStep[] }) {

@@ -1,5 +1,6 @@
 import { agentSessionsEndpoints } from './agent-sessions/api.js';
 import { authEndpoints } from './auth/api.js';
+import { browserEndpoints } from './browser/api.js';
 import { clientSettingsEndpoints } from './client-settings/api.js';
 import { commandsEndpoints } from './commands/api.js';
 import { configEndpoints } from './config/api.js';
@@ -12,6 +13,7 @@ import { projectsEndpoints } from './projects/api.js';
 import { quotasEndpoints } from './quotas/api.js';
 import { runtimeEventsWebSocketEndpoint } from './runtime-events/api.js';
 import { surfacesEndpoints } from './surfaces/api.js';
+import { toolsEndpoints } from './tools/api.js';
 import { workflowsEndpoints } from './workflows/api.js';
 import { workspaceEndpoints } from './workspace/api.js';
 import { worktreesEndpoints } from './worktrees/api.js';
@@ -23,6 +25,7 @@ import { worktreesEndpoints } from './worktrees/api.js';
 export interface ApiEndpoints {
   readonly agentSessions: typeof agentSessionsEndpoints;
   readonly auth: typeof authEndpoints;
+  readonly browser: typeof browserEndpoints;
   readonly commands: typeof commandsEndpoints;
   readonly clientSettings: typeof clientSettingsEndpoints;
   readonly config: typeof configEndpoints;
@@ -36,6 +39,7 @@ export interface ApiEndpoints {
   readonly runtimeEvents: typeof runtimeEventsWebSocketEndpoint;
   readonly worktrees: typeof worktreesEndpoints;
   readonly surfaces: typeof surfacesEndpoints;
+  readonly tools: typeof toolsEndpoints;
   readonly workflows: typeof workflowsEndpoints;
   readonly paths: typeof pathsEndpoints;
 }
@@ -43,6 +47,7 @@ export interface ApiEndpoints {
 export const apiEndpoints: ApiEndpoints = {
   agentSessions: agentSessionsEndpoints,
   auth: authEndpoints,
+  browser: browserEndpoints,
   commands: commandsEndpoints,
   clientSettings: clientSettingsEndpoints,
   config: configEndpoints,
@@ -56,6 +61,7 @@ export const apiEndpoints: ApiEndpoints = {
   runtimeEvents: runtimeEventsWebSocketEndpoint,
   worktrees: worktreesEndpoints,
   surfaces: surfacesEndpoints,
+  tools: toolsEndpoints,
   workflows: workflowsEndpoints,
   paths: pathsEndpoints,
 };
@@ -344,6 +350,17 @@ export {
   editorLaunchFailedErrorSchema,
   editorRejectedErrorSchema,
   editorRejectionReasonSchema,
+  toolRejectedErrorSchema,
+  toolRejectionReasonSchema,
+  toolsApiErrorSchema,
+  browserApiErrorSchema,
+  browserHostSetupReasonSchema,
+  browserHostSetupRequiredErrorSchema,
+  browserLaunchFailedErrorSchema,
+  browserLaunchFailureReasonSchema,
+  browserRejectedErrorSchema,
+  browserRejectionReasonSchema,
+  browserUploadTooLargeErrorSchema,
   surfaceRejectedErrorSchema,
   surfaceRejectionReasonSchema,
   workspaceActiveContextApiErrorSchema,
@@ -397,6 +414,15 @@ export type {
   EditorLaunchFailedError,
   EditorRejectedError,
   EditorRejectionReason,
+  ToolRejectedError,
+  ToolRejectionReason,
+  BrowserHostSetupReason,
+  BrowserHostSetupRequiredError,
+  BrowserLaunchFailedError,
+  BrowserLaunchFailureReason,
+  BrowserRejectedError,
+  BrowserRejectionReason,
+  BrowserUploadTooLargeError,
   SurfaceRejectedError,
   SurfaceRejectionReason,
   WorktreeCommandsRejectedError,
@@ -554,6 +580,7 @@ export {
   commandChangedEventSchema,
   durableSessionDeletedEventSchema,
   editorContextChangedEventSchema,
+  browserSessionChangedEventSchema,
   workflowRunChangedEventSchema,
   workflowRunEventSchema,
   workflowRunSnapshotEventSchema,
@@ -582,6 +609,7 @@ export type {
   AttentionState,
   DurableSessionDeletedEvent,
   EditorContextChangedEvent,
+  BrowserSessionChangedEvent,
   TerminalAttentionState,
   RuntimeEvent,
   RuntimeEventBase,
@@ -598,6 +626,116 @@ export type {
   QuotasChangedEvent,
   ClientSettingsChangedEvent,
 } from './runtime-events/types.js';
+export { toolsEndpoints } from './tools/api.js';
+export {
+  toolIdSchema,
+  toolIds,
+  toolProvisioningFailureReasonSchema,
+  toolRouteParamsSchema,
+  toolStateSchema,
+  toolsStateSchema,
+} from './tools/types.js';
+export type {
+  ToolId,
+  ToolProvisioningFailureReason,
+  ToolRouteParams,
+  ToolState,
+  ToolsState,
+} from './tools/types.js';
+export {
+  browserContentEndpoints,
+  browserEndpoints,
+  browserOpenPlacementSchema,
+  browserStreamWebSocketEndpoint,
+  browserUploadEndpoint,
+  BROWSER_FRAGMENT_MAX_LENGTH,
+  createEphemeralBrowserInputSchema,
+  openBrowserInputSchema,
+  promoteBrowserInputSchema,
+} from './browser/api.js';
+export type {
+  BrowserOpenPlacement,
+  CreateEphemeralBrowserInput,
+  OpenBrowserInput,
+  PromoteBrowserInput,
+} from './browser/api.js';
+export {
+  BROWSER_STREAM_CLOSE_CODES,
+  BROWSER_UPLOAD_MAX_BYTES,
+  BROWSER_UPLOAD_MAX_FILES,
+  browserDevicePresetSizes,
+  browserViewportBounds,
+  browserDevicePresetIdSchema,
+  browserDialogTypeSchema,
+  browserDownloadRouteParamsSchema,
+  browserDownloadStateSchema,
+  browserFailureReasonSchema,
+  browserNavigationErrorSchema,
+  browserNavigationResultSchema,
+  browserOrientationSchema,
+  browserRuntimeStatusSchema,
+  browserSelectOptionSchema,
+  browserSessionFactsSchema,
+  browserSessionMetadataSchema,
+  browserStreamClientMessageSchema,
+  browserStreamErrorCodeSchema,
+  browserStreamKeyActionSchema,
+  browserStreamMouseActionSchema,
+  browserStreamMouseButtonSchema,
+  browserStreamServerControlMessageSchema,
+  browserTargetIdSchema,
+  browserTargetRouteParamsSchema,
+  browserUploadOutputSchema,
+  browserUploadQuerySchema,
+  browserViewportStateSchema,
+  navigateBrowserInputSchema,
+  navigateBrowserOutputSchema,
+  closeEphemeralBrowserOutputSchema,
+  createEphemeralBrowserOutputSchema,
+  openBrowserForUrlInputSchema,
+  openBrowserForUrlOutputSchema,
+  openBrowserOutputSchema,
+  reloadBrowserInputSchema,
+  reloadBrowserOutputSchema,
+  restartBrowserOutputSchema,
+  setBrowserDevicePresetInputSchema,
+} from './browser/types.js';
+export type {
+  BrowserDevicePresetId,
+  BrowserDialogType,
+  BrowserDownloadRouteParams,
+  BrowserDownloadState,
+  BrowserFailureReason,
+  BrowserNavigationError,
+  BrowserNavigationResult,
+  BrowserOrientation,
+  BrowserRuntimeStatus,
+  BrowserSelectOption,
+  BrowserSessionFacts,
+  BrowserSessionMetadata,
+  BrowserStreamClientMessage,
+  BrowserStreamErrorCode,
+  BrowserStreamKeyAction,
+  BrowserStreamMouseAction,
+  BrowserStreamMouseButton,
+  BrowserStreamServerControlMessage,
+  BrowserTargetId,
+  BrowserTargetRouteParams,
+  BrowserUploadOutput,
+  BrowserUploadQuery,
+  BrowserViewportState,
+  NavigateBrowserInput,
+  NavigateBrowserOutput,
+  CloseEphemeralBrowserOutput,
+  CreateEphemeralBrowserOutput,
+  OpenBrowserForUrlInput,
+  OpenBrowserForUrlOutput,
+  OpenBrowserOutput,
+  ReloadBrowserInput,
+  ReloadBrowserOutput,
+  RestartBrowserOutput,
+  SetBrowserDevicePresetInput,
+} from './browser/types.js';
 export { editorEndpoints } from './editor/api.js';
 export {
   editorAttemptFailureReasonSchema,
@@ -609,15 +747,12 @@ export {
   editorDiagnosticsQuerySchema,
   editorEndpointSchema,
   editorProcessDiagnosticSchema,
-  editorProvisioningFailureReasonSchema,
-  editorProvisioningStateSchema,
   editorWorkbenchReadinessSchema,
   ensureEditorRuntimeInputSchema,
   ensureEditorRuntimeOutputSchema,
   openEditorInputSchema,
   openEditorOutputSchema,
   openEditorRouteParamsSchema,
-  retryEditorProvisioningOutputSchema,
 } from './editor/types.js';
 export type {
   EditorAttempt,
@@ -629,15 +764,12 @@ export type {
   EditorDiagnosticsQuery,
   EditorEndpoint,
   EditorProcessDiagnostic,
-  EditorProvisioningFailureReason,
-  EditorProvisioningState,
   EditorWorkbenchReadiness,
   EnsureEditorRuntimeInput,
   EnsureEditorRuntimeOutput,
   OpenEditorInput,
   OpenEditorOutput,
   OpenEditorRouteParams,
-  RetryEditorProvisioningOutput,
 } from './editor/types.js';
 export { sessionStatusSchema } from './processes/types.js';
 export type { SessionStatus } from './processes/types.js';

@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
 import { editorAttemptFailureReasonSchema } from '../editor/types.js';
-import { positiveInteger } from '../scalars.js';
+import { nonEmptyString, positiveInteger } from '../scalars.js';
 import { harnessLaunchBlockReasonSchema } from '../surfaces/types.js';
 import {
   workflowStructureDiagnosticSchema,
@@ -68,13 +68,39 @@ export const workspaceReconcileRejectionReasonSchema = Schema.Literals([
 /** A one-member reason set: `Literals` keeps `.literals` like every other reason schema. */
 export const projectOperationRejectionReasonSchema = Schema.Literals(['command_cleanup_failed']);
 
+export const toolRejectionReasonSchema = Schema.Literals([
+  // A retry arrived while an attempt for that tool was already running.
+  'tool_provisioning_busy',
+]);
+
+export const browserRejectionReasonSchema = Schema.Literals([
+  'browser_unavailable',
+  'invalid_url',
+  'scheme_not_allowed',
+  'artifact_unsupported',
+  'file_not_found',
+  'target_not_found',
+  'file_chooser_not_open',
+  'download_not_found',
+]);
+
+export const browserLaunchFailureReasonSchema = Schema.Literals([
+  'launch_failed',
+  'chromium_crashed',
+  'target_create_failed',
+]);
+
+export const browserHostSetupReasonSchema = Schema.Literals([
+  'sandbox_blocked',
+  'missing_libraries',
+  'root_sandbox_unsupported',
+]);
+
 export const editorRejectionReasonSchema = Schema.Literals([
   'worktree_not_found',
   'editor_context_not_found',
   // Provisioning has not reached `ready`.
   'editor_unavailable',
-  // A retry arrived while one was already running.
-  'editor_provisioning_busy',
   // The incarnation a read named is no longer the context's current one.
   'editor_incarnation_superseded',
 ]);
@@ -631,6 +657,72 @@ export const surfaceApiErrorSchema = Schema.Union([
   ...storageFailures,
 ]);
 
+export const toolRejectedErrorSchema = Schema.Struct({
+  code: Schema.Literal('tool_rejected'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: toolRejectionReasonSchema,
+  }),
+});
+
+export const toolsApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  toolRejectedErrorSchema,
+]);
+
+export const browserRejectedErrorSchema = Schema.Struct({
+  code: Schema.Literal('browser_rejected'),
+  status: Schema.Literal(400),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: browserRejectionReasonSchema,
+    targetId: Schema.optional(Schema.String),
+    diagnostic: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+});
+
+export const browserUploadTooLargeErrorSchema = Schema.Struct({
+  code: Schema.Literal('browser_upload_too_large'),
+  status: Schema.Literal(413),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    maxBytes: positiveInteger,
+    maxFiles: positiveInteger,
+  }),
+});
+
+export const browserLaunchFailedErrorSchema = Schema.Struct({
+  code: Schema.Literal('browser_launch_failed'),
+  status: Schema.Literals([409, 503]),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: browserLaunchFailureReasonSchema,
+    diagnostic: Schema.NullOr(Schema.String),
+  }),
+});
+
+export const browserHostSetupRequiredErrorSchema = Schema.Struct({
+  code: Schema.Literal('browser_host_setup_required'),
+  status: Schema.Literal(503),
+  ...errorEnvelopeFields,
+  data: Schema.Struct({
+    reason: browserHostSetupReasonSchema,
+    missingLibraries: Schema.Array(nonEmptyString),
+    diagnostic: Schema.NullOr(Schema.String),
+  }),
+});
+
+export const browserApiErrorSchema = Schema.Union([
+  apiInfrastructureErrorSchema,
+  browserRejectedErrorSchema,
+  browserUploadTooLargeErrorSchema,
+  browserLaunchFailedErrorSchema,
+  browserHostSetupRequiredErrorSchema,
+  surfaceRejectedErrorSchema,
+  runtimeDatabaseFailedErrorSchema,
+]);
+
 /**
  * Request-boundary refusals: the operation was not attempted. Presented by the
  * caller that made the request, never folded into the editor's own projection.
@@ -822,6 +914,10 @@ export type WorkspaceActiveContextRejectionReason =
   typeof workspaceActiveContextRejectionReasonSchema.Type;
 export type WorkspaceReconcileRejectionReason = typeof workspaceReconcileRejectionReasonSchema.Type;
 export type SurfaceRejectionReason = typeof surfaceRejectionReasonSchema.Type;
+export type ToolRejectionReason = typeof toolRejectionReasonSchema.Type;
+export type BrowserRejectionReason = typeof browserRejectionReasonSchema.Type;
+export type BrowserLaunchFailureReason = typeof browserLaunchFailureReasonSchema.Type;
+export type BrowserHostSetupReason = typeof browserHostSetupReasonSchema.Type;
 export type EditorRejectionReason = typeof editorRejectionReasonSchema.Type;
 export type WorktreeEnvironmentFocusRejectionReason =
   typeof worktreeEnvironmentFocusRejectionReasonSchema.Type;
@@ -846,6 +942,11 @@ export type WorkspaceActiveContextRejectedError =
   typeof workspaceActiveContextRejectedErrorSchema.Type;
 export type WorkspaceReconcileRejectedError = typeof workspaceReconcileRejectedErrorSchema.Type;
 export type SurfaceRejectedError = typeof surfaceRejectedErrorSchema.Type;
+export type ToolRejectedError = typeof toolRejectedErrorSchema.Type;
+export type BrowserRejectedError = typeof browserRejectedErrorSchema.Type;
+export type BrowserUploadTooLargeError = typeof browserUploadTooLargeErrorSchema.Type;
+export type BrowserLaunchFailedError = typeof browserLaunchFailedErrorSchema.Type;
+export type BrowserHostSetupRequiredError = typeof browserHostSetupRequiredErrorSchema.Type;
 export type EditorRejectedError = typeof editorRejectedErrorSchema.Type;
 export type EditorLaunchFailedError = typeof editorLaunchFailedErrorSchema.Type;
 export type EditorDiagnosticsUnavailableError = typeof editorDiagnosticsUnavailableErrorSchema.Type;

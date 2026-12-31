@@ -6,6 +6,11 @@ import type { DatabaseError, RuntimeDrizzleDatabase } from '../platform/persiste
  * What a delete is about to remove: one surface, or whole worktrees with every surface in them.
  */
 export type DoomedEnvironment =
+  | {
+      readonly kind: 'panes';
+      readonly surfaceId: number;
+      readonly paneIds: readonly number[];
+    }
   | { readonly kind: 'surface'; readonly surfaceId: number }
   | { readonly kind: 'worktrees'; readonly worktreeIds: readonly number[] };
 

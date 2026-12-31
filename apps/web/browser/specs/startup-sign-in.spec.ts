@@ -28,7 +28,10 @@ const CONTROL_PLANE = {
     lastAppliedFingerprint: null,
     lastResult: null,
   },
-  editorProvisioning: { status: 'ready', version: '1.0.0' },
+  tools: {
+    codeServer: { status: 'ready', version: '1.0.0' },
+    chromium: { status: 'ready', version: '159.0.8154.112' },
+  },
 };
 
 const CLIENT_SETTINGS = {

@@ -1,13 +1,14 @@
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useEffect, useRef, type ReactNode } from 'react';
 
-import type { EditorProvisioningState, HarnessInterface } from '@isagi/shared/contracts';
+import type { HarnessInterface } from '@isagi/shared/contracts';
 
 import { Button } from '../../components/Button.js';
-import { editorProvisioningCopy, startupCopy } from '../../copy/index.js';
+import { startupCopy } from '../../copy/index.js';
+import { isTransientToolState } from '../../lib/control-plane/launchability.js';
 import { canQuit, requestQuit } from '../../lib/desktop-bridge.js';
 import { surfaceTransition, uiTransition } from '../../lib/motion.js';
-import { EditorProvisioningNotice } from './EditorProvisioningNotice.js';
+import { ToolProvisioningNotice, type ToolProvisioningStep } from './ToolProvisioningNotice.js';
 
 // The startup gate is one continuous boot surface, not a family of screens: the
 // mark, a progress track, and one line of status share a single column, and state
@@ -49,15 +50,10 @@ export type BootView =
   | { kind: 'sign_in'; phase: SignInPhase; children: ReactNode }
   // The sign-in lapsed while the workbench was open: a blocker that waits on the user.
   | { kind: 'session_expired'; onSignIn: () => void }
-  // The last boot beat: Code Server has to be on disk before the workspace can
-  // offer an editor. Transient states are a status line; only a failure unfolds.
+  // The last boot beat: runtime tools must be on disk before the workspace opens.
   | {
-      kind: 'editor_provisioning';
-      state: EditorProvisioningState;
-      retrying: boolean;
-      /** The retry request's own failure, which the projection cannot carry. */
-      retryError: string | null;
-      onRetry: () => void;
+      kind: 'tools_provisioning';
+      steps: readonly ToolProvisioningStep[];
     };
 
 type BootKind = BootView['kind'];
@@ -78,7 +74,7 @@ const FILL: Record<Exclude<BootKind, 'setup'>, number> = {
   runtime_unreachable: 25,
   config_invalid: 50,
   // After setup, before opening: the track shows where boot actually is.
-  editor_provisioning: 88,
+  tools_provisioning: 88,
   // Both sit at the first beat: the runtime answered, but will not talk to this page yet.
   sign_in: 25,
   session_expired: 25,
@@ -88,6 +84,7 @@ const FILL: Record<Exclude<BootKind, 'setup'>, number> = {
 const CENTERED_KINDS: readonly BootKind[] = [
   'runtime_unreachable',
   'config_invalid',
+  'tools_provisioning',
   'sign_in',
   'session_expired',
 ];
@@ -96,16 +93,17 @@ const CENTERED_KINDS: readonly BootKind[] = [
 // diagnostics have room to read. Other blockers keep the calm narrow column.
 const WIDE_KINDS: readonly BootKind[] = ['runtime_unreachable', 'config_invalid'];
 
-// Provisioning is the one kind whose layout depends on its state rather than
-// only on its kind: a failure carries a diagnostic and unfolds like the other
-// blockers, while everything transient stays the calm loading status line.
+function hasFailedStep(steps: readonly ToolProvisioningStep[]): boolean {
+  return steps.some((step) => step.state.status === 'failed');
+}
+
+function hasLiveStep(steps: readonly ToolProvisioningStep[]): boolean {
+  return steps.some((step) => isTransientToolState(step.state) || step.retrying);
+}
+
 function bootLayout(view: BootView): BootLayoutMode {
   if (view.kind === 'setup') return 'setup';
-  const centered =
-    view.kind === 'editor_provisioning'
-      ? view.state.status === 'failed'
-      : CENTERED_KINDS.includes(view.kind);
-  return centered ? 'centered' : 'loading';
+  return CENTERED_KINDS.includes(view.kind) ? 'centered' : 'loading';
 }
 
 function fillPercent(view: BootView): number {
@@ -113,8 +111,8 @@ function fillPercent(view: BootView): number {
 }
 
 function needsWideColumn(view: BootView): boolean {
-  return view.kind === 'editor_provisioning'
-    ? view.state.status === 'failed'
+  return view.kind === 'tools_provisioning'
+    ? hasFailedStep(view.steps)
     : WIDE_KINDS.includes(view.kind);
 }
 
@@ -148,11 +146,13 @@ function trackTone(view: BootView): { tone: TrackTone; live: boolean } {
     // Waits on the user, like the other blockers.
     case 'session_expired':
       return { tone: 'blocked', live: false };
-    // A retry puts the track back to running and live, the same shape
-    // `runtime_unreachable` uses; anything not yet failed is still working.
-    case 'editor_provisioning':
-      if (view.state.status !== 'failed') return { tone: 'running', live: true };
-      return view.retrying ? { tone: 'running', live: true } : { tone: 'error', live: false };
+    // The track stays running and live while any tool is moving or retrying;
+    // it turns red only when nothing is moving and at least one tool failed.
+    case 'tools_provisioning':
+      if (hasLiveStep(view.steps)) return { tone: 'running', live: true };
+      return hasFailedStep(view.steps)
+        ? { tone: 'error', live: false }
+        : { tone: 'running', live: true };
   }
 }
 
@@ -160,11 +160,6 @@ function statusText(view: BootView): string | null {
   if (view.kind === 'connecting') return startupCopy.connecting.status;
   if (view.kind === 'environment_pending') return startupCopy.environmentPending.status;
   if (view.kind === 'opening') return startupCopy.opening.status;
-  if (view.kind === 'editor_provisioning' && view.state.status !== 'failed') {
-    // `ready` never reaches the boot surface — the gate falls straight through
-    // it — so only the transient phases have a line here.
-    return view.state.status === 'ready' ? null : editorProvisioningCopy.status[view.state.status];
-  }
   return null;
 }
 
@@ -325,15 +320,14 @@ function BootDetail({ view }: { view: BootView }) {
       </>
     );
   }
-  if (view.kind === 'editor_provisioning') {
-    return view.state.status === 'failed' ? (
-      <EditorProvisioningNotice
-        state={view.state}
-        retrying={view.retrying}
-        retryError={view.retryError}
-        onRetry={view.onRetry}
-      />
-    ) : null;
+  if (view.kind === 'tools_provisioning') {
+    return (
+      <div className="mt-4 flex w-full flex-col items-center gap-6">
+        {view.steps.map((step) => (
+          <ToolProvisioningNotice key={step.id} step={step} />
+        ))}
+      </div>
+    );
   }
   if (view.kind === 'runtime_unreachable') {
     return (

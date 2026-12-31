@@ -33,7 +33,10 @@ function withDatabase(
           const database = yield* RuntimeDatabase;
           const erasure = yield* ProjectDeletionParticipant;
           const erase = (projectId: number) =>
-            database.transaction('erase', (db) => erasure.eraseInTransaction(db, projectId));
+            database.transaction(
+              'erase',
+              (db) => erasure.eraseInTransaction(db, projectId).erasedWorkflowRuns,
+            );
           yield* body(database, erase);
         }).pipe(Effect.provide(layer), Effect.scoped),
       );

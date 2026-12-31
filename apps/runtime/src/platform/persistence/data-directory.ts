@@ -28,6 +28,10 @@ export interface IsagiDataDirectory {
    * `toolsPath` — the root is generic, its contents are not.
    */
   readonly editorsPath: string;
+  /**
+   * Persistent Chromium profile and browser download staging under `<root>/browsers`.
+   */
+  readonly browsersPath: string;
 }
 
 /**
@@ -63,6 +67,7 @@ export function isagiDataDirectoryPaths(root: string): IsagiDataDirectory {
     workflowsPath: resolve(canonical, 'workflows'),
     toolsPath: resolve(canonical, 'tools'),
     editorsPath: resolve(canonical, 'editors'),
+    browsersPath: resolve(canonical, 'browsers'),
   } satisfies IsagiDataDirectory;
 }
 
@@ -107,6 +112,7 @@ function createDataDirectory(root: string) {
   // creating them here keeps "who owns this location" a single answer.
   mkdirSync(paths.toolsPath, { recursive: true });
   mkdirSync(paths.editorsPath, { recursive: true });
+  mkdirSync(paths.browsersPath, { recursive: true });
 
   return DataDirectory.of({ paths });
 }

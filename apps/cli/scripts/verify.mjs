@@ -379,9 +379,22 @@ function run(command, args, { timeoutMs = commandTimeoutMs } = {}) {
  * the invoking package manager.
  */
 function cleanEnvironment() {
+  const scrubbedHarnessKeys = new Set([
+    'PI_CODING_AGENT_DIR',
+    'CLAUDE_CONFIG_DIR',
+    'CODEX_HOME',
+    'OPENCODE_CONFIG_DIR',
+    'OPENCODE_DB',
+    'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
+    'XDG_STATE_HOME',
+  ]);
   const kept = Object.fromEntries(
     Object.entries(process.env).filter(
-      ([name]) => !name.startsWith('ISAGI_') && !name.toLowerCase().startsWith('npm_'),
+      ([name]) =>
+        !name.startsWith('ISAGI_') &&
+        !name.toLowerCase().startsWith('npm_') &&
+        !scrubbedHarnessKeys.has(name),
     ),
   );
   return {

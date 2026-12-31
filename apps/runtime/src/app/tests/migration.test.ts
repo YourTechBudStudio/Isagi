@@ -12,6 +12,7 @@ import { Effect, Layer, Schema } from 'effect';
 
 import { workspaceSnapshotSchema } from '@isagi/shared/contracts';
 
+import * as browserTables from '../../browser/tables.js';
 import * as commandTables from '../../commands/tables.js';
 import * as editorTables from '../../editor/tables.js';
 import * as environmentTables from '../../environment/tables.js';
@@ -363,6 +364,7 @@ test('every module table is a migrated table with the same columns, and every mi
   // `drizzle-kit generate`.
   const declared = new Map<string, readonly string[]>();
   for (const owner of [
+    browserTables,
     commandTables,
     editorTables,
     environmentTables,

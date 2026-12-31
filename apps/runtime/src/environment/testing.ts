@@ -4,6 +4,8 @@ import { eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
 import { ProcessTokens } from '../access/index.js';
+import { BrowserRepository, BrowserService, BrowserUnavailable } from '../browser/index.js';
+import { BrowserTargetDriver, stubBrowserDownloadsStoreLayer } from '../browser/testing.js';
 import {
   makeFakeFluidcastSessions,
   type FakeFluidcastSessions,
@@ -12,9 +14,10 @@ import { ControllerRegistry } from '../controllers/registry/index.js';
 import { EditorContextService } from '../editor/index.js';
 import {
   EditorContextRepository,
-  UnavailableEditorProvisioningLayer,
-  readyEditorProvisioningLayer,
+  UnavailableToolProvisioningLayer,
   editorContextServiceLayer,
+  editorSharedStateTestLayer,
+  readyToolProvisioningLayer,
   testInstallation,
   testSessionSocketDirectory,
 } from '../editor/testing.js';
@@ -253,11 +256,11 @@ export function testLayer(
     readonly terminalService?: Partial<TerminalSessionService['Service']> | undefined;
     readonly ptyService?: Partial<PtyService['Service']> | undefined;
     /**
-     * Whether the editor is provisioned. `ready` by default so placement tests
+     * Whether Code Server is provisioned. `ready` by default so placement tests
      * exercise the operation rather than its Class C guard; `unavailable` is for
      * the tests that assert the refusal and its absence of residue.
      */
-    readonly editorProvisioning?: 'ready' | 'unavailable' | undefined;
+    readonly toolProvisioning?: 'ready' | 'unavailable' | undefined;
     /**
      * Wrap the real editor service. Concurrency tests use this to insert a
      * suspension into the window the per-worktree lock exists to protect:
@@ -390,14 +393,22 @@ export function testLayer(
   // services genuinely observe one process world; `editorServiceLayer` is
   // deliberately not reused here because it would construct a second database,
   // bus, lock, and PTY service.
+  const installation = testInstallation(dataRoot);
   const baseEditorService = editorContextServiceLayer({
     database: editorRepository,
     workspace: projectRepository,
     pty: ptyService,
     provisioning:
-      options.editorProvisioning === 'unavailable'
-        ? UnavailableEditorProvisioningLayer
-        : readyEditorProvisioningLayer(testInstallation(dataRoot)),
+      options.toolProvisioning === 'unavailable'
+        ? UnavailableToolProvisioningLayer
+        : readyToolProvisioningLayer({
+            codeServer: {
+              version: installation.version,
+              installRoot: installation.installRoot,
+              executablePath: installation.executablePath,
+            },
+          }),
+    sharedState: editorSharedStateTestLayer(installation),
     entityLock,
     bus: internalEventsLayer,
   });
@@ -407,6 +418,27 @@ export function testLayer(
         Layer.provide(baseEditorService),
       )
     : baseEditorService;
+  const browserRepository = BrowserRepository.layer.pipe(Layer.provide(database));
+  const browserService = BrowserService.layerNoDeps.pipe(
+    Layer.provide(browserRepository),
+    Layer.provide(
+      Layer.succeed(
+        BrowserTargetDriver,
+        BrowserTargetDriver.of({
+          ensureReady: Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
+          createTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
+          adoptTarget: () => Effect.fail(new BrowserUnavailable({ diagnostic: 'test stub' })),
+          sendHeldPopupOverrides: () => ({ clipboardChannel: 'test-cb' }),
+          onCrash: () => () => {},
+          onPopupAttached: () => () => {},
+          onTargetDestroyed: () => () => {},
+          onDownloadEvent: () => () => {},
+        }),
+      ),
+    ),
+    Layer.provide(stubBrowserDownloadsStoreLayer),
+    Layer.provide(internalEventsLayer),
+  );
   const surfaceService = SurfaceService.layerNoDeps.pipe(
     Layer.provide(
       (options.deletionParticipant ?? EnvironmentDeletionParticipant.none).pipe(
@@ -421,6 +453,7 @@ export function testLayer(
     Layer.provide(sessionLifecycle),
     Layer.provide(internalEventsLayer),
     Layer.provide(editorService),
+    Layer.provide(browserService),
     Layer.provide(entityLock),
     Layer.provide(registry),
     Layer.provide(fluidcast),

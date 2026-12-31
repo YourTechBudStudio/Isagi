@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -241,7 +241,9 @@ test('a node-pty attachment replays nothing twice, receives live output and exit
           );
           // Wait until the pre-attach output is in the log.
           yield* Effect.sleep('20 millis').pipe(
-            Effect.repeat({ until: () => readFileSync(logPath, 'utf8').includes('before') }),
+            Effect.repeat({
+              until: () => existsSync(logPath) && readFileSync(logPath, 'utf8').includes('before'),
+            }),
             Effect.timeout('10 seconds'),
           );
           const output = yield* Queue.unbounded<PtyOutputMessage>();

@@ -5,12 +5,14 @@ export const pathSuggestInputSchema = Schema.Struct({
   limit: Schema.optional(
     Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100)),
   ),
+  /** Suggest files beside directories. Omitted, only directories are suggested. */
+  includeFiles: Schema.optional(Schema.Boolean),
 });
 
 export const pathSuggestionSchema = Schema.Struct({
   path: Schema.String,
   label: Schema.String,
-  kind: Schema.Literal('directory'),
+  kind: Schema.Literals(['directory', 'file']),
   hidden: Schema.Boolean,
 });
 

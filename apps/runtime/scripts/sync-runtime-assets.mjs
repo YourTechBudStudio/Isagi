@@ -42,13 +42,25 @@ function syncAssets(assetRoot) {
     resolve(assetRoot, 'config-schemas', 'project-config.schema.ts'),
   );
 
-  // The Code Server release pin. Copied verbatim so the shipped runtime reads
-  // exactly the bytes the repository reviewed; a drift test asserts the two are
-  // identical.
+  // The Code Server and Chromium release pins. Copied verbatim so the shipped
+  // runtime reads exactly the bytes the repository reviewed; drift tests assert
+  // the copies are identical.
   copyFile(
     resolve(runtimeRoot, 'src', 'editor', 'provisioning', 'code-server.manifest.json'),
     resolve(assetRoot, 'code-server.manifest.json'),
   );
+  copyFile(
+    resolve(runtimeRoot, 'src', 'browser', 'chrome-headless-shell.manifest.json'),
+    resolve(assetRoot, 'chrome-headless-shell.manifest.json'),
+  );
+
+  // Browser bridge scripts run inside Chromium targets; copied verbatim so runtime tests and the
+  // bundled build load the exact reviewed source via `readTextAsset`.
+  const browserScriptsRoot = resolve(runtimeRoot, 'src', 'browser', 'scripts');
+  for (const name of readdirSync(browserScriptsRoot)) {
+    if (!name.endsWith('.js')) continue;
+    copyFile(resolve(browserScriptsRoot, name), resolve(assetRoot, 'browser-scripts', name));
+  }
 
   // Every Markdown file ships except the directory's own agent instructions.
   const skillContentRoot = resolve(runtimeRoot, 'src', 'harnesses', 'skill-content');

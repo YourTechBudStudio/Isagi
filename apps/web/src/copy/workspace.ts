@@ -73,6 +73,7 @@ export const emptySurfaceCopy = {
     startAgent: 'Agent session',
     startTerminal: 'Terminal',
     openEditor: 'Editor',
+    openBrowser: 'Browser',
     close: 'Close surface',
   },
 } as const;

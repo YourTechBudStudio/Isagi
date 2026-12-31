@@ -9,7 +9,6 @@ import {
   openEditorInputSchema,
   openEditorOutputSchema,
   openEditorRouteParamsSchema,
-  retryEditorProvisioningOutputSchema,
 } from './types.js';
 
 export const editorEndpoints = {
@@ -53,17 +52,6 @@ export const editorEndpoints = {
     output: editorDiagnosticsOutputSchema,
     errors: editorApiErrorSchema,
   },
-  /**
-   * The provisioning *state* is composed into the control-plane snapshot, but
-   * the *operation* belongs to the domain that owns the work.
-   */
-  retryProvisioning: {
-    id: 'editor.retryProvisioning',
-    method: 'POST',
-    path: '/editor/provisioning/retry',
-    output: retryEditorProvisioningOutputSchema,
-    errors: editorApiErrorSchema,
-  },
 } as const satisfies {
   readonly open: ApiEndpoint<
     typeof openEditorInputSchema,
@@ -83,10 +71,5 @@ export const editorEndpoints = {
     typeof editorApiErrorSchema,
     typeof editorContextRouteParamsSchema,
     typeof editorDiagnosticsQuerySchema
-  >;
-  readonly retryProvisioning: ApiEndpoint<
-    undefined,
-    typeof retryEditorProvisioningOutputSchema,
-    typeof editorApiErrorSchema
   >;
 };

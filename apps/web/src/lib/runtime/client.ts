@@ -1,20 +1,44 @@
-import { Context, Effect, Layer, Stream } from 'effect';
+import { Context, Effect, Layer, Option, Schema, Stream } from 'effect';
 import { HttpClient } from 'effect/http';
 
 import {
   apiBasePath,
   apiEndpoints,
+  apiErrorResponseSchema,
+  apiSuccessResponseSchema,
+  browserContentEndpoints,
+  browserUploadEndpoint,
+  browserUploadOutputSchema,
   fluidcastEndpoints,
   guiBinaryUploadEndpoints,
   guiContentEndpoints,
   guiEventStreamEndpoints,
   workflowContentEndpoints,
   agentSessionPtyWebSocketEndpoint,
+  browserStreamWebSocketEndpoint,
   commandLogStreamWebSocketEndpoint,
   terminalSessionPtyWebSocketEndpoint,
   runtimeEventsWebSocketEndpoint,
   type AuthLoginInput,
   type AuthSessionOutput,
+  type BrowserNavigationResult,
+  type BrowserTargetId,
+  type BrowserUploadOutput,
+  type BrowserViewportState,
+  type NavigateBrowserInput,
+  type NavigateBrowserOutput,
+  type CloseEphemeralBrowserOutput,
+  type CreateEphemeralBrowserInput,
+  type CreateEphemeralBrowserOutput,
+  type OpenBrowserForUrlInput,
+  type OpenBrowserForUrlOutput,
+  type OpenBrowserInput,
+  type OpenBrowserOutput,
+  type PromoteBrowserInput,
+  type ReloadBrowserInput,
+  type ReloadBrowserOutput,
+  type RestartBrowserOutput,
+  type SetBrowserDevicePresetInput,
   type CompactGuiSessionInput,
   type CompactGuiSessionOutput,
   type SetAgentSessionInteractionModeInput,
@@ -28,7 +52,8 @@ import {
   type OpenEditorInput,
   type OpenEditorOutput,
   type RefreshInventoryOutput,
-  type RetryEditorProvisioningOutput,
+  type ToolId,
+  type ToolState,
   type CreatePaneOutput,
   type CreateSurfaceInput,
   type CreateSurfaceOutput,
@@ -404,6 +429,7 @@ export interface RuntimeApiShape {
   readonly suggestProjectPaths: (
     input: string,
     limit?: number,
+    includeFiles?: boolean,
   ) => Effect.Effect<PathSuggestOutput, RuntimeCallError<typeof apiEndpoints.paths.suggestions>>;
   readonly pauseWorkflow: (
     runId: number,
@@ -546,10 +572,89 @@ export interface RuntimeApiShape {
     EditorDiagnosticsOutput,
     RuntimeCallError<typeof apiEndpoints.editor.diagnostics>
   >;
-  readonly retryEditorProvisioning: () => Effect.Effect<
-    RetryEditorProvisioningOutput,
-    RuntimeCallError<typeof apiEndpoints.editor.retryProvisioning>
+  readonly retryToolProvisioning: (
+    toolId: ToolId,
+  ) => Effect.Effect<ToolState, RuntimeCallError<typeof apiEndpoints.tools.retry>>;
+  readonly openBrowser: (
+    input: OpenBrowserInput,
+  ) => Effect.Effect<OpenBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.open>>;
+  readonly openBrowserForUrl: (
+    input: OpenBrowserForUrlInput,
+  ) => Effect.Effect<
+    OpenBrowserForUrlOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.openForUrl>
   >;
+  readonly promoteBrowserArtifact: (
+    input: PromoteBrowserInput,
+  ) => Effect.Effect<OpenBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.promote>>;
+  readonly createEphemeralBrowser: (
+    input: CreateEphemeralBrowserInput,
+  ) => Effect.Effect<
+    CreateEphemeralBrowserOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.createEphemeral>
+  >;
+  readonly closeEphemeralBrowser: (
+    targetId: BrowserTargetId,
+  ) => Effect.Effect<
+    CloseEphemeralBrowserOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.closeEphemeral>
+  >;
+  readonly navigateBrowser: (
+    targetId: BrowserTargetId,
+    input: NavigateBrowserInput,
+  ) => Effect.Effect<NavigateBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.navigate>>;
+  readonly goBackBrowser: (
+    targetId: BrowserTargetId,
+  ) => Effect.Effect<BrowserNavigationResult, RuntimeCallError<typeof apiEndpoints.browser.goBack>>;
+  readonly goForwardBrowser: (
+    targetId: BrowserTargetId,
+  ) => Effect.Effect<
+    BrowserNavigationResult,
+    RuntimeCallError<typeof apiEndpoints.browser.goForward>
+  >;
+  readonly reloadBrowser: (
+    targetId: BrowserTargetId,
+    input: ReloadBrowserInput,
+  ) => Effect.Effect<ReloadBrowserOutput, RuntimeCallError<typeof apiEndpoints.browser.reload>>;
+  readonly restartBrowserTarget: (
+    targetId: BrowserTargetId,
+  ) => Effect.Effect<
+    RestartBrowserOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.restartTarget>
+  >;
+  readonly setBrowserDevicePreset: (
+    targetId: BrowserTargetId,
+    input: SetBrowserDevicePresetInput,
+  ) => Effect.Effect<
+    BrowserViewportState,
+    RuntimeCallError<typeof apiEndpoints.browser.setDevicePreset>
+  >;
+  readonly uploadBrowserFiles: (
+    targetId: BrowserTargetId,
+    chooserId: string,
+    files: readonly File[],
+  ) => Effect.Effect<
+    | { readonly ok: true; readonly data: BrowserUploadOutput }
+    | {
+        readonly ok: false;
+        readonly code: string;
+        readonly reason: string | null;
+        readonly message: string;
+      },
+    RuntimeUrlUnavailable
+  >;
+  readonly resolveBrowserDownloadUrl: (
+    downloadId: string,
+  ) => Effect.Effect<string, RuntimeUrlUnavailable>;
+  readonly resolveBrowserStreamWebSocketUrl: (
+    targetId: BrowserTargetId,
+    query?: {
+      readonly maxWidth?: number;
+      readonly maxHeight?: number;
+      readonly quality?: number;
+      readonly paused?: boolean;
+    },
+  ) => Effect.Effect<string, RuntimeUrlUnavailable>;
   /**
    * A stable name for the runtime this app is talking to: the normalized runtime URL, since no
    * runtime-issued identifier is on the wire and the app resolves one runtime URL per session.
@@ -861,8 +966,12 @@ export function makeRuntimeApi(
       request(apiEndpoints.worktrees.deletePreflight, { projectId, worktreeId }),
     deleteWorktree: (projectId, worktreeId, input) =>
       request(apiEndpoints.worktrees.delete, { projectId, worktreeId }, input),
-    suggestProjectPaths: (input, limit = 25) =>
-      request(apiEndpoints.paths.suggestions, { input, limit }),
+    suggestProjectPaths: (input, limit = 25, includeFiles = false) =>
+      request(apiEndpoints.paths.suggestions, {
+        input,
+        limit,
+        ...(includeFiles ? { includeFiles } : {}),
+      }),
     pauseWorkflow: (runId) => request(apiEndpoints.workflows.pause, { runId }),
     resumeWorkflow: (runId) => request(apiEndpoints.workflows.resume, { runId }),
     retryWorkflow: (runId) => request(apiEndpoints.workflows.retry, { runId }),
@@ -907,7 +1016,107 @@ export function makeRuntimeApi(
     // incarnation is named because the durable context outlives its incarnations.
     editorDiagnostics: (editorContextId, ptyProcessId) =>
       request(apiEndpoints.editor.diagnostics, { editorContextId }, { ptyProcessId }),
-    retryEditorProvisioning: () => request(apiEndpoints.editor.retryProvisioning),
+    retryToolProvisioning: (toolId) => request(apiEndpoints.tools.retry, { toolId }),
+    openBrowser: (input) => request(apiEndpoints.browser.open, input),
+    openBrowserForUrl: (input) => request(apiEndpoints.browser.openForUrl, input),
+    promoteBrowserArtifact: (input) => request(apiEndpoints.browser.promote, input),
+    createEphemeralBrowser: (input) => request(apiEndpoints.browser.createEphemeral, input),
+    closeEphemeralBrowser: (targetId) => request(apiEndpoints.browser.closeEphemeral, { targetId }),
+    navigateBrowser: (targetId, input) =>
+      request(apiEndpoints.browser.navigate, { targetId }, input),
+    goBackBrowser: (targetId) => request(apiEndpoints.browser.goBack, { targetId }),
+    goForwardBrowser: (targetId) => request(apiEndpoints.browser.goForward, { targetId }),
+    reloadBrowser: (targetId, input) => request(apiEndpoints.browser.reload, { targetId }, input),
+    restartBrowserTarget: (targetId) => request(apiEndpoints.browser.restartTarget, { targetId }),
+    setBrowserDevicePreset: (targetId, input) =>
+      request(apiEndpoints.browser.setDevicePreset, { targetId }, input),
+    uploadBrowserFiles: (targetId, chooserId, files) =>
+      Effect.gen(function* () {
+        const uploadUrl = yield* atRuntimeUrl((runtimeUrl) => {
+          const url = new URL(
+            `${apiBasePath}${interpolatePath(browserUploadEndpoint.path, { targetId })}`,
+            runtimeUrl,
+          );
+          url.searchParams.set('chooserId', chooserId);
+          return url.toString();
+        });
+        const formData = new FormData();
+        for (const file of files) {
+          formData.append('files', file, file.name);
+        }
+        return yield* Effect.tryPromise({
+          try: async () => {
+            const response = await fetch(uploadUrl, {
+              method: 'POST',
+              body: formData,
+              credentials: 'include',
+            });
+            if (response.status === 401) {
+              signalAuthRequired();
+            }
+            const payload: unknown = await response.json().catch(() => null);
+            if (!response.ok) {
+              const decodedErr = Schema.decodeUnknownOption(
+                apiErrorResponseSchema(browserUploadEndpoint.errors),
+              )(payload);
+              if (Option.isSome(decodedErr)) {
+                const err = decodedErr.value.error;
+                const data = err.data as { readonly reason?: unknown } | undefined;
+                const reason = typeof data?.reason === 'string' ? data.reason : null;
+                return {
+                  ok: false as const,
+                  code: err.code,
+                  reason,
+                  message: err.message,
+                };
+              }
+              return {
+                ok: false as const,
+                code: response.status === 413 ? 'browser_upload_too_large' : 'upload_failed',
+                reason: null,
+                message: 'Upload failed.',
+              };
+            }
+            const decodedOk = Schema.decodeUnknownOption(
+              apiSuccessResponseSchema(browserUploadOutputSchema),
+            )(payload);
+            if (Option.isNone(decodedOk)) {
+              return {
+                ok: false as const,
+                code: 'unexpected_response',
+                reason: null,
+                message: 'Unexpected upload response.',
+              };
+            }
+            return { ok: true as const, data: decodedOk.value.data };
+          },
+          catch: () => ({
+            ok: false as const,
+            code: 'network_error',
+            reason: null,
+            message: 'Upload request failed.',
+          }),
+        }).pipe(Effect.catch((fallback) => Effect.succeed(fallback)));
+      }),
+    resolveBrowserDownloadUrl: (downloadId) =>
+      atRuntimeUrl((runtimeUrl) =>
+        contentEndpointUrl(runtimeUrl, browserContentEndpoints.downloadFile, { downloadId }),
+      ),
+    resolveBrowserStreamWebSocketUrl: (targetId, query) =>
+      atRuntimeUrl((runtimeUrl) => {
+        const ws = new URL(
+          `${apiBasePath}${interpolatePath(browserStreamWebSocketEndpoint.path, { targetId })}`,
+          runtimeUrl,
+        );
+        ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:';
+        if (query?.maxWidth !== undefined) ws.searchParams.set('maxWidth', String(query.maxWidth));
+        if (query?.maxHeight !== undefined) {
+          ws.searchParams.set('maxHeight', String(query.maxHeight));
+        }
+        if (query?.quality !== undefined) ws.searchParams.set('quality', String(query.quality));
+        if (query?.paused) ws.searchParams.set('paused', 'true');
+        return ws.toString();
+      }),
     runtimeIdentity: () => atRuntimeUrl(normalizeRuntimeIdentity),
     resolveRuntimeUrl: () => atRuntimeUrl((runtimeUrl) => new URL(runtimeUrl).href),
     setAgentInteractionMode: (agentSessionId, input) =>
