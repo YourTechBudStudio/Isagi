@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 import type { SurfaceDetail } from '@isagi/shared/contracts';
 
 import { toastCopy } from '../../copy/index.js';
+import { holdsSelection } from '../dom-selection.js';
 import { isPaletteOpen } from '../palette/store.js';
 import { sessionObject } from '../state/channel.js';
 import { patch, peek } from '../state/policy.js';
@@ -65,7 +66,8 @@ interface PaneFocusRegistration extends PaneFocusTarget {
  * - registered pane focus targets and the pending focus request;
  * - the scheduled focus frames and their revision;
  * - the drawer's focus function while it is open;
- * - whether keyboard focus is held back after a focus request from outside the app.
+ * - whether keyboard focus is held back after a focus request from outside the app;
+ * - whether the primary pointer is down, and whether a focus request came due meanwhile.
  */
 interface WorkbenchFocus {
   readonly focusRevisionByWorktreeId: Map<number, number>;
@@ -81,6 +83,10 @@ interface WorkbenchFocus {
    * user was typing elsewhere cannot answer the prompt the request brought into view.
    */
   keyboardHeld: boolean;
+  /** Kept by `trackPointerPress`. Moving focus during a press would end the drag that selects text. */
+  pointerPressed: boolean;
+  /** The pending focus request came due during a press; `trackPointerPress` takes it up on release. */
+  focusDueOnRelease: boolean;
 }
 
 export const workbenchFocusAtom = sessionObject((): WorkbenchFocus => ({
@@ -91,6 +97,8 @@ export const workbenchFocusAtom = sessionObject((): WorkbenchFocus => ({
   scheduledFocusFrames: [],
   drawerFocusTarget: null,
   keyboardHeld: false,
+  pointerPressed: false,
+  focusDueOnRelease: false,
 }));
 
 const focusOf = (registry: Registry): WorkbenchFocus => registry.get(workbenchFocusAtom);
@@ -102,6 +110,8 @@ const focusOf = (registry: Registry): WorkbenchFocus => registry.get(workbenchFo
  */
 export function activateSurface(registry: Registry, input: ActivateSurfaceInput) {
   focusOf(registry).keyboardHeld = false;
+  const paneId = resolvePaneIdFromCache(registry, input.surfaceId);
+  if (paneId !== null) releasePaneSelection(input.surfaceId, paneId);
   activateSurfaceUnheld(registry, input);
 }
 
@@ -258,11 +268,14 @@ export function syncActivePaneFromSurfaceDetail(
 /**
  * Return keyboard focus to the active pane after a person's action: closing focus-capturing chrome,
  * or selecting, opening or deleting a worktree. The action is the person's next activation, so it
- * ends a focus request's keyboard hold. Code that only re-asserts focus because a pane rendered
+ * ends a focus request's keyboard hold, and any text selection left in that pane, which would
+ * otherwise keep the keyboard from it. Code that only re-asserts focus because a pane rendered
  * uses `reassertActivePaneFocus`.
  */
 export function restoreActivePaneFocus(registry: Registry) {
   focusOf(registry).keyboardHeld = false;
+  const target = resolveActivePaneTarget(registry);
+  if (target) releasePaneSelection(target.surfaceId, target.paneId);
   reassertActivePaneFocus(registry);
 }
 
@@ -344,6 +357,51 @@ export function paneFocusAllowed(registry: Registry): boolean {
   );
 }
 
+/**
+ * Whether the user is pressing the pointer, or has text selected in this pane: focus that moves now
+ * would take the selection away. Kept apart from `paneFocusAllowed`, which also gates shortcuts that
+ * must keep working while text is selected.
+ */
+export function paneFocusInterruptsUser(registry: Registry, surfaceId: number, paneId: number) {
+  return focusOf(registry).pointerPressed || paneHoldsSelection(paneFocusKey(surfaceId, paneId));
+}
+
+/** Follow the primary pointer on `target` (the window), so pane focus can wait for its release. */
+export function trackPointerPress(registry: Registry, target: EventTarget): () => void {
+  const state = focusOf(registry);
+  const press = (event: Event) => {
+    if ((event as PointerEvent).button === 0) state.pointerPressed = true;
+  };
+  const release = (event?: Event) => {
+    const waiting = state.focusDueOnRelease || state.scheduledFocusFrames.length > 0;
+    state.pointerPressed = false;
+    state.focusDueOnRelease = false;
+    const key = state.pendingFocusKey;
+    if (!waiting || key === null) return;
+    // Delivered before this press's `click`, so a menu that the click opens keeps the keyboard. A
+    // selection still standing may be one this click is about to clear, so that is judged after it.
+    if (event?.type === 'pointerup' && !paneHoldsSelection(key)) {
+      state.scheduledFocusRevision += 1;
+      cancelScheduledFocusFrames(state);
+      deliverFocus(registry, key);
+      return;
+    }
+    scheduleFocus(registry, key);
+  };
+  // A press can end without a pointerup here: the browser cancels it, or the window loses focus.
+  const releases = ['pointerup', 'pointercancel'];
+  target.addEventListener('pointerdown', press, true);
+  for (const type of releases) target.addEventListener(type, release, true);
+  // Not captured: that would also hear every element's blur, which the press itself causes.
+  target.addEventListener('blur', release);
+  return () => {
+    target.removeEventListener('pointerdown', press, true);
+    for (const type of releases) target.removeEventListener(type, release, true);
+    target.removeEventListener('blur', release);
+    release();
+  };
+}
+
 export function cancelWorkbenchFocusPersistence(registry: Registry, worktreeId: number) {
   nextFocusRevision(registry, worktreeId);
 }
@@ -358,7 +416,7 @@ export function registerPaneFocusTarget(
   },
 ) {
   const state = focusOf(registry);
-  const key = paneKey(input.surfaceId, input.paneId);
+  const key = paneFocusKey(input.surfaceId, input.paneId);
   const registration: PaneFocusRegistration = {
     token: Symbol(`pane-focus-${key}`),
     priority: input.priority ?? 0,
@@ -424,7 +482,7 @@ function activatePaneWithRevision(
 }
 
 function requestPaneFocus(registry: Registry, surfaceId: number, paneId: number) {
-  const key = paneKey(surfaceId, paneId);
+  const key = paneFocusKey(surfaceId, paneId);
   focusOf(registry).pendingFocusKey = key;
   scheduleFocus(registry, key);
 }
@@ -436,28 +494,8 @@ function scheduleFocus(registry: Registry, key: string) {
   cancelScheduledFocusFrames(state);
 
   const run = () => {
-    if (revision !== state.scheduledFocusRevision) {
-      return;
-    }
-    // Ownership is checked at fire time, not request time: that is what defeats
-    // the steal. A palette row's `run()` may request pane focus while the
-    // palette is still up; by the time the deferred callback runs an overlay
-    // owns focus and the request dies here. `pendingFocusKey` is cleared so a
-    // later pane registration cannot resurrect an obsolete request — each
-    // overlay's own close path is the correctly ordered way pane focus returns.
-    // The revision check above must stay first, so a stale callback never
-    // clears a newer request's pending key.
-    if (!paneFocusAllowed(registry)) {
-      state.pendingFocusKey = null;
-      return;
-    }
-    const target = bestTargetForKey(state, key);
-    if (!target) {
-      state.pendingFocusKey = key;
-      return;
-    }
-    state.pendingFocusKey = null;
-    target.focus();
+    // A stale callback must not clear a newer request's pending key.
+    if (revision === state.scheduledFocusRevision) deliverFocus(registry, key);
   };
 
   if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
@@ -478,6 +516,34 @@ function scheduleFocus(registry: Registry, key: string) {
     state.scheduledFocusFrames = [...state.scheduledFocusFrames, secondFrame];
   });
   state.scheduledFocusFrames = [firstFrame];
+}
+
+function deliverFocus(registry: Registry, key: string) {
+  const state = focusOf(registry);
+  // Ownership is checked at fire time, not request time: that is what defeats
+  // the steal. A palette row's `run()` may request pane focus while the
+  // palette is still up; by the time the deferred callback runs an overlay
+  // owns focus and the request dies here. `pendingFocusKey` is cleared so a
+  // later pane registration cannot resurrect an obsolete request — each
+  // overlay's own close path is the correctly ordered way pane focus returns.
+  if (!paneFocusAllowed(registry)) {
+    state.pendingFocusKey = null;
+    return;
+  }
+  const target = bestTargetForKey(state, key);
+  if (!target) {
+    state.pendingFocusKey = key;
+    return;
+  }
+  // The press may be the start of a text selection, so the request waits for the release.
+  if (state.pointerPressed) {
+    state.pendingFocusKey = key;
+    state.focusDueOnRelease = true;
+    return;
+  }
+  state.pendingFocusKey = null;
+  if (paneHoldsSelection(key)) return;
+  target.focus();
 }
 
 function cancelScheduledFocusFrames(state: WorkbenchFocus) {
@@ -620,11 +686,22 @@ function resolveActivePaneTarget(registry: Registry): ActivatePaneInput | null {
 
 function activePaneKey(registry: Registry) {
   const target = resolveActivePaneTarget(registry);
-  return target ? paneKey(target.surfaceId, target.paneId) : null;
+  return target ? paneFocusKey(target.surfaceId, target.paneId) : null;
 }
 
-function paneKey(surfaceId: number, paneId: number) {
+/** Names a pane to the router. `SurfaceLayout` puts it on the pane's wrapper as `data-pane-focus-key`. */
+export function paneFocusKey(surfaceId: number, paneId: number) {
   return `${surfaceId}:${paneId}`;
+}
+
+function paneHoldsSelection(key: string) {
+  if (typeof document === 'undefined') return false;
+  const root = document.querySelector(`[data-pane-focus-key="${key}"]`);
+  return root !== null && holdsSelection(root);
+}
+
+function releasePaneSelection(surfaceId: number, paneId: number) {
+  if (paneHoldsSelection(paneFocusKey(surfaceId, paneId))) window.getSelection()?.removeAllRanges();
 }
 
 function nextFocusRevision(registry: Registry, worktreeId: number) {

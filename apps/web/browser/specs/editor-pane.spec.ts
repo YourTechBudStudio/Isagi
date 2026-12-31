@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { clientPlatforms, emulateClientPlatform } from './support/client-platform.js';
+import { dragAcross, selectedText } from './support/select-text.js';
 
 /**
  * The editor pane, mounted through the production `Surface` against a fake
@@ -326,6 +327,14 @@ test('the focus router can land keyboard focus back inside the workbench', async
   await expect
     .poll(() => page.evaluate(() => document.activeElement?.tagName ?? null))
     .toBe('IFRAME');
+});
+
+test('the header title can be selected without the workbench taking focus mid-drag', async ({
+  page,
+}) => {
+  await expect(workbench(page).locator('.status')).toBeVisible();
+  await dragAcross(page, header(page), 'feat/embedded-editor');
+  expect(await selectedText(page)).toBe('feat/embedded-editor');
 });
 
 test('with no workbench up, focus lands on the pane itself', async ({ page }) => {
