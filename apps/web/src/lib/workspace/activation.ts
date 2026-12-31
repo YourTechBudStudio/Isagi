@@ -7,6 +7,7 @@ import type { SurfaceDetail } from '@isagi/shared/contracts';
 import { toastCopy } from '../../copy/index.js';
 import { holdsSelection } from '../dom-selection.js';
 import { isPaletteOpen } from '../palette/store.js';
+import { isPhoneShell, isTextEntryElement } from '../shell/index.js';
 import { sessionObject } from '../state/channel.js';
 import { patch, peek } from '../state/policy.js';
 import { useRegistry } from '../state/registry.js';
@@ -26,6 +27,7 @@ import {
   activeSurfaceByWorktreeAtom,
   diagramFullViewOpenAtom,
   drawerAtom,
+  phoneOverlayCountAtom,
   selectionAtom,
   selectWorktree,
   setActivePane,
@@ -353,7 +355,8 @@ export function paneFocusAllowed(registry: Registry): boolean {
     !isPaletteOpen(registry) &&
     !registry.get(drawerAtom).open &&
     !registry.get(workflowInspectorOpenAtom) &&
-    !registry.get(diagramFullViewOpenAtom)
+    !registry.get(diagramFullViewOpenAtom) &&
+    registry.get(phoneOverlayCountAtom) === 0
   );
 }
 
@@ -400,6 +403,35 @@ export function trackPointerPress(registry: Registry, target: EventTarget): () =
     target.removeEventListener('blur', release);
     release();
   };
+}
+
+/**
+ * Whether programmatic focus may move onto a text-entry element (a textarea,
+ * text input, terminal, or the browser's hidden page input). False whenever an
+ * overlay owns focus or the session is running in the phone shell, where
+ * focusing text entry from code would pop the software keyboard.
+ */
+export function programmaticTextFocusAllowed(registry: Registry): boolean {
+  return paneFocusAllowed(registry) && !isPhoneShell(registry);
+}
+
+/**
+ * Focuses `target` programmatically, respecting the phone text-entry rule.
+ * When `target` is a text-entry element and programmatic text focus is
+ * suppressed, does nothing — never substitutes a pane shell, which would close
+ * an open keyboard if re-asserted during typing.
+ */
+export function focusProgrammatically(
+  registry: Registry,
+  target: HTMLElement | null | undefined,
+  options?: FocusOptions,
+): boolean {
+  if (!target) return false;
+  if (isTextEntryElement(target) && !programmaticTextFocusAllowed(registry)) {
+    return false;
+  }
+  target.focus(options);
+  return true;
 }
 
 export function cancelWorkbenchFocusPersistence(registry: Registry, worktreeId: number) {

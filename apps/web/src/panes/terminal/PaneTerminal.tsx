@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import { useRegistry } from '../../lib/state/registry.js';
-import { reassertActivePaneFocus, usePaneFocusTarget } from '../../lib/workspace/activation.js';
+import {
+  programmaticTextFocusAllowed,
+  reassertActivePaneFocus,
+  usePaneFocusTarget,
+} from '../../lib/workspace/activation.js';
 import type { TerminalPresentationController } from '../../lib/workspace/terminal-presentation/controller.js';
 import { TerminalRevealSlot } from './terminal-reveal/index.js';
 
@@ -19,7 +23,9 @@ export function PaneTerminal({
 }) {
   const destinationRef = useRef<HTMLDivElement | null>(null);
   const registry = useRegistry();
-  const focusTerminal = useCallback(() => presentation.focus(), [presentation]);
+  const focusTerminal = useCallback(() => {
+    if (programmaticTextFocusAllowed(registry)) presentation.focus();
+  }, [presentation, registry]);
   const snapshot = useSyncExternalStore(
     presentation.subscribe,
     presentation.getSnapshot,

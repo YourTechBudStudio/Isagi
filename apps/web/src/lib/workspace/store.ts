@@ -60,6 +60,12 @@ export const workflowInspectorOpenAtom = Atom.make(false).pipe(Atom.keepAlive);
  */
 export const diagramFullViewOpenAtom = Atom.make(false).pipe(Atom.keepAlive);
 
+/**
+ * Count of open phone-shell overlay containers (bottom sheets, side drawers, action sheets).
+ * While non-zero, `paneFocusAllowed` returns false so panes behind the sheet cannot steal focus.
+ */
+export const phoneOverlayCountAtom = Atom.make(0).pipe(Atom.keepAlive);
+
 type Registry = AtomRegistry.AtomRegistry;
 
 export function setSelection(registry: Registry, selection: WorkspaceSelection): void {
@@ -176,6 +182,20 @@ export function setWorkflowInspectorOpen(registry: Registry, open: boolean): voi
 
 export function setDiagramFullViewOpen(registry: Registry, open: boolean): void {
   registry.set(diagramFullViewOpenAtom, open);
+}
+
+/**
+ * Marks one phone overlay container as open and returns an idempotent release function.
+ * Multiple nested containers stack cleanly via the counter.
+ */
+export function enterPhoneOverlay(registry: Registry): () => void {
+  registry.update(phoneOverlayCountAtom, (count) => count + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    registry.update(phoneOverlayCountAtom, (count) => Math.max(0, count - 1));
+  };
 }
 
 /** Opens the drawer, selecting `commandId` when given and keeping the selection otherwise. */

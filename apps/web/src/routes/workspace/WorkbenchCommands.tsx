@@ -1,15 +1,13 @@
-import { useAtom, useAtomValue } from '@effect/atom-react';
+import { useAtomValue } from '@effect/atom-react';
 import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
 import { AlertTriangle, Play, RefreshCw, RotateCcw, Square } from 'lucide-react';
-import { useCallback, useMemo } from 'react';
+import type { ReactNode } from 'react';
 
 import type { CommandRunStatus } from '@isagi/shared/contracts';
 
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { workbenchCopy } from '../../copy/index.js';
-import { disabledQuery } from '../../lib/state/policy.js';
-import { useRegistry } from '../../lib/state/registry.js';
 import { mutationError, queryError } from '../../lib/state/result.js';
 import {
   commandAffordances,
@@ -17,136 +15,76 @@ import {
   commandDetailNotice,
   type CommandDetailNotice as CommandDetailNoticeValue,
   type CommandNoticeTone,
-  presentedCommands,
-  type CommandPresentation,
-  type PresentedCommand,
 } from '../../lib/workspace/command-attention.js';
 import { commandLogDisplayState } from '../../lib/workspace/command-log/display.js';
 import { useCommandLogStream } from '../../lib/workspace/command-log/stream.js';
 import { commandEndpointsPresentation } from '../../lib/workspace/command-ports.js';
-import { useActiveWorktree } from '../../lib/workspace/hooks.js';
-import {
-  commandActionAtoms,
-  commandLogMetadataAtom,
-  worktreeCommandsAtom,
-  type CommandActionResult,
-} from '../../lib/workspace/queries.js';
+import { commandLogMetadataAtom } from '../../lib/workspace/queries.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
-import {
-  drawerAtom,
-  selectCommand as selectDrawerCommand,
-  type DrawerState,
-} from '../../lib/workspace/store.js';
 import { CommandEndpoints } from './CommandEndpoints.js';
+import {
+  useCommandActions,
+  useWorktreeCommands,
+  type CommandAction,
+  type CommandConfigError,
+  type CommandListItem,
+  type CommandListSection,
+} from './useWorktreeCommands.js';
 import { XtermSurface } from './XtermSurface.js';
 
-/** One command action's state and its trigger, as a component holds it. */
-interface CommandAction {
-  readonly result: CommandActionResult;
-  readonly start: (commandName: string) => void;
-}
-
 /**
- * Run / stop / restart for one worktree, owned by the calling component instance: each caller
- * builds its own fn atoms, so the list and the detail never share a pending or error state.
- */
-function useCommandActions(worktreeId: number | null) {
-  const atoms = useMemo(() => commandActionAtoms(worktreeId), [worktreeId]);
-  const [run, startRun] = useAtom(atoms.run);
-  const [stop, startStop] = useAtom(atoms.stop);
-  const [restart, startRestart] = useAtom(atoms.restart);
-  return {
-    run: { result: run, start: startRun } satisfies CommandAction,
-    stop: { result: stop, start: startStop } satisfies CommandAction,
-    restart: { result: restart, start: startRestart } satisfies CommandAction,
-  };
-}
-
-/**
- * The commands master-detail shown inside the workbench drawer. Commands are
+ * The desktop commands master-detail shown inside the workbench drawer. Commands are
  * processes you *watch* (logs, ports, run/stop); interactive shells live on the
  * canvas as terminal surfaces, not here.
  */
-const selectSelectedCommandId = (drawer: DrawerState) => drawer.selectedCommandId;
-
 export function CommandsView() {
-  const worktree = useActiveWorktree();
-  const registry = useRegistry();
-  const selectedId = useAtomValue(drawerAtom, selectSelectedCommandId);
-  const selectCommand = useCallback(
-    (commandName: string) => selectDrawerCommand(registry, commandName),
-    [registry],
-  );
-  const commandsAtom = worktree ? worktreeCommandsAtom(worktree.id) : disabledQuery;
-  const commands = useAtomValue(commandsAtom);
-  const refetchCommands = () => registry.refresh(commandsAtom);
-  const { run: runCommand, stop: stopCommand } = useCommandActions(worktree?.id ?? null);
-  const commandRead = Option.getOrUndefined(AsyncResult.value(commands));
+  const state = useWorktreeCommands();
 
-  if (!worktree) {
+  if (state.kind === 'no_worktree') {
     return <EmptyCommandsState label={workbenchCopy.emptyCommands} />;
   }
 
-  if (commands._tag === 'Failure') {
+  if (state.kind === 'read_failed') {
+    return (
+      <CommandDiagnosticState title={state.title} body={state.body} onRefresh={state.onRefresh} />
+    );
+  }
+
+  if (state.kind === 'config_error_empty') {
     return (
       <CommandDiagnosticState
-        title={workbenchCopy.commandReadFailedTitle}
-        body={formatRuntimeError(queryError(commands))}
-        onRefresh={refetchCommands}
+        title={state.title}
+        body={state.body}
+        diagnostic={state.diagnostic}
+        onRefresh={state.onRefresh}
       />
     );
   }
 
-  const configError = commandRead?.status === 'config_error' ? commandRead.diagnostic : null;
-  const listed = presentedCommands(commandRead);
-
-  // Nothing to list, so the diagnostic *is* the content. Without this branch a
-  // broken config with no live commands would render an empty drawer, which says
-  // nothing about why the commands are gone.
-  if (configError && listed.length === 0) {
-    return (
-      <CommandDiagnosticState
-        title={workbenchCopy.commandConfigDiagnosticTitle}
-        body={workbenchCopy.commandConfigDiagnosticBody}
-        diagnostic={`${configError.path}\n${configError.message}`}
-        onRefresh={refetchCommands}
-      />
-    );
-  }
-
-  const withPresentation = (presentation: CommandPresentation) =>
-    listed.filter((command) => command.presentation === presentation);
-  const selected = listed.find((command) => command.name === selectedId) ?? listed[0] ?? null;
+  const selected = state.explicitSelected ?? state.listed[0] ?? null;
 
   return (
     <>
       <CommandList
         // Shown whatever is selected: the palette and the strip open this drawer
         // to explain the error without choosing a command.
-        configError={configError}
-        sections={[
-          { commands: withPresentation('configured') },
-          { commands: withPresentation('managed') },
-          {
-            title: workbenchCopy.commandTemporaryLabel,
-            commands: withPresentation('temporary'),
-          },
-          { title: workbenchCopy.commandRemovedSection, commands: withPresentation('removed') },
-        ]}
+        configError={state.configError}
+        sections={state.sections}
         selected={selected}
-        onSelect={selectCommand}
-        loading={commands._tag === 'Initial'}
-        runCommand={runCommand}
-        stopCommand={stopCommand}
+        onSelect={state.onSelect}
+        loading={state.loading}
+        runCommand={state.runCommand}
+        stopCommand={state.stopCommand}
+        className="w-52 flex-none border-r border-line/12"
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
         {selected ? (
           <CommandDetail
             command={selected}
-            worktreeId={worktree.id}
-            configBroken={configError !== null}
-            onRefreshCatalog={configError ? refetchCommands : undefined}
+            worktreeId={state.worktreeId}
+            configBroken={state.configError !== null}
+            onRefreshCatalog={state.onRefreshCatalog}
           />
         ) : null}
       </div>
@@ -154,7 +92,7 @@ export function CommandsView() {
   );
 }
 
-function CommandList({
+export function CommandList({
   configError,
   sections,
   selected,
@@ -162,22 +100,21 @@ function CommandList({
   loading = false,
   runCommand,
   stopCommand,
+  className = '',
 }: {
-  readonly configError: { readonly path: string; readonly message: string } | null;
-  readonly sections: readonly {
-    readonly title?: string | undefined;
-    readonly commands: readonly PresentedCommand[];
-  }[];
-  readonly selected: PresentedCommand | null;
+  readonly configError: CommandConfigError | null;
+  readonly sections: readonly CommandListSection[];
+  readonly selected: CommandListItem | null;
   readonly onSelect: (commandName: string) => void;
   readonly loading?: boolean | undefined;
   readonly runCommand: CommandAction;
   readonly stopCommand: CommandAction;
+  readonly className?: string | undefined;
 }) {
   const hasCommands = sections.some((section) => section.commands.length > 0);
 
   return (
-    <div className="flex w-52 flex-none flex-col overflow-auto border-r border-line/12 p-2">
+    <div className={`flex flex-col overflow-auto p-2 ${className}`}>
       {configError && (
         <div className="mb-1 border-b border-line/12 px-2 pt-1 pb-2.5">
           <p className="text-[12px] leading-snug text-fg-muted">
@@ -230,7 +167,7 @@ function CommandListRow({
   runCommand,
   stopCommand,
 }: {
-  readonly command: PresentedCommand;
+  readonly command: CommandListItem;
   readonly selected: boolean;
   readonly onSelect: (commandName: string) => void;
   readonly runCommand: CommandAction;
@@ -292,17 +229,20 @@ function CommandListRow({
   );
 }
 
-function CommandDetail({
+export function CommandDetail({
   command,
   worktreeId,
   configBroken,
   onRefreshCatalog,
+  leading,
 }: {
-  readonly command: PresentedCommand;
+  readonly command: CommandListItem;
   readonly worktreeId: number;
   readonly configBroken: boolean;
   /** Offered only while the config is unreadable: the fix happens on disk and needs a re-read. */
   readonly onRefreshCatalog?: (() => void) | undefined;
+  /** Optional leading control (e.g. a back button in a stacked phone sheet). */
+  readonly leading?: ReactNode | undefined;
 }) {
   const logMetadata = useAtomValue(commandLogMetadataAtom([worktreeId, command.name]));
   const {
@@ -329,6 +269,7 @@ function CommandDetail({
   return (
     <>
       <div className="flex h-11 flex-none items-center gap-2.5 border-b border-line/12 px-3.5">
+        {leading}
         <AttentionDot state={commandAttentionState(command.status)} />
         <span className="font-mono text-[12px] text-fg">{command.name}</span>
         <span className="font-mono text-[10.5px] text-fg-subtle">{command.status}</span>
@@ -547,7 +488,7 @@ function CommandRunMetadataState({
   );
 }
 
-function EmptyCommandsState({ label }: { readonly label: string }) {
+export function EmptyCommandsState({ label }: { readonly label: string }) {
   return (
     <div className="flex min-h-0 flex-1 items-start p-4">
       <p className="font-mono text-[11px] text-fg-subtle opacity-55">{label}</p>
@@ -555,7 +496,7 @@ function EmptyCommandsState({ label }: { readonly label: string }) {
   );
 }
 
-function CommandDiagnosticState({
+export function CommandDiagnosticState({
   title,
   body,
   diagnostic,

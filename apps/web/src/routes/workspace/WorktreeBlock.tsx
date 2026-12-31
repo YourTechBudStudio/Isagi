@@ -1,4 +1,4 @@
-import { Bot, Code, Folder, GitBranch, Globe, Pencil, SquareTerminal, Trash2 } from 'lucide-react';
+import { Folder, GitBranch, Trash2 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   useCallback,
@@ -11,10 +11,9 @@ import {
 
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { ContextMenu } from '../../components/ContextMenu.js';
-import type { ContextMenuItem } from '../../components/ContextMenu.js';
 import { attentionBadgeMaskStyle } from '../../components/icon-stack-geometry.js';
 import { IconStack } from '../../components/IconStack.js';
-import { surfaceActionsCopy, worktreeActionsCopy } from '../../copy/index.js';
+import { surfaceActionsCopy } from '../../copy/index.js';
 import { ROOM_COLLAPSE_SETTLE_MS, surfaceTransition } from '../../lib/motion.js';
 import {
   useCommandDispatcher,
@@ -35,7 +34,11 @@ import type { StackItem } from '../../lib/workspace/surface-presentation.js';
 import type { PresentProject, Surface, Worktree } from '../../lib/workspace/types.js';
 import { useRailDragLayer } from './rail-drag-context.js';
 import { RailOrderNotice } from './RailOrderNotice.js';
-import { worktreeMenuCommandIds, type WorktreeMenuCommandId } from './worktree-menu.js';
+import {
+  surfaceMenuItems,
+  worktreeMenuItems,
+  type WorktreeMenuCommandId,
+} from './worktree-menu.js';
 
 /**
  * One worktree in the rail. When active it expands to show its surfaces as
@@ -93,14 +96,11 @@ export function WorktreeBlock({
     }).catch(onDispatchError);
   };
 
-  const menuItems: ContextMenuItem[] = worktreeMenuCommandIds({
+  const menuItems = worktreeMenuItems({
     editorAvailable,
     isRoot: worktree.isRoot,
-  }).map((commandId) => ({
-    ...worktreeMenuItemPresentation[commandId],
-    ...(commandId === 'delete-active-worktree' ? { danger: true } : {}),
-    onSelect: () => dispatchWorktreeCommand(commandId),
-  }));
+    onSelectCommand: dispatchWorktreeCommand,
+  });
 
   return (
     <div className={worktree.parked ? 'opacity-55 hover:opacity-80' : ''}>
@@ -349,29 +349,6 @@ function offsetTopWithin(element: HTMLElement, ancestor: HTMLElement): number {
   return top;
 }
 
-const worktreeMenuItemPresentation = {
-  'start-terminal-session': {
-    label: worktreeActionsCopy.menu.startTerminal,
-    icon: SquareTerminal,
-  },
-  'start-agent-session': {
-    label: worktreeActionsCopy.menu.startAgent,
-    icon: Bot,
-  },
-  'start-browser-session': {
-    label: worktreeActionsCopy.menu.startBrowser,
-    icon: Globe,
-  },
-  'open-editor': {
-    label: worktreeActionsCopy.openEditor,
-    icon: Code,
-  },
-  'delete-active-worktree': {
-    label: worktreeActionsCopy.menu.delete,
-    icon: Trash2,
-  },
-} as const satisfies Record<WorktreeMenuCommandId, Pick<ContextMenuItem, 'label' | 'icon'>>;
-
 function SurfaceRow({
   worktreeId,
   surface,
@@ -416,31 +393,20 @@ function SurfaceRow({
       onResultDismissed={() => {
         if (surfaceDelete?.error) clearDelete(registry, surfaceKey);
       }}
-      items={[
-        {
-          label: surfaceActionsCopy.menu.rename,
-          icon: Pencil,
-          disabled: deleting,
-          onSelect: () => {
-            void dispatchCommand('rename-active-surface', surfaceValues).catch(onDispatchError);
-          },
+      items={surfaceMenuItems({
+        deleting,
+        menuDeletePending: showsDeleteSweep(surfaceDelete, 'menu'),
+        onRename: () => {
+          void dispatchCommand('rename-active-surface', surfaceValues).catch(onDispatchError);
         },
-        {
-          label: surfaceActionsCopy.menu.delete,
-          icon: Trash2,
-          danger: true,
-          keepsMenuOpen: true,
-          pending: showsDeleteSweep(surfaceDelete, 'menu'),
-          disabled: deleting,
-          onSelect: () =>
-            runDelete({
-              key: surfaceKey,
-              origin: 'menu',
-              commandId: 'delete-active-surface',
-              values: surfaceValues,
-            }),
-        },
-      ]}
+        onDelete: () =>
+          runDelete({
+            key: surfaceKey,
+            origin: 'menu',
+            commandId: 'delete-active-surface',
+            values: surfaceValues,
+          }),
+      })}
     >
       <div
         data-surface-id={surface.id}

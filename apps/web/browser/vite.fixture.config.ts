@@ -42,6 +42,7 @@ export default defineConfig({
         fluidcastTestSupport: entry('./fixture/test-support/fluidcast/index.html'),
         guiChatTestSupport: entry('./fixture/test-support/gui-chat/index.html'),
         startupTestSupport: entry('./fixture/test-support/startup/index.html'),
+        phoneContainers: entry('./fixture/phone-containers/index.html'),
         // The stand-in workbench the editor pane frames, emitted so the iframe
         // has a real document to load.
         editorWorkbench: entry('./fixture/test-support/editor/workbench.html'),

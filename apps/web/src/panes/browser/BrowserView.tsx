@@ -45,7 +45,9 @@ import {
 } from '../../lib/browser/stream-client.js';
 import { hasDesktopHost } from '../../lib/desktop-bridge.js';
 import { RuntimeApi } from '../../lib/runtime/client.js';
+import { useRegistry } from '../../lib/state/registry.js';
 import { useAppRun } from '../../lib/state/registry.js';
+import { focusProgrammatically } from '../../lib/workspace/activation.js';
 import { AgentCursorOverlay } from './AgentCursorOverlay.js';
 import { BrowserErrorCard } from './BrowserErrorCard.js';
 import { BrowserFailurePanel } from './BrowserFailurePanel.js';
@@ -567,6 +569,7 @@ export function BrowserView({
     return { x, y };
   }, []);
 
+  const registry = useRegistry();
   const focusInput = useCallback(() => {
     if (!interactive) return;
     const el = inputRef.current;
@@ -575,6 +578,15 @@ export function BrowserView({
       el.focus({ preventScroll: true });
     }
   }, [interactive, inputRef]);
+
+  const focusInputProgrammatically = useCallback(() => {
+    if (!interactive) return;
+    const el = inputRef.current;
+    if (el) {
+      if (el.value.length === 0) el.value = INPUT_SENTINEL;
+      focusProgrammatically(registry, el, { preventScroll: true });
+    }
+  }, [interactive, inputRef, registry]);
 
   const reportBlockedPress = (event: PointerEvent<HTMLElement>) => {
     if (agentControl === 'driving') {
@@ -995,7 +1007,7 @@ export function BrowserView({
     const id = selectMenu.selectId;
     setSelectMenu(null);
     clientRef.current?.send({ type: 'selectReply', selectId: id, index });
-    if (canTakePromptFocus()) focusInput();
+    if (canTakePromptFocus()) focusInputProgrammatically();
   };
 
   const handleDismissSelect = () => {
@@ -1003,7 +1015,7 @@ export function BrowserView({
     const id = selectMenu.selectId;
     setSelectMenu(null);
     clientRef.current?.send({ type: 'selectReply', selectId: id, index: null });
-    if (canTakePromptFocus()) focusInput();
+    if (canTakePromptFocus()) focusInputProgrammatically();
   };
 
   const handleDialogReply = (accept: boolean, promptText: string | null) => {
@@ -1011,7 +1023,7 @@ export function BrowserView({
     const id = dialog.dialogId;
     setDialog(null);
     clientRef.current?.send({ type: 'dialogReply', dialogId: id, accept, promptText });
-    if (canTakePromptFocus()) focusInput();
+    if (canTakePromptFocus()) focusInputProgrammatically();
   };
 
   const handleCancelFileChooser = () => {
@@ -1021,7 +1033,7 @@ export function BrowserView({
     setUploadError(null);
     setUploading(false);
     clientRef.current?.send({ type: 'fileChooserCancel', chooserId: id });
-    if (canTakePromptFocus()) focusInput();
+    if (canTakePromptFocus()) focusInputProgrammatically();
   };
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -1038,7 +1050,7 @@ export function BrowserView({
         setUploading(false);
         if (result.ok) {
           setFileChooser((prev) => (prev?.chooserId === chooserId ? null : prev));
-          if (canTakePromptFocus()) focusInput();
+          if (canTakePromptFocus()) focusInputProgrammatically();
           return;
         }
         if (result.code === 'browser_upload_too_large') {

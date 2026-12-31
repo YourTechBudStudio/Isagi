@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'r
 import { useRegistry } from '../../state/registry.js';
 import { runApp } from '../../state/runtime.js';
 import { clipboardWriteFailedToast } from '../../toast/index.js';
-import { paneFocusAllowed, paneFocusInterruptsUser } from '../activation.js';
+import { paneFocusInterruptsUser, programmaticTextFocusAllowed } from '../activation.js';
 import {
   type TerminalPlacement,
   type TerminalSessionIdentity,
@@ -270,11 +270,10 @@ export function useTerminalAttachmentResource(input: {
         onCustomKey: input.onCustomKey,
         parkingRoot: workspace.parkingRoot,
         environment: workspace.environment ?? browserTerminalEnvironment,
-        // The focus scheduler's own rule, bound to this app session: both
-        // enforcement points (the focus scheduler and this controller) read the
-        // identical owner rule and cannot drift.
+        // A terminal's focus target is always xterm's hidden textarea (text entry), so self-asserting
+        // focus obeys overlay ownership, the phone rule, and a press or selection in progress.
         paneFocusAllowed: () =>
-          paneFocusAllowed(registry) &&
+          programmaticTextFocusAllowed(registry) &&
           !paneFocusInterruptsUser(registry, input.placement.surfaceId, input.placement.paneId),
         onClipboardWriteFailed: () => clipboardWriteFailedToast(registry),
         isCancelled,

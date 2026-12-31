@@ -166,5 +166,14 @@ export default defineConfig({
         permissions: ['clipboard-read', 'clipboard-write'],
       },
     },
+    {
+      name: 'phone-containers',
+      testMatch: /phone-containers\.spec\.ts/,
+      use: {
+        baseURL: `http://127.0.0.1:${fixturePort}/phone-containers/`,
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+      },
+    },
   ],
 });

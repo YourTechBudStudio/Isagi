@@ -138,6 +138,27 @@
   transition-duration: var(--duration-room);
 }
 
+@utility pt-safe {
+  padding-top: var(--safe-top);
+}
+@utility pr-safe {
+  padding-right: var(--safe-right);
+}
+@utility pb-safe {
+  padding-bottom: var(--safe-bottom);
+}
+@utility pl-safe {
+  padding-left: var(--safe-left);
+}
+@utility px-safe {
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+@utility py-safe {
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+}
+
 @keyframes breathe {
   0%,
   100% {
@@ -252,6 +273,11 @@
    shadow colors, the atmospheric halos, and the terminal's ANSI neutrals. */
 :root {
   color-scheme: dark;
+  /* Safe-area insets: always zero on desktop, bound to env() only under the phone shell. */
+  --safe-top: 0px;
+  --safe-right: 0px;
+  --safe-bottom: 0px;
+  --safe-left: 0px;
   --shadow-soft-color: rgb(0 0 0 / 0.4);
   /* The agent's cursor over a browser page: neutral, and never overridden by the light theme, because
      it is read against the page and not against Isagi. */
@@ -287,6 +313,13 @@
   --tile-border-back: rgb(202 211 245 / 0.12);
   --tile-shadow: 0 1px 2px rgb(10 12 20 / 0.26);
   --tile-shadow-back: 0 0.5px 1px rgb(10 12 20 / 0.18);
+}
+
+:root[data-shell='phone'] {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
 }
 
 /* Catppuccin Latte, mapped onto the same roles as the Macchiato tokens above. */

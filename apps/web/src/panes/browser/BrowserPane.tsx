@@ -4,7 +4,6 @@ import {
   Check,
   Copy,
   Ellipsis,
-  Hand,
   Pause,
   RotateCw,
   Smartphone,
@@ -28,11 +27,7 @@ import type {
   SetBrowserDevicePresetInput,
 } from '@isagi/shared/contracts';
 
-import {
-  PointContextMenu,
-  type ContextMenuItem,
-  type ContextMenuPoint,
-} from '../../components/ContextMenu.js';
+import { PointContextMenu, type ContextMenuPoint } from '../../components/ContextMenu.js';
 import { PaneActionCluster } from '../../components/PaneActionCluster.js';
 import { ToolIconTile } from '../../components/ToolIcons.js';
 import { browserCopy } from '../../copy/index.js';
@@ -46,13 +41,16 @@ import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useShortcut } from '../../lib/shortcuts/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import {
+  focusProgrammatically,
   hasLeftSurface,
   paneFocusAllowed,
+  programmaticTextFocusAllowed,
   usePaneFocusTarget,
 } from '../../lib/workspace/activation.js';
 import type { PaneChromeActions } from '../chrome/usePaneChromeActions.js';
 import { usePaneMenu } from '../chrome/usePaneMenu.js';
 import { AddressBar } from './AddressBar.js';
+import { browserMoreItems, browserReloadItems } from './browser-menu.js';
 import { BrowserView } from './BrowserView.js';
 import {
   controlButtonClass,
@@ -165,17 +163,23 @@ export function BrowserPane({
   // A page that failed to load shows its error at a readable size, not inside the device.
   const framed = liveState?.navigationError ? null : device.view;
 
-  const focusPage = useCallback(() => pageInputRef.current?.focus({ preventScroll: true }), []);
+  const focusPage = useCallback(
+    () => void focusProgrammatically(registry, pageInputRef.current, { preventScroll: true }),
+    [registry],
+  );
   const focusAddress = useCallback(() => {
     const input = addressRef.current;
     if (!input) return;
     input.focus();
     input.select();
   }, []);
+  const focusAddressProgrammatically = useCallback(() => {
+    if (programmaticTextFocusAllowed(registry)) focusAddress();
+  }, [focusAddress, registry]);
   /** The page, or what stands in for it: the address of a blank one, the pane itself while an agent drives. */
   const focusContent = () => {
     if (agentControlled) paneRef.current?.focus({ preventScroll: true });
-    else if (blank) focusAddress();
+    else if (blank) focusAddressProgrammatically();
     else focusPage();
   };
   const spendPendingAddressFocus = useCallback(() => {
@@ -190,15 +194,15 @@ export function BrowserPane({
     priority: 10,
     focus: () => {
       // Focus is also re-asserted whenever the workspace changes, as it does on every navigation.
-      if (spendPendingAddressFocus()) focusAddress();
+      if (spendPendingAddressFocus()) focusAddressProgrammatically();
       else if (holdsOwnFocus(paneRef.current)) return;
       else focusContent();
     },
   });
   // A pane that mounts already active was not asked to take focus, but may still owe its address bar.
   useEffect(() => {
-    if (focused && spendPendingAddressFocus()) focusAddress();
-  }, [focused, spendPendingAddressFocus, focusAddress]);
+    if (focused && spendPendingAddressFocus()) focusAddressProgrammatically();
+  }, [focused, spendPendingAddressFocus, focusAddressProgrammatically]);
 
   // Control changing hands removes or disables whatever had the keyboard. It stays in the pane, or Reload would fall
   // through to the desktop and reload Isagi.
@@ -286,30 +290,22 @@ export function BrowserPane({
     focused,
   );
 
-  const reloadItems: readonly ContextMenuItem[] = [
-    { label: copy.reload, icon: RotateCw, disabled: !canReload, onSelect: () => reload(false) },
-    { label: copy.hardReload, icon: RotateCw, disabled: !canReload, onSelect: () => reload(true) },
-  ];
-  const moreItems: readonly ContextMenuItem[] = [
-    ...(control.mode === 'human'
-      ? [{ label: controlCopy.release, icon: Hand, onSelect: page.releaseControl }]
-      : []),
-    { label: copy.forward, icon: ArrowRight, disabled: !canGoForward, onSelect: forward },
-    reloadItems[1]!,
-    { label: copy.copyUrl, icon: Copy, disabled: blank, onSelect: copyUrl },
-    {
-      label: copy.deviceSize,
-      icon: device.view ? Check : Smartphone,
-      disabled: !canSetDevice,
-      onSelect: device.toggle,
-    },
-    {
-      label: copy.devTools,
-      icon: devToolsOpen ? Check : SquareCode,
-      disabled: !canToggleDevTools,
-      onSelect: toggleDevTools,
-    },
-  ];
+  const reloadItems = browserReloadItems({ canReload, onReload: reload });
+  const moreItems = browserMoreItems({
+    blank,
+    canReload,
+    canSetDevice,
+    canGoForward,
+    canToggleDevTools,
+    deviceEmulated: device.view !== null,
+    devToolsOpen,
+    onReleaseControl: control.mode === 'human' ? page.releaseControl : null,
+    onForward: forward,
+    onReload: reload,
+    onCopyUrl: copyUrl,
+    onToggleDevice: device.toggle,
+    onToggleDevTools: toggleDevTools,
+  });
   const openMore = (event: MouseEvent<HTMLButtonElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     setMenu({ kind: 'more', point: { x: rect.left, y: rect.bottom + 6 } });

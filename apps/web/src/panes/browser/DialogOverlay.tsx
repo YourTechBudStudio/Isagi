@@ -11,6 +11,8 @@ import {
 import { Button } from '../../components/Button.js';
 import { browserCopy } from '../../copy/index.js';
 import type { BrowserStreamDialogMessage } from '../../lib/browser/stream-client.js';
+import { useRegistry } from '../../lib/state/registry.js';
+import { focusProgrammatically } from '../../lib/workspace/activation.js';
 
 export function DialogOverlay({
   dialog,
@@ -21,6 +23,7 @@ export function DialogOverlay({
   readonly autoFocus?: boolean;
   readonly onReply: (accept: boolean, promptText: string | null) => void;
 }): ReactElement {
+  const registry = useRegistry();
   const [promptText, setPromptText] = useState(dialog.defaultPrompt);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -32,14 +35,15 @@ export function DialogOverlay({
   useLayoutEffect(() => {
     if (!autoFocus) return;
     if (dialog.dialogType === 'prompt') {
-      inputRef.current?.focus({ preventScroll: true });
-      inputRef.current?.select();
+      if (focusProgrammatically(registry, inputRef.current, { preventScroll: true })) {
+        inputRef.current?.select();
+      }
     } else {
       formRef.current
         ?.querySelector<HTMLButtonElement>('[data-browser-dialog-accept]')
         ?.focus({ preventScroll: true });
     }
-  }, [autoFocus, dialog.dialogId, dialog.dialogType]);
+  }, [autoFocus, dialog.dialogId, dialog.dialogType, registry]);
 
   const title =
     dialog.dialogType === 'confirm'
