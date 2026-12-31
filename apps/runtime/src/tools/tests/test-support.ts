@@ -53,7 +53,7 @@ export interface InstallIoRecorder {
   /** Operation names in call order — the evidence behind "the receipt fast path
    *  performs zero IO". */
   readonly calls: string[];
-  readonly prepare: Effect.Effect<void, ToolPrepareError>;
+  readonly prepare: (installRoot: string) => Effect.Effect<void, ToolPrepareError>;
 }
 
 export interface InstallIoBehaviour {
@@ -155,7 +155,7 @@ export function recordingInstallIo(behaviour: InstallIoBehaviour = {}): InstallI
     ),
   );
 
-  return { io, calls, prepare };
+  return { io, calls, prepare: () => prepare };
 }
 
 export function writeExecutable(path: string) {

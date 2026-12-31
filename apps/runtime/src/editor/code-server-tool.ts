@@ -18,5 +18,5 @@ export const makeCodeServerTool: Effect.Effect<
   displayName: 'Code Server',
   installDirName: 'code-server',
   manifest: codeServerManifest,
-  prepare: sharedState.prepare,
+  prepare: () => sharedState.prepare,
 }));

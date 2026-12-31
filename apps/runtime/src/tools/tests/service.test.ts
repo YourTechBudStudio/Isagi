@@ -52,7 +52,7 @@ function withService<A, E>(
     readonly directory: DataDirectory['Service'];
     readonly io: ToolInstallIo['Service'];
     readonly deadline?: Duration.Input;
-    readonly prepare?: Effect.Effect<void, ToolPrepareError>;
+    readonly prepare?: (installRoot: string) => Effect.Effect<void, ToolPrepareError>;
   },
   use: (service: ToolProvisioning['Service']) => Effect.Effect<A, E>,
 ) {
@@ -417,9 +417,8 @@ test('a failed attempt clears any previously resolved installation', async () =>
   try {
     const base = recordingInstallIo();
     const failing = { value: false };
-    const prepare: Effect.Effect<void, ToolPrepareError> = Effect.suspend(() =>
-      failing.value ? Effect.fail(new ToolPrepareError({ what: 'state failed' })) : Effect.void,
-    );
+    const prepare = () =>
+      failing.value ? Effect.fail(new ToolPrepareError({ what: 'state failed' })) : Effect.void;
     const outcome = await Effect.runPromise(
       withService({ directory: roots.directory, io: base.io, prepare }, (service) =>
         Effect.gen(function* () {

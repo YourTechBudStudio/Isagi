@@ -6,6 +6,7 @@ import { Data, Effect } from 'effect';
 
 import type { ToolProvisioningFailureReason } from '@isagi/shared/contracts';
 
+import { describeOperationalCause } from '../platform/diagnostics/index.js';
 import type { ToolInstallIo, ToolInstallIoError } from './install-io.js';
 import type { ToolArtifact, ToolPlatformKey } from './manifest.js';
 import {
@@ -50,7 +51,7 @@ export interface ProvisionToolInput {
   readonly artifact: ToolArtifact;
   readonly platformKey: ToolPlatformKey;
   readonly version: string;
-  readonly prepare?: Effect.Effect<void, ToolPrepareError>;
+  readonly prepare?: (installRoot: string) => Effect.Effect<void, ToolPrepareError>;
   readonly onPhase: (phase: ToolInstallPhase) => Effect.Effect<void>;
 }
 
@@ -77,7 +78,18 @@ export const provisionTool = Effect.fn('ToolProvisioning.provisionTool')(functio
 
   const runPrepare = () =>
     prepare
-      ? prepare.pipe(Effect.mapError((error) => unusable(displayName, error.what)))
+      ? prepare(installRoot).pipe(
+          Effect.tapError((error) =>
+            Effect.logWarning('Tool preparation failed').pipe(
+              Effect.annotateLogs({
+                tool: displayName,
+                version,
+                cause: describeOperationalCause(error.cause),
+              }),
+            ),
+          ),
+          Effect.mapError((error) => unusable(displayName, error.what)),
+        )
       : Effect.void;
 
   // 1. The reuse fast path. A matching receipt plus a still-executable binary
@@ -158,7 +170,7 @@ export const provisionTool = Effect.fn('ToolProvisioning.provisionTool')(functio
       // 7. Publish. Uninterruptible so a deadline cannot split rename and receipt.
       yield* publish({ displayName, installRoot, treePath, version, platformKey, artifact });
 
-      // 8. Optional tool-specific state preparation.
+      // 8. Optional tool-specific preparation.
       yield* runPrepare();
 
       return { version, installRoot, executablePath };

@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { Cause, Deferred, Effect, Exit, Fiber, Option } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber, Logger, Option, References } from 'effect';
 
-import { provisionTool, ToolProvisioningFailure } from '../install.js';
+import { provisionTool, ToolPrepareError, ToolProvisioningFailure } from '../install.js';
 import {
   pinnedVersion,
   recordingInstallIo,
@@ -215,6 +215,43 @@ test('a successful attempt also removes its staging directory', async () => {
       }),
     );
     assert.deepEqual(stagingEntries(roots.stagingRoot), []);
+  } finally {
+    roots.cleanup();
+  }
+});
+
+test('a preparation failure logs its cause without the error text', async () => {
+  const roots = makeRoots();
+  const logs: { message: unknown; annotations: Record<string, unknown> }[] = [];
+  const logger = Logger.make((entry) => {
+    logs.push({
+      message: entry.message,
+      annotations: { ...entry.fiber.getRef(References.CurrentLogAnnotations) },
+    });
+  });
+  const cause = Object.assign(new Error('/private/path is full'), { code: 'ENOSPC' });
+  try {
+    const recorder = recordingInstallIo();
+    const error = await Effect.runPromise(
+      provisionTool({
+        io: recorder.io,
+        toolsPath: roots.toolsPath,
+        displayName: 'Sample Tool',
+        installDirName: 'sample-tool',
+        artifact: testArtifact,
+        platformKey: 'darwin-arm64',
+        version: pinnedVersion,
+        prepare: () => Effect.fail(new ToolPrepareError({ what: 'it broke', cause })),
+        onPhase: () => Effect.void,
+      }).pipe(Effect.flip, Effect.provide(Logger.layer([logger]))),
+    );
+    assert.equal(error.reason, 'install_unusable');
+    assert.equal(logs.length, 1);
+    assert.deepEqual(logs[0]!.annotations, {
+      tool: 'Sample Tool',
+      version: pinnedVersion,
+      cause: 'System error ENOSPC',
+    });
   } finally {
     roots.cleanup();
   }

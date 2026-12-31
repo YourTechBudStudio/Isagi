@@ -54,7 +54,8 @@ export interface ToolDefinition<Id extends string = ToolId> {
   readonly displayName: string;
   readonly installDirName: string;
   readonly manifest: ToolManifest;
-  readonly prepare?: Effect.Effect<void, ToolPrepareError>;
+  /** Runs after every install and every reuse, before the tool is ready, so it must be idempotent. */
+  readonly prepare?: (installRoot: string) => Effect.Effect<void, ToolPrepareError>;
 }
 
 /** Long enough for a large artifact on an ordinary connection; bounded so each attempt always settles. */
