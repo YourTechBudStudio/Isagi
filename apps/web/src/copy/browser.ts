@@ -117,6 +117,7 @@ export const browserCopy = {
     save: 'Save',
     dismiss: 'Dismiss download',
   },
+  copyMessage: 'Copy message',
   diagnosticLabel: 'Diagnostic',
   missingLibrariesLabel: 'Missing shared libraries',
   failure: {
