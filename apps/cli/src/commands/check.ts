@@ -18,5 +18,8 @@ export async function checkCommandLine(
     client: () => Effect.void,
     serve: () => Effect.void,
   });
-  return result.kind === 'done' ? { ok: true } : { ok: false, error: result.failure.document };
+  if (result.kind === 'failure') {
+    return { ok: false, error: result.failure.document };
+  }
+  return { ok: true };
 }

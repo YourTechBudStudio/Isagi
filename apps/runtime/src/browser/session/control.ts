@@ -150,6 +150,7 @@ export interface PaneControlStore {
     record: PaneControlRecord,
     onExpire: (sessionId: number) => Effect.Effect<void>,
   ) => Effect.Effect<void>;
+  readonly renewLease: (sessionId: number, connectionId: string) => Effect.Effect<void>;
   readonly cancelLeaseTimer: (record: PaneControlRecord) => Effect.Effect<void>;
   readonly cancelPendingRequestTimer: (pending: PendingControlRequest) => Effect.Effect<void>;
   readonly beginDepartureLocked: (
@@ -177,7 +178,15 @@ export interface PaneControlStore {
   readonly disposeAll: (closeCode: number, closeReason: string) => Effect.Effect<void>;
 }
 
-export function createPaneControlStore(scope: Scope.Scope): PaneControlStore {
+export interface PaneControlStoreOptions {
+  readonly agentLeaseMs?: number | undefined;
+}
+
+export function createPaneControlStore(
+  scope: Scope.Scope,
+  storeOptions?: PaneControlStoreOptions,
+): PaneControlStore {
+  const agentLeaseMs = storeOptions?.agentLeaseMs ?? AGENT_LEASE_MS;
   const records = new Map<number, PaneControlRecord>();
 
   const get = (sessionId: number) => records.get(sessionId);
@@ -333,8 +342,17 @@ export function createPaneControlStore(scope: Scope.Scope): PaneControlStore {
       record.mode = 'agent';
       record.agentSubState = 'leased';
       record.idleExpiresAtMs = null;
-      record.leaseExpiresAtMs = now + AGENT_LEASE_MS;
+      record.leaseExpiresAtMs = now + agentLeaseMs;
       yield* startLeaseTimer(record, onLeaseExpire);
+    });
+
+  const renewLease = (sessionId: number, connectionId: string): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (!isActiveNonDeparting(sessionId, connectionId)) return;
+      const record = records.get(sessionId);
+      if (!record || record.mode !== 'agent' || record.agentSubState !== 'leased') return;
+      const now = yield* Clock.currentTimeMillis;
+      record.leaseExpiresAtMs = now + agentLeaseMs;
     });
 
   const toUnclaimed = (record: PaneControlRecord): Effect.Effect<void> =>
@@ -469,6 +487,7 @@ export function createPaneControlStore(scope: Scope.Scope): PaneControlStore {
     startIdleTimer,
     cancelIdleTimer,
     startLeaseTimer,
+    renewLease,
     cancelLeaseTimer,
     cancelPendingRequestTimer,
     beginDepartureLocked,

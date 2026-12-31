@@ -32,6 +32,8 @@ export interface RunCliOptions {
   readonly runtimeEntry?: RuntimeEntry;
   /** Optional `Clock.Clock` override for tests (provided in `runClient` via `Effect.provideService`). */
   readonly clock?: Clock.Clock | undefined;
+  /** Optional `AbortSignal` cancelling the running CLI Effect (used for SIGINT/SIGTERM on client commands). */
+  readonly signal?: AbortSignal | undefined;
 }
 
 /** The runtime client over the platform `fetch`, sending the process token as a bearer when there is one. */
@@ -59,10 +61,13 @@ export async function runCli(
   options: RunCliOptions = {},
 ): Promise<number> {
   const { json, rest } = splitJsonFlag(argv);
-  const result = await invoke(rest, productionRunner(io, json, options));
+  const result = await invoke(rest, productionRunner(io, json, options), options.signal);
   if (result.kind === 'done') {
     if (result.printed !== '') await renderText(io, result.printed);
     return 0;
+  }
+  if (result.kind === 'interrupted') {
+    return 130;
   }
   await renderFailure(io, result.failure.document, { json, raw: result.failure.raw });
   return exitCodeFor(result.failure.document);
@@ -87,6 +92,7 @@ export function splitJsonFlag(argv: readonly string[]): {
 
 export type InvokeResult =
   | { readonly kind: 'done'; readonly printed: string }
+  | { readonly kind: 'interrupted' }
   | { readonly kind: 'failure'; readonly failure: CliFailure };
 
 /**
@@ -97,6 +103,7 @@ export type InvokeResult =
 export async function invoke(
   args: readonly string[],
   runner: CommandRunner['Service'],
+  signal?: AbortSignal,
 ): Promise<InvokeResult> {
   const capture = newCliCapture();
   // `Effect.runPromiseExit`, not a `runMain`: `runMain` ends with `process.exit`, which can cut off
@@ -106,8 +113,10 @@ export async function invoke(
       Effect.provideService(CommandRunner, runner),
       Effect.provide(cliEnvironment(capture)),
     ),
+    signal ? { signal } : undefined,
   );
   if (Exit.isSuccess(exit)) return { kind: 'done', printed: capture.printed.join('\n') };
+  if (Cause.hasInterruptsOnly(exit.cause)) return { kind: 'interrupted' };
 
   const error = Cause.findErrorOption(exit.cause);
   if (Option.isSome(error)) {

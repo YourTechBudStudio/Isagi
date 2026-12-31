@@ -3,6 +3,7 @@
  * Keeps `ChromiumHost`, Playwright types, and low-level host/driver seams strictly internal.
  */
 export { mapBrowserDomainError, mapBrowserRejectedError, registerBrowserRoutes } from './api.js';
+export { registerCdpProxy } from './cdp-proxy.js';
 export { chromiumManifest, chromiumManifestSource, chromiumTool } from './chromium-tool.js';
 export { registerDevToolsProxy } from './devtools-proxy.js';
 export {

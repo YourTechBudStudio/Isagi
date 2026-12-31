@@ -74,7 +74,6 @@ import type {
 } from './bridges.js';
 import {
   AGENT_DEPARTURE_WAIT_TIMEOUT_MS,
-  AGENT_LEASE_MS,
   createPaneControlStore,
   HUMAN_IDLE_TIMEOUT_MS,
   POPUP_ADOPTION_WAIT_TIMEOUT_MS,
@@ -503,7 +502,11 @@ function activeTransferCountOf(entry: TargetEntry): number {
   return count;
 }
 
-const make = Effect.gen(function* () {
+export interface BrowserServiceOptions {
+  readonly agentLeaseMs?: number | undefined;
+}
+
+const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions) {
   const repository = yield* BrowserRepository;
   const driver = yield* BrowserTargetDriver;
   const downloadsStore = yield* BrowserDownloadsStore;
@@ -515,7 +518,7 @@ const make = Effect.gen(function* () {
   const durableLocks = new Map<number, Semaphore.Semaphore>();
   const ephemeralLocks = new Map<string, Semaphore.Semaphore>();
   const popupPubSub = yield* PubSub.unbounded<PopupEvent>();
-  const controlStore = createPaneControlStore(serviceScope);
+  const controlStore = createPaneControlStore(serviceScope, serviceOptions);
 
   let activeWorktreeId: number | null = null;
   let nextGeneration = 0;
@@ -1401,13 +1404,7 @@ const make = Effect.gen(function* () {
     }
 
     if (message.kind === 'agent_lease_renew') {
-      return Effect.gen(function* () {
-        if (!controlStore.isActiveNonDeparting(message.sessionId, message.connectionId)) return;
-        const record = controlStore.get(message.sessionId);
-        if (!record || record.mode !== 'agent' || record.agentSubState !== 'leased') return;
-        const now = yield* Clock.currentTimeMillis;
-        record.leaseExpiresAtMs = now + AGENT_LEASE_MS;
-      });
+      return controlStore.renewLease(message.sessionId, message.connectionId);
     }
 
     if (message.kind === 'agent_cursor_coalesce') {
@@ -2712,7 +2709,11 @@ const make = Effect.gen(function* () {
     'BrowserService.createArtifactPreview',
   )(function* (input) {
     const url = yield* artifactBrowserUrl(input.artifact, { fragment: input.fragment });
-    return yield* createEphemeral({ worktreeId: input.worktreeId, url, origin: 'sidebar_preview' });
+    return yield* createEphemeral({
+      worktreeId: input.worktreeId,
+      url,
+      origin: 'sidebar_preview',
+    });
   });
 
   const findSidebarPreview: BrowserServiceShape['findSidebarPreview'] = Effect.fn(
@@ -3604,7 +3605,9 @@ const make = Effect.gen(function* () {
                 entry.agentViewportOverride = normalized;
                 broadcastState(entry);
                 if (entry.screencast && activeUnpausedViewers(entry).length > 0) {
-                  yield* entry.screencast.start(computeScreencastConfig(entry), { restart: true });
+                  yield* entry.screencast.start(computeScreencastConfig(entry), {
+                    restart: true,
+                  });
                 }
               }),
             );
@@ -3680,7 +3683,9 @@ const make = Effect.gen(function* () {
               }
               if (entry?.liveTarget) {
                 if (entry.screencast && activeUnpausedViewers(entry).length > 0) {
-                  yield* entry.screencast.start(computeScreencastConfig(entry), { restart: true });
+                  yield* entry.screencast.start(computeScreencastConfig(entry), {
+                    restart: true,
+                  });
                 } else {
                   yield* syncStreamingAndLifecycle(entry);
                 }
@@ -4369,7 +4374,9 @@ const make = Effect.gen(function* () {
 export class BrowserService extends Context.Service<BrowserService, BrowserServiceShape>()(
   'isagi/runtime/browser/BrowserService',
 ) {
-  static readonly layerNoDeps = Layer.effect(BrowserService, make);
+  static readonly layerNoDeps = Layer.effect(BrowserService, make());
+  static readonly layerNoDepsWith = (options: BrowserServiceOptions) =>
+    Layer.effect(BrowserService, make(options));
   static readonly layer = BrowserService.layerNoDeps.pipe(
     Layer.provide([
       BrowserRepository.layer,

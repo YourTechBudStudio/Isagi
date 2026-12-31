@@ -57,11 +57,16 @@ function contentOf(stream: Stream.Stream<Uint8Array, RuntimeTransportError>): Ru
   };
 }
 
+export type EventStreamRoute = (
+  ...args: readonly unknown[]
+) => Stream.Stream<unknown, RuntimeClientError>;
+
 export function fakeRuntime(
   routes: Readonly<Record<string, Route>>,
   contentRoutes: Readonly<
     Record<string, (params: Record<string, string | number>) => RouteAnswer>
   > = {},
+  eventStreamRoutes: Readonly<Record<string, EventStreamRoute>> = {},
 ) {
   const calls: RecordedCall[] = [];
   const answer = (value: RouteAnswer) => {
@@ -93,11 +98,13 @@ export function fakeRuntime(
             if (!route) return Effect.die(new Error(`Unexpected request to ${endpoint.id}`));
             return answer(route(params));
           })) as unknown as RuntimeClient['Service']['requestContent'],
-        // The CLI opens no event streams or binary uploads.
-        requestEventStream: ((endpoint: { id: string }) =>
-          Stream.die(
-            new Error(`Unexpected event stream ${endpoint.id}`),
-          )) as unknown as RuntimeClient['Service']['requestEventStream'],
+        requestEventStream: ((endpoint: { id: string }, ...args: unknown[]) =>
+          Stream.suspend(() => {
+            calls.push({ endpointId: endpoint.id, args });
+            const route = eventStreamRoutes[endpoint.id];
+            if (!route) return Stream.die(new Error(`Unexpected event stream ${endpoint.id}`));
+            return route(...args);
+          })) as unknown as RuntimeClient['Service']['requestEventStream'],
         requestBinaryUpload: ((endpoint: { id: string }) =>
           Effect.die(
             new Error(`Unexpected binary upload ${endpoint.id}`),
@@ -156,6 +163,7 @@ export async function runIsagi(
     readonly stdout?: NodeJS.WritableStream;
     readonly runtimeEntry?: RuntimeEntry;
     readonly clock?: Clock.Clock;
+    readonly signal?: AbortSignal;
   } = {},
 ): Promise<CliRun> {
   const stdout = collector();
@@ -180,6 +188,7 @@ export async function runIsagi(
     {
       ...(options.runtime ? { runtimeClient: options.runtime.layer } : {}),
       ...(options.clock ? { clock: options.clock } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
       ...(runtimeEntry
         ? {
             runtimeEntry: {
@@ -300,4 +309,11 @@ export const minimalCommandLines: Readonly<Record<string, readonly string[]>> = 
   'agents history': ['7'],
   'agents interrupt': ['7'],
   'agents mode': ['7', 'terminal'],
+  'browsers list': [],
+  'browsers open': [],
+  'browsers info': ['7'],
+  'browsers request-control': ['7'],
+  'browsers wait': ['7'],
+  'browsers release-control': ['7'],
+  'browsers close': ['7'],
 };

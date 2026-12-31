@@ -105,6 +105,16 @@ export function runtimeRecovery({ code, reason }: RuntimeErrorHintInput): string
       return conversationUnavailableRecovery(reason);
     case 'agent_input_write_failed':
       return 'Writing to the agent terminal failed. Run `isagi agents status <agentSessionId> --json` to check if the session is still live, then retry or report `requestId`.';
+    case 'BROWSER_CONTROL_HELD_BY_HUMAN':
+      return 'A human currently holds control of this browser pane (see `data.idleExpiresAt`). Run `isagi browsers request-control <id> --json` to ask for control, `isagi browsers wait <id> --json` to wait until it is unclaimed, or `isagi browsers open --json` to open a separate pane.';
+    case 'BROWSER_CONTROL_HELD_BY_AGENT':
+      return 'An agent already holds control of this browser pane (see `data.leaseExpiresAt`). If you already hold it, connect to `cdp.wsUrl` from `isagi browsers info <id> --json`; otherwise run `isagi browsers wait <id> --json` or open another pane with `isagi browsers open --json`.';
+    case 'browser_rejected':
+      return browserRejectedRecovery(reason);
+    case 'browser_launch_failed':
+      return 'Chromium failed to start or open the browser target. Inspect `data.diagnostic` (if `data.browserSessionId` is present, the pane was created and can be retried or closed with `isagi browsers close <id> --json`).';
+    case 'browser_host_setup_required':
+      return 'Host setup is required before Chromium can run (see `data.missingLibraries` and `data.diagnostic`). Install the missing libraries on the runtime host and retry (if `data.browserSessionId` is present, you can reuse or close that pane with `isagi browsers close <id> --json`).';
     case 'git_command_failed':
     case 'runtime_database_failed':
     case 'runtime_state_file_failed':
@@ -297,5 +307,22 @@ function conversationUnavailableRecovery(reason: string | undefined): string {
       return "Run `isagi agents status <agentSessionId> --json` to inspect the session's harness; enable it in global `config.yaml` and restart the runtime, or start a pane with an available harness via `isagi panes start <surfaceId> --agent <harness> --json`.";
     default:
       return 'The session observation or native transcript could not be read. Run `isagi agents status <agentSessionId> --json` and retry, or report `requestId`.';
+  }
+}
+
+function browserRejectedRecovery(reason: string | undefined): string {
+  switch (reason) {
+    case 'browser_not_running':
+      return 'This browser pane does not have a running Chromium window yet. Run `isagi browsers request-control <id> --json` to start it and acquire agent control, then connect to `cdp.wsUrl`.';
+    case 'browser_starting':
+      return 'This browser pane is currently starting Chromium. Wait a moment, inspect `isagi browsers info <id> --json`, and retry.';
+    case 'control_request_pending':
+      return 'Another control request is already pending for this browser pane. Run `isagi browsers wait <id> --json` or open a separate pane with `isagi browsers open --json`.';
+    case 'target_not_found':
+      return 'Browser pane was not found. Run `isagi browsers list --json` to list active browser session IDs in this worktree.';
+    case 'browser_unavailable':
+      return 'Chromium is not ready on the runtime host yet. Check `data.diagnostic` (if `data.browserSessionId` is present, you can reuse or close that pane with `isagi browsers close <id> --json`) and retry.';
+    default:
+      return 'Inspect `reason` and `data` (and `isagi browsers list --json`), correct the request, and retry.';
   }
 }

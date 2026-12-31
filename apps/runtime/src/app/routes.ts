@@ -1,7 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 
 import { registerAccessRoutes, type Access } from '../access/index.js';
-import { registerBrowserRoutes, registerDevToolsProxy } from '../browser/index.js';
+import {
+  registerBrowserRoutes,
+  registerCdpProxy,
+  registerDevToolsProxy,
+} from '../browser/index.js';
 import { registerCommandsRoutes } from '../commands/index.js';
 import { registerFluidcastRoutes, registerGuiRoutes } from '../controllers/index.js';
 import { registerEditorRoutes } from '../editor/index.js';
@@ -40,6 +44,7 @@ export function registerRuntimeRoutes(
   registerEditorRoutes(fastify, runtime);
   registerBrowserRoutes(fastify, runtime);
   registerDevToolsProxy(fastify, runtime);
+  registerCdpProxy(fastify, runtime);
   registerWorkflowsRoutes(fastify, runtime);
   registerFluidcastRoutes(fastify, runtime);
   registerGuiRoutes(fastify, runtime);
