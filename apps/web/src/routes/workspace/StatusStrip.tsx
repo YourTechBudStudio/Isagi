@@ -3,7 +3,7 @@ import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
 import { Fragment, useCallback } from 'react';
 
-import type { CommandStatus, CommandSummary } from '@isagi/shared/contracts';
+import type { CommandStatus } from '@isagi/shared/contracts';
 
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { LiveAnnouncement } from '../../components/LiveAnnouncement.js';
@@ -13,7 +13,8 @@ import { disabledQuery } from '../../lib/state/policy.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import {
   commandAttentionState,
-  type CommandPresentation,
+  presentedCommands,
+  type PresentedCommand,
 } from '../../lib/workspace/command-attention.js';
 import { commandBadgeId, commandStripEndpoints } from '../../lib/workspace/command-ports.js';
 import { useActiveProjectKind, useActiveWorktree } from '../../lib/workspace/hooks.js';
@@ -23,10 +24,6 @@ import { openDrawer as openWorkspaceDrawer } from '../../lib/workspace/store.js'
 import { CommandUrlBadge } from './CommandUrlBadge.js';
 import { QuotaPills } from './QuotaPills.js';
 import { ResolvedPortBadge } from './ResolvedPortBadge.js';
-
-type CommandChipItem = CommandSummary & {
-  readonly presentation: CommandPresentation;
-};
 
 /**
  * The Global Status Bar — the worktree's running commands at a glance, the
@@ -55,15 +52,7 @@ export function StatusStrip() {
   const { badges, announcement } = useUrlBadges(worktree?.id ?? null);
 
   const commandRead = Option.getOrUndefined(AsyncResult.value(commands));
-  const visible =
-    commandRead?.status === 'configured'
-      ? [
-          ...visibleCommandChips(commandRead.commands, 'configured'),
-          ...visibleCommandChips(commandRead.removedCommands, 'removed'),
-        ]
-      : commandRead?.status === 'config_error'
-        ? visibleCommandChips(commandRead.managedCommands, 'managed')
-        : [];
+  const visible = presentedCommands(commandRead).filter(earnsChip);
   const commandReadFailed = commandRead?.status === 'config_error' || commands._tag === 'Failure';
 
   return (
@@ -151,7 +140,7 @@ function CommandGroups({
   onOpen,
   className = '',
 }: {
-  readonly commands: readonly CommandChipItem[];
+  readonly commands: readonly PresentedCommand[];
   readonly badges: UrlBadges;
   readonly onOpen: (commandName: string) => void;
   readonly className?: string;
@@ -201,7 +190,7 @@ function CommandGroups({
   );
 }
 
-function CommandChip({ command, onOpen }: { command: CommandChipItem; onOpen: () => void }) {
+function CommandChip({ command, onOpen }: { command: PresentedCommand; onOpen: () => void }) {
   const attention = commandAttentionState(command.status);
   return (
     <button
@@ -238,18 +227,8 @@ function CommandChip({ command, onOpen }: { command: CommandChipItem; onOpen: ()
  * after a runtime restart, or when the resume is blocked — and silently dropping
  * the chip there would hide a process the user is expected to act on.
  */
-function visibleCommandChips(
-  commands: readonly CommandSummary[],
-  presentation: CommandPresentation,
-): CommandChipItem[] {
-  return commands
-    .filter(
-      (command) =>
-        command.status === 'running' ||
-        command.status === 'failed' ||
-        command.status === 'suspended',
-    )
-    .map((command) => ({ ...command, presentation }));
+function earnsChip({ status }: PresentedCommand): boolean {
+  return status === 'running' || status === 'failed' || status === 'suspended';
 }
 
 /**

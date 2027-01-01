@@ -4,11 +4,7 @@ import { AsyncResult } from 'effect/reactivity';
 import { AlertTriangle, Play, RefreshCw, RotateCcw, Square } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 
-import type {
-  CommandRunStatus,
-  CommandSummary,
-  WorktreeCommandsOutput,
-} from '@isagi/shared/contracts';
+import type { CommandRunStatus } from '@isagi/shared/contracts';
 
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { workbenchCopy } from '../../copy/index.js';
@@ -21,7 +17,9 @@ import {
   commandDetailNotice,
   type CommandDetailNotice as CommandDetailNoticeValue,
   type CommandNoticeTone,
+  presentedCommands,
   type CommandPresentation,
+  type PresentedCommand,
 } from '../../lib/workspace/command-attention.js';
 import { commandLogDisplayState } from '../../lib/workspace/command-log/display.js';
 import { useCommandLogStream } from '../../lib/workspace/command-log/stream.js';
@@ -41,10 +39,6 @@ import {
 } from '../../lib/workspace/store.js';
 import { CommandEndpoints } from './CommandEndpoints.js';
 import { XtermSurface } from './XtermSurface.js';
-
-type CommandListItem = CommandSummary & {
-  readonly presentation: CommandPresentation;
-};
 
 /** One command action's state and its trigger, as a component holds it. */
 interface CommandAction {
@@ -103,79 +97,41 @@ export function CommandsView() {
     );
   }
 
-  if (commandRead?.status === 'config_error') {
-    const managedCommands = commandRead.managedCommands.map((command) =>
-      commandItem(command, 'managed'),
-    );
-    const { path, message } = commandRead.diagnostic;
+  const configError = commandRead?.status === 'config_error' ? commandRead.diagnostic : null;
+  const listed = presentedCommands(commandRead);
 
-    // Nothing to list, so the diagnostic *is* the content. Without this branch a
-    // broken config with no live commands would render an empty drawer, which
-    // says nothing about why the commands are gone.
-    if (managedCommands.length === 0) {
-      return (
-        <CommandDiagnosticState
-          title={workbenchCopy.commandConfigDiagnosticTitle}
-          body={workbenchCopy.commandConfigDiagnosticBody}
-          diagnostic={`${path}\n${message}`}
-          onRefresh={refetchCommands}
-        />
-      );
-    }
-
-    // With commands to show, the drawer keeps its ordinary master-detail shape.
-    // The old full-width panel and the `runtime-managed commands` heading are
-    // gone: the heading named an internal concept no user could place, and the
-    // panel rebuilt the whole layout for a state the badge and the detail notice
-    // already carry. The parse error survives as the notice's diagnostic detail,
-    // because a user who cannot see it cannot fix it.
-    const selected =
-      managedCommands.find((command) => command.name === selectedId) ?? managedCommands[0] ?? null;
-
+  // Nothing to list, so the diagnostic *is* the content. Without this branch a
+  // broken config with no live commands would render an empty drawer, which says
+  // nothing about why the commands are gone.
+  if (configError && listed.length === 0) {
     return (
-      <>
-        <CommandList
-          sections={[{ commands: managedCommands }]}
-          selected={selected}
-          onSelect={selectCommand}
-          runCommand={runCommand}
-          stopCommand={stopCommand}
-        />
-        <div className="flex min-w-0 flex-1 flex-col">
-          {selected ? (
-            <CommandDetail
-              command={selected}
-              worktreeId={worktree.id}
-              // Joined for prose rather than for a `pre`: the notice renders it as
-              // one inline run, where a bare newline would collapse into a space
-              // mid-sentence and read as a typo.
-              configDiagnostic={`${path} — ${message}`}
-              onRefreshCatalog={refetchCommands}
-            />
-          ) : null}
-        </div>
-      </>
+      <CommandDiagnosticState
+        title={workbenchCopy.commandConfigDiagnosticTitle}
+        body={workbenchCopy.commandConfigDiagnosticBody}
+        diagnostic={`${configError.path}\n${configError.message}`}
+        onRefresh={refetchCommands}
+      />
     );
   }
 
-  const configured = configuredCommands(commandRead).map((command) =>
-    commandItem(command, 'configured'),
-  );
-  const removed =
-    commandRead?.status === 'configured'
-      ? commandRead.removedCommands.map((command) => commandItem(command, 'removed'))
-      : [];
-  const listed = [...configured, ...removed];
+  const withPresentation = (presentation: CommandPresentation) =>
+    listed.filter((command) => command.presentation === presentation);
   const selected = listed.find((command) => command.name === selectedId) ?? listed[0] ?? null;
 
   return (
     <>
       <CommandList
+        // Shown whatever is selected: the palette and the strip open this drawer
+        // to explain the error without choosing a command.
+        configError={configError}
         sections={[
-          { commands: configured },
-          ...(removed.length > 0
-            ? [{ title: workbenchCopy.commandRemovedSection, commands: removed }]
-            : []),
+          { commands: withPresentation('configured') },
+          { commands: withPresentation('managed') },
+          {
+            title: workbenchCopy.commandTemporaryLabel,
+            commands: withPresentation('temporary'),
+          },
+          { title: workbenchCopy.commandRemovedSection, commands: withPresentation('removed') },
         ]}
         selected={selected}
         onSelect={selectCommand}
@@ -185,8 +141,13 @@ export function CommandsView() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {selected && worktree ? (
-          <CommandDetail command={selected} worktreeId={worktree.id} />
+        {selected ? (
+          <CommandDetail
+            command={selected}
+            worktreeId={worktree.id}
+            configBroken={configError !== null}
+            onRefreshCatalog={configError ? refetchCommands : undefined}
+          />
         ) : null}
       </div>
     </>
@@ -194,6 +155,7 @@ export function CommandsView() {
 }
 
 function CommandList({
+  configError,
   sections,
   selected,
   onSelect,
@@ -201,11 +163,12 @@ function CommandList({
   runCommand,
   stopCommand,
 }: {
+  readonly configError: { readonly path: string; readonly message: string } | null;
   readonly sections: readonly {
     readonly title?: string | undefined;
-    readonly commands: readonly CommandListItem[];
+    readonly commands: readonly PresentedCommand[];
   }[];
-  readonly selected: CommandListItem | null;
+  readonly selected: PresentedCommand | null;
   readonly onSelect: (commandName: string) => void;
   readonly loading?: boolean | undefined;
   readonly runCommand: CommandAction;
@@ -215,6 +178,16 @@ function CommandList({
 
   return (
     <div className="flex w-52 flex-none flex-col overflow-auto border-r border-line/12 p-2">
+      {configError && (
+        <div className="mb-1 border-b border-line/12 px-2 pt-1 pb-2.5">
+          <p className="text-[12px] leading-snug text-fg-muted">
+            {workbenchCopy.commandConfigDiagnosticTitle}
+          </p>
+          <p className="mt-1 font-mono text-[10.5px] leading-relaxed wrap-break-word text-fg-subtle">
+            {configError.path} — {configError.message}
+          </p>
+        </div>
+      )}
       {loading ? (
         <p className="px-2 pt-1 font-mono text-[11px] text-fg-subtle opacity-55">
           {workbenchCopy.commandsLoading}
@@ -257,7 +230,7 @@ function CommandListRow({
   runCommand,
   stopCommand,
 }: {
-  readonly command: CommandListItem;
+  readonly command: PresentedCommand;
   readonly selected: boolean;
   readonly onSelect: (commandName: string) => void;
   readonly runCommand: CommandAction;
@@ -307,7 +280,7 @@ function CommandListRow({
       >
         <AttentionDot state={commandAttentionState(command.status)} />
         <span className="truncate font-mono text-[12px] text-fg">{command.name}</span>
-        {command.presentation !== 'configured' && (
+        {(command.presentation === 'removed' || command.presentation === 'managed') && (
           <span className="rounded-md border border-amber/24 bg-amber/10 px-1.5 py-px font-mono text-[9.5px] text-amber">
             {command.presentation === 'removed'
               ? workbenchCopy.commandRemovedMarker
@@ -322,14 +295,13 @@ function CommandListRow({
 function CommandDetail({
   command,
   worktreeId,
-  configDiagnostic = null,
+  configBroken,
   onRefreshCatalog,
 }: {
-  readonly command: CommandListItem;
+  readonly command: PresentedCommand;
   readonly worktreeId: number;
-  /** The parse error behind a `managed` presentation, if there is one. */
-  readonly configDiagnostic?: string | null | undefined;
-  /** Offered only for `managed`, where a fix happens on disk and needs a re-read. */
+  readonly configBroken: boolean;
+  /** Offered only while the config is unreadable: the fix happens on disk and needs a re-read. */
   readonly onRefreshCatalog?: (() => void) | undefined;
 }) {
   const logMetadata = useAtomValue(commandLogMetadataAtom([worktreeId, command.name]));
@@ -351,7 +323,7 @@ function CommandDetail({
     status: command.status,
     presentation: command.presentation,
     runDiagnostic: latestRun?.diagnostic ?? null,
-    configDiagnostic,
+    configBroken,
   });
 
   return (
@@ -360,7 +332,12 @@ function CommandDetail({
         <AttentionDot state={commandAttentionState(command.status)} />
         <span className="font-mono text-[12px] text-fg">{command.name}</span>
         <span className="font-mono text-[10.5px] text-fg-subtle">{command.status}</span>
-        {command.presentation !== 'configured' && (
+        {command.presentation === 'temporary' && (
+          <span className="font-mono text-[10.5px] text-fg-subtle opacity-70">
+            {workbenchCopy.commandTemporaryLabel}
+          </span>
+        )}
+        {(command.presentation === 'removed' || command.presentation === 'managed') && (
           <span className="rounded-md border border-amber/24 bg-amber/10 px-1.5 py-px font-mono text-[10px] text-amber">
             {command.presentation === 'removed'
               ? workbenchCopy.commandRemovedMarker
@@ -611,12 +588,4 @@ function CommandDiagnosticState({
       </button>
     </div>
   );
-}
-
-function configuredCommands(output: WorktreeCommandsOutput | undefined) {
-  return output?.status === 'configured' ? output.commands : [];
-}
-
-function commandItem(command: CommandSummary, presentation: CommandPresentation): CommandListItem {
-  return { ...command, presentation };
 }

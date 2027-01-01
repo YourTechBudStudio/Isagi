@@ -76,7 +76,7 @@ export const paletteCopy = {
       title: 'Reading what happened…',
     },
   },
-  // The Commands section: rows are configured worktree processes. Subs state
+  // The Commands section: rows are configured and temporary worktree processes. Subs state
   // the selection behavior in plain working chrome \u2014 startable rows launch, the
   // running row only opens details (it must never read like a restart). A
   // command whose last run failed is still a startable row, because starting a

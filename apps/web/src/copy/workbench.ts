@@ -26,6 +26,8 @@ export const workbenchCopy = {
   commandIdleDetail: 'This command has not run yet.',
   commandRemovedDetail: 'This command is no longer in .isagi/config.yaml.',
   commandRemovedSection: 'removed commands',
+  /** Names the drawer section and, muted, the detail header of a CLI-spawned command. */
+  commandTemporaryLabel: 'temporary',
   commandManagedDetail:
     'Command config needs a look, but this command still has live runtime state.',
   commandRemovedMarker: 'removed',
@@ -43,6 +45,8 @@ export const workbenchCopy = {
     "Suspended when you left this worktree or Isagi stopped, but its config entry is gone, so it can't resume on its own. Stop it to clear the resume intent.",
   commandSuspendedManagedDetail:
     "Suspended when you left this worktree or Isagi stopped, but the command config can't be read right now, so it won't resume until the config is fixed. Stop it to clear the resume intent.",
+  commandSuspendedTemporaryConfigErrorDetail:
+    "Suspended when you left this worktree or Isagi stopped. It won't resume on its own until .isagi/config.yaml is fixed — run it to resume now, or stop it to clear the resume intent.",
   commandOutputNotRecorded: 'No terminal output was recorded for this run.',
   commandOutputStatusCurrent: 'Command status is still current.',
   commandOutputWillStream: 'This run has PTY output ready for the streaming view.',

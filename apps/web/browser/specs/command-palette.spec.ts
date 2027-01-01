@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import type { CommandSummary } from '@isagi/shared/contracts';
+import type { CommandLogMetadataLatestRun, CommandSummary } from '@isagi/shared/contracts';
 
 import { clientPlatforms, emulateClientPlatform } from './support/client-platform.js';
 
@@ -124,6 +124,15 @@ const fixture = {
       (value) => window.commandPaletteFixture!.breakConfig(undefined, value),
       managedCommands,
     ),
+  setTemporaryCommands: (page: Page, commands: readonly CommandSummary[]) =>
+    page.evaluate((value) => window.commandPaletteFixture!.setTemporaryCommands(value), commands),
+  setLatestRun: (page: Page, commandName: string, latestRun: CommandLogMetadataLatestRun) =>
+    page.evaluate(([name, run]) => window.commandPaletteFixture!.setLatestRun(name, run), [
+      commandName,
+      latestRun,
+    ] as const),
+  refetchCommands: (page: Page) =>
+    page.evaluate(() => window.commandPaletteFixture!.refetchCommands()),
   actionRequests: (page: Page) =>
     page.evaluate(() => window.commandPaletteFixture!.actionRequests()),
   applyScenario: (page: Page, scenario: 'suspended' | 'removed' | 'managed' | 'diagnostic') =>
@@ -765,6 +774,131 @@ test('the palette calls a suspended command Resume', async ({ page }) => {
   expect(await fixture.runRequests(page)).toEqual([
     { worktreeId: ORIGIN_WORKTREE, commandName: 'dev' },
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// Temporary commands: CLI-spawned, runnable like configured ones, and independent
+// of the config file.
+// ---------------------------------------------------------------------------
+
+const TEMPORARY_RUNNING: CommandSummary = {
+  name: 'preview-a1b2',
+  status: 'running',
+  ports: [
+    {
+      port: 4321,
+      envVar: null,
+      urls: [{ label: 'preview', path: '/', url: 'http://localhost:4321/' }],
+    },
+  ],
+};
+
+const temporaryLabel = (page: Page) =>
+  drawer(page).locator('p.uppercase').filter({ hasText: 'temporary' });
+
+test('temporary commands sit under their own quiet section and act like configured ones', async ({
+  page,
+}) => {
+  await fixture.setTemporaryCommands(page, [TEMPORARY_RUNNING]);
+  await fixture.refetchCommands(page);
+
+  await expect(strip(page).getByText('preview-a1b2')).toBeVisible();
+  await expect(
+    strip(page).getByRole('button', { name: 'Open http://localhost:4321/' }),
+  ).toBeVisible();
+
+  await strip(page).getByText('preview-a1b2').click();
+  await expect(temporaryLabel(page)).toBeVisible();
+  await expect(drawer(page).locator('[aria-current="true"]')).toContainText('preview-a1b2');
+  await expect(drawer(page).getByText('broken')).toHaveCount(0);
+  await expect(drawer(page).getByText('config broken')).toHaveCount(0);
+
+  await drawer(page).getByTitle('Restart preview-a1b2').click();
+  await drawer(page).getByTitle('Stop preview-a1b2').first().click();
+
+  // It stays listed once stopped, still runnable, and leaves only the strip.
+  await expect(drawer(page).getByTitle('Run preview-a1b2').first()).toBeVisible();
+  await expect(strip(page).getByText('preview-a1b2')).toHaveCount(0);
+  expect(await fixture.actionRequests(page)).toEqual([
+    { action: 'restart', worktreeId: ORIGIN_WORKTREE, commandName: 'preview-a1b2' },
+    { action: 'stop', worktreeId: ORIGIN_WORKTREE, commandName: 'preview-a1b2' },
+  ]);
+});
+
+test('the temporary section is absent when nothing was spawned', async ({ page }) => {
+  await openDrawerOn(page, 'api');
+  await expect(temporaryLabel(page)).toHaveCount(0);
+});
+
+test('a worktree with only temporary commands gets the full drawer', async ({ page }) => {
+  await fixture.setCatalog(page, []);
+  await fixture.setTemporaryCommands(page, [{ name: 'seed-db', status: 'exited', ports: [] }]);
+
+  await openPalette(page);
+  await selectByQuery(page, 'seed-db', 'seed-db');
+
+  await expect(drawer(page)).toBeVisible();
+  await expect(temporaryLabel(page)).toBeVisible();
+  await expect(drawer(page).getByText('// no commands yet')).toHaveCount(0);
+  await expect(drawer(page).getByTitle('Restart seed-db')).toBeVisible();
+  expect(await fixture.runRequests(page)).toEqual([
+    { worktreeId: ORIGIN_WORKTREE, commandName: 'seed-db' },
+  ]);
+});
+
+test('a broken config explains itself beside temporary commands that still run', async ({
+  page,
+}) => {
+  await fixture.setTemporaryCommands(page, [{ name: 'preview', status: 'suspended', ports: [] }]);
+  await fixture.breakConfig(page);
+  await openPalette(page);
+
+  await expect(row(page, 'preview')).toContainText('Resume');
+  await row(page, 'Command config needs a look.').click();
+
+  await expect(drawer(page).getByText('Command config needs a look.')).toBeVisible();
+  await expect(drawer(page).getByText(/commands\.dev\.run/)).toHaveCount(1);
+  await expect(drawer(page).getByRole('button', { name: 'Refresh' })).toBeVisible();
+  // The runtime skips automatic resumes here, so the ordinary promise would be false.
+  await expect(suspendedNotice(page)).toContainText("won't resume on its own");
+  await expect(suspendedNotice(page)).not.toContainText('next activation');
+
+  await drawer(page).getByTitle('Run preview').first().click();
+  await expect(drawer(page).getByTitle('Stop preview').first()).toBeVisible();
+});
+
+test('the config error stays visible whichever command was selected before', async ({ page }) => {
+  await fixture.setTemporaryCommands(page, [TEMPORARY_RUNNING]);
+  await fixture.refetchCommands(page);
+  await strip(page).getByText('preview-a1b2').click();
+  await expect(drawer(page).locator('[aria-current="true"]')).toContainText('preview-a1b2');
+  await page.keyboard.press('Escape');
+  await expect(drawer(page)).toHaveCount(0);
+
+  await fixture.breakConfig(page, [{ name: 'api', status: 'failed', ports: [] }]);
+  await fixture.setLatestRun(page, 'api', {
+    id: 1,
+    startedAt: '2026-12-31T00:00:00.000Z',
+    completedAt: '2026-12-31T00:00:01.000Z',
+    status: 'failed',
+    ptyProcessId: null,
+    hasPtyProcess: false,
+    diagnostic: { reason: 'missing_cwd', detail: null },
+  });
+  await openPalette(page);
+  await row(page, 'Command config needs a look.').click();
+
+  // The failure row names no command, so the earlier selection survives.
+  const parseError = drawer(page).getByText(/commands\.dev\.run/);
+  await expect(drawer(page).locator('[aria-current="true"]')).toContainText('preview-a1b2');
+  await expect(parseError).toBeVisible();
+
+  // A run diagnostic takes the notice band, and the error is still there, once.
+  await drawer(page).getByText('api', { exact: true }).first().click();
+  await expect(
+    drawer(page).getByText('The configured working directory does not exist.'),
+  ).toBeVisible();
+  await expect(parseError).toHaveCount(1);
 });
 
 // ---------------------------------------------------------------------------

@@ -40,6 +40,7 @@ import { PtyRepository } from '../repository.js';
 import { PtyService, SHUTDOWN_GRACEFUL_TIMEOUT_MS } from '../service.js';
 import { fakeBackendCatalog, fakePtyBackend, ptyTestRuntimeConfig } from '../testing.js';
 import {
+  PtyKillError,
   PtyServiceError,
   PtyStartError,
   type PtyBackend as PtyBackendShape,
@@ -472,6 +473,114 @@ test('an attachment forwards backend output in order and stops when its scope cl
         }).pipe(Effect.provide(persistenceLayer(dataRoot))),
       ),
     ),
+  ));
+
+// Stops a process while something is attached to it. `onTerminate` plays the process's part: it runs once the backend
+// has been asked to stop it, with the attachment's output queue.
+function stopWhileAttached(
+  mode: 'interactive' | 'read_only',
+  onTerminate: (
+    output: Queue.Enqueue<PtyOutputMessage>,
+  ) => Effect.Effect<{ readonly terminated: boolean }, PtyKillError>,
+  check: (input: {
+    readonly sent: readonly PtyStreamOutputMessageSet[];
+    readonly output: Queue.Enqueue<PtyOutputMessage>;
+    readonly releasedAtTerminate: () => number;
+    readonly released: () => number;
+  }) => Effect.Effect<void, unknown>,
+) {
+  return withDataRoot('isagi-pty-stop-attached-', (dataRoot) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const outputs: Queue.Enqueue<PtyOutputMessage>[] = [];
+          let released = 0;
+          let releasedAtTerminate = -1;
+          const backend = fakeNodePty({
+            attach: (input) =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  outputs.push(input.output);
+                  return { replayBytes: 0, write: () => Effect.void, resize: () => Effect.void };
+                }),
+                () =>
+                  Effect.sync(() => {
+                    released += 1;
+                  }),
+              ),
+            terminate: () =>
+              Effect.suspend(() => {
+                releasedAtTerminate = released;
+                return onTerminate(outputs[0]!);
+              }),
+          });
+          const service = yield* buildInScope(ptyServiceLayer(fakeCatalog(backend)));
+          const pty = Context.get(service.context, PtyService);
+          const { ptyProcessId } = yield* pty.launch({ command: 'zsh', args: [], cwd: '/repo' });
+          const sent: PtyStreamOutputMessageSet[] = [];
+          yield* pty.attach({ ptyProcessId, mode, send: (message) => sent.push(message) });
+          yield* pty.terminate({ ptyProcessId, gracefulTimeoutMs: 1_000 }).pipe(Effect.result);
+          yield* check({
+            sent,
+            output: outputs[0]!,
+            releasedAtTerminate: () => releasedAtTerminate,
+            released: () => released,
+          });
+          yield* service.close;
+        }).pipe(Effect.provide(persistenceLayer(dataRoot))),
+      ),
+    ),
+  );
+}
+
+test('a read-only viewer sees everything a stopping process prints, then detaches', () =>
+  stopWhileAttached(
+    'read_only',
+    (output) =>
+      Effect.sync(() => {
+        Queue.offerUnsafe(output, { type: 'output', data: 'cleaning up' });
+        Queue.offerUnsafe(output, { type: 'output', data: 'clean exit' });
+        Queue.offerUnsafe(output, { type: 'exit', exitCode: 0, signal: null });
+        return { terminated: true };
+      }),
+    ({ sent, releasedAtTerminate, released }) =>
+      Effect.sync(() => {
+        assert.equal(releasedAtTerminate(), 0);
+        // Already delivered when the stop returns, although the backend answered in the same turn it queued them.
+        assert.deepEqual(sent, [
+          { type: 'output', data: 'cleaning up' },
+          { type: 'output', data: 'clean exit' },
+          { type: 'exit', exitCode: 0, signal: null },
+        ]);
+        assert.equal(released(), 1);
+      }),
+  ));
+
+test('an interactive attachment is detached before its process is asked to stop', () =>
+  stopWhileAttached(
+    'interactive',
+    (output) =>
+      Effect.sync(() => {
+        Queue.offerUnsafe(output, { type: 'exit', exitCode: 0, signal: null });
+        return { terminated: true };
+      }),
+    ({ sent, releasedAtTerminate }) =>
+      Effect.sync(() => {
+        assert.equal(releasedAtTerminate(), 1);
+        assert.deepEqual(sent, []);
+      }),
+  ));
+
+test('a viewer keeps watching a process that could not be stopped', () =>
+  stopWhileAttached(
+    'read_only',
+    () => Effect.fail(new PtyKillError({ ptyProcessId: 1, cause: new Error('EPERM') })),
+    ({ sent, output, released }) =>
+      Effect.gen(function* () {
+        assert.equal(released(), 0);
+        Queue.offerUnsafe(output, { type: 'output', data: 'still here' });
+        yield* eventually(() => sent.length === 1);
+      }),
   ));
 
 // node-pty learns about an exit in its own callback: it stops reporting the process as live there and only enqueues

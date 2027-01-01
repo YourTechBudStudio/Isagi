@@ -7,7 +7,7 @@ import type { PtyRepository } from '../repository.js';
 import type { PtyProcessRecord } from '../types.js';
 import { PtyServiceError, PtyTeardownError, PtyTerminationInProgressError } from '../types.js';
 import type { ActiveAttachment } from './attachments.js';
-import { detachActiveAttachment } from './attachments.js';
+import { detachActiveAttachment, drainAndDetachActiveAttachment } from './attachments.js';
 import { decodeBackendRef } from './backend-ref.js';
 import { transitionProcessAndPublish } from './events.js';
 import {
@@ -146,7 +146,11 @@ function runReservedTermination(
     // current launch preference.
     const backend = yield* input.catalog.forBackend(session.backend);
 
-    yield* detachActiveAttachment(input.activeAttachments, session.id);
+    // Nobody may type into a process that is being stopped, so an interactive attachment goes first. A read-only
+    // viewer stays: what a process prints while it shuts down is what its log is being watched for.
+    if (input.activeAttachments.get(session.id)?.mode === 'interactive') {
+      yield* detachActiveAttachment(input.activeAttachments, session.id);
+    }
 
     const killResult = yield* restore(
       input.force
@@ -157,6 +161,11 @@ function runReservedTermination(
             escalate: termination.escalate,
           }),
     ).pipe(Effect.result);
+
+    // The process is gone. On a failure it may still be alive, so a viewer keeps watching it.
+    if (Result.isSuccess(killResult)) {
+      yield* drainAndDetachActiveAttachment(input.activeAttachments, session.id);
+    }
 
     // Affirmative kill. The captured exit, if any, describes the death this
     // attempt caused, so it is discarded rather than persisted as an

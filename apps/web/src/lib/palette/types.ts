@@ -85,15 +85,15 @@ export interface PaletteContext {
    */
   readonly workflowFailure?: WorkflowFailurePresentation | undefined;
   /**
-   * The active worktree's valid configured-command catalog (the `configured`
-   * read variant's `commands`). Absent means no data has arrived yet; an empty
-   * array means the worktree really configures no commands, which is an honest
-   * zero-row section rather than a placeholder.
+   * The active worktree's launchable commands: configured ones, then temporary
+   * ones. Absent means no data has arrived yet; an empty array means the worktree
+   * really has none, which is an honest zero-row section rather than a placeholder.
    */
   readonly configuredCommands?: readonly CommandSummary[] | undefined;
   /**
-   * When present it replaces the command rows with one failure row and never
-   * touches other groups (mirrors `workflowFailure`).
+   * When present it adds one failure row and never touches other groups.
+   * `unavailable` replaces every command row; `config_error` leads the temporary
+   * commands, which do not depend on the config file.
    */
   readonly configuredCommandsFailure?: ConfiguredCommandsFailureKind | undefined;
 }

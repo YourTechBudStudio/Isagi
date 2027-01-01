@@ -13,12 +13,13 @@ import { openDrawer as openWorkspaceDrawer } from '../workspace/store.js';
 import type { ConfiguredCommandsFailureKind, PaletteContext, PaletteEntry } from './types.js';
 
 /**
- * The `Commands` palette section: the active worktree's configured processes,
- * projected into rows.
+ * The `Commands` palette section: the active worktree's configured and temporary
+ * processes, projected into rows.
  *
  * Two words called "command" meet here and must not blur. A *configured command*
- * is a runtime-owned worktree process described by `CommandSummary`; a *palette
- * entry* is a row this module builds. Nothing crosses between them except the
+ * is a runtime-owned worktree process described by `CommandSummary` (temporary
+ * commands included: they launch the same way); a *palette entry* is a row this
+ * module builds. Nothing crosses between them except the
  * summary data and the closure each row captures.
  *
  * The module owns both section-specific seams — how query state becomes context,
@@ -26,7 +27,7 @@ import type { ConfiguredCommandsFailureKind, PaletteContext, PaletteEntry } from
  * no status or failure reasoning leaks into it.
  */
 
-/** The context fields this section contributes. Never both at once. */
+/** The context fields this section contributes. Both only for a broken config with temporary commands. */
 export interface ConfiguredCommandsSection {
   readonly configuredCommands?: readonly CommandSummary[] | undefined;
   readonly configuredCommandsFailure?: ConfiguredCommandsFailureKind | undefined;
@@ -39,9 +40,10 @@ export interface ConfiguredCommandsSection {
  * possibly-stale rows standing as truth, because selecting one would launch a
  * command the user can no longer be told anything reliable about. Pending with
  * no data yields neither field, so the section is simply absent until the first
- * read lands rather than flashing a placeholder. Only the `configured` variant's
- * `commands` become rows — `removedCommands` and `managedCommands` are not
- * runnable and never reach the palette.
+ * read lands rather than flashing a placeholder. Configured and temporary commands
+ * become rows; `removedCommands` and `managedCommands` are not runnable and never
+ * reach the palette. A broken config hides only what it defines, so temporary
+ * commands survive it.
  */
 export function configuredCommandSection(query: {
   readonly data: WorktreeCommandsOutput | undefined;
@@ -54,9 +56,12 @@ export function configuredCommandSection(query: {
     return {};
   }
   if (query.data.status === 'config_error') {
-    return { configuredCommandsFailure: 'config_error' };
+    return {
+      configuredCommandsFailure: 'config_error',
+      configuredCommands: query.data.temporaryCommands,
+    };
   }
-  return { configuredCommands: query.data.commands };
+  return { configuredCommands: [...query.data.commands, ...query.data.temporaryCommands] };
 }
 
 /**
@@ -69,8 +74,8 @@ export interface ConfiguredCommandEntryDeps {
 }
 
 /**
- * Build one row per valid configured command, or a single failure row when the
- * catalog cannot be shown.
+ * Build one row per launchable command. A failed read is a single failure row; a
+ * broken config is a failure row followed by the temporary commands.
  *
  * Every row freezes its target — worktree id and command name — into its id and
  * its closure at assembly time. Nothing reads the current active worktree when a
@@ -93,34 +98,34 @@ export function configuredCommandEntries(
   const openDrawer =
     deps.openDrawer ?? ((commandName?: string) => openWorkspaceDrawer(ctx.registry, commandName));
 
-  // Failure first, and before any row mapping: an unreadable or invalid catalog
-  // means there is no trustworthy set of commands to offer, so the section is
-  // exactly one honest row instead of a partial launcher.
+  const rows = (ctx.configuredCommands ?? []).map((command) =>
+    commandEntry(worktree.id, command, runCommand, openDrawer),
+  );
+
   if (ctx.configuredCommandsFailure) {
     const copy =
       ctx.configuredCommandsFailure === 'config_error'
         ? paletteCopy.commands.failure.configError
         : paletteCopy.commands.failure.unavailable;
-    return [
-      {
-        id: 'configured-commands-failure',
-        label: copy.label,
-        icon: TriangleAlert,
-        group: 'worktree-commands',
-        sub: copy.sub,
-        tone: 'error',
-        run: () => {
-          // No command argument: the drawer's diagnostic surface renders
-          // regardless of selection, and any prior selection is preserved.
-          openDrawer();
-        },
+    const failureRow: PaletteEntry = {
+      id: 'configured-commands-failure',
+      label: copy.label,
+      icon: TriangleAlert,
+      group: 'worktree-commands',
+      sub: copy.sub,
+      tone: 'error',
+      run: () => {
+        // No command argument: the drawer's diagnostic surface renders
+        // regardless of selection, and any prior selection is preserved.
+        openDrawer();
       },
-    ];
+    };
+    // A failed read leaves no trustworthy set of commands to offer, so retained
+    // rows are dropped. A broken config still vouches for the temporary ones.
+    return ctx.configuredCommandsFailure === 'config_error' ? [failureRow, ...rows] : [failureRow];
   }
 
-  return (ctx.configuredCommands ?? []).map((command) =>
-    commandEntry(worktree.id, command, runCommand, openDrawer),
-  );
+  return rows;
 }
 
 function commandEntry(

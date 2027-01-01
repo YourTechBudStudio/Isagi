@@ -1,11 +1,13 @@
 import { mkdirSync } from 'node:fs';
 
 import {
+  Cause,
   Context,
   Deferred,
   Duration,
   Effect,
   Exit,
+  Fiber,
   FiberMap,
   Layer,
   Queue,
@@ -24,7 +26,11 @@ import { PtyBackendCatalog } from './backend.js';
 import { PtyForegroundState } from './foreground-state.js';
 import { LaunchEnvironment } from './launch-environment.js';
 import { PtyRepository } from './repository.js';
-import { requireActiveAttachment, type ActiveAttachment } from './service/attachments.js';
+import {
+  requireActiveAttachment,
+  type ActiveAttachment,
+  type PtyAttachmentMode,
+} from './service/attachments.js';
 import { decodeBackendRef } from './service/backend-ref.js';
 import {
   cleanupPtyProcess,
@@ -93,7 +99,6 @@ export type PtyKillProcessError =
   | PtyKillError
   | PtyTerminationInProgressError;
 export type PtyCleanupProcessError = PtyProcessCleanupError;
-export type PtyAttachmentMode = 'interactive' | 'read_only';
 
 /**
  * A websocket's hold on a process. It lasts as long as the scope `attach` ran in; `detach` ends it earlier (a
@@ -574,7 +579,7 @@ function attachToProcess(
       // (displacement, termination, shutdown) releases it earlier.
       const attachScope = yield* Scope.fork(yield* Effect.scope);
       const release = Scope.close(attachScope, Exit.void);
-      const output = yield* Queue.unbounded<PtyOutputMessage>();
+      const output = yield* Queue.unbounded<PtyOutputMessage, Cause.Done>();
       const attachResult = yield* backend
         .attach({
           ref,
@@ -595,7 +600,7 @@ function attachToProcess(
       }
       // Output reaches `send` in the order the backend produced it, starting with anything that arrived while the
       // attachment was being set up. The forwarder stops when the attachment scope closes.
-      yield* Stream.fromQueue(output).pipe(
+      const forwarder = yield* Stream.fromQueue(output).pipe(
         Stream.runForEach((message) => Effect.sync(() => input.send(message))),
         Effect.forkIn(attachScope),
       );
@@ -611,6 +616,8 @@ function attachToProcess(
         ptyProcessId: session.id,
         attachmentId,
         attachment: attachResult.success,
+        mode: input.mode,
+        drain: Queue.end(output).pipe(Effect.andThen(Fiber.await(forwarder)), Effect.asVoid),
         release,
         displace: input.displace?.(ptyAttachment),
       });

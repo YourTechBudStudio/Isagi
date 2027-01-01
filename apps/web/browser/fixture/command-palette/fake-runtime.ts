@@ -35,6 +35,8 @@ export interface CommandPaletteRuntimeControls {
    * shape but a different fact, and only the configured half is runnable.
    */
   readonly setRemovedCommands: (commands: readonly CommandSummary[], worktreeId?: number) => void;
+  /** CLI-spawned commands. They survive a broken config, so this keeps the catalog's status. */
+  readonly setTemporaryCommands: (commands: readonly CommandSummary[], worktreeId?: number) => void;
   /**
    * Serve a `config_error` catalog for a worktree, with its diagnostic and any
    * commands the runtime is still managing through the unreadable config.
@@ -253,6 +255,7 @@ export function installFakeRuntime(): CommandPaletteRuntimeControls {
           worktreeId,
           commands,
           current?.status === 'configured' ? current.removedCommands : [],
+          current?.temporaryCommands,
         ),
       );
     },
@@ -260,8 +263,17 @@ export function installFakeRuntime(): CommandPaletteRuntimeControls {
       const current = catalog.get(worktreeId);
       catalog.set(
         worktreeId,
-        configured(worktreeId, current?.status === 'configured' ? current.commands : [], commands),
+        configured(
+          worktreeId,
+          current?.status === 'configured' ? current.commands : [],
+          commands,
+          current?.temporaryCommands,
+        ),
       );
+    },
+    setTemporaryCommands: (commands, worktreeId = FIXTURE_DEFAULT_WORKTREE) => {
+      const current = catalog.get(worktreeId) ?? configured(worktreeId, []);
+      catalog.set(worktreeId, { ...current, temporaryCommands: commands });
     },
     breakConfig: (worktreeId = FIXTURE_DEFAULT_WORKTREE, managedCommands = []) => {
       catalog.set(worktreeId, {
@@ -272,7 +284,7 @@ export function installFakeRuntime(): CommandPaletteRuntimeControls {
           path: '.isagi/config.yaml',
           message: 'commands.dev.run: expected a string, got a list',
         },
-        temporaryCommands: [],
+        temporaryCommands: catalog.get(worktreeId)?.temporaryCommands ?? [],
         managedCommands,
       });
     },
@@ -700,8 +712,9 @@ function configured(
   worktreeId: number,
   commands: readonly CommandSummary[],
   removedCommands: readonly CommandSummary[] = [],
+  temporaryCommands: readonly CommandSummary[] = [],
 ): WorktreeCommandsOutput {
-  return { status: 'configured', worktreeId, commands, temporaryCommands: [], removedCommands };
+  return { status: 'configured', worktreeId, commands, temporaryCommands, removedCommands };
 }
 
 /**
@@ -729,10 +742,15 @@ function applyStatus(
     catalog.set(worktreeId, {
       ...current,
       commands: replace(current.commands),
+      temporaryCommands: replace(current.temporaryCommands),
       removedCommands: replace(current.removedCommands),
     });
   } else if (current?.status === 'config_error') {
-    catalog.set(worktreeId, { ...current, managedCommands: replace(current.managedCommands) });
+    catalog.set(worktreeId, {
+      ...current,
+      temporaryCommands: replace(current.temporaryCommands),
+      managedCommands: replace(current.managedCommands),
+    });
   }
   return summary;
 }
@@ -740,9 +758,9 @@ function applyStatus(
 function summaryFor(output: WorktreeCommandsOutput | undefined, commandName: string) {
   const pools =
     output?.status === 'configured'
-      ? [output.commands, output.removedCommands]
+      ? [output.commands, output.temporaryCommands, output.removedCommands]
       : output?.status === 'config_error'
-        ? [output.managedCommands]
+        ? [output.managedCommands, output.temporaryCommands]
         : [];
   for (const pool of pools) {
     const found = pool.find((command) => command.name === commandName);

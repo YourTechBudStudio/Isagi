@@ -1,4 +1,9 @@
-import type { CommandRunDiagnostic, CommandStatus } from '@isagi/shared/contracts';
+import type {
+  CommandRunDiagnostic,
+  CommandStatus,
+  CommandSummary,
+  WorktreeCommandsOutput,
+} from '@isagi/shared/contracts';
 
 import { workbenchCopy } from '../../copy/index.js';
 import type { AttentionState } from './types.js';
@@ -6,13 +11,43 @@ import type { AttentionState } from './types.js';
 /**
  * How a command reached the surface that is rendering it.
  *
- * `configured` is an entry the catalog still describes. `removed` is a command
+ * `configured` is an entry the catalog still describes. `temporary` was spawned
+ * from the CLI and is defined by the runtime, not the config file; it runs like a
+ * configured command for the life of the worktree. `removed` is a command
  * with live runtime state whose config entry is gone from a *readable* catalog.
  * `managed` is a command with live runtime state seen through a catalog that
  * could not be read at all — its entry's presence is unknown, not absent, and
  * the two must not be worded as if they were the same fact.
  */
-export type CommandPresentation = 'configured' | 'removed' | 'managed';
+export type CommandPresentation = 'configured' | 'temporary' | 'removed' | 'managed';
+
+export type PresentedCommand = CommandSummary & {
+  readonly presentation: CommandPresentation;
+};
+
+/**
+ * Every command a catalog read carries, in display order. The drawer and the
+ * status strip both read this, so a list added to the contract cannot show up in
+ * one and go missing from the other.
+ */
+export function presentedCommands(
+  output: WorktreeCommandsOutput | undefined,
+): readonly PresentedCommand[] {
+  if (!output) return [];
+  const present = (commands: readonly CommandSummary[], presentation: CommandPresentation) =>
+    commands.map((command) => ({ ...command, presentation }));
+  if (output.status === 'config_error') {
+    return [
+      ...present(output.managedCommands, 'managed'),
+      ...present(output.temporaryCommands, 'temporary'),
+    ];
+  }
+  return [
+    ...present(output.commands, 'configured'),
+    ...present(output.temporaryCommands, 'temporary'),
+    ...present(output.removedCommands, 'removed'),
+  ];
+}
 
 /**
  * The attention signal a command status carries. Shared by the drawer, the
@@ -61,14 +96,15 @@ export function commandAffordances(
   status: CommandStatus,
   presentation: CommandPresentation,
 ): CommandAffordances {
-  // Only a configured command can be launched: a removed or managed entry has no
-  // catalog definition to launch *from*, so offering Run would promise something
-  // the runtime cannot honour.
-  const configured = presentation === 'configured';
+  // Only a command with a definition can be launched: a removed or managed entry
+  // has nothing to launch *from*, so offering Run would promise something the
+  // runtime cannot honour. A temporary command's definition is stored by the
+  // runtime, so it stays launchable even while the config file is unreadable.
+  const launchable = presentation === 'configured' || presentation === 'temporary';
   return {
-    canRun: configured && status !== 'running',
+    canRun: launchable && status !== 'running',
     canStop: status === 'running' || status === 'suspended',
-    canRestart: configured,
+    canRestart: launchable,
   };
 }
 
@@ -89,7 +125,7 @@ export type CommandDetailNotice = {
   readonly tone: CommandNoticeTone;
   /** The voiced summary. Always web-owned copy, never a runtime string. */
   readonly text: string;
-  /** Runtime- or config-authored detail, rendered under a diagnostic label. */
+  /** Runtime-authored detail, rendered under a diagnostic label. */
   readonly detail?: string | undefined;
 };
 
@@ -107,27 +143,25 @@ export type CommandDetailNotice = {
  *    catalog context.
  * 3. `removed`, then `managed` — standing context about the entry itself.
  *
- * Ordinary statuses on a configured command produce `null`: no explanatory
+ * Ordinary statuses on a configured or temporary command produce `null`: no explanatory
  * paragraph ever grows under a command that is simply running, idle, or exited.
  */
 export function commandDetailNotice({
   status,
   presentation,
   runDiagnostic = null,
-  configDiagnostic = null,
+  configBroken = false,
 }: {
   readonly status: CommandStatus;
   readonly presentation: CommandPresentation;
   readonly runDiagnostic?: CommandRunDiagnostic | null | undefined;
-  readonly configDiagnostic?: string | null | undefined;
+  /** The config file is unreadable. The drawer's list shows the parse error itself. */
+  readonly configBroken?: boolean | undefined;
 }): CommandDetailNotice | null {
   if (status === 'suspended') {
     return {
       tone: 'waiting',
-      text: suspendedCopy(presentation),
-      // A suspended managed command still carries the parse error, because
-      // fixing the config is the only thing that lets it resume.
-      ...(presentation === 'managed' && configDiagnostic ? { detail: configDiagnostic } : {}),
+      text: suspendedCopy(presentation, configBroken),
     };
   }
 
@@ -147,17 +181,22 @@ export function commandDetailNotice({
     return {
       tone: 'neutral',
       text: workbenchCopy.commandManagedDetail,
-      ...(configDiagnostic ? { detail: configDiagnostic } : {}),
     };
   }
 
   return null;
 }
 
-function suspendedCopy(presentation: CommandPresentation): string {
+function suspendedCopy(presentation: CommandPresentation, configBroken: boolean): string {
   switch (presentation) {
     case 'configured':
       return workbenchCopy.commandSuspendedDetail;
+    case 'temporary':
+      // The runtime skips automatic resumes while the config is unreadable, so
+      // the ordinary "resumes on the next activation" would be false here.
+      return configBroken
+        ? workbenchCopy.commandSuspendedTemporaryConfigErrorDetail
+        : workbenchCopy.commandSuspendedDetail;
     case 'removed':
       return workbenchCopy.commandSuspendedRemovedDetail;
     case 'managed':

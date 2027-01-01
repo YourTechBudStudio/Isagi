@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import type { CommandStatus } from '@isagi/shared/contracts';
+import type { CommandStatus, CommandSummary } from '@isagi/shared/contracts';
 
 import { workbenchCopy } from '../../copy/index.js';
 import {
   commandAffordances,
   commandAttentionState,
   commandDetailNotice,
+  presentedCommands,
   type CommandPresentation,
 } from './command-attention.js';
 
@@ -30,7 +31,12 @@ const ALL_STATUSES: readonly CommandStatus[] = [
   'suspended',
 ];
 
-const ALL_PRESENTATIONS: readonly CommandPresentation[] = ['configured', 'removed', 'managed'];
+const ALL_PRESENTATIONS: readonly CommandPresentation[] = [
+  'configured',
+  'removed',
+  'managed',
+  'temporary',
+];
 
 describe('commandAttentionState', () => {
   it('maps every status to exactly one attention signal', () => {
@@ -57,7 +63,75 @@ describe('commandAttentionState', () => {
   });
 });
 
+describe('presentedCommands', () => {
+  const command = (name: string): CommandSummary => ({ name, status: 'running', ports: [] });
+  const order = (output: Parameters<typeof presentedCommands>[0]) =>
+    presentedCommands(output).map(({ name, presentation }) => [name, presentation]);
+
+  it('lists configured, then temporary, then removed commands', () => {
+    assert.deepEqual(
+      order({
+        status: 'configured',
+        worktreeId: 1,
+        commands: [command('dev')],
+        temporaryCommands: [command('preview')],
+        removedCommands: [command('old')],
+      }),
+      [
+        ['dev', 'configured'],
+        ['preview', 'temporary'],
+        ['old', 'removed'],
+      ],
+    );
+  });
+
+  it('keeps temporary commands after managed ones when the config is unreadable', () => {
+    assert.deepEqual(
+      order({
+        status: 'config_error',
+        worktreeId: 1,
+        diagnostic: { code: 'command_config_invalid', path: 'config.yaml', message: 'bad' },
+        temporaryCommands: [command('preview')],
+        managedCommands: [command('dev')],
+      }),
+      [
+        ['dev', 'managed'],
+        ['preview', 'temporary'],
+      ],
+    );
+  });
+
+  it('keeps resolved ports, and is empty before the first read', () => {
+    const ports = [
+      {
+        port: 4321,
+        envVar: null,
+        urls: [{ label: 'app', path: '/', url: 'http://localhost:4321/' }],
+      },
+    ];
+    const [presented] = presentedCommands({
+      status: 'configured',
+      worktreeId: 1,
+      commands: [],
+      temporaryCommands: [{ name: 'preview', status: 'running', ports }],
+      removedCommands: [],
+    });
+    assert.deepEqual(presented?.ports, ports);
+    assert.deepEqual(presentedCommands(undefined), []);
+  });
+});
+
 describe('commandAffordances', () => {
+  it('gives a temporary command exactly what a configured one gets', () => {
+    for (const status of ALL_STATUSES) {
+      assert.deepEqual(
+        commandAffordances(status, 'temporary'),
+        commandAffordances(status, 'configured'),
+        status,
+      );
+    }
+  });
+
   it('offers Stop for a suspended command in every presentation', () => {
     // Stop is the only way to clear a resume intent without editing config, so a
     // removed or managed suspension that could not be stopped would be a state
@@ -103,6 +177,33 @@ describe('commandAffordances', () => {
 });
 
 describe('commandDetailNotice', () => {
+  it('treats a temporary command as ordinary, not as a config problem', () => {
+    for (const status of ['idle', 'running', 'exited', 'stopped', 'failed'] as const) {
+      for (const configBroken of [false, true]) {
+        assert.equal(
+          commandDetailNotice({ status, presentation: 'temporary', configBroken }),
+          null,
+        );
+      }
+    }
+    assert.equal(
+      commandDetailNotice({
+        status: 'failed',
+        presentation: 'temporary',
+        runDiagnostic: { reason: 'missing_cwd', detail: null },
+      })?.text,
+      workbenchCopy.commandRunDiagnostic.missing_cwd,
+    );
+  });
+
+  it('promises a temporary command an automatic resume only while the config is readable', () => {
+    const text = (configBroken: boolean) =>
+      commandDetailNotice({ status: 'suspended', presentation: 'temporary', configBroken })?.text;
+
+    assert.equal(text(false), workbenchCopy.commandSuspendedDetail);
+    assert.equal(text(true), workbenchCopy.commandSuspendedTemporaryConfigErrorDetail);
+  });
+
   it('shows nothing for an ordinary configured status', () => {
     // The rule the drawer promises: a command that is simply running, idle, or
     // exited never grows an explanatory paragraph above its output.
@@ -123,7 +224,8 @@ describe('commandDetailNotice', () => {
     for (const notice of notices) {
       assert.equal(notice.tone, 'waiting');
     }
-    // Three genuinely different situations, so three different sentences. A
+    // Three genuinely different situations, so three different sentences; a
+    // temporary command shares the configured one. A
     // removed entry is gone from a readable catalog; a managed one is unknown
     // because the catalog itself could not be read.
     assert.equal(new Set(notices.map((notice) => notice.text)).size, 3);
@@ -151,18 +253,6 @@ describe('commandDetailNotice', () => {
     assert.equal(notice.text, workbenchCopy.commandSuspendedRemovedDetail);
     assert.notEqual(notice.text, workbenchCopy.commandRemovedDetail);
     assert.match(notice.text, /config entry is gone/);
-  });
-
-  it('carries the config parse error on a suspended managed command', () => {
-    const notice = commandDetailNotice({
-      status: 'suspended',
-      presentation: 'managed',
-      configDiagnostic: '.isagi/config.yaml\nbad indentation',
-    })!;
-
-    // Fixing the config is the only thing that lets this command resume, so the
-    // error that has to be fixed travels with the notice that asks for it.
-    assert.equal(notice.detail, '.isagi/config.yaml\nbad indentation');
   });
 
   it('voices a run diagnostic with web-owned copy and keeps the runtime string as detail', () => {
@@ -212,12 +302,10 @@ describe('commandDetailNotice', () => {
       commandDetailNotice({
         status: 'running',
         presentation: 'managed',
-        configDiagnostic: '.isagi/config.yaml\nboom',
       }),
       {
         tone: 'neutral',
         text: workbenchCopy.commandManagedDetail,
-        detail: '.isagi/config.yaml\nboom',
       },
     );
   });
