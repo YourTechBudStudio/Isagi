@@ -25,7 +25,7 @@ export const toolProvisioningCopy = {
       status: {
         checking: 'Checking for the editor…',
         downloading: 'Fetching the editor…',
-        verifying: 'Verifying the download…',
+        verifying: 'Verifying the editor download…',
         extracting: 'Unpacking the editor…',
       },
       failure: {
@@ -33,7 +33,7 @@ export const toolProvisioningCopy = {
           unsupported_platform: 'No editor build for this machine.',
           release_unavailable: "Couldn't reach the editor download.",
           download_failed: "The editor download didn't finish.",
-          integrity_mismatch: "The download didn't match its checksum.",
+          integrity_mismatch: "The editor download didn't match its checksum.",
           extract_failed: "Couldn't unpack the editor.",
           install_unusable: "The editor installed, but won't run.",
         },
@@ -58,7 +58,7 @@ export const toolProvisioningCopy = {
       status: {
         checking: 'Checking for the browser…',
         downloading: 'Fetching the browser…',
-        verifying: 'Verifying the download…',
+        verifying: 'Verifying the browser download…',
         extracting: 'Unpacking the browser…',
       },
       failure: {
@@ -66,7 +66,7 @@ export const toolProvisioningCopy = {
           unsupported_platform: 'No browser build for this machine.',
           release_unavailable: "Couldn't reach the browser download.",
           download_failed: "The browser download didn't finish.",
-          integrity_mismatch: "The download didn't match its checksum.",
+          integrity_mismatch: "The browser download didn't match its checksum.",
           extract_failed: "Couldn't unpack the browser.",
           install_unusable: "The browser installed, but won't run.",
         },
