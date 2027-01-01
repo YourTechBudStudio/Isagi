@@ -51,7 +51,8 @@ The project root is the project's main checkout; from inside an Isagi worktree, 
 | Pause, Resume, Retry, Cancel, Advance, Dismiss, and runs after an app restart | [Run recovery](references/run-recovery.md) |
 | Read what a run did, wait for it, advance user waits, or control/dismiss it | [CLI investigation](references/cli-investigate-runs.md) |
 | Launch a run from the CLI, or rebuild a checkpoint in a new worktree and launch there | [CLI reconstruction](references/cli-reconstruct-and-launch.md) |
-| Operate workspace, projects, worktrees, setup trust, commands and logs, surfaces, and agent/terminal panes in the background, or bring a surface or pane into focus in the app | [CLI workspace and layout](references/cli-workspace-and-layout.md) |
+| Operate workspace, projects, worktrees, setup trust, surfaces, and agent/terminal panes in the background, or bring a surface or pane into focus in the app | [CLI workspace and layout](references/cli-workspace-and-layout.md) |
+| Run configured worktree commands, spawn ad-hoc servers or background processes with managed logs and ports, read command logs, restart, or stop them | [CLI commands](references/cli-commands.md) |
 | Start a new agent, find which agents are waiting on the user or working, and inspect, prompt, await, read, interrupt, restart, or switch an interactive agent between terminal, GUI chat, and Fluidcast | [CLI agent sessions](references/cli-agent-sessions.md) |
 | Run a runtime yourself: address, port, data directory, which setting wins; remote access and login (`server.auth`, `auth_required`) | [CLI serve](references/cli-serve.md) |
 

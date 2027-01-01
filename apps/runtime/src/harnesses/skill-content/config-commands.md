@@ -29,6 +29,6 @@ commands:
 - A bare number such as `ports: [5173]` is invalid; each entry is an object.
 - Use `deactivate.stop: false` for a service shared across worktrees, such as a database.
 - Set `gracePeriod` on commands that need longer than the default shutdown wait (such as databases or mobile emulators) so `stop`, `restart`, deactivation, and worktree deletion let them flush state before `SIGKILL`.
-- For throwaway or ad-hoc processes that do not belong in `.isagi/config.yaml`, launch a temporary command with `isagi commands spawn` instead; see [Commands and logs](cli-workspace-and-layout.md#commands-and-logs).
+- For throwaway or ad-hoc processes that do not belong in `.isagi/config.yaml`, launch a temporary command with `isagi commands spawn` instead; see [CLI commands](cli-commands.md#spawn-ad-hoc-background-processes).
 - New worktrees get the file from their checkout, so a command meant for every worktree belongs in the committed file on the base branch. An uncommitted file reaches new worktrees only through a [`copy` hook](config-worktree-setup.md).
 - A running command keeps the environment and ports it started with; restart it to apply an edit.
