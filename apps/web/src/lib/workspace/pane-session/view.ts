@@ -50,6 +50,8 @@ export type PaneConnectionSnapshot = {
   readonly sealReason: TerminalSealReason | null;
   /** An automatic rejoin of the session's replacement process failed (a failure, not a refusal). */
   readonly rejoinFailed: boolean;
+  /** The connection was lost and the pane is rejoining the same live process by itself. */
+  readonly reconnecting: boolean;
   /**
    * The terminal itself failed: it never got built (`build`), or its cold restore never
    * completed (`restore`). Both say nothing about the session, which is otherwise fine.
@@ -125,6 +127,11 @@ export type PaneView =
       readonly reason: Exclude<TerminalSealReason, 'moved'>;
       readonly rejoinFailed: boolean;
     }
+  /**
+   * Only the connection was lost: the process is believed alive and the pane is on its way back to
+   * it. The final output stays on screen. It ends as `live`, or as `detached` after a while.
+   */
+  | { readonly kind: 'reconnecting' }
   /** The terminal could not be built for a session that is otherwise fine. */
   | { readonly kind: 'presentation_failed'; readonly detail: string | null }
   /**
@@ -156,6 +163,7 @@ export const DISCONNECTED_PANE: PaneConnectionSnapshot = {
   attachRequested: false,
   sealReason: null,
   rejoinFailed: false,
+  reconnecting: false,
   terminalFailure: null,
 };
 
@@ -175,8 +183,8 @@ export const DISCONNECTED_PANE: PaneConnectionSnapshot = {
  * middle of the pane rather than a control tucked into a corner.
  *
  * Precedence: connection-owned takeovers (`unsupported`, `moved`), then the
- * runtime's recovery verdict for a stopped agent, then terminal failures, then
- * the end of this pane's stream, then `live`.
+ * runtime's recovery verdict for a stopped agent, then a rejoin under way, then
+ * terminal failures, then the end of this pane's stream, then `live`.
  */
 export function derivePaneView(
   session: PtyPaneSession | null,
@@ -196,6 +204,10 @@ export function derivePaneView(
   }
 
   const running = session.status === 'starting' || session.status === 'running';
+  // Ahead of the terminal failures: a restore cut short by the dropped connection is redone whole.
+  if (running && connection.reconnecting) {
+    return { kind: 'reconnecting' };
+  }
   if (running || session.kind === 'terminal_session') {
     return terminalFailureView(connection) ?? detachedView(connection) ?? { kind: 'live' };
   }

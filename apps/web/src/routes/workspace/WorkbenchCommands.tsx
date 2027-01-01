@@ -413,6 +413,7 @@ export function CommandDetail({
             worktreeId={worktreeId}
             commandName={command.name}
             latestRunId={latestRun.id}
+            touch={touch}
           />
         ) : latestRun ? (
           <CommandRunMetadataState
@@ -435,10 +436,12 @@ function CommandLogTerminal({
   worktreeId,
   commandName,
   latestRunId,
+  touch,
 }: {
   readonly worktreeId: number;
   readonly commandName: string;
   readonly latestRunId: number;
+  readonly touch: boolean;
 }) {
   const { transport, streamKey, state, rendererWarning, setRendererWarning } = useCommandLogStream({
     worktreeId,
@@ -455,6 +458,7 @@ function CommandLogTerminal({
           key={streamKey}
           transport={transport}
           initiallyInteractive={false}
+          touchScroll={touch}
           className="isagi-xterm isagi-xterm-edge h-full min-h-0"
           onRendererWarning={setRendererWarning}
         />

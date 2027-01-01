@@ -51,6 +51,8 @@ import {
   resumeGui,
   sendGuiPrompt,
 } from '../../lib/chat/transport.js';
+import { connectionLostAtom } from '../../lib/state/connection.js';
+import { revalidationSignalAtom } from '../../lib/state/policy.js';
 import { runApp } from '../../lib/state/runtime.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 
@@ -113,7 +115,11 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
     resetError: null,
   };
   let disposed = false;
-  let stream: AbortController | null = null;
+  let stream: {
+    readonly controller: AbortController;
+    readonly openedAt: number;
+    readonly end: (end: StreamEnd) => void;
+  } | null = null;
   let streamEndedDuringReset: StreamEnd | null = null;
   let pendingResumeResolve: ((result: ResumeActionResult) => void) | null = null;
   const resolvePendingResume = (result: ResumeActionResult) => {
@@ -127,6 +133,7 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
   const resendTimers = new Set<() => void>();
   const listeners = new Set<() => void>();
   let unsubscribeOutbox: (() => void) | null = null;
+  const unsubscribeConnection: Array<() => void> = [];
 
   const emit = () => {
     for (const listener of listeners) listener();
@@ -263,9 +270,8 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
         return;
       }
       case 'connect': {
-        stream?.abort();
+        stream?.controller.abort();
         const controller = new AbortController();
-        stream = controller;
         const current = () => !disposed && !controller.signal.aborted;
         const read = Stream.runForEach(guiObservations(agentSessionId), (observation) =>
           Effect.sync(() => {
@@ -291,6 +297,7 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
           }
           step({ type: 'streamEnded', end });
         };
+        stream = { controller, openedAt: now(), end: onStreamEnd };
         runApp(registry, read, { signal: controller.signal }).then(
           () => onStreamEnd({ kind: 'transport' }),
           (error: unknown) => onStreamEnd(classifyStreamEnd(error)),
@@ -298,7 +305,7 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
         return;
       }
       case 'disconnect':
-        stream?.abort();
+        stream?.controller.abort();
         stream = null;
         return;
       case 'scheduleRetry':
@@ -316,6 +323,22 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
         dispatchChat({ type: 'restartMarker', at: now() });
         return;
     }
+  };
+
+  /** A retry that is only waiting goes now; an attempt already under way is never restarted. */
+  const skipRetryWait = () => {
+    if (view.lifecycle.phase === 'reconnecting' && view.lifecycle.retryAt !== null)
+      step({ type: 'retryNow' });
+  };
+
+  /** The page came back and this stream's connection is known to be dead: end it as its close would. */
+  const loseConnection = (openedBefore: number) => {
+    const lost = stream;
+    if (disposed || lost === null || lost.openedAt >= openedBefore) return;
+    lost.end({ kind: 'transport' });
+    lost.controller.abort();
+    if (stream === lost) stream = null;
+    skipRetryWait();
   };
 
   const readOutbox = (): readonly OutboxItem[] => registry.get(chatOutboxAtom(agentSessionId));
@@ -387,6 +410,12 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
       const first = initialLifecycle(projection);
       setView({ ...view, lifecycle: first.state });
       unsubscribeOutbox = registry.subscribe(chatOutboxAtom(agentSessionId), () => flushOutbox());
+      unsubscribeConnection.push(
+        registry
+          .get(connectionLostAtom)
+          .subscribe(({ openedBefore }) => loseConnection(openedBefore)),
+        registry.subscribe(revalidationSignalAtom, skipRetryWait),
+      );
       if (first.state.phase !== 'live') updateOutbox(registry, agentSessionId, markUnsent);
       for (const effect of first.effects) perform(effect);
     },
@@ -425,13 +454,14 @@ export function makeGuiSessionDriver(options: GuiSessionDriverOptions): GuiSessi
         code: 'agent_interaction_changed',
         diagnostic: 'Session disposed while resuming.',
       });
-      stream?.abort();
+      stream?.controller.abort();
       stream = null;
       cancelRetry?.();
       cancelRetry = null;
       for (const cancel of resendTimers) cancel();
       resendTimers.clear();
       unsubscribeOutbox?.();
+      for (const unsubscribe of unsubscribeConnection) unsubscribe();
       listeners.clear();
     },
   };

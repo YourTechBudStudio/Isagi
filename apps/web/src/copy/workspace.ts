@@ -163,6 +163,16 @@ export const ptyCopy = {
       newShell: 'Start a new shell',
     },
   },
+  /**
+   * Only the connection dropped, and the pane is going back to the same process by itself. Calm:
+   * it is usually gone within a second. The action is for taking the session back at once.
+   */
+  reconnecting: {
+    status: 'Reconnecting',
+    title: 'Connection lost. Reconnecting…',
+    body: 'The last output stays here in the meantime.',
+    action: 'Reconnect now',
+  },
   sessionStatus: (
     status: SessionStatus | null,
     statusReason: AgentSessionStatusReason | TerminalSessionStatusReason | null,

@@ -34,7 +34,11 @@ export const rawNewline = '\n';
 
 /** The pause after each modifier's paste, so the composer takes it apart from the next paste. */
 export const modifierGapMs = 100;
-/** The pause between the last paste and Enter. */
+/**
+ * The pause between the last paste and Enter. The phone's message box types into the terminal itself and
+ * keeps its own copy of this and of `paste`: change both in
+ * `apps/web/src/lib/workspace/terminal-presentation/terminal-keys.ts` too.
+ */
 export const submitGapMs = 250;
 
 export const singleEscInterrupt: readonly InputStep[] = [{ write: '\x1b' }];

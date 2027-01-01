@@ -11,7 +11,14 @@ import type {
 
 import { Button } from '../../components/Button.js';
 import { PaneActionCluster } from '../../components/PaneActionCluster.js';
-import { agentSessionCopy, ptyCopy, type PaneRestorePrompt } from '../../copy/index.js';
+import {
+  agentSessionCopy,
+  ptyCopy,
+  terminalTouchCopy,
+  type PaneRestorePrompt,
+} from '../../copy/index.js';
+import { HARNESS_LABELS } from '../../lib/harness-labels.js';
+import { useShellKind } from '../../lib/shell/index.js';
 import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
 import { attentionForPane, attentionSourcesAtom } from '../../lib/workspace/attention.js';
 import {
@@ -28,6 +35,7 @@ import { usePaneChromeActions } from '../chrome/usePaneChromeActions.js';
 import { usePaneMenu } from '../chrome/usePaneMenu.js';
 import { BlockedPanePrompt } from './BlockedPanePrompt.js';
 import { PaneTerminal } from './PaneTerminal.js';
+import type { TerminalTouchTarget } from './touch/TerminalTouchControls.js';
 import { usePaneSession } from './usePaneSession.js';
 
 export function PtyPane({
@@ -72,6 +80,7 @@ export function PtyPane({
     dimmed,
     presentation,
     retainedOutput,
+    unattended,
     attach,
     startFresh,
     startFreshPending,
@@ -98,6 +107,8 @@ export function PtyPane({
       : null,
     chrome,
   );
+
+  const touch = useTouchTarget(session);
 
   const prompt = panePromptFor(view, {
     session,
@@ -143,6 +154,8 @@ export function PtyPane({
           surfaceId={surface.id}
           paneId={pane.id}
           focused={focused}
+          unattended={unattended}
+          touch={touch}
           presentation={presentation}
         />
       ) : view.kind === 'blocked' ? (
@@ -159,6 +172,8 @@ export function PtyPane({
           surfaceId={surface.id}
           paneId={pane.id}
           focused={focused}
+          unattended={unattended}
+          touch={touch}
           output={retainedOutput}
         >
           {withPaneMenu(<div className="flex min-h-0 flex-1">{prompt}</div>)}
@@ -168,6 +183,25 @@ export function PtyPane({
       )}
     </PaneFrame>
   );
+}
+
+/** How a phone's controls talk to this session; `undefined` on desktop, which has none. */
+function useTouchTarget(
+  session: ReturnType<typeof ptyPaneSession>,
+): TerminalTouchTarget | undefined {
+  const phone = useShellKind() === 'phone';
+  const kind = session?.kind;
+  const harness = session?.kind === 'agent_session' ? session.harness : null;
+  const newline = session?.kind === 'agent_session' ? session.newline : null;
+  return useMemo(() => {
+    if (!phone || kind === undefined) return undefined;
+    return harness === null
+      ? { message: { kind: 'shell' }, placeholder: terminalTouchCopy.messageShell }
+      : {
+          message: { kind: 'agent', newline },
+          placeholder: terminalTouchCopy.messageAgent(HARNESS_LABELS[harness]),
+        };
+  }, [phone, kind, harness, newline]);
 }
 
 interface PanePromptHandlers {
@@ -246,6 +280,23 @@ function panePromptFor(view: PaneView, handlers: PanePromptHandlers): ReactEleme
           ]}
         />
       );
+    case 'reconnecting':
+      return (
+        <PanePrompt
+          icon={RotateCw}
+          iconClassName="text-fg-subtle"
+          title={ptyCopy.reconnecting.title}
+          body={ptyCopy.reconnecting.body}
+          actions={[
+            {
+              label: ptyCopy.reconnecting.action,
+              icon: RotateCw,
+              variant: 'ghost',
+              onClick: handlers.attach,
+            },
+          ]}
+        />
+      );
     case 'presentation_failed':
       return (
         <TerminalRecoveryPrompt
@@ -283,18 +334,29 @@ function OverRetainedOutput({
   surfaceId,
   paneId,
   focused,
+  unattended,
+  touch,
   output,
   children,
 }: {
   readonly surfaceId: number;
   readonly paneId: number;
   readonly focused: boolean;
+  readonly unattended: boolean;
+  readonly touch: TerminalTouchTarget | undefined;
   readonly output: TerminalPresentationController;
   readonly children: ReactNode;
 }) {
   return (
     <div className="relative flex min-h-0 flex-1">
-      <PaneTerminal surfaceId={surfaceId} paneId={paneId} focused={focused} presentation={output} />
+      <PaneTerminal
+        surfaceId={surfaceId}
+        paneId={paneId}
+        focused={focused}
+        unattended={unattended}
+        touch={touch}
+        presentation={output}
+      />
       <div className="pointer-events-none absolute inset-0 grid place-items-center bg-scrim/35 p-4">
         <div className="pointer-events-auto flex max-w-full rounded-md border border-line/20 bg-elevated/90 shadow-soft backdrop-blur-sm">
           {children}

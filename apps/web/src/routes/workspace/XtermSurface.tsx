@@ -18,6 +18,7 @@ import {
   browserClipboardWriter,
   installTerminalSelectionCopy,
 } from '../../lib/workspace/terminal-host-integration/index.js';
+import { installTerminalTouch } from '../../lib/workspace/terminal-touch/index.js';
 
 type TerminalFitResult = 'fit' | 'unready';
 
@@ -32,6 +33,7 @@ export function XtermSurface({
   transport,
   initiallyInteractive,
   disableScrollback = false,
+  touchScroll = false,
   className = 'isagi-xterm isagi-xterm-edge min-h-0 flex-1',
   onInput,
   onFit,
@@ -44,6 +46,8 @@ export function XtermSurface({
   readonly transport: PtyStreamSurfaceTransport;
   readonly initiallyInteractive: boolean;
   readonly disableScrollback?: boolean | undefined;
+  /** Scroll by dragging, as the phone's terminals do. */
+  readonly touchScroll?: boolean | undefined;
   readonly className?: string | undefined;
   readonly onInput?: ((data: string) => void) | undefined;
   readonly onFit?: ((cols: number, rows: number) => void) | undefined;
@@ -183,6 +187,8 @@ export function XtermSurface({
         onKeyDown: (event) => onCustomKey?.(event, { sendInput }),
       });
 
+      const touch = touchScroll ? installTerminalTouch({ host: container, terminal }) : null;
+
       fit();
       const sink: PtyStreamSink = {
         write: (data) => terminal.write(data),
@@ -206,6 +212,7 @@ export function XtermSurface({
         resizeObserver?.disconnect();
         inputDisposable.dispose();
         uninstallSelectionCopy();
+        touch?.dispose();
         terminalRef.current = null;
         onFocusHandleChange?.(null);
         terminal.dispose();
@@ -216,6 +223,7 @@ export function XtermSurface({
     transport,
     initiallyInteractive,
     disableScrollback,
+    touchScroll,
     onInput,
     onFit,
     onRendererWarning,

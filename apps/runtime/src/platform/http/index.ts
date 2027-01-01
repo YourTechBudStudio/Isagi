@@ -41,6 +41,7 @@ export {
   isAllowedRuntimeOrigin,
 } from './origin.js';
 export { acquireBinaryWsConnection, acquireWsConnection } from './websocket.js';
+export { LivenessTimingsRef } from './websocket-liveness.js';
 export type {
   BinaryWebSocketLike,
   BinaryWsConnection,

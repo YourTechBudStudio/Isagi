@@ -66,7 +66,7 @@ export {
   type BackgroundActivityCounts,
   type ChatEmptyPrompt,
 } from './chat.js';
-export { phoneShellCopy } from './phone.js';
+export { phoneShellCopy, terminalTouchCopy } from './phone.js';
 export { quotasCopy } from './quotas.js';
 export { docsResultCopy, onboardingCopy, startupCopy } from './startup.js';
 export { toastCopy } from './toasts.js';

@@ -8,6 +8,7 @@ import type { AtomRegistry } from 'effect/reactivity';
 import type { WorkspaceSnapshot } from '@isagi/shared/contracts';
 
 import { RuntimeApi } from '../runtime/client.js';
+import { pageReturnAtom, REAL_ABSENCE_MS } from './connection.js';
 import { connectBrowserRevalidation, query, type QueryPolicy } from './policy.js';
 import { advance, flush, makeTestRegistry } from './testing.js';
 
@@ -26,6 +27,7 @@ const fakeWindow = () => {
       visible = true;
       target.dispatchEvent(new Event('visibilitychange'));
     },
+    offline: () => target.dispatchEvent(new Event('offline')),
     online: () => target.dispatchEvent(new Event('online')),
   };
 };
@@ -109,4 +111,27 @@ test('resources with infinite staleTime never refresh on focus', async (t) => {
   browser.online();
   await flush();
   assert.equal(reads(), 1);
+});
+
+test('only a real absence or a network change counts as a return', (t) => {
+  const { registry, browser } = setup(t);
+  browser.hide();
+  mock.timers.tick(REAL_ABSENCE_MS - 1);
+  browser.show();
+  assert.equal(registry.get(pageReturnAtom), null, 'a quick tab switch checks nothing');
+
+  const leftAt = Date.now();
+  browser.hide();
+  mock.timers.tick(REAL_ABSENCE_MS);
+  browser.show();
+  assert.deepEqual(registry.get(pageReturnAtom), { leftAt, returnedAt: leftAt + REAL_ABSENCE_MS });
+
+  const offlineAt = Date.now();
+  browser.offline();
+  mock.timers.tick(200);
+  browser.online();
+  assert.deepEqual(registry.get(pageReturnAtom), {
+    leftAt: offlineAt,
+    returnedAt: offlineAt + 200,
+  });
 });

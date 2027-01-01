@@ -312,6 +312,7 @@ test('acquireBinaryWsConnection ignores client binary frames and supports binary
       return readyState;
     },
     bufferedAmount: 42,
+    ping: () => {},
     send: (data) => sent.push(data),
     close: (code, reason) => {
       readyState = 3;

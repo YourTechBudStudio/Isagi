@@ -26,6 +26,7 @@ const NO_CONNECTION: PaneConnectionSnapshot = {
   attachRequested: false,
   sealReason: null,
   rejoinFailed: false,
+  reconnecting: false,
   terminalFailure: null,
 };
 const LAUNCHABLE: HarnessLaunchProjection = { status: 'launchable' };
@@ -85,6 +86,30 @@ function terminalSession(status: SessionStatus): PtyPaneSession {
 describe('derivePaneView', () => {
   it('is empty without a session', () => {
     assert.deepEqual(derivePaneView(null, NO_CONNECTION, LAUNCHABLE), { kind: 'empty' });
+  });
+
+  it('shows a rejoin under way in place of the end it recovers from, but not for a gone process', () => {
+    const lost = {
+      ...NO_CONNECTION,
+      sealReason: 'disconnected',
+      reconnecting: true,
+      terminalFailure: { kind: 'restore', detail: null },
+    } as const;
+    assert.deepEqual(derivePaneView(terminalSession('running'), lost, LAUNCHABLE), {
+      kind: 'reconnecting',
+    });
+    assert.deepEqual(
+      derivePaneView(terminalSession('exited'), { ...lost, terminalFailure: null }, LAUNCHABLE),
+      { kind: 'detached', reason: 'disconnected', rejoinFailed: false },
+    );
+    assert.deepEqual(
+      derivePaneView(
+        terminalSession('running'),
+        { ...lost, code: 'session_attachment_moved' },
+        LAUNCHABLE,
+      ),
+      { kind: 'moved' },
+    );
   });
 
   it('mounts the terminal for running and starting agent sessions', () => {

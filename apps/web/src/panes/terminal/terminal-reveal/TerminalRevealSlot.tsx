@@ -26,10 +26,13 @@ export function TerminalRevealSlot({
   revealed,
   hostRef,
   className = 'min-h-0 flex-1',
+  reserveBottomPx = 0,
 }: {
   readonly revealed: boolean;
   readonly hostRef?: Ref<HTMLDivElement> | undefined;
   readonly className?: string | undefined;
+  /** Space kept clear below the terminal for what floats over it; its background still fills it. */
+  readonly reserveBottomPx?: number | undefined;
 }) {
   const reduced = useReducedMotion() ?? false;
 
@@ -48,6 +51,7 @@ export function TerminalRevealSlot({
         ref={hostRef}
         data-terminal-host
         inert={!revealed}
+        style={reserveBottomPx > 0 ? { height: `calc(100% - ${reserveBottomPx}px)` } : undefined}
         className={`isagi-xterm isagi-xterm-edge h-full w-full ${revealed ? '' : 'opacity-0'}`}
       />
       <AnimatePresence initial={false}>

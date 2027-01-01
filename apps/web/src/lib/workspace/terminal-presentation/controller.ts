@@ -1,4 +1,5 @@
 import type { WebglAddon } from '@xterm/addon-webgl';
+import type { Terminal } from '@xterm/xterm';
 import { Schema } from 'effect';
 
 import {
@@ -8,6 +9,7 @@ import {
 } from '@isagi/shared/contracts';
 
 import { ptyCopy, ptySocketErrorCopy } from '../../../copy/index.js';
+import type { ConnectionLost } from '../../state/connection.js';
 import { createPtyStreamTransport } from '../pty-stream/transport.js';
 import { formatRuntimeError, formatRuntimeErrorSummary } from '../runtime-data.js';
 import { TERMINAL_HOST_CLASS } from '../terminal-appearance.js';
@@ -23,10 +25,19 @@ import { createTerminalSlotArbiter } from '../terminal-cache/slot-arbiter.js';
 import {
   installOsc52Clipboard,
   installTerminalSelectionCopy,
+  writeTerminalClipboard,
 } from '../terminal-host-integration/index.js';
 import type { TerminalDiagnosticGauges } from './diagnostics.js';
 import type { TerminalPresentationEnvironment } from './environment.js';
 import { createTerminalReplayGate, type TerminalReplayGateFailure } from './replay-gate.js';
+import {
+  AGENT_SUBMIT_GAP_MS,
+  terminalKeyBytes,
+  terminalPasteBytes,
+  withCtrl,
+  type TerminalKey,
+  type TerminalMessageTarget,
+} from './terminal-keys.js';
 import {
   captureTerminalViewport,
   createTerminalViewportCausality,
@@ -57,6 +68,8 @@ export interface TerminalAttachmentSnapshot {
     | { readonly phase: 'covered' }
     | { readonly phase: 'revealed' }
     | { readonly phase: 'failed'; readonly detail: string };
+  /** Ctrl is held for the next key, whichever keyboard it comes from. */
+  readonly ctrlArmed: boolean;
 }
 
 export type TerminalAttachmentEvent =
@@ -80,9 +93,43 @@ export interface TerminalPresentationController extends TerminalPresentationReso
   readonly host: HTMLDivElement;
   readonly getSnapshot: () => TerminalAttachmentSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
-  readonly registerSlot: (destination: HTMLElement) => () => void;
+  readonly registerSlot: (
+    destination: HTMLElement,
+    options?: {
+      /**
+       * Wait for the slot's size to hold still this long before resizing the process, so a
+       * software keyboard sliding in redraws the program once. The first fit never waits.
+       */
+      readonly settleMs?: number | undefined;
+    },
+  ) => () => void;
   readonly setFocused: (focused: boolean) => void;
   readonly focus: () => void;
+  /** Input from outside xterm (a phone's keys, joystick, keyboard and message box). */
+  readonly input: TerminalInput;
+  /** The xterm this controller owns, for touch gestures: reading the buffer, scrolling, selecting. */
+  readonly terminal: Terminal;
+  /** Puts the selected text on the clipboard, as the copy shortcut does, and lets the selection go. */
+  readonly copySelection: () => void;
+}
+
+/**
+ * Everything here goes through the same guard as a desktop keypress: it reaches the process only
+ * while this attachment is current, interactive and connected, and every method reports whether it
+ * was taken.
+ */
+export interface TerminalInput {
+  readonly sendKey: (key: TerminalKey) => boolean;
+  /** Bytes an on-screen keyboard produced; the held Ctrl applies as it does to a key. */
+  readonly sendTyped: (data: string) => boolean;
+  /** Text as one paste, without submitting it. */
+  readonly paste: (text: string, target: TerminalMessageTarget) => boolean;
+  /**
+   * Text as one paste, then Enter as its own keypress. If the connection ends in between, Enter is
+   * not sent.
+   */
+  readonly sendMessage: (text: string, target: TerminalMessageTarget) => boolean;
+  readonly setCtrlArmed: (armed: boolean) => void;
 }
 
 export interface CreateTerminalPresentationControllerInput {
@@ -137,6 +184,10 @@ export interface CreateTerminalPresentationControllerInput {
    * failed. Production shows a toast; required so no construction site can drop the failure.
    */
   readonly onClipboardWriteFailed: () => void;
+  /** The page learned that connections opened before some moment are dead, whatever they report. */
+  readonly onConnectionLost?:
+    | ((listener: (loss: ConnectionLost) => void) => () => void)
+    | undefined;
 }
 
 export function createTerminalPresentationController(
@@ -175,6 +226,7 @@ export function createTerminalPresentationController(
     sealReason: null,
     processIncarnation: null,
     readiness: Object.freeze({ phase: 'covered' }),
+    ctrlArmed: false,
   });
   const listeners = new Set<() => void>();
   let replayStartedAt: number | null = null;
@@ -183,6 +235,8 @@ export function createTerminalPresentationController(
   transport.beginAttach(input.initiallyInteractive);
   let disposed = false;
   let socket: WebSocket | null = null;
+  let socketOpenedAt = 0;
+  let pendingSubmit: number | null = null;
   let webgl: { readonly id: symbol; readonly addon: WebglAddon } | null = null;
   let stopResizeObserver: (() => void) | null = null;
   let activationFrame: number | null = null;
@@ -253,22 +307,69 @@ export function createTerminalPresentationController(
       notice,
       sealReason: reason,
       readiness,
+      ctrlArmed: false,
     });
     for (const listener of listeners) listener();
     input.onEvent({ type: 'sealed', reason, ...(notice?.code ? { code: notice.code } : {}) });
   };
-  const submitInput = (data: string, returnToLatest: boolean) => {
+  const submitInput = (data: string, returnToLatest: boolean): boolean => {
     if (
       !current() ||
       snapshot.sealReason ||
       !snapshot.interactive ||
       socket?.readyState !== SOCKET_OPEN
     )
-      return;
+      return false;
     if (returnToLatest) terminal.scrollToBottom();
     transport.sendInput(data);
+    return true;
   };
-  const sendKeyboardInput = (data: string) => submitInput(data, true);
+  /** One key, from any keyboard. A held Ctrl applies to it and is then released. */
+  const sendKeyboardInput = (data: string): boolean => {
+    if (!snapshot.ctrlArmed) return submitInput(data, true);
+    const sent = submitInput(withCtrl(data), true);
+    if (sent) publish({ ctrlArmed: false });
+    return sent;
+  };
+  const flushPendingSubmit = () => {
+    if (pendingSubmit === null) return;
+    env.cancelTask(pendingSubmit);
+    pendingSubmit = null;
+    submitInput('\r', true);
+  };
+  const paste = (text: string, target: TerminalMessageTarget): boolean => {
+    // A second message inside the first one's pause must not merge with it.
+    flushPendingSubmit();
+    const sent = submitInput(
+      terminalPasteBytes(text, target, {
+        bracketedPaste: terminal.modes.bracketedPasteMode,
+      }),
+      true,
+    );
+    if (sent && snapshot.ctrlArmed) publish({ ctrlArmed: false });
+    return sent;
+  };
+  const inputApi: TerminalInput = {
+    sendKey: (key) =>
+      sendKeyboardInput(
+        terminalKeyBytes(key, { applicationCursor: terminal.modes.applicationCursorKeysMode }),
+      ),
+    sendTyped: sendKeyboardInput,
+    paste,
+    sendMessage(text, target) {
+      if (!paste(text, target)) return false;
+      if (target.kind === 'shell') return submitInput('\r', true);
+      pendingSubmit = env.scheduleTask(() => {
+        pendingSubmit = null;
+        submitInput('\r', true);
+      }, AGENT_SUBMIT_GAP_MS);
+      return true;
+    },
+    setCtrlArmed: (armed) => {
+      if (snapshot.sealReason === null && snapshot.ctrlArmed !== armed)
+        publish({ ctrlArmed: armed });
+    },
+  };
 
   const disposeWebgl = () => {
     const owned = webgl;
@@ -348,8 +449,26 @@ export function createTerminalPresentationController(
       if (focused && input.paneFocusAllowed()) terminal.focus();
     });
   };
+  let settleTask: number | null = null;
+  const cancelSettle = () => {
+    if (settleTask !== null) env.cancelTask(settleTask);
+    settleTask = null;
+    host.style.transform = '';
+  };
+  const settleResize = (destination: HTMLElement, settleMs: number) => {
+    if (settleTask !== null) env.cancelTask(settleTask);
+    // Until the process is resized the grid is taller than the slot; slide it up so the line being
+    // typed on stays in view while the keyboard is on its way.
+    const hidden = env.measureHiddenBelow(terminal, destination);
+    host.style.transform = hidden > 0 ? `translateY(${-hidden}px)` : '';
+    settleTask = env.scheduleTask(() => {
+      cancelSettle();
+      scheduleActivation();
+    }, settleMs);
+  };
   const park = () => {
     if (disposed || arbiter.size > 0) return;
+    cancelSettle();
     terminal.blur();
     stopResizeObserver?.();
     stopResizeObserver = null;
@@ -379,7 +498,8 @@ export function createTerminalPresentationController(
       if (insertionResetTask !== null) env.cancelTask(insertionResetTask);
       insertionResetTask = null;
     }
-    submitInput(data, causedByKeyboard || causedByInsertion);
+    if (causedByKeyboard || causedByInsertion) sendKeyboardInput(data);
+    else submitInput(data, false);
   });
   const binaryDisposable = terminal.onBinary((data) => submitInput(data, false));
   const keyDisposable = terminal.onKey(({ key }) => pendingKeyboardData.push(key));
@@ -444,6 +564,7 @@ export function createTerminalPresentationController(
         if (!current()) return;
         const opened = env.openSocket(url);
         socket = opened;
+        socketOpenedAt = Date.now();
         transport.bindSocket(opened);
         opened.addEventListener('open', () => {
           if (!current() || socket !== opened) return;
@@ -489,6 +610,15 @@ export function createTerminalPresentationController(
         seal('errored', { kind: 'transport', message: formatRuntimeErrorSummary(error) });
       },
     );
+  });
+
+  // A phone that slept comes back with a socket that still reads open. Close it before sealing, so
+  // the runtime can let go of the process before the pane asks to rejoin it.
+  const unsubscribeLost = input.onConnectionLost?.(({ openedBefore }) => {
+    if (!current() || socket === null || snapshot.sealReason || socketOpenedAt >= openedBefore)
+      return;
+    socket.close();
+    seal('disconnected');
   });
 
   function handleMessage(message: PtyWebSocketOutputMessage) {
@@ -721,6 +851,7 @@ export function createTerminalPresentationController(
       interactive: false,
       sealReason: 'errored',
       readiness: Object.freeze({ phase: 'failed', detail }),
+      ctrlArmed: false,
     });
     for (const listener of listeners) listener();
     input.onEvent({ type: 'sealed', reason: 'errored' });
@@ -734,13 +865,25 @@ export function createTerminalPresentationController(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    registerSlot(destination) {
+    input: inputApi,
+    terminal,
+    copySelection() {
+      const selection = terminal.getSelection();
+      if (selection)
+        writeTerminalClipboard(env.writeClipboardText, selection, input.onClipboardWriteFailed);
+      terminal.clearSelection();
+    },
+    registerSlot(destination, options) {
+      const settleMs = options?.settleMs;
       const registration = arbiter.register({
         appendHost() {
           if (disposed) return;
           destination.append(host);
           stopResizeObserver?.();
-          stopResizeObserver = env.observeResize(destination, () => scheduleActivation());
+          stopResizeObserver = env.observeResize(destination, () => {
+            if (settleMs === undefined || lastGeometry === null) scheduleActivation();
+            else settleResize(destination, settleMs);
+          });
           // No font barrier here: preparation already waited for terminal font
           // readiness before this terminal was constructed and measured.
           scheduleActivation();
@@ -762,6 +905,9 @@ export function createTerminalPresentationController(
   lifecycle.addFinalizer(() => {
     disposed = true;
     env.cancelTask(startTimer);
+    if (pendingSubmit !== null) env.cancelTask(pendingSubmit);
+    cancelSettle();
+    unsubscribeLost?.();
     if (insertionResetTask !== null) env.cancelTask(insertionResetTask);
     claim.abort();
     if (activationFrame !== null) env.cancelFrame(activationFrame);

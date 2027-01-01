@@ -1,4 +1,4 @@
-import type { Page, Route } from '@playwright/test';
+import type { Page, Route, WebSocketRoute } from '@playwright/test';
 
 import type {
   AttentionSource,
@@ -230,7 +230,24 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
   const refusals = new Map<string, string>();
   const gates = new Map<string, Promise<void>>();
   const browserMessages: { paneId: number; message: Record<string, unknown> }[] = [];
-  const eventSockets: { send: (data: string) => void }[] = [];
+  const eventSockets: { send: (data: string) => void; close: () => unknown }[] = [];
+  let eventsAnswer = true;
+  const terminals = new Map<number, FakeTerminalProcess>();
+  const terminal = (paneId: number): FakeTerminalProcess => {
+    const known = terminals.get(paneId);
+    if (known) return known;
+    const process: FakeTerminalProcess = {
+      input: [],
+      resizes: [],
+      claims: [],
+      attached: 0,
+      claimRefusal: null,
+      replay: null,
+      socket: null,
+    };
+    terminals.set(paneId, process);
+    return process;
+  };
 
   const surfaces = () => worktrees.flatMap((worktree) => worktree.surfaces);
   const surfaceOf = (paneId: number) =>
@@ -412,6 +429,7 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
     eventSockets.push(socket);
     socket.onMessage((data) => {
       const { type } = JSON.parse(String(data)) as { type: string };
+      if (!eventsAnswer) return;
       if (type === 'attention_snapshot_requested') {
         emit('attention_snapshot', { sources: attention });
       }
@@ -424,6 +442,9 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
   await page.routeWebSocket(/\/(agent|terminal)-sessions\/\d+\/attach/, (socket) => {
     const paneId = Number(/sessions\/(\d+)/.exec(socket.url())![1]) - 1_000;
     const send = (message: unknown) => socket.send(JSON.stringify(message));
+    const process = terminal(paneId);
+    process.socket = socket;
+    process.attached += 1;
     const text = [
       '~/isagi  \u001b[2mfeat/mobile-shell\u001b[0m',
       '',
@@ -433,11 +454,19 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
       '  42 files checked, 1 error',
       '',
     ].join('\r\n');
+    const replay = process.replay ?? text;
     send({ type: 'session', status: 'running', processIncarnation: `process-${paneId}` });
-    send({ type: 'replay_start', bytes: text.length });
-    send({ type: 'output', data: text, replay: true });
+    send({ type: 'replay_start', bytes: replay.length });
+    send({ type: 'output', data: replay, replay: true });
     send({ type: 'replay_end' });
-    socket.onMessage(() => {});
+    socket.onMessage((data) => {
+      const message = JSON.parse(String(data)) as
+        | { readonly type: 'input'; readonly data: string }
+        | { readonly type: 'resize'; readonly cols: number; readonly rows: number };
+      if (message.type === 'input') process.input.push(message.data);
+      if (message.type === 'resize')
+        process.resizes.push({ cols: message.cols, rows: message.rows });
+    });
   });
 
   await page.routeWebSocket(/\/commands\/log-stream/, (socket) => {
@@ -631,6 +660,25 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
         case 'POST pane-session-claims': {
           const claim = body as { action: string; paneId: number };
           const sessionId = 1_000 + claim.paneId;
+          const process = terminal(claim.paneId);
+          process.claims.push(
+            (body as { expectedProcessIncarnation?: string }).expectedProcessIncarnation ?? null,
+          );
+          if (process.claimRefusal !== null) {
+            return route.fulfill({
+              status: 400,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                error: {
+                  code: 'surface_rejected',
+                  status: 400,
+                  message: 'The fixture refused.',
+                  requestId: 'phone-spec',
+                  data: { reason: process.claimRefusal },
+                },
+              }),
+            });
+          }
           return reply(route, {
             worktreeId,
             surfaceId: surfaceOf(claim.paneId)!.id,
@@ -764,6 +812,22 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
     requests,
     browserMessages,
     emit,
+    /** The process behind a terminal pane: what it was sent, and what it can do to its client. */
+    terminal: (paneId: number) => {
+      const process = terminal(paneId);
+      return {
+        process,
+        /** Everything typed at it so far, as one string. */
+        typed: () => process.input.join(''),
+        output: (data: string) => process.socket?.send(JSON.stringify({ type: 'output', data })),
+        error: (code: string) => process.socket?.send(JSON.stringify({ type: 'error', code })),
+        drop: () => void process.socket?.close({ code: 1001 }),
+      };
+    },
+    /** A connection that looks open and carries nothing, as after a phone has slept. */
+    answerEvents: (answer: boolean) => {
+      eventsAnswer = answer;
+    },
     /** Refuses `METHOD /path` with a runtime error code until called with `null`. */
     refuse: (key: string, code: string | null) =>
       code === null ? void refusals.delete(key) : void refusals.set(key, code),
@@ -800,6 +864,19 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
       });
     },
   };
+}
+
+interface FakeTerminalProcess {
+  readonly input: string[];
+  readonly resizes: { readonly cols: number; readonly rows: number }[];
+  /** The process each claim expected, or `null` for a claim someone asked for. */
+  readonly claims: (string | null)[];
+  attached: number;
+  /** Refuses every claim with this reason while set. */
+  claimRefusal: 'session_already_attached' | 'process_incarnation_stale' | null;
+  /** What a new client is shown; `null` for the default transcript. */
+  replay: string | null;
+  socket: WebSocketRoute | null;
 }
 
 export type PhoneRuntime = Awaited<ReturnType<typeof installPhoneRuntime>>;

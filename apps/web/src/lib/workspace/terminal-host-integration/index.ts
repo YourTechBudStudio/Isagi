@@ -3,7 +3,11 @@
  * so their copy behavior cannot drift. Each piece installs on its own: a terminal whose stream
  * replays history without a gate takes the selection copy but not the OSC 52 handler.
  */
-export { browserClipboardWriter, type TerminalClipboardWriter } from './clipboard.js';
+export {
+  browserClipboardWriter,
+  writeTerminalClipboard,
+  type TerminalClipboardWriter,
+} from './clipboard.js';
 export {
   installTerminalSelectionCopy,
   type TerminalSelectionCopyOptions,

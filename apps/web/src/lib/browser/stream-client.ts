@@ -86,6 +86,10 @@ export interface BrowserStreamClient {
   readonly setPaused: (paused: boolean) => void;
   readonly setFrameCap: (maxWidth: number, maxHeight: number) => void;
   readonly reconnect: () => void;
+  /** Retries now if the client is only waiting to retry. */
+  readonly skipRetryWait: () => void;
+  /** Treats a socket opened before this wall-clock time as closed, and reconnects. */
+  readonly loseConnection: (openedBefore: number) => void;
   /** `leave` first tells the runtime this viewer moved on, which lets go of human control. */
   readonly dispose: (options?: { readonly leave?: boolean }) => void;
 }
@@ -98,6 +102,7 @@ export function createBrowserStreamClient(
   const createSocket = options.webSocketFactory ?? ((url: string) => new WebSocket(url));
 
   let socket: WebSocket | null = null;
+  let socketOpenedAt = 0;
   let disposed = false;
   let terminalStop = false;
   let paused = options.initialPaused === true;
@@ -249,6 +254,7 @@ export function createBrowserStreamClient(
     const ws = createSocket(url);
     ws.binaryType = 'arraybuffer';
     socket = ws;
+    socketOpenedAt = Date.now();
 
     ws.addEventListener('open', () => {
       if (disposed || socket !== ws) return;
@@ -295,6 +301,12 @@ export function createBrowserStreamClient(
     });
   };
 
+  const skipRetryWait = () => {
+    if (reconnectTimer === null) return;
+    reconnectAttempt = 0;
+    void connect();
+  };
+
   void connect();
 
   return {
@@ -319,6 +331,15 @@ export function createBrowserStreamClient(
       reconnectAttempt = 0;
       setStatus('connecting');
       void connect();
+    },
+    skipRetryWait,
+    loseConnection: (openedBefore) => {
+      if (disposed || terminalStop || socket === null || socketOpenedAt >= openedBefore) return;
+      const lost = socket;
+      socket = null;
+      lost.close();
+      scheduleReconnect();
+      skipRetryWait();
     },
     dispose: (disposeOptions) => {
       if (disposeOptions?.leave) sendRaw({ type: 'leave' });

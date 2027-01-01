@@ -5,6 +5,7 @@ import { loadTerminalFonts, terminalInitOptions } from '../terminal-appearance.j
 import {
   clearTerminalRenderCache,
   measureTerminalFit,
+  measureTerminalHiddenBelow,
   type TerminalFitSize,
 } from '../terminal-geometry.js';
 import {
@@ -34,14 +35,16 @@ export interface TerminalPresentationEnvironment {
   }) => Terminal;
   readonly createWebglAddon: () => WebglAddon;
   readonly openSocket: (url: string) => WebSocket;
-  /** Deferral for the operational claim, so a StrictMode probe can cancel it. */
-  readonly scheduleTask: (task: () => void) => number;
+  /** Deferral (the operational claim, so a StrictMode probe can cancel it) and short timers. */
+  readonly scheduleTask: (task: () => void, delayMs?: number) => number;
   readonly cancelTask: (handle: number) => void;
   readonly requestFrame: (frame: () => void) => number;
   readonly cancelFrame: (handle: number) => void;
   readonly observeResize: (target: Element, onResize: () => void) => () => void;
   readonly fontsReady: () => Promise<void>;
   readonly measureFit: (terminal: Terminal, host: HTMLElement) => TerminalFitSize | null;
+  /** Pixels of the line being typed on that lie below the slot's bottom edge, if any. */
+  readonly measureHiddenBelow: (terminal: Terminal, slot: HTMLElement) => number;
   readonly clearRenderCache: (terminal: Terminal) => void;
   readonly monotonicNow: () => number;
   /** The user's local clipboard, for OSC 52 copies and the copy shortcut. */
@@ -53,7 +56,7 @@ export const browserTerminalEnvironment: TerminalPresentationEnvironment = {
   createTerminal: (options) => new Terminal(terminalInitOptions(options)),
   createWebglAddon: () => new WebglAddon(),
   openSocket: (url) => new WebSocket(url),
-  scheduleTask: (task) => window.setTimeout(task, 0),
+  scheduleTask: (task, delayMs = 0) => window.setTimeout(task, delayMs),
   cancelTask: (handle) => window.clearTimeout(handle),
   requestFrame: (frame) => window.requestAnimationFrame(frame),
   cancelFrame: (handle) => window.cancelAnimationFrame(handle),
@@ -64,6 +67,7 @@ export const browserTerminalEnvironment: TerminalPresentationEnvironment = {
   },
   fontsReady: loadTerminalFonts,
   measureFit: measureTerminalFit,
+  measureHiddenBelow: measureTerminalHiddenBelow,
   clearRenderCache: clearTerminalRenderCache,
   monotonicNow: () => performance.now(),
   writeClipboardText: browserClipboardWriter,

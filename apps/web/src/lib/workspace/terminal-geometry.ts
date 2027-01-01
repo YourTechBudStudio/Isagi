@@ -85,6 +85,23 @@ export function measureTerminalFit(terminal: Terminal, host: HTMLElement): Termi
   });
 }
 
+/**
+ * How far the line being typed on hangs below a slot that has just become shorter than the grid. A
+ * full-screen program uses every row; a shell's prompt may still be near the top, and then nothing
+ * that matters is hidden.
+ */
+export function measureTerminalHiddenBelow(terminal: Terminal, slot: HTMLElement): number {
+  const element = terminal.element;
+  const cellHeight = renderServiceOf(terminal)?.dimensions?.css?.cell?.height;
+  if (!element || !cellHeight) return 0;
+  const buffer = terminal.buffer.active;
+  const lastRow = buffer.type === 'alternate' ? terminal.rows : buffer.cursorY + 1;
+  const style = window.getComputedStyle(element);
+  const bottom =
+    cssPixelValue(style.paddingTop) + lastRow * cellHeight + cssPixelValue(style.paddingBottom);
+  return Math.max(0, Math.ceil(bottom - slot.clientHeight));
+}
+
 /** Drop cached glyph rows before a resize so the next frame repaints cleanly. */
 export function clearTerminalRenderCache(terminal: Terminal): void {
   renderServiceOf(terminal)?.clear?.();

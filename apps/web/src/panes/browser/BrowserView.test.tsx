@@ -411,8 +411,24 @@ describe('createBrowserStreamClient', () => {
       assert.ok(ws.sent.includes(JSON.stringify({ type: 'pause' })));
       assert.ok(ws.sent.includes(JSON.stringify({ type: 'resume' })));
 
+      // The page returned and this socket is known to be dead: closed and replaced without a wait,
+      // and a socket opened since is left alone.
+      client.loseConnection(Date.now() + 1);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(sockets.length, 2);
+      client.loseConnection(0);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(sockets.length, 2);
+      // A close still waits out its retry, unless the page returns.
+      sockets[1]!.emit('close', { code: 1006 });
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(sockets.length, 2);
+      client.skipRetryWait();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(sockets.length, 3);
+
       // 4404 target_closed -> fires onTargetGone and does not reconnect
-      ws.emit('close', { code: BROWSER_STREAM_CLOSE_CODES.TARGET_CLOSED });
+      sockets[2]!.emit('close', { code: BROWSER_STREAM_CLOSE_CODES.TARGET_CLOSED });
       assert.equal(gone, 1);
 
       client.dispose();

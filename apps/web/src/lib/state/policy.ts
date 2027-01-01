@@ -10,6 +10,7 @@ import { AsyncResult, Atom, AtomRegistry, type Reactivity } from 'effect/reactiv
 
 import { isAuthRequired } from '../runtime/classify.js';
 import type { RuntimeApi } from '../runtime/client.js';
+import { pageReturnAtom, REAL_ABSENCE_MS } from './connection.js';
 import { appReactivityAtom, appRuntime } from './runtime.js';
 
 /**
@@ -26,7 +27,8 @@ export interface RevalidationTarget {
 /**
  * Installed once per page (`main.tsx`, browser fixtures). Returns the uninstall. There is no
  * built-in online signal, and `Atom.windowFocusSignal` is visibility-only, so both events are
- * folded into `revalidationSignalAtom` here.
+ * folded into `revalidationSignalAtom` here. A return from a real absence is also recorded in
+ * `pageReturnAtom`, before the bump, so a revalidation never runs ahead of it.
  */
 export const connectBrowserRevalidation = (
   registry: AtomRegistry.AtomRegistry,
@@ -34,14 +36,36 @@ export const connectBrowserRevalidation = (
   isVisible: () => boolean,
 ): (() => void) => {
   const bump = () => registry.update(revalidationSignalAtom, (n) => n + 1);
+  const returned = (leftAt: number) =>
+    registry.set(pageReturnAtom, { leftAt, returnedAt: Date.now() });
+  let hiddenAt: number | null = isVisible() ? null : Date.now();
+  let offlineAt: number | null = null;
   const onVisibility = () => {
-    if (isVisible()) bump();
+    if (!isVisible()) {
+      hiddenAt ??= Date.now();
+      return;
+    }
+    const leftAt = hiddenAt;
+    hiddenAt = null;
+    if (leftAt !== null && Date.now() - leftAt >= REAL_ABSENCE_MS) returned(leftAt);
+    bump();
+  };
+  const onOffline = () => {
+    offlineAt ??= Date.now();
+  };
+  const onOnline = () => {
+    // A network change ends old connections however briefly it took, so it needs no threshold.
+    returned(offlineAt ?? Date.now());
+    offlineAt = null;
+    bump();
   };
   target.addEventListener('visibilitychange', onVisibility);
-  target.addEventListener('online', bump);
+  target.addEventListener('offline', onOffline);
+  target.addEventListener('online', onOnline);
   return () => {
     target.removeEventListener('visibilitychange', onVisibility);
-    target.removeEventListener('online', bump);
+    target.removeEventListener('offline', onOffline);
+    target.removeEventListener('online', onOnline);
   };
 };
 
@@ -267,3 +291,11 @@ export const revalidate = <A, E>(q: Query<A, E>) =>
       yield* Effect.ignore(Atom.getResult(q.cache, { suspendOnWaiting: true }));
     }
   });
+
+/** Resolves at the next revalidation signal; race it with a retry's delay to wake the retry early. */
+export const nextRevalidation = Effect.flatMap(AtomRegistry.AtomRegistry, (registry) =>
+  Effect.callback<void>((resume) => {
+    const unsubscribe = registry.subscribe(revalidationSignalAtom, () => resume(Effect.void));
+    return Effect.sync(unsubscribe);
+  }),
+);

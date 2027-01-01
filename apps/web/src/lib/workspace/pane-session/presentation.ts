@@ -133,6 +133,8 @@ export function paneStatusLabel(
       return view.reason === 'exited'
         ? ptyCopy.detached.status.exited
         : ptyCopy.detached.status.disconnected;
+    case 'reconnecting':
+      return ptyCopy.reconnecting.status;
     case 'presentation_failed':
       return ptyCopy.presentationFailed.status;
     case 'restore_incomplete':
@@ -161,6 +163,7 @@ export function paneNotice(
     case 'empty':
     case 'unsupported':
     case 'detached':
+    case 'reconnecting':
     case 'presentation_failed':
     case 'restore_incomplete':
       return null;

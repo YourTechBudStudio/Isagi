@@ -1,5 +1,7 @@
 import { Deferred, Effect, Exit, Queue, Stream, type Cause } from 'effect';
 
+import { superviseLiveness, type LivenessSocket } from './websocket-liveness.js';
+
 /** WebSocket `readyState` values (same numbers in `ws` and the WHATWG API). */
 const OPEN = 1;
 const CLOSING = 2;
@@ -9,7 +11,7 @@ const CLOSED = 3;
  * The part of a server-side `ws` socket (what `@fastify/websocket` hands a route) the runtime uses. Structural so
  * tests can drive the adapter with an `EventEmitter`.
  */
-export interface WebSocketLike {
+export interface WebSocketLike extends LivenessSocket {
   readonly readyState: number;
   send(data: string): void;
   close(): void;
@@ -43,7 +45,8 @@ export interface WsConnection {
  * Adapts a socket for the lifetime of the caller's scope. Listeners are attached synchronously when the effect runs,
  * so a route that starts this effect from its handler sees every frame. Closing the scope removes the listeners and
  * closes the socket if it is still open; route fibers therefore close their socket on interruption (server shutdown)
- * without any extra bookkeeping.
+ * without any extra bookkeeping. A client that vanished without closing is released the same way, by
+ * the liveness check (`websocket-liveness.ts`).
  */
 export const acquireWsConnection = Effect.fn('http.acquireWsConnection')(function* (
   socket: WebSocketLike,
@@ -76,6 +79,7 @@ export const acquireWsConnection = Effect.fn('http.acquireWsConnection')(functio
         socket.off('close', onClose);
       }).pipe(Effect.andThen(close)),
   );
+  yield* superviseLiveness(socket, { onDead: onClose });
 
   return {
     incoming: Stream.fromQueue(incoming),
@@ -88,12 +92,10 @@ export const acquireWsConnection = Effect.fn('http.acquireWsConnection')(functio
   } satisfies WsConnection;
 });
 
-export interface BinaryWebSocketLike {
+export interface BinaryWebSocketLike extends LivenessSocket {
   readonly readyState: number;
-  readonly bufferedAmount: number;
   send(data: string | Uint8Array): void;
   close(code?: number, reason?: string): void;
-  terminate(): void;
   on(
     event: 'message',
     listener: (raw: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => void,
@@ -181,6 +183,8 @@ export const acquireBinaryWsConnection = Effect.fn('http.acquireBinaryWsConnecti
         socket.off('close', onClose);
       }).pipe(Effect.andThen(close())),
   );
+  // One JPEG can be megabytes, and its bytes leave the queue only when all of them have.
+  yield* superviseLiveness(socket, { onDead: onClose, largeMessages: true });
 
   return {
     incoming: Stream.fromQueue(incoming),

@@ -24,3 +24,29 @@ export const phoneShellCopy = {
     empty: 'Empty',
   },
 } as const;
+
+/** The floating panels over a terminal. Keys name themselves; these are the spoken labels. */
+export const terminalTouchCopy = {
+  keys: 'Terminal keys',
+  messageBox: 'Write a message',
+  messageField: 'Message',
+  messageAgent: (agent: string) => `Message ${agent}`,
+  messageShell: 'Write a command',
+  send: 'Send',
+  enter: 'Enter',
+  copy: 'Copy',
+  joystick: 'Arrow keys. Press the middle for Enter.',
+  key: {
+    escape: 'Escape',
+    interrupt: 'Control C',
+    tab: 'Tab',
+    shiftTab: 'Shift Tab',
+    ctrl: 'Control, for the next key',
+    slash: 'Slash',
+    pipe: 'Pipe',
+    tilde: 'Tilde',
+    dash: 'Dash',
+    home: 'Home',
+    end: 'End',
+  },
+} as const;

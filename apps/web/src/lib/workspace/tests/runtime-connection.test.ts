@@ -8,6 +8,8 @@ import { Effect } from 'effect';
 import type { RuntimeEvent } from '@isagi/shared/contracts';
 import { RuntimeApiError } from '@isagi/shared/runtime-client';
 
+import { connectionLostAtom, pageReturnAtom } from '../../state/connection.js';
+import { revalidationSignalAtom } from '../../state/policy.js';
 import { appRuntime } from '../../state/runtime.js';
 import { flush, makeTestRegistry } from '../../state/testing.js';
 import { attentionSourcesAtom } from '../attention.js';
@@ -274,6 +276,133 @@ test('socket: a socket error closes it and reconnects', async (t) => {
 
   assert.equal(sockets[0]!.closed, true);
   assert.equal(sockets.length, 2);
+});
+
+test('socket: the page returning or the network coming back cuts a waiting reconnect short', async (t) => {
+  const { registry, connection, sockets } = connectionSession(t);
+  t.after(registry.mount(connection));
+  await flush();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    sockets.at(-1)!.close();
+    await tick(500 * 2 ** attempt);
+  }
+  assert.equal(sockets.length, 5);
+  sockets[4]!.close();
+  await tick(100);
+  assert.equal(sockets.length, 5, 'the next attempt is 8 s away');
+
+  registry.update(revalidationSignalAtom, (n) => n + 1);
+  await flush();
+  assert.equal(sockets.length, 6, 'woken at once');
+  sockets[5]!.close();
+  await tick(500);
+  assert.equal(sockets.length, 7, 'and the backoff starts over');
+});
+
+const returnCase = async (t: TestContext) => {
+  const session = connectionSession(t);
+  const lost: number[] = [];
+  session.registry.get(connectionLostAtom).subscribe((loss) => lost.push(loss.openedBefore));
+  t.after(session.registry.mount(session.connection));
+  await flush();
+  session.sockets[0]!.open();
+  await flush();
+  session.sockets[0]!.sent.length = 0;
+  return { ...session, lost };
+};
+
+test('return: a socket that answers vouches for every connection', async (t) => {
+  const { registry, sockets, lost } = await returnCase(t);
+  await tick(60_000);
+  registry.set(pageReturnAtom, { leftAt: 1_500, returnedAt: 61_000 });
+  await flush();
+  assert.deepEqual(sockets[0]!.sent, [{ type: 'attention_snapshot_requested' }]);
+  await tick(2_000);
+  sockets[0]!.message(JSON.stringify(attentionSnapshot()));
+  await tick(10_000);
+  assert.deepEqual(lost, []);
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0]!.closed, false);
+});
+
+test('return: a socket that does not answer is closed, and everything opened before is lost', async (t) => {
+  const { registry, sockets, lost } = await returnCase(t);
+  // A dead connection never confirms its close.
+  sockets[0]!.close = () => {
+    sockets[0]!.closed = true;
+  };
+  await tick(60_000);
+  registry.set(pageReturnAtom, { leftAt: 1_500, returnedAt: 61_000 });
+  await tick(2_999);
+  assert.deepEqual(lost, []);
+  await tick(1);
+  assert.deepEqual(lost, [61_000]);
+  assert.equal(sockets[0]!.closed, true);
+  await tick(500);
+  assert.equal(sockets.length, 2, 'the events connection is replaced');
+});
+
+/** The events socket closes at 6 s, in an absence that began at 2 s, and is replaced at 6.5 s. */
+const replacedCase = async (t: TestContext) => {
+  const session = await returnCase(t);
+  await tick(5_000);
+  session.sockets[0]!.close();
+  await tick(500);
+  assert.equal(session.sockets.length, 2);
+  // A dead connection never confirms its close.
+  session.sockets[1]!.close = () => {
+    session.sockets[1]!.closed = true;
+  };
+  return session;
+};
+
+test('return: a replaced socket that answers is kept, and vouches only for what came after it', async (t) => {
+  const { registry, sockets, lost } = await replacedCase(t);
+  sockets[1]!.open();
+  await tick(23_500);
+  sockets[1]!.sent.length = 0;
+  registry.set(pageReturnAtom, { leftAt: 2_000, returnedAt: 30_000 });
+  await flush();
+  assert.deepEqual(lost, [6_500], 'older connections are lost at once, newer ones left alone');
+  assert.deepEqual(sockets[1]!.sent, [{ type: 'attention_snapshot_requested' }]);
+  sockets[1]!.message(JSON.stringify(attentionSnapshot()));
+  await tick(10_000);
+  assert.deepEqual(lost, [6_500]);
+  assert.equal(sockets[1]!.closed, false);
+  assert.equal(sockets.length, 2);
+});
+
+test('return: a replaced socket that is silent is replaced again, and everything is lost', async (t) => {
+  const { registry, sockets, lost } = await replacedCase(t);
+  sockets[1]!.open();
+  await tick(23_500);
+  registry.set(pageReturnAtom, { leftAt: 2_000, returnedAt: 30_000 });
+  await tick(3_000);
+  assert.deepEqual(lost, [6_500, 30_000]);
+  assert.equal(sockets[1]!.closed, true);
+  await tick(500);
+  assert.equal(sockets.length, 3);
+});
+
+test('return: a socket stuck connecting is replaced; one that opens in time is kept', async (t) => {
+  const { registry, sockets, lost } = await replacedCase(t);
+  await tick(23_500);
+  registry.set(pageReturnAtom, { leftAt: 2_000, returnedAt: 30_000 });
+  await tick(3_000);
+  assert.equal(sockets[1]!.closed, true);
+  assert.deepEqual(lost, [6_500, 30_000]);
+  // It never opened, so the backoff has doubled once.
+  await tick(1_000);
+  assert.equal(sockets.length, 3);
+
+  registry.set(pageReturnAtom, { leftAt: 35_000, returnedAt: 50_000 });
+  await tick(1_000);
+  sockets[2]!.open();
+  await flush();
+  sockets[2]!.message(JSON.stringify(attentionSnapshot()));
+  await tick(5_000);
+  assert.equal(sockets[2]!.closed, false);
+  assert.deepEqual(lost, [6_500, 30_000]);
 });
 
 function attentionSnapshot(sourceCount = 1): RuntimeEvent {

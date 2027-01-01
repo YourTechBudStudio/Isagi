@@ -482,8 +482,9 @@ body::after {
   background: var(--color-terminal-surface);
 }
 
-.isagi-xterm .xterm-viewport,
-.isagi-xterm .xterm-screen {
+/* One class more than xterm's own black, so it wins whichever stylesheet loads last. */
+.isagi-xterm .xterm .xterm-viewport,
+.isagi-xterm .xterm .xterm-screen {
   background: var(--color-terminal-surface);
 }
 

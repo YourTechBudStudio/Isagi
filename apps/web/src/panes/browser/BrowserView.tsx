@@ -45,6 +45,8 @@ import {
 } from '../../lib/browser/stream-client.js';
 import { hasDesktopHost } from '../../lib/desktop-bridge.js';
 import { RuntimeApi } from '../../lib/runtime/client.js';
+import { connectionLostAtom } from '../../lib/state/connection.js';
+import { revalidationSignalAtom } from '../../lib/state/policy.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { useAppRun } from '../../lib/state/registry.js';
 import { focusProgrammatically } from '../../lib/workspace/activation.js';
@@ -176,6 +178,7 @@ export function BrowserView({
   resolveStreamUrl,
   webSocketFactory,
 }: BrowserViewProps): ReactElement {
+  const registry = useRegistry();
   const runApp = useAppRun();
   const interactive = interactiveProp && agentControl === null;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -520,8 +523,14 @@ export function BrowserView({
       },
     });
     clientRef.current = client;
+    const unsubscribeLost = registry
+      .get(connectionLostAtom)
+      .subscribe(({ openedBefore }) => client.loseConnection(openedBefore));
+    const unsubscribeReturn = registry.subscribe(revalidationSignalAtom, client.skipRetryWait);
 
     return () => {
+      unsubscribeLost();
+      unsubscribeReturn();
       flushCoalescedInput();
       client.dispose({ leave: shouldLeaveRef.current?.() === true });
       if (clientRef.current === client) clientRef.current = null;
@@ -535,6 +544,7 @@ export function BrowserView({
     flushCoalescedInput,
     readPageSize,
     reportPageSize,
+    registry,
   ]);
 
   // The cursor belongs to one agent's stay; the next one starts without it.
@@ -569,7 +579,6 @@ export function BrowserView({
     return { x, y };
   }, []);
 
-  const registry = useRegistry();
   const focusInput = useCallback(() => {
     if (!interactive) return;
     const el = inputRef.current;
