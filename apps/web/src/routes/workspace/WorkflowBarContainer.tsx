@@ -3,6 +3,7 @@ import { AnimatePresence } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { workflowCopy } from '../../copy/index.js';
+import { useCloseWatcher } from '../../lib/shell/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { restoreActivePaneFocus } from '../../lib/workspace/activation.js';
 import { useWorkspace } from '../../lib/workspace/hooks.js';
@@ -22,6 +23,7 @@ import type { WorkflowInputAnswers } from './WorkflowInputFlow.js';
 
 export function WorkflowBarContainer({
   inspectorEngineFactory,
+  touch = false,
 }: {
   /**
    * A layout engine for the inspector, for the maintained browser fixture only.
@@ -31,6 +33,7 @@ export function WorkflowBarContainer({
    * ELK engine; there is no other caller and no other way in.
    */
   readonly inspectorEngineFactory?: LayoutEngineFactory | undefined;
+  readonly touch?: boolean | undefined;
 } = {}) {
   const registry = useRegistry();
   const { activeSurface } = useWorkspace();
@@ -57,6 +60,8 @@ export function WorkflowBarContainer({
     setWorkflowInspectorOpen(registry, false);
     restoreActivePaneFocus(registry);
   }, [registry]);
+
+  useCloseWatcher({ open: inspectorOpen, onClose: closeInspector });
 
   // The inspector is this bar's overlay. When the bar goes (zen, leaving the workspace) it goes with
   // it, as local state did; an open flag left behind would keep every pane from taking focus.
@@ -180,7 +185,9 @@ export function WorkflowBarContainer({
         <WorkflowInspector
           key={`workflow-inspector-${summary.runId}`}
           summary={summary}
-          bottomInset={barHeight}
+          // On a phone a question can leave the inspector no room above the bar, so it covers the bar
+          // until it is closed. The bar stays mounted, and with it a half-written answer.
+          bottomInset={touch ? 0 : barHeight}
           engineFactory={inspectorEngineFactory}
           onClose={closeInspector}
         />
@@ -192,6 +199,7 @@ export function WorkflowBarContainer({
           // bar was already up — two "Workflow" regions, and controls that would act on a run that
           // had just let go of the surface. The per-run state that must reset does so on `runId`.
           key="workflow-bar"
+          touch={touch}
           sectionRef={setBarElement}
           summary={summary}
           log={log}

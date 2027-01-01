@@ -40,7 +40,7 @@ import {
 import { modKey } from '../../lib/platform.js';
 import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useRegistry } from '../../lib/state/registry.js';
-import { paneFocusAllowed } from '../../lib/workspace/activation.js';
+import { focusProgrammatically, paneFocusAllowed } from '../../lib/workspace/activation.js';
 import { PlanShelf } from './PlanShelf.js';
 import { buildModeOption, composerIn } from './shelf-model.js';
 import { ApprovalPreviewView, CollapseButton, CollapsedBar } from './shelf-parts.js';
@@ -84,6 +84,7 @@ function arrivalFocus(pane: HTMLElement): ArrivalFocus {
  */
 export function InteractionShelf(props: InteractionShelfProps) {
   const { interaction, paneRef } = props;
+  const registry = useRegistry();
   const wrapper = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState<PendingInteractionWire | null>(interaction);
   const live = interaction !== null;
@@ -96,11 +97,11 @@ export function InteractionShelf(props: InteractionShelfProps) {
     // pane keeps the keyboard and the next request finds it idle there. Inert is set here, after
     // the hand-off, so the browser never drops that focus to the body first.
     if (wasLive.current && !live && element.contains(document.activeElement)) {
-      composerIn(paneRef.current)?.focus({ preventScroll: true });
+      focusProgrammatically(registry, composerIn(paneRef.current), { preventScroll: true });
     }
     element.inert = !live;
     wasLive.current = live;
-  }, [live, paneRef]);
+  }, [live, paneRef, registry]);
 
   // The last live body, kept for the fold-shut only.
   useEffect(() => {
@@ -766,10 +767,13 @@ function FreeText({
   readonly onSave: (value: string) => void;
   readonly cancel: ReactNode;
 }): ReactNode {
+  const registry = useRegistry();
   const [value, setValue] = useState(initial);
   const [revealed, setRevealed] = useState(false);
   const field = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
-  useEffect(() => field.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    focusProgrammatically(registry, field.current, { preventScroll: true });
+  }, [registry]);
   const multiline = question.multiline === true;
   const secret = question.isSecret && !multiline;
   const blocked = direct && (pending || (question.allowEmpty !== true && value.trim() === ''));

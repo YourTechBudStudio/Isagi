@@ -626,6 +626,12 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
           message: { type: 'selectMenuClosed', selectId },
         });
       },
+      onPageFocus: (focus) => {
+        Queue.offerUnsafe(outbound, {
+          kind: 'control',
+          message: { type: 'pageFocus', focus },
+        });
+      },
       onDialog: (dialog) => {
         Queue.offerUnsafe(outbound, {
           kind: 'control',
@@ -830,7 +836,10 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
                 pending = null;
                 yield* Effect.forkScoped(dropped.ack);
               }
-              yield* Effect.forkScoped(attachment.setPaused(nextPaused));
+              // Started at once, so it takes its turn before a resize that follows it.
+              yield* Effect.forkScoped(attachment.setPaused(nextPaused), {
+                startImmediately: true,
+              });
               return;
             }
 

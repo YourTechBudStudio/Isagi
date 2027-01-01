@@ -1,12 +1,4 @@
-import {
-  CircleDashed,
-  CircleHelp,
-  PanelBottom,
-  PanelRight,
-  RotateCw,
-  Trash2,
-  TriangleAlert,
-} from 'lucide-react';
+import { CircleDashed, CircleHelp, RotateCw, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 
 import type { EditorDiagnosticsOutput } from '@isagi/shared/contracts';
@@ -29,8 +21,14 @@ import type {
   EditorStartIntent,
 } from '../../lib/editor/view.js';
 import { editorSettledCode, editorStartIntent } from '../../lib/editor/view.js';
-import { usePaneFocusTarget } from '../../lib/workspace/activation.js';
+import { useRegistry } from '../../lib/state/registry.js';
+import {
+  programmaticTextFocusAllowed,
+  usePaneFocusTarget,
+} from '../../lib/workspace/activation.js';
 import type { DeleteOrigin } from '../../lib/workspace/pending-deletes.js';
+import { usePaneFraming } from '../chrome/pane-framing.js';
+import { paneMenuItems } from '../chrome/usePaneMenu.js';
 import { EditorFrame } from './EditorFrame.js';
 import { EditorWait } from './EditorWait.js';
 
@@ -125,6 +123,8 @@ export function EditorPane({
    */
   readonly focusTarget?: EditorPaneFocusTarget | null;
 }) {
+  const registry = useRegistry();
+  const bare = usePaneFraming() === 'bare';
   const sectionRef = useRef<HTMLElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [frameLoaded, setFrameLoaded] = useState(false);
@@ -138,11 +138,12 @@ export function EditorPane({
   const focusWorkbench = useCallback(() => {
     const frame = frameRef.current;
     if (frame) {
-      frame.focus({ preventScroll: true });
+      // The frame hands focus on to the workbench's own text field, so it counts as text entry.
+      if (programmaticTextFocusAllowed(registry)) frame.focus({ preventScroll: true });
       return;
     }
     sectionRef.current?.focus({ preventScroll: true });
-  }, []);
+  }, [registry]);
   // One target, not the shell/terminal pair a PTY pane registers: the editor has
   // exactly one hero, and the ref above already says whether it is mounted. The
   // ids are inert placeholders until a caller supplies a real identity.
@@ -195,31 +196,9 @@ export function EditorPane({
   );
 
   const withPaneMenu = (children: ReactElement) =>
-    actions ? (
+    actions && !bare ? (
       <ContextMenu
-        items={[
-          {
-            label: 'Split Right',
-            icon: PanelRight,
-            disabled: locked,
-            onSelect: actions.onSplitRight,
-          },
-          {
-            label: 'Split Down',
-            icon: PanelBottom,
-            disabled: locked,
-            onSelect: actions.onSplitDown,
-          },
-          {
-            label: 'Delete pane',
-            icon: Trash2,
-            danger: true,
-            keepsMenuOpen: true,
-            pending: actions.menuDeletePending,
-            disabled: locked,
-            onSelect: () => actions.onDelete('menu'),
-          },
-        ]}
+        items={paneMenuItems(actions)}
         error={actions.deleteError}
         onResultDismissed={actions.onDeleteResultDismissed}
       >
@@ -235,11 +214,11 @@ export function EditorPane({
       aria-label={title}
       tabIndex={-1}
       onPointerDown={locked ? undefined : onFocus}
-      className={`@container group relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 backdrop-blur-sm transition-colors duration-ui ease-expo ${
-        errored ? 'border-error/35' : focused ? 'border-blue/40' : 'border-line/20'
-      }`}
+      className={`@container group relative flex min-w-0 flex-1 flex-col overflow-hidden bg-elevated/50 transition-colors duration-ui ease-expo ${
+        bare ? 'outline-none' : 'rounded-md border backdrop-blur-sm'
+      } ${bare ? '' : errored ? 'border-error/35' : focused ? 'border-blue/40' : 'border-line/20'}`}
     >
-      {withPaneMenu(header)}
+      {bare ? null : withPaneMenu(header)}
 
       {notice ? (
         <p className="border-b border-error/16 bg-error/5 px-3 py-1.5 font-mono text-[10.5px] leading-relaxed text-error">

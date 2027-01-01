@@ -1,5 +1,6 @@
 export { agentSessionCopy, type PaneRestorePrompt } from './agentSession.js';
 export {
+  attentionCopy,
   canvasCopy,
   emptySurfaceCopy,
   missingProjectCopy,
@@ -65,6 +66,7 @@ export {
   type BackgroundActivityCounts,
   type ChatEmptyPrompt,
 } from './chat.js';
+export { phoneShellCopy, terminalTouchCopy } from './phone.js';
 export { quotasCopy } from './quotas.js';
 export { docsResultCopy, onboardingCopy, startupCopy } from './startup.js';
 export { toastCopy } from './toasts.js';

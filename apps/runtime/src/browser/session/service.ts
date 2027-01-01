@@ -21,6 +21,7 @@ import {
   BROWSER_CDP_CLOSE_CODES,
   type BrowserControlMode,
   type BrowserControlState,
+  type BrowserPageFocus,
   type BrowserSessionFacts,
   type BrowserStreamAgentCursorMessage,
   type BrowserStreamClientMessage,
@@ -149,6 +150,7 @@ interface TargetEntry {
   openDialog: OpenDialogState | null;
   openSelectMenu: OpenSelectMenuState | null;
   openFileChooser: OpenFileChooserState | null;
+  pageFocus: BrowserPageFocus | null;
   readonly downloads: Map<string, TrackedDownloadState>;
   openedAsPopup: boolean;
   closingByUs: boolean;
@@ -1129,6 +1131,7 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
     devToolsAttachmentCount: 0,
     openDialog: null,
     openSelectMenu: null,
+    pageFocus: null,
     openFileChooser: null,
     downloads: new Map(),
     openedAsPopup: input.openedAsPopup === true,
@@ -1682,6 +1685,12 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
           entry.openSelectMenu = null;
           broadcastSelectMenuClosed(entry, event.selectId);
         }
+        return;
+      }
+
+      if (event.kind === 'page_focus') {
+        entry.pageFocus = event.focus;
+        notifyViewers(entry.viewers, (v) => v.onPageFocus?.(event.focus));
         return;
       }
 
@@ -2298,7 +2307,9 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
           const clamped = clampViewportDimensions(message.width, message.height);
           viewerEntry.lastCssWidth = clamped.width;
           viewerEntry.lastCssHeight = clamped.height;
-          if (agentControlled || viewerEntry.paused) return;
+          // A resume sent just before this may still be waiting for the lock.
+          if (viewerEntry.paused) yield* withCurrentLock(() => Effect.void, undefined);
+          if (viewerEntry.paused || resolveEntry() !== entry || isAgentControlled(entry)) return;
           entry.lastActiveViewerId = viewerId;
           if (entry.liveTarget) {
             yield* scheduleResponsiveResize(entry, clamped.width, clamped.height);

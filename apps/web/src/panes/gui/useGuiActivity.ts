@@ -6,7 +6,7 @@ import type { ChatSession } from '../../lib/chat/reducer.js';
 import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useShortcut } from '../../lib/shortcuts/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
-import { paneFocusAllowed } from '../../lib/workspace/activation.js';
+import { focusProgrammatically, paneFocusAllowed } from '../../lib/workspace/activation.js';
 import type { PlanReaderMode } from './PlanReader.js';
 import { buildModeOption, composerIn } from './shelf-model.js';
 import type { InteractionAnswer } from './useInteractionAnswer.js';
@@ -158,8 +158,10 @@ export interface GuiActivity {
   readonly openPlan: (at: string | null) => void;
   readonly openApprovedPlan: () => void;
   readonly closePlan: () => void;
-  /** `Request changes`: the composer takes the feedback. */
+  /** Programmatic focus return to the composer (closing chrome/popovers); suppressed on phone. */
   readonly focusComposer: () => void;
+  /** User-tap focus into the composer (`Request changes`), always allowed. */
+  readonly focusComposerForInput: () => void;
 }
 
 /**
@@ -351,6 +353,10 @@ export function useGuiActivity({
   });
 
   const focusComposer = useCallback(() => {
+    focusProgrammatically(registry, composerIn(paneRef.current));
+  }, [paneRef, registry]);
+
+  const focusComposerForInput = useCallback(() => {
     composerIn(paneRef.current)?.focus();
   }, [paneRef]);
 
@@ -368,5 +374,6 @@ export function useGuiActivity({
     openApprovedPlan: () => setReaderOpen({ source: 'approved', at: null }),
     closePlan: () => setReaderOpen(null),
     focusComposer,
+    focusComposerForInput,
   };
 }

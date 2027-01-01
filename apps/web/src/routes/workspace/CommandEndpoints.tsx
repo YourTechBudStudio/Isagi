@@ -6,7 +6,7 @@ import type { CommandSummary } from '@isagi/shared/contracts';
 
 import { LiveAnnouncement } from '../../components/LiveAnnouncement.js';
 import { workbenchCopy } from '../../copy/index.js';
-import { useUrlBadges } from '../../hooks/useUrlBadges.js';
+import { useUrlBadges, type UrlBadges } from '../../hooks/useUrlBadges.js';
 import { uiTransition } from '../../lib/motion.js';
 import {
   commandBadgeId,
@@ -150,57 +150,7 @@ export function CommandEndpoints({
               {workbenchCopy.commandEndpointsLabel}
             </p>
 
-            {summary.kind === 'unknown' ? (
-              <p className="text-[12.5px] leading-relaxed text-fg-subtle">
-                {workbenchCopy.commandPortsUnavailable}
-              </p>
-            ) : (
-              <>
-                {resolved.map((entry) => (
-                  <div key={entry.port} className="pt-0.5 pb-1.5">
-                    <div className="flex items-center gap-2">
-                      <ResolvedPortBadge port={entry.port} />
-                      {entry.envVar && (
-                        <span className="font-mono text-[10px] text-fg-subtle opacity-85">
-                          ${entry.envVar}
-                        </span>
-                      )}
-                      {isPathlessCommandPort(entry) && (
-                        <span className="font-mono text-[11px] text-fg-subtle opacity-70">
-                          {workbenchCopy.commandPortNoPaths}
-                        </span>
-                      )}
-                    </div>
-                    {entry.urls.length > 0 && (
-                      <div className="mt-0.5 ml-2 border-l border-line/22 pl-3.5">
-                        {entry.urls.map((url) => {
-                          // Labels are unique within a port; paths are not, so
-                          // two rows can compose the same URL. The identity that
-                          // keys this row is the identity its feedback shows under.
-                          const badgeId = commandBadgeId(entry.port, url.label);
-                          return (
-                            <div key={badgeId} className="flex min-w-0 items-baseline gap-2">
-                              <span className="w-12 flex-none font-mono text-[10.5px] text-fg-subtle">
-                                {url.label}
-                              </span>
-                              <CommandUrlBadge
-                                port={entry.port}
-                                label={url.label}
-                                url={url.url}
-                                presentation="url"
-                                state={badges.stateOf(badgeId)}
-                                onOpen={() => badges.open(badgeId, url.url)}
-                                onCopy={() => badges.copy(badgeId, url.url)}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </>
-            )}
+            <EndpointsBody summary={summary} ports={resolved} badges={badges} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -209,6 +159,91 @@ export function CommandEndpoints({
           trigger announces nothing. */}
       <LiveAnnouncement announcement={announcement} />
     </span>
+  );
+}
+
+/** The same endpoints listed in place, for a header with no room to float a popover from. */
+export function CommandEndpointsList({
+  worktreeId,
+  ports,
+}: {
+  readonly worktreeId: number;
+  readonly ports: CommandSummary['ports'];
+}) {
+  const presentation = commandEndpointsPresentation(ports);
+  const { badges, announcement } = useUrlBadges(worktreeId);
+  if (!presentation) return null;
+  return (
+    <div
+      role="group"
+      aria-label={workbenchCopy.commandEndpointsLabel}
+      className="flex-none border-b border-line/12 px-4 py-2 [&_button]:min-h-11 [&_button]:items-center"
+    >
+      <EndpointsBody summary={presentation.summary} ports={presentation.ports} badges={badges} />
+      <LiveAnnouncement announcement={announcement} />
+    </div>
+  );
+}
+
+function EndpointsBody({
+  summary,
+  ports: resolved,
+  badges,
+}: {
+  readonly summary: CommandEndpointsSummary;
+  readonly ports: NonNullable<ReturnType<typeof commandEndpointsPresentation>>['ports'];
+  readonly badges: UrlBadges;
+}) {
+  return summary.kind === 'unknown' ? (
+    <p className="text-[12.5px] leading-relaxed text-fg-subtle">
+      {workbenchCopy.commandPortsUnavailable}
+    </p>
+  ) : (
+    <>
+      {resolved.map((entry) => (
+        <div key={entry.port} className="pt-0.5 pb-1.5">
+          <div className="flex items-center gap-2">
+            <ResolvedPortBadge port={entry.port} />
+            {entry.envVar && (
+              <span className="font-mono text-[10px] text-fg-subtle opacity-85">
+                ${entry.envVar}
+              </span>
+            )}
+            {isPathlessCommandPort(entry) && (
+              <span className="font-mono text-[11px] text-fg-subtle opacity-70">
+                {workbenchCopy.commandPortNoPaths}
+              </span>
+            )}
+          </div>
+          {entry.urls.length > 0 && (
+            <div className="mt-0.5 ml-2 border-l border-line/22 pl-3.5">
+              {entry.urls.map((url) => {
+                // Labels are unique within a port; paths are not, so
+                // two rows can compose the same URL. The identity that
+                // keys this row is the identity its feedback shows under.
+                const badgeId = commandBadgeId(entry.port, url.label);
+                return (
+                  <div key={badgeId} className="flex min-w-0 items-baseline gap-2">
+                    <span className="w-12 flex-none font-mono text-[10.5px] text-fg-subtle">
+                      {url.label}
+                    </span>
+                    <CommandUrlBadge
+                      port={entry.port}
+                      label={url.label}
+                      url={url.url}
+                      presentation="url"
+                      state={badges.stateOf(badgeId)}
+                      onOpen={() => badges.open(badgeId, url.url)}
+                      onCopy={() => badges.copy(badgeId, url.url)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ))}
+    </>
   );
 }
 

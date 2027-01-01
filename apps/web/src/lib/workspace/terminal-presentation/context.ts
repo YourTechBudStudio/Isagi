@@ -1,10 +1,11 @@
 import type { Effect } from 'effect';
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+import { connectionLostAtom } from '../../state/connection.js';
 import { useRegistry } from '../../state/registry.js';
 import { runApp } from '../../state/runtime.js';
 import { clipboardWriteFailedToast } from '../../toast/index.js';
-import { paneFocusAllowed, paneFocusInterruptsUser } from '../activation.js';
+import { paneFocusInterruptsUser, programmaticTextFocusAllowed } from '../activation.js';
 import {
   type TerminalPlacement,
   type TerminalSessionIdentity,
@@ -28,6 +29,7 @@ import {
   startTerminalPresentation,
   type TerminalPresentationFailure,
 } from './start-presentation.js';
+import { useTerminalRejoin } from './use-terminal-rejoin.js';
 import { TerminalPresentationContext } from './workspace-context.js';
 
 const idleSnapshot: TerminalAttachmentSnapshot = Object.freeze({
@@ -39,6 +41,7 @@ const idleSnapshot: TerminalAttachmentSnapshot = Object.freeze({
   sealReason: null,
   processIncarnation: null,
   readiness: Object.freeze({ phase: 'covered' }),
+  ctrlArmed: false,
 });
 
 export function useTerminalAttachmentResource(input: {
@@ -99,6 +102,8 @@ export function useTerminalAttachmentResource(input: {
   const [preparedResource, setPreparedResource] = useState<{
     readonly requestKey: string;
     readonly value: TerminalPresentationController;
+    /** Attached by an automatic rejoin, so it must not take focus from wherever the person is. */
+    readonly unattended: boolean;
   } | null>(null);
   const startedRequestRef = useRef<
     | (DecidedTerminalAttachment & {
@@ -163,6 +168,87 @@ export function useTerminalAttachmentResource(input: {
     input.processIncarnation,
   );
 
+  /** Builds the terminal for a decided attach; both effects below call it with their own claim. */
+  const present = (
+    attempt: symbol,
+    resolveUrl: (signal: AbortSignal) => Promise<string>,
+    unattended: boolean,
+  ) => {
+    const identity = input.identity;
+    if (!session || !identity) return;
+    const isCancelled = () => startedRequestRef.current?.attempt !== attempt;
+    const start = session.beginAttachment();
+    if (start.status !== 'started') return;
+    // The previous epoch's controller is disposed by `beginAttachment`; drop it
+    // before the asynchronous preparation window opens.
+    setPreparedResource(null);
+    setFailure(null);
+    setRejoinFailedRequest(null);
+    void startTerminalPresentation({
+      attachment: start.attachment,
+      scrollbackLines: workspace.settings.scrollbackLines,
+      initiallyInteractive: input.initiallyInteractive,
+      resolveUrl,
+      onEvent: (event) => workspace.onAttachmentEvent(identity, event),
+      onDiagnostic: (event) =>
+        workspace.diagnostics.record({
+          kind: event.kind,
+          reason: event.kind,
+          sessionKind: identity.kind,
+          sessionId: identity.sessionId,
+          worktreeId: input.placement.worktreeId,
+          value: event.value,
+        }),
+      onGauges: (gauges) => workspace.diagnostics.setGauges(gauges),
+      onMilestone: input.onMilestone,
+      initialViewport:
+        workspace.cache
+          .getSnapshot()
+          .entries.find(
+            (candidate) =>
+              candidate.identity.kind === identity.kind &&
+              candidate.identity.sessionId === identity.sessionId,
+          )?.viewport ?? null,
+      onViewport: (viewport) => session.updateViewport(viewport),
+      onCustomKey: input.onCustomKey,
+      parkingRoot: workspace.parkingRoot,
+      environment: workspace.environment ?? browserTerminalEnvironment,
+      // A terminal's focus target is always xterm's hidden textarea (text entry), so self-asserting
+      // focus obeys overlay ownership, the phone rule, and a press or selection in progress.
+      paneFocusAllowed: () =>
+        programmaticTextFocusAllowed(registry) &&
+        !paneFocusInterruptsUser(registry, input.placement.surfaceId, input.placement.paneId),
+      onClipboardWriteFailed: () => clipboardWriteFailedToast(registry),
+      onConnectionLost: registry.get(connectionLostAtom).subscribe,
+      isCancelled,
+    }).then((result) => {
+      if (result.status === 'started') {
+        setPreparedResource({ requestKey, value: result.controller, unattended });
+        return;
+      }
+      setPreparedResource((current) => (current?.requestKey === requestKey ? null : current));
+      if (result.status === 'failed') setFailure({ identityKey, value: result.failure });
+    });
+  };
+  const presentRef = useRef(present);
+  presentRef.current = present;
+
+  /** Records an automatic claim that failed, and has the pane re-read a projection that was stale. */
+  const refuseClaim = (error: unknown) => {
+    const refusal = rejoinRefusal(error);
+    if (input.identity) {
+      workspace.diagnostics.record({
+        kind: refusal === null ? 'rejoin_failed' : 'rejoin_refused',
+        reason: refusal ?? 'rejoin_failed',
+        sessionKind: input.identity.kind,
+        sessionId: input.identity.sessionId,
+        worktreeId: input.placement.worktreeId,
+      });
+    }
+    if (refusal === 'process_incarnation_stale') input.onStaleProjection();
+    return refusal;
+  };
+
   useEffect(() => {
     if (!input.connect || !input.identity || !session) return;
     const request = {
@@ -185,7 +271,7 @@ export function useTerminalAttachmentResource(input: {
     if (decision.type === 'keep') return;
     if (decision.type === 'reuse') {
       startedRequestRef.current = { ...request, attempt: null, replacedOutlived: false };
-      setPreparedResource({ requestKey, value: decision.resource });
+      setPreparedResource({ requestKey, value: decision.resource, unattended: false });
       return;
     }
     const attempt = Symbol(requestKey);
@@ -198,11 +284,14 @@ export function useTerminalAttachmentResource(input: {
     // probe re-runs this effect with the same request key and must not cancel
     // the preparation it is about to reuse.
     const isCancelled = () => startedRequestRef.current?.attempt !== attempt;
-    const identity = input.identity;
     const expectedIncarnation = decision.expectedIncarnation;
     if (expectedIncarnation === null) {
       // The controller runs the claim itself; `runApp` binds this app session's services to it.
-      beginPresentation((signal) => runApp(registry, input.resolveUrl(), { signal }));
+      presentRef.current(
+        attempt,
+        (signal) => runApp(registry, input.resolveUrl(), { signal }),
+        false,
+      );
       return;
     }
     // Nobody asked for this attach, so the outlived presentation stays on screen until the runtime
@@ -213,80 +302,15 @@ export function useTerminalAttachmentResource(input: {
       input.resolveUrl({ expectedProcessIncarnation: expectedIncarnation }),
     ).then(
       (url) => {
-        if (!isCancelled()) beginPresentation(() => Promise.resolve(url));
+        if (!isCancelled()) presentRef.current(attempt, () => Promise.resolve(url), true);
       },
       (error: unknown) => {
         if (isCancelled()) return;
-        const refusal = rejoinRefusal(error);
-        workspace.diagnostics.record({
-          kind: refusal === null ? 'rejoin_failed' : 'rejoin_refused',
-          reason: refusal ?? 'rejoin_failed',
-          sessionKind: identity.kind,
-          sessionId: identity.sessionId,
-          worktreeId: input.placement.worktreeId,
-        });
-        // Either way the final output stays. A stale projection is re-read; a holder elsewhere
-        // keeps the process; anything else is reported, and Reconnect is the retry.
-        if (refusal === 'process_incarnation_stale') input.onStaleProjection();
-        if (refusal === null) setRejoinFailedRequest(requestKey);
+        // Either way the final output stays. A holder elsewhere keeps the process; a failure that
+        // is no refusal is reported, and Reconnect is the retry.
+        if (refuseClaim(error) === null) setRejoinFailedRequest(requestKey);
       },
     );
-
-    function beginPresentation(resolveUrl: (signal: AbortSignal) => Promise<string>) {
-      if (!session) return;
-      const start = session.beginAttachment();
-      if (start.status !== 'started') return;
-      // The previous epoch's controller is disposed by `beginAttachment`; drop it
-      // before the asynchronous preparation window opens.
-      setPreparedResource(null);
-      setFailure(null);
-      setRejoinFailedRequest(null);
-      void startTerminalPresentation({
-        attachment: start.attachment,
-        scrollbackLines: workspace.settings.scrollbackLines,
-        initiallyInteractive: input.initiallyInteractive,
-        resolveUrl,
-        onEvent: (event) => workspace.onAttachmentEvent(identity, event),
-        onDiagnostic: (event) =>
-          workspace.diagnostics.record({
-            kind: event.kind,
-            reason: event.kind,
-            sessionKind: identity.kind,
-            sessionId: identity.sessionId,
-            worktreeId: input.placement.worktreeId,
-            value: event.value,
-          }),
-        onGauges: (gauges) => workspace.diagnostics.setGauges(gauges),
-        onMilestone: input.onMilestone,
-        initialViewport:
-          workspace.cache
-            .getSnapshot()
-            .entries.find(
-              (candidate) =>
-                candidate.identity.kind === identity.kind &&
-                candidate.identity.sessionId === identity.sessionId,
-            )?.viewport ?? null,
-        onViewport: (viewport) => session.updateViewport(viewport),
-        onCustomKey: input.onCustomKey,
-        parkingRoot: workspace.parkingRoot,
-        environment: workspace.environment ?? browserTerminalEnvironment,
-        // The focus scheduler's own rule, bound to this app session: both
-        // enforcement points (the focus scheduler and this controller) read the
-        // identical owner rule and cannot drift.
-        paneFocusAllowed: () =>
-          paneFocusAllowed(registry) &&
-          !paneFocusInterruptsUser(registry, input.placement.surfaceId, input.placement.paneId),
-        onClipboardWriteFailed: () => clipboardWriteFailedToast(registry),
-        isCancelled,
-      }).then((result) => {
-        if (result.status === 'started') {
-          setPreparedResource({ requestKey, value: result.controller });
-          return;
-        }
-        setPreparedResource((current) => (current?.requestKey === requestKey ? null : current));
-        if (result.status === 'failed') setFailure({ identityKey, value: result.failure });
-      });
-    }
   }, [
     input.connect,
     input.attachmentRequest,
@@ -303,6 +327,31 @@ export function useTerminalAttachmentResource(input: {
     session,
     workspace.settings.scrollbackLines,
   ]);
+
+  const reconnecting = useTerminalRejoin({
+    connect: input.connect && input.identity !== null,
+    resource,
+    snapshot: resourceSnapshot,
+    processIncarnation: input.processIncarnation,
+    requestKey,
+    // The decision on screen when the connection dropped. Reconnect or a new process replaces it,
+    // and that attach then owns the pane.
+    beginAttach: () => {
+      const decided = startedRequestRef.current;
+      return {
+        owns: () => decided !== null && startedRequestRef.current === decided,
+        attach: (url) => {
+          if (decided === null) return;
+          const attempt = Symbol(requestKey);
+          startedRequestRef.current = { ...decided, attempt };
+          presentRef.current(attempt, () => Promise.resolve(url), true);
+        },
+      };
+    },
+    claim: (incarnation) =>
+      runApp(registry, input.resolveUrl({ expectedProcessIncarnation: incarnation })),
+    onRefused: (error) => ({ gone: refuseClaim(error) === 'process_incarnation_stale' }),
+  });
 
   // Held for as long as the pane is mounted, not for as long as it is connected. An exited
   // session clears its connect intent while `PtyPane` keeps rendering the sealed terminal as
@@ -336,11 +385,17 @@ export function useTerminalAttachmentResource(input: {
 
   return {
     resource,
+    /** Nobody asked for what is on screen now: it is being, or was just, rejoined automatically. */
+    unattended:
+      reconnecting ||
+      (preparedResource?.unattended === true && preparedResource.value === resource),
     snapshot: resourceSnapshot,
     entry,
     failure: failure?.identityKey === identityKey && !resource ? failure.value : null,
     /** An automatic rejoin failed (not refused): the pane still shows its final output. */
     rejoinFailed: rejoinFailedRequest === requestKey,
+    /** Only the connection was lost, and the pane is on its way back to the same process. */
+    reconnecting,
   };
 }
 

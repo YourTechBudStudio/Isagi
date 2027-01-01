@@ -53,6 +53,8 @@ interface RecordedFakeTarget {
   viewport: BrowserViewportState;
   screencastStarts: Array<{ maxWidth: number; maxHeight: number; quality: number }>;
   screencastStops: number;
+  /** How long starting a screencast takes, and so how long a pause or resume holds the target. */
+  screencastStartMs: number;
   ackedSessions: number[];
   freezeCount: number;
   thawCount: number;
@@ -96,6 +98,7 @@ function makeStreamingFakeDriver(
           },
           screencastStarts: [],
           screencastStops: 0,
+          screencastStartMs: 0,
           ackedSessions: [],
           freezeCount: 0,
           thawCount: 0,
@@ -125,7 +128,8 @@ function makeStreamingFakeDriver(
           startScreencast: (opts) =>
             Effect.sync(() => {
               record.screencastStarts.push(opts);
-            }),
+              return record.screencastStartMs;
+            }).pipe(Effect.flatMap((ms) => (ms > 0 ? Effect.sleep(ms) : Effect.void))),
           stopScreencast: () =>
             Effect.sync(() => {
               record.screencastStops += 1;
@@ -312,6 +316,7 @@ test('acquireBinaryWsConnection ignores client binary frames and supports binary
       return readyState;
     },
     bufferedAmount: 42,
+    ping: () => {},
     send: (data) => sent.push(data),
     close: (code, reason) => {
       readyState = 3;
@@ -810,6 +815,8 @@ test('two-viewer responsive ownership follows interacting viewer, preserves size
           }> = [];
           const vA = yield* service.attachViewer(targetId, {
             id: 'viewer-A',
+            maxWidth: 2000,
+            maxHeight: 1400,
             onState: (s) =>
               statesA.push({
                 width: s.viewport.width,
@@ -817,7 +824,11 @@ test('two-viewer responsive ownership follows interacting viewer, preserves size
                 navError: s.navigationError,
               }),
           });
-          const vB = yield* service.attachViewer(targetId, { id: 'viewer-B' });
+          const vB = yield* service.attachViewer(targetId, {
+            id: 'viewer-B',
+            maxWidth: 1000,
+            maxHeight: 800,
+          });
 
           assert.equal(fake.targets.length, 1);
           const target = fake.targets[0]!;
@@ -848,6 +859,18 @@ test('two-viewer responsive ownership follows interacting viewer, preserves size
           yield* Effect.tryPromise(() => wait(160));
           assert.equal(target.viewport.width, 1000);
           assert.equal(target.viewport.height, 700);
+
+          // A leaves and comes back at once while B is still watching, and says its size right behind
+          // the resume, as a phone does: A takes the page, even while the pause is still being applied.
+          target.screencastStartMs = 60;
+          const turns = yield* Effect.forEach([true, false], (paused) =>
+            Effect.forkChild(vA.setPaused(paused), { startImmediately: true }),
+          );
+          yield* vA.handleInput({ type: 'resize', width: 1000, height: 700 });
+          yield* Effect.forEach(turns, Fiber.join);
+          target.screencastStartMs = 0;
+          yield* Effect.tryPromise(() => wait(200));
+          assert.equal(target.viewport.width, 1000, 'a resize behind a resume takes the page');
 
           // Pause A, resize A while paused to 820x610, detach B, then resume A -> applies 820x610!
           // While A is paused and B is still unpaused, B takes ownership (500x400), and A's paused

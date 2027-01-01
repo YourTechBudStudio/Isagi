@@ -5,6 +5,8 @@ import { terminalSettingsDefaults } from '@isagi/shared/contracts';
 import { RuntimeApiError } from '@isagi/shared/runtime-client';
 
 import { ptyCopy, runtimeErrorCopy } from '../../../copy/index.js';
+import { makeChannel } from '../../state/channel.js';
+import type { ConnectionLost } from '../../state/connection.js';
 import {
   createTerminalPresentationCache,
   emptyTerminalBufferMeasurement,
@@ -765,6 +767,128 @@ describe('terminal presentation controller', () => {
   });
 });
 
+describe('input from outside xterm', () => {
+  const sent = (harness: Harness) =>
+    harness.env.socket.sent
+      .map((raw) => JSON.parse(raw) as { readonly type: string; readonly data?: string })
+      .filter((message) => message.type === 'input')
+      .map((message) => message.data);
+
+  it('follows the cursor mode the program is in now', async () => {
+    const harness = await startController();
+    openSlot(harness);
+    assert.equal(harness.controller.input.sendKey('up'), true);
+    harness.env.terminal.modes.applicationCursorKeysMode = true;
+    harness.controller.input.sendKey('up');
+    assert.deepEqual(sent(harness), ['\x1b[A', '\x1bOA']);
+    harness.cache.dispose();
+  });
+
+  it('holds ctrl for exactly one key, from either keyboard', async () => {
+    const harness = await startController();
+    const { input } = harness.controller;
+    input.setCtrlArmed(true);
+    assert.equal(harness.controller.getSnapshot().ctrlArmed, true);
+    // A mouse report is not a key.
+    harness.env.terminal.emitData('\x1b[<0;1;1M');
+    assert.equal(harness.controller.getSnapshot().ctrlArmed, true);
+    harness.env.terminal.emitKey('r');
+    harness.env.terminal.emitData('r');
+    assert.equal(harness.controller.getSnapshot().ctrlArmed, false);
+    input.sendTyped('r');
+    input.setCtrlArmed(true);
+    input.sendKey('left');
+    input.sendKey('left');
+    input.setCtrlArmed(true);
+    input.sendKey('enter');
+    input.sendTyped('a');
+    assert.deepEqual(sent(harness), [
+      '\x1b[<0;1;1M',
+      '\x12',
+      'r',
+      '\x1b[1;5D',
+      '\x1b[D',
+      '\r',
+      'a',
+    ]);
+    harness.cache.dispose();
+  });
+
+  it('submits an agent message as a paste, a pause, then Enter', async () => {
+    const harness = await startController();
+    harness.env.terminal.modes.bracketedPasteMode = true;
+    const agent = { kind: 'agent', newline: '\n' } as const;
+    assert.equal(harness.controller.input.sendMessage('a\nb', agent), true);
+    assert.deepEqual(sent(harness), ['\x1b[200~a\nb\x1b[201~']);
+    harness.env.runTasks();
+    assert.deepEqual(sent(harness).slice(1), ['\r']);
+
+    // A second message inside the pause does not merge into the first.
+    harness.controller.input.sendMessage('c', agent);
+    harness.controller.input.sendMessage('d', agent);
+    harness.env.runTasks();
+    assert.deepEqual(sent(harness).slice(2), [
+      '\x1b[200~c\x1b[201~',
+      '\r',
+      '\x1b[200~d\x1b[201~',
+      '\r',
+    ]);
+    harness.cache.dispose();
+  });
+
+  it('never presses Enter on a connection that ended during the pause', async () => {
+    const harness = await startController();
+    harness.controller.input.sendMessage('a', { kind: 'agent', newline: '\n' });
+    harness.env.socket.close();
+    harness.env.runTasks();
+    assert.deepEqual(sent(harness), ['a']);
+    assert.equal(harness.controller.input.sendMessage('b', { kind: 'shell' }), false);
+    assert.equal(harness.controller.input.sendKey('enter'), false, 'nothing is taken once sealed');
+    harness.cache.dispose();
+  });
+});
+
+describe('a connection the page knows is dead', () => {
+  it('closes its socket, then ends as disconnected, keeping its output', async () => {
+    const harness = await startController();
+    openSlot(harness);
+    harness.env.socket.emitMessage({
+      type: 'session',
+      status: 'running',
+      processIncarnation: 'pty:1',
+    });
+    replayAndReveal(harness, 'history');
+    harness.loseConnection(0);
+    assert.equal(harness.controller.getSnapshot().sealReason, null, 'this socket is newer');
+    harness.loseConnection(Date.now() + 1);
+    assert.equal(harness.env.socket.closeCount, 1);
+    const snapshot = harness.controller.getSnapshot();
+    assert.equal(snapshot.sealReason, 'disconnected');
+    assert.equal(snapshot.readiness.phase, 'revealed');
+    harness.cache.dispose();
+  });
+});
+
+describe('a slot that settles', () => {
+  it('fits at once the first time, then resizes the process once after the size holds still', async () => {
+    const harness = await startController();
+    const destination = harness.env.createSlot();
+    harness.controller.registerSlot(destination.element, { settleMs: 150 });
+    harness.env.runFrames();
+    assert.deepEqual(harness.env.resizeMessages(), [{ cols: 80, rows: 24 }]);
+    for (const rows of [20, 15, 11]) {
+      harness.env.fitSize = { cols: 80, rows };
+      destination.resize();
+      harness.env.runFrames();
+    }
+    assert.equal(harness.env.resizeMessages().length, 1, 'nothing while it moves');
+    harness.env.runTasks();
+    harness.env.runFrames();
+    assert.deepEqual(harness.env.resizeMessages().slice(1), [{ cols: 80, rows: 11 }]);
+    harness.cache.dispose();
+  });
+});
+
 interface Harness {
   readonly env: FakeTerminalEnvironment;
   readonly cache: TerminalPresentationCache<TerminalPresentationController>;
@@ -777,6 +901,7 @@ interface Harness {
   /** Keydowns the controller passed through to `onCustomKey`. */
   readonly customKeys: readonly string[];
   readonly settle: () => Promise<void>;
+  readonly loseConnection: (openedBefore: number) => void;
   /** Reattach the same session: a new attachment epoch builds a new controller on `env`. */
   readonly reattach: () => Promise<TerminalPresentationController>;
 }
@@ -798,6 +923,7 @@ async function startController(
   const viewports: TerminalViewportMemory[] = [];
   const clipboardFailures = { count: 0 };
   const customKeys: string[] = [];
+  const lost = makeChannel<ConnectionLost>();
   const build = (attachment: TerminalAttachmentHandle<TerminalPresentationController>) =>
     createTerminalPresentationController({
       attachment,
@@ -819,6 +945,7 @@ async function startController(
         customKeys.push(event.key);
         return false;
       },
+      onConnectionLost: lost.subscribe,
       resolveUrl: async () => {
         env.claims += 1;
         return 'ws://runtime.test/pty/7';
@@ -855,6 +982,7 @@ async function startController(
     viewports,
     clipboardFailures,
     customKeys,
+    loseConnection: (openedBefore) => lost.publish({ openedBefore }),
     settle,
     reattach,
   };

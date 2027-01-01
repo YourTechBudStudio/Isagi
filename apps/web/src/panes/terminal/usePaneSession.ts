@@ -72,6 +72,8 @@ export interface UsePaneSessionResult {
    * restore never qualifies).
    */
   readonly retainedOutput: TerminalPresentationController | null;
+  /** The terminal changed by itself (a rejoin), so mounting it must not move keyboard focus. */
+  readonly unattended: boolean;
   /** Resume / retry / reclaim — claim the current session and reopen the socket. */
   readonly attach: () => void;
   /** Replace the bound session with a fresh one (the only valid move when claim+attach would fail). */
@@ -287,6 +289,7 @@ export function usePaneSession({
         (snapshot.phase === 'attached' || snapshot.phase === 'replaying')),
     sealReason,
     rejoinFailed: attachment.rejoinFailed,
+    reconnecting: attachment.reconnecting,
     terminalFailure: presentationFailure
       ? { kind: 'build', detail: presentationFailure.detail }
       : snapshot.readiness.phase === 'failed'
@@ -310,6 +313,7 @@ export function usePaneSession({
     dimmed: paneViewDimmed(view),
     presentation: attachment.resource,
     retainedOutput,
+    unattended: attachment.unattended,
     attach,
     startFresh,
     startFreshPending: creating,

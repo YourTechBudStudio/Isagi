@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { WorkflowQuestionSpecDto } from '@isagi/shared/contracts';
 
 import { InputFlowScreenView } from '../../components/input-flow/index.js';
+import { paletteCopy, phoneShellCopy } from '../../copy/index.js';
 import { useKeyboardSelection } from '../../hooks/useKeyboardSelection.js';
 import {
   asStringArray,
@@ -23,6 +24,7 @@ export function WorkflowInputFlow({
   draftKey,
   disabled = false,
   autoFocus = false,
+  touch = false,
   onSubmit,
   onBack,
 }: {
@@ -38,6 +40,8 @@ export function WorkflowInputFlow({
   readonly draftKey?: string | number | undefined;
   readonly disabled?: boolean | undefined;
   readonly autoFocus?: boolean | undefined;
+  /** Shows Back and Continue as buttons, where there may be no Enter or Escape to press. */
+  readonly touch?: boolean | undefined;
   readonly onSubmit: (answers: WorkflowInputAnswers) => void;
   readonly onBack?: (() => void) | undefined;
 }) {
@@ -171,9 +175,13 @@ export function WorkflowInputFlow({
     return null;
   }
 
-  return (
+  const canGoBack = stepIndex > 0 || onBack !== undefined;
+  // A single choice advances when it is picked, and a multiple choice brings its own Continue.
+  const needsContinue = screen.kind === 'text' || screen.kind === 'confirm';
+
+  const view = (
     <InputFlowScreenView
-      screen={screen}
+      screen={touch && screen.kind === 'multi-select' ? { ...screen, hint: undefined } : screen}
       disabled={disabled}
       autoFocus={autoFocus}
       onKeyDown={selection.onKeyDown}
@@ -186,5 +194,38 @@ export function WorkflowInputFlow({
       onToggle={toggleConfirm}
       onAccept={accept}
     />
+  );
+
+  if (!touch) {
+    return view;
+  }
+  return (
+    <>
+      {view}
+      {canGoBack || needsContinue ? (
+        <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
+          {canGoBack ? (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={back}
+              className="min-h-11 rounded-md bg-tint/6 px-4 font-mono text-[12px] text-fg-muted disabled:opacity-50"
+            >
+              {phoneShellCopy.back}
+            </button>
+          ) : null}
+          {needsContinue ? (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={accept}
+              className="min-h-11 rounded-md bg-blue/16 px-4 font-mono text-[12px] text-blue disabled:opacity-50"
+            >
+              {paletteCopy.flow.continue}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   );
 }

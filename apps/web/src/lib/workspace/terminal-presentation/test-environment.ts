@@ -78,6 +78,8 @@ export interface FakeTerminal {
   readonly scrollToBottomCount: number;
   readonly scrollLines: readonly number[];
   readonly viewportY: number;
+  /** What the running program has asked for. */
+  readonly modes: { applicationCursorKeysMode: boolean; bracketedPasteMode: boolean };
   /** What `getSelection()` returns. */
   selection: string;
   /**
@@ -249,6 +251,7 @@ export function createFakeTerminalEnvironment(): FakeTerminalEnvironment {
     },
     fontsReady: () => fonts,
     measureFit: () => (env.measurable ? env.fitSize : null),
+    measureHiddenBelow: () => 0,
     clearRenderCache: () => undefined,
 
     createSlot: () => {
@@ -294,6 +297,7 @@ export function createFakeTerminalEnvironment(): FakeTerminalEnvironment {
 
 class FakeElement {
   className = '';
+  readonly style: { transform: string } = { transform: '' };
   parentElement: FakeElement | null = null;
   readonly children: FakeElement[] = [];
 
@@ -348,6 +352,7 @@ class FakeTerminalImpl {
   readonly options: { disableStdin: boolean; scrollOnUserInput: boolean };
   readonly written: string[] = [];
   readonly element = {};
+  readonly modes = { applicationCursorKeysMode: false, bracketedPasteMode: false };
   cols = 80;
   rows = 24;
   openCount = 0;

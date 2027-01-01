@@ -7,8 +7,8 @@
  * applied by `handleRuntimeEvent`, an app effect whose cases say exactly which resources an event
  * refreshes.
  */
-import { Duration, Effect, Exit, Queue, Schema, Stream } from 'effect';
-import { AtomRegistry, Reactivity } from 'effect/reactivity';
+import { Deferred, Duration, Effect, Exit, Queue, Schema, Stream } from 'effect';
+import { Atom, AtomRegistry, Reactivity } from 'effect/reactivity';
 
 import {
   runtimeEventInputMessageSchema,
@@ -23,8 +23,9 @@ import {
 import { applyDocumentTheme } from '../appearance/theme.js';
 import { forgetChatSession } from '../chat/forget.js';
 import { RuntimeApi } from '../runtime/client.js';
+import { connectionLostAtom, pageReturnAtom, type PageReturn } from '../state/connection.js';
 import { keys } from '../state/keys.js';
-import { patch } from '../state/policy.js';
+import { nextRevalidation, patch } from '../state/policy.js';
 import { appRuntime } from '../state/runtime.js';
 import { applyFocusRequest, cancelWorkbenchFocusPersistence } from './activation.js';
 import {
@@ -41,6 +42,10 @@ import { receiveWorkflowSignal } from './workflow/sync.js';
 /** First reconnect delay; doubles per failed attempt up to the maximum, reset by an open. */
 const INITIAL_RECONNECT_DELAY = Duration.millis(500);
 const MAX_RECONNECT_DELAY = Duration.seconds(20);
+/** How long the runtime has to answer when the page returns; a phone's radio needs a second or so. */
+const LIVENESS_ANSWER_TIMEOUT = Duration.seconds(3);
+/** The auth probe is a courtesy; a request stuck on a dead connection must not hold up the loop. */
+const AUTH_PROBE_TIMEOUT = Duration.seconds(5);
 
 // --- Applying events --------------------------------------------------------------------------------
 
@@ -198,11 +203,24 @@ type SocketSignal =
   | { readonly type: 'open'; readonly socket: RuntimeEventsSocket }
   | { readonly type: 'message'; readonly data: unknown };
 
+interface OpenLink {
+  readonly socket: RuntimeEventsSocket;
+  readonly openedAt: number;
+  /** Set while a liveness check waits for the next attention snapshot. */
+  answered: Deferred.Deferred<void> | null;
+  readonly abandon: () => void;
+}
+
+/** The socket the connection loop holds now, shared with the liveness check. */
+interface RuntimeEventsLink {
+  current: OpenLink | null;
+}
+
 /**
  * One socket's life as a stream: the callbacks are adapted here, once. The stream ends when the
  * socket closes (an error closes it), and closing the stream's scope closes the socket.
  */
-const socketSignals = (open: OpenRuntimeEventsSocket, url: string) =>
+const socketSignals = (open: OpenRuntimeEventsSocket, url: string, link: RuntimeEventsLink) =>
   Stream.callback<SocketSignal>((queue) =>
     Effect.acquireRelease(
       Effect.sync(() => {
@@ -217,28 +235,49 @@ const socketSignals = (open: OpenRuntimeEventsSocket, url: string) =>
         );
         socket.addEventListener('close', () => void Queue.endUnsafe(queue));
         socket.addEventListener('error', () => socket.close());
+        link.current = {
+          socket,
+          openedAt: Date.now(),
+          answered: null,
+          // A dead connection never confirms its close, so the stream ends here, not on `close`.
+          abandon: () => void Queue.endUnsafe(queue),
+        };
         return socket;
       }),
-      (socket) => Effect.sync(() => socket.close()),
+      (socket) =>
+        Effect.sync(() => {
+          if (link.current?.socket === socket) link.current = null;
+          socket.close();
+        }),
     ),
   );
 
 /**
  * The connection loop: connect, apply what arrives, and after a close (or a URL that cannot be
  * resolved) probe the runtime's auth once, wait and reconnect with backoff (500 ms doubling to 20 s,
- * reset by a successful open). Runs until interrupted.
+ * reset by a successful open, cut short when the page returns or the network comes back). Beside it,
+ * every return from a real absence checks that the connection survived. Runs until interrupted.
  */
 export const connectRuntimeEvents = (open: OpenRuntimeEventsSocket) =>
+  Effect.suspend(() => {
+    const link: RuntimeEventsLink = { current: null };
+    return Effect.all([connectionLoop(open, link), checkReturns(link)], {
+      concurrency: 'unbounded',
+      discard: true,
+    });
+  });
+
+const connectionLoop = (open: OpenRuntimeEventsSocket, link: RuntimeEventsLink) =>
   Effect.gen(function* () {
     let delay = INITIAL_RECONNECT_DELAY;
     for (;;) {
       const url = yield* Effect.exit(resolveRuntimeEventsWebSocketUrl());
       if (Exit.isSuccess(url)) {
-        yield* socketSignals(open, url.value).pipe(
+        yield* socketSignals(open, url.value, link).pipe(
           Stream.runForEach((signal) =>
             superviseSignal(
               signal.type === 'message'
-                ? applyMessage(signal.data)
+                ? applyMessage(signal.data, link)
                 : Effect.suspend(() => {
                     delay = INITIAL_RECONNECT_DELAY;
                     return onOpen(signal.socket);
@@ -251,10 +290,68 @@ export const connectRuntimeEvents = (open: OpenRuntimeEventsSocket) =>
       // A browser cannot see why an upgrade was refused, so one small read asks over HTTP. Its
       // result is ignored: only a 401, which the auth-aware client turns into the signed-out gate,
       // matters. The gate then unmounts the workspace, which ends this loop.
-      yield* RuntimeApi.use((api) => api.fetchAuthSession()).pipe(Effect.ignore);
-      yield* Effect.sleep(delay);
-      delay = Duration.min(Duration.times(delay, 2), MAX_RECONNECT_DELAY);
+      yield* RuntimeApi.use((api) => api.fetchAuthSession()).pipe(
+        Effect.timeout(AUTH_PROBE_TIMEOUT),
+        Effect.ignore,
+      );
+      const woken = yield* Effect.raceFirst(
+        Effect.as(Effect.sleep(delay), false),
+        Effect.as(nextRevalidation, true),
+      );
+      delay = woken
+        ? INITIAL_RECONNECT_DELAY
+        : Duration.min(Duration.times(delay, 2), MAX_RECONNECT_DELAY);
     }
+  });
+
+/** One check per return; a newer return replaces a check still waiting for its answer. */
+const checkReturns = (link: RuntimeEventsLink) =>
+  Stream.unwrap(
+    Effect.map(AtomRegistry.AtomRegistry, (registry) =>
+      Stream.callback<PageReturn>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            registry.subscribe(pageReturnAtom, (value) => {
+              if (value !== null) Queue.offerUnsafe(queue, value);
+            }),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        ),
+      ),
+    ),
+  ).pipe(
+    Stream.switchMap((absence) => Stream.fromEffectDrain(checkConnection(link, absence))),
+    Stream.runDrain,
+  );
+
+/**
+ * Whether the connections this page holds still carry anything. The events socket is always asked,
+ * whenever it opened: one made during the absence can have died in it too. What it can vouch for is
+ * the connections made since it was. One that replaced another during the absence says the older
+ * ones closed with its predecessor; those made after it may be healthy and are left alone.
+ */
+const checkConnection = (link: RuntimeEventsLink, absence: PageReturn) =>
+  Effect.gen(function* () {
+    const channel = yield* Atom.get(connectionLostAtom);
+    const held = link.current;
+    if (held !== null) {
+      if (held.openedAt > absence.leftAt) channel.publish({ openedBefore: held.openedAt });
+      const answered = yield* Deferred.make<void>();
+      held.answered = answered;
+      // A socket still connecting asks for the same snapshot itself once it opens.
+      sendRuntimeEventInput(held.socket, { type: 'attention_snapshot_requested' });
+      const alive = yield* Deferred.await(answered).pipe(
+        Effect.as(true),
+        Effect.timeoutOrElse({
+          duration: LIVENESS_ANSWER_TIMEOUT,
+          orElse: () => Effect.succeed(false),
+        }),
+      );
+      if (alive) return;
+      held.socket.close();
+      held.abandon();
+    }
+    channel.publish({ openedBefore: absence.returnedAt });
   });
 
 /**
@@ -283,14 +380,19 @@ const onOpen = (socket: RuntimeEventsSocket) =>
     sendRuntimeEventInput(socket, { type: 'workflow_run_snapshot_requested' });
   });
 
-const applyMessage = (data: unknown) =>
+const applyMessage = (data: unknown, link: RuntimeEventsLink) =>
   Effect.try({
     try: () => Schema.decodeUnknownSync(runtimeEventSchema)(JSON.parse(String(data))),
     catch: (error) => error,
   }).pipe(
     Effect.matchEffect({
       onFailure: (error) => Effect.logError('[workspace] runtime event decode failed', error),
-      onSuccess: handleRuntimeEvent,
+      onSuccess: (event) => {
+        const answered = link.current?.answered;
+        if (event.type === 'attention_snapshot' && answered)
+          Deferred.doneUnsafe(answered, Exit.void);
+        return handleRuntimeEvent(event);
+      },
     }),
   );
 

@@ -4,7 +4,15 @@ import type {
   TerminalSessionStatusReason,
 } from '@isagi/shared/contracts';
 
-import type { MissingProject, Worktree } from '../lib/workspace/types.js';
+import type { AttentionState, MissingProject, Worktree } from '../lib/workspace/types.js';
+
+/** What each attention state is called, wherever one is spelled out. */
+export const attentionCopy: Record<AttentionState, string> = {
+  working: 'Working',
+  waiting: 'Waiting on you',
+  idle: 'Idle',
+  error: 'Error',
+};
 
 export const workspaceBootCopy = {
   restoring: {
@@ -154,6 +162,16 @@ export const ptyCopy = {
       /** Reconnecting a terminal whose process is gone relaunches a shell in place. */
       newShell: 'Start a new shell',
     },
+  },
+  /**
+   * Only the connection dropped, and the pane is going back to the same process by itself. Calm:
+   * it is usually gone within a second. The action is for taking the session back at once.
+   */
+  reconnecting: {
+    status: 'Reconnecting',
+    title: 'Connection lost. Reconnecting…',
+    body: 'The last output stays here in the meantime.',
+    action: 'Reconnect now',
   },
   sessionStatus: (
     status: SessionStatus | null,

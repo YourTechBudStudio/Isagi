@@ -47,6 +47,7 @@ export function PlanReader({
   readonly mode: PlanReaderMode | null;
   readonly onClose: () => void;
 }) {
+  const registry = useRegistry();
   // The last plan stays drawn while the reader slides away.
   const [kept, setKept] = useState({ plan: livePlan, mode: liveMode });
   useEffect(() => {
@@ -65,10 +66,10 @@ export function PlanReader({
     if (!element) return;
     const pane = element.closest<HTMLElement>('.gui-pane');
     if (!open && pane !== null && element.contains(document.activeElement)) {
-      focusPaneKeyboardHome(pane);
+      focusPaneKeyboardHome(pane, registry);
     }
     element.inert = !open;
-  }, [open]);
+  }, [open, registry]);
   const [current, setCurrent] = useState<string>(view.sections[0]?.id ?? '');
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -110,7 +111,6 @@ export function PlanReader({
     return () => element.removeEventListener('scroll', onScroll);
   }, [open, view.sections]);
 
-  const registry = useRegistry();
   const review = mode?.kind === 'review' ? mode : null;
   useEffect(() => {
     if (!open || !focused) return;

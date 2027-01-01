@@ -128,18 +128,22 @@ function usePaneClickFocus(
   shellRef: React.RefObject<HTMLElement | null>,
   options: { readonly skip: boolean },
 ): () => void {
+  const registry = useRegistry();
   const pointerDownRef = useRef(false);
   const skipRef = useRef(options.skip);
   useLayoutEffect(() => {
     skipRef.current = options.skip;
   }, [options.skip]);
 
-  const focusKeyboardHome = useCallback((shell: HTMLElement) => {
-    if (skipRef.current || holdsSelection(shell)) return;
-    const active = document.activeElement;
-    if (active !== null && active !== shell && shell.contains(active)) return;
-    focusPaneKeyboardHome(shell);
-  }, []);
+  const focusKeyboardHome = useCallback(
+    (shell: HTMLElement) => {
+      if (skipRef.current || holdsSelection(shell)) return;
+      const active = document.activeElement;
+      if (active !== null && active !== shell && shell.contains(active)) return;
+      focusPaneKeyboardHome(shell, registry);
+    },
+    [registry],
+  );
 
   const focusShell = useCallback(() => {
     const shell = shellRef.current;
@@ -767,7 +771,7 @@ export function GuiController({
                       focused={focused && !activity.reader.open}
                       answer={answer}
                       onOpenPlan={activity.openPlan}
-                      onRequestChanges={activity.focusComposer}
+                      onRequestChanges={activity.focusComposerForInput}
                     />
                   }
                   liveStatus={

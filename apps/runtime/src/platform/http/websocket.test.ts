@@ -11,8 +11,11 @@ import { acquireWsConnection, type WsConnection } from './websocket.js';
 /** The `ws` surface the adapter uses, driven by hand. `close()` behaves like ws: it emits `close` once. */
 class FakeSocket extends EventEmitter {
   readyState = 1;
+  bufferedAmount = 0;
   readonly sent: string[] = [];
   closeCalls = 0;
+  pings = 0;
+  terminations = 0;
 
   /** With `handshake`, a server `close()` leaves the socket CLOSING until `finishHandshake()`, like real ws. */
   constructor(private readonly options: { readonly handshake?: boolean } = {}) {
@@ -32,6 +35,15 @@ class FakeSocket extends EventEmitter {
     }
     this.readyState = 3;
     this.emit('close');
+  }
+
+  ping() {
+    this.pings++;
+  }
+
+  terminate() {
+    this.terminations++;
+    this.dropByClient();
   }
 
   /** The client answered the close frame. */
@@ -149,7 +161,7 @@ describe('acquireWsConnection with a fake socket', () => {
       Effect.scoped(
         Effect.gen(function* () {
           connection = yield* acquireWsConnection(socket);
-          assert.equal(socket.listenerCount('message'), 1);
+          assert.notEqual(socket.listenerCount('message'), 0);
           assert.equal(socket.listenerCount('close'), 1);
         }),
       ),

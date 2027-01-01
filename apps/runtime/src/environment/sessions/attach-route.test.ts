@@ -12,7 +12,7 @@ import {
 
 import { makeFiberProbe } from '../../../test/test-support.js';
 import { HarnessAdapterError } from '../../harnesses/index.js';
-import { installAllowedOrigins } from '../../platform/http/index.js';
+import { installAllowedOrigins, LivenessTimingsRef } from '../../platform/http/index.js';
 import { registerInjectedWebsocket } from '../../platform/http/testing.js';
 import { EntityLock } from '../../platform/locks/index.js';
 import { PtyService } from '../../pty-processes/index.js';
@@ -598,6 +598,70 @@ test('PTY websocket API supersede detaches the displaced viewer before the repla
       type: 'output',
       data: 'replacement-live',
     });
+  } finally {
+    await fastify.close();
+    await runtime.dispose();
+  }
+});
+
+test('a client that vanished is released, so its process can be rejoined; one that answers keeps it', async () => {
+  const key = { kind: 'agent_session' as const, sessionId: 10 };
+  let detached = 0;
+  const fastify = Fastify({ logger: false });
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(
+      Layer.succeed(AgentSessionService, fakeAgentSessionService()),
+      Layer.succeed(TerminalSessionService, fakeTerminalSessionService()),
+      Layer.succeed(
+        PtyService,
+        fakePtyService({
+          onAttachStarted: () => {},
+          attachPromise: async () => fakeAttachment(() => (detached += 1)),
+        }),
+      ),
+      sessionLifecycleLayer,
+      Layer.succeed(LivenessTimingsRef, {
+        interval: 50,
+        missedChecks: 3,
+        missedChecksWhileSending: 3,
+      }),
+    ),
+  );
+  const lifecycle = <A, E>(
+    use: (service: SessionLifecycle['Service']) => Effect.Effect<A, E>,
+  ): Promise<A> => runtime.runPromise(SessionLifecycle.use(use));
+  /** What an automatic rejoin of the attached process is told. */
+  const rejoin = async () => {
+    const attached = await lifecycle((service) =>
+      service.displaceObsoleteAttachment(key, incarnation).pipe(Effect.result),
+    );
+    return attached._tag === 'Success' ? 'allowed' : attached.failure.code;
+  };
+  let incarnation = '' as Parameters<SessionLifecycle['Service']['displaceObsoleteAttachment']>[1];
+
+  try {
+    await registerInjectedWebsocket(fastify);
+    registerPtyApi(fastify, runtime as never);
+    await fastify.ready();
+    const token = await issueAgentAttachToken(runtime, 10);
+    const client = await fastify.injectWS(
+      `/api/v1/agent-sessions/10/attach?attachToken=${token.token}`,
+    );
+    // An injected client, unlike a browser, answers pings only when told to.
+    const answer = () => client.pong();
+    client.on('ping', answer);
+    const messages = collectJsonMessages(client);
+    await messages.waitForType('session', 'session preamble');
+    incarnation = (messages.items[0] as { processIncarnation: typeof incarnation })
+      .processIncarnation;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(detached, 0, 'a client that answers pings is kept');
+    assert.equal(await rejoin(), 'session_already_attached');
+
+    // The phone sleeps: nothing is answered, and no close is ever sent.
+    client.off('ping', answer);
+    await waitUntil(() => detached === 1, 'release of the vanished client');
+    assert.equal(await rejoin(), 'allowed');
   } finally {
     await fastify.close();
     await runtime.dispose();

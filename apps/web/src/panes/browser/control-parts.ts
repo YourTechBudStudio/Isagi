@@ -1,6 +1,6 @@
 /** The compact text buttons that hand control over: in the toolbar, on the page, and on a request. */
 export const controlButtonClass =
-  'h-6 flex-none rounded-sm border px-2.5 text-[11.5px] font-medium whitespace-nowrap transition duration-micro ease-expo disabled:opacity-45';
+  'h-6 phone:h-11 flex-none rounded-sm border px-2.5 text-[11.5px] font-medium whitespace-nowrap transition duration-micro ease-expo disabled:opacity-45';
 export const controlPrimaryClass = 'border-blue/32 bg-blue/15 text-fg enabled:hover:bg-blue/25';
 
 export const OFFER_WIDTH = 192;

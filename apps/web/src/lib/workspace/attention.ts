@@ -140,6 +140,36 @@ function applyAttentionToSurface(
   };
 }
 
+/**
+ * Whether anything outside `currentSurfaceId` is waiting on the user.
+ *
+ * Read from the sources and attached runs rather than from the worktrees' combined attention, where
+ * an agent at work hides one that waits beside it. A terminal never waits, so a terminal-only
+ * surface counts only through its workflow, as it does upward in the rail.
+ */
+export function isWaitingElsewhere(
+  projects: readonly Project[],
+  sourcesByKey: Readonly<Record<string, AttentionSource>>,
+  attachedRuns: AttachedRuns,
+  currentSurfaceId: number | null,
+): boolean {
+  const waiting = new Set([
+    ...Object.values(sourcesByKey)
+      .filter((source) => source.attention === 'waiting')
+      .map((source) => source.surfaceId),
+    ...attachedRuns
+      .filter((run) => workflowRunAttention(run) === 'waiting')
+      .map((run) => run.surfaceId),
+  ]);
+  return projects.some((project) =>
+    project.worktrees.some((worktree) =>
+      worktree.surfaces.some(
+        (surface) => surface.id !== currentSurfaceId && waiting.has(surface.id),
+      ),
+    ),
+  );
+}
+
 export function aggregateAttention(attentions: readonly AttentionState[]): AttentionState {
   if (attentions.includes('error')) return 'error';
   if (attentions.includes('working')) return 'working';

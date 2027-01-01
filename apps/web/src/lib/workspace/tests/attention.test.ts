@@ -8,6 +8,7 @@ import {
   aggregateAttention,
   applyAttentionToProjects,
   attentionSourcesAtom,
+  isWaitingElsewhere,
   replaceAttentionSources,
 } from '../attention.js';
 import type { Project } from '../types.js';
@@ -243,6 +244,52 @@ test('a finished workflow on a terminal-only surface leaves the worktree idle', 
 
   assert.equal(project?.worktrees[0]?.attention, 'idle');
   assert.equal(project?.worktrees[0]?.surfaces[1]?.attention, 'error');
+});
+
+const agentSource = (
+  id: number,
+  place: { worktreeId: number; surfaceId: number; paneId: number },
+  attention: 'waiting' | 'working',
+) => ({
+  [`agent_session:${id}`]: { ...place, source: { kind: 'agent_session' as const, id }, attention },
+});
+
+test('an agent waiting elsewhere is noticed although one beside it is working', () => {
+  const waiting = { worktreeId: 10, surfaceId: 101, paneId: 1001 };
+  const sources = {
+    ...agentSource(1, waiting, 'waiting'),
+    ...agentSource(2, { ...waiting, paneId: 1003 }, 'working'),
+  };
+  // Another surface of this worktree, then a surface of some other worktree.
+  assert.equal(isWaitingElsewhere([projectFixture()], sources, [], 102), true);
+  assert.equal(isWaitingElsewhere([projectFixture()], sources, [], 999), true);
+  // The surface on screen shows its own.
+  assert.equal(isWaitingElsewhere([projectFixture()], sources, [], 101), false);
+  assert.equal(
+    isWaitingElsewhere([projectFixture()], agentSource(1, waiting, 'working'), [], 102),
+    false,
+  );
+});
+
+test('a terminal never counts as waiting elsewhere, but a workflow on its surface does', () => {
+  const terminal = {
+    'terminal_session:2': {
+      worktreeId: 10,
+      surfaceId: 102,
+      paneId: 1002,
+      source: { kind: 'terminal_session' as const, id: 2 },
+      attention: 'error' as const,
+    },
+  };
+  assert.equal(isWaitingElsewhere([projectFixture()], terminal, [], 101), false);
+  const run = workflowSummaryFixture({
+    runId: 78,
+    status: 'waiting',
+    current: parkedOn('user_input'),
+    surfaceId: 102,
+  });
+  assert.equal(isWaitingElsewhere([projectFixture()], {}, [run], 101), true);
+  assert.equal(isWaitingElsewhere([projectFixture()], {}, [run], 102), false);
 });
 
 test('workflow derivations map status to attention signals', () => {

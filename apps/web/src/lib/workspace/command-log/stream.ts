@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 import type { AtomRegistry } from 'effect/reactivity';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   commandLogStreamOutputMessageSchema,
@@ -10,6 +10,7 @@ import {
 } from '@isagi/shared/contracts';
 
 import { workbenchCopy } from '../../../copy/index.js';
+import { connectionLostAtom } from '../../state/connection.js';
 import { keys } from '../../state/keys.js';
 import { useRegistry } from '../../state/registry.js';
 import { invalidateKeys, provideApp } from '../../state/runtime.js';
@@ -45,7 +46,9 @@ export function useCommandLogStream({
   readonly setRendererWarning: (message: string | null) => void;
 } {
   const registry = useRegistry();
-  const streamKey = `${worktreeId}:${commandName}:${latestRunId}`;
+  // A lost connection reopens the log as a new stream, which replays it into a fresh terminal.
+  const [reopened, setReopened] = useState(0);
+  const streamKey = `${worktreeId}:${commandName}:${latestRunId}:${reopened}`;
   const [status, setStatus] = useState<CommandStatus | null>(null);
   const [latestRun, setLatestRun] = useState<CommandLogMetadataLatestRun | null>(null);
   const [live, setLive] = useState(false);
@@ -59,6 +62,16 @@ export function useCommandLogStream({
     setExit(null);
     setRendererWarning(null);
   }, [streamKey]);
+
+  const ended = useRef(false);
+  ended.current = exit !== null;
+  useEffect(() => {
+    const openedAt = Date.now();
+    return registry.get(connectionLostAtom).subscribe(({ openedBefore }) => {
+      // A finished run's log is complete; there is nothing to recover.
+      if (openedAt < openedBefore && !ended.current) setReopened((count) => count + 1);
+    });
+  }, [registry, streamKey]);
 
   // The stream runs this effect itself, so it gets the app's services bound in.
   const resolveUrl = useCallback(

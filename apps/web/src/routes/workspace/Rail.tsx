@@ -1,6 +1,6 @@
 import { Plus } from 'lucide-react';
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '../../components/Button.js';
 import { Overline } from '../../components/Overline.js';
@@ -14,7 +14,8 @@ import { scopeKey, type RailOrderScope } from '../../lib/workspace/rail-order.js
 import type { MissingProject, PresentProject } from '../../lib/workspace/types.js';
 import { DisconnectedProjectRow } from './DisconnectedProjectRow.js';
 import { ProjectGroup, ProjectHeaderBody } from './ProjectGroup.js';
-import { useRailDragLayer } from './rail-drag-context.js';
+import { RailDragContext, useRailDragLayer } from './rail-drag-context.js';
+import { RailTouchContext, staticRailDrag, useRailTouch } from './rail-touch.js';
 import { RailDragProvider } from './RailDrag.js';
 import { RailOrderNotice } from './RailOrderNotice.js';
 import { RailUpdateFooter } from './RailUpdateFooter.js';
@@ -60,7 +61,36 @@ export function Rail() {
   );
 }
 
-function RailBody() {
+/**
+ * The same rail for a touch drawer: nothing drags, rows show their actions button, and picking a
+ * surface leaves the drawer while picking a worktree stays, since a surface is usually next.
+ */
+export function TouchRail({
+  onLeave,
+  headerAction,
+  footer,
+}: {
+  readonly onLeave: () => void;
+  readonly headerAction: ReactNode;
+  readonly footer: ReactNode;
+}) {
+  const touch = useMemo(() => ({ onLeave }), [onLeave]);
+  return (
+    <RailTouchContext.Provider value={touch}>
+      <RailDragContext.Provider value={staticRailDrag}>
+        <RailBody headerAction={headerAction} footer={footer} />
+      </RailDragContext.Provider>
+    </RailTouchContext.Provider>
+  );
+}
+
+function RailBody({
+  headerAction,
+  footer,
+}: {
+  readonly headerAction?: ReactNode;
+  readonly footer?: ReactNode;
+}) {
   const {
     projects,
     activeWorktreeId,
@@ -73,6 +103,7 @@ function RailBody() {
   const editorAvailable = useEditorAvailable();
   const registry = useRegistry();
   const rail = useRailDragLayer();
+  const touch = useRailTouch();
   // One switch for every project wrapper, including the disconnected ones. Two
   // rail movements suppress Motion's project-level projection:
   //
@@ -101,21 +132,37 @@ function RailBody() {
   );
 
   return (
-    <aside className="relative isolate flex min-h-0 flex-col border-r border-line/20">
+    <aside
+      data-rail-touch={touch ? '' : undefined}
+      className={`relative isolate flex min-h-0 flex-col ${touch ? 'flex-1' : 'border-r border-line/20'}`}
+    >
       {/* Keep the translucent backdrop blur on its own static layer so worktree
           expand/collapse transitions inside the scroll list never force the
           compositor to re-blur the rail on every frame. */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-b from-elevated/55 to-canvas/30 backdrop-blur-md"
+        className={`pointer-events-none absolute inset-0 -z-10 bg-linear-to-b from-elevated/55 to-canvas/30 ${touch ? '' : 'backdrop-blur-md'}`}
       />
-      <div className="px-4 pt-(--isagi-rail-top-inset,1rem) pb-2.5 [-webkit-app-region:drag]">
+      <div
+        className={
+          touch
+            ? 'flex h-13 flex-none items-center justify-between pr-1 pl-4'
+            : 'px-4 pt-(--isagi-rail-top-inset,1rem) pb-2.5 [-webkit-app-region:drag]'
+        }
+      >
         <span className="font-display text-base font-bold tracking-[-0.04em]">
           isa<span className="text-blue">gi</span>
         </span>
+        {headerAction}
       </div>
 
-      <AddProjectButton onOpen={() => openPalette(registry, 'add-project')} />
+      <AddProjectButton
+        shortcutHint={touch === null}
+        onOpen={() => {
+          openPalette(registry, 'add-project');
+          touch?.onLeave();
+        }}
+      />
 
       <div
         ref={rail.scrollRef}
@@ -156,7 +203,10 @@ function RailBody() {
                         activeWorktreeId={activeWorktreeId}
                         onSelectWorktree={selectWorktree}
                         activeSurfaceByWorktreeId={activeSurfaceByWorktreeId}
-                        onSelectSurface={selectSurface}
+                        onSelectSurface={(worktreeId, surfaceId) => {
+                          selectSurface(worktreeId, surfaceId);
+                          touch?.onLeave();
+                        }}
                       />
                     </div>
                   </motion.div>
@@ -191,7 +241,10 @@ function RailBody() {
               <DisconnectedProjectRow
                 project={project}
                 active={project.id === selectedProjectId}
-                onSelect={() => selectMissingProject(project.id)}
+                onSelect={() => {
+                  selectMissingProject(project.id);
+                  touch?.onLeave();
+                }}
               />
             </motion.div>
           ))}
@@ -199,6 +252,7 @@ function RailBody() {
       </div>
 
       <UpdateFooter />
+      {footer}
     </aside>
   );
 }
@@ -247,16 +301,22 @@ export function UpdateFooter() {
   return <RailUpdateFooter {...update} />;
 }
 
-function AddProjectButton({ onOpen }: { onOpen: () => void }) {
+function AddProjectButton({
+  onOpen,
+  shortcutHint,
+}: {
+  readonly onOpen: () => void;
+  readonly shortcutHint: boolean;
+}) {
   return (
     <div className="px-3 pt-1 pb-1.5">
       <Button
         size="sm"
         fullWidth
         icon={Plus}
-        shortcut={`${modKey}N`}
+        shortcut={shortcutHint ? `${modKey}N` : undefined}
         onClick={onOpen}
-        className="hover:-translate-y-px"
+        className="hover:-translate-y-px in-data-rail-touch:min-h-11 in-data-rail-touch:justify-center"
       >
         Add project
       </Button>

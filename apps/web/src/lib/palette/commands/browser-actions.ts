@@ -127,6 +127,7 @@ export const focusedBrowserCommands: readonly PaletteCommand[] = [
     id: 'browser-focus-address',
     label: browserCopy.commands.focusAddress,
     icon: TextCursorInput,
+    available: (pane) => pane.canFocusAddress,
     // The palette hands focus back to the pane as it closes, and the pane spends this on its address bar.
     run: (pane, ctx) => ctx.registry.set(pendingAddressFocusPaneIdAtom, pane.paneId),
   }),

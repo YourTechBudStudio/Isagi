@@ -8,6 +8,7 @@ export const browserCopy = {
   paneTitleFallback: 'Browser',
   blank: {
     body: 'Enter a URL or file path above to open it in this worktree.',
+    bodyBelow: 'Enter a URL or file path below to open it in this worktree.',
     aside: '// files come from the machine running Isagi',
   },
   addressBar: {
@@ -27,6 +28,7 @@ export const browserCopy = {
     deviceSize: 'Device size',
     devTools: 'DevTools',
     more: 'More',
+    openKeyboard: 'Open keyboard',
   },
   /** The palette's Browser group. */
   commands: {

@@ -1664,6 +1664,12 @@
   }
 }
 
+@container chat-body (max-height: 619.98px) {
+  :where(:root[data-shell='phone']) .gui-pane .chat-body[data-empty='true'] .ctrl-pop.mode-pop {
+    max-height: calc(100cqh - 64px - max(0px, var(--chat-empty-lift) - var(--chat-deck-h, 112px)));
+  }
+}
+
 .gui-pane .ctx-pop-body {
   display: flex;
   flex-direction: column;
@@ -2016,6 +2022,22 @@
 }
 .gui-pane .ctrl-pop.mode-pop {
   min-width: 280px;
+}
+
+/* A phone's composer is barely wider than one menu, so its menus open from the whole row rather than from their own
+   pill, and scroll when the keyboard leaves less height than they need. */
+@container chat-body (max-width: 559.98px) {
+  :root[data-shell='phone'] .gui-pane .footer-row {
+    position: relative;
+  }
+  :root[data-shell='phone'] .gui-pane .ctrl-wrap {
+    position: static;
+  }
+}
+/* `:where` leaves an empty chat's tighter limit, for menus that open downward, in charge. */
+:where(:root[data-shell='phone']) .gui-pane .ctrl-pop.mode-pop {
+  max-height: calc(100cqh - 64px);
+  overflow-y: auto;
 }
 
 /* ── Model pill: bars rise in sequence on open and on a pick; a new model name rolls up into place ── */

@@ -1,3 +1,4 @@
+import { attentionCopy } from '../copy/index.js';
 import type { AttentionState } from '../lib/workspace/types.js';
 import { Tooltip } from './Tooltip.js';
 
@@ -21,13 +22,6 @@ const STATE_STYLES: Record<AttentionState, string> = {
   error: 'bg-error',
 };
 
-const STATE_LABELS: Record<AttentionState, string> = {
-  working: 'Working',
-  waiting: 'Waiting on you',
-  idle: 'Idle',
-  error: 'Error',
-};
-
 export function AttentionDot({
   state,
   variant = 'inline',
@@ -45,10 +39,10 @@ export function AttentionDot({
     return null;
   }
   return (
-    <Tooltip label={STATE_LABELS[state]}>
+    <Tooltip label={attentionCopy[state]}>
       <span
         role="img"
-        aria-label={STATE_LABELS[state]}
+        aria-label={attentionCopy[state]}
         data-attention-badge={variant === 'badge' ? state : undefined}
         className={
           variant === 'badge'

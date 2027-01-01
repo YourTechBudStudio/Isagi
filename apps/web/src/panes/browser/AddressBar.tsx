@@ -25,6 +25,7 @@ export function AddressBar({
   onLeave,
   readOnly = false,
   trailing,
+  floating = false,
 }: {
   readonly url: string | null;
   readonly inputRef: RefObject<HTMLInputElement | null>;
@@ -35,6 +36,8 @@ export function AddressBar({
   /** The address can be read, selected and copied, but not changed. */
   readonly readOnly?: boolean;
   readonly trailing?: ReactNode;
+  /** Sits on a panel at the bottom of a phone: the panel is its frame, and suggestions open upwards. */
+  readonly floating?: boolean;
 }) {
   const [draft, setDraftState] = useState<string | null>(null);
   /** The draft as of now, for answers that arrive after the user typed on or left. */
@@ -116,24 +119,30 @@ export function AddressBar({
 
   const parts = !editing && !reading && url !== null ? addressParts(url) : null;
   const open = suggestions.length > 0;
+  // Safari zooms in on a field with smaller text.
+  const textSize = floating ? 'text-[16px]' : 'text-[11.5px]';
   return (
     // The pane's own menu stays off the address, which keeps the browser's (paste, spelling) where there is one.
     <div className="relative min-w-0 flex-1" onContextMenu={(event) => event.stopPropagation()}>
       <div
-        className={`flex h-6.5 items-center rounded-sm border pr-1 pl-2.5 transition-colors duration-micro ease-expo ${
-          editing
-            ? 'border-blue/40 bg-scrim/60'
-            : readOnly
-              ? 'border-line/12'
-              : 'border-line/20 bg-scrim/35 hover:border-line/40'
-        }`}
+        className={
+          floating
+            ? 'flex h-11 items-center'
+            : `flex h-6.5 items-center rounded-sm border pr-1 pl-2.5 transition-colors duration-micro ease-expo ${
+                editing
+                  ? 'border-blue/40 bg-scrim/60'
+                  : readOnly
+                    ? 'border-line/12'
+                    : 'border-line/20 bg-scrim/35 hover:border-line/40'
+              }`
+        }
       >
         <div className="relative h-full min-w-0 flex-1">
           {parts ? (
             <div
               aria-hidden
               data-browser-address
-              className="pointer-events-none absolute inset-0 flex items-center overflow-hidden text-[11.5px] whitespace-nowrap"
+              className={`pointer-events-none absolute inset-0 flex items-center overflow-hidden whitespace-nowrap ${textSize}`}
             >
               <span className="truncate font-mono text-fg-subtle">
                 {parts.before}
@@ -157,6 +166,8 @@ export function AddressBar({
             autoCorrect="off"
             spellCheck={false}
             readOnly={readOnly}
+            inputMode={floating ? 'url' : undefined}
+            enterKeyHint={floating ? 'go' : undefined}
             placeholder={browserCopy.addressBar.placeholder}
             value={draft ?? (url === null ? '' : editableAddress(url))}
             onFocus={(event) => {
@@ -199,7 +210,7 @@ export function AddressBar({
                 setActive((active <= 0 ? suggestions.length : active) - 1);
               }
             }}
-            className={`size-full bg-transparent font-mono text-[11.5px] text-fg outline-none placeholder:text-fg-subtle ${
+            className={`size-full bg-transparent font-mono ${textSize} text-fg outline-none placeholder:text-fg-subtle ${
               parts ? 'opacity-0' : ''
             }`}
           />
@@ -211,7 +222,11 @@ export function AddressBar({
           id={listId}
           role="listbox"
           aria-label={browserCopy.addressBar.suggestions}
-          className="absolute top-full right-0 left-0 z-30 mt-1.5 max-h-72 min-w-60 overflow-y-auto rounded-md border border-line/30 bg-elevated/95 p-1 shadow-soft backdrop-blur-xl"
+          className={`absolute z-30 min-w-60 overflow-y-auto rounded-md border border-line/30 bg-elevated/95 p-1 shadow-soft backdrop-blur-xl ${
+            floating
+              ? 'right-0 bottom-full left-0 mb-3 max-h-[min(15rem,30dvh)]'
+              : 'top-full right-0 left-0 mt-1.5 max-h-72'
+          }`}
         >
           {suggestions.map((suggestion, row) => {
             const Icon = suggestion.kind === 'directory' ? Folder : File;
@@ -226,7 +241,7 @@ export function AddressBar({
                 // Keeps the input focused, so its blur does not close the list first.
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(suggestion)}
-                className={`flex w-full items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-left font-mono text-[11.5px] ${
+                className={`flex w-full items-center gap-2.5 rounded-sm px-2.5 py-1.5 phone:min-h-11 text-left font-mono text-[11.5px] ${
                   row === active ? 'bg-tint/8 text-fg' : 'text-fg-muted hover:bg-tint/6'
                 }`}
               >

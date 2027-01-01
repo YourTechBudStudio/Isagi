@@ -1,8 +1,6 @@
-import { Plus } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { ReactNode } from 'react';
 
-import { ContextMenu } from '../../components/ContextMenu.js';
 import { surfaceTransition } from '../../lib/motion.js';
 import {
   useCommandDispatcher,
@@ -12,10 +10,12 @@ import { openPalette } from '../../lib/palette/store.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { scopeKey, type RailOrderScope } from '../../lib/workspace/rail-order.js';
 import type { PresentProject } from '../../lib/workspace/types.js';
-import { projectMenuItems } from './project-menu.js';
+import { projectActionGroups } from './project-menu.js';
 import { ProjectGlyph } from './ProjectGlyph.js';
 import { useRailDragLayer } from './rail-drag-context.js';
+import { useRailTouch } from './rail-touch.js';
 import { RailOrderNotice } from './RailOrderNotice.js';
+import { RailRowMenu } from './RailRowMenu.js';
 import { WorktreeBlock, WorktreeRowBody } from './WorktreeBlock.js';
 
 /**
@@ -53,13 +53,23 @@ export function ProjectGroup({
   const dispatchCommand = useCommandDispatcher();
   const onDispatchError = useDispatchedCommandErrorHandler();
   const rail = useRailDragLayer();
+  const touch = useRailTouch();
   const scope: RailOrderScope = { kind: 'worktrees', projectId: project.id };
+  const actions = projectActionGroups({
+    projectId: project.id,
+    projectKind: project.kind,
+    onOpenWorktree: () => openPalette(registry, 'open-worktree', { projectId: String(project.id) }),
+    dispatchCommand,
+    onDispatchError,
+  });
+  const openWorktreeAction = actions.leading[0];
+  const OpenWorktreeIcon = openWorktreeAction?.icon;
 
   return (
     <div className="group/group">
       {/* Right-click only, like worktree rows: no visible menu button. A
           right-click never starts a rail drag, which needs the left button. */}
-      <ContextMenu items={projectMenuItems(project.id, dispatchCommand, onDispatchError)}>
+      <RailRowMenu name={project.name} items={actions.menu} touchItems={actions.all}>
         <div>
           <ProjectHeaderBody
             project={project}
@@ -68,25 +78,23 @@ export function ProjectGroup({
               // the runtime refuses to make another, so offering the `+` here would
               // be an invitation to a refusal. The web filters for honesty, not for
               // enforcement — a forced call is still refused by the runtime.
-              project.kind !== 'git' ? undefined : (
+              touch === null && openWorktreeAction && OpenWorktreeIcon ? (
                 // Nested controls keep their own press semantics: the drag engine
                 // refuses to start a gesture from anything inside `data-no-drag`.
                 <button
                   type="button"
                   data-no-drag
-                  title="Open worktree"
-                  onClick={() =>
-                    openPalette(registry, 'open-worktree', { projectId: String(project.id) })
-                  }
+                  title={openWorktreeAction.label}
+                  onClick={openWorktreeAction.onSelect}
                   className="ml-auto grid size-5 place-items-center rounded-md text-fg-subtle opacity-0 transition group-hover/group:opacity-100 hover:bg-blue/15 hover:text-blue"
                 >
-                  <Plus size={14} />
+                  <OpenWorktreeIcon size={14} />
                 </button>
-              )
+              ) : undefined
             }
           />
         </div>
-      </ContextMenu>
+      </RailRowMenu>
 
       {/* A removed worktree collapses in place; the rows below reflow up
           naturally, and the rows above stay put. */}
@@ -159,9 +167,12 @@ export function ProjectHeaderBody({
   action?: ReactNode;
 }) {
   return (
-    <div data-project-header className="flex items-center gap-2 px-2 pt-1 pb-1.5">
+    <div
+      data-project-header
+      className="flex items-center gap-2 px-2 pt-1 pb-1.5 in-data-rail-touch:min-h-11 in-data-rail-touch:py-0"
+    >
       <ProjectGlyph glyph={project.glyph} accent={project.accent} />
-      <span className="font-display text-[12px] font-semibold tracking-[-0.015em] text-fg/90">
+      <span className="font-display text-[12px] font-semibold tracking-[-0.015em] in-data-rail-touch:text-[13.5px] text-fg/90">
         {project.name}
       </span>
       {action}

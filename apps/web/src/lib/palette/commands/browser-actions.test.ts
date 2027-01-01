@@ -321,6 +321,7 @@ test('the Browser group lists what the focused browser pane can do right now, an
     canGoBack: false,
     canGoForward: false,
     canToggleDevTools: false,
+    canFocusAddress: true,
     devToolsOpen: false,
     isEmulated: false,
     control: 'unclaimed',
@@ -348,6 +349,7 @@ test('the Browser group lists what the focused browser pane can do right now, an
     canGoBack: true,
     canGoForward: true,
     canToggleDevTools: true,
+    canFocusAddress: true,
     isEmulated: true,
   });
   const driven = { ...blank, hasPage: true, canToggleDevTools: true, isEmulated: true };

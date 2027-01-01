@@ -16,6 +16,8 @@ import { chatOutboxAtom, enqueue } from '../../lib/chat/outbox.js';
 import { keptStorageAtom } from '../../lib/chat/persisted.js';
 import type { ChatSnapshot } from '../../lib/chat/snapshots.js';
 import { memoryStorage, prompt, snapshot } from '../../lib/chat/test-support.js';
+import { connectionLostAtom } from '../../lib/state/connection.js';
+import { revalidationSignalAtom } from '../../lib/state/policy.js';
 import { flush, makeTestRegistry } from '../../lib/state/testing.js';
 import { makeGuiSessionDriver, makeGuiSessionHost } from './session-driver.js';
 
@@ -240,6 +242,96 @@ describe('GUI session driver over a fake event stream', () => {
     // The runtime records it under that id, which settles it.
     await h.feed({ _tag: 'Entry', entry: prompt('hello', 'gui-1') });
     assert.deepEqual(h.outbox(), []);
+  });
+
+  const inFlight = (h: ReturnType<typeof harness>) => {
+    h.registry.set(
+      chatOutboxAtom(sessionId),
+      enqueue([], {
+        id: 'gui-1',
+        text: 'hello',
+        modifiers: [],
+        attachments: [],
+        delivery: 'send',
+        skipActivePrompt: false,
+        createdAt: 1_000,
+      } as never),
+    );
+    updateDraft(h.registry, sessionId, (draft) => ({ ...draft, text: 'half a thought' }));
+  };
+  const lose = async (h: ReturnType<typeof harness>) => {
+    h.tick(60_000);
+    h.registry.get(connectionLostAtom).publish({ openedBefore: 61_000 });
+    await flush();
+  };
+
+  test('a lost connection: a message the runtime accepted but never confirmed is not sent again', async (t) => {
+    // The request reached the runtime, and its answer died with the connection.
+    const h = harness({ send: () => Effect.never });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot());
+    inFlight(h);
+    await flush();
+    assert.equal(h.sends.length, 1);
+
+    await lose(h);
+    assert.equal(h.streams.length, 2, 'the events are read again without waiting out the backoff');
+    assert.equal(h.outbox()[0]?.status, 'unsent', 'the message is held, not lost');
+    assert.equal(h.sends.length, 1, 'and nothing goes out before the runtime has reported');
+
+    await h.feed(snapshot({ history: [prompt('hello', 'gui-1')] }));
+    assert.equal(h.phase(), 'live');
+    assert.deepEqual(h.outbox(), [], 'the snapshot already holds it');
+    assert.equal(h.sends.length, 1);
+    assert.equal(h.registry.get(chatDraftAtom(sessionId)).text, 'half a thought');
+  });
+
+  test('a lost connection: a message that never arrived is sent once more, under the same id', async (t) => {
+    const h = harness({ send: () => Effect.never });
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot());
+    inFlight(h);
+    await flush();
+    await lose(h);
+    await h.feed(snapshot());
+    assert.deepEqual(
+      h.sends.map((send) => send.id),
+      ['gui-1', 'gui-1'],
+    );
+  });
+
+  test('a stream opened after the page returned is left alone', async (t) => {
+    const h = harness();
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot());
+    h.registry.get(connectionLostAtom).publish({ openedBefore: 1_000 });
+    await flush();
+    assert.equal(h.phase(), 'live');
+    assert.equal(h.streams.length, 1);
+  });
+
+  test('the page returning skips a waiting retry, and never restarts one under way', async (t) => {
+    const h = harness();
+    t.after(() => h.driver.dispose());
+    h.driver.start(live);
+    await flush();
+    await h.feed(snapshot());
+    await h.endWith(
+      new RuntimeTransportError({ endpointId: 'gui.events', cause: 'gone' } as never),
+    );
+    assert.equal(h.streams.length, 1, 'the retry is waiting');
+    h.registry.update(revalidationSignalAtom, (n) => n + 1);
+    await flush();
+    assert.equal(h.streams.length, 2);
+    h.registry.update(revalidationSignalAtom, (n) => n + 1);
+    await flush();
+    assert.equal(h.streams.length, 2);
   });
 
   test('a send that fails in transport goes again a bounded number of times, then shows as not sent', async (t) => {

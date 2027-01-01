@@ -19,6 +19,7 @@ import { createPortal } from 'react-dom';
 import type {
   BrowserControlState,
   BrowserNavigationError,
+  BrowserPageFocus,
   BrowserRuntimeStatus,
   BrowserStreamClientMessage,
   BrowserStreamMouseButton,
@@ -43,9 +44,15 @@ import {
   type BrowserStreamSelectMenuMessage,
   type BrowserStreamStateMessage,
 } from '../../lib/browser/stream-client.js';
+import { restingSize } from '../../lib/browser/touch-view.js';
 import { hasDesktopHost } from '../../lib/desktop-bridge.js';
 import { RuntimeApi } from '../../lib/runtime/client.js';
+import { isTextEntryElement } from '../../lib/shell/index.js';
+import { connectionLostAtom } from '../../lib/state/connection.js';
+import { revalidationSignalAtom } from '../../lib/state/policy.js';
+import { useRegistry } from '../../lib/state/registry.js';
 import { useAppRun } from '../../lib/state/registry.js';
+import { focusProgrammatically } from '../../lib/workspace/activation.js';
 import { AgentCursorOverlay } from './AgentCursorOverlay.js';
 import { BrowserErrorCard } from './BrowserErrorCard.js';
 import { BrowserFailurePanel } from './BrowserFailurePanel.js';
@@ -56,10 +63,12 @@ import {
   resolveBrowserKeyDispatch,
 } from './input-keys.js';
 import { SelectMenuOverlay, type SelectMenuAnchorRect } from './SelectMenuOverlay.js';
+import { usePageTouch, type PageTouchOptions } from './touch/usePageTouch.js';
 
 const INPUT_SENTINEL = '\u200b';
 const RENDER_SCALE = 2;
 const WHEEL_LINE_PX = 16;
+const TOUCH_INPUT = 'pointer-events-none absolute top-0 left-0 h-px w-px text-[16px] opacity-0';
 const MULTI_CLICK_MS = 500;
 const MULTI_CLICK_SLOP_PX = 4;
 
@@ -104,6 +113,8 @@ export interface BrowserViewProps {
    * pane around it. `null` while it is still being measured; omitted, the view's box is the page's size.
    */
   readonly pageSize?: { readonly width: number; readonly height: number } | null;
+  /** The page is used with fingers, and is only focused to open the phone's keyboard for a field. */
+  readonly touch?: PageTouchOptions | undefined;
   /** Test seam for injecting a custom stream URL resolver. */
   readonly resolveStreamUrl?: (params: {
     readonly paused: boolean;
@@ -121,6 +132,9 @@ const subscribeDocumentVisibility = (onStoreChange: () => void) => {
 };
 const getDocumentHidden = () => typeof document !== 'undefined' && document.hidden;
 const getServerDocumentHidden = () => false;
+
+/** The hidden fields that type into the page. */
+type PageInput = HTMLTextAreaElement | HTMLInputElement;
 
 function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -171,13 +185,17 @@ export function BrowserView({
   className = '',
   overlayHost = null,
   pageSize,
+  touch,
   resolveStreamUrl,
   webSocketFactory,
 }: BrowserViewProps): ReactElement {
+  const registry = useRegistry();
   const runApp = useAppRun();
   const interactive = interactiveProp && agentControl === null;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  /** The page's box, which a phone moves and scales. */
+  const canvasBoxRef = useRef<HTMLDivElement | null>(null);
   const localInputRef = useRef<HTMLTextAreaElement | null>(null);
   const inputRef = externalInputRef ?? localInputRef;
   const clientRef = useRef<BrowserStreamClient | null>(null);
@@ -233,13 +251,20 @@ export function BrowserView({
   const onPopupOpenedRef = useRef(onPopupOpened);
   onPopupOpenedRef.current = onPopupOpened;
 
+  const [pageFocus, setPageFocus] = useState<BrowserPageFocus | null>(null);
   const pageSizeRef = useRef(pageSize);
   pageSizeRef.current = pageSize;
+  const touchRef = useRef(touch);
+  touchRef.current = touch;
+  /** On a phone, the view's own box with the keyboard closed: a keyboard never resizes the page. */
+  const restingBoxRef = useRef<{ readonly width: number; readonly height: number } | null>(null);
+  /** Frames twice the page's size, except on a phone that shows all of a large page on a small screen. */
+  const frameScaleRef = useRef(touch?.zoomable ? 1 : RENDER_SCALE);
   /** The box a pane-sized page fills, or `null` while it has no usable size. */
   const readPageSize = useCallback(() => {
     const size =
       pageSizeRef.current === undefined
-        ? containerRef.current && layoutSize(containerRef.current)
+        ? (restingBoxRef.current ?? (containerRef.current && layoutSize(containerRef.current)))
         : pageSizeRef.current;
     if (!size) return null;
     const width = Math.round(size.width);
@@ -250,7 +275,8 @@ export function BrowserView({
     (client: BrowserStreamClient | null) => {
       const size = readPageSize();
       if (!client || !size) return;
-      client.setFrameCap(size.width * RENDER_SCALE, size.height * RENDER_SCALE);
+      const scale = frameScaleRef.current;
+      client.setFrameCap(size.width * scale, size.height * scale);
       client.send({ type: 'resize', ...size });
     },
     [readPageSize],
@@ -330,6 +356,13 @@ export function BrowserView({
       setContainerSize((prev) =>
         prev && prev.width === width && prev.height === height ? prev : { width, height },
       );
+      if (touchRef.current) {
+        restingBoxRef.current = restingSize(
+          restingBoxRef.current,
+          { width, height },
+          isTextEntryElement(document.activeElement),
+        );
+      }
       if (pageSizeRef.current === undefined) reportPageSize(clientRef.current);
     };
     pushSize();
@@ -344,7 +377,10 @@ export function BrowserView({
   // Synchronize effectivePaused -> stream client.
   useEffect(() => {
     clientRef.current?.setPaused(effectivePaused);
-  }, [effectivePaused]);
+    // Coming back to a page on a phone is using it, even before the first touch. A desktop window that
+    // is merely still open would otherwise keep the page at its own size.
+    if (!effectivePaused && touchRef.current) reportPageSize(clientRef.current);
+  }, [effectivePaused, reportPageSize]);
 
   const handleClipboardPush = useCallback((text: string) => {
     const writeText =
@@ -373,6 +409,7 @@ export function BrowserView({
       setSelectMenu(null);
       setDialog(null);
       setFileChooser(null);
+      setPageFocus(null);
       setUploadError(null);
       setHasPaintedFrame(false);
       return;
@@ -383,6 +420,7 @@ export function BrowserView({
     setSelectMenu(null);
     setDialog(null);
     setFileChooser(null);
+    setPageFocus(null);
     setUploadError(null);
     setConnectionStatus('connecting');
     setHasPaintedFrame(false);
@@ -398,7 +436,10 @@ export function BrowserView({
 
     const size = readPageSize();
     const initialFrameCap = size
-      ? { maxWidth: size.width * RENDER_SCALE, maxHeight: size.height * RENDER_SCALE }
+      ? {
+          maxWidth: size.width * frameScaleRef.current,
+          maxHeight: size.height * frameScaleRef.current,
+        }
       : null;
 
     const client = createBrowserStreamClient({
@@ -444,6 +485,10 @@ export function BrowserView({
       },
       onSelectMenuClosed: (selectId) => {
         setSelectMenu((prev) => (prev?.selectId === selectId ? null : prev));
+      },
+      onPageFocus: (focus) => {
+        // Every report would otherwise render the desktop view, which has no use for it.
+        if (touchRef.current) setPageFocus(focus);
       },
       onDialog: (nextDialog) => {
         setDialog(nextDialog);
@@ -504,11 +549,13 @@ export function BrowserView({
         setSelectMenu(null);
         setDialog(null);
         setFileChooser(null);
+        setPageFocus(null);
       },
       onTargetGone: () => {
         setSelectMenu(null);
         setDialog(null);
         setFileChooser(null);
+        setPageFocus(null);
         onTargetGoneRef.current?.();
       },
       onStatusChange: (nextStatus) => {
@@ -518,8 +565,14 @@ export function BrowserView({
       },
     });
     clientRef.current = client;
+    const unsubscribeLost = registry
+      .get(connectionLostAtom)
+      .subscribe(({ openedBefore }) => client.loseConnection(openedBefore));
+    const unsubscribeReturn = registry.subscribe(revalidationSignalAtom, client.skipRetryWait);
 
     return () => {
+      unsubscribeLost();
+      unsubscribeReturn();
       flushCoalescedInput();
       client.dispose({ leave: shouldLeaveRef.current?.() === true });
       if (clientRef.current === client) clientRef.current = null;
@@ -533,6 +586,7 @@ export function BrowserView({
     flushCoalescedInput,
     readPageSize,
     reportPageSize,
+    registry,
   ]);
 
   // The cursor belongs to one agent's stay; the next one starts without it.
@@ -576,20 +630,90 @@ export function BrowserView({
     }
   }, [interactive, inputRef]);
 
+  const focusInputProgrammatically = useCallback(() => {
+    if (!interactive) return;
+    const el = inputRef.current;
+    if (el) {
+      if (el.value.length === 0) el.value = INPUT_SENTINEL;
+      focusProgrammatically(registry, el, { preventScroll: true });
+    }
+  }, [interactive, inputRef, registry]);
+
   const reportBlockedPress = (event: PointerEvent<HTMLElement>) => {
     if (agentControl === 'driving') {
       onBlockedPress?.({ clientX: event.clientX, clientY: event.clientY });
     }
   };
 
+  const queueWheel = useCallback(
+    (at: { x: number; y: number }, deltaX: number, deltaY: number, modifiers: number) => {
+      const prev = pendingWheelRef.current;
+      pendingWheelRef.current = {
+        type: 'wheel',
+        x: at.x,
+        y: at.y,
+        deltaX: (prev?.deltaX ?? 0) + deltaX,
+        deltaY: (prev?.deltaY ?? 0) + deltaY,
+        modifiers,
+      };
+      scheduleFlush();
+    },
+    [scheduleFlush],
+  );
+
+  const viewport = streamState?.viewport ?? null;
+  const pageTouch = usePageTouch({
+    options: interactiveProp ? (touch ?? null) : null,
+    container: containerSize,
+    page: viewport ?? pageSize ?? containerSize,
+    boxRef: canvasBoxRef,
+    canvasRef,
+    textRef: inputRef,
+    focus: pageFocus,
+    active: interactive && paneFocused !== false && !paused && isIntersecting,
+    connected: connectionStatus === 'connected',
+    send: (message) => clientRef.current?.send(message),
+    onClick: (point) => {
+      onInteract?.();
+      flushCoalescedInput();
+      const click = { type: 'mouse', ...point, modifiers: 0 } as const;
+      const send = (message: BrowserStreamClientMessage) => clientRef.current?.send(message);
+      // The pointer arrives before it presses, as a mouse would, for menus that open on hover.
+      send({ ...click, action: 'move', button: 'none', buttons: 0, clickCount: 0 });
+      send({ ...click, action: 'down', button: 'left', buttons: 1, clickCount: 1 });
+      send({ ...click, action: 'up', button: 'left', buttons: 0, clickCount: 1 });
+    },
+    onBlockedTap:
+      agentControl === null
+        ? null
+        : (press) => {
+            onInteract?.();
+            if (agentControl === 'driving') onBlockedPress?.(press);
+          },
+    onScroll: (at, by) => {
+      if (interactive) queueWheel(at, by.x, by.y, 0);
+    },
+    onDetail: (magnified) => {
+      const scale = touch?.zoomable && !magnified ? 1 : RENDER_SCALE;
+      if (frameScaleRef.current === scale) return;
+      frameScaleRef.current = scale;
+      const size = readPageSize();
+      if (size) clientRef.current?.setFrameCap(size.width * scale, size.height * scale);
+    },
+  });
+  /** Fingers have their own handling; the mouse events a phone makes up for them are not wanted. */
+  const isFinger = (event: PointerEvent) => touch !== undefined && event.pointerType !== 'mouse';
+
   const handlePointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (isFinger(event)) return;
     if (!interactive) {
       reportBlockedPress(event);
       return;
     }
     event.preventDefault();
     onInteract?.();
-    focusInput();
+    if (touch) pageTouch.noteClick(mapPoint(event.clientX, event.clientY));
+    else focusInput();
     flushCoalescedInput();
 
     try {
@@ -626,7 +750,7 @@ export function BrowserView({
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (!interactive) return;
+    if (!interactive || isFinger(event)) return;
     const pt = mapPoint(event.clientX, event.clientY);
     lastPointRef.current = pt;
     pendingMoveRef.current = {
@@ -643,7 +767,7 @@ export function BrowserView({
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (!interactive) return;
+    if (!interactive || isFinger(event)) return;
     event.preventDefault();
     flushCoalescedInput();
     try {
@@ -674,7 +798,7 @@ export function BrowserView({
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (!interactive) return;
+    if (!interactive || isFinger(event)) return;
     flushCoalescedInput();
     try {
       if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
@@ -707,21 +831,10 @@ export function BrowserView({
     if (!interactive) return;
     const pt = mapPoint(event.clientX, event.clientY);
     const scale = event.deltaMode === 1 ? WHEEL_LINE_PX : 1;
-    const dx = event.deltaX * scale;
-    const dy = event.deltaY * scale;
-    const prev = pendingWheelRef.current;
-    pendingWheelRef.current = {
-      type: 'wheel',
-      x: pt.x,
-      y: pt.y,
-      deltaX: (prev?.deltaX ?? 0) + dx,
-      deltaY: (prev?.deltaY ?? 0) + dy,
-      modifiers: cdpModifiers(event),
-    };
-    scheduleFlush();
+    queueWheel(pt, event.deltaX * scale, event.deltaY * scale, cdpModifiers(event));
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyDown = (event: KeyboardEvent<PageInput>) => {
     if (!interactive) return;
     // An Isagi shortcut took this key, so the page sees neither its press nor its release.
     if (event.nativeEvent.defaultPrevented) {
@@ -786,9 +899,10 @@ export function BrowserView({
       modifiers: dispatched.modifiers,
       autoRepeat: event.repeat,
     });
+    pageTouch.forgetTyping();
   };
 
-  const handleKeyUp = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyUp = (event: KeyboardEvent<PageInput>) => {
     if (!interactive) return;
     if (claimedKeysRef.current.delete(event.code)) return;
     if (
@@ -890,7 +1004,7 @@ export function BrowserView({
     }
   };
 
-  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePaste = (event: ClipboardEvent<PageInput>) => {
     if (!interactive) return;
     event.preventDefault();
     const text = event.clipboardData.getData('text/plain');
@@ -898,6 +1012,7 @@ export function BrowserView({
       clientRef.current?.send({ type: 'insertText', text });
     }
     event.currentTarget.value = INPUT_SENTINEL;
+    pageTouch.forgetTyping();
   };
 
   const handleCopyOrCut =
@@ -963,6 +1078,8 @@ export function BrowserView({
   // Compute aspect-ratio-preserving CSS dimensions inside the container so a viewer never sees
   // a stretched frame when another client owns a differently shaped viewport.
   const canvasBox = (() => {
+    // A phone draws the page at its own size and moves it with a transform.
+    if (touch) return pageTouch.drawnSize ?? { width: 0, height: 0 };
     if (!containerSize || !frameAspect || frameAspect.width <= 0 || frameAspect.height <= 0) {
       return containerSize;
     }
@@ -995,7 +1112,7 @@ export function BrowserView({
     const id = selectMenu.selectId;
     setSelectMenu(null);
     clientRef.current?.send({ type: 'selectReply', selectId: id, index });
-    if (canTakePromptFocus()) focusInput();
+    if (canTakePromptFocus()) focusInputProgrammatically();
   };
 
   const handleDismissSelect = () => {
@@ -1003,7 +1120,7 @@ export function BrowserView({
     const id = selectMenu.selectId;
     setSelectMenu(null);
     clientRef.current?.send({ type: 'selectReply', selectId: id, index: null });
-    if (canTakePromptFocus()) focusInput();
+    if (canTakePromptFocus()) focusInputProgrammatically();
   };
 
   const handleDialogReply = (accept: boolean, promptText: string | null) => {
@@ -1011,7 +1128,7 @@ export function BrowserView({
     const id = dialog.dialogId;
     setDialog(null);
     clientRef.current?.send({ type: 'dialogReply', dialogId: id, accept, promptText });
-    if (canTakePromptFocus()) focusInput();
+    if (canTakePromptFocus()) focusInputProgrammatically();
   };
 
   const handleCancelFileChooser = () => {
@@ -1021,7 +1138,7 @@ export function BrowserView({
     setUploadError(null);
     setUploading(false);
     clientRef.current?.send({ type: 'fileChooserCancel', chooserId: id });
-    if (canTakePromptFocus()) focusInput();
+    if (canTakePromptFocus()) focusInputProgrammatically();
   };
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -1038,7 +1155,7 @@ export function BrowserView({
         setUploading(false);
         if (result.ok) {
           setFileChooser((prev) => (prev?.chooserId === chooserId ? null : prev));
-          if (canTakePromptFocus()) focusInput();
+          if (canTakePromptFocus()) focusInputProgrammatically();
           return;
         }
         if (result.code === 'browser_upload_too_large') {
@@ -1120,6 +1237,7 @@ export function BrowserView({
           menu={selectMenu}
           anchor={selectAnchor}
           autoFocus={shouldAutoFocusPrompt}
+          touch={touch !== undefined}
           onSelect={handleSelectOption}
           onDismiss={handleDismissSelect}
         />
@@ -1174,6 +1292,7 @@ export function BrowserView({
                     type="button"
                     variant="primary"
                     size="sm"
+                    className="phone:min-h-11"
                     disabled={uploading}
                     onClick={() => fileInputRef.current?.click()}
                     data-browser-file-choose
@@ -1188,6 +1307,7 @@ export function BrowserView({
                     type="button"
                     variant="ghost"
                     size="sm"
+                    className="phone:min-h-11"
                     disabled={uploading}
                     onClick={handleCancelFileChooser}
                     data-browser-file-cancel
@@ -1281,57 +1401,101 @@ export function BrowserView({
     ? browserNavigationErrorCopy(effectiveNavigationError.url, effectiveNavigationError.errorText)
     : null;
 
+  const canvas = (
+    <div
+      ref={canvasBoxRef}
+      className={touch ? 'absolute top-0 left-0 origin-top-left' : 'relative flex-none'}
+      style={canvasBoxStyle}
+    >
+      <canvas
+        ref={canvasRef}
+        data-browser-canvas
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onWheel={handleWheel}
+        onContextMenu={(event) => event.preventDefault()}
+        className={`block size-full select-none ${touch ? 'shadow-soft' : ''} ${pageHidden ? 'opacity-0' : 'opacity-100'}`}
+      />
+      <AgentCursorOverlay
+        cursor={agentControl === 'driving' && !pageHidden ? agentCursor : null}
+        viewport={streamState?.viewport ?? null}
+        box={canvasBox}
+      />
+    </div>
+  );
+
   return (
     <div
       ref={containerRef}
       data-browser-view
       data-browser-status={effectiveStatus}
       data-browser-connection={connectionStatus}
-      className={`relative flex h-full w-full items-center justify-center overflow-hidden ${showBlank ? '' : 'bg-canvas'} ${className}`}
+      className={`relative flex h-full w-full items-center justify-center overflow-hidden ${showBlank ? '' : touch ? 'bg-scrim/70' : 'bg-canvas'} ${className}`}
     >
-      <textarea
-        ref={inputRef}
-        data-browser-input="true"
-        aria-label="Browser page input"
-        tabIndex={interactive ? 0 : -1}
-        autoCapitalize="off"
-        autoComplete="off"
-        autoCorrect="off"
-        spellCheck={false}
-        defaultValue={INPUT_SENTINEL}
-        onKeyDown={handleKeyDown}
-        onKeyUp={handleKeyUp}
-        onBlur={() => claimedKeysRef.current.clear()}
-        onInput={handleInput}
-        onPaste={handlePaste}
-        onCopy={handleCopyOrCut('copy')}
-        onCut={handleCopyOrCut('cut')}
-        className="pointer-events-none fixed -top-96 -left-96 h-px w-px opacity-0"
-      />
-
-      <div className="relative flex-none" style={canvasBoxStyle}>
-        <canvas
-          ref={canvasRef}
-          data-browser-canvas
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
-          onWheel={handleWheel}
-          onContextMenu={(event) => event.preventDefault()}
-          className={`block size-full select-none ${pageHidden ? 'opacity-0' : 'opacity-100'}`}
-        />
-        <AgentCursorOverlay
-          cursor={agentControl === 'driving' && !pageHidden ? agentCursor : null}
-          viewport={streamState?.viewport ?? null}
-          box={canvasBox}
+      <div ref={pageTouch.textHostRef} className="contents">
+        <textarea
+          ref={inputRef}
+          data-browser-input="true"
+          aria-label="Browser page input"
+          tabIndex={interactive ? 0 : -1}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          defaultValue={INPUT_SENTINEL}
+          onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
+          onBlur={() => claimedKeysRef.current.clear()}
+          onInput={handleInput}
+          onPaste={handlePaste}
+          onCopy={handleCopyOrCut('copy')}
+          onCut={handleCopyOrCut('cut')}
+          // On a phone, in view and at a size Safari does not zoom in on.
+          className={
+            touch ? TOUCH_INPUT : 'pointer-events-none fixed -top-96 -left-96 h-px w-px opacity-0'
+          }
         />
       </div>
+      {touch ? (
+        // A real password field, so the phone's keyboard neither suggests nor learns what is typed.
+        <div ref={pageTouch.passwordHostRef} className="contents">
+          <input
+            ref={pageTouch.passwordRef}
+            type="password"
+            data-browser-input="true"
+            data-browser-password-input
+            aria-label="Browser page password input"
+            tabIndex={-1}
+            autoComplete="off"
+            defaultValue={INPUT_SENTINEL}
+            onKeyDown={handleKeyDown}
+            onKeyUp={handleKeyUp}
+            onBlur={() => claimedKeysRef.current.clear()}
+            onPaste={handlePaste}
+            className={TOUCH_INPUT}
+          />
+        </div>
+      ) : null}
+
+      {touch ? (
+        <div
+          ref={pageTouch.surfaceRef}
+          data-browser-touch
+          className="absolute inset-0 touch-none overflow-hidden select-none"
+        >
+          {canvas}
+        </div>
+      ) : (
+        canvas
+      )}
 
       {clipboardNotice !== null && (
         <div
           role="status"
           data-browser-clipboard-notice
+          style={touch ? { bottom: touch.reserve + 12 } : undefined}
           className="absolute right-3 bottom-3 z-20 flex max-w-md items-center gap-2 rounded-md border border-line/40 bg-elevated/95 px-3 py-2 text-[12px] text-fg shadow-soft backdrop-blur-sm"
         >
           <span className="flex-1">{clipboardNotice}</span>
@@ -1397,7 +1561,9 @@ export function BrowserView({
           className="absolute inset-0 z-10 grid place-items-center px-6 text-center"
         >
           <div className="flex max-w-md flex-col items-center gap-1.5">
-            <p className="text-[13px] text-fg-muted">{browserCopy.blank.body}</p>
+            <p className="text-[13px] text-fg-muted">
+              {touch ? browserCopy.blank.bodyBelow : browserCopy.blank.body}
+            </p>
             <MonoAside>{browserCopy.blank.aside}</MonoAside>
           </div>
         </div>

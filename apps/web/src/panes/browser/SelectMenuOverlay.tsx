@@ -14,6 +14,8 @@ import type { BrowserStreamSelectMenuMessage } from '../../lib/browser/stream-cl
 const EDGE_MARGIN = 6;
 const MAX_MENU_HEIGHT = 240;
 const MIN_MENU_WIDTH = 140;
+const ROW_HEIGHT = 30;
+const TOUCH_ROW_HEIGHT = 44;
 
 export interface SelectMenuAnchorRect {
   readonly left: number;
@@ -28,15 +30,19 @@ export function SelectMenuOverlay({
   menu,
   anchor,
   autoFocus = true,
+  touch = false,
   onSelect,
   onDismiss,
 }: {
   readonly menu: BrowserStreamSelectMenuMessage;
   readonly anchor: SelectMenuAnchorRect;
   readonly autoFocus?: boolean;
+  /** Rows are sized for a finger. */
+  readonly touch?: boolean;
   readonly onSelect: (index: number) => void;
   readonly onDismiss: () => void;
 }): ReactElement {
+  const rowHeight = touch ? TOUCH_ROW_HEIGHT : ROW_HEIGHT;
   const listRef = useRef<HTMLDivElement | null>(null);
   const firstEnabled = () => {
     if (
@@ -146,7 +152,7 @@ export function SelectMenuOverlay({
   const top = openAbove
     ? Math.max(
         EDGE_MARGIN,
-        Math.round(anchor.top - Math.min(maxHeight, menu.options.length * 30 + 8)),
+        Math.round(anchor.top - Math.min(maxHeight, menu.options.length * rowHeight + 8)),
       )
     : Math.max(
         EDGE_MARGIN,
@@ -192,11 +198,16 @@ export function SelectMenuOverlay({
                 if (!option.disabled) setHighlighted(index);
               }}
               onPointerDown={(event) => {
-                event.preventDefault();
                 event.stopPropagation();
+                // A finger may be about to scroll the list, so it chooses when it lifts.
+                if (event.pointerType === 'touch') return;
+                event.preventDefault();
                 if (!option.disabled) onSelect(index);
               }}
-              className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px] leading-snug transition-colors duration-fast ease-expo ${
+              onClick={() => {
+                if (!option.disabled) onSelect(index);
+              }}
+              className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px] leading-snug transition-colors duration-fast ease-expo ${touch ? 'min-h-11' : ''} ${
                 option.disabled
                   ? 'cursor-not-allowed text-fg-muted/50'
                   : isHighlighted

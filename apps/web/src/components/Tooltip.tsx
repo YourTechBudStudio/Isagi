@@ -26,7 +26,10 @@ export function Tooltip({
       <BaseTooltip.Trigger render={children} />
       <BaseTooltip.Portal>
         <BaseTooltip.Positioner className="z-50" side={side} sideOffset={8}>
-          <BaseTooltip.Popup className="origin-(--transform-origin) rounded-sm border border-line/40 bg-canvas/90 px-2.5 py-1.25 font-mono text-[10.5px] tracking-wide text-fg-muted shadow-soft backdrop-blur-md transition-[opacity,transform] duration-ui ease-expo data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0">
+          <BaseTooltip.Popup
+            data-tooltip
+            className="origin-(--transform-origin) rounded-sm border border-line/40 bg-canvas/90 px-2.5 py-1.25 font-mono text-[10.5px] tracking-wide text-fg-muted shadow-soft backdrop-blur-md transition-[opacity,transform] duration-ui ease-expo data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0"
+          >
             {label}
           </BaseTooltip.Popup>
         </BaseTooltip.Positioner>

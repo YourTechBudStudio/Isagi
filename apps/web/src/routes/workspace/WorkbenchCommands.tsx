@@ -1,15 +1,13 @@
-import { useAtom, useAtomValue } from '@effect/atom-react';
+import { useAtomValue } from '@effect/atom-react';
 import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
 import { AlertTriangle, Play, RefreshCw, RotateCcw, Square } from 'lucide-react';
-import { useCallback, useMemo } from 'react';
+import type { ReactNode } from 'react';
 
 import type { CommandRunStatus } from '@isagi/shared/contracts';
 
 import { AttentionDot } from '../../components/AttentionDot.js';
 import { workbenchCopy } from '../../copy/index.js';
-import { disabledQuery } from '../../lib/state/policy.js';
-import { useRegistry } from '../../lib/state/registry.js';
 import { mutationError, queryError } from '../../lib/state/result.js';
 import {
   commandAffordances,
@@ -17,136 +15,76 @@ import {
   commandDetailNotice,
   type CommandDetailNotice as CommandDetailNoticeValue,
   type CommandNoticeTone,
-  presentedCommands,
-  type CommandPresentation,
-  type PresentedCommand,
 } from '../../lib/workspace/command-attention.js';
 import { commandLogDisplayState } from '../../lib/workspace/command-log/display.js';
 import { useCommandLogStream } from '../../lib/workspace/command-log/stream.js';
 import { commandEndpointsPresentation } from '../../lib/workspace/command-ports.js';
-import { useActiveWorktree } from '../../lib/workspace/hooks.js';
-import {
-  commandActionAtoms,
-  commandLogMetadataAtom,
-  worktreeCommandsAtom,
-  type CommandActionResult,
-} from '../../lib/workspace/queries.js';
+import { commandLogMetadataAtom } from '../../lib/workspace/queries.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
+import { CommandEndpoints, CommandEndpointsList } from './CommandEndpoints.js';
 import {
-  drawerAtom,
-  selectCommand as selectDrawerCommand,
-  type DrawerState,
-} from '../../lib/workspace/store.js';
-import { CommandEndpoints } from './CommandEndpoints.js';
+  useCommandActions,
+  useWorktreeCommands,
+  type CommandAction,
+  type CommandConfigError,
+  type CommandListItem,
+  type CommandListSection,
+} from './useWorktreeCommands.js';
 import { XtermSurface } from './XtermSurface.js';
 
-/** One command action's state and its trigger, as a component holds it. */
-interface CommandAction {
-  readonly result: CommandActionResult;
-  readonly start: (commandName: string) => void;
-}
-
 /**
- * Run / stop / restart for one worktree, owned by the calling component instance: each caller
- * builds its own fn atoms, so the list and the detail never share a pending or error state.
- */
-function useCommandActions(worktreeId: number | null) {
-  const atoms = useMemo(() => commandActionAtoms(worktreeId), [worktreeId]);
-  const [run, startRun] = useAtom(atoms.run);
-  const [stop, startStop] = useAtom(atoms.stop);
-  const [restart, startRestart] = useAtom(atoms.restart);
-  return {
-    run: { result: run, start: startRun } satisfies CommandAction,
-    stop: { result: stop, start: startStop } satisfies CommandAction,
-    restart: { result: restart, start: startRestart } satisfies CommandAction,
-  };
-}
-
-/**
- * The commands master-detail shown inside the workbench drawer. Commands are
+ * The desktop commands master-detail shown inside the workbench drawer. Commands are
  * processes you *watch* (logs, ports, run/stop); interactive shells live on the
  * canvas as terminal surfaces, not here.
  */
-const selectSelectedCommandId = (drawer: DrawerState) => drawer.selectedCommandId;
-
 export function CommandsView() {
-  const worktree = useActiveWorktree();
-  const registry = useRegistry();
-  const selectedId = useAtomValue(drawerAtom, selectSelectedCommandId);
-  const selectCommand = useCallback(
-    (commandName: string) => selectDrawerCommand(registry, commandName),
-    [registry],
-  );
-  const commandsAtom = worktree ? worktreeCommandsAtom(worktree.id) : disabledQuery;
-  const commands = useAtomValue(commandsAtom);
-  const refetchCommands = () => registry.refresh(commandsAtom);
-  const { run: runCommand, stop: stopCommand } = useCommandActions(worktree?.id ?? null);
-  const commandRead = Option.getOrUndefined(AsyncResult.value(commands));
+  const state = useWorktreeCommands();
 
-  if (!worktree) {
+  if (state.kind === 'no_worktree') {
     return <EmptyCommandsState label={workbenchCopy.emptyCommands} />;
   }
 
-  if (commands._tag === 'Failure') {
+  if (state.kind === 'read_failed') {
+    return (
+      <CommandDiagnosticState title={state.title} body={state.body} onRefresh={state.onRefresh} />
+    );
+  }
+
+  if (state.kind === 'config_error_empty') {
     return (
       <CommandDiagnosticState
-        title={workbenchCopy.commandReadFailedTitle}
-        body={formatRuntimeError(queryError(commands))}
-        onRefresh={refetchCommands}
+        title={state.title}
+        body={state.body}
+        diagnostic={state.diagnostic}
+        onRefresh={state.onRefresh}
       />
     );
   }
 
-  const configError = commandRead?.status === 'config_error' ? commandRead.diagnostic : null;
-  const listed = presentedCommands(commandRead);
-
-  // Nothing to list, so the diagnostic *is* the content. Without this branch a
-  // broken config with no live commands would render an empty drawer, which says
-  // nothing about why the commands are gone.
-  if (configError && listed.length === 0) {
-    return (
-      <CommandDiagnosticState
-        title={workbenchCopy.commandConfigDiagnosticTitle}
-        body={workbenchCopy.commandConfigDiagnosticBody}
-        diagnostic={`${configError.path}\n${configError.message}`}
-        onRefresh={refetchCommands}
-      />
-    );
-  }
-
-  const withPresentation = (presentation: CommandPresentation) =>
-    listed.filter((command) => command.presentation === presentation);
-  const selected = listed.find((command) => command.name === selectedId) ?? listed[0] ?? null;
+  const selected = state.explicitSelected ?? state.listed[0] ?? null;
 
   return (
     <>
       <CommandList
         // Shown whatever is selected: the palette and the strip open this drawer
         // to explain the error without choosing a command.
-        configError={configError}
-        sections={[
-          { commands: withPresentation('configured') },
-          { commands: withPresentation('managed') },
-          {
-            title: workbenchCopy.commandTemporaryLabel,
-            commands: withPresentation('temporary'),
-          },
-          { title: workbenchCopy.commandRemovedSection, commands: withPresentation('removed') },
-        ]}
+        configError={state.configError}
+        sections={state.sections}
         selected={selected}
-        onSelect={selectCommand}
-        loading={commands._tag === 'Initial'}
-        runCommand={runCommand}
-        stopCommand={stopCommand}
+        onSelect={state.onSelect}
+        loading={state.loading}
+        runCommand={state.runCommand}
+        stopCommand={state.stopCommand}
+        className="w-52 flex-none border-r border-line/12"
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
         {selected ? (
           <CommandDetail
             command={selected}
-            worktreeId={worktree.id}
-            configBroken={configError !== null}
-            onRefreshCatalog={configError ? refetchCommands : undefined}
+            worktreeId={state.worktreeId}
+            configBroken={state.configError !== null}
+            onRefreshCatalog={state.onRefreshCatalog}
           />
         ) : null}
       </div>
@@ -154,7 +92,7 @@ export function CommandsView() {
   );
 }
 
-function CommandList({
+export function CommandList({
   configError,
   sections,
   selected,
@@ -162,22 +100,24 @@ function CommandList({
   loading = false,
   runCommand,
   stopCommand,
+  className = '',
+  touch = false,
 }: {
-  readonly configError: { readonly path: string; readonly message: string } | null;
-  readonly sections: readonly {
-    readonly title?: string | undefined;
-    readonly commands: readonly PresentedCommand[];
-  }[];
-  readonly selected: PresentedCommand | null;
+  readonly configError: CommandConfigError | null;
+  readonly sections: readonly CommandListSection[];
+  readonly selected: CommandListItem | null;
   readonly onSelect: (commandName: string) => void;
   readonly loading?: boolean | undefined;
   readonly runCommand: CommandAction;
   readonly stopCommand: CommandAction;
+  readonly className?: string | undefined;
+  /** Thumb-sized rows that spell out their status and run without opening the command. */
+  readonly touch?: boolean | undefined;
 }) {
   const hasCommands = sections.some((section) => section.commands.length > 0);
 
   return (
-    <div className="flex w-52 flex-none flex-col overflow-auto border-r border-line/12 p-2">
+    <div className={`flex flex-col overflow-auto p-2 ${className}`}>
       {configError && (
         <div className="mb-1 border-b border-line/12 px-2 pt-1 pb-2.5">
           <p className="text-[12px] leading-snug text-fg-muted">
@@ -207,6 +147,7 @@ function CommandList({
               )}
               {section.commands.map((command) => (
                 <CommandListRow
+                  touch={touch}
                   key={`${command.presentation}:${command.name}`}
                   command={command}
                   selected={command.name === selected?.name}
@@ -224,13 +165,15 @@ function CommandList({
 }
 
 function CommandListRow({
+  touch,
   command,
   selected,
   onSelect,
   runCommand,
   stopCommand,
 }: {
-  readonly command: PresentedCommand;
+  readonly touch: boolean;
+  readonly command: CommandListItem;
   readonly selected: boolean;
   readonly onSelect: (commandName: string) => void;
   readonly runCommand: CommandAction;
@@ -244,7 +187,8 @@ function CommandListRow({
   // row still shows Stop exactly as it always did.
   const rowAction = canRun ? 'run' : canStop ? 'stop' : null;
   const runAction = () => {
-    onSelect(command.name);
+    // Where the list and the log take turns, running a command is not a reason to leave the list.
+    if (!touch) onSelect(command.name);
     if (rowAction === 'stop') {
       stopCommand.start(command.name);
       return;
@@ -252,34 +196,43 @@ function CommandListRow({
     runCommand.start(command.name);
   };
 
-  return (
-    <div
-      className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 transition-colors ${
-        selected ? 'bg-tint/8' : 'hover:bg-tint/4'
+  const actionSize = touch ? 13 : 9;
+  const action = rowAction ? (
+    <button
+      type="button"
+      onClick={runAction}
+      disabled={runCommand.result.waiting || stopCommand.result.waiting}
+      title={`${rowAction === 'stop' ? 'Stop' : 'Run'} ${command.name}`}
+      aria-label={`${rowAction === 'stop' ? 'Stop' : 'Run'} ${command.name}`}
+      className={`grid flex-none place-items-center text-fg-subtle transition-colors hover:text-fg disabled:cursor-not-allowed disabled:opacity-45 ${
+        touch
+          ? 'size-11 rounded-sm active:bg-tint/8'
+          : 'size-5 rounded-md border border-line/20 hover:border-blue/45'
       }`}
     >
-      {rowAction ? (
-        <button
-          type="button"
-          onClick={runAction}
-          disabled={runCommand.result.waiting || stopCommand.result.waiting}
-          title={`${rowAction === 'stop' ? 'Stop' : 'Run'} ${command.name}`}
-          aria-label={`${rowAction === 'stop' ? 'Stop' : 'Run'} ${command.name}`}
-          className="grid size-5 flex-none place-items-center rounded-md border border-line/20 text-fg-subtle transition-colors hover:border-blue/45 hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          {rowAction === 'stop' ? <Square size={9} /> : <Play size={9} />}
-        </button>
-      ) : (
-        <span className="size-5 flex-none" />
-      )}
+      {rowAction === 'stop' ? <Square size={actionSize} /> : <Play size={actionSize} />}
+    </button>
+  ) : (
+    <span className={`flex-none ${touch ? 'size-11' : 'size-5'}`} />
+  );
+
+  return (
+    <div
+      className={`flex w-full items-center gap-2 rounded-lg transition-colors ${
+        touch ? 'min-h-13 pl-2' : 'px-2 py-2'
+      } ${selected ? 'bg-tint/8' : 'hover:bg-tint/4'}`}
+    >
+      {touch ? null : action}
       <button
         type="button"
         onClick={() => onSelect(command.name)}
         aria-current={selected ? 'true' : undefined}
-        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+        className={`flex min-w-0 flex-1 items-center gap-2.5 text-left ${touch ? 'min-h-11' : ''}`}
       >
         <AttentionDot state={commandAttentionState(command.status)} />
-        <span className="truncate font-mono text-[12px] text-fg">{command.name}</span>
+        <span className={`truncate font-mono text-fg ${touch ? 'text-[13.5px]' : 'text-[12px]'}`}>
+          {command.name}
+        </span>
         {(command.presentation === 'removed' || command.presentation === 'managed') && (
           <span className="rounded-md border border-amber/24 bg-amber/10 px-1.5 py-px font-mono text-[9.5px] text-amber">
             {command.presentation === 'removed'
@@ -287,22 +240,38 @@ function CommandListRow({
               : workbenchCopy.commandConfigMarker}
           </span>
         )}
+        {touch && (
+          <span
+            className={`ml-auto flex-none font-mono text-[11px] ${
+              commandAttentionState(command.status) === 'error' ? 'text-error' : 'text-fg-subtle'
+            }`}
+          >
+            {command.status}
+          </span>
+        )}
       </button>
+      {touch ? action : null}
     </div>
   );
 }
 
-function CommandDetail({
+export function CommandDetail({
   command,
   worktreeId,
   configBroken,
   onRefreshCatalog,
+  leading,
+  touch = false,
 }: {
-  readonly command: PresentedCommand;
+  readonly command: CommandListItem;
   readonly worktreeId: number;
   readonly configBroken: boolean;
   /** Offered only while the config is unreadable: the fix happens on disk and needs a re-read. */
   readonly onRefreshCatalog?: (() => void) | undefined;
+  /** Optional leading control (e.g. a back button in a stacked phone sheet). */
+  readonly leading?: ReactNode | undefined;
+  /** Thumb-sized header controls, with the endpoints listed under the header. */
+  readonly touch?: boolean | undefined;
 }) {
   const logMetadata = useAtomValue(commandLogMetadataAtom([worktreeId, command.name]));
   const {
@@ -325,12 +294,25 @@ function CommandDetail({
     runDiagnostic: latestRun?.diagnostic ?? null,
     configBroken,
   });
+  const iconSize = touch ? 15 : 12;
+  const controlClass = `grid place-items-center text-fg-subtle transition-colors hover:bg-tint/6 hover:text-fg disabled:cursor-not-allowed disabled:opacity-45 ${
+    touch ? 'size-11 rounded-sm' : 'size-6 rounded-md'
+  }`;
 
   return (
     <>
-      <div className="flex h-11 flex-none items-center gap-2.5 border-b border-line/12 px-3.5">
+      <div
+        className={`flex flex-none items-center gap-2.5 border-b border-line/12 ${
+          touch ? 'min-h-13 pr-1' : 'h-11 px-3.5'
+        }`}
+      >
+        {leading}
         <AttentionDot state={commandAttentionState(command.status)} />
-        <span className="font-mono text-[12px] text-fg">{command.name}</span>
+        <span
+          className={`font-mono text-fg ${touch ? 'min-w-0 truncate text-[13.5px]' : 'text-[12px]'}`}
+        >
+          {command.name}
+        </span>
         <span className="font-mono text-[10.5px] text-fg-subtle">{command.status}</span>
         {command.presentation === 'temporary' && (
           <span className="font-mono text-[10.5px] text-fg-subtle opacity-70">
@@ -344,26 +326,28 @@ function CommandDetail({
               : workbenchCopy.commandConfigLabel}
           </span>
         )}
-        <span className="ml-auto flex items-center gap-1.5">
+        <span className={`ml-auto flex items-center ${touch ? 'flex-none' : 'gap-1.5'}`}>
           {/* Endpoints sit in the header's action cluster but are separated from
               it by a rule. Restart and Stop act on the process; this reveals
               information, and an undifferentiated row of grey squares would make
               the first thing a user tries with it an action on their server. */}
-          <CommandEndpoints
-            worktreeId={worktreeId}
-            commandName={command.name}
-            ports={command.ports}
-          />
-          {endpointsPresent && <span className="h-4 w-px flex-none bg-line/26" />}
+          {touch ? null : (
+            <CommandEndpoints
+              worktreeId={worktreeId}
+              commandName={command.name}
+              ports={command.ports}
+            />
+          )}
+          {endpointsPresent && !touch && <span className="h-4 w-px flex-none bg-line/26" />}
           {onRefreshCatalog && (
             <button
               type="button"
               onClick={onRefreshCatalog}
               title={workbenchCopy.refreshCommands}
               aria-label={workbenchCopy.refreshCommands}
-              className="grid size-6 place-items-center rounded-md text-fg-subtle transition-colors hover:bg-tint/6 hover:text-fg"
+              className={controlClass}
             >
-              <RefreshCw size={12} />
+              <RefreshCw size={iconSize} />
             </button>
           )}
           {canRestart && (
@@ -372,9 +356,9 @@ function CommandDetail({
               onClick={() => restartCommand.start(command.name)}
               disabled={restartCommand.result.waiting}
               title={`Restart ${command.name}`}
-              className="grid size-6 place-items-center rounded-md text-fg-subtle transition-colors hover:bg-tint/6 hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+              className={controlClass}
             >
-              <RotateCcw size={12} />
+              <RotateCcw size={iconSize} />
             </button>
           )}
           {/* Two buttons, not one. Until `suspended` existed these were mutually
@@ -389,9 +373,9 @@ function CommandDetail({
               disabled={runCommand.result.waiting || stopCommand.result.waiting}
               title={`Run ${command.name}`}
               aria-label={`Run ${command.name}`}
-              className="grid size-6 place-items-center rounded-md text-fg-subtle transition-colors hover:bg-tint/6 hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+              className={controlClass}
             >
-              <Play size={12} />
+              <Play size={iconSize} />
             </button>
           )}
           {canStop && (
@@ -401,14 +385,15 @@ function CommandDetail({
               disabled={runCommand.result.waiting || stopCommand.result.waiting}
               title={`Stop ${command.name}`}
               aria-label={`Stop ${command.name}`}
-              className="grid size-6 place-items-center rounded-md text-fg-subtle transition-colors hover:bg-tint/6 hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+              className={controlClass}
             >
-              <Square size={12} />
+              <Square size={iconSize} />
             </button>
           )}
         </span>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col px-4 py-3">
+      {touch && <CommandEndpointsList worktreeId={worktreeId} ports={command.ports} />}
+      <div className={`flex min-h-0 flex-1 flex-col ${touch ? 'p-3' : 'px-4 py-3'}`}>
         {notice && <CommandDetailNotice notice={notice} />}
         {actionError !== null && (
           <p className="mb-3 rounded-md border border-error/20 bg-error/8 px-2.5 py-2 text-[12px] text-error">
@@ -428,6 +413,7 @@ function CommandDetail({
             worktreeId={worktreeId}
             commandName={command.name}
             latestRunId={latestRun.id}
+            touch={touch}
           />
         ) : latestRun ? (
           <CommandRunMetadataState
@@ -450,10 +436,12 @@ function CommandLogTerminal({
   worktreeId,
   commandName,
   latestRunId,
+  touch,
 }: {
   readonly worktreeId: number;
   readonly commandName: string;
   readonly latestRunId: number;
+  readonly touch: boolean;
 }) {
   const { transport, streamKey, state, rendererWarning, setRendererWarning } = useCommandLogStream({
     worktreeId,
@@ -470,6 +458,7 @@ function CommandLogTerminal({
           key={streamKey}
           transport={transport}
           initiallyInteractive={false}
+          touchScroll={touch}
           className="isagi-xterm isagi-xterm-edge h-full min-h-0"
           onRendererWarning={setRendererWarning}
         />
@@ -547,7 +536,7 @@ function CommandRunMetadataState({
   );
 }
 
-function EmptyCommandsState({ label }: { readonly label: string }) {
+export function EmptyCommandsState({ label }: { readonly label: string }) {
   return (
     <div className="flex min-h-0 flex-1 items-start p-4">
       <p className="font-mono text-[11px] text-fg-subtle opacity-55">{label}</p>
@@ -555,7 +544,7 @@ function EmptyCommandsState({ label }: { readonly label: string }) {
   );
 }
 
-function CommandDiagnosticState({
+export function CommandDiagnosticState({
   title,
   body,
   diagnostic,

@@ -56,9 +56,17 @@ export function WorkArea() {
   );
 }
 
-function RuntimeErrorBanner({ error }: { error: string }) {
+export function RuntimeErrorBanner({
+  error,
+  className = 'top-12',
+}: {
+  readonly error: string;
+  readonly className?: string;
+}) {
   return (
-    <div className="pointer-events-none absolute top-12 left-1/2 z-20 max-w-[min(42rem,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-error/28 bg-canvas/88 px-3.5 py-2 font-mono text-[11.5px] text-error shadow-soft backdrop-blur-md">
+    <div
+      className={`pointer-events-none absolute left-1/2 z-20 max-w-[min(42rem,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-error/28 bg-canvas/88 px-3.5 py-2 font-mono text-[11.5px] text-error shadow-soft backdrop-blur-md ${className}`}
+    >
       {workAreaCopy.runtimeRefreshFailed(error)}
     </div>
   );

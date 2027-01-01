@@ -16,6 +16,7 @@ import {
   useDispatchedCommandErrorHandler,
 } from '../../lib/palette/dispatcher.js';
 import { paletteAtom, paletteSelectors } from '../../lib/palette/store.js';
+import { useShellKind } from '../../lib/shell/index.js';
 import { useShortcut } from '../../lib/shortcuts/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
 import { queryError } from '../../lib/state/result.js';
@@ -27,36 +28,13 @@ import {
 import { paneDeleteKey, useRunDelete } from '../../lib/workspace/pending-deletes.js';
 import { formatRuntimeError, useWorkspaceResult } from '../../lib/workspace/queries.js';
 import { runtimeConnectionAtom } from '../../lib/workspace/runtime-events.js';
-import { activePaneBySurfaceAtom, zenAtom } from '../../lib/workspace/store.js';
-import { TerminalPresentationProvider } from '../../lib/workspace/terminal-presentation/TerminalPresentationProvider.js';
-import { CommandPalette } from './CommandPalette.js';
-import { Rail } from './Rail.js';
-import { StatusStrip } from './StatusStrip.js';
-import { useZenEscape, useZenToggleShortcut } from './useZenEscape.js';
-import { WorkArea } from './WorkArea.js';
+import { activePaneBySurfaceAtom } from '../../lib/workspace/store.js';
+import { DesktopShell } from './DesktopShell.js';
+import { PhoneShell } from './phone/PhoneShell.js';
 
-function FirstRunDragRegion() {
-  return (
-    <div
-      aria-hidden="true"
-      className="absolute inset-x-0 top-0 z-10 h-(--isagi-rail-top-inset,2.5rem) [-webkit-app-region:drag]"
-    />
-  );
-}
-
-/**
- * The workspace shell — Isagi's single primary surface.
- *
- * Layout (the "rail-spine" composition): once at least one project is
- * configured, the Rail is a continuous navigation spine on the left; the work
- * area fills the rest. Before then, the work area owns the full width so the
- * first-run empty state is visually centered. Under both runs the Global Status
- * Bar, full width (commands, account quotas, branch), hidden in zen like the
- * rest of the chrome.
- */
 function WorkspaceBootSurface() {
   return (
-    <main className="canvas-atmosphere grid h-screen place-items-center p-6">
+    <main className="canvas-atmosphere grid h-screen place-items-center p-6 phone:h-full">
       <EmptyState
         title={workspaceBootCopy.restoring.title}
         body={workspaceBootCopy.restoring.body}
@@ -68,7 +46,7 @@ function WorkspaceBootSurface() {
 
 function WorkspaceRuntimeError({ error }: { error: string }) {
   return (
-    <main className="canvas-atmosphere grid h-screen place-items-center p-6">
+    <main className="canvas-atmosphere grid h-screen place-items-center p-6 phone:h-full">
       <EmptyState
         halo="error"
         title={workspaceBootCopy.runtimeConnectionFailed.title}
@@ -84,7 +62,6 @@ function WorkspaceRuntimeError({ error }: { error: string }) {
 
 export function WorkspacePage() {
   const registry = useRegistry();
-  const zen = useAtomValue(zenAtom);
   const workspace = useWorkspaceResult();
   const clientSettings = useClientSettings();
   const { activeSurface, activeWorktreeId } = useWorkspace();
@@ -97,11 +74,7 @@ export function WorkspacePage() {
   const hasConfiguredProjects =
     !workspaceErrorIsFatal && (workspace.data?.projects.length ?? 0) > 0;
   const paletteOpen = useAtomValue(paletteAtom, paletteSelectors.open);
-  const workspaceReady =
-    workspace.data !== undefined &&
-    clientSettings.data !== undefined &&
-    !workspaceErrorIsFatal &&
-    !settingsErrorIsFatal;
+  const shell = useShellKind();
 
   useWorkspaceSelectionSync();
   usePersistActiveContextSelection();
@@ -111,16 +84,6 @@ export function WorkspacePage() {
   useEffect(() => {
     registry.set(workbenchShownAtom, true);
   }, [registry]);
-
-  // Ask the optional host shell to quiet native chrome in zen. Browser-hosted
-  // web builds simply do not provide this bridge.
-  useEffect(() => {
-    void window.isagi?.setHostChromeVisible?.(!zen);
-  }, [zen]);
-
-  // Zen: Esc exits (see `useZenEscape`); a provisional Mod+. toggles it.
-  useZenEscape();
-  useZenToggleShortcut();
 
   // Pauses the Fluidcast sessions that leave the active surface. Lives here, outside `WorkArea`,
   // so a pane's mount or unmount never decides visibility.
@@ -157,37 +120,29 @@ export function WorkspacePage() {
     },
   });
 
+  const loading =
+    (workspace.isPending && !workspace.data) || (clientSettings.isPending && !clientSettings.data);
+  const failed = workspaceErrorIsFatal || settingsErrorIsFatal;
+  const terminalSettings = loading || failed ? null : (clientSettings.data?.terminal ?? null);
+  const gate =
+    failed && !loading ? (
+      <WorkspaceRuntimeError error={formatRuntimeError(workspace.error ?? clientSettings.error)} />
+    ) : (
+      <WorkspaceBootSurface />
+    );
+
   return (
     <MotionConfig reducedMotion="user" transition={{ duration: DURATION.ui, ease: EASE_EXPO }}>
       <TooltipDelayProvider>
-        <>
-          <div className="relative z-1 grid h-screen grid-rows-[minmax(0,1fr)_auto]">
-            <div
-              className={`relative grid min-h-0 ${
-                hasConfiguredProjects ? 'grid-cols-[236px_1fr]' : 'grid-cols-1'
-              }`}
-            >
-              {!hasConfiguredProjects && <FirstRunDragRegion />}
-              {(workspace.isPending && !workspace.data) ||
-              (clientSettings.isPending && !clientSettings.data) ? (
-                <WorkspaceBootSurface />
-              ) : workspaceErrorIsFatal || settingsErrorIsFatal ? (
-                <WorkspaceRuntimeError
-                  error={formatRuntimeError(workspace.error ?? clientSettings.error)}
-                />
-              ) : !clientSettings.data ? (
-                <WorkspaceBootSurface />
-              ) : (
-                <TerminalPresentationProvider settings={clientSettings.data.terminal}>
-                  {hasConfiguredProjects && <Rail />}
-                  <WorkArea />
-                </TerminalPresentationProvider>
-              )}
-            </div>
-            {workspaceReady && !zen && <StatusStrip />}
-          </div>
-          <CommandPalette />
-        </>
+        {shell === 'phone' ? (
+          <PhoneShell gate={gate} terminalSettings={terminalSettings} />
+        ) : (
+          <DesktopShell
+            gate={gate}
+            terminalSettings={terminalSettings}
+            hasConfiguredProjects={hasConfiguredProjects}
+          />
+        )}
       </TooltipDelayProvider>
     </MotionConfig>
   );

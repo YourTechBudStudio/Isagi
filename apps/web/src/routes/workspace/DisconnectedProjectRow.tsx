@@ -1,4 +1,3 @@
-import { ContextMenu } from '../../components/ContextMenu.js';
 import {
   useCommandDispatcher,
   useDispatchedCommandErrorHandler,
@@ -6,6 +5,7 @@ import {
 import type { MissingProject } from '../../lib/workspace/types.js';
 import { projectMenuItems } from './project-menu.js';
 import { ProjectGlyph } from './ProjectGlyph.js';
+import { RailRowMenu } from './RailRowMenu.js';
 
 /**
  * A disconnected project in the rail's Disconnected section — promoted to a
@@ -26,12 +26,15 @@ export function DisconnectedProjectRow({
   const dispatchCommand = useCommandDispatcher();
   const onDispatchError = useDispatchedCommandErrorHandler();
   return (
-    <ContextMenu items={projectMenuItems(project.id, dispatchCommand, onDispatchError)}>
+    <RailRowMenu
+      name={project.name}
+      items={projectMenuItems(project.id, dispatchCommand, onDispatchError)}
+    >
       <button
         type="button"
         onClick={onSelect}
         aria-current={active ? 'true' : undefined}
-        className={`flex w-full items-center gap-2.5 rounded-sm px-2.5 py-2 text-left transition duration-micro ease-expo hover:bg-error/8 ${
+        className={`flex w-full items-center gap-2.5 rounded-sm px-2.5 py-2 text-left in-data-rail-touch:min-h-11 transition duration-micro ease-expo hover:bg-error/8 ${
           active ? 'bg-error/10' : ''
         }`}
       >
@@ -42,6 +45,6 @@ export function DisconnectedProjectRow({
           {project.name}
         </span>
       </button>
-    </ContextMenu>
+    </RailRowMenu>
   );
 }

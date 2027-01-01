@@ -158,6 +158,8 @@ test('document requests are page GETs and HEADs outside /api, /editor/ and file-
     '/assets/index-old.js',
     '/assets/index-old.css?v=1',
     '/favicon.ico',
+    '/manifest.webmanifest',
+    '/icon-512.png',
     '/robots.txt',
   ]) {
     assert.ok(!isWebUiDocumentRequest(request('GET', url)), url);
@@ -237,5 +239,55 @@ test('per-request data-theme updates dynamically after RuntimeConfig.updateClien
     await fastify.close();
     rmSync(webRoot, { recursive: true, force: true });
     rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('manifest and PWA icons are served publicly while signed out with expected content types and CSP', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'isagi-web-ui-pwa-'));
+  writeFileSync(join(root, 'index.html'), '<!doctype html><html></html>');
+  writeFileSync(
+    join(root, 'manifest.webmanifest'),
+    JSON.stringify({ name: 'Isagi', display: 'standalone', start_url: '/', scope: '/' }),
+  );
+  // Minimal PNG signature bytes so fastify-static serves image/png by extension.
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  writeFileSync(join(root, 'favicon-192x192.png'), pngBytes);
+  writeFileSync(join(root, 'icon-512.png'), pngBytes);
+  writeFileSync(join(root, 'icon-maskable-512.png'), pngBytes);
+
+  const fastify = Fastify({ logger: false });
+  const publicFlags = new Map<string, unknown>();
+  fastify.addHook('onRequest', (request, _reply, done) => {
+    publicFlags.set(request.url, request.routeOptions.config.isagiPublic);
+    done();
+  });
+
+  try {
+    await registerWebUi(
+      fastify,
+      {
+        root,
+        readDocument: () => Effect.succeed('<!doctype html><html></html>'),
+      },
+      serviceFreeRouteRuntime,
+      () => 'dark',
+    );
+
+    const manifestRes = await fastify.inject({ method: 'GET', url: '/manifest.webmanifest' });
+    assert.equal(manifestRes.statusCode, 200);
+    assert.equal(publicFlags.get('/manifest.webmanifest'), true);
+    assert.match(String(manifestRes.headers['content-type']), /^application\/manifest\+json/i);
+    assert.match(String(manifestRes.headers['content-security-policy']), /default-src 'self'/);
+
+    for (const iconPath of ['/favicon-192x192.png', '/icon-512.png', '/icon-maskable-512.png']) {
+      const iconRes = await fastify.inject({ method: 'GET', url: iconPath });
+      assert.equal(iconRes.statusCode, 200, iconPath);
+      assert.equal(publicFlags.get(iconPath), true, iconPath);
+      assert.match(String(iconRes.headers['content-type']), /^image\/png/i, iconPath);
+      assert.match(String(iconRes.headers['content-security-policy']), /default-src 'self'/);
+    }
+  } finally {
+    await fastify.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

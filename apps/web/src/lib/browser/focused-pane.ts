@@ -35,6 +35,8 @@ export interface FocusedBrowserPane {
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly canToggleDevTools: boolean;
+  /** The palette can hand the keyboard to the address bar. A phone opens its keyboard only for a tap on it. */
+  readonly canFocusAddress: boolean;
   readonly devToolsOpen: boolean;
   readonly isEmulated: boolean;
   readonly control: BrowserPaneControl;
@@ -60,6 +62,7 @@ export function useFocusedBrowserPane(pane: FocusedBrowserPane, focused: boolean
     canGoBack,
     canGoForward,
     canToggleDevTools,
+    canFocusAddress,
     devToolsOpen,
     isEmulated,
     control,
@@ -75,6 +78,7 @@ export function useFocusedBrowserPane(pane: FocusedBrowserPane, focused: boolean
       canGoBack,
       canGoForward,
       canToggleDevTools,
+      canFocusAddress,
       devToolsOpen,
       isEmulated,
       control,
@@ -108,6 +112,7 @@ export function useFocusedBrowserPane(pane: FocusedBrowserPane, focused: boolean
     canGoBack,
     canGoForward,
     canToggleDevTools,
+    canFocusAddress,
     devToolsOpen,
     isEmulated,
     control,

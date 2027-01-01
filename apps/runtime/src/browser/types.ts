@@ -7,6 +7,7 @@ import type {
   BrowserControlState,
   BrowserFailureReason,
   BrowserNavigationError,
+  BrowserPageFocus,
   BrowserRuntimeStatus,
   BrowserStreamAgentCursorMessage,
   BrowserStreamClientMessage,
@@ -120,6 +121,7 @@ export interface BrowserViewerHandle {
   readonly onClipboard?: ((text: string) => void) | undefined;
   readonly onSelectMenu?: ((menu: OpenSelectMenuState) => void) | undefined;
   readonly onSelectMenuClosed?: ((selectId: string) => void) | undefined;
+  readonly onPageFocus?: ((focus: BrowserPageFocus | null) => void) | undefined;
   readonly onDialog?: ((dialog: OpenDialogState) => void) | undefined;
   readonly onDialogClosed?: ((dialogId: string) => void) | undefined;
   readonly onFileChooser?: ((chooser: OpenFileChooserState) => void) | undefined;

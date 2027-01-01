@@ -1,3 +1,5 @@
+import type { BrowserPageFocus } from '@isagi/shared/contracts';
+
 import type { BrowserViewerHandle } from '../types.js';
 import type {
   OpenDialogState,
@@ -16,6 +18,7 @@ export interface PromptStateEntry {
   openDialog: OpenDialogState | null;
   openSelectMenu: OpenSelectMenuState | null;
   openFileChooser: OpenFileChooserState | null;
+  pageFocus: BrowserPageFocus | null;
   readonly downloads: Map<string, TrackedDownloadState>;
 }
 
@@ -36,8 +39,8 @@ export function notifyViewers(
 }
 
 /**
- * Replays all currently open prompts and available downloads to a newly attached viewer
- * so late/reconnecting viewers never miss a blocking dialog, menu, file chooser, or download.
+ * Replays all currently open prompts, the focused field and available downloads to a newly attached
+ * viewer so late/reconnecting viewers never miss a blocking dialog, menu, file chooser, or download.
  */
 export function replayOpenPromptsToViewer(
   entry: PromptStateEntry,
@@ -47,6 +50,8 @@ export function replayOpenPromptsToViewer(
     if (entry.openDialog) viewer.onDialog?.(entry.openDialog);
     if (entry.openSelectMenu) viewer.onSelectMenu?.(entry.openSelectMenu);
     if (entry.openFileChooser) viewer.onFileChooser?.(entry.openFileChooser);
+    // Sent even when nothing has focus: a viewer that reconnects may remember a field that lost it.
+    viewer.onPageFocus?.(entry.pageFocus);
     for (const download of entry.downloads.values()) {
       if (download.state === 'started' || download.state === 'completed') {
         viewer.onDownload?.(download);
@@ -58,7 +63,7 @@ export function replayOpenPromptsToViewer(
 }
 
 /**
- * Clears live-window prompts (dialog, `<select>`, file chooser) on crash, restart, or close
+ * Clears live-window prompts (dialog, `<select>`, file chooser) and the focused field on crash, restart, or close
  * so no viewer sees a prompt for a page that no longer exists. Completed downloads stay
  * available until they expire as long as the pane exists.
  */
@@ -81,6 +86,10 @@ export function clearLivePrompts(
     const id = entry.openFileChooser.chooserId;
     entry.openFileChooser = null;
     notifyViewers(entry.viewers, (v) => v.onFileChooserClosed?.(id));
+  }
+  if (entry.pageFocus) {
+    entry.pageFocus = null;
+    notifyViewers(entry.viewers, (v) => v.onPageFocus?.(null));
   }
   if (cancelInFlightDownloads) {
     for (const [id, dl] of entry.downloads) {

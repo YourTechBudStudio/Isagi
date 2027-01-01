@@ -10,13 +10,21 @@ import { useWorkspace } from '../../lib/workspace/hooks.js';
 import type { Worktree } from '../../lib/workspace/types.js';
 import { MissingProjectState } from './MissingProjectState.js';
 import { Surface } from './Surface.js';
+import type { SurfaceLayoutMode } from './SurfaceLayout.js';
 
 /**
  * The canvas — the hero. Renders the active worktree's active surface, or a calm
  * empty state when there's nothing to show. Navigation lives in the rail, so
  * the canvas carries no tab chrome.
  */
-export function Canvas() {
+export function Canvas({
+  layoutMode = 'split',
+  shortcutHints = true,
+}: {
+  readonly layoutMode?: SurfaceLayoutMode;
+  /** Off where there is no keyboard to press them on. */
+  readonly shortcutHints?: boolean;
+}) {
   const { activeWorktree, activeMissingProject, activeSurface } = useWorkspace();
   if (activeMissingProject) {
     // Keyed on the project, because everything the recovery surface holds is
@@ -28,17 +36,17 @@ export function Canvas() {
   }
 
   if (!activeWorktree) {
-    return <FreshEmptyState />;
+    return <FreshEmptyState shortcutHints={shortcutHints} />;
   }
 
   if (!activeSurface) {
     return <NoSurfaceState worktree={activeWorktree} />;
   }
 
-  return <Surface key={activeSurface.id} surface={activeSurface} />;
+  return <Surface key={activeSurface.id} surface={activeSurface} layoutMode={layoutMode} />;
 }
 
-function FreshEmptyState() {
+function FreshEmptyState({ shortcutHints }: { readonly shortcutHints: boolean }) {
   const registry = useRegistry();
 
   return (
@@ -48,7 +56,7 @@ function FreshEmptyState() {
       actions={
         <Button
           icon={Plus}
-          shortcut={`${modKey}N`}
+          shortcut={shortcutHints ? `${modKey}N` : undefined}
           onClick={() => openPalette(registry, 'add-project')}
         >
           Add project

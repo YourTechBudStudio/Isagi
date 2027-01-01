@@ -1,3 +1,5 @@
+import type { AtomRegistry } from 'effect/reactivity';
+
 import type {
   ComposerOptionId,
   ComposerOptionTone,
@@ -6,6 +8,7 @@ import type {
 
 import { interactionShelfCopy as copy } from '../../copy/index.js';
 import type { PlanDocumentView } from '../../lib/chat/plan-document.js';
+import { focusProgrammatically } from '../../lib/workspace/activation.js';
 
 /** A build mode a plan can be approved into, as the harness names and colours it. */
 export interface BuildModeOption {
@@ -49,7 +52,14 @@ export function shelfKeyboardHome(pane: HTMLElement): HTMLElement | null {
   return pane.querySelector<HTMLElement>('[data-shelf-keys]');
 }
 
-/** Move focus to the pane's active keyboard home: a waiting shelf, else the composer, else the pane. */
-export function focusPaneKeyboardHome(pane: HTMLElement): void {
-  (shelfKeyboardHome(pane) ?? composerIn(pane) ?? pane).focus({ preventScroll: true });
+/**
+ * Move focus to the pane's active keyboard home: a waiting shelf, else the composer, else the pane.
+ * On a phone, programmatic focus onto the composer is suppressed without substituting the pane shell.
+ */
+export function focusPaneKeyboardHome(
+  pane: HTMLElement,
+  registry: AtomRegistry.AtomRegistry,
+): void {
+  const target = shelfKeyboardHome(pane) ?? composerIn(pane) ?? pane;
+  focusProgrammatically(registry, target, { preventScroll: true });
 }

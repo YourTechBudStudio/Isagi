@@ -11,6 +11,8 @@ import {
 import { Button } from '../../components/Button.js';
 import { browserCopy } from '../../copy/index.js';
 import type { BrowserStreamDialogMessage } from '../../lib/browser/stream-client.js';
+import { useRegistry } from '../../lib/state/registry.js';
+import { focusProgrammatically } from '../../lib/workspace/activation.js';
 
 export function DialogOverlay({
   dialog,
@@ -21,6 +23,7 @@ export function DialogOverlay({
   readonly autoFocus?: boolean;
   readonly onReply: (accept: boolean, promptText: string | null) => void;
 }): ReactElement {
+  const registry = useRegistry();
   const [promptText, setPromptText] = useState(dialog.defaultPrompt);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -32,14 +35,15 @@ export function DialogOverlay({
   useLayoutEffect(() => {
     if (!autoFocus) return;
     if (dialog.dialogType === 'prompt') {
-      inputRef.current?.focus({ preventScroll: true });
-      inputRef.current?.select();
+      if (focusProgrammatically(registry, inputRef.current, { preventScroll: true })) {
+        inputRef.current?.select();
+      }
     } else {
       formRef.current
         ?.querySelector<HTMLButtonElement>('[data-browser-dialog-accept]')
         ?.focus({ preventScroll: true });
     }
-  }, [autoFocus, dialog.dialogId, dialog.dialogType]);
+  }, [autoFocus, dialog.dialogId, dialog.dialogType, registry]);
 
   const title =
     dialog.dialogType === 'confirm'
@@ -114,7 +118,7 @@ export function DialogOverlay({
             value={promptText}
             onChange={(event) => setPromptText(event.target.value)}
             data-browser-dialog-input
-            className="mt-2.5 h-8 w-full rounded-md border border-line/40 bg-canvas px-2.5 text-[13px] text-fg outline-none focus:border-blue/70 focus:ring-1 focus:ring-blue/40"
+            className="mt-2.5 h-8 phone:h-11 w-full rounded-md border border-line/40 bg-canvas px-2.5 text-[13px] phone:text-[16px] text-fg outline-none focus:border-blue/70 focus:ring-1 focus:ring-blue/40"
           />
         ) : null}
         <div className="mt-3 flex items-center justify-end gap-2">
@@ -123,13 +127,20 @@ export function DialogOverlay({
               type="button"
               variant="ghost"
               size="sm"
+              className="phone:min-h-11"
               onClick={handleDismiss}
               data-browser-dialog-cancel
             >
               {cancelLabel}
             </Button>
           ) : null}
-          <Button type="submit" variant="primary" size="sm" data-browser-dialog-accept>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            className="phone:min-h-11"
+            data-browser-dialog-accept
+          >
             {acceptLabel}
           </Button>
         </div>
