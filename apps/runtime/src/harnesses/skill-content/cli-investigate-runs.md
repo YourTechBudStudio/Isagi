@@ -88,7 +88,7 @@ Runtime failures keep their code, reason, request ID and diagnostic data, and ga
 | `runtime_unconfigured` | No runtime address: supply `--runtime-url` or use an Isagi terminal. |
 | `runtime_unreachable` | Nothing answered at `context.runtimeUrl`. For `workflows checkpoints read`, stdout may be truncated. |
 | `runtime_response_invalid` | The runtime answered in a shape this `isagi` does not understand, usually a version mismatch. |
-| `origin_unresolved` | The current directory is not in a known worktree: pass `--origin`, `--project`, or `--worktree` explicitly. Run `isagi workspace show --json` to list IDs. |
+| `origin_unresolved` | No Isagi process context and the current directory is not in a known worktree: pass `--origin`, `--project`, or `--worktree` explicitly. Run `isagi workspace show --json` to list IDs. |
 | `filesystem_write_failed` | Writing to stdout failed; see `context.errno`. |
 | `runtime_load_failed` | `isagi serve` could not load the runtime, usually native modules built for another Node version. See [serve](cli-serve.md). |
 

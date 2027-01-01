@@ -6,6 +6,7 @@ import {
   apiEndpoints,
   workflowLaunchOriginSchema,
   type WorkflowLaunchOrigin,
+  type WorkspaceContext,
 } from '@isagi/shared/contracts';
 import type { RuntimeClient } from '@isagi/shared/runtime-client';
 
@@ -13,6 +14,7 @@ import { CliContext } from '../context.js';
 import { CliFailure } from '../errors.js';
 import { canonicalizeProspectivePath, canonicalOrAsStored, isSameOrInside } from '../paths.js';
 import { call } from '../runtime-api.js';
+import { resolveRuntimeToken } from '../target.js';
 import { readJsonObject } from './json-input.js';
 
 interface MatchedWorktree {
@@ -65,31 +67,75 @@ const matchWorktreeByCwd = Effect.fn('cli.matchWorktreeByCwd')(function* (): Eff
   return match;
 });
 
-/** Resolves `--worktree`, or matches `io.cwd` against the workspace snapshot when omitted. */
+/**
+ * Resolves the caller's live Isagi context from `ISAGI_RUNTIME_TOKEN` when present.
+ * Returns `undefined` when no process token is set or when the runtime reports `not_in_isagi_context`;
+ * all other runtime or transport failures propagate directly.
+ */
+const resolveContextFromToken = Effect.fn('cli.resolveContextFromToken')(
+  function* (): Effect.fn.Return<
+    WorkspaceContext | undefined,
+    CliFailure,
+    RuntimeClient | CliContext
+  > {
+    const io = yield* CliContext;
+    if (resolveRuntimeToken(io.env) === undefined) return undefined;
+    return yield* call(apiEndpoints.workspace.context).pipe(
+      Effect.catchIf(
+        (error) => error.document.code === 'not_in_isagi_context',
+        () => Effect.succeed(undefined),
+      ),
+    );
+  },
+);
+
+/**
+ * Resolves `--worktree`, else the caller's Isagi process-token context, else matches `io.cwd`
+ * against the workspace snapshot.
+ */
 export const resolveWorktreeTarget = Effect.fn('cli.resolveWorktreeTarget')(function* (
   explicitWorktreeId: number | undefined,
 ): Effect.fn.Return<number, CliFailure, RuntimeClient | CliContext> {
   if (explicitWorktreeId !== undefined) return explicitWorktreeId;
+  const context = yield* resolveContextFromToken();
+  if (context !== undefined) return context.worktree.id;
   return (yield* matchWorktreeByCwd()).worktreeId;
 });
 
-/** Resolves `--project`, or matches `io.cwd` against the workspace snapshot when omitted. */
+/**
+ * Resolves `--project`, else the caller's Isagi process-token context, else matches `io.cwd`
+ * against the workspace snapshot.
+ */
 export const resolveProjectTarget = Effect.fn('cli.resolveProjectTarget')(function* (
   explicitProjectId: number | undefined,
 ): Effect.fn.Return<number, CliFailure, RuntimeClient | CliContext> {
   if (explicitProjectId !== undefined) return explicitProjectId;
+  const context = yield* resolveContextFromToken();
+  if (context !== undefined) return context.project.id;
   return (yield* matchWorktreeByCwd()).projectId;
 });
 
 /**
  * Resolves `--origin` (inline JSON or `@<path>`, defaulting omitted `surfaceId` to `null` and
- * decoding against `workflowLaunchOriginSchema` before calling the runtime), or falls back to the
+ * decoding against `workflowLaunchOriginSchema` before calling the runtime), else the caller's
+ * Isagi process-token context (carrying its exact surface, pane, and agent session IDs), else the
  * worktree containing `io.cwd` and its currently focused surface.
  */
 export const resolveOrigin = Effect.fn('cli.resolveOrigin')(function* (
   rawOrigin: string | undefined,
 ): Effect.fn.Return<WorkflowLaunchOrigin, CliFailure, RuntimeClient | CliContext> {
   if (rawOrigin === undefined) {
+    const context = yield* resolveContextFromToken();
+    if (context !== undefined) {
+      return {
+        worktreeId: context.worktree.id,
+        surfaceId: context.surface?.id ?? null,
+        ...(context.pane ? { paneId: context.pane.id } : {}),
+        ...(context.pane?.kind === 'agent_session'
+          ? { agentSessionId: context.pane.content.agentSessionId }
+          : {}),
+      };
+    }
     const match = yield* matchWorktreeByCwd();
     return { worktreeId: match.worktreeId, surfaceId: match.activeSurfaceId };
   }

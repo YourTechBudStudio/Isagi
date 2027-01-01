@@ -4,7 +4,7 @@ Use `isagi workspace`, `projects`, `worktrees`, `surfaces`, and `panes` to opera
 
 ## Target resolution and path rules
 
-Commands that accept `--project` or `--worktree` default to the project or worktree containing the current directory when omitted; pass the explicit ID when operating from outside a worktree or against a remote runtime. Two exceptions are deliberate: `isagi workspace reconcile` with no `--project` reconciles every registered project, and `isagi worktrees delete` (and `delete preflight`) always require explicit `--project` and `--worktree` IDs so destructive removal never guesses from `cwd`.
+Commands that accept `--project` or `--worktree` default to the current Isagi context (resolved from `ISAGI_RUNTIME_TOKEN` when running inside an Isagi pane or command) and fall back to the project or worktree containing the current directory when run from an external terminal; pass the explicit ID to target another project or worktree, or when operating from outside a worktree or against a remote runtime. Two exceptions are deliberate: `isagi workspace reconcile` with no `--project` reconciles every registered project, and `isagi worktrees delete` (and `delete preflight`) always require explicit `--project` and `--worktree` IDs so destructive removal never guesses from context or `cwd`.
 
 `projects add <path>` and `projects relocate <projectId> <path>` resolve bare relative paths (`.`, `./repo`, `../other`) against the caller's current directory, while passing absolute paths and `~` / `~/...` paths verbatim so a remote runtime expands `~` on the runtime host. Quote `~` paths (for example `'~/code/my-repo'`) so the caller's shell does not expand `~` to a local path before `isagi` runs.
 

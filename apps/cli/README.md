@@ -12,7 +12,7 @@ Requires Node.js ^24 || ^26.
 npm install --global @yourtechbudstudio/isagi
 ```
 
-Terminals and agents launched by Isagi already have `isagi` on `PATH` with `ISAGI_RUNTIME_URL` (and `ISAGI_RUNTIME_TOKEN` when login is on) set for you.
+Terminals and agents launched by Isagi already have `isagi` on `PATH` with `ISAGI_RUNTIME_URL` and `ISAGI_RUNTIME_TOKEN` set for you.
 
 ## Command groups
 
@@ -54,7 +54,7 @@ isagi workflows runs wait 42 --timeout 300 --json
 
 ## Targeting, output, and exit codes
 
-Client commands talk to `ISAGI_RUNTIME_URL` or `--runtime-url <url>`. Pass `--json` for single-line machine-readable results and structured errors (`{ "error": { code, message, recovery, ... } }`); every failure carries a concrete next step in `recovery`. Exit status is `0` on success, `1` on a runtime or local failure, and `2` on a refused command line.
+Client commands talk to `ISAGI_RUNTIME_URL` or `--runtime-url <url>`. When `--worktree`, `--project`, or `--origin` is omitted, most commands resolve the target from `ISAGI_RUNTIME_TOKEN` inside an Isagi pane or command and fall back to matching the current working directory outside Isagi. Pass `--json` for single-line machine-readable results and structured errors (`{ "error": { code, message, recovery, ... } }`); every failure carries a concrete next step in `recovery`. Exit status is `0` on success, `1` on a runtime or local failure, and `2` on a refused command line.
 
 ## Run a runtime
 

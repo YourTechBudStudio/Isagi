@@ -21,19 +21,19 @@ export const runFlag = flag('run', positiveInteger('runId'), 'The run the record
 export const originFlag = flag(
   'origin',
   nonEmptyText('json|@file'),
-  'Launch origin as a JSON object ({"worktreeId":<id>,"surfaceId":<id|null>}) or @<path>. Defaults to the worktree containing the current directory.',
+  'Launch origin as a JSON object ({"worktreeId":<id>,"surfaceId":<id|null>}) or @<path>. Defaults to the current Isagi context, or the worktree containing the current directory.',
 ).pipe(Flag.optional);
 
 export const projectFlag = flag(
   'project',
   positiveInteger('projectId'),
-  'Target project ID. Defaults to the project owning the current directory.',
+  'Target project ID. Defaults to the current Isagi context, or the project owning the current directory.',
 ).pipe(Flag.optional);
 
 export const worktreeFlag = flag(
   'worktree',
   positiveInteger('worktreeId'),
-  'Target worktree ID. Defaults to the worktree containing the current directory.',
+  'Target worktree ID. Defaults to the current Isagi context, or the worktree containing the current directory.',
 ).pipe(Flag.optional);
 
 export const requiredProjectFlag = flag(

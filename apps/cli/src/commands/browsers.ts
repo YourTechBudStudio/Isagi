@@ -19,6 +19,7 @@ import {
 import { fromRuntimeError, type CliFailure } from '../errors.js';
 import { call } from '../runtime-api.js';
 import { clientCommand, group } from './define.js';
+import { worktreeFlag } from './flags.js';
 import { resolveWorktreeTarget } from './target-resolution.js';
 import { argument, flag, integerInRange, positiveInteger } from './values.js';
 
@@ -58,12 +59,6 @@ function projectBrowserInfo(info: BrowserInfoOutput, runtimeUrl: string) {
     },
   };
 }
-
-const worktreeFlag = flag(
-  'worktree',
-  positiveInteger('worktreeId'),
-  'Target worktree ID; defaults to the worktree containing the current working directory.',
-).pipe(Flag.optional);
 
 const browserIdArg = argument(positiveInteger('browserSessionId'), 'Durable browser session ID.');
 

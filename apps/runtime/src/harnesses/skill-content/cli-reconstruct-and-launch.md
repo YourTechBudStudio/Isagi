@@ -42,7 +42,7 @@ isagi workflows runs launch implement-story --inputs @inputs.json --origin @orig
 isagi workflows runs show 57 --json
 ```
 
-Use the export's `worktreeId` (31 here) as the destination. The origin selects the workflow package and is separate from the destination. By default the origin is the Isagi worktree containing the current directory and its focused surface, if it has one; pass `--origin '{"worktreeId":<id>,"surfaceId":<id|null>}'` (or `@<path>`) to choose it explicitly. The origin must belong to the destination's project. A plain-folder export has no worktree ID: register it first with `isagi projects add <path> --json` before using it as a launch destination.
+Use the export's `worktreeId` (31 here) as the destination. The origin selects the workflow package and is separate from the destination. By default the origin is the current Isagi context (worktree, surface, pane, and agent session from `ISAGI_RUNTIME_TOKEN`), or—outside Isagi—the registered worktree containing the current directory and its focused surface; pass `--origin '{"worktreeId":<id>,"surfaceId":<id|null>}'` (or `@<path>`) to choose it explicitly. The origin must belong to the destination's project. A plain-folder export has no worktree ID: register it first with `isagi projects add <path> --json` before using it as a launch destination.
 
 `--inputs` accepts a JSON object or `@file`. The original run's inputs are in `workflows runs show` as `inputs`. Give both placement flags or neither; without them the workflow's `placement` hook decides. See [Workflow environments](workflow-environments.md) for placement choices. Check the new run's status and environment events: a run ID alone does not prove its worktree and surface were prepared.
 

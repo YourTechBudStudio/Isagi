@@ -10,7 +10,7 @@ isagi panes split 12 --direction right --agent codex --json
 isagi agents send 7 "Review the changes in this worktree" --wait --json
 ```
 
-Read your current `pane.id`, `surface.id`, `pane.content.harness`, and `worktree.id` from `workspace context`, then split with `panes split` (pass `--worktree <worktree.id>` if your current directory is outside that worktree) and drive the returned `agentSessionId` with `agents send --wait`. When the user did not name a harness, use your own `pane.content.harness` (ask only when not in an agent pane and no harness was given), and omit `--model` and `--effort` unless specified.
+Read your current `pane.id`, `surface.id`, `pane.content.harness`, and `worktree.id` from `workspace context`, then split with `panes split` and drive the returned `agentSessionId` with `agents send --wait`. When the user did not name a harness, use your own `pane.content.harness` (ask only when not in an agent pane and no harness was given), and omit `--model` and `--effort` unless specified.
 
 Default to `--direction right` when your surface has a single pane. When spawning multiple agents, or when unsure what panes are already on the surface, inspect `isagi surfaces show <surfaceId> --json` and use `--direction down` on a side pane (to stack cleanly in a column or grid) or `surfaces create` for a fresh surface rather than stacking narrow right-splits.
 
