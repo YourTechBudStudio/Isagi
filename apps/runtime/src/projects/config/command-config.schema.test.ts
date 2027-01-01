@@ -32,6 +32,7 @@ test('command catalog accepts a valid command with all phase-one fields', () => 
           ],
           envFiles: ['.env', '.env.local'],
           env: { PORT: '5173' },
+          gracePeriod: '30s',
           lifecycle: {
             postCreate: { start: true },
             activate: { start: false },
@@ -62,6 +63,7 @@ test('command catalog accepts a valid command with all phase-one fields', () => 
     ],
     envFiles: ['.env', '.env.local'],
     env: { PORT: '5173' },
+    gracePeriodMs: 30_000,
     lifecycle: {
       postCreate: { start: true },
       activate: { start: false },
@@ -527,4 +529,43 @@ test('command catalog decode errors name the field, the expectation and the offe
     failureFor({ name: 'dev', command: 'pnpm dev', ports: [{ envVar: '1PORT' }] }),
     'commands[0].ports[0].envVar Expected a POSIX shell variable name: letters, digits, and underscores, not starting with a digit, got "1PORT"',
   );
+});
+
+test('command catalog validates and normalizes gracePeriod', () => {
+  assert.equal(
+    normalizeCommandCatalogConfig(
+      { commands: [{ name: 'dev', command: 'pnpm dev' }] },
+      { worktreeRootPath: root },
+    ).commands[0]?.gracePeriodMs,
+    null,
+  );
+
+  for (const [raw, expectedMs] of [
+    ['500ms', 500],
+    ['10s', 10_000],
+    ['15S', 15_000],
+    ['2m', 120_000],
+    ['4m', 240_000],
+  ] as const) {
+    assert.equal(
+      normalizeCommandCatalogConfig(
+        { commands: [{ name: 'dev', command: 'pnpm dev', gracePeriod: raw }] },
+        { worktreeRootPath: root },
+      ).commands[0]?.gracePeriodMs,
+      expectedMs,
+      raw,
+    );
+  }
+
+  for (const invalid of ['0s', '0ms', '-5s', '1.5s', '5m', '1h', 'banana', '   ', null, 10]) {
+    assert.throws(
+      () =>
+        normalizeCommandCatalogConfig(
+          { commands: [{ name: 'dev', command: 'pnpm dev', gracePeriod: invalid }] },
+          { worktreeRootPath: root },
+        ),
+      /commands\[0\]\.gracePeriod/,
+      `gracePeriod ${String(invalid)} should be rejected`,
+    );
+  }
 });

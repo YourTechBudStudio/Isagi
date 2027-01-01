@@ -14,9 +14,12 @@ import {
   agentHarnessSchema,
   agentSessionInteractionModeSchema,
   attentionStateSchema,
+  commandGracePeriodMaxLabel,
+  commandGracePeriodMaxMs,
   commandLogsTailMaximum,
   isoTimestampSchema,
   paginationQuerySchema,
+  parsePositiveDurationMs,
   splitPaneDirectionSchema,
   workflowRunStatusSchema,
   worktreeBaseRefSchema,
@@ -172,6 +175,40 @@ export const logTailLimit: ValueKind<number> = {
           ok: false,
           problem: `must be a whole number from 1 to ${commandLogsTailMaximum}`,
         };
+  },
+};
+
+export const positiveDurationMs: ValueKind<number> = {
+  metavar: 'duration',
+  convert: (raw) => {
+    const parsed = parsePositiveDurationMs(raw, {
+      maxMs: commandGracePeriodMaxMs,
+      maxLabel: commandGracePeriodMaxLabel,
+    });
+    return parsed.ok ? { ok: true, value: parsed.ms } : { ok: false, problem: parsed.message };
+  },
+};
+
+export const positiveDurationString: ValueKind<string> = {
+  metavar: 'duration',
+  convert: (raw) => {
+    const trimmed = raw.trim();
+    const parsed = parsePositiveDurationMs(trimmed, {
+      maxMs: commandGracePeriodMaxMs,
+      maxLabel: commandGracePeriodMaxLabel,
+    });
+    return parsed.ok ? { ok: true, value: trimmed } : { ok: false, problem: parsed.message };
+  },
+};
+
+export const envAssignment: ValueKind<readonly [string, string]> = {
+  metavar: 'KEY=VALUE',
+  convert: (raw) => {
+    const equals = raw.indexOf('=');
+    if (equals <= 0) {
+      return { ok: false, problem: 'must be KEY=VALUE with a non-empty key' };
+    }
+    return { ok: true, value: [raw.slice(0, equals), raw.slice(equals + 1)] as const };
   },
 };
 

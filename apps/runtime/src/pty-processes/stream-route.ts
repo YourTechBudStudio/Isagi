@@ -22,9 +22,9 @@ import {
   PtyService,
   type PtyAttachError,
   type PtyAttachment,
-  type PtyAttachmentMode,
   type PtyAttachmentPlan,
 } from './service.js';
+import type { PtyAttachmentMode } from './service/attachments.js';
 
 type StreamSocketMessage<Preamble extends { readonly type: string }> =
   | Preamble

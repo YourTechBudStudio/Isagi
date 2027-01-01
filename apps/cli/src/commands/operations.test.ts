@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, test } from 'node:test';
@@ -484,4 +484,256 @@ test('commands, surfaces, and panes route payloads and target resolution accurat
     endpointId: 'surfaces.deletePane',
     args: [{ surfaceId: 7, paneId: 12 }],
   });
+});
+
+test('commands stop and restart forward --grace-period and --force and reject invalid combinations locally', async () => {
+  const runtime = fakeRuntime({
+    'commands.stop': (params, body) => ({ params, body }),
+    'commands.restart': (params, body) => ({ params, body }),
+  });
+
+  for (const [verb, endpointId] of [
+    ['stop', 'commands.stop'],
+    ['restart', 'commands.restart'],
+  ] as const) {
+    const withGrace = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--grace-period', '30s', '--json'],
+      { runtime },
+    );
+    assert.equal(withGrace.code, 0, `${verb} --grace-period`);
+    assert.deepEqual(runtime.calls.at(-1), {
+      endpointId,
+      args: [{ worktreeId: 21 }, { commandName: 'dev', gracePeriodMs: 30_000 }],
+    });
+
+    const withForce = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--force', '--json'],
+      { runtime },
+    );
+    assert.equal(withForce.code, 0, `${verb} --force`);
+    assert.deepEqual(runtime.calls.at(-1), {
+      endpointId,
+      args: [{ worktreeId: 21 }, { commandName: 'dev', force: true }],
+    });
+
+    const callCountBeforeInvalid = runtime.calls.length;
+    const bothFlags = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--grace-period', '30s', '--force', '--json'],
+      { runtime },
+    );
+    assert.equal(bothFlags.code, 2, `${verb} both flags`);
+    const bothDoc = onlyJsonDocument(bothFlags.stdout) as {
+      error: { code: string; recovery: string };
+    };
+    assert.equal(bothDoc.error.code, 'cli_usage_invalid');
+    assert.match(bothDoc.error.recovery, /--grace-period.*--force/);
+
+    const zeroGrace = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--grace-period', '0s', '--json'],
+      { runtime },
+    );
+    assert.equal(zeroGrace.code, 2, `${verb} 0s grace`);
+    assert.equal(
+      (onlyJsonDocument(zeroGrace.stdout) as { error: { code: string } }).error.code,
+      'cli_usage_invalid',
+    );
+
+    const overMaxGrace = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--grace-period', '5m', '--json'],
+      { runtime },
+    );
+    assert.equal(overMaxGrace.code, 2, `${verb} 5m grace`);
+    assert.equal(
+      (onlyJsonDocument(overMaxGrace.stdout) as { error: { code: string } }).error.code,
+      'cli_usage_invalid',
+    );
+    assert.equal(runtime.calls.length, callCountBeforeInvalid);
+  }
+
+  // `commands run` does not accept stop flags.
+  const runWithForce = await runIsagi(
+    ['commands', 'run', 'dev', '--worktree', '21', '--force', '--json'],
+    { runtime },
+  );
+  assert.equal(runWithForce.code, 2);
+});
+
+test('commands spawn supports ergonomic flags, --config inline and @file, enforces mutual exclusivity, and documents schema in --help', async () => {
+  const runtime = fakeRuntime({
+    'commands.spawn': (params, body) => ({ params, body }),
+  });
+
+  const ergonomic = await runIsagi(
+    [
+      'commands',
+      'spawn',
+      'preview-a1b2',
+      '--worktree',
+      '21',
+      '--command',
+      'node server.js',
+      '--cwd',
+      'apps/web',
+      '--grace-period',
+      '30s',
+      '--env',
+      'NODE_ENV=test',
+      '--env',
+      'EXTRA=a=b',
+      '--json',
+    ],
+    { runtime },
+  );
+  assert.equal(ergonomic.code, 0, ergonomic.stdout + ergonomic.stderr);
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'commands.spawn',
+    args: [
+      { worktreeId: 21 },
+      {
+        commandName: 'preview-a1b2',
+        config: {
+          command: 'node server.js',
+          cwd: 'apps/web',
+          gracePeriod: '30s',
+          env: { NODE_ENV: 'test', EXTRA: 'a=b' },
+        },
+      },
+    ],
+  });
+
+  const inlineConfig = await runIsagi(
+    [
+      'commands',
+      'spawn',
+      'web-e5f6',
+      '--worktree',
+      '21',
+      '--config',
+      '{"name":"web-e5f6","command":"pnpm dev --port $PORT","ports":[{"envVar":"PORT","paths":[{"label":"app","path":"/"}]}]}',
+      '--json',
+    ],
+    { runtime },
+  );
+  assert.equal(inlineConfig.code, 0, inlineConfig.stdout + inlineConfig.stderr);
+  assert.deepEqual(runtime.calls.at(-1), {
+    endpointId: 'commands.spawn',
+    args: [
+      { worktreeId: 21 },
+      {
+        commandName: 'web-e5f6',
+        config: {
+          name: 'web-e5f6',
+          command: 'pnpm dev --port $PORT',
+          ports: [{ envVar: 'PORT', paths: [{ label: 'app', path: '/' }] }],
+        },
+      },
+    ],
+  });
+
+  // @file support via temp directory as cwd.
+  const dir = mkdtempSync(join(tmpdir(), 'isagi-cli-spawn-'));
+  try {
+    writeFileSync(
+      join(dir, 'cmd.json'),
+      JSON.stringify({ command: 'pnpm preview', gracePeriod: '1m' }),
+    );
+    const fromFile = await runIsagi(
+      ['commands', 'spawn', 'file-1234', '--worktree', '21', '--config', '@cmd.json', '--json'],
+      { runtime, cwd: dir },
+    );
+    assert.equal(fromFile.code, 0, fromFile.stdout + fromFile.stderr);
+    assert.deepEqual(runtime.calls.at(-1), {
+      endpointId: 'commands.spawn',
+      args: [
+        { worktreeId: 21 },
+        {
+          commandName: 'file-1234',
+          config: { command: 'pnpm preview', gracePeriod: '1m' },
+        },
+      ],
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const callCountBeforeErrors = runtime.calls.length;
+
+  // Missing both --config and --command.
+  const missingBoth = await runIsagi(['commands', 'spawn', 'bad-1', '--worktree', '21', '--json'], {
+    runtime,
+  });
+  assert.equal(missingBoth.code, 2);
+  assert.equal(
+    (onlyJsonDocument(missingBoth.stdout) as { error: { code: string } }).error.code,
+    'cli_usage_invalid',
+  );
+
+  // Mixing --config with ergonomic flags.
+  for (const extra of [
+    ['--command', 'echo hi'],
+    ['--cwd', 'apps/web'],
+    ['--grace-period', '15s'],
+    ['--env', 'A=1'],
+  ]) {
+    const mixed = await runIsagi(
+      [
+        'commands',
+        'spawn',
+        'bad-2',
+        '--worktree',
+        '21',
+        '--config',
+        '{"command":"echo hi"}',
+        ...extra,
+        '--json',
+      ],
+      { runtime },
+    );
+    assert.equal(mixed.code, 2, `mixed --config with ${extra[0]}`);
+    assert.equal(
+      (onlyJsonDocument(mixed.stdout) as { error: { code: string } }).error.code,
+      'cli_usage_invalid',
+    );
+  }
+
+  // Mismatched name inside --config.
+  const mismatchedName = await runIsagi(
+    [
+      'commands',
+      'spawn',
+      'expected-name',
+      '--worktree',
+      '21',
+      '--config',
+      '{"name":"other-name","command":"echo hi"}',
+      '--json',
+    ],
+    { runtime },
+  );
+  assert.equal(mismatchedName.code, 2);
+  assert.equal(
+    (onlyJsonDocument(mismatchedName.stdout) as { error: { code: string } }).error.code,
+    'cli_usage_invalid',
+  );
+
+  assert.equal(runtime.calls.length, callCountBeforeErrors);
+
+  // `--help` documents the complete --config schema and mutual-exclusivity rule.
+  const help = await runIsagi(['commands', 'spawn', '--help'], { runtime });
+  assert.equal(help.code, 0);
+  const helpText = help.stdout + help.stderr;
+  for (const needle of [
+    '--config',
+    'mutually exclusive',
+    '"command"',
+    '"cwd"',
+    '"env"',
+    '"envFiles"',
+    '"ports"',
+    '"gracePeriod"',
+    '"lifecycle"',
+    '4m',
+  ]) {
+    assert.match(helpText, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+  }
 });

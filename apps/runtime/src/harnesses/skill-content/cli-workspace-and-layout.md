@@ -47,12 +47,17 @@ Always place `preflight` immediately after `worktrees delete` (never put `--proj
 ```sh
 isagi commands list --worktree 3 --json
 isagi commands run dev --worktree 3 --json
+isagi commands spawn preview-a1b2 --command "pnpm preview" --worktree 3 --json
+isagi commands spawn api-c3d4 --config '{"command":"pnpm dev --port $PORT","ports":[{"envVar":"PORT","paths":[{"label":"app","path":"/"}]}]}' --worktree 3 --json
 isagi commands logs dev --worktree 3 --tail 100 --json
-isagi commands restart dev --worktree 3 --json
+isagi commands restart dev --grace-period 30s --worktree 3 --json
 isagi commands stop dev --worktree 3 --json
+isagi commands stop dev --force --worktree 3 --json
 ```
 
-`commands logs` reads the command's trailing log lines remotely through the runtime (use `--tail` to adjust the line count).
+Use `isagi commands spawn <name>` to hand off ad-hoc or throwaway servers and background processes during a turn instead of running a background shell process inside the agent turn; spawned commands get managed logs (`commands logs`), allocated ports and URL badges, and normal worktree lifecycle management. Pass either ergonomic flags (`--command`, plus optional `--cwd`, `--grace-period`, `--env`) or `--config <json|@path>` for the full command config; the two modes are mutually exclusive, and `isagi commands spawn --help` documents the complete `--config` schema. Pick a unique name (for example, append a short hex suffix such as `preview-a1b2`) to avoid `command_already_exists` collisions with configured or existing temporary commands in the same worktree. Temporary commands persist for the life of the worktree (surviving runtime restarts and staying visible after stop or exit so logs remain readable) and disappear when the worktree is deleted; if `.isagi/config.yaml` later defines the same name, `.isagi/config.yaml` takes precedence.
+
+`commands stop` and `commands restart` honor the command's configured `gracePeriod` (defaulting to `10s`); pass `--grace-period <duration>` to override it for one call or `--force` to escalate directly to `SIGKILL` (the two flags are mutually exclusive). `commands logs` reads the command's trailing log lines remotely through the runtime (use `--tail` to adjust the line count).
 
 ## Surfaces and panes
 

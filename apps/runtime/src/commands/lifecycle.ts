@@ -4,13 +4,9 @@ import type { CommandActionOutput } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../platform/diagnostics/index.js';
 import type { DatabaseError } from '../platform/persistence/index.js';
-import type {
-  WorktreeCommandCatalogConfig,
-  WorktreeCommandConfig,
-  ProjectRepository,
-} from '../projects/index.js';
-import { loadWorktreeCommandCatalog } from '../projects/index.js';
+import type { WorktreeCommandConfig, ProjectRepository } from '../projects/index.js';
 import type { DurablePtyTerminationReason } from '../pty-processes/index.js';
+import { loadEffectiveWorktreeCommandCatalog } from './catalog.js';
 import type { CommandCleanupFailure, CommandCleanupResult, CommandTarget } from './convergence.js';
 import { CommandError, type CommandServiceError } from './errors.js';
 import type { CommandStopCause, CommandStopResult } from './outcomes.js';
@@ -62,7 +58,10 @@ export interface CommandLifecycleDependencies {
   // because the file no longer parses — and the runtime still owns its process.
   readonly stopManagedCommand: (
     input: { readonly worktreeId: number; readonly commandName: string },
-    options: { readonly cause: CommandStopCause },
+    options: {
+      readonly cause: CommandStopCause;
+      readonly configuredGracePeriodMs?: number | null | undefined;
+    },
   ) => Effect.Effect<CommandStopResult, CommandServiceError>;
   // Process accounting for one command, shared with boot convergence: clean up
   // every incarnation it still refers to and repair ownership when exactly one
@@ -89,7 +88,8 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
 
   const worktreeCatalog = Effect.fnUntraced(function* (worktreeId: number) {
     const target = yield* loadCommandTarget(projectRepository, worktreeId);
-    const catalog = yield* loadWorktreeCommandCatalog({
+    const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+      worktreeId: target.worktree.id,
       worktreeRootPath: target.worktree.path,
     });
     return { worktreeRootPath: target.worktree.path, catalog };
@@ -107,7 +107,7 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
       // re-establishing the environment is what that caller is asking for. `runCommand` already
       // returns without launching when a command is still running, so only a command that exited
       // or failed is started again.
-      for (const command of catalog.config.commands) {
+      for (const command of catalog.configuredCommands) {
         if (!command.lifecycle.postCreate.start) continue;
         yield* deps
           .withLock(
@@ -123,13 +123,22 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
   const stopPreDeleteCommands = Effect.fnUntraced(function* (worktreeId: number) {
     const { catalog } = yield* worktreeCatalog(worktreeId);
     if (catalog.status === 'config_error') {
-      yield* logLifecycleSkipped('preDelete', worktreeId, catalog.diagnostic.message);
-      return;
+      yield* Effect.logWarning(
+        'Configured preDelete lifecycle skipped for an unreadable config; stopping temporary commands',
+      ).pipe(
+        Effect.annotateLogs({
+          pass: 'preDelete',
+          worktreeId,
+          diagnostic: catalog.diagnostic.message,
+        }),
+      );
     }
     // Propagating, unlike deactivation: a worktree delete that could not stop
     // a command must report `command_cleanup_failed` rather than silently
-    // orphan a live process.
-    for (const command of catalog.config.commands) {
+    // orphan a live process. On `config_error`, `allCommands` still contains
+    // persisted temporary commands so their `preDelete.stop` and `gracePeriod`
+    // are honored cleanly.
+    for (const command of catalog.allCommands) {
       if (!command.lifecycle.preDelete.stop) continue;
       yield* deps.withLock(
         { worktreeId, commandName: command.name },
@@ -140,12 +149,47 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
 
   const stopAllManagedCommands = Effect.fnUntraced(function* (worktreeId: number) {
     const states = yield* commandRepository.listRunningStatesForWorktree(worktreeId);
+    if (states.length === 0) return;
+
+    // Best-effort catalog read so running commands with a configured `gracePeriod`
+    // (including temporary commands and `preDelete.stop: false` / prune targets)
+    // still honor it. Unreadable `.isagi/config.yaml` still preserves temporary
+    // commands' grace periods while falling back to the runtime default for
+    // configured commands.
+    const gracePeriodByName = yield* worktreeCatalog(worktreeId).pipe(
+      Effect.flatMap(({ catalog }) => {
+        const map = new Map(
+          catalog.allCommands.map((command) => [command.name, command.gracePeriodMs]),
+        );
+        if (catalog.status === 'configured') {
+          return Effect.succeed(map);
+        }
+        return Effect.logWarning(
+          'Command stop falling back to default grace period due to unreadable config',
+        ).pipe(
+          Effect.annotateLogs({ worktreeId, diagnostic: catalog.diagnostic.message }),
+          Effect.as(map),
+        );
+      }),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          'Command stop falling back to default grace period due to catalog lookup failure',
+        ).pipe(
+          Effect.annotateLogs({ worktreeId, cause: describeOperationalCause(error) }),
+          Effect.as(new Map<string, number | null>()),
+        ),
+      ),
+    );
+
     for (const state of states) {
       yield* deps.withLock(
         { worktreeId: state.worktreeId, commandName: state.commandName },
         stopManagedCommand(
           { worktreeId: state.worktreeId, commandName: state.commandName },
-          { cause: 'user' },
+          {
+            cause: 'user',
+            configuredGracePeriodMs: gracePeriodByName.get(state.commandName) ?? null,
+          },
         ),
       );
     }
@@ -232,13 +276,14 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
   const deactivateWorktreeCommands = Effect.fnUntraced(function* (worktreeId: number) {
     const { catalog } = yield* worktreeCatalog(worktreeId);
     if (catalog.status === 'config_error') {
-      // Running commands are left alone so a configured keep-alive command is
-      // not stopped on the strength of an unreadable config.
+      // Running commands — including temporary commands whose name may be
+      // shadowed by an unreadable `.isagi/config.yaml` keep-alive entry — are
+      // left alone so a YAML typo can never kill a live keep-alive process.
       yield* logLifecycleSkipped('deactivate', worktreeId, catalog.diagnostic.message);
       return;
     }
     const states = yield* commandRepository.listStatesForWorktree(worktreeId);
-    const candidates = deactivationCandidates(catalog.config, states);
+    const candidates = deactivationCandidates(catalog.allCommands, states);
 
     let suspended = 0;
     let failures = 0;
@@ -248,7 +293,10 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
           { worktreeId, commandName: candidate.commandName },
           stopManagedCommand(
             { worktreeId, commandName: candidate.commandName },
-            { cause: 'deactivation' },
+            {
+              cause: 'deactivation',
+              configuredGracePeriodMs: candidate.gracePeriodMs,
+            },
           ),
         )
         .pipe(Effect.result);
@@ -289,11 +337,13 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
   ) {
     const { worktreeRootPath, catalog } = yield* worktreeCatalog(worktreeId);
     if (catalog.status === 'config_error') {
+      // Skip activation when `.isagi/config.yaml` is unreadable so a shadowed
+      // temporary command cannot be launched in place of a configured command.
       yield* logLifecycleSkipped('activate', worktreeId, catalog.diagnostic.message);
       return;
     }
     const states = yield* commandRepository.listStatesForWorktree(worktreeId);
-    const plan = buildActivationPlan({ commands: catalog.config.commands, states, cause });
+    const plan = buildActivationPlan({ commands: catalog.allCommands, states, cause });
 
     let resumed = 0;
     let automated = 0;
@@ -348,9 +398,12 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
     // costs one parse here and one more inside `runCommand`, which resolves
     // the command itself; at desktop scale that is the right trade for
     // letting a config edit beat a stale plan.
-    const fresh = yield* loadWorktreeCommandCatalog({ worktreeRootPath });
+    const fresh = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+      worktreeId,
+      worktreeRootPath,
+    });
     if (fresh.status === 'config_error') return yield* discard('config_error');
-    const command = fresh.config.commands.find((candidate) => candidate.name === entry.commandName);
+    const command = fresh.byName.get(entry.commandName);
     if (!command) return yield* discard('config_removed');
 
     if (entry.reason === 'resume' || entry.reason === 'keep_alive') {
@@ -415,7 +468,7 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
         continue;
       }
       const keepAlive = new Set(
-        catalog.config.commands
+        catalog.allCommands
           .filter((command) => !command.lifecycle.deactivate.stop)
           .map((command) => command.name),
       );
@@ -481,19 +534,28 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
 interface DeactivationCandidate {
   readonly commandName: string;
   readonly origin: 'configured' | 'swept';
+  readonly gracePeriodMs: number | null;
 }
 
 function deactivationCandidates(
-  config: WorktreeCommandCatalogConfig,
+  commands: readonly WorktreeCommandConfig[],
   states: readonly CommandStateRow[],
 ): readonly DeactivationCandidate[] {
-  const configuredNames = new Set(config.commands.map((command) => command.name));
-  const configured = config.commands
+  const knownNames = new Set(commands.map((command) => command.name));
+  const configured = commands
     .filter((command) => command.lifecycle.deactivate.stop)
-    .map((command) => ({ commandName: command.name, origin: 'configured' as const }));
+    .map((command) => ({
+      commandName: command.name,
+      origin: 'configured' as const,
+      gracePeriodMs: command.gracePeriodMs,
+    }));
   const swept = states
-    .filter((state) => !configuredNames.has(state.commandName))
-    .map((state) => ({ commandName: state.commandName, origin: 'swept' as const }));
+    .filter((state) => !knownNames.has(state.commandName))
+    .map((state) => ({
+      commandName: state.commandName,
+      origin: 'swept' as const,
+      gracePeriodMs: null,
+    }));
   return [...configured, ...swept];
 }
 

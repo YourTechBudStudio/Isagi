@@ -7,7 +7,7 @@ import type { PtyRepository } from '../repository.js';
 import type { PtyProcessRecord } from '../types.js';
 import { PtyServiceError, PtyTeardownError, PtyTerminationInProgressError } from '../types.js';
 import type { ActiveAttachment } from './attachments.js';
-import { detachActiveAttachment } from './attachments.js';
+import { detachActiveAttachment, drainAndDetachActiveAttachment } from './attachments.js';
 import { decodeBackendRef } from './backend-ref.js';
 import { transitionProcessAndPublish } from './events.js';
 import {
@@ -93,6 +93,7 @@ export function terminatePtyProcess(input: {
   readonly ptyProcessId: number;
   readonly reason: DurablePtyTerminationReason;
   readonly gracefulTimeoutMs?: number | undefined;
+  readonly force?: boolean | undefined;
 }) {
   return Effect.gen(function* () {
     const session = yield* findPtyProcessOrFail(input.repository, input.ptyProcessId);
@@ -129,6 +130,7 @@ function runReservedTermination(
     readonly retry: PtyPersistenceRetry;
     readonly reason: DurablePtyTerminationReason;
     readonly gracefulTimeoutMs?: number | undefined;
+    readonly force?: boolean | undefined;
   },
   session: PtyProcessRecord,
   termination: PtyTerminationState,
@@ -144,11 +146,26 @@ function runReservedTermination(
     // current launch preference.
     const backend = yield* input.catalog.forBackend(session.backend);
 
-    yield* detachActiveAttachment(input.activeAttachments, session.id);
+    // Nobody may type into a process that is being stopped, so an interactive attachment goes first. A read-only
+    // viewer stays: what a process prints while it shuts down is what its log is being watched for.
+    if (input.activeAttachments.get(session.id)?.mode === 'interactive') {
+      yield* detachActiveAttachment(input.activeAttachments, session.id);
+    }
 
     const killResult = yield* restore(
-      backend.terminate({ ref, gracefulTimeoutMs: input.gracefulTimeoutMs ?? 2_000 }),
+      input.force
+        ? backend.kill(ref)
+        : backend.terminate({
+            ref,
+            gracefulTimeoutMs: input.gracefulTimeoutMs ?? 2_000,
+            escalate: termination.escalate,
+          }),
     ).pipe(Effect.result);
+
+    // The process is gone. On a failure it may still be alive, so a viewer keeps watching it.
+    if (Result.isSuccess(killResult)) {
+      yield* drainAndDetachActiveAttachment(input.activeAttachments, session.id);
+    }
 
     // Affirmative kill. The captured exit, if any, describes the death this
     // attempt caused, so it is discarded rather than persisted as an

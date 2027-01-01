@@ -622,6 +622,7 @@ function configuredCommand(input: {
     env: {},
     envFiles: [],
     ports: [],
+    gracePeriodMs: null,
     lifecycle: {
       ...defaultCommandLifecycle,
       activate: { start: input.activateStart ?? false },

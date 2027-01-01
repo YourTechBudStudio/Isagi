@@ -69,6 +69,7 @@ export function clientCommand<const Config extends Command.Command.Config>(
   verb: string,
   spec: {
     readonly summary: string;
+    readonly description?: string;
     readonly examples: Examples;
     readonly config: Config;
     readonly stdout?: 'raw';
@@ -155,7 +156,10 @@ export function clientCommand<const Config extends Command.Command.Config>(
     },
   ).pipe(
     Command.withDescription(
-      [spec.summary, jsonNote, ...(stdout === 'raw' ? [rawNote] : [])].join(' '),
+      [
+        [spec.summary, jsonNote, ...(stdout === 'raw' ? [rawNote] : [])].join(' '),
+        ...(spec.description ? [spec.description] : []),
+      ].join('\n\n'),
     ),
     Command.withShortDescription(spec.summary),
     Command.withExamples(spec.examples),

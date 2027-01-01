@@ -290,6 +290,7 @@ export const minimalCommandLines: Readonly<Record<string, readonly string[]>> = 
   'worktrees delete': ['--project', '1', '--worktree', '3'],
   'commands list': [],
   'commands run': ['dev'],
+  'commands spawn': ['preview-a1b2', '--command', 'echo'],
   'commands stop': ['dev'],
   'commands restart': ['dev'],
   'commands logs': ['dev'],

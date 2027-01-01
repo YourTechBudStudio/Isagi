@@ -13,6 +13,7 @@ import {
   sendApiError,
   type RouteRuntime,
 } from '../platform/http/index.js';
+import { PtyService } from '../pty-processes/index.js';
 import { RuntimeConfig } from '../runtime-config/index.js';
 import {
   isWebUiDocumentRequest,
@@ -91,6 +92,12 @@ export const HttpServerLayer = Layer.effect(
     // Acquired after Fastify, so released before it: every request and socket fiber is interrupted (and answered)
     // before Fastify waits for its connections.
     const requests = yield* FiberSet.make<unknown, unknown>();
+    const pty = yield* PtyService;
+    // Registered AFTER `requests` so it runs BEFORE `requests` closes (LIFO): any HTTP request
+    // currently blocked inside an uninterruptible graceful PTY stop (such as `commands/stop` or
+    // worktree delete) is escalated immediately so server shutdown finishes inside the desktop's
+    // 3s `stopGrace` budget and `PtyService`'s shutdown sweep still runs.
+    yield* Effect.addFinalizer(() => pty.escalateAllTerminations);
     const runPromise = yield* FiberSet.runtimePromise(requests)<RuntimeServices>();
     const runFork = yield* FiberSet.runtime(requests)<RuntimeServices>();
     const runtime: RouteRuntime<RuntimeServices> = {

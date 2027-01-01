@@ -167,10 +167,15 @@ function patchCommandStatus(
     return {
       ...data,
       commands: patchCommands(data.commands),
+      temporaryCommands: patchCommands(data.temporaryCommands),
       removedCommands: patchCommands(data.removedCommands),
     };
   }
-  return { ...data, managedCommands: patchCommands(data.managedCommands) };
+  return {
+    ...data,
+    temporaryCommands: patchCommands(data.temporaryCommands),
+    managedCommands: patchCommands(data.managedCommands),
+  };
 }
 
 // --- The connection ---------------------------------------------------------------------------------

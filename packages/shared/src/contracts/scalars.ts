@@ -19,6 +19,58 @@ export const isoTimestampSchema = Schema.String.check(
   }),
 );
 
+export type ParsedDurationMs =
+  | { readonly ok: true; readonly ms: number }
+  | { readonly ok: false; readonly message: string };
+
+const positiveDurationPattern = /^(\d+)(ms|s|m|h)$/i;
+const durationUnitMultipliers = {
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+} as const;
+
+/**
+ * Parses a positive duration string (`<positive-int>(ms|s|m|h)`, case-insensitive) into milliseconds.
+ * Rejects zero, negative, non-safe-integer, and malformed inputs.
+ */
+export function parsePositiveDurationMs(
+  input: string,
+  options?: { readonly maxMs?: number | undefined; readonly maxLabel?: string | undefined },
+): ParsedDurationMs {
+  const bound =
+    options?.maxMs !== undefined ? (options.maxLabel ?? `${options.maxMs}ms`) : undefined;
+  const formatHint =
+    bound !== undefined
+      ? `a positive duration up to ${bound} (e.g. 500ms, 10s, 2m)`
+      : 'a positive duration like 500ms, 10s, 2m, or 1h';
+  const trimmed = input.trim();
+  const match = positiveDurationPattern.exec(trimmed);
+  if (!match) {
+    return {
+      ok: false,
+      message: `must be ${formatHint}`,
+    };
+  }
+  const amount = Number(match[1]);
+  const unit = match[2]!.toLowerCase() as keyof typeof durationUnitMultipliers;
+  const ms = amount * durationUnitMultipliers[unit];
+  if (!Number.isSafeInteger(ms) || ms <= 0) {
+    return {
+      ok: false,
+      message: `must be greater than 0 and ${formatHint}`,
+    };
+  }
+  if (options?.maxMs !== undefined && ms > options.maxMs) {
+    return {
+      ok: false,
+      message: `must be at most ${bound}`,
+    };
+  }
+  return { ok: true, ms };
+}
+
 /**
  * The runtime's route decoder turns every all-digit query value into a number before decoding, so a
  * free-text query field must accept that number back as text. Without this a file named `2024`, a

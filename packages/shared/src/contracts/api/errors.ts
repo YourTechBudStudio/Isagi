@@ -147,6 +147,7 @@ export const worktreeCommandsRejectionReasonSchema = Schema.Literals([
   'worktree_not_found',
   'command_config_invalid',
   'command_not_found',
+  'command_already_exists',
   'command_action_failed',
 ]);
 
@@ -408,10 +409,11 @@ export const sessionLaunchRejectedErrorSchema = Schema.Struct({
 
 export const worktreeCommandsRejectedErrorSchema = Schema.Struct({
   code: Schema.Literal('worktree_commands_rejected'),
-  // 400 for validation/not-found reasons the caller can fix; 500 for
-  // `command_action_failed`, which is a degraded-runtime failure (e.g. a PTY
-  // termination that did not go through), not a rejected request.
-  status: Schema.Literals([400, 500]),
+  // 400 for validation/not-found reasons the caller can fix; 409 for
+  // `command_already_exists` name collisions; 500 for `command_action_failed`,
+  // which is a degraded-runtime failure (e.g. a PTY termination that did not
+  // go through), not a rejected request.
+  status: Schema.Literals([400, 409, 500]),
   ...errorEnvelopeFields,
   data: Schema.Struct({
     reason: worktreeCommandsRejectionReasonSchema,

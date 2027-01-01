@@ -137,7 +137,13 @@ test('runtime client calls the worktree commands endpoint', async () => {
     return Promise.resolve(
       new Response(
         JSON.stringify({
-          data: { status: 'configured', worktreeId: 10, commands: [], removedCommands: [] },
+          data: {
+            status: 'configured',
+            worktreeId: 10,
+            commands: [],
+            temporaryCommands: [],
+            removedCommands: [],
+          },
           meta: { requestId: 'req-commands' },
         }),
         { status: 200 },
@@ -154,6 +160,7 @@ test('runtime client calls the worktree commands endpoint', async () => {
     status: 'configured',
     worktreeId: 10,
     commands: [],
+    temporaryCommands: [],
     removedCommands: [],
   });
 });
@@ -577,7 +584,13 @@ test('RuntimeApi.layer resolves the runtime URL per request, from the page origi
     requested.push(String(input));
     return Promise.resolve(
       Response.json({
-        data: { status: 'configured', worktreeId: 10, commands: [], removedCommands: [] },
+        data: {
+          status: 'configured',
+          worktreeId: 10,
+          commands: [],
+          temporaryCommands: [],
+          removedCommands: [],
+        },
         meta: { requestId: 'req-commands' },
       }),
     );

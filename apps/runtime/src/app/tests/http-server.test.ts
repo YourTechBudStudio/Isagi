@@ -585,6 +585,66 @@ function restoreEnvironment(name: string, value: string | undefined) {
   process.env[name] = value;
 }
 
+test('closing HttpServerLayer during a long HTTP commands/stop escalates inside the shutdown budget', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-runtime-http-stop-shutdown-'));
+  const projectRoot = mkdtempSync(join(tmpdir(), 'isagi-runtime-http-stop-project-'));
+  let runtime: BootedRuntime | undefined;
+
+  try {
+    mkdirSync(join(projectRoot, '.isagi'), { recursive: true });
+    writeFileSync(
+      join(projectRoot, '.isagi', 'config.yaml'),
+      'commands:\n  - name: slow-stop\n    command: trap "" TERM; sleep 30\n    gracePeriod: 30s\n',
+    );
+    runtime = await bootRuntime({ dataDirectory: dataRoot });
+
+    const added = await runtime.server.inject({
+      method: 'POST',
+      url: '/api/v1/projects',
+      payload: { path: projectRoot },
+    });
+    assert.equal(added.statusCode, 200);
+    const workspace = await runtime.server.inject({ method: 'GET', url: '/api/v1/workspace' });
+    assert.equal(workspace.statusCode, 200);
+    const worktreeId = workspace.json<{
+      data: { projects: ReadonlyArray<{ worktrees: ReadonlyArray<{ id: number }> }> };
+    }>().data.projects[0]?.worktrees[0]?.id;
+    assert.ok(worktreeId, 'expected project root worktree');
+
+    const started = await runtime.server.inject({
+      method: 'POST',
+      url: `/api/v1/worktrees/${worktreeId}/commands/run`,
+      payload: { commandName: 'slow-stop' },
+    });
+    assert.equal(started.statusCode, 200);
+
+    // Give the shell time to install `trap "" TERM`, then issue a real HTTP stop
+    // so the request fiber is actively waiting inside the 30s graceful timeout.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const stopRequest = fetch(`${runtime.url}/api/v1/worktrees/${worktreeId}/commands/stop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ commandName: 'slow-stop' }),
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    const closeStartedAt = Date.now();
+    await runtime.close();
+    const closeElapsedMs = Date.now() - closeStartedAt;
+    runtime = undefined;
+    await stopRequest;
+
+    assert.ok(
+      closeElapsedMs < 2_500,
+      `expected runtime shutdown during 30s HTTP stop to finish within budget, took ${closeElapsedMs}ms`,
+    );
+  } finally {
+    await runtime?.close();
+    rmSync(dataRoot, { recursive: true, force: true });
+    rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
+
 function agentSessionPtyWebSocketUrl(runtimeUrl: string, agentSessionId: number) {
   const url = new URL(`/api/v1/agent-sessions/${agentSessionId}/attach`, runtimeUrl);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';

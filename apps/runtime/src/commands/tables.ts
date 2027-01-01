@@ -63,3 +63,23 @@ export const worktreeCommandRuns = sqliteTable(
     index('worktree_command_runs_pty_idx').on(table.ptyProcessId),
   ],
 );
+
+export const worktreeTemporaryCommands = sqliteTable(
+  'worktree_temporary_commands',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    worktreeId: integer('worktree_id')
+      .notNull()
+      .references(() => worktrees.id, { onDelete: 'cascade' }),
+    commandName: text('command_name').notNull(),
+    configJson: text('config_json').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('worktree_temporary_commands_worktree_command_unique').on(
+      table.worktreeId,
+      table.commandName,
+    ),
+  ],
+);

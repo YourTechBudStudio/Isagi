@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   desc,
   eq,
   getTableColumns,
@@ -21,10 +22,11 @@ import {
   type RuntimeDrizzleDatabase,
 } from '../platform/persistence/index.js';
 import { resolvedPortsSnapshotSchema, type ResolvedPortEntry } from './ports.js';
-import { worktreeCommandRuns, worktreeCommandStates } from './tables.js';
+import { worktreeCommandRuns, worktreeCommandStates, worktreeTemporaryCommands } from './tables.js';
 
 type CommandStateRecord = InferSelectModel<typeof worktreeCommandStates>;
 type CommandRunRecord = InferSelectModel<typeof worktreeCommandRuns>;
+type TemporaryCommandRecord = InferSelectModel<typeof worktreeTemporaryCommands>;
 
 export interface CommandStateRow {
   readonly id: number;
@@ -49,6 +51,15 @@ export interface CommandRunRow {
   readonly diagnosticDetail: string | null;
   readonly startedAt: string;
   readonly completedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface TemporaryCommandRow {
+  readonly id: number;
+  readonly worktreeId: number;
+  readonly commandName: string;
+  readonly configJson: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -82,6 +93,7 @@ const make = Effect.gen(function* () {
   const database = yield* RuntimeDatabase;
   const stateColumns = getTableColumns(worktreeCommandStates);
   const runColumns = getTableColumns(worktreeCommandRuns);
+  const temporaryCommandColumns = getTableColumns(worktreeTemporaryCommands);
   // Link reads project only the identity triple: the union is built in
   // JavaScript from two differently shaped tables, and selecting whole rows
   // would invite a caller to reason about a `CommandPtyLink` as if it were one.
@@ -136,6 +148,53 @@ const make = Effect.gen(function* () {
             .all(),
         );
         return yield* toStateRows(records);
+      },
+    ),
+    listTemporaryCommandsForWorktree: Effect.fn(
+      'CommandRepository.listTemporaryCommandsForWorktree',
+    )(function* (worktreeId) {
+      return yield* database.use('list_worktree_temporary_commands', (db) =>
+        db
+          .select(temporaryCommandColumns)
+          .from(worktreeTemporaryCommands)
+          .where(eq(worktreeTemporaryCommands.worktreeId, worktreeId))
+          .orderBy(asc(worktreeTemporaryCommands.id))
+          .all()
+          .map(temporaryCommandRow),
+      );
+    }),
+    findTemporaryCommand: Effect.fn('CommandRepository.findTemporaryCommand')(function* (input) {
+      return yield* database.use('find_worktree_temporary_command', (db) => {
+        const row = db
+          .select(temporaryCommandColumns)
+          .from(worktreeTemporaryCommands)
+          .where(
+            and(
+              eq(worktreeTemporaryCommands.worktreeId, input.worktreeId),
+              eq(worktreeTemporaryCommands.commandName, input.commandName),
+            ),
+          )
+          .get();
+        return row ? temporaryCommandRow(row) : null;
+      });
+    }),
+    createTemporaryCommand: Effect.fn('CommandRepository.createTemporaryCommand')(
+      function* (input) {
+        return yield* database.use('create_worktree_temporary_command', (db) => {
+          const now = timestamp();
+          const row = db
+            .insert(worktreeTemporaryCommands)
+            .values({
+              worktreeId: input.worktreeId,
+              commandName: input.commandName,
+              configJson: input.configJson,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .returning(temporaryCommandColumns)
+            .get();
+          return temporaryCommandRow(row);
+        });
       },
     ),
     findState: Effect.fn('CommandRepository.findState')(function* (input) {
@@ -534,10 +593,22 @@ const make = Effect.gen(function* () {
   });
 });
 
-interface CommandRepositoryShape {
+export interface CommandRepositoryShape {
   readonly listStatesForWorktree: (
     worktreeId: number,
   ) => Effect.Effect<CommandStateRow[], DatabaseError>;
+  readonly listTemporaryCommandsForWorktree: (
+    worktreeId: number,
+  ) => Effect.Effect<TemporaryCommandRow[], DatabaseError>;
+  readonly findTemporaryCommand: (input: {
+    readonly worktreeId: number;
+    readonly commandName: string;
+  }) => Effect.Effect<TemporaryCommandRow | null, DatabaseError>;
+  readonly createTemporaryCommand: (input: {
+    readonly worktreeId: number;
+    readonly commandName: string;
+    readonly configJson: string;
+  }) => Effect.Effect<TemporaryCommandRow, DatabaseError>;
   readonly findState: (input: {
     readonly worktreeId: number;
     readonly commandName: string;
@@ -814,6 +885,17 @@ function decodeResolvedPorts(json: string): readonly ResolvedPortEntry[] | null 
   }
   const decoded = Schema.decodeUnknownResult(resolvedPortsSnapshotSchema)(parsed);
   return Result.isSuccess(decoded) ? decoded.success : null;
+}
+
+function temporaryCommandRow(row: TemporaryCommandRecord): TemporaryCommandRow {
+  return {
+    id: row.id,
+    worktreeId: row.worktreeId,
+    commandName: row.commandName,
+    configJson: row.configJson,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
 }
 
 function commandRunRow(row: CommandRunRecord): CommandRunRow {

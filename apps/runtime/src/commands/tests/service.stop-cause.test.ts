@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Cause, Duration, Effect, Exit } from 'effect';
+import { Cause, Deferred, Duration, Effect, Exit, Fiber } from 'effect';
 
 import { DatabaseError } from '../../platform/persistence/index.js';
 import { PtyKillError } from '../../pty-processes/index.js';
@@ -548,6 +548,462 @@ test('a stop gives the process the graceful timeout from CommandSettings', async
     fixture.cleanup();
   }
 
-  // The production default, then the provided override.
-  assert.deepEqual(requested, [2_000, 250]);
+  // The production default (10s), then the provided override.
+  assert.deepEqual(requested, [10_000, 250]);
+});
+
+test('stop and restart resolve gracePeriod precedence: force > explicit override > config > 10s default', async () => {
+  const fixture = createFixture();
+  writeConfig(
+    fixture.rootPath,
+    `
+commands:
+  - name: db
+    command: postgres
+    gracePeriod: 30s
+  - name: web
+    command: pnpm dev
+`,
+  );
+  const calls: Array<{
+    readonly ptyProcessId: number;
+    readonly gracefulTimeoutMs: number;
+    readonly force?: boolean | undefined;
+  }> = [];
+  const pty: CommandRepositoryOptions['pty'] = {
+    terminate: (input) =>
+      Effect.sync(() => {
+        calls.push({
+          ptyProcessId: input.ptyProcessId,
+          gracefulTimeoutMs: input.gracefulTimeoutMs,
+          ...(input.force === undefined ? {} : { force: input.force }),
+        });
+        return 'terminated_live' as const;
+      }),
+  };
+
+  const running = (commandName: string, ptyProcessId: number) => ({
+    states: [commandState({ commandName, status: 'running', activePtyProcessId: ptyProcessId })],
+    runs: [commandRun({ commandName, status: 'running', ptyProcessId })],
+    pty,
+  });
+
+  try {
+    // 1. Default 10s when no gracePeriod is configured.
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) => service.stop({ worktreeId: 10, commandName: 'web' }),
+      running('web', 101),
+    );
+    // 2. Configured gracePeriod (30s) overrides default.
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) => service.stop({ worktreeId: 10, commandName: 'db' }),
+      running('db', 102),
+    );
+    // 3. Explicit gracePeriodMs override beats configured gracePeriod.
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) => service.stop({ worktreeId: 10, commandName: 'db', gracePeriodMs: 5_000 }),
+      running('db', 103),
+    );
+    // 4. force: true beats configured gracePeriod on stop.
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) => service.stop({ worktreeId: 10, commandName: 'db', force: true }),
+      running('db', 104),
+    );
+    // 5. restart honors configured gracePeriod, explicit override, and force.
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) => service.restart({ worktreeId: 10, commandName: 'db' }),
+      running('db', 105),
+    );
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) => service.restart({ worktreeId: 10, commandName: 'db', gracePeriodMs: 2_500 }),
+      running('db', 106),
+    );
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) => service.restart({ worktreeId: 10, commandName: 'db', force: true }),
+      running('db', 107),
+    );
+    // 6. Removed command falls back to 10s default unless overridden.
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) => service.stop({ worktreeId: 10, commandName: 'removed' }),
+      running('removed', 108),
+    );
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) =>
+        service.stop({ worktreeId: 10, commandName: 'removed', gracePeriodMs: 1_500 }),
+      running('removed', 109),
+    );
+  } finally {
+    fixture.cleanup();
+  }
+
+  assert.deepEqual(calls, [
+    { ptyProcessId: 101, gracefulTimeoutMs: 10_000 },
+    { ptyProcessId: 102, gracefulTimeoutMs: 30_000 },
+    { ptyProcessId: 103, gracefulTimeoutMs: 5_000 },
+    { ptyProcessId: 104, gracefulTimeoutMs: 30_000, force: true },
+    { ptyProcessId: 105, gracefulTimeoutMs: 30_000 },
+    { ptyProcessId: 106, gracefulTimeoutMs: 2_500 },
+    { ptyProcessId: 107, gracefulTimeoutMs: 30_000, force: true },
+    { ptyProcessId: 108, gracefulTimeoutMs: 10_000 },
+    { ptyProcessId: 109, gracefulTimeoutMs: 1_500 },
+  ]);
+});
+
+test('deactivate, preDelete, and worktree delete/prune honor configured gracePeriod and fall back on removed commands', async () => {
+  const fixture = createFixture();
+  const lifecycleConfig = `
+commands:
+  - name: db
+    command: postgres
+    gracePeriod: 45s
+  - name: keep-on-predelete
+    command: emulator
+    gracePeriod: 1m
+    lifecycle:
+      preDelete:
+        stop: false
+`;
+  writeConfig(fixture.rootPath, lifecycleConfig);
+
+  const calls: Array<{ readonly ptyProcessId: number; readonly gracefulTimeoutMs: number }> = [];
+  const pty: CommandRepositoryOptions['pty'] = {
+    terminate: (input) =>
+      Effect.sync(() => {
+        calls.push({
+          ptyProcessId: input.ptyProcessId,
+          gracefulTimeoutMs: input.gracefulTimeoutMs,
+        });
+        return 'terminated_live' as const;
+      }),
+  };
+
+  try {
+    // Deactivation honors configured gracePeriod (45s) and falls back to 10s for swept commands.
+    await deactivate({
+      config: lifecycleConfig,
+      states: [
+        commandState({ commandName: 'db', status: 'running', activePtyProcessId: 201 }),
+        commandState({ commandName: 'swept', status: 'running', activePtyProcessId: 202 }),
+      ],
+      runs: [
+        { ...commandRun({ commandName: 'db', status: 'running', ptyProcessId: 201 }), id: 1 },
+        { ...commandRun({ commandName: 'swept', status: 'running', ptyProcessId: 202 }), id: 2 },
+      ],
+      pty,
+    });
+
+    // Worktree delete honors gracePeriod on both preDelete (`db` -> 45s) and stopAllManagedCommands (`keep-on-predelete` -> 60s, `removed` -> 10s).
+    const deleteStates = [
+      commandState({ commandName: 'db', status: 'running', activePtyProcessId: 301 }),
+      commandState({
+        commandName: 'keep-on-predelete',
+        status: 'running',
+        activePtyProcessId: 302,
+      }),
+      commandState({ commandName: 'removed', status: 'running', activePtyProcessId: 303 }),
+    ];
+    const deleteRunning: CommandStateRow[] = [];
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) =>
+        Effect.sync(() => {
+          deleteRunning.push(...deleteStates.slice(1));
+        }).pipe(Effect.andThen(service.cleanupBeforeWorktreeDelete({ worktreeId: 10 }))),
+      {
+        states: deleteStates,
+        runningStates: deleteRunning,
+        runs: [
+          { ...commandRun({ commandName: 'db', status: 'running', ptyProcessId: 301 }), id: 1 },
+          {
+            ...commandRun({
+              commandName: 'keep-on-predelete',
+              status: 'running',
+              ptyProcessId: 302,
+            }),
+            id: 2,
+          },
+          {
+            ...commandRun({ commandName: 'removed', status: 'running', ptyProcessId: 303 }),
+            id: 3,
+          },
+        ],
+        pty,
+      },
+    );
+
+    // Worktree prune also honors configured gracePeriod via stopAllManagedCommands.
+    const pruneStates = [
+      commandState({ commandName: 'db', status: 'running', activePtyProcessId: 401 }),
+    ];
+    const pruneRunning: CommandStateRow[] = [];
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) =>
+        Effect.sync(() => {
+          pruneRunning.push(...pruneStates);
+        }).pipe(Effect.andThen(service.cleanupBeforeWorktreePrune({ worktreeId: 10 }))),
+      {
+        states: pruneStates,
+        runningStates: pruneRunning,
+        runs: [
+          { ...commandRun({ commandName: 'db', status: 'running', ptyProcessId: 401 }), id: 1 },
+        ],
+        pty,
+      },
+    );
+  } finally {
+    fixture.cleanup();
+  }
+
+  assert.deepEqual(calls, [
+    { ptyProcessId: 201, gracefulTimeoutMs: 45_000 },
+    { ptyProcessId: 202, gracefulTimeoutMs: 10_000 },
+    { ptyProcessId: 301, gracefulTimeoutMs: 45_000 },
+    { ptyProcessId: 302, gracefulTimeoutMs: 60_000 },
+    { ptyProcessId: 303, gracefulTimeoutMs: 10_000 },
+    { ptyProcessId: 401, gracefulTimeoutMs: 45_000 },
+  ]);
+});
+
+test('a concurrent --force stop cuts short an in-flight graceful stop while the first stop keeps ownership', async () => {
+  const fixture = createFixture();
+  writeConfig(
+    fixture.rootPath,
+    `
+commands:
+  - name: db
+    command: postgres
+    gracePeriod: 3m
+`,
+  );
+  const entered = Deferred.makeUnsafe<void>();
+  const escalated = Deferred.makeUnsafe<void>();
+  let escalatedPtyId: number | null = null;
+  let terminateCalls = 0;
+
+  try {
+    const { result, recorder } = await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) =>
+        Effect.gen(function* () {
+          const gracefulStop = yield* Effect.forkChild(
+            service.stop({ worktreeId: 10, commandName: 'db' }),
+          );
+          yield* Deferred.await(entered);
+
+          // Concurrent --force arrives while the 3m graceful stop is waiting.
+          const forceStop = yield* service.stop({
+            worktreeId: 10,
+            commandName: 'db',
+            force: true,
+          });
+          const firstStop = yield* Fiber.join(gracefulStop);
+          return { firstStop, forceStop };
+        }),
+      {
+        states: [commandState({ commandName: 'db', status: 'running', activePtyProcessId: 501 })],
+        runs: [
+          { ...commandRun({ commandName: 'db', status: 'running', ptyProcessId: 501 }), id: 1 },
+        ],
+        pty: {
+          terminate: () =>
+            Effect.gen(function* () {
+              terminateCalls += 1;
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(escalated);
+              return 'terminated_live' as const;
+            }),
+          escalateTermination: ({ ptyProcessId }) =>
+            Effect.gen(function* () {
+              escalatedPtyId = ptyProcessId;
+              yield* Deferred.succeed(escalated, undefined);
+              return true;
+            }),
+        },
+      },
+    );
+
+    assert.equal(escalatedPtyId, 501);
+    assert.equal(terminateCalls, 1);
+    assert.equal(result.firstStop.summary.status, 'stopped');
+    assert.equal(result.forceStop.summary.status, 'stopped');
+    assert.deepEqual(recorder.published, [{ commandName: 'db', status: 'stopped' }]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('closing the CommandService scope during a long graceful stop escalates in-flight graces promptly', async () => {
+  const fixture = createFixture();
+  writeConfig(
+    fixture.rootPath,
+    `
+commands:
+  - name: db
+    command: postgres
+    gracePeriod: 3m
+`,
+  );
+  const entered = Deferred.makeUnsafe<void>();
+  const escalated = Deferred.makeUnsafe<void>();
+  let escalateAllCount = 0;
+
+  try {
+    const startedAt = Date.now();
+    await runCommandScenario(
+      fixture.rootPath,
+      ({ internalEvents }) =>
+        Effect.gen(function* () {
+          yield* internalEvents.publish({
+            type: 'worktree_activation_change',
+            previousWorktreeId: 10,
+            nextWorktreeId: null,
+            cause: 'active_context_changed',
+          });
+          // Wait until the deactivation fiber is blocked inside the 3m graceful stop,
+          // then let `runCommandScenario` close `CommandService`'s scope immediately.
+          yield* Deferred.await(entered);
+        }),
+      {
+        states: [commandState({ commandName: 'db', status: 'running', activePtyProcessId: 601 })],
+        runs: [
+          { ...commandRun({ commandName: 'db', status: 'running', ptyProcessId: 601 }), id: 1 },
+        ],
+        pty: {
+          terminate: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(escalated);
+              return 'terminated_live' as const;
+            }).pipe(Effect.uninterruptible),
+          escalateAllTerminations: Effect.gen(function* () {
+            escalateAllCount += 1;
+            yield* Deferred.succeed(escalated, undefined);
+          }),
+        },
+      },
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.equal(escalateAllCount, 1);
+    assert.ok(
+      elapsedMs < 2_000,
+      `expected scope close inside shutdown budget, took ${elapsedMs}ms`,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('interrupting a restart caller mid-stop still finishes stopping and relaunches the command', async () => {
+  const fixture = createFixture();
+  writeConfig(
+    fixture.rootPath,
+    `
+commands:
+  - name: db
+    command: postgres
+    gracePeriod: 30s
+`,
+  );
+  const entered = Deferred.makeUnsafe<void>();
+  const releaseStop = Deferred.makeUnsafe<void>();
+  const launched = Deferred.makeUnsafe<void>();
+
+  try {
+    const { recorder } = await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) =>
+        Effect.gen(function* () {
+          const caller = yield* Effect.forkChild(
+            service.restart({ worktreeId: 10, commandName: 'db' }),
+          );
+          yield* Deferred.await(entered);
+          // Simulate HTTP client disconnect while the graceful stop is still waiting.
+          yield* Fiber.interrupt(caller);
+          // Now the graceful stop finishes; the service-owned restart fiber must still relaunch.
+          yield* Deferred.succeed(releaseStop, undefined);
+          yield* Deferred.await(launched);
+        }),
+      {
+        states: [commandState({ commandName: 'db', status: 'running', activePtyProcessId: 701 })],
+        runs: [
+          { ...commandRun({ commandName: 'db', status: 'running', ptyProcessId: 701 }), id: 1 },
+        ],
+        pty: {
+          terminate: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(releaseStop);
+              return 'terminated_live' as const;
+            }).pipe(Effect.uninterruptible),
+          allocateLaunch: (input) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(launched, undefined);
+              return {
+                ptyProcessId: 702,
+                start: Effect.succeed({
+                  ptyProcessId: 702,
+                  command: input.command,
+                  args: input.args,
+                  cwd: input.cwd,
+                  logPath: null,
+                }),
+                abandon: Effect.void,
+              };
+            }),
+        },
+      },
+    );
+
+    assert.deepEqual(recorder.terminated, [701]);
+    assert.deepEqual(recorder.launched, ['postgres']);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('stopAllManagedCommands logs a warning when falling back to default grace on unreadable config', async () => {
+  const fixture = createFixture();
+  writeConfig(fixture.rootPath, 'commands: [not: valid: yaml');
+  const runningStates: CommandStateRow[] = [];
+  const state = commandState({ commandName: 'db', status: 'running', activePtyProcessId: 801 });
+
+  try {
+    const { recorder } = await runCommandScenario(
+      fixture.rootPath,
+      ({ service }) =>
+        Effect.sync(() => {
+          runningStates.push(state);
+        }).pipe(Effect.andThen(service.cleanupBeforeWorktreePrune({ worktreeId: 10 }))),
+      {
+        states: [state],
+        runningStates,
+        runs: [
+          { ...commandRun({ commandName: 'db', status: 'running', ptyProcessId: 801 }), id: 1 },
+        ],
+      },
+    );
+
+    assert.deepEqual(recorder.terminated, [801]);
+    assert.ok(
+      recorder.logs.some(
+        (line) =>
+          line.includes(
+            'Command stop falling back to default grace period due to unreadable config',
+          ) && line.includes('worktreeId=10'),
+      ),
+    );
+  } finally {
+    fixture.cleanup();
+  }
 });

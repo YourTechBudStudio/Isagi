@@ -3,7 +3,7 @@ import { Effect } from 'effect';
 import type { CommandActionOutput, CommandStatus } from '@isagi/shared/contracts';
 
 import type { WorktreeCommandConfig, ProjectRepository } from '../projects/index.js';
-import { loadWorktreeCommandCatalog } from '../projects/index.js';
+import { loadEffectiveWorktreeCommandCatalog } from './catalog.js';
 import { CommandError, type CommandServiceError } from './errors.js';
 import type { ResolvedPortEntry } from './ports.js';
 import type { CommandRepository } from './repository.js';
@@ -22,15 +22,35 @@ export interface CommandTarget {
 export interface ManagedCommandTarget {
   readonly worktree: { readonly id: number; readonly path: string };
   readonly commandName: string;
+  readonly gracePeriodMs: number | null;
 }
 
-export function resolveConfiguredCommand(
+export function resolveRunnableCommand(
   projectRepository: ProjectRepository['Service'],
+  commandRepository: CommandRepository['Service'],
   input: { readonly worktreeId: number; readonly commandName: string },
 ): Effect.Effect<CommandTarget, CommandServiceError> {
   return Effect.gen(function* () {
     const target = yield* loadCommandTarget(projectRepository, input.worktreeId);
-    const catalog = yield* loadWorktreeCommandCatalog({ worktreeRootPath: target.worktree.path });
+    const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+      worktreeId: target.worktree.id,
+      worktreeRootPath: target.worktree.path,
+    });
+    const command = catalog.byName.get(input.commandName);
+    if (command) {
+      return { worktree: target.worktree, command };
+    }
+    const invalidReason = catalog.invalidTemporaryCommands.get(input.commandName);
+    if (invalidReason !== undefined) {
+      return yield* Effect.fail(
+        new CommandError({
+          code: 'command_config_invalid',
+          message: `Stored temporary command "${input.commandName}" is invalid: ${invalidReason}`,
+          worktreeId: input.worktreeId,
+          commandName: input.commandName,
+        }),
+      );
+    }
     if (catalog.status === 'config_error') {
       return yield* Effect.fail(
         new CommandError({
@@ -41,20 +61,14 @@ export function resolveConfiguredCommand(
         }),
       );
     }
-    const command = catalog.config.commands.find(
-      (candidate) => candidate.name === input.commandName,
+    return yield* Effect.fail(
+      new CommandError({
+        code: 'command_not_found',
+        message: `Command ${input.commandName} was not found.`,
+        worktreeId: input.worktreeId,
+        commandName: input.commandName,
+      }),
     );
-    if (!command) {
-      return yield* Effect.fail(
-        new CommandError({
-          code: 'command_not_found',
-          message: `Command ${input.commandName} was not found.`,
-          worktreeId: input.worktreeId,
-          commandName: input.commandName,
-        }),
-      );
-    }
-    return { worktree: target.worktree, command };
   });
 }
 
@@ -65,13 +79,15 @@ export function resolveReadableCommand(
 ): Effect.Effect<void, CommandServiceError> {
   return Effect.gen(function* () {
     const target = yield* loadCommandTarget(projectRepository, input.worktreeId);
-    const catalog = yield* loadWorktreeCommandCatalog({ worktreeRootPath: target.worktree.path });
-    if (catalog.status === 'configured') {
-      const configured = catalog.config.commands.some(
-        (candidate) => candidate.name === input.commandName,
-      );
-      if (configured) return;
-    }
+    const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+      worktreeId: target.worktree.id,
+      worktreeRootPath: target.worktree.path,
+    });
+    if (
+      catalog.byName.has(input.commandName) ||
+      catalog.invalidTemporaryCommands.has(input.commandName)
+    )
+      return;
 
     const state = yield* commandRepository.findState(input);
     const run = yield* commandRepository.findLatestRun(input);
@@ -98,22 +114,36 @@ export function resolveStoppableCommand(
 ): Effect.Effect<ManagedCommandTarget, CommandServiceError> {
   return Effect.gen(function* () {
     const target = yield* loadCommandTarget(projectRepository, input.worktreeId);
-    const catalog = yield* loadWorktreeCommandCatalog({ worktreeRootPath: target.worktree.path });
-    if (catalog.status === 'configured') {
-      const command = catalog.config.commands.find(
-        (candidate) => candidate.name === input.commandName,
-      );
-      if (command) {
-        return { worktree: target.worktree, commandName: command.name };
-      }
+    const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+      worktreeId: target.worktree.id,
+      worktreeRootPath: target.worktree.path,
+    });
+    const command = catalog.byName.get(input.commandName);
+    if (command) {
+      return {
+        worktree: target.worktree,
+        commandName: command.name,
+        gracePeriodMs: command.gracePeriodMs,
+      };
+    }
+    if (catalog.invalidTemporaryCommands.has(input.commandName)) {
+      return {
+        worktree: target.worktree,
+        commandName: input.commandName,
+        gracePeriodMs: null,
+      };
     }
 
-    // A command the config no longer names is still stoppable while the runtime
+    // A command the catalog no longer names is still stoppable while the runtime
     // holds something for it: a live process (`running`), or the intent to bring
     // it back (`suspended`, which Stop is how the user clears).
     const state = yield* commandRepository.findState(input);
     if (state && (state.status === 'running' || state.status === 'suspended')) {
-      return { worktree: target.worktree, commandName: state.commandName };
+      return {
+        worktree: target.worktree,
+        commandName: state.commandName,
+        gracePeriodMs: null,
+      };
     }
 
     return yield* Effect.fail(

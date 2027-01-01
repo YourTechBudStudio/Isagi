@@ -204,11 +204,15 @@ const make = Effect.gen(function* () {
           if (graceful) {
             yield* signalProcessTreeDescendants(tree, 'SIGTERM');
             // The grace is a ceiling, not a wait: it ends as soon as the root and every snapshotted
-            // descendant have honoured SIGTERM, so a tree that stops promptly is not held for it.
-            yield* Deferred.await(live.exited).pipe(
+            // descendant have honoured SIGTERM, or when `escalate` is completed (runtime shutdown or
+            // a concurrent `--force`), so a tree that stops promptly or is escalated is not held for it.
+            const waitForGrace = Deferred.await(live.exited).pipe(
               Effect.andThen(awaitProcessTreeDescendantsExit(tree)),
-              Effect.timeoutOption(input.gracefulTimeoutMs),
             );
+            const graceEnded = input.escalate
+              ? Effect.raceFirst(waitForGrace, Deferred.await(input.escalate))
+              : waitForGrace;
+            yield* graceEnded.pipe(Effect.timeoutOption(input.gracefulTimeoutMs));
             const current = liveSessions.get(ref.ptyProcessId);
             if (current?.running) {
               current.suppressExitCallback = true;

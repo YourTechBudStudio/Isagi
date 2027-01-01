@@ -92,11 +92,27 @@ export function registerCommandsRoutes(
     ),
   );
 
+  registerApiEndpoint(fastify, runtime, apiEndpoints.commands.spawn, (request) =>
+    CommandService.use((commands) =>
+      commands.spawn({
+        worktreeId: request.params.worktreeId,
+        commandName: request.body.commandName,
+        config: request.body.config,
+      }),
+    ).pipe(
+      Effect.catchTags({
+        CommandError: (error) => request.reject(commandRejection(error)),
+      }),
+    ),
+  );
+
   registerApiEndpoint(fastify, runtime, apiEndpoints.commands.stop, (request) =>
     CommandService.use((commands) =>
       commands.stop({
         worktreeId: request.params.worktreeId,
         commandName: request.body.commandName,
+        gracePeriodMs: request.body.gracePeriodMs,
+        force: request.body.force,
       }),
     ).pipe(
       Effect.catchTags({
@@ -110,6 +126,8 @@ export function registerCommandsRoutes(
       commands.restart({
         worktreeId: request.params.worktreeId,
         commandName: request.body.commandName,
+        gracePeriodMs: request.body.gracePeriodMs,
+        force: request.body.force,
       }),
     ).pipe(
       Effect.catchTags({
@@ -135,12 +153,14 @@ function commandRejection(error: CommandError): CommandsRejection {
   };
 }
 
-function commandRejectionStatus(reason: CommandError['code']): 400 | 500 {
+function commandRejectionStatus(reason: CommandError['code']): 400 | 409 | 500 {
   switch (reason) {
     case 'worktree_not_found':
     case 'command_config_invalid':
     case 'command_not_found':
       return 400;
+    case 'command_already_exists':
+      return 409;
     // `command_action_failed` is an operational failure (a PTY termination that
     // did not go through), not a request the caller can fix — surface it as a
     // degraded-runtime 500 so it reads differently from validation/not-found.
@@ -272,6 +292,7 @@ function commandLogStreamError(
         case 'command_not_found':
           return { code: error.code, message: error.message };
         case 'command_action_failed':
+        case 'command_already_exists':
           return { code: 'unknown', message: error.message };
       }
     case 'PtyServiceError':

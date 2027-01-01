@@ -21,6 +21,7 @@ test('command service returns an empty configured catalog when config is missing
       status: 'configured',
       worktreeId: 10,
       commands: [],
+      temporaryCommands: [],
       removedCommands: [],
     });
   } finally {
@@ -52,6 +53,7 @@ commands:
       status: 'configured',
       worktreeId: 10,
       commands: [{ name: 'dev server', status: 'idle', ports: [] }],
+      temporaryCommands: [],
       removedCommands: [],
     });
   } finally {
@@ -107,6 +109,7 @@ commands:
           ],
         },
       ],
+      temporaryCommands: [],
       removedCommands: [
         { name: 'old dev', status: 'running', ports: null },
         { name: 'old failed', status: 'failed', ports: [] },

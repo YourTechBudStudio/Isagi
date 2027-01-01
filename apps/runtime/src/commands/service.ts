@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, FiberSet, Layer, Result, Stream } from 'effect';
+import { Context, Duration, Effect, Fiber, FiberSet, Layer, Result, Stream } from 'effect';
 
 import {
   commandLogsDefaultTail,
@@ -19,8 +19,9 @@ import {
 import { EntityLock } from '../platform/locks/index.js';
 import { LoopbackPortProbe } from '../platform/net/index.js';
 import type { DatabaseError } from '../platform/persistence/index.js';
-import { loadWorktreeCommandCatalog, ProjectRepository } from '../projects/index.js';
+import { normalizeWorktreeCommandConfig, ProjectRepository } from '../projects/index.js';
 import { PtyService } from '../pty-processes/index.js';
+import { loadEffectiveWorktreeCommandCatalog } from './catalog.js';
 import {
   cleanupCommandIncarnations,
   reconcileCommandsAtBoot,
@@ -99,6 +100,29 @@ const make = Effect.gen(function* () {
   const internalEvents = yield* InternalEvents;
   const settings = yield* CommandSettings;
   const entityLock = yield* EntityLock;
+
+  const commandKey = (input: { readonly worktreeId: number; readonly commandName: string }) =>
+    `${input.worktreeId}:${input.commandName}`;
+  // Tracks active stops so a concurrent `--force` stop/restart can immediately cut short an
+  // in-flight graceful wait while the first stop keeps ownership of its outcome and stop cause.
+  const inFlightStops = new Set<string>();
+  const inFlightStopPtyIds = new Map<string, number>();
+  const pendingForceEscalations = new Set<string>();
+
+  const escalateInFlightStop = Effect.fnUntraced(function* (input: {
+    readonly worktreeId: number;
+    readonly commandName: string;
+  }) {
+    const key = commandKey(input);
+    const activePtyId = inFlightStopPtyIds.get(key);
+    if (activePtyId !== undefined) {
+      yield* pty.escalateTermination({ ptyProcessId: activePtyId });
+      return;
+    }
+    if (inFlightStops.has(key)) {
+      pendingForceEscalations.add(key);
+    }
+  });
 
   // One mutex per (worktree, command) so concurrent run/stop/restart/lifecycle actions on the same command serialize,
   // while different commands stay parallel. The shared `EntityLock` owns the semaphores (interruption-safe: an aborted
@@ -311,6 +335,21 @@ const make = Effect.gen(function* () {
     return { resolution: 'readopted', ptyProcessId: run.ptyProcessId } as const;
   });
 
+  // Resolves termination behavior in one place with explicit precedence:
+  // force (immediate SIGKILL) -> explicit gracePeriodMs override -> command's
+  // configured gracePeriod -> runtime default (`CommandSettings.stopGracefulTimeout`).
+  const resolveStopTermination = (options: {
+    readonly force?: boolean | undefined;
+    readonly gracePeriodMs?: number | undefined;
+    readonly configuredGracePeriodMs?: number | null | undefined;
+  }) => ({
+    gracefulTimeoutMs:
+      options.gracePeriodMs ??
+      options.configuredGracePeriodMs ??
+      Duration.toMillis(settings.stopGracefulTimeout),
+    ...(options.force ? { force: true } : {}),
+  });
+
   // The one implementation of the stop matrix. Every stop origin — the API,
   // Restart, the deactivation pass, preDelete, and the delete/prune sweeps —
   // reaches this function with an explicit cause, because the cause is the
@@ -327,6 +366,9 @@ const make = Effect.gen(function* () {
     options: {
       readonly cause: CommandStopCause;
       readonly suppressChangedEvent?: boolean | undefined;
+      readonly gracePeriodMs?: number | undefined;
+      readonly configuredGracePeriodMs?: number | null | undefined;
+      readonly force?: boolean | undefined;
     },
   ): Effect.fn.Return<CommandStopResult, CommandServiceError> {
     if (!state) return { status: 'idle', resolution: 'unchanged' } as const;
@@ -366,12 +408,25 @@ const make = Effect.gen(function* () {
       ptyProcessId = resolved.ptyProcessId;
     }
 
+    const key = commandKey(input);
+    const force = Boolean(options.force || pendingForceEscalations.delete(key));
+    const termination = resolveStopTermination({ ...options, force });
+    inFlightStopPtyIds.set(key, ptyProcessId);
     const terminate = yield* pty
       .terminate({
         ptyProcessId,
-        gracefulTimeoutMs: Duration.toMillis(settings.stopGracefulTimeout),
+        ...termination,
       })
-      .pipe(Effect.result);
+      .pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (inFlightStopPtyIds.get(key) === ptyProcessId) {
+              inFlightStopPtyIds.delete(key);
+            }
+          }),
+        ),
+        Effect.result,
+      );
     if (Result.isFailure(terminate)) {
       // No terminal evidence at all: the command stays truthfully
       // `running`, carrying a diagnostic that says so, and the failure
@@ -441,6 +496,24 @@ const make = Effect.gen(function* () {
     } as const;
   });
 
+  const trackInFlightStop = <A, E, R>(
+    input: { readonly worktreeId: number; readonly commandName: string },
+    effect: Effect.Effect<A, E, R>,
+  ) => {
+    const key = commandKey(input);
+    return Effect.sync(() => {
+      inFlightStops.add(key);
+    }).pipe(
+      Effect.andThen(effect),
+      Effect.ensuring(
+        Effect.sync(() => {
+          inFlightStops.delete(key);
+          pendingForceEscalations.delete(key);
+        }),
+      ),
+    );
+  };
+
   // Stop a command the user named: the target is resolved first so an unknown
   // name still fails as `command_not_found`, and the result is shaped as an
   // action output.
@@ -449,12 +522,22 @@ const make = Effect.gen(function* () {
     options: {
       readonly cause: CommandStopCause;
       readonly suppressChangedEvent?: boolean | undefined;
+      readonly gracePeriodMs?: number | undefined;
+      readonly force?: boolean | undefined;
     },
   ) {
-    const target = yield* resolveStoppableCommand(projectRepository, commandRepository, input);
-    const state = yield* commandRepository.findState(input);
-    const result = yield* stopResolvedCommand(input, state, options);
-    return commandActionOutput(target, result.status, state?.resolvedPorts ?? null);
+    return yield* trackInFlightStop(
+      input,
+      Effect.gen(function* () {
+        const target = yield* resolveStoppableCommand(projectRepository, commandRepository, input);
+        const state = yield* commandRepository.findState(input);
+        const result = yield* stopResolvedCommand(input, state, {
+          ...options,
+          configuredGracePeriodMs: target.gracePeriodMs,
+        });
+        return commandActionOutput(target, result.status, state?.resolvedPorts ?? null);
+      }),
+    );
   });
 
   // Stop a command by its durable state alone — no config lookup, no action
@@ -463,10 +546,18 @@ const make = Effect.gen(function* () {
   // runtime still has to be able to stop the process it owns.
   const stopManagedCommand = Effect.fnUntraced(function* (
     input: { readonly worktreeId: number; readonly commandName: string },
-    options: { readonly cause: CommandStopCause },
+    options: {
+      readonly cause: CommandStopCause;
+      readonly configuredGracePeriodMs?: number | null | undefined;
+    },
   ) {
-    const state = yield* commandRepository.findState(input);
-    return yield* stopResolvedCommand(input, state, options);
+    return yield* trackInFlightStop(
+      input,
+      Effect.gen(function* () {
+        const state = yield* commandRepository.findState(input);
+        return yield* stopResolvedCommand(input, state, options);
+      }),
+    );
   });
 
   // Boot convergence and the deletion audit share one process-accounting
@@ -545,8 +636,10 @@ const make = Effect.gen(function* () {
     Effect.logWarning('Command process event reconciliation failed').pipe(
       Effect.annotateLogs({ cause: describeOperationalCause(error) }),
     );
-  // PTY-exit reconciliations outlive the event that started them; the set is interrupted when the layer closes.
+  // PTY-exit reconciliations and restarts outlive the event/request that started them; both sets
+  // are owned by this layer's scope so runtime shutdown interrupts and joins them cleanly.
   const reconciliations = yield* FiberSet.make<void, never>();
+  const restarts = yield* FiberSet.make<CommandActionOutput, CommandServiceError>();
   yield* processEvents.pipe(
     Stream.runForEach((event) => {
       // Activation changes stay inline so consecutive worktree switches keep
@@ -571,6 +664,12 @@ const make = Effect.gen(function* () {
     }),
     Effect.forkScoped,
   );
+
+  // Registered LAST so it runs FIRST when CommandService's scope closes (LIFO), before Effect
+  // waits on in-flight deactivation, reconciliation, or restart fibers. Escalating active graceful
+  // waits lets every stop finish its SIGKILL + survivor sweep immediately so PtyService's shutdown
+  // sweep still runs inside the desktop's 3s stopGrace budget.
+  yield* Effect.addFinalizer(() => pty.escalateAllTerminations);
 
   const readLogMetadata = Effect.fn('CommandService.readLogMetadata')(function* (input: {
     readonly worktreeId: number;
@@ -605,36 +704,62 @@ const make = Effect.gen(function* () {
   return CommandService.of({
     listForWorktree: Effect.fn('CommandService.listForWorktree')(function* (worktreeId) {
       const target = yield* loadCommandTarget(projectRepository, worktreeId);
-      const catalog = yield* loadWorktreeCommandCatalog({
+      const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+        worktreeId: target.worktree.id,
         worktreeRootPath: target.worktree.path,
       });
 
+      const states = yield* commandRepository.listStatesForWorktree(worktreeId);
+      const stateByName = new Map(states.map((state) => [state.commandName, state]));
+      const summarize = (name: string) => {
+        const state = stateByName.get(name);
+        return buildCommandSummary({
+          name,
+          status: state?.status ?? 'idle',
+          resolvedPorts: state?.resolvedPorts ?? null,
+        });
+      };
+
+      const temporarySummaries = [
+        ...catalog.temporaryCommands.map((command) => summarize(command.name)),
+        ...[...catalog.invalidTemporaryCommands.keys()].map((name) => {
+          const state = stateByName.get(name);
+          const running = state?.status === 'running';
+          return buildCommandSummary({
+            name,
+            status: running ? 'running' : 'failed',
+            resolvedPorts: running ? (state.resolvedPorts ?? null) : null,
+          });
+        }),
+      ];
+
       if (catalog.status === 'config_error') {
-        const states = yield* commandRepository.listStatesForWorktree(worktreeId);
         return {
           status: 'config_error',
           worktreeId,
           diagnostic: catalog.diagnostic,
-          managedCommands: commandStatesNeedingAttention(states),
+          temporaryCommands: temporarySummaries,
+          managedCommands: commandStatesNeedingAttention(
+            states.filter(
+              (state) =>
+                !catalog.temporaryNames.has(state.commandName) &&
+                !catalog.invalidTemporaryCommands.has(state.commandName),
+            ),
+          ),
         } satisfies WorktreeCommandsOutput;
       }
 
-      const states = yield* commandRepository.listStatesForWorktree(worktreeId);
-      const stateByName = new Map(states.map((state) => [state.commandName, state]));
-      const configuredNames = new Set(catalog.config.commands.map((command) => command.name));
       return {
         status: 'configured',
         worktreeId,
-        commands: catalog.config.commands.map((command) => {
-          const state = stateByName.get(command.name);
-          return buildCommandSummary({
-            name: command.name,
-            status: state?.status ?? 'idle',
-            resolvedPorts: state?.resolvedPorts ?? null,
-          });
-        }),
+        commands: catalog.configuredCommands.map((command) => summarize(command.name)),
+        temporaryCommands: temporarySummaries,
         removedCommands: commandStatesNeedingAttention(
-          states.filter((state) => !configuredNames.has(state.commandName)),
+          states.filter(
+            (state) =>
+              !catalog.byName.has(state.commandName) &&
+              !catalog.invalidTemporaryCommands.has(state.commandName),
+          ),
         ),
       } satisfies WorktreeCommandsOutput;
     }),
@@ -682,16 +807,152 @@ const make = Effect.gen(function* () {
     run: Effect.fn('CommandService.run')(function* (input) {
       return yield* withCommandLock(input, runCommand(input));
     }),
-    stop: Effect.fn('CommandService.stop')(function* (input) {
-      return yield* withCommandLock(input, stopCommand(input, { cause: 'user' }));
+    spawn: Effect.fn('CommandService.spawn')(function* (input) {
+      if (input.commandName.trim() !== input.commandName || input.commandName.length === 0) {
+        return yield* Effect.fail(
+          new CommandError({
+            code: 'command_config_invalid',
+            message: 'config.name must not be empty or have leading or trailing whitespace.',
+            worktreeId: input.worktreeId,
+            commandName: input.commandName,
+          }),
+        );
+      }
+      if (
+        'name' in input.config &&
+        input.config.name !== undefined &&
+        input.config.name !== input.commandName
+      ) {
+        return yield* Effect.fail(
+          new CommandError({
+            code: 'command_config_invalid',
+            message: `config.name "${String(input.config.name)}" does not match commandName "${input.commandName}".`,
+            worktreeId: input.worktreeId,
+            commandName: input.commandName,
+          }),
+        );
+      }
+      return yield* withCommandLock(
+        { worktreeId: input.worktreeId, commandName: input.commandName },
+        Effect.gen(function* () {
+          const target = yield* loadCommandTarget(projectRepository, input.worktreeId);
+          const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+            worktreeId: target.worktree.id,
+            worktreeRootPath: target.worktree.path,
+          });
+
+          if (catalog.configuredNames.has(input.commandName)) {
+            return yield* Effect.fail(
+              new CommandError({
+                code: 'command_already_exists',
+                message: `Command "${input.commandName}" already exists in .isagi/config.yaml. Choose a different name (for example, append a short hex suffix), or use run/restart on the existing command.`,
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            );
+          }
+
+          const existingTemporary = yield* commandRepository.findTemporaryCommand({
+            worktreeId: input.worktreeId,
+            commandName: input.commandName,
+          });
+          if (existingTemporary) {
+            const invalidReason = catalog.invalidTemporaryCommands.get(input.commandName);
+            return yield* Effect.fail(
+              new CommandError({
+                code: 'command_already_exists',
+                message:
+                  invalidReason !== undefined
+                    ? `Temporary command "${input.commandName}" already exists in this worktree with an invalid stored definition (${invalidReason}). Choose a different name (for example, append a short hex suffix).`
+                    : `Temporary command "${input.commandName}" already exists in this worktree. Choose a different name (for example, append a short hex suffix), or use run/restart on the existing command.`,
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            );
+          }
+
+          const existingState = yield* commandRepository.findState({
+            worktreeId: input.worktreeId,
+            commandName: input.commandName,
+          });
+          if (
+            existingState &&
+            (existingState.status === 'running' || existingState.status === 'suspended')
+          ) {
+            return yield* Effect.fail(
+              new CommandError({
+                code: 'command_already_exists',
+                message: `Command "${input.commandName}" is still ${existingState.status} from a removed config entry. Stop it first, or choose a different name (for example, append a short hex suffix).`,
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            );
+          }
+
+          const candidateConfig: Readonly<Record<string, unknown>> = {
+            ...input.config,
+            name: input.commandName,
+          };
+          const normalized = normalizeWorktreeCommandConfig(candidateConfig, {
+            worktreeRootPath: target.worktree.path,
+            field: 'config',
+          });
+          if (!normalized.ok) {
+            return yield* Effect.fail(
+              new CommandError({
+                code: 'command_config_invalid',
+                message: normalized.message,
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            );
+          }
+
+          yield* commandRepository.createTemporaryCommand({
+            worktreeId: input.worktreeId,
+            commandName: normalized.command.name,
+            configJson: JSON.stringify(candidateConfig),
+          });
+
+          return yield* runCommand({
+            worktreeId: input.worktreeId,
+            commandName: normalized.command.name,
+          });
+        }),
+      );
     }),
-    restart: Effect.fn('CommandService.restart')(function* (input) {
+    stop: Effect.fn('CommandService.stop')(function* (input) {
+      if (input.force) {
+        yield* escalateInFlightStop(input);
+      }
       return yield* withCommandLock(
         input,
-        stopCommand(input, { cause: 'user', suppressChangedEvent: true }).pipe(
-          Effect.andThen(runCommand(input)),
+        stopCommand(input, {
+          cause: 'user',
+          gracePeriodMs: input.gracePeriodMs,
+          force: input.force,
+        }),
+      );
+    }),
+    restart: Effect.fn('CommandService.restart')(function* (input) {
+      if (input.force) {
+        yield* escalateInFlightStop(input);
+      }
+      // Run inside the service-owned `restarts` FiberSet so a client disconnect during a long
+      // graceful stop cannot cut the restart in half and leave the command stopped.
+      const fiber = yield* FiberSet.run(
+        restarts,
+        withCommandLock(
+          input,
+          stopCommand(input, {
+            cause: 'user',
+            suppressChangedEvent: true,
+            gracePeriodMs: input.gracePeriodMs,
+            force: input.force,
+          }).pipe(Effect.andThen(runCommand(input))),
         ),
       );
+      return yield* Fiber.join(fiber);
     }),
     runPostCreateLifecycle: Effect.fn('CommandService.runPostCreateLifecycle')(function* (input) {
       yield* lifecycle.runPostCreateLifecycle(input.worktreeId);
@@ -734,13 +995,22 @@ export class CommandService extends Context.Service<
       readonly worktreeId: number;
       readonly commandName: string;
     }) => Effect.Effect<CommandActionOutput, CommandServiceError>;
+    readonly spawn: (input: {
+      readonly worktreeId: number;
+      readonly commandName: string;
+      readonly config: Readonly<Record<string, unknown>>;
+    }) => Effect.Effect<CommandActionOutput, CommandServiceError>;
     readonly stop: (input: {
       readonly worktreeId: number;
       readonly commandName: string;
+      readonly gracePeriodMs?: number | undefined;
+      readonly force?: boolean | undefined;
     }) => Effect.Effect<CommandActionOutput, CommandServiceError>;
     readonly restart: (input: {
       readonly worktreeId: number;
       readonly commandName: string;
+      readonly gracePeriodMs?: number | undefined;
+      readonly force?: boolean | undefined;
     }) => Effect.Effect<CommandActionOutput, CommandServiceError>;
     readonly runPostCreateLifecycle: (input: {
       readonly worktreeId: number;

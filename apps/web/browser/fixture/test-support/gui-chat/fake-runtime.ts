@@ -1,3 +1,4 @@
+import type { WorktreeCommandsOutput } from '@isagi/shared/contracts';
 import type {
   AgentHarness,
   AgentSessionMetadata,
@@ -364,8 +365,9 @@ export function installFakeRuntime(): GuiChatControls {
         worktreeId: WORKTREE_ID,
         status: 'configured',
         commands: [],
+        temporaryCommands: [],
         removedCommands: [],
-      });
+      } satisfies WorktreeCommandsOutput);
     }
     if (method === 'POST' && path === '/workflows/descriptors') return success({ workflows: [] });
     if (method === 'GET' && path === '/client-settings') {

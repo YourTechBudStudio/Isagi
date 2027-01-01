@@ -22,7 +22,7 @@ import {
 } from './outcomes.js';
 import { portEnvInjections, resolveCommandPorts } from './ports.js';
 import type { CommandFinalizeResult, CommandRepository } from './repository.js';
-import { actionOutput, resolveConfiguredCommand, type CommandTarget } from './targets.js';
+import { actionOutput, resolveRunnableCommand, type CommandTarget } from './targets.js';
 
 // Keep only the newest run per command. Each retained run pins a PTY row + log
 // for GC, and only the latest run is ever read, so one is the right bound.
@@ -83,7 +83,7 @@ export function makeCommandLauncher(deps: CommandLauncherDependencies) {
     readonly worktreeId: number;
     readonly commandName: string;
   }) {
-    const target = yield* resolveConfiguredCommand(projectRepository, input);
+    const target = yield* resolveRunnableCommand(projectRepository, commandRepository, input);
     const current = yield* commandRepository.findState(input);
     if (current?.status === 'running') {
       return actionOutput(

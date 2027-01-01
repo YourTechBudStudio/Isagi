@@ -30,7 +30,18 @@ test('an empty configured catalog maps to an empty list, not to absence', () => 
   assert.equal(section.configuredCommandsFailure, undefined);
 });
 
-test('a config_error read maps to the config_error failure kind and no commands', () => {
+test('temporary commands follow configured ones, and stand alone when there are none', () => {
+  const read = (commands: readonly CommandSummary[]) =>
+    configuredCommandSection({
+      data: { ...configured(commands), temporaryCommands: [summary('preview', 'running')] },
+      isError: false,
+    }).configuredCommands?.map((command) => command.name);
+
+  assert.deepEqual(read([summary('dev')]), ['dev', 'preview']);
+  assert.deepEqual(read([]), ['preview']);
+});
+
+test('a config_error read keeps the temporary commands and drops the managed ones', () => {
   const section = configuredCommandSection({
     data: {
       status: 'config_error',
@@ -40,6 +51,7 @@ test('a config_error read maps to the config_error failure kind and no commands'
         path: '/repo/.isagi/config.yaml',
         message: 'commands must be a mapping',
       },
+      temporaryCommands: [summary('preview')],
       managedCommands: [summary('dev', 'running')],
     },
     isError: false,
@@ -47,8 +59,8 @@ test('a config_error read maps to the config_error failure kind and no commands'
 
   assert.equal(section.configuredCommandsFailure, 'config_error');
   // Managed survivors of a broken config are not runnable, so they never
-  // become palette rows.
-  assert.equal(section.configuredCommands, undefined);
+  // become palette rows. Temporary commands do not depend on the config.
+  assert.deepEqual(section.configuredCommands, [summary('preview')]);
 });
 
 test('a terminal query error maps to unavailable and overrides retained data', () => {
@@ -212,7 +224,22 @@ test('a catalog failure yields one selectable error row that opens the drawer un
   }
 });
 
-test('a catalog failure takes precedence over any retained command rows', () => {
+test('a broken config leads the temporary commands that survive it', async () => {
+  const { deps, calls } = recorder();
+  const entries = configuredCommandEntries(
+    ctx({ configuredCommands: [summary('preview')], configuredCommandsFailure: 'config_error' }),
+    deps,
+  );
+
+  assert.deepEqual(
+    entries.map((entry) => entry.id),
+    ['configured-commands-failure', `command:${WORKTREE_ID}:preview`],
+  );
+  await entries[1]?.run();
+  assert.deepEqual(calls, ['run:preview', 'open:preview']);
+});
+
+test('a failed catalog read takes precedence over any retained command rows', () => {
   const entries = configuredCommandEntries(
     ctx({
       configuredCommands: [summary('dev'), summary('api', 'running')],
@@ -255,6 +282,7 @@ function configured(commands: readonly CommandSummary[]) {
     status: 'configured',
     worktreeId: WORKTREE_ID,
     commands,
+    temporaryCommands: [],
     removedCommands: [],
   } as const;
 }

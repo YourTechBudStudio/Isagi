@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Effect, Fiber, FiberMap, Layer, Result } from 'effect';
+import { Deferred, Effect, Fiber, FiberMap, Layer, Result } from 'effect';
 
 import {
   publishOnlyRecordingEventBus,
@@ -691,6 +691,84 @@ test('terminating an already-terminal incarnation commits nothing false', async 
       const row = yield* harness.repository.findProcess(harness.ptyProcessId);
       assert.equal(row?.status, 'exited');
       assert.deepEqual(harness.bus.events, []);
+      assert.equal(harness.terminations.size, 0);
+    }),
+  );
+});
+
+test('force termination dispatches backend.kill immediately without calling backend.terminate', async () => {
+  await withHarness((harness) =>
+    Effect.gen(function* () {
+      let killCalls = 0;
+      const backend = backendStub('node_pty', {
+        terminate: () => Effect.die('backend.terminate must not be called when force is true'),
+        kill: () =>
+          Effect.sync(() => {
+            killCalls += 1;
+            return { terminated: true };
+          }),
+      });
+
+      const outcome = yield* terminatePtyProcess({
+        repository: harness.repository,
+        catalog: catalogWith(backend),
+        eventBus: harness.bus.service,
+        activeAttachments: harness.activeAttachments,
+        terminations: harness.terminations,
+        retry: harness.retry,
+        ptyProcessId: harness.ptyProcessId,
+        reason: 'user_requested',
+        gracefulTimeoutMs: 60_000,
+        force: true,
+      });
+
+      assert.equal(outcome, 'terminated_live');
+      assert.equal(killCalls, 1);
+      const row = yield* harness.repository.findProcess(harness.ptyProcessId);
+      assert.equal(row?.status, 'killed');
+      assert.equal(row?.statusReason, 'user_requested');
+      assert.equal(harness.terminations.size, 0);
+    }),
+  );
+});
+
+test('completing the termination escalate latch cuts short an in-flight graceful wait', async () => {
+  await withHarness((harness) =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const backend = backendStub('node_pty', {
+        terminate: (input) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(entered, undefined);
+            assert.ok(input.escalate, 'terminate must receive the escalate latch');
+            yield* Deferred.await(input.escalate);
+            return { terminated: true };
+          }),
+      });
+
+      const fiber = yield* Effect.forkChild(
+        terminatePtyProcess({
+          repository: harness.repository,
+          catalog: catalogWith(backend),
+          eventBus: harness.bus.service,
+          activeAttachments: harness.activeAttachments,
+          terminations: harness.terminations,
+          retry: harness.retry,
+          ptyProcessId: harness.ptyProcessId,
+          reason: 'user_requested',
+          gracefulTimeoutMs: 60_000,
+        }),
+      );
+
+      yield* Deferred.await(entered);
+      const reservation = harness.terminations.get(harness.ptyProcessId);
+      assert.ok(reservation, 'termination reservation must be active');
+      yield* Deferred.succeed(reservation.escalate, undefined);
+
+      const outcome = yield* Fiber.join(fiber);
+      assert.equal(outcome, 'terminated_live');
+      const row = yield* harness.repository.findProcess(harness.ptyProcessId);
+      assert.equal(row?.status, 'killed');
       assert.equal(harness.terminations.size, 0);
     }),
   );

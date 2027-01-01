@@ -140,6 +140,7 @@ const commands: WorktreeCommandsOutput = {
   worktreeId: FIXTURE_PLACEMENT.worktreeId,
   status: 'configured',
   commands: [],
+  temporaryCommands: [],
   removedCommands: [],
 };
 

@@ -24,6 +24,7 @@ import {
   type CommandPtyLink,
   type CommandRunRow,
   type CommandStateRow,
+  type TemporaryCommandRow,
 } from '../repository.js';
 import { CommandService } from '../service.js';
 import { CommandSettings, type CommandTimings } from '../settings.js';
@@ -68,10 +69,17 @@ export function commandService(
 ): CommandService['Service'] {
   return {
     listForWorktree: (worktreeId) =>
-      Effect.succeed({ status: 'configured', worktreeId, commands: [], removedCommands: [] }),
+      Effect.succeed({
+        status: 'configured',
+        worktreeId,
+        commands: [],
+        temporaryCommands: [],
+        removedCommands: [],
+      }),
     readLogMetadata: () => Effect.succeed(idleLogMetadata),
     readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
     run: () => Effect.succeed(idleAction),
+    spawn: () => Effect.succeed(idleAction),
     stop: () => Effect.succeed(idleAction),
     restart: () => Effect.succeed(idleAction),
     runPostCreateLifecycle: () => Effect.void,
@@ -178,6 +186,7 @@ export function delay(ms: number) {
 
 export interface CommandRepositoryOptions {
   readonly states?: readonly CommandStateRow[];
+  readonly temporaryCommands?: readonly TemporaryCommandRow[] | undefined;
   readonly runningStates?: readonly CommandStateRow[] | undefined;
   readonly runs?: CommandRunRow[] | undefined;
   readonly latestRun?: CommandRunRow | null | undefined;
@@ -321,6 +330,7 @@ export function commandRepository(
   options: CommandRepositoryOptions = {},
 ): Omit<CommandRepository['Service'], 'ensureState'> {
   const states = [...(options.states ?? [])];
+  const temporaryCommands = [...(options.temporaryCommands ?? [])];
   const runs = options.runs ?? [];
 
   // Mirrors the real finalizers' guards — run completed only while `running`,
@@ -438,6 +448,28 @@ export function commandRepository(
         const snapshot = states.filter((state) => state.worktreeId === worktreeId);
         options.afterListStates?.(states);
         return snapshot;
+      }),
+    listTemporaryCommandsForWorktree: (worktreeId) =>
+      Effect.sync(() => temporaryCommands.filter((row) => row.worktreeId === worktreeId)),
+    findTemporaryCommand: (input) =>
+      Effect.sync(
+        () =>
+          temporaryCommands.find(
+            (row) => row.worktreeId === input.worktreeId && row.commandName === input.commandName,
+          ) ?? null,
+      ),
+    createTemporaryCommand: (input) =>
+      Effect.sync(() => {
+        const row: TemporaryCommandRow = {
+          id: temporaryCommands.length + 1,
+          worktreeId: input.worktreeId,
+          commandName: input.commandName,
+          configJson: input.configJson,
+          createdAt: '2026-06-19T00:00:00.000Z',
+          updatedAt: '2026-06-19T00:00:00.000Z',
+        };
+        temporaryCommands.push(row);
+        return row;
       }),
     findState: (input) =>
       Effect.sync(() => {
@@ -801,12 +833,15 @@ export function ptyService(
   return {
     ...(overrides.allocateLaunch ? { allocateLaunch: overrides.allocateLaunch } : {}),
     ...(overrides.launch ? { launch: overrides.launch } : {}),
+    ...(overrides.readLogTail ? { readLogTail: overrides.readLogTail } : {}),
     replay: () => Effect.void,
     write: () => Effect.void,
     writeInput: () => Effect.void,
     resize: () => Effect.void,
     kill: () => Effect.succeed('terminated_live' as const),
     terminate,
+    escalateTermination: overrides.escalateTermination ?? (() => Effect.succeed(false)),
+    escalateAllTerminations: overrides.escalateAllTerminations ?? Effect.void,
     terminateMany: overrides.terminateMany ?? fakeTerminateMany(terminate),
     findProcess: overrides.findProcess ?? (() => Effect.succeed(null)),
     // Neutral by default: "there was nothing left to stop". Boot convergence

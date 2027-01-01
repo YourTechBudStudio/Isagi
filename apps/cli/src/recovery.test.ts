@@ -42,6 +42,7 @@ test('runtimeRecovery maps every operational domain code and reason to an action
     ],
     ['worktree_commands_rejected', 'worktree_not_found', /workspace show --json/],
     ['worktree_commands_rejected', 'command_not_found', /commands list --json/],
+    ['worktree_commands_rejected', 'command_already_exists', /commands stop <name>/],
     ['worktree_commands_rejected', 'command_config_invalid', /\.isagi\/config\.yaml/],
     ['worktree_commands_rejected', 'command_action_failed', /commands logs <name>/],
     ['surface_rejected', 'surface_not_empty', /panes split <paneId>/],
@@ -117,4 +118,20 @@ test('fromRuntimeError passes both code and lifted reason to runtimeRecovery', (
   assert.equal(failure.document.code, 'session_launch_rejected');
   assert.equal(failure.document.reason, 'invalid_launch_options');
   assert.match(failure.document.recovery, /provider\/model/);
+
+  const spawnInvalid = fromRuntimeError(
+    new RuntimeApiError({
+      endpointId: 'commands.spawn',
+      apiError: {
+        code: 'worktree_commands_rejected',
+        status: 400,
+        message: 'config.cwd must stay inside the worktree root.',
+        requestId: 'req-2',
+        data: { reason: 'command_config_invalid', worktreeId: 10, commandName: 'x' },
+      },
+    }),
+    { endpointId: 'commands.spawn', runtimeUrl: 'http://127.0.0.1:4100/' },
+  );
+  assert.match(spawnInvalid.document.recovery, /commands spawn --help/);
+  assert.doesNotMatch(spawnInvalid.document.recovery, /\.isagi\/config\.yaml/);
 });

@@ -558,6 +558,8 @@ function fakePtyService(
     resize: () => Effect.die('resize is not used'),
     kill: () => Effect.die('kill is not used'),
     terminate,
+    escalateTermination: () => Effect.succeed(false),
+    escalateAllTerminations: Effect.void,
     terminateMany: fakeTerminateMany(terminate),
     findProcess: () => Effect.die('findProcess is not used'),
     pin: () => Effect.void,

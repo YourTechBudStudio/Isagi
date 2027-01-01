@@ -1,6 +1,10 @@
 import type { AtomRegistry } from 'effect/reactivity';
 
-import type { ReconciliationFinding, WorkspaceSnapshot } from '@isagi/shared/contracts';
+import type {
+  ReconciliationFinding,
+  WorkspaceSnapshot,
+  WorktreeCommandsOutput,
+} from '@isagi/shared/contracts';
 
 import { revalidate } from '../../../src/lib/state/policy.js';
 import { runApp } from '../../../src/lib/state/runtime.js';
@@ -215,8 +219,9 @@ export function installFakeRuntime(registry: AtomRegistry.AtomRegistry) {
         status: 'configured',
         worktreeId: Number(commandsMatch[1]),
         commands: [],
+        temporaryCommands: [],
         removedCommands: [],
-      });
+      } satisfies WorktreeCommandsOutput);
     }
 
     // The palette reads the active surface's detail to build a workflow launch

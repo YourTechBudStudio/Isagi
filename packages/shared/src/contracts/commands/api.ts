@@ -6,6 +6,8 @@ import {
   commandLogMetadataOutputSchema,
   commandLogsOutputSchema,
   worktreeCommandActionInputSchema,
+  worktreeCommandSpawnInputSchema,
+  worktreeCommandStopInputSchema,
   worktreeCommandLogsQuerySchema,
   worktreeCommandQuerySchema,
   worktreeCommandsOutputSchema,
@@ -56,12 +58,21 @@ export const commandsEndpoints = {
     output: commandActionOutputSchema,
     errors: worktreeCommandsApiErrorSchema,
   },
+  spawn: {
+    id: 'commands.spawn',
+    method: 'POST',
+    path: '/worktrees/:worktreeId/commands/spawn',
+    params: worktreeCommandsRouteParamsSchema,
+    body: worktreeCommandSpawnInputSchema,
+    output: commandActionOutputSchema,
+    errors: worktreeCommandsApiErrorSchema,
+  },
   stop: {
     id: 'commands.stop',
     method: 'POST',
     path: '/worktrees/:worktreeId/commands/stop',
     params: worktreeCommandsRouteParamsSchema,
-    body: worktreeCommandActionInputSchema,
+    body: worktreeCommandStopInputSchema,
     output: commandActionOutputSchema,
     errors: worktreeCommandsApiErrorSchema,
   },
@@ -70,7 +81,7 @@ export const commandsEndpoints = {
     method: 'POST',
     path: '/worktrees/:worktreeId/commands/restart',
     params: worktreeCommandsRouteParamsSchema,
-    body: worktreeCommandActionInputSchema,
+    body: worktreeCommandStopInputSchema,
     output: commandActionOutputSchema,
     errors: worktreeCommandsApiErrorSchema,
   },
@@ -101,14 +112,20 @@ export const commandsEndpoints = {
     typeof worktreeCommandsApiErrorSchema,
     typeof worktreeCommandsRouteParamsSchema
   >;
+  readonly spawn: ApiEndpoint<
+    typeof worktreeCommandSpawnInputSchema,
+    typeof commandActionOutputSchema,
+    typeof worktreeCommandsApiErrorSchema,
+    typeof worktreeCommandsRouteParamsSchema
+  >;
   readonly stop: ApiEndpoint<
-    typeof worktreeCommandActionInputSchema,
+    typeof worktreeCommandStopInputSchema,
     typeof commandActionOutputSchema,
     typeof worktreeCommandsApiErrorSchema,
     typeof worktreeCommandsRouteParamsSchema
   >;
   readonly restart: ApiEndpoint<
-    typeof worktreeCommandActionInputSchema,
+    typeof worktreeCommandStopInputSchema,
     typeof commandActionOutputSchema,
     typeof worktreeCommandsApiErrorSchema,
     typeof worktreeCommandsRouteParamsSchema

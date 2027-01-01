@@ -119,6 +119,7 @@ test('the postmortem and reconstruction command lines parse', async () => {
     'worktrees delete --project 1 --worktree 3 --force --delete-branch --json',
     'commands list --worktree 3 --json',
     'commands run dev --worktree 3 --json',
+    'commands spawn preview-a1b2 --command echo --worktree 3 --json',
     'commands stop dev --worktree 3 --json',
     'commands restart dev --worktree 3 --json',
     'commands logs dev --worktree 3 --tail 100 --json',

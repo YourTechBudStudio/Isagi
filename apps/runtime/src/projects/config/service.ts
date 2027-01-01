@@ -4,9 +4,17 @@ import { join } from 'node:path';
 import { Data, Effect, Result } from 'effect';
 import { parse } from 'yaml';
 
-import type { WorktreeCommandCatalogConfig, WorktreeHooksConfig } from './config-schema.js';
+import type {
+  WorktreeCommandCatalogConfig,
+  WorktreeCommandConfig,
+  WorktreeHooksConfig,
+} from './config-schema.js';
 import { hashWorktreeHooks } from './hash.js';
-import { normalizeCommandCatalogConfig, normalizeWorktreeHooksConfig } from './normalize.js';
+import {
+  normalizeCommandCatalogConfig,
+  normalizeSingleCommandConfig,
+  normalizeWorktreeHooksConfig,
+} from './normalize.js';
 import { summarizeWorktreeHooks } from './summary.js';
 
 export class ProjectConfigError extends Data.TaggedError('ProjectConfigError')<{
@@ -154,6 +162,31 @@ export const loadWorktreeCommandCatalog = Effect.fn('projects.loadWorktreeComman
     };
   },
 );
+
+export type NormalizedWorktreeCommandResult =
+  | { readonly ok: true; readonly command: WorktreeCommandConfig }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Validates and normalizes one command config entry (such as a temporary command definition)
+ * using the exact same rules, allow-lists, path checks, and defaults as `.isagi/config.yaml`.
+ */
+export function normalizeWorktreeCommandConfig(
+  input: unknown,
+  options: { readonly worktreeRootPath: string; readonly field?: string },
+): NormalizedWorktreeCommandResult {
+  try {
+    return {
+      ok: true,
+      command: normalizeSingleCommandConfig(input, options),
+    };
+  } catch (cause) {
+    return {
+      ok: false,
+      message: cause instanceof Error && cause.message ? cause.message : 'Invalid command config.',
+    };
+  }
+}
 
 function pathExists(path: string) {
   return Effect.promise(() =>

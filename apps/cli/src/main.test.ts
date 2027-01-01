@@ -563,6 +563,7 @@ test('every command that is not composed issues exactly one request', async () =
     'worktrees setup trust',
     'commands list',
     'commands run',
+    'commands spawn',
     'commands stop',
     'commands restart',
     'commands logs',
