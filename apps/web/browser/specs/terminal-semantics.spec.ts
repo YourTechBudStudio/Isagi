@@ -522,10 +522,15 @@ async function inspect(page: Page) {
 }
 
 /**
- * Warm acceptance: interactive within one animation frame of the visible *host* becoming
- * measurable. Both ends are observed events — the first frame the host had a box inside the
- * destination, and the frame it first painted there — so the boundary is calculated from the
- * causal moments rather than inferred from how many frames were requested.
+ * Warm acceptance: our controller must run its activation frame within one animation frame of the
+ * visible *host* becoming measurable, and xterm must paint inside the destination within two frames.
+ *
+ * Why two frames for paint rather than one: while parked under `parkingRoot` (`hidden = true`),
+ * xterm's internal `RenderService` `IntersectionObserver` can pause rendering (`_isPaused = true`)
+ * whenever a frame ticks between unmount and remount. Moving the host into the destination then
+ * requires Chromium's post-layout `IntersectionObserver` delivery to unpause xterm before xterm's
+ * `RenderDebouncer` rAF paints — up to two frames total even when our controller activated on
+ * `measurableFrame` itself.
  *
  * Starting the boundary at the destination's own box instead of the host's overstated the gap:
  * a slot can have a box a frame before the host is appended into it, and the controller cannot
@@ -537,11 +542,16 @@ async function expectWarmFrameBoundary(page: Page) {
     .not.toBeNull();
   const relocation = (await readCounters(page)).relocation;
   expect(relocation.measurableFrame).not.toBeNull();
+  const measurableFrame = relocation.measurableFrame!;
+  const diagnostic = `warm relocation frames: ${JSON.stringify(relocation)}`;
+  const activationFrame = relocation.activationFrames.find((frame) => frame >= measurableFrame);
+  expect(activationFrame, diagnostic).toBeDefined();
+  expect(activationFrame! - measurableFrame, diagnostic).toBeLessThanOrEqual(1);
   expect(
-    relocation.interactiveFrame! - relocation.measurableFrame!,
+    relocation.interactiveFrame! - measurableFrame,
     // Controller frames and paints are carried so a failure says which side was late.
-    `warm relocation frames: ${JSON.stringify(relocation)}`,
-  ).toBeLessThanOrEqual(1);
+    diagnostic,
+  ).toBeLessThanOrEqual(2);
 }
 
 /**
