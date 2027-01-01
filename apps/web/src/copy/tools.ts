@@ -25,7 +25,7 @@ export const toolProvisioningCopy = {
       status: {
         checking: 'Checking for the editor…',
         downloading: 'Fetching the editor…',
-        verifying: 'Verifying the download…',
+        verifying: 'Verifying the editor download…',
         extracting: 'Unpacking the editor…',
       },
       failure: {
@@ -33,7 +33,7 @@ export const toolProvisioningCopy = {
           unsupported_platform: 'No editor build for this machine.',
           release_unavailable: "Couldn't reach the editor download.",
           download_failed: "The editor download didn't finish.",
-          integrity_mismatch: "The download didn't match its checksum.",
+          integrity_mismatch: "The editor download didn't match its checksum.",
           extract_failed: "Couldn't unpack the editor.",
           install_unusable: "The editor installed, but won't run.",
         },
@@ -58,7 +58,7 @@ export const toolProvisioningCopy = {
       status: {
         checking: 'Checking for the browser…',
         downloading: 'Fetching the browser…',
-        verifying: 'Verifying the download…',
+        verifying: 'Verifying the browser download…',
         extracting: 'Unpacking the browser…',
       },
       failure: {
@@ -66,7 +66,7 @@ export const toolProvisioningCopy = {
           unsupported_platform: 'No browser build for this machine.',
           release_unavailable: "Couldn't reach the browser download.",
           download_failed: "The browser download didn't finish.",
-          integrity_mismatch: "The download didn't match its checksum.",
+          integrity_mismatch: "The browser download didn't match its checksum.",
           extract_failed: "Couldn't unpack the browser.",
           install_unusable: "The browser installed, but won't run.",
         },
@@ -87,6 +87,15 @@ export const toolProvisioningCopy = {
       },
     },
   } satisfies Record<ToolId, ToolCopyEntry>,
+  /** The status line while every tool is in the same phase; otherwise the one furthest behind speaks. */
+  together: {
+    checking: 'Checking for the editor and browser…',
+    downloading: 'Fetching the editor and browser…',
+    verifying: 'Verifying the downloads…',
+    extracting: 'Unpacking the editor and browser…',
+  } satisfies ToolCopyEntry['status'],
+  aside: '// a few hundred MB, once per version',
+  severalFailed: "The editor and browser aren't ready.",
   /**
    * Only a failure the user can actually change the outcome of gets a retry. An
    * unsupported platform would fail identically forever, so it is stated and
@@ -100,7 +109,6 @@ export const toolProvisioningCopy = {
     extract_failed: true,
     install_unusable: true,
   } satisfies Record<ToolProvisioningFailureReason, boolean>,
-  ready: 'Ready',
   retry: 'Try again',
   retrying: 'Trying again…',
   /**

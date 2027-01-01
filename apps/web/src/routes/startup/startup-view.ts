@@ -13,7 +13,7 @@ import { deriveStartupGate } from '../../lib/control-plane/launchability.js';
 import { mutationError, queryError } from '../../lib/state/result.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import type { BootView } from './StartupSurfaces.js';
-import type { ToolProvisioningStep } from './ToolProvisioningNotice.js';
+import type { ToolProvisioningStep } from './tool-provisioning.js';
 
 export function buildToolProvisioningSteps<Id extends string>(input: {
   readonly ids: readonly Id[];

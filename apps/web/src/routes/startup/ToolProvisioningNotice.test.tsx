@@ -7,7 +7,8 @@ import type { ToolProvisioningFailureReason } from '@isagi/shared/contracts';
 
 import { toolProvisioningCopy } from '../../copy/index.js';
 import { BootSurface } from './StartupSurfaces.js';
-import { ToolProvisioningNotice, type ToolProvisioningStep } from './ToolProvisioningNotice.js';
+import { provisioningStatus, type ToolProvisioningStep } from './tool-provisioning.js';
+import { ToolProvisioningNotice } from './ToolProvisioningNotice.js';
 
 const REASONS: readonly ToolProvisioningFailureReason[] = [
   'unsupported_platform',
@@ -80,7 +81,9 @@ describe('ToolProvisioningNotice', () => {
   test('renders every modelled failure with its own copy, diagnostic chip, and retry affordance', () => {
     for (const reason of REASONS) {
       const html = renderToStaticMarkup(
-        <ToolProvisioningNotice step={failedStep(reason, { diagnostic: 'detail from runtime' })} />,
+        <ToolProvisioningNotice
+          steps={[failedStep(reason, { diagnostic: 'detail from runtime' })]}
+        />,
       );
       assert.ok(html.includes(codeServerCopy.failure.title[reason].replaceAll("'", '&#x27;')));
       assert.ok(html.includes('data-slot="diagnostic-chip"'));
@@ -97,10 +100,12 @@ describe('ToolProvisioningNotice', () => {
   test('shows retryError beside the control and disables the button while retrying', () => {
     const html = renderToStaticMarkup(
       <ToolProvisioningNotice
-        step={failedStep('download_failed', {
-          retrying: true,
-          retryError: 'The download is already retrying.',
-        })}
+        steps={[
+          failedStep('download_failed', {
+            retrying: true,
+            retryError: 'The download is already retrying.',
+          }),
+        ]}
       />,
     );
     assert.ok(html.includes('The download is already retrying.'));
@@ -108,35 +113,44 @@ describe('ToolProvisioningNotice', () => {
     assert.ok(html.includes('disabled=""'));
   });
 
-  test('multi-tool BootSurface shows one step per tool with headings and keeps track live while another moves', () => {
-    const steps: readonly ToolProvisioningStep[] = [
-      failedStep('download_failed', { id: 'toolA', label: 'Code Server', diagnostic: 'HTTP 500' }),
-      transientStep('downloading', { id: 'toolB', label: 'Chromium' }),
-    ];
-    const markup = renderToStaticMarkup(
-      <BootSurface view={{ kind: 'tools_provisioning', steps }} />,
+  const boot = (steps: readonly ToolProvisioningStep[]) =>
+    renderToStaticMarkup(<BootSurface view={{ kind: 'tools_provisioning', steps }} />);
+  const chromium = { id: 'chromium', label: 'Chromium' };
+
+  test('while nothing has failed it is the plain loader with one status line', () => {
+    const markup = boot([transientStep('downloading'), transientStep('downloading', chromium)]);
+    assert.ok(markup.includes('data-boot-layout="loading"'));
+    assert.ok(markup.includes(toolProvisioningCopy.together.downloading));
+    assert.ok(markup.includes(toolProvisioningCopy.aside));
+    assert.ok(!markup.includes('<button'));
+  });
+
+  test('the status line follows the tool furthest behind', () => {
+    const fetching = transientStep('downloading', chromium);
+    assert.equal(provisioningStatus([transientStep('extracting'), fetching]), fetching.statusText);
+    assert.equal(
+      provisioningStatus([readyStep('codeServer', 'Code Server'), fetching]),
+      fetching.statusText,
     );
+  });
+
+  test('a failure beside a moving tool shows the blocker, names the moving one, and keeps the track live', () => {
+    const moving = transientStep('downloading', chromium);
+    const markup = boot([failedStep('download_failed', { diagnostic: 'HTTP 500' }), moving]);
     assert.ok(markup.includes('data-boot-layout="centered"'));
-    assert.ok(markup.includes('Code Server'));
-    assert.ok(markup.includes('Chromium'));
     assert.ok(markup.includes('HTTP 500'));
-    assert.ok(markup.includes(toolProvisioningCopy.retry));
-    // Track stays running/live while the second tool is still downloading.
+    assert.ok(markup.includes(moving.statusText!));
     assert.ok(markup.includes('animate-ray'));
   });
 
-  test('multi-tool BootSurface renders ready alongside a failed step and freezes track in error tone', () => {
-    const steps: readonly ToolProvisioningStep[] = [
-      readyStep('toolA', 'Code Server'),
-      failedStep('extract_failed', { id: 'toolB', label: 'Chromium', diagnostic: 'corrupt zip' }),
-    ];
-    const markup = renderToStaticMarkup(
-      <BootSurface view={{ kind: 'tools_provisioning', steps }} />,
-    );
-    assert.ok(markup.includes('Code Server'));
-    assert.ok(markup.includes(toolProvisioningCopy.ready));
-    assert.ok(markup.includes('Chromium'));
-    assert.ok(markup.includes('corrupt zip'));
+  test('several failures name each tool, share one retry, and stop the track', () => {
+    const markup = boot([
+      failedStep('unsupported_platform', { diagnostic: 'no build' }),
+      failedStep('extract_failed', { ...chromium, diagnostic: 'corrupt zip' }),
+    ]);
+    for (const text of ['Code Server', 'Chromium', 'no build', 'corrupt zip'])
+      assert.ok(markup.includes(text), text);
+    assert.equal(markup.split('<button').length - 1, 1);
     assert.ok(!markup.includes('animate-ray'));
   });
 });

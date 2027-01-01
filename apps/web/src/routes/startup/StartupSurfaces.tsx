@@ -8,7 +8,13 @@ import { startupCopy } from '../../copy/index.js';
 import { isTransientToolState } from '../../lib/control-plane/launchability.js';
 import { canQuit, requestQuit } from '../../lib/desktop-bridge.js';
 import { surfaceTransition, uiTransition } from '../../lib/motion.js';
-import { ToolProvisioningNotice, type ToolProvisioningStep } from './ToolProvisioningNotice.js';
+import {
+  hasFailedStep,
+  provisioningAside,
+  provisioningStatus,
+  type ToolProvisioningStep,
+} from './tool-provisioning.js';
+import { ToolProvisioningNotice } from './ToolProvisioningNotice.js';
 
 // The startup gate is one continuous boot surface, not a family of screens: the
 // mark, a progress track, and one line of status share a single column, and state
@@ -50,7 +56,8 @@ export type BootView =
   | { kind: 'sign_in'; phase: SignInPhase; children: ReactNode }
   // The sign-in lapsed while the workbench was open: a blocker that waits on the user.
   | { kind: 'session_expired'; onSignIn: () => void }
-  // The last boot beat: runtime tools must be on disk before the workspace opens.
+  // The last boot beat: runtime tools must be on disk before the workspace opens. The plain
+  // loader with one status line, and a blocker only once a tool has failed.
   | {
       kind: 'tools_provisioning';
       steps: readonly ToolProvisioningStep[];
@@ -80,11 +87,11 @@ const FILL: Record<Exclude<BootKind, 'setup'>, number> = {
   session_expired: 25,
 };
 
-// Blockers: they compact the mark and unfold detail below the track.
+// Blockers: they compact the mark and unfold detail below the track. Provisioning joins them only
+// when a tool has failed (`bootLayout`).
 const CENTERED_KINDS: readonly BootKind[] = [
   'runtime_unreachable',
   'config_invalid',
-  'tools_provisioning',
   'sign_in',
   'session_expired',
 ];
@@ -93,16 +100,13 @@ const CENTERED_KINDS: readonly BootKind[] = [
 // diagnostics have room to read. Other blockers keep the calm narrow column.
 const WIDE_KINDS: readonly BootKind[] = ['runtime_unreachable', 'config_invalid'];
 
-function hasFailedStep(steps: readonly ToolProvisioningStep[]): boolean {
-  return steps.some((step) => step.state.status === 'failed');
-}
-
 function hasLiveStep(steps: readonly ToolProvisioningStep[]): boolean {
   return steps.some((step) => isTransientToolState(step.state) || step.retrying);
 }
 
 function bootLayout(view: BootView): BootLayoutMode {
   if (view.kind === 'setup') return 'setup';
+  if (view.kind === 'tools_provisioning') return hasFailedStep(view.steps) ? 'centered' : 'loading';
   return CENTERED_KINDS.includes(view.kind) ? 'centered' : 'loading';
 }
 
@@ -160,6 +164,7 @@ function statusText(view: BootView): string | null {
   if (view.kind === 'connecting') return startupCopy.connecting.status;
   if (view.kind === 'environment_pending') return startupCopy.environmentPending.status;
   if (view.kind === 'opening') return startupCopy.opening.status;
+  if (view.kind === 'tools_provisioning') return provisioningStatus(view.steps);
   return null;
 }
 
@@ -167,6 +172,7 @@ function whisperText(view: BootView): string | null {
   if (view.kind === 'connecting') return startupCopy.connecting.aside;
   if (view.kind === 'environment_pending') return startupCopy.environmentPending.aside;
   if (view.kind === 'sign_in') return startupCopy.signIn.whisper;
+  if (view.kind === 'tools_provisioning') return provisioningAside(view.steps);
   return null;
 }
 
@@ -258,7 +264,7 @@ export function BootBody({ children }: { children: ReactNode }) {
   return <p className="mt-2 max-w-[52ch] text-[13px] leading-[1.55] text-fg-muted">{children}</p>;
 }
 
-function DiagnosticChip({
+export function DiagnosticChip({
   tone = 'error',
   children,
 }: {
@@ -279,7 +285,7 @@ function DiagnosticChip({
   );
 }
 
-function BootActions({ children }: { children: ReactNode }) {
+export function BootActions({ children }: { children: ReactNode }) {
   return <div className="mt-5 flex gap-2.5">{children}</div>;
 }
 
@@ -321,13 +327,7 @@ function BootDetail({ view }: { view: BootView }) {
     );
   }
   if (view.kind === 'tools_provisioning') {
-    return (
-      <div className="mt-4 flex w-full flex-col items-center gap-6">
-        {view.steps.map((step) => (
-          <ToolProvisioningNotice key={step.id} step={step} />
-        ))}
-      </div>
-    );
+    return <ToolProvisioningNotice steps={view.steps} />;
   }
   if (view.kind === 'runtime_unreachable') {
     return (

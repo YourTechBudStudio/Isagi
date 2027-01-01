@@ -617,7 +617,7 @@ test('Launch hands off to the provisioning gate while the editor is still downlo
   await page.getByRole('button', { name: 'Launch Isagi →' }).click();
   await expect(page.getByText('Fetching the editor…')).toBeVisible();
   await expect(step3(page)).toHaveCount(0);
-  await expect(page.locator('.boot-stage')).toHaveAttribute('data-boot-layout', 'centered');
+  await expect(page.locator('.boot-stage')).toHaveAttribute('data-boot-layout', 'loading');
 
   runtime.snapshot = {
     ...runtime.snapshot,
