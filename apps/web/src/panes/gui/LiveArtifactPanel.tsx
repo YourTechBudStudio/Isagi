@@ -3,16 +3,17 @@ import {
   Check,
   CodeXml,
   Copy,
+  Keyboard,
   RotateCw,
   SquareArrowOutUpRight,
   TriangleAlert,
 } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import type { BrowserTargetId } from '@isagi/shared/contracts';
 
 import { Tooltip } from '../../components/Tooltip.js';
-import { artifactCopy as copy } from '../../copy/index.js';
+import { artifactCopy as copy, browserCopy } from '../../copy/index.js';
 import { useClipboardCopy } from '../../hooks/useClipboardCopy.js';
 import { addressParts, editableAddress } from '../../lib/browser/address.js';
 import {
@@ -21,10 +22,12 @@ import {
   reloadBrowserTarget,
 } from '../../lib/browser/queries.js';
 import type { BrowserStreamStateMessage } from '../../lib/browser/stream-client.js';
+import { useShellKind } from '../../lib/shell/index.js';
 import { useAppRun, type AppRun } from '../../lib/state/registry.js';
 import { formatRuntimeError } from '../../lib/workspace/runtime-data.js';
 import { BrowserFailurePanel } from '../browser/BrowserFailurePanel.js';
 import { BrowserView } from '../browser/BrowserView.js';
+import type { PageTouchOptions } from '../browser/touch/usePageTouch.js';
 import { ArtifactRecovery, RawArtifact } from './artifact-parts.js';
 import type { ArtifactPanelProps } from './ArtifactPanel.js';
 import { SidebarErrorBanner, SidebarHeader } from './sidebar-parts.js';
@@ -60,6 +63,19 @@ export function LiveArtifactPanel({
   const [raw, setRaw] = useState(false);
   const source = useArtifactLoad(artifact, readArtifact);
   const clipboard = useClipboardCopy();
+  const phone = useShellKind() === 'phone';
+  const [openKeyboard, setOpenKeyboard] = useState<(() => void) | null>(null);
+  const touch = useMemo(
+    (): PageTouchOptions | undefined =>
+      phone
+        ? {
+            zoomable: false,
+            reserve: 0,
+            onKeyboardOffer: (offered) => setOpenKeyboard(() => offered),
+          }
+        : undefined,
+    [phone],
+  );
 
   const { refresh: readSource } = source;
   useEffect(() => {
@@ -140,6 +156,11 @@ export function LiveArtifactPanel({
           }
           actions={
             <div className="side-head-actions gap-0!">
+              {openKeyboard ? (
+                <IconButton label={browserCopy.toolbar.openKeyboard} onClick={openKeyboard}>
+                  <Keyboard size={14} strokeWidth={1.8} />
+                </IconButton>
+              ) : null}
               {isFile ? (
                 <IconButton label={copy.raw} pressed={raw} onClick={() => setRaw(!raw)}>
                   <CodeXml size={14} strokeWidth={1.8} />
@@ -178,6 +199,7 @@ export function LiveArtifactPanel({
             targetId={page.targetId}
             initialUrl={page.url}
             paused={raw}
+            touch={touch}
             onStateChange={(next) => {
               setLive({ targetId: page.targetId, state: next });
               onConnected();

@@ -24,6 +24,7 @@ function route(t: TestContext, input: { pane: boolean; holdsFocus?: boolean; dra
     canGoBack: false,
     canGoForward: false,
     canToggleDevTools: true,
+    canFocusAddress: true,
     devToolsOpen: false,
     isEmulated: false,
     control: 'unclaimed',

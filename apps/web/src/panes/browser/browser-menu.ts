@@ -26,10 +26,34 @@ export function browserReloadItems(input: {
   ];
 }
 
-/**
- * Secondary browser actions shared by the narrow desktop overflow menu (`moreItems`) and the
- * phone browser's action sheet.
- */
+/** Secondary page actions, shared by the narrow desktop overflow menu and the phone's action sheet. */
+export function browserPageItems(input: {
+  readonly blank: boolean;
+  readonly canReload: boolean;
+  readonly canGoForward: boolean;
+  /** `null` unless the user holds the page. */
+  readonly onReleaseControl: (() => void) | null;
+  readonly onForward: () => void;
+  readonly onReload: (hard: boolean) => void;
+  readonly onCopyUrl: () => void;
+}): readonly ContextMenuItem[] {
+  const reload = browserReloadItems({ canReload: input.canReload, onReload: input.onReload });
+  return [
+    ...(input.onReleaseControl
+      ? [{ label: browserCopy.control.release, icon: Hand, onSelect: input.onReleaseControl }]
+      : []),
+    {
+      label: copy.forward,
+      icon: ArrowRight,
+      disabled: !input.canGoForward,
+      onSelect: input.onForward,
+    },
+    reload[1]!,
+    { label: copy.copyUrl, icon: Copy, disabled: input.blank, onSelect: input.onCopyUrl },
+  ];
+}
+
+/** Everything a narrow desktop toolbar has no room for. */
 export function browserMoreItems(input: {
   readonly blank: boolean;
   readonly canReload: boolean;
@@ -46,19 +70,8 @@ export function browserMoreItems(input: {
   readonly onToggleDevice: () => void;
   readonly onToggleDevTools: () => void;
 }): readonly ContextMenuItem[] {
-  const reload = browserReloadItems({ canReload: input.canReload, onReload: input.onReload });
   return [
-    ...(input.onReleaseControl
-      ? [{ label: browserCopy.control.release, icon: Hand, onSelect: input.onReleaseControl }]
-      : []),
-    {
-      label: copy.forward,
-      icon: ArrowRight,
-      disabled: !input.canGoForward,
-      onSelect: input.onForward,
-    },
-    reload[1]!,
-    { label: copy.copyUrl, icon: Copy, disabled: input.blank, onSelect: input.onCopyUrl },
+    ...browserPageItems(input),
     {
       label: copy.deviceSize,
       icon: input.deviceEmulated ? Check : Smartphone,

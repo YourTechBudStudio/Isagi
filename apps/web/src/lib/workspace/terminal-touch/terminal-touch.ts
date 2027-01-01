@@ -6,14 +6,8 @@
  */
 import type { Terminal } from '@xterm/xterm';
 
-import {
-  createRowAccumulator,
-  glide,
-  GLIDE_MS,
-  PROGRAM_GLIDE_MS,
-  releaseVelocity,
-  type DragSample,
-} from './scroll-motion.js';
+import { glide, GLIDE_MS, releaseVelocity, type DragSample } from '../../touch/glide.js';
+import { createRowAccumulator, PROGRAM_GLIDE_MS } from './scroll-motion.js';
 import { selectArguments, spanning, wordAt, type Cell, type CellRange } from './selection.js';
 
 const DRAG_SLOP_PX = 8;

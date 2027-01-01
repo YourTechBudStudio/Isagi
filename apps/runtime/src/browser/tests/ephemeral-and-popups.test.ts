@@ -647,6 +647,8 @@ test('late viewers receive open dialogs, reconnect replays open dialogs, and cra
           defaultPrompt: '',
         };
         live.callbacks.onEvent({ kind: 'dialog', dialog });
+        const focus = { kind: 'field', password: true, x: 1, y: 2, width: 3, height: 4 } as const;
+        live.callbacks.onEvent({ kind: 'page_focus', focus });
         yield* settle(20);
 
         // Dialog must NOT be auto-dismissed.
@@ -681,15 +683,18 @@ test('late viewers receive open dialogs, reconnect replays open dialogs, and cra
 
         yield* v2.detach;
         const v3Dialogs: OpenDialogState[] = [];
+        const v3Focus: unknown[] = [];
         const v3ClosedDialogs: string[] = [];
         const v3Downloads: TrackedDownloadState[] = [];
         const v3 = yield* browsers.attachViewer(targetId, {
           id: 'v3',
           onDialog: (d) => v3Dialogs.push(d),
+          onPageFocus: (next) => v3Focus.push(next),
           onDialogClosed: (id) => v3ClosedDialogs.push(id),
           onDownload: (dl) => v3Downloads.push(dl),
         });
         assert.deepEqual(v3Dialogs, [dialog]);
+        assert.deepEqual(v3Focus, [focus]);
         assert.equal(v3Downloads.length, 1);
         assert.equal(v3Downloads[0]!.state, 'completed');
 
@@ -698,16 +703,21 @@ test('late viewers receive open dialogs, reconnect replays open dialogs, and cra
         fake.triggerCrash();
         yield* settle(20);
         assert.deepEqual(v3ClosedDialogs, ['dlg-1']);
+        assert.deepEqual(v3Focus, [focus, null]);
 
         yield* browsers.restartTarget(targetId);
         const v4Dialogs: OpenDialogState[] = [];
+        const v4Focus: unknown[] = [];
         const v4Downloads: TrackedDownloadState[] = [];
         const v4 = yield* browsers.attachViewer(targetId, {
           id: 'v4',
           onDialog: (d) => v4Dialogs.push(d),
+          onPageFocus: (next) => v4Focus.push(next),
           onDownload: (dl) => v4Downloads.push(dl),
         });
         assert.deepEqual(v4Dialogs, []);
+        // Told even when nothing has focus, so a viewer that reconnects forgets what it knew.
+        assert.deepEqual(v4Focus, [null]);
         assert.equal(v4Downloads.length, 1);
         assert.equal(v4Downloads[0]!.fileName, 'report.bin');
         assert.equal(v4Downloads[0]!.state, 'completed');

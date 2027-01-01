@@ -1,14 +1,16 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { Context, Duration, Effect, Layer } from 'effect';
+import { Context, Duration, Effect, Layer, Option, Schema } from 'effect';
 import type { FileChooser } from 'playwright-core';
 
-import type {
-  BrowserDialogType,
-  BrowserStreamKeyAction,
-  BrowserStreamMouseAction,
-  BrowserStreamMouseButton,
-  BrowserViewportState,
+import {
+  browserPageFocusSchema,
+  type BrowserDialogType,
+  type BrowserPageFocus,
+  type BrowserStreamKeyAction,
+  type BrowserStreamMouseAction,
+  type BrowserStreamMouseButton,
+  type BrowserViewportState,
 } from '@isagi/shared/contracts';
 
 import { readTextAsset } from '../../platform/assets/index.js';
@@ -113,6 +115,10 @@ export type TargetEvent =
   | {
       readonly kind: 'select_menu_closed';
       readonly selectId: string;
+    }
+  | {
+      readonly kind: 'page_focus';
+      readonly focus: BrowserPageFocus | null;
     }
   | {
       readonly kind: 'file_chooser';
@@ -314,6 +320,15 @@ const CLIPBOARD_WORLD = 'isagi-browser-clipboard';
 const CLIPBOARD_BINDING = '__isagiBrowserClipboardWrite';
 const CLIPBOARD_MAIN_TEMPLATE = readTextAsset('browser-scripts/browser-clipboard-main.js');
 const CLIPBOARD_ISOLATED_TEMPLATE = readTextAsset('browser-scripts/browser-clipboard.js');
+const PAGE_FOCUS_WORLD = 'isagi-browser-page-focus';
+const PAGE_FOCUS_BINDING = '__isagiBrowserPageFocus';
+const PAGE_FOCUS_SCRIPT = readTextAsset('browser-scripts/page-focus.js').replace(
+  '__ISAGI_PAGE_FOCUS_BINDING__',
+  JSON.stringify(PAGE_FOCUS_BINDING),
+);
+const decodePageFocus = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.NullOr(browserPageFocusSchema)),
+);
 const GUARD_SELECT_SCRIPT = readTextAsset('browser-scripts/guard-select-at-point.js');
 const OFFER_SELECT_SCRIPT = readTextAsset('browser-scripts/offer-select-menu.js');
 const CHOOSE_SELECT_SCRIPT = readTextAsset('browser-scripts/choose-select-option.js');
@@ -486,6 +501,25 @@ async function setupManagedPage(
     );
   const clipboardChannel = held?.clipboardChannel ?? `isagi-cb-${randomBytes(16).toString('hex')}`;
 
+  let closed = false;
+
+  // --- Focused field, for viewers that must open a keyboard ---
+  let pageFocused = false;
+  const reportPageFocus = (focus: BrowserPageFocus | null) => {
+    if (focus === null && !pageFocused) return;
+    pageFocused = focus !== null;
+    callbacks.onEvent({ kind: 'page_focus', focus });
+  };
+  // Before the script is installed: an adopted popup may already have a focused field, and says so once.
+  cdp.on(
+    'Runtime.bindingCalled',
+    (params: { readonly name?: string; readonly payload?: string }) => {
+      if (closed || params.name !== PAGE_FOCUS_BINDING) return;
+      const focus = decodePageFocus(params.payload);
+      if (Option.isSome(focus)) reportPageFocus(focus.value);
+    },
+  );
+
   // Register CDP domain enablement and bindings first, then install the isolated-world scripts
   // (using `runImmediately: true` so adopted popups bind cleanly on their already-loaded first
   // document). For newly created targets, also install the emulation overrides and main-world
@@ -503,6 +537,10 @@ async function setupManagedPage(
       name: CLIPBOARD_BINDING,
       executionContextName: CLIPBOARD_WORLD,
     }),
+    cdp.send('Runtime.addBinding', {
+      name: PAGE_FOCUS_BINDING,
+      executionContextName: PAGE_FOCUS_WORLD,
+    }),
   ]);
 
   const scriptPromises: Promise<unknown>[] = [
@@ -514,6 +552,11 @@ async function setupManagedPage(
     cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: TITLE_OBSERVER_SCRIPT,
       worldName: TITLE_OBSERVER_WORLD,
+      runImmediately: true,
+    }),
+    cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: PAGE_FOCUS_SCRIPT,
+      worldName: PAGE_FOCUS_WORLD,
       runImmediately: true,
     }),
   ];
@@ -559,7 +602,6 @@ async function setupManagedPage(
     seenLoaderIds.add(frameTree.frameTree.frame.loaderId);
   }
 
-  let closed = false;
   let currentNavigationSeq = 0;
 
   // Track child frames (same-origin and out-of-process iframes) so downloads started inside any
@@ -1041,6 +1083,7 @@ async function setupManagedPage(
       // Navigating away closes any open <select> menu or file chooser from the previous document.
       dismissSelect();
       dismissFileChooser();
+      reportPageFocus(null);
       // A page reloaded or left while paused runs again, and Chromium never reports it as resumed.
       callbacks.onEvent({ kind: 'debugger', paused: false });
       const loaderId =

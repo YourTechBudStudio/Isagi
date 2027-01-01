@@ -340,6 +340,26 @@ export const browserStreamErrorCodeSchema = Schema.Literals([
   'chromium_crashed',
 ]);
 
+const browserPageBoxFields = {
+  x: Schema.Finite,
+  y: Schema.Finite,
+  width: Schema.Finite,
+  height: Schema.Finite,
+} as const;
+
+/**
+ * What has keyboard focus inside the page, with its box in page coordinates: an editable `field`, or
+ * a `frame` from another site, which may or may not hold one. Never says what a field contains.
+ */
+export const browserPageFocusSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('field'),
+    password: Schema.Boolean,
+    ...browserPageBoxFields,
+  }),
+  Schema.Struct({ kind: Schema.Literal('frame'), ...browserPageBoxFields }),
+]);
+
 export const browserStreamServerControlMessageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal('state'),
@@ -381,6 +401,11 @@ export const browserStreamServerControlMessageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal('selectMenuClosed'),
     selectId: nonEmptyString,
+  }),
+  /** Sent when focus or the box changes. `null`: nothing that could take text has focus. */
+  Schema.Struct({
+    type: Schema.Literal('pageFocus'),
+    focus: Schema.NullOr(browserPageFocusSchema),
   }),
   Schema.Struct({
     type: Schema.Literal('dialog'),
@@ -546,6 +571,7 @@ export type BrowserDownloadState = typeof browserDownloadStateSchema.Type;
 export type BrowserUploadQuery = typeof browserUploadQuerySchema.Type;
 export type BrowserUploadOutput = typeof browserUploadOutputSchema.Type;
 export type BrowserDownloadRouteParams = typeof browserDownloadRouteParamsSchema.Type;
+export type BrowserPageFocus = typeof browserPageFocusSchema.Type;
 export type BrowserStreamErrorCode = typeof browserStreamErrorCodeSchema.Type;
 export type BrowserStreamServerControlMessage = typeof browserStreamServerControlMessageSchema.Type;
 export type BrowserStreamMouseAction = typeof browserStreamMouseActionSchema.Type;

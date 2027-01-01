@@ -2711,6 +2711,7 @@ test.describe('chat artifacts', () => {
     interface FakeStream {
       readonly targetId: string;
       readonly state: (patch?: Record<string, unknown>) => void;
+      readonly say: (message: unknown) => void;
       readonly close: (code: number) => void;
       readonly messages: unknown[];
     }
@@ -2747,7 +2748,13 @@ test.describe('chat artifacts', () => {
               ...patch,
             }),
           );
-        streams.push({ targetId, state, messages, close: (code) => void ws.close({ code }) });
+        streams.push({
+          targetId,
+          state,
+          say: (message) => ws.send(JSON.stringify(message)),
+          messages,
+          close: (code) => void ws.close({ code }),
+        });
         ws.onMessage((message) => {
           if (typeof message === 'string') messages.push(JSON.parse(message));
         });
@@ -2783,6 +2790,101 @@ test.describe('chat artifacts', () => {
       await chip(page, 'report.html').click();
       await expect(sidebar(page).locator('[data-browser-connection="connected"]')).toBeVisible();
     }
+
+    test.describe('on a phone', () => {
+      test.use({
+        viewport: { width: 390, height: 844 },
+        contextOptions: { screen: { width: 390, height: 844 } },
+        isMobile: true,
+        hasTouch: true,
+      });
+
+      test('fingers scroll and tap it, and a field gets the keyboard, but it is never magnified', async ({
+        page,
+      }) => {
+        const streams = await fakeStreams(page);
+        await open(page);
+        await setArtifact(page, ['out/report.html'], report, '<h1>Report</h1>');
+        await pushReply(page, 'Report at out/report.html.');
+        await chip(page, 'report.html').tap();
+        await expect(sidebar(page).locator('[data-browser-connection="connected"]')).toBeVisible();
+        const stream = streams[0]!;
+        const messages = (type: string) =>
+          (stream.messages as Record<string, unknown>[]).filter((message) => message.type === type);
+        await expect.poll(() => messages('resize').length).toBeGreaterThan(0);
+        // The panel slides in, so where it is and how large it is count only once it has stopped.
+        let before = '';
+        await expect
+          .poll(
+            async () => {
+              const previous = before;
+              before = JSON.stringify(
+                await sidebar(page).locator('[data-browser-touch]').boundingBox(),
+              );
+              return before === previous;
+            },
+            { intervals: [200] },
+          )
+          .toBe(true);
+        const size = messages('resize').at(-1) as { width: number; height: number };
+        const viewport = {
+          width: size.width,
+          height: size.height,
+          deviceScaleFactor: 2,
+          presetId: 'responsive',
+          orientation: 'portrait',
+          mobile: false,
+        };
+        stream.state({ viewport });
+        const canvas = sidebar(page).locator('[data-browser-canvas]');
+        await expect(canvas).toHaveAttribute('data-browser-zoom', '1.000');
+        const box = (await canvas.boundingBox())!;
+        expect(box.width).toBeCloseTo(size.width, 0);
+
+        const cdp = await page.context().newCDPSession(page);
+        const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: number[][]) =>
+          cdp.send('Input.dispatchTouchEvent', {
+            type,
+            touchPoints: points.map(([x, y], id) => ({ x: box.x + x!, y: box.y + y!, id })),
+          });
+        await touch('touchStart', [[100, 300]]);
+        for (const y of [280, 260, 240, 220]) await touch('touchMove', [[100, y]]);
+        await touch('touchEnd', []);
+        await expect.poll(() => messages('wheel').length).toBeGreaterThan(0);
+        expect(messages('mouse')).toEqual([]);
+
+        await touch('touchStart', [
+          [100, 200],
+          [140, 200],
+        ]);
+        await touch('touchMove', [
+          [40, 200],
+          [240, 200],
+        ]);
+        await touch('touchEnd', []);
+        await expect(canvas).toHaveAttribute('data-browser-zoom', '1.000');
+
+        await page.waitForTimeout(1_200);
+        await touch('touchStart', [[60, 120]]);
+        await touch('touchEnd', []);
+        await expect
+          .poll(() => messages('mouse').find(({ action }) => action === 'down'))
+          .toMatchObject({ clickCount: 1 });
+        const input = sidebar(page).locator('textarea[data-browser-input]');
+        await expect(input).not.toBeFocused();
+        stream.say({
+          type: 'pageFocus',
+          focus: { kind: 'field', password: false, x: 20, y: 110, width: 200, height: 30 },
+        });
+        await expect(input).toBeFocused();
+        await page.setViewportSize({ width: 390, height: 500 });
+        await expect(tool(page, 'Open keyboard')).toHaveCount(0);
+        await page.waitForTimeout(300);
+        expect(messages('resize').at(-1)).toEqual(size);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect(tool(page, 'Open keyboard')).toBeVisible();
+      });
+    });
 
     test('one row of controls follows the page: Back only with history, and its address', async ({
       page,

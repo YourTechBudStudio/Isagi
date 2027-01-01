@@ -14,6 +14,7 @@ import { AnimatePresence } from 'motion/react';
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent,
@@ -29,17 +30,21 @@ import type {
 
 import { PointContextMenu, type ContextMenuPoint } from '../../components/ContextMenu.js';
 import { PaneActionCluster } from '../../components/PaneActionCluster.js';
+import { FLOATING_PANELS_RESERVE_PX } from '../../components/phone/index.js';
 import { ToolIconTile } from '../../components/ToolIcons.js';
 import { browserCopy } from '../../copy/index.js';
 import { useClipboardCopy } from '../../hooks/useClipboardCopy.js';
 import { editableAddress } from '../../lib/browser/address.js';
+import type { Size } from '../../lib/browser/device.js';
 import type { BrowserViewFailure } from '../../lib/browser/failure.js';
 import { useFocusedBrowserPane } from '../../lib/browser/focused-pane.js';
 import { pendingAddressFocusPaneIdAtom } from '../../lib/browser/queries.js';
 import type { BrowserStreamStateMessage } from '../../lib/browser/stream-client.js';
+import { useShellKind } from '../../lib/shell/index.js';
 import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useShortcut } from '../../lib/shortcuts/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
+import { showToast } from '../../lib/toast/index.js';
 import {
   focusProgrammatically,
   hasLeftSurface,
@@ -47,7 +52,6 @@ import {
   programmaticTextFocusAllowed,
   usePaneFocusTarget,
 } from '../../lib/workspace/activation.js';
-import { usePaneFraming } from '../chrome/pane-framing.js';
 import type { PaneChromeActions } from '../chrome/usePaneChromeActions.js';
 import { usePaneMenu } from '../chrome/usePaneMenu.js';
 import { AddressBar } from './AddressBar.js';
@@ -66,6 +70,9 @@ import { DeviceStage } from './DeviceStage.js';
 import { DevToolsSplit } from './DevToolsFrame.js';
 import { TakeControlOffer } from './TakeControlOffer.js';
 import { ToolButton } from './ToolButton.js';
+import { AgentPanel, BrowserPanels } from './touch/BrowserPanels.js';
+import { PhoneStage } from './touch/PhoneStage.js';
+import type { PageTouchOptions } from './touch/usePageTouch.js';
 import { useBrowserDevice } from './useBrowserDevice.js';
 
 /** What the pane asks of its page. Failures come back through `error`. */
@@ -92,6 +99,9 @@ export interface BrowserPageActions {
 
 const copy = browserCopy.toolbar;
 const controlCopy = browserCopy.control;
+
+/** A phone looks at a desktop page through a small window, so the page keeps a desktop's size. */
+const PHONE_PAGE_SIZE = { width: 1_280, height: 800 } as const;
 
 /**
  * One browser pane: a single row of chrome (the toolbar is the pane's header), the page inside an optional device,
@@ -135,9 +145,28 @@ export function BrowserPane({
     readonly kind: 'more' | 'reload';
     readonly point: ContextMenuPoint;
   } | null>(null);
-  const clipboard = useClipboardCopy();
+  const phone = useShellKind() === 'phone';
+  const [openKeyboard, setOpenKeyboard] = useState<(() => void) | null>(null);
+  const touch = useMemo(
+    (): PageTouchOptions | undefined =>
+      phone
+        ? {
+            zoomable: true,
+            reserve: FLOATING_PANELS_RESERVE_PX,
+            onKeyboardOffer: (open) => setOpenKeyboard(() => open),
+          }
+        : undefined,
+    [phone],
+  );
+  const clipboard = useClipboardCopy((outcome) => {
+    // On a phone the address is copied from a sheet that has closed by now.
+    if (!phone) return;
+    showToast(registry, {
+      kind: outcome === 'copied' ? 'success' : 'error',
+      title: outcome === 'copied' ? copy.copied : copy.copyFailed,
+    });
+  });
   const withPaneMenu = usePaneMenu(chrome, true);
-  const bare = usePaneFraming() === 'bare';
 
   // The stream says it first, but only while it is connected: a page that failed to start closes it before control moves on.
   const control = liveControl ?? browserSession.control;
@@ -156,7 +185,7 @@ export function BrowserPane({
   const canGoForward = !agentControlled && live && liveState?.canGoForward === true;
   const canReload = !agentControlled && !blank;
   const canSetDevice = !agentControlled && live;
-  const canToggleDevTools = devToolsOpen || live;
+  const canToggleDevTools = !phone && (devToolsOpen || live);
 
   const device = useBrowserDevice({
     viewport: live ? (liveState?.viewport ?? null) : null,
@@ -269,6 +298,7 @@ export function BrowserPane({
       canGoBack,
       canGoForward,
       canToggleDevTools,
+      canFocusAddress: !phone,
       devToolsOpen,
       isEmulated: device.view !== null,
       control: agentControl ?? (control.mode === 'human' ? 'human' : 'unclaimed'),
@@ -424,18 +454,14 @@ export function BrowserPane({
           <Ellipsis size={14} />
         </ToolButton>
       </span>
-      {bare ? null : (
-        <>
-          <span aria-hidden className="mx-0.5 h-3.5 w-px flex-none bg-line/30" />
-          <PaneActionCluster
-            onSplitRight={chrome.onSplitRight}
-            onSplitDown={chrome.onSplitDown}
-            onDelete={() => chrome.onDelete('pane')}
-            disabled={chrome.locked}
-            deletePending={chrome.clusterDeletePending}
-          />
-        </>
-      )}
+      <span aria-hidden className="mx-0.5 h-3.5 w-px flex-none bg-line/30" />
+      <PaneActionCluster
+        onSplitRight={chrome.onSplitRight}
+        onSplitDown={chrome.onSplitDown}
+        onDelete={() => chrome.onDelete('pane')}
+        disabled={chrome.locked}
+        deletePending={chrome.clusterDeletePending}
+      />
     </div>
   );
 
@@ -446,6 +472,70 @@ export function BrowserPane({
       : focused
         ? 'border-blue/40'
         : 'border-line/20';
+
+  const view = (pageSize: Size | null, overlayHost: HTMLDivElement | null) => (
+    <BrowserView
+      targetId={browserSession.targetId}
+      initialUrl={browserSession.lastUrl}
+      failure={projectionFailure(browserSession)}
+      navigationError={browserSession.navigationError}
+      onRestartTarget={page.restart}
+      onRetryNavigation={(failedUrl) => void page.navigate(failedUrl)}
+      onPopupOpened={page.openPopup}
+      onStateChange={setLiveState}
+      agentControl={agentControl}
+      runningForAgent={runningForAgent(browserSession)}
+      onControlChange={setLiveControl}
+      onBlockedPress={(press) => {
+        const area = stageRef.current?.getBoundingClientRect();
+        if (!area) return;
+        const { left, top, width } = area;
+        // On a phone the floating panels cover the bottom of the page.
+        const height = area.height - (phone ? FLOATING_PANELS_RESERVE_PX : 0);
+        setOffer(offerAnchor(press, { left, top, width, height }));
+      }}
+      shouldLeaveOnUnmount={() =>
+        hasLeftSurface(registry, { worktreeId: browserSession.worktreeId, surfaceId })
+      }
+      onInteract={onFocus}
+      paneFocused={focused}
+      inputRef={pageInputRef}
+      pageSize={pageSize}
+      overlayHost={overlayHost}
+      touch={touch}
+    />
+  );
+
+  /** Who holds the page, and asking for it, shown over the page. */
+  const controlLayer = (
+    <>
+      {agentControl === 'starting' ? (
+        <div
+          data-browser-starting-for-agent
+          className="absolute inset-0 z-30 grid place-items-center bg-canvas px-6 text-center"
+        >
+          <p className="text-[12.5px] text-fg-muted">{controlCopy.startingPage}</p>
+        </div>
+      ) : null}
+      {agentControlled || requestId !== null ? (
+        <EdgeGlow tone={agentControlled ? 'working' : 'waiting'} />
+      ) : null}
+      <AnimatePresence>
+        {agentControl === 'driving' && offer ? (
+          <TakeControlOffer key="offer" at={offer} onTake={page.takeControl} onClose={closeOffer} />
+        ) : null}
+      </AnimatePresence>
+      <AnimatePresence>
+        {requestId !== null ? (
+          <ControlRequestCard
+            key={requestId}
+            requestId={requestId}
+            onRespond={(decision) => page.respondControlRequest(requestId, decision)}
+          />
+        ) : null}
+      </AnimatePresence>
+    </>
+  );
 
   return (
     <section
@@ -459,27 +549,33 @@ export function BrowserPane({
       data-browser-control={control.mode}
       onPointerDown={chrome.locked ? undefined : onFocus}
       className={`@container group relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-elevated/50 outline-none transition-colors duration-ui ease-expo ${
-        bare ? '' : 'rounded-md border backdrop-blur-sm'
-      } ${bare ? '' : borderClass}`}
+        phone ? '' : `rounded-md border backdrop-blur-sm ${borderClass}`
+      }`}
     >
-      {/* z-20 keeps the path suggestions above the page. */}
-      <div className="relative z-20 flex-none border-b border-line/15">
-        {withPaneMenu(toolbar)}
-        {device.view ? (
-          <div className="flex h-8 phone:h-12 items-center justify-center border-t border-line/15 px-2">
-            <DeviceControls
-              device={{ ...device, view: device.view }}
-              scale={scale}
-              fit={fit}
-              disabled={agentControlled}
-              onToggleFit={() => setFit(!fit)}
+      {phone ? null : (
+        // z-20 keeps the path suggestions above the page.
+        <div className="relative z-20 flex-none border-b border-line/15">
+          {withPaneMenu(toolbar)}
+          {device.view ? (
+            <div className="flex h-8 items-center justify-center border-t border-line/15 px-2">
+              <DeviceControls
+                device={{ ...device, view: device.view }}
+                scale={scale}
+                fit={fit}
+                disabled={agentControlled}
+                onToggleFit={() => setFit(!fit)}
+              />
+            </div>
+          ) : null}
+          {liveState?.isLoading ? (
+            <span
+              aria-hidden
+              data-browser-progress
+              className="command-sweep command-sweep-pinned"
             />
-          </div>
-        ) : null}
-        {liveState?.isLoading ? (
-          <span aria-hidden data-browser-progress className="command-sweep command-sweep-pinned" />
-        ) : null}
-      </div>
+          ) : null}
+        </div>
+      )}
 
       {liveState?.debuggerPaused ? (
         <div
@@ -501,82 +597,59 @@ export function BrowserPane({
         </div>
       ) : null}
 
-      <DevToolsSplit
-        open={devToolsOpen}
-        targetId={devToolsTargetId}
-        frameRef={devToolsRef}
-        onClose={toggleDevTools}
-        onActivate={focused || chrome.locked ? null : onFocus}
-      >
-        {/* Isolated, so what floats over the page never covers the toolbar's menus. */}
-        <div ref={stageRef} className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
-          <DeviceStage
-            device={framed}
-            fit={fit}
-            locked={agentControlled}
-            onResize={device.resize}
-            onScaleChange={setScale}
-          >
-            {(area, overlayHost) => (
-              <BrowserView
-                targetId={browserSession.targetId}
-                initialUrl={browserSession.lastUrl}
-                failure={projectionFailure(browserSession)}
-                navigationError={browserSession.navigationError}
-                onRestartTarget={page.restart}
-                onRetryNavigation={(failedUrl) => void page.navigate(failedUrl)}
-                onPopupOpened={page.openPopup}
-                onStateChange={setLiveState}
-                agentControl={agentControl}
-                runningForAgent={runningForAgent(browserSession)}
-                onControlChange={setLiveControl}
-                onBlockedPress={(press) => {
-                  const stage = stageRef.current;
-                  if (stage) setOffer(offerAnchor(press, stage.getBoundingClientRect()));
-                }}
-                shouldLeaveOnUnmount={() =>
-                  hasLeftSurface(registry, { worktreeId: browserSession.worktreeId, surfaceId })
+      {phone ? (
+        <PhoneStage
+          stageRef={stageRef}
+          over={controlLayer}
+          panels={
+            agentControlled ? (
+              <AgentPanel starting={agentControl === 'starting'} onTake={page.takeControl} />
+            ) : (
+              <BrowserPanels
+                canGoBack={canGoBack}
+                blank={blank}
+                loading={liveState?.isLoading === true}
+                address={
+                  <AddressBar
+                    floating
+                    url={url}
+                    inputRef={addressRef}
+                    onSubmit={page.navigate}
+                    onLeave={() => addressRef.current?.blur()}
+                  />
                 }
-                onInteract={onFocus}
-                paneFocused={focused}
-                inputRef={pageInputRef}
-                pageSize={area}
-                overlayHost={overlayHost}
+                onBack={back}
+                onReload={() => reload(false)}
+                onOpenKeyboard={openKeyboard}
               />
-            )}
-          </DeviceStage>
-          {agentControl === 'starting' ? (
-            <div
-              data-browser-starting-for-agent
-              className="absolute inset-0 z-30 grid place-items-center bg-canvas px-6 text-center"
+            )
+          }
+        >
+          {(overlayHost) => view(PHONE_PAGE_SIZE, overlayHost)}
+        </PhoneStage>
+      ) : (
+        <DevToolsSplit
+          open={devToolsOpen}
+          targetId={devToolsTargetId}
+          frameRef={devToolsRef}
+          onClose={toggleDevTools}
+          onActivate={focused || chrome.locked ? null : onFocus}
+        >
+          {/* Isolated, so what floats over the page never covers the toolbar's menus. */}
+          <div ref={stageRef} className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
+            <DeviceStage
+              device={framed}
+              fit={fit}
+              locked={agentControlled}
+              onResize={device.resize}
+              onScaleChange={setScale}
             >
-              <p className="text-[12.5px] text-fg-muted">{controlCopy.startingPage}</p>
-            </div>
-          ) : null}
-          {agentControlled || requestId !== null ? (
-            <EdgeGlow tone={agentControlled ? 'working' : 'waiting'} />
-          ) : null}
-          <AnimatePresence>
-            {agentControl === 'driving' && offer ? (
-              <TakeControlOffer
-                key="offer"
-                at={offer}
-                onTake={page.takeControl}
-                onClose={closeOffer}
-              />
-            ) : null}
-          </AnimatePresence>
-          <AnimatePresence>
-            {requestId !== null ? (
-              <ControlRequestCard
-                key={requestId}
-                requestId={requestId}
-                onRespond={(decision) => page.respondControlRequest(requestId, decision)}
-              />
-            ) : null}
-          </AnimatePresence>
-        </div>
-      </DevToolsSplit>
+              {view}
+            </DeviceStage>
+            {controlLayer}
+          </div>
+        </DevToolsSplit>
+      )}
       <PointContextMenu
         point={menu?.point ?? null}
         items={menu?.kind === 'reload' ? reloadItems : moreItems}

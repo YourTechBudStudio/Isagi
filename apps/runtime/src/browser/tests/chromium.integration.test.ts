@@ -14,6 +14,8 @@ import { Duration, Effect, Fiber, Layer, Stream } from 'effect';
 import Fastify from 'fastify';
 import { chromium as playwrightChromium } from 'playwright-core';
 
+import type { BrowserPageFocus } from '@isagi/shared/contracts';
+
 import { CompositeEnvironmentDeletion } from '../../app/deletion-ports.js';
 import { PopupSurfacesLayer } from '../../app/popup-surfaces.js';
 import { CliAccess, CliEntry } from '../../cli-access/index.js';
@@ -5088,6 +5090,228 @@ test(
       );
     } finally {
       await appServer.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '32. The focused field is reported across field kinds, shadow roots, frames, movement and navigation, and never with its contents',
+  { skip: SKIP_REASON, timeout: 90_000 },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-focus-'));
+    const SECRET = 'made-up-value';
+    const server = await startHttpServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      if (req.url === '/frame') {
+        res.end('<body style="margin:0"><input id="inner" style="margin:7px;width:90px"></body>');
+        return;
+      }
+      if (req.url === '/autofocus') {
+        res.end('<title>Page</title><input autofocus>');
+        return;
+      }
+      res.end(`<!doctype html><title>Page</title><body style="margin:0;height:3000px">
+        <input id="text" value="${SECRET}" aria-label="${SECRET}" style="position:absolute;left:20px;top:30px;width:200px;height:24px;box-sizing:border-box">
+        <input id="password" type="password" value="${SECRET}"><textarea id="area"></textarea>
+        <div id="rich" contenteditable>x</div><div id="host"></div>
+        <input id="readonly" readonly><input id="box" type="checkbox"><button id="button">b</button>
+        <iframe id="same" src="/frame" style="position:absolute;left:100px;top:200px;border:3px solid"></iframe>
+        <iframe id="cross" src="http://localhost:${new URL(`http://${req.headers.host}`).port}/frame" style="position:absolute;left:100px;top:400px;width:300px;height:100px;border:0"></iframe>
+        <script>
+          document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input id="deep">';
+        </script>`);
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ChromiumHost;
+          const live = yield* openLivePage(dataRoot, `${server.origin}/`);
+          const seen: (BrowserPageFocus | null)[] = [];
+          const watcher = yield* live.browser.attachViewer(live.targetId, {
+            id: 'watcher',
+            onPageFocus: (focus) => seen.push(focus),
+          });
+          const reports = (matches: (focus: BrowserPageFocus | null) => boolean) =>
+            Effect.tryPromise(() =>
+              waitFor(() => seen.length > 0 && matches(seen.at(-1) ?? null)),
+            ).pipe(Effect.mapError(() => new Error(`last report: ${JSON.stringify(seen.at(-1))}`)));
+          const isField = (password: boolean) => (focus: BrowserPageFocus | null) =>
+            focus?.kind === 'field' && focus.password === password && focus.width > 0;
+          const focus = (expression: string) => live.evaluate(`${expression}.focus()`);
+          const byId = (id: string) => `document.getElementById('${id}')`;
+          const clickAt = (x: number, y: number) =>
+            Effect.forEach(['down', 'up'] as const, (action) =>
+              live.viewer.handleInput({
+                type: 'mouse',
+                action,
+                x,
+                y,
+                button: 'left',
+                buttons: action === 'down' ? 1 : 0,
+                clickCount: 1,
+                modifiers: 0,
+              }),
+            );
+
+          yield* focus(byId('text'));
+          yield* reports((f) => isField(false)(f) && f?.x === 20 && f.y === 30);
+          assert.deepEqual(seen.at(-1), {
+            kind: 'field',
+            password: false,
+            x: 20,
+            y: 30,
+            width: 200,
+            height: 24,
+          });
+          yield* focus(byId('password'));
+          yield* reports(isField(true));
+          // Showing the password turns it into ordinary text without moving focus.
+          yield* live.evaluate(`void (${byId('password')}.type = 'text')`);
+          yield* reports(isField(false));
+          for (const element of ['area', 'rich']) {
+            yield* live.evaluate('document.activeElement.blur()');
+            yield* reports((f) => f === null);
+            yield* focus(byId(element));
+            yield* reports(isField(false));
+          }
+          for (const element of ['readonly', 'box', 'button']) {
+            yield* focus(byId('text'));
+            yield* reports(isField(false));
+            yield* focus(byId(element));
+            yield* reports((f) => f === null);
+          }
+          yield* focus(`${byId('host')}.shadowRoot.getElementById('deep')`);
+          yield* reports(isField(false));
+
+          // A same-site frame: the box is where the page draws it.
+          yield* focus(`${byId('same')}.contentDocument.getElementById('inner')`);
+          yield* reports((f) => isField(false)(f) && f?.x === 110 && f.y === 210);
+
+          // The page scrolling under the field is one new report, once it settles.
+          yield* focus(byId('text'));
+          yield* reports((f) => f?.y === 30);
+          yield* live.evaluate('scrollTo(0, 25)');
+          yield* reports((f) => f?.y === 5);
+          yield* live.evaluate('scrollTo(0, 0)');
+          yield* reports((f) => f?.y === 30);
+
+          // Another viewer joining now learns it at once.
+          const late: (BrowserPageFocus | null)[] = [];
+          const lateViewer = yield* live.browser.attachViewer(live.targetId, {
+            id: 'late',
+            onPageFocus: (f) => late.push(f),
+          });
+          assert.equal(late.length, 1);
+          assert.equal(late[0]?.y, 30);
+          yield* lateViewer.detach;
+
+          // Another site's frame is reported as a whole, and text sent to the page reaches its field.
+          yield* clickAt(150, 417);
+          yield* reports((f) => f?.kind === 'frame' && f.x === 100 && f.y === 400);
+          yield* live.viewer.handleInput({ type: 'insertText', text: 'hello' });
+          const page = (yield* host.ensureStarted).browser
+            .contexts()[0]!
+            .pages()
+            .find((candidate) => candidate.url().startsWith(server.origin))!;
+          const crossFrame = page.frames().find((f) => f.url().startsWith('http://localhost'))!;
+          yield* Effect.tryPromise(() =>
+            waitFor(
+              async () =>
+                (await crossFrame.evaluate("document.getElementById('inner').value")) === 'hello',
+            ),
+          );
+
+          // Removing what has focus fires no event, and navigating forgets it.
+          yield* live.evaluate(`${byId('cross')}.remove()`);
+          yield* reports((f) => f === null);
+          yield* focus(byId('text'));
+          yield* reports(isField(false));
+          yield* live.browser.navigate(live.targetId, `${server.origin}/autofocus`);
+          yield* reports((f) => isField(false)(f) && f?.y !== 30);
+          assert.equal(seen.at(-2), null);
+
+          assert.doesNotMatch(JSON.stringify(seen), new RegExp(`${SECRET}|hello`, 'u'));
+          yield* watcher.detach;
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '33. A phone asks for its own page size, and the desktop gets its size back when it is used or left alone',
+  { skip: SKIP_REASON, timeout: 60_000 },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-handoff-'));
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><title>Page</title>');
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const live = yield* openLivePage(dataRoot, `${server.origin}/`);
+          const settlesAt = (size: string) =>
+            Effect.tryPromise(() =>
+              waitFor(
+                async () =>
+                  (await Effect.runPromise(live.evaluate('`${innerWidth}x${innerHeight}`'))) ===
+                  size,
+              ),
+            );
+          yield* live.viewer.handleInput({ type: 'resize', width: 900, height: 700 });
+          yield* settlesAt('900x700');
+
+          const phone = () =>
+            live.browser
+              .attachViewer(live.targetId, { id: 'phone', maxWidth: 1280, maxHeight: 800 })
+              .pipe(
+                Effect.tap((viewer) =>
+                  viewer.handleInput({ type: 'resize', width: 1280, height: 800 }),
+                ),
+              );
+          const first = yield* phone();
+          yield* settlesAt('1280x800');
+          // The pointer moving over the desktop's page is enough.
+          yield* live.viewer.handleInput({
+            type: 'mouse',
+            action: 'move',
+            x: 10,
+            y: 10,
+            button: 'none',
+            buttons: 0,
+            clickCount: 0,
+            modifiers: 0,
+          });
+          yield* settlesAt('900x700');
+
+          yield* first.handleInput({
+            type: 'wheel',
+            x: 1,
+            y: 1,
+            deltaX: 0,
+            deltaY: 1,
+            modifiers: 0,
+          });
+          yield* settlesAt('1280x800');
+          yield* first.setPaused(true);
+          yield* settlesAt('900x700');
+          yield* first.detach;
+
+          const second = yield* phone();
+          yield* settlesAt('1280x800');
+          yield* second.detach;
+          yield* settlesAt('900x700');
+        }).pipe(Effect.scoped, Effect.provide(makeLiveBrowserLayer(dataRoot, installed))),
+      );
+    } finally {
+      await server.close();
       rmSync(dataRoot, { recursive: true, force: true });
     }
   },

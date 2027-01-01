@@ -3,6 +3,7 @@ import { Option, Schema } from 'effect';
 import {
   BROWSER_STREAM_CLOSE_CODES,
   browserStreamServerControlMessageSchema,
+  type BrowserPageFocus,
   type BrowserStreamClientMessage,
   type BrowserStreamServerControlMessage,
 } from '@isagi/shared/contracts';
@@ -69,6 +70,8 @@ export interface BrowserStreamClientOptions {
   readonly onClipboard: (text: string) => void;
   readonly onSelectMenu?: (menu: BrowserStreamSelectMenuMessage) => void;
   readonly onSelectMenuClosed?: (selectId: string) => void;
+  /** What has focus inside the page, for viewers that open a keyboard for it. */
+  readonly onPageFocus?: (focus: BrowserPageFocus | null) => void;
   readonly onDialog?: (dialog: BrowserStreamDialogMessage) => void;
   readonly onDialogClosed?: (dialogId: string) => void;
   readonly onFileChooser?: (chooser: BrowserStreamFileChooserMessage) => void;
@@ -203,6 +206,9 @@ export function createBrowserStreamClient(
         return;
       case 'selectMenuClosed':
         options.onSelectMenuClosed?.(msg.selectId);
+        return;
+      case 'pageFocus':
+        options.onPageFocus?.(msg.focus);
         return;
       case 'dialog':
         options.onDialog?.(msg);

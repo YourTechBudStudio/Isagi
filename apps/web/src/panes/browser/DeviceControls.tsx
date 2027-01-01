@@ -8,7 +8,7 @@ import { DEVICE_PRESETS, isCustomSize } from '../../lib/browser/device.js';
 import type { BrowserDevice } from './useBrowserDevice.js';
 
 const buttonClass =
-  'grid h-6 phone:h-11 phone:min-w-9 flex-none place-items-center rounded-sm px-1.5 text-fg-muted transition duration-micro ease-expo enabled:hover:bg-tint/8 enabled:hover:text-fg disabled:opacity-35';
+  'grid h-6 flex-none place-items-center rounded-sm px-1.5 text-fg-muted transition duration-micro ease-expo enabled:hover:bg-tint/8 enabled:hover:text-fg disabled:opacity-35';
 const copy = browserCopy.device;
 
 /** Preset, size, rotate, zoom and close, in the row under the toolbar. */

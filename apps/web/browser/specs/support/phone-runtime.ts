@@ -63,8 +63,12 @@ export interface PhoneRuntimeOptions {
   readonly runs?: readonly WorkflowRunSummary[];
   /** Makes the Notes surface hold the worktree's editor instead of a terminal. */
   readonly editor?: boolean;
-  /** Shows the browser's page as a phone, with the row of device controls that comes with it. */
+  /** Shows the browser's page as a phone, as a desktop may have left it. */
   readonly browserDevice?: boolean;
+  /** A JPEG the browser's page looks like. */
+  readonly browserFrame?: Buffer;
+  /** Overrides what the browser's page says about itself. */
+  readonly browserPage?: Record<string, unknown>;
   /** Chats with nothing said yet, whose composer sits mid-pane and opens its menus downward. */
   readonly emptyChat?: boolean;
 }
@@ -230,6 +234,11 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
   const refusals = new Map<string, string>();
   const gates = new Map<string, Promise<void>>();
   const browserMessages: { paneId: number; message: Record<string, unknown> }[] = [];
+  const browserStreamUrls: string[] = [];
+  const browserSockets = new Map<number, { send: (data: string | Buffer) => void }>();
+  /** Who holds the browser's page. */
+  let browserControl: Record<string, unknown> = UNCLAIMED;
+  const browserStates = new Map<number, () => void>();
   const eventSockets: { send: (data: string) => void; close: () => unknown }[] = [];
   let eventsAnswer = true;
   const terminals = new Map<number, FakeTerminalProcess>();
@@ -309,6 +318,7 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
           failureDiagnostic: null,
           missingLibraries: [],
           ...browserState,
+          control: browserControl,
         },
       };
     }
@@ -490,20 +500,37 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
   await page.routeWebSocket(/\/browser\/targets\/[^/?]+\/stream/, (socket) => {
     const target = decodeURIComponent(/targets\/([^/?]+)\/stream/.exec(socket.url())![1]!);
     const paneId = Number(target.split(':')[1]);
-    socket.send(
-      JSON.stringify({
-        type: 'state',
-        url: 'http://localhost:3000/',
-        title: 'Docs',
-        navigationError: null,
-        ...browserState,
-        ...(options.browserDevice
-          ? { viewport: { ...browserState.viewport, presetId: 'mobile_standard', mobile: true } }
-          : {}),
-      }),
-    );
+    browserStreamUrls.push(socket.url());
+    browserSockets.set(paneId, socket);
+    const sendState = (size: { width: number; height: number }) => {
+      browserStates.set(paneId, () => sendState(size));
+      socket.send(
+        JSON.stringify({
+          type: 'state',
+          url: 'http://localhost:3000/',
+          title: 'Docs',
+          navigationError: null,
+          ...browserState,
+          viewport: {
+            ...browserState.viewport,
+            ...(options.browserDevice
+              ? { width: 390, height: 844, presetId: 'mobile_standard', mobile: true }
+              : size),
+          },
+          control: browserControl,
+          ...options.browserPage,
+        }),
+      );
+    };
+    sendState(browserState.viewport);
+    if (options.browserFrame) socket.send(options.browserFrame);
     socket.onMessage((data) => {
-      if (typeof data === 'string') browserMessages.push({ paneId, message: JSON.parse(data) });
+      if (typeof data !== 'string') return;
+      const message = JSON.parse(data) as Record<string, unknown>;
+      browserMessages.push({ paneId, message });
+      if (message.type === 'resize') {
+        sendState({ width: message.width as number, height: message.height as number });
+      }
     });
   });
 
@@ -630,6 +657,7 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
             status: 'configured',
             worktreeId,
             commands: worktreeId === MAIN ? commands : [],
+            temporaryCommands: [],
             removedCommands: [],
           });
         case 'GET commands/log-metadata': {
@@ -765,6 +793,21 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
     }
 
     if (/^\/browser\/targets\/[^/]+\/reload$/.test(path)) return reply(route, { reloaded: true });
+    if (/^\/browser\/targets\/[^/]+\/(back|forward)$/.test(path))
+      return reply(route, { navigated: true });
+    if (/^\/browser\/sessions\/\d+\/control\//.test(path)) {
+      const answered = path.endsWith('/respond');
+      const mode = path.endsWith('/take') ? 'human' : 'unclaimed';
+      if (!answered) browserControl = { ...UNCLAIMED, mode };
+      for (const send of browserStates.values()) send();
+      return reply(route, {
+        ...(answered
+          ? { applied: true }
+          : { browserSessionId: Number(path.split('/')[3]), released: true }),
+        control: browserControl,
+      });
+    }
+    if (/^\/browser\/targets\/[^/]+\/navigate$/.test(path)) return reply(route, body);
 
     const editorMatch = /^\/editor-contexts\/(\d+)\/runtime$/.exec(path);
     if (editorMatch) {
@@ -811,6 +854,15 @@ export async function installPhoneRuntime(page: Page, options: PhoneRuntimeOptio
   return {
     requests,
     browserMessages,
+    browserStreamUrls,
+    /** Control of every browser page changes hands. */
+    setBrowserControl: (control: Record<string, unknown>) => {
+      browserControl = { ...UNCLAIMED, ...control };
+      for (const send of browserStates.values()) send();
+    },
+    /** The page behind a browser pane says something to whoever watches it. */
+    browserSays: (paneId: number, message: Record<string, unknown>) =>
+      browserSockets.get(paneId)?.send(JSON.stringify(message)),
     emit,
     /** The process behind a terminal pane: what it was sent, and what it can do to its client. */
     terminal: (paneId: number) => {
@@ -908,6 +960,13 @@ const editorFacts = (worktreeId: number, paneId: number) => ({
   createdAt: '2026-12-13T09:00:00.000Z',
   updatedAt: '2026-12-13T09:00:00.000Z',
 });
+
+const UNCLAIMED = {
+  mode: 'unclaimed',
+  idleExpiresAt: null,
+  leaseExpiresAt: null,
+  pendingRequest: null,
+};
 
 const browserState = {
   status: 'ready',

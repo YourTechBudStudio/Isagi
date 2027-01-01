@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import {
-  createRowAccumulator,
-  glide,
-  GLIDE_MS,
-  PROGRAM_GLIDE_MS,
-  releaseVelocity,
-} from './scroll-motion.js';
+import { glide, GLIDE_MS, releaseVelocity } from '../../touch/glide.js';
+import { createRowAccumulator, PROGRAM_GLIDE_MS } from './scroll-motion.js';
 import { selectArguments, spanning, wordAt } from './selection.js';
 
 describe('scrolling by finger', () => {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { installOnScreenKeyboard, SENTINEL, typedChange } from './on-screen-keyboard.js';
+import { SENTINEL, typedChange } from '../../touch/typing.js';
+import { installOnScreenKeyboard } from './on-screen-keyboard.js';
 
 /**
  * A text field and a program at the other end of it. The program applies what it is sent the way a

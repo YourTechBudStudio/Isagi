@@ -118,7 +118,7 @@ export function DialogOverlay({
             value={promptText}
             onChange={(event) => setPromptText(event.target.value)}
             data-browser-dialog-input
-            className="mt-2.5 h-8 w-full rounded-md border border-line/40 bg-canvas px-2.5 text-[13px] text-fg outline-none focus:border-blue/70 focus:ring-1 focus:ring-blue/40"
+            className="mt-2.5 h-8 phone:h-11 w-full rounded-md border border-line/40 bg-canvas px-2.5 text-[13px] phone:text-[16px] text-fg outline-none focus:border-blue/70 focus:ring-1 focus:ring-blue/40"
           />
         ) : null}
         <div className="mt-3 flex items-center justify-end gap-2">
@@ -127,13 +127,20 @@ export function DialogOverlay({
               type="button"
               variant="ghost"
               size="sm"
+              className="phone:min-h-11"
               onClick={handleDismiss}
               data-browser-dialog-cancel
             >
               {cancelLabel}
             </Button>
           ) : null}
-          <Button type="submit" variant="primary" size="sm" data-browser-dialog-accept>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            className="phone:min-h-11"
+            data-browser-dialog-accept
+          >
             {acceptLabel}
           </Button>
         </div>

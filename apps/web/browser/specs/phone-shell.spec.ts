@@ -695,7 +695,7 @@ for (const size of PHONE_SIZES) {
     }
   });
 
-  test(`${name}: the browser's menus and a toast clear the cut-outs, with no tooltips`, async ({
+  test(`${name}: the browser's panels and a toast clear the cut-outs, with no tooltips`, async ({
     page,
   }) => {
     const { runtime, expectClear } = await openWithSafeAreas(page, size, {
@@ -703,18 +703,12 @@ for (const size of PHONE_SIZES) {
       browserDevice: true,
     });
     const pane = activePane(page);
-    const menu = page.getByRole('menu');
-    const more = button(pane, 'More');
-    if (await more.isVisible()) {
-      await more.tap();
-      await expectClear(menu);
-      await page.keyboard.press('Escape');
-      await expect(menu).toHaveCount(0);
-    }
-    await pane.locator('[aria-haspopup="menu"]').tap();
-    await expectClear(menu);
+    await expectClear(pane.locator('[data-floating-panels]'));
+    await button(page, 'Pane actions').tap();
+    const last = page.getByRole('menuitem', { name: 'Delete pane' });
+    await last.scrollIntoViewIfNeeded();
+    await expectClear(last);
     await page.keyboard.press('Escape');
-    await expect(menu).toHaveCount(0);
 
     await button(pane, 'Reload').tap();
     await page.waitForTimeout(400);

@@ -10,6 +10,8 @@ const GLIDE_S = 0.32;
 /** When the glide has all but landed: expo-out covers most of its distance early. */
 const LANDS_S = GLIDE_S * 0.55;
 const WAKE_PX = 28;
+/** Undoes the scale of a page that is drawn through a transform, as a phone does. */
+const COUNTER_SCALE = 'var(--agent-cursor-scale, 1)';
 
 const INK = 'var(--agent-cursor-ink)';
 const RIM = 'var(--agent-cursor-rim)';
@@ -120,7 +122,9 @@ function AgentCursor({
           animate={reduced || !click ? { scale: 1 } : { scale: [1, 1, 0.78, 1] }}
           transition={{ duration: 0.5, times: [0, 0.34, 0.5, 1], ease: 'easeOut' }}
         >
-          <InkArrow />
+          <div className="origin-top-left" style={{ scale: COUNTER_SCALE }}>
+            <InkArrow />
+          </div>
         </motion.div>
       </motion.div>
     </motion.div>
@@ -171,6 +175,7 @@ function Wake({ from, to }: { readonly from: Point; readonly to: Point }) {
         width: WAKE_PX,
         height: 2,
         transformOrigin: '100% 50%',
+        scale: COUNTER_SCALE,
         transform: `rotate(${angle}rad)`,
       }}
     >
@@ -197,14 +202,14 @@ function ClickMark({
   readonly at: Point;
 }) {
   const sizes = button === 'right' ? [30, 54] : [38];
-  return sizes.map((size, index) => (
+  const marks = sizes.map((size, index) => (
     <motion.span
       key={size}
       data-browser-agent-click={button}
       className="absolute rounded-full"
       style={{
-        left: at.x - size / 2,
-        top: at.y - size / 2,
+        left: -size / 2,
+        top: -size / 2,
         width: size,
         height: size,
         border: `1.5px solid ${INK}`,
@@ -220,4 +225,9 @@ function ClickMark({
       }}
     />
   ));
+  return (
+    <span className="absolute" style={{ left: at.x, top: at.y, scale: COUNTER_SCALE }}>
+      {marks}
+    </span>
+  );
 }
