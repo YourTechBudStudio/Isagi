@@ -29,11 +29,13 @@ test('command route returns configured command reads through the contract path',
               ],
             },
           ],
+          temporaryCommands: [],
           removedCommands: [],
         }),
       readLogMetadata: () => Effect.succeed(idleLogMetadata),
       readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
+      spawn: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
       runPostCreateLifecycle: () => Effect.void,
@@ -64,6 +66,7 @@ test('command route returns configured command reads through the contract path',
             ],
           },
         ],
+        temporaryCommands: [],
         removedCommands: [],
       });
     },
@@ -78,6 +81,7 @@ test('command route returns command log metadata through the contract path', asy
           status: 'configured',
           worktreeId,
           commands: [{ name: 'dev', status: 'failed', ports: [] }],
+          temporaryCommands: [],
           removedCommands: [],
         }),
       readLogMetadata: () =>
@@ -100,6 +104,7 @@ test('command route returns command log metadata through the contract path', asy
         }),
       readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
+      spawn: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
       runPostCreateLifecycle: () => Effect.void,
@@ -135,6 +140,7 @@ test('command route maps missing worktree to command rejection envelope', async 
       readLogMetadata: () => Effect.succeed(idleLogMetadata),
       readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
+      spawn: () => Effect.succeed(idleAction),
       stop: () => Effect.succeed(idleAction),
       restart: () => Effect.succeed(idleAction),
       runPostCreateLifecycle: () => Effect.void,
@@ -165,10 +171,17 @@ test('command route maps a failed termination to a degraded-runtime 500 envelope
   await withCommandsApi(
     {
       listForWorktree: (worktreeId) =>
-        Effect.succeed({ status: 'configured', worktreeId, commands: [], removedCommands: [] }),
+        Effect.succeed({
+          status: 'configured',
+          worktreeId,
+          commands: [],
+          temporaryCommands: [],
+          removedCommands: [],
+        }),
       readLogMetadata: () => Effect.succeed(idleLogMetadata),
       readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
+      spawn: () => Effect.succeed(idleAction),
       stop: (input) =>
         Effect.fail(
           new CommandError({
@@ -213,12 +226,14 @@ test('command routes carry a suspended command through the unchanged contract sh
           status: 'configured',
           worktreeId,
           commands: [{ name: 'dev', status: 'suspended', ports: [] }],
+          temporaryCommands: [],
           // A removed command can hold resume intent too, and stays visible.
           removedCommands: [{ name: 'old dev', status: 'suspended', ports: [] }],
         }),
       readLogMetadata: () => Effect.succeed({ ...idleLogMetadata, status: 'suspended' as const }),
       readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
+      spawn: () => Effect.succeed(idleAction),
       stop: () =>
         Effect.succeed({
           worktreeId: 10,
@@ -238,6 +253,7 @@ test('command routes carry a suspended command through the unchanged contract sh
         status: 'configured',
         worktreeId: 10,
         commands: [{ name: 'dev', status: 'suspended', ports: [] }],
+        temporaryCommands: [],
         removedCommands: [{ name: 'old dev', status: 'suspended', ports: [] }],
       });
 
@@ -273,11 +289,13 @@ test('command route reports a failed diagnostic repair as a database failure', a
           status: 'configured',
           worktreeId,
           commands: [],
+          temporaryCommands: [],
           removedCommands: [],
         }),
       readLogMetadata: () => Effect.succeed(idleLogMetadata),
       readLogs: () => Effect.succeed({ ...idleLogMetadata, lines: [], truncated: false }),
       run: () => Effect.succeed(idleAction),
+      spawn: () => Effect.succeed(idleAction),
       stop: () =>
         Effect.fail(
           new DatabaseError({
@@ -477,5 +495,84 @@ test('command stop and restart routes forward gracePeriodMs and force and reject
   assert.deepEqual(restartCalls, [
     { worktreeId: 10, commandName: 'dev', gracePeriodMs: 15_000, force: undefined },
     { worktreeId: 10, commandName: 'dev', gracePeriodMs: undefined, force: true },
+  ]);
+});
+
+test('command spawn route forwards config and maps command_already_exists to HTTP 409', async () => {
+  const spawnCalls: unknown[] = [];
+
+  await withCommandsApi(
+    commandService({
+      spawn: (input) => {
+        spawnCalls.push(input);
+        if (input.commandName === 'taken') {
+          return Effect.fail(
+            new CommandError({
+              code: 'command_already_exists',
+              message: 'Temporary command "taken" already exists in this worktree.',
+              worktreeId: input.worktreeId,
+              commandName: input.commandName,
+            }),
+          );
+        }
+        return Effect.succeed({
+          worktreeId: input.worktreeId,
+          commandName: input.commandName,
+          summary: { name: input.commandName, status: 'running', ports: [] },
+        });
+      },
+    }),
+    async (fastify) => {
+      const ok = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/commands/spawn',
+        payload: {
+          commandName: 'preview-a1b2',
+          config: { command: 'pnpm preview', gracePeriod: '30s' },
+        },
+      });
+      assert.equal(ok.statusCode, 200);
+      assert.deepEqual(
+        (ok.json() as { data?: { commandName?: string; summary?: { status?: string } } }).data,
+        {
+          worktreeId: 10,
+          commandName: 'preview-a1b2',
+          summary: { name: 'preview-a1b2', status: 'running', ports: [] },
+        },
+      );
+
+      const conflict = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/commands/spawn',
+        payload: {
+          commandName: 'taken',
+          config: { command: 'pnpm preview' },
+        },
+      });
+      assert.equal(conflict.statusCode, 409);
+      const conflictPayload = conflict.json() as {
+        error?: { readonly code?: string; readonly status?: number; readonly data?: unknown };
+      };
+      assert.equal(conflictPayload.error?.code, 'worktree_commands_rejected');
+      assert.equal(conflictPayload.error?.status, 409);
+      assert.deepEqual(conflictPayload.error?.data, {
+        reason: 'command_already_exists',
+        worktreeId: 10,
+        commandName: 'taken',
+      });
+    },
+  );
+
+  assert.deepEqual(spawnCalls, [
+    {
+      worktreeId: 10,
+      commandName: 'preview-a1b2',
+      config: { command: 'pnpm preview', gracePeriod: '30s' },
+    },
+    {
+      worktreeId: 10,
+      commandName: 'taken',
+      config: { command: 'pnpm preview' },
+    },
   ]);
 });

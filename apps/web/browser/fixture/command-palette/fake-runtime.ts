@@ -272,6 +272,7 @@ export function installFakeRuntime(): CommandPaletteRuntimeControls {
           path: '.isagi/config.yaml',
           message: 'commands.dev.run: expected a string, got a list',
         },
+        temporaryCommands: [],
         managedCommands,
       });
     },
@@ -700,7 +701,7 @@ function configured(
   commands: readonly CommandSummary[],
   removedCommands: readonly CommandSummary[] = [],
 ): WorktreeCommandsOutput {
-  return { status: 'configured', worktreeId, commands, removedCommands };
+  return { status: 'configured', worktreeId, commands, temporaryCommands: [], removedCommands };
 }
 
 /**

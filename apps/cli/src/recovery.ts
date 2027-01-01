@@ -24,10 +24,11 @@ export const cliRecovery: Readonly<Record<CliErrorCode, string>> = {
 export interface RuntimeErrorHintInput {
   readonly code: string;
   readonly reason?: string | undefined;
+  readonly endpointId?: string | undefined;
 }
 
 /** The next step for a runtime API failure, by its envelope code and domain reason. */
-export function runtimeRecovery({ code, reason }: RuntimeErrorHintInput): string {
+export function runtimeRecovery({ code, reason, endpointId }: RuntimeErrorHintInput): string {
   switch (code) {
     case 'api_route_not_found':
       return "This runtime does not serve that command's route; use the `isagi` on PATH inside an Isagi terminal, which matches its runtime's version.";
@@ -61,7 +62,7 @@ export function runtimeRecovery({ code, reason }: RuntimeErrorHintInput): string
     case 'not_in_isagi_context':
       return 'Run this command from inside an Isagi pane or command, or use `isagi workspace show --json` to inspect projects, worktrees, and surfaces.';
     case 'worktree_commands_rejected':
-      return worktreeCommandsRecovery(reason);
+      return worktreeCommandsRecovery(reason, endpointId);
     case 'surface_rejected':
       return surfaceRecovery(reason);
     case 'session_launch_rejected':
@@ -198,14 +199,21 @@ function projectRelocationRecovery(reason: string | undefined): string {
   }
 }
 
-function worktreeCommandsRecovery(reason: string | undefined): string {
+function worktreeCommandsRecovery(
+  reason: string | undefined,
+  endpointId?: string | undefined,
+): string {
   switch (reason) {
     case 'worktree_not_found':
       return 'Run `isagi workspace show --json` to find a valid `--worktree <id>`.';
     case 'command_not_found':
       return 'Run `isagi commands list --json` to list configured and retained command names for this worktree.';
     case 'command_config_invalid':
-      return 'Run `isagi commands list --json` to read the `.isagi/config.yaml` diagnostic, fix the config, and retry.';
+      return endpointId === 'commands.spawn'
+        ? 'Fix the invalid field in your `--config` JSON or spawn flags, and run `isagi commands spawn --help` for the full schema.'
+        : 'Run `isagi commands list --json` to read the `.isagi/config.yaml` diagnostic, fix the config, and retry.';
+    case 'command_already_exists':
+      return 'Choose a different command name (for example, append a short hex suffix), run `isagi commands list --json` and use `run`/`restart` on an existing command, or stop an active removed command first with `isagi commands stop <name>`.';
     default:
       return 'Inspect `isagi commands logs <name> --json` for diagnostics, or report `requestId`.';
   }

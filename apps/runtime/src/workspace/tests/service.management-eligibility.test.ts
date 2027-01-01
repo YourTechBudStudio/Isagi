@@ -72,6 +72,7 @@ const forbiddenCommands = {
   readLogMetadata: () => Effect.die(new Error('command logs must not be read')),
   readLogs: () => Effect.die(new Error('command logs must not be read')),
   run: () => Effect.die(new Error('commands must not run')),
+  spawn: () => Effect.die(new Error('commands must not spawn')),
   stop: () => Effect.die(new Error('commands must not stop')),
   restart: () => Effect.die(new Error('commands must not restart')),
   runPostCreateLifecycle: () => Effect.die(new Error('postCreate must not run')),

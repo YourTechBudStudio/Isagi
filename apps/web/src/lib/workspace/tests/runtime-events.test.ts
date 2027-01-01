@@ -166,6 +166,7 @@ test('command change events patch status and invalidate command list and targete
         ],
       },
     ],
+    temporaryCommands: [],
     removedCommands: [],
   });
 
@@ -189,6 +190,7 @@ test('command change events patch managed command status when config is malforme
     status: 'config_error',
     worktreeId: 10,
     diagnostic: { code: 'command_config_invalid', path: '.isagi/config.yaml', message: 'bad' },
+    temporaryCommands: [],
     managedCommands: [{ name: 'old dev', status: 'running', ports: [] }],
   });
 
@@ -271,6 +273,7 @@ test('a patch into running discards the previous incarnation resolved ports', as
         ],
       },
     ],
+    temporaryCommands: [],
     removedCommands: [],
   });
 
@@ -515,6 +518,7 @@ const emptyCatalog = (worktreeId: number) =>
     status: 'configured',
     worktreeId,
     commands: [],
+    temporaryCommands: [],
     removedCommands: [],
   }) as unknown as WorktreeCommandsOutput;
 

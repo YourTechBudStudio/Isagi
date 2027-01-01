@@ -105,6 +105,17 @@ export function normalizeCommandCatalogConfig(
   return { commands };
 }
 
+export function normalizeSingleCommandConfig(
+  input: unknown,
+  options: { readonly worktreeRootPath: string; readonly field?: string },
+): WorktreeCommandConfig {
+  return normalizeCommandEntry(input, {
+    field: options.field ?? 'command',
+    seenNames: new Set<string>(),
+    worktreeRootPath: options.worktreeRootPath,
+  });
+}
+
 function normalizePostCreateHook(input: unknown): WorktreePostCreateHook {
   if (!isRecord(input)) {
     throw new ProjectConfigInvalid('Each postCreate hook must be an object.');

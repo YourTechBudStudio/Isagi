@@ -90,6 +90,7 @@ const testCommandService = {
   readLogMetadata: () => Effect.die('command log metadata is not used by workspace snapshot tests'),
   readLogs: () => Effect.die('command logs are not used by workspace snapshot tests'),
   run: () => Effect.die('command run is not used by workspace snapshot tests'),
+  spawn: () => Effect.die('command spawn is not used by workspace snapshot tests'),
   stop: () => Effect.die('command stop is not used by workspace snapshot tests'),
   restart: () => Effect.die('command restart is not used by workspace snapshot tests'),
   runPostCreateLifecycle: () => Effect.void,

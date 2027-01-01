@@ -22,4 +22,6 @@ export {
   ProjectConfigError,
   loadWorktreeCommandCatalog,
   loadWorktreeHooks,
+  normalizeWorktreeCommandConfig,
+  type NormalizedWorktreeCommandResult,
 } from './config/service.js';

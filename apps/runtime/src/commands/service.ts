@@ -19,8 +19,9 @@ import {
 import { EntityLock } from '../platform/locks/index.js';
 import { LoopbackPortProbe } from '../platform/net/index.js';
 import type { DatabaseError } from '../platform/persistence/index.js';
-import { loadWorktreeCommandCatalog, ProjectRepository } from '../projects/index.js';
+import { normalizeWorktreeCommandConfig, ProjectRepository } from '../projects/index.js';
 import { PtyService } from '../pty-processes/index.js';
+import { loadEffectiveWorktreeCommandCatalog } from './catalog.js';
 import {
   cleanupCommandIncarnations,
   reconcileCommandsAtBoot,
@@ -703,36 +704,62 @@ const make = Effect.gen(function* () {
   return CommandService.of({
     listForWorktree: Effect.fn('CommandService.listForWorktree')(function* (worktreeId) {
       const target = yield* loadCommandTarget(projectRepository, worktreeId);
-      const catalog = yield* loadWorktreeCommandCatalog({
+      const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+        worktreeId: target.worktree.id,
         worktreeRootPath: target.worktree.path,
       });
 
+      const states = yield* commandRepository.listStatesForWorktree(worktreeId);
+      const stateByName = new Map(states.map((state) => [state.commandName, state]));
+      const summarize = (name: string) => {
+        const state = stateByName.get(name);
+        return buildCommandSummary({
+          name,
+          status: state?.status ?? 'idle',
+          resolvedPorts: state?.resolvedPorts ?? null,
+        });
+      };
+
+      const temporarySummaries = [
+        ...catalog.temporaryCommands.map((command) => summarize(command.name)),
+        ...[...catalog.invalidTemporaryCommands.keys()].map((name) => {
+          const state = stateByName.get(name);
+          const running = state?.status === 'running';
+          return buildCommandSummary({
+            name,
+            status: running ? 'running' : 'failed',
+            resolvedPorts: running ? (state.resolvedPorts ?? null) : null,
+          });
+        }),
+      ];
+
       if (catalog.status === 'config_error') {
-        const states = yield* commandRepository.listStatesForWorktree(worktreeId);
         return {
           status: 'config_error',
           worktreeId,
           diagnostic: catalog.diagnostic,
-          managedCommands: commandStatesNeedingAttention(states),
+          temporaryCommands: temporarySummaries,
+          managedCommands: commandStatesNeedingAttention(
+            states.filter(
+              (state) =>
+                !catalog.temporaryNames.has(state.commandName) &&
+                !catalog.invalidTemporaryCommands.has(state.commandName),
+            ),
+          ),
         } satisfies WorktreeCommandsOutput;
       }
 
-      const states = yield* commandRepository.listStatesForWorktree(worktreeId);
-      const stateByName = new Map(states.map((state) => [state.commandName, state]));
-      const configuredNames = new Set(catalog.config.commands.map((command) => command.name));
       return {
         status: 'configured',
         worktreeId,
-        commands: catalog.config.commands.map((command) => {
-          const state = stateByName.get(command.name);
-          return buildCommandSummary({
-            name: command.name,
-            status: state?.status ?? 'idle',
-            resolvedPorts: state?.resolvedPorts ?? null,
-          });
-        }),
+        commands: catalog.configuredCommands.map((command) => summarize(command.name)),
+        temporaryCommands: temporarySummaries,
         removedCommands: commandStatesNeedingAttention(
-          states.filter((state) => !configuredNames.has(state.commandName)),
+          states.filter(
+            (state) =>
+              !catalog.byName.has(state.commandName) &&
+              !catalog.invalidTemporaryCommands.has(state.commandName),
+          ),
         ),
       } satisfies WorktreeCommandsOutput;
     }),
@@ -779,6 +806,120 @@ const make = Effect.gen(function* () {
     }),
     run: Effect.fn('CommandService.run')(function* (input) {
       return yield* withCommandLock(input, runCommand(input));
+    }),
+    spawn: Effect.fn('CommandService.spawn')(function* (input) {
+      if (input.commandName.trim() !== input.commandName || input.commandName.length === 0) {
+        return yield* Effect.fail(
+          new CommandError({
+            code: 'command_config_invalid',
+            message: 'config.name must not be empty or have leading or trailing whitespace.',
+            worktreeId: input.worktreeId,
+            commandName: input.commandName,
+          }),
+        );
+      }
+      if (
+        'name' in input.config &&
+        input.config.name !== undefined &&
+        input.config.name !== input.commandName
+      ) {
+        return yield* Effect.fail(
+          new CommandError({
+            code: 'command_config_invalid',
+            message: `config.name "${String(input.config.name)}" does not match commandName "${input.commandName}".`,
+            worktreeId: input.worktreeId,
+            commandName: input.commandName,
+          }),
+        );
+      }
+      return yield* withCommandLock(
+        { worktreeId: input.worktreeId, commandName: input.commandName },
+        Effect.gen(function* () {
+          const target = yield* loadCommandTarget(projectRepository, input.worktreeId);
+          const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+            worktreeId: target.worktree.id,
+            worktreeRootPath: target.worktree.path,
+          });
+
+          if (catalog.configuredNames.has(input.commandName)) {
+            return yield* Effect.fail(
+              new CommandError({
+                code: 'command_already_exists',
+                message: `Command "${input.commandName}" already exists in .isagi/config.yaml. Choose a different name (for example, append a short hex suffix), or use run/restart on the existing command.`,
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            );
+          }
+
+          const existingTemporary = yield* commandRepository.findTemporaryCommand({
+            worktreeId: input.worktreeId,
+            commandName: input.commandName,
+          });
+          if (existingTemporary) {
+            const invalidReason = catalog.invalidTemporaryCommands.get(input.commandName);
+            return yield* Effect.fail(
+              new CommandError({
+                code: 'command_already_exists',
+                message:
+                  invalidReason !== undefined
+                    ? `Temporary command "${input.commandName}" already exists in this worktree with an invalid stored definition (${invalidReason}). Choose a different name (for example, append a short hex suffix).`
+                    : `Temporary command "${input.commandName}" already exists in this worktree. Choose a different name (for example, append a short hex suffix), or use run/restart on the existing command.`,
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            );
+          }
+
+          const existingState = yield* commandRepository.findState({
+            worktreeId: input.worktreeId,
+            commandName: input.commandName,
+          });
+          if (
+            existingState &&
+            (existingState.status === 'running' || existingState.status === 'suspended')
+          ) {
+            return yield* Effect.fail(
+              new CommandError({
+                code: 'command_already_exists',
+                message: `Command "${input.commandName}" is still ${existingState.status} from a removed config entry. Stop it first, or choose a different name (for example, append a short hex suffix).`,
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            );
+          }
+
+          const candidateConfig: Readonly<Record<string, unknown>> = {
+            ...input.config,
+            name: input.commandName,
+          };
+          const normalized = normalizeWorktreeCommandConfig(candidateConfig, {
+            worktreeRootPath: target.worktree.path,
+            field: 'config',
+          });
+          if (!normalized.ok) {
+            return yield* Effect.fail(
+              new CommandError({
+                code: 'command_config_invalid',
+                message: normalized.message,
+                worktreeId: input.worktreeId,
+                commandName: input.commandName,
+              }),
+            );
+          }
+
+          yield* commandRepository.createTemporaryCommand({
+            worktreeId: input.worktreeId,
+            commandName: normalized.command.name,
+            configJson: JSON.stringify(candidateConfig),
+          });
+
+          return yield* runCommand({
+            worktreeId: input.worktreeId,
+            commandName: normalized.command.name,
+          });
+        }),
+      );
     }),
     stop: Effect.fn('CommandService.stop')(function* (input) {
       if (input.force) {
@@ -853,6 +994,11 @@ export class CommandService extends Context.Service<
     readonly run: (input: {
       readonly worktreeId: number;
       readonly commandName: string;
+    }) => Effect.Effect<CommandActionOutput, CommandServiceError>;
+    readonly spawn: (input: {
+      readonly worktreeId: number;
+      readonly commandName: string;
+      readonly config: Readonly<Record<string, unknown>>;
     }) => Effect.Effect<CommandActionOutput, CommandServiceError>;
     readonly stop: (input: {
       readonly worktreeId: number;

@@ -6,6 +6,7 @@ import {
   commandLogMetadataOutputSchema,
   commandLogsOutputSchema,
   worktreeCommandActionInputSchema,
+  worktreeCommandSpawnInputSchema,
   worktreeCommandStopInputSchema,
   worktreeCommandLogsQuerySchema,
   worktreeCommandQuerySchema,
@@ -57,6 +58,15 @@ export const commandsEndpoints = {
     output: commandActionOutputSchema,
     errors: worktreeCommandsApiErrorSchema,
   },
+  spawn: {
+    id: 'commands.spawn',
+    method: 'POST',
+    path: '/worktrees/:worktreeId/commands/spawn',
+    params: worktreeCommandsRouteParamsSchema,
+    body: worktreeCommandSpawnInputSchema,
+    output: commandActionOutputSchema,
+    errors: worktreeCommandsApiErrorSchema,
+  },
   stop: {
     id: 'commands.stop',
     method: 'POST',
@@ -98,6 +108,12 @@ export const commandsEndpoints = {
   >;
   readonly run: ApiEndpoint<
     typeof worktreeCommandActionInputSchema,
+    typeof commandActionOutputSchema,
+    typeof worktreeCommandsApiErrorSchema,
+    typeof worktreeCommandsRouteParamsSchema
+  >;
+  readonly spawn: ApiEndpoint<
+    typeof worktreeCommandSpawnInputSchema,
     typeof commandActionOutputSchema,
     typeof worktreeCommandsApiErrorSchema,
     typeof worktreeCommandsRouteParamsSchema

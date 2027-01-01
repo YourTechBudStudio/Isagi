@@ -40,6 +40,7 @@ test('a config_error read maps to the config_error failure kind and no commands'
         path: '/repo/.isagi/config.yaml',
         message: 'commands must be a mapping',
       },
+      temporaryCommands: [],
       managedCommands: [summary('dev', 'running')],
     },
     isError: false,
@@ -255,6 +256,7 @@ function configured(commands: readonly CommandSummary[]) {
     status: 'configured',
     worktreeId: WORKTREE_ID,
     commands,
+    temporaryCommands: [],
     removedCommands: [],
   } as const;
 }

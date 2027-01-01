@@ -1,3 +1,4 @@
+import type { WorktreeCommandsOutput } from '@isagi/shared/contracts';
 import type {
   ControlPlaneSnapshot,
   SurfaceDetail,
@@ -94,7 +95,13 @@ export function installFakeRuntime(): InspectorRuntimeControls {
     if (method === 'GET' && path === '/control-plane') return success(controlPlane);
     if (method === 'GET' && /^\/surfaces\/\d+$/.test(path)) return success(surfaceDetail);
     if (method === 'GET' && /^\/worktrees\/\d+\/commands$/.test(path)) {
-      return success({ worktreeId: 12, status: 'configured', commands: [], removedCommands: [] });
+      return success({
+        worktreeId: 12,
+        status: 'configured',
+        commands: [],
+        temporaryCommands: [],
+        removedCommands: [],
+      } satisfies WorktreeCommandsOutput);
     }
 
     if (method === 'GET' && path === runPath) return success(world.detail);

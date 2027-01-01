@@ -128,6 +128,7 @@ const baseCommands = {
   readLogMetadata: () => Effect.die('command log metadata is not used by live workspace tests'),
   readLogs: () => Effect.die('command logs are not used by live workspace tests'),
   run: () => Effect.die('command run is not used by live workspace tests'),
+  spawn: () => Effect.die('command spawn is not used by live workspace tests'),
   stop: () => Effect.die('command stop is not used by live workspace tests'),
   restart: () => Effect.die('command restart is not used by live workspace tests'),
   runPostCreateLifecycle: () =>
