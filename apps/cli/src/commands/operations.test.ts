@@ -485,3 +485,75 @@ test('commands, surfaces, and panes route payloads and target resolution accurat
     args: [{ surfaceId: 7, paneId: 12 }],
   });
 });
+
+test('commands stop and restart forward --grace-period and --force and reject invalid combinations locally', async () => {
+  const runtime = fakeRuntime({
+    'commands.stop': (params, body) => ({ params, body }),
+    'commands.restart': (params, body) => ({ params, body }),
+  });
+
+  for (const [verb, endpointId] of [
+    ['stop', 'commands.stop'],
+    ['restart', 'commands.restart'],
+  ] as const) {
+    const withGrace = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--grace-period', '30s', '--json'],
+      { runtime },
+    );
+    assert.equal(withGrace.code, 0, `${verb} --grace-period`);
+    assert.deepEqual(runtime.calls.at(-1), {
+      endpointId,
+      args: [{ worktreeId: 21 }, { commandName: 'dev', gracePeriodMs: 30_000 }],
+    });
+
+    const withForce = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--force', '--json'],
+      { runtime },
+    );
+    assert.equal(withForce.code, 0, `${verb} --force`);
+    assert.deepEqual(runtime.calls.at(-1), {
+      endpointId,
+      args: [{ worktreeId: 21 }, { commandName: 'dev', force: true }],
+    });
+
+    const callCountBeforeInvalid = runtime.calls.length;
+    const bothFlags = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--grace-period', '30s', '--force', '--json'],
+      { runtime },
+    );
+    assert.equal(bothFlags.code, 2, `${verb} both flags`);
+    const bothDoc = onlyJsonDocument(bothFlags.stdout) as {
+      error: { code: string; recovery: string };
+    };
+    assert.equal(bothDoc.error.code, 'cli_usage_invalid');
+    assert.match(bothDoc.error.recovery, /--grace-period.*--force/);
+
+    const zeroGrace = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--grace-period', '0s', '--json'],
+      { runtime },
+    );
+    assert.equal(zeroGrace.code, 2, `${verb} 0s grace`);
+    assert.equal(
+      (onlyJsonDocument(zeroGrace.stdout) as { error: { code: string } }).error.code,
+      'cli_usage_invalid',
+    );
+
+    const overMaxGrace = await runIsagi(
+      ['commands', verb, 'dev', '--worktree', '21', '--grace-period', '5m', '--json'],
+      { runtime },
+    );
+    assert.equal(overMaxGrace.code, 2, `${verb} 5m grace`);
+    assert.equal(
+      (onlyJsonDocument(overMaxGrace.stdout) as { error: { code: string } }).error.code,
+      'cli_usage_invalid',
+    );
+    assert.equal(runtime.calls.length, callCountBeforeInvalid);
+  }
+
+  // `commands run` does not accept stop flags.
+  const runWithForce = await runIsagi(
+    ['commands', 'run', 'dev', '--worktree', '21', '--force', '--json'],
+    { runtime },
+  );
+  assert.equal(runWithForce.code, 2);
+});

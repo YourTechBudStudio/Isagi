@@ -14,9 +14,12 @@ import {
   agentHarnessSchema,
   agentSessionInteractionModeSchema,
   attentionStateSchema,
+  commandGracePeriodMaxLabel,
+  commandGracePeriodMaxMs,
   commandLogsTailMaximum,
   isoTimestampSchema,
   paginationQuerySchema,
+  parsePositiveDurationMs,
   splitPaneDirectionSchema,
   workflowRunStatusSchema,
   worktreeBaseRefSchema,
@@ -172,6 +175,17 @@ export const logTailLimit: ValueKind<number> = {
           ok: false,
           problem: `must be a whole number from 1 to ${commandLogsTailMaximum}`,
         };
+  },
+};
+
+export const positiveDurationMs: ValueKind<number> = {
+  metavar: 'duration',
+  convert: (raw) => {
+    const parsed = parsePositiveDurationMs(raw, {
+      maxMs: commandGracePeriodMaxMs,
+      maxLabel: commandGracePeriodMaxLabel,
+    });
+    return parsed.ok ? { ok: true, value: parsed.ms } : { ok: false, problem: parsed.message };
   },
 };
 

@@ -11,5 +11,5 @@ export interface CommandTimings {
 
 export const CommandSettings = Context.Reference<CommandTimings>(
   'isagi/runtime/commands/CommandSettings',
-  { defaultValue: () => ({ stopGracefulTimeout: Duration.seconds(2) }) },
+  { defaultValue: () => ({ stopGracefulTimeout: Duration.seconds(10) }) },
 );

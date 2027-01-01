@@ -21,6 +21,27 @@ export const worktreeCommandActionInputSchema = Schema.Struct({
   commandName: Schema.String.check(Schema.isMinLength(1)),
 });
 
+/**
+ * Maximum graceful stop timeout accepted on command stop/restart requests and config (`4m`).
+ * Bounded safely below Node `fetch`'s 300s `UND_ERR_HEADERS_TIMEOUT` so synchronous HTTP
+ * stop/restart calls do not outlive the transport.
+ */
+export const commandGracePeriodMaxMs = 240_000;
+export const commandGracePeriodMaxLabel = '4m';
+
+export const worktreeCommandStopInputSchema = Schema.Struct({
+  commandName: Schema.String.check(Schema.isMinLength(1)),
+  gracePeriodMs: Schema.optional(
+    positiveInteger.check(Schema.isLessThanOrEqualTo(commandGracePeriodMaxMs)),
+  ),
+  force: Schema.optional(Schema.Boolean),
+}).check(
+  Schema.makeFilter((input) => !(input.force === true && input.gracePeriodMs !== undefined), {
+    title: 'mutuallyExclusiveForceAndGracePeriod',
+    expected: 'force: true and gracePeriodMs cannot both be set',
+  }),
+);
+
 export const commandStatusSchema = Schema.Literals([
   'idle',
   'running',
@@ -176,6 +197,7 @@ export type WorktreeCommandsRouteParams = typeof worktreeCommandsRouteParamsSche
 export type WorktreeCommandQuery = typeof worktreeCommandQuerySchema.Type;
 export type WorktreeCommandLogsQuery = typeof worktreeCommandLogsQuerySchema.Type;
 export type WorktreeCommandActionInput = typeof worktreeCommandActionInputSchema.Type;
+export type WorktreeCommandStopInput = typeof worktreeCommandStopInputSchema.Type;
 export type CommandStatus = typeof commandStatusSchema.Type;
 export type CommandRunStatus = typeof commandRunStatusSchema.Type;
 export type CommandPortUrl = typeof commandPortUrlSchema.Type;

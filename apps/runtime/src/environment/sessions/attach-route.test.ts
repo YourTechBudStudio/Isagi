@@ -1087,6 +1087,8 @@ function fakePtyService(input: {
     resize: ({ cols, rows }) => input.resize?.({ cols, rows }) ?? Effect.void,
     kill: () => Effect.succeed('terminated_live' as const),
     terminate: () => Effect.succeed('terminated_live' as const),
+    escalateTermination: () => Effect.succeed(false),
+    escalateAllTerminations: Effect.void,
     terminateMany: fakeTerminateMany(() => Effect.succeed('terminated_live' as const)),
     findProcess: () => Effect.die('findProcess is not used'),
     pin: () => Effect.void,

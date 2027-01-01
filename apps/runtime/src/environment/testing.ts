@@ -629,6 +629,8 @@ function fakePtyService(overrides: Partial<PtyService['Service']> = {}): PtyServ
     resize: () => Effect.die('pty resize is not used by surface service tests'),
     kill: () => Effect.die('pty kill is not used by surface service tests'),
     terminate,
+    escalateTermination: () => Effect.succeed(false),
+    escalateAllTerminations: Effect.void,
     terminateMany: fakeTerminateMany(terminate),
     findProcess: () => Effect.die('pty findProcess is not used by surface service tests'),
     pin: () => Effect.void,

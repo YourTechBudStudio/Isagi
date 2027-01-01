@@ -91,6 +91,8 @@ const forbiddenPty = {
   resize: () => Effect.die(new Error('pty must not resize')),
   kill: () => Effect.die(new Error('pty must not be killed')),
   terminate: () => Effect.die(new Error('pty must not be terminated')),
+  escalateTermination: () => Effect.die(new Error('pty must not be escalated')),
+  escalateAllTerminations: Effect.void,
   terminateMany: () => Effect.die(new Error('pty must not be terminated')),
   findProcess: () => Effect.die(new Error('pty rows must not be read')),
   cleanupProcess: () => Effect.die(new Error('pty must not be cleaned up')),

@@ -97,6 +97,8 @@ export function registerCommandsRoutes(
       commands.stop({
         worktreeId: request.params.worktreeId,
         commandName: request.body.commandName,
+        gracePeriodMs: request.body.gracePeriodMs,
+        force: request.body.force,
       }),
     ).pipe(
       Effect.catchTags({
@@ -110,6 +112,8 @@ export function registerCommandsRoutes(
       commands.restart({
         worktreeId: request.params.worktreeId,
         commandName: request.body.commandName,
+        gracePeriodMs: request.body.gracePeriodMs,
+        force: request.body.force,
       }),
     ).pipe(
       Effect.catchTags({

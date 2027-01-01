@@ -1,4 +1,4 @@
-import { Effect, FiberMap } from 'effect';
+import { Deferred, Effect, FiberMap } from 'effect';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import type { InternalEvents } from '../../platform/events/index.js';
@@ -26,6 +26,8 @@ export type DurablePtyTerminationReason = Extract<
 // applies or is rejected by an already-terminal fact.
 export interface PtyTerminationState extends PtyReservationAge {
   readonly reason: DurablePtyTerminationReason;
+  /** Completing this latch cuts short an in-flight graceful wait so the backend escalates to SIGKILL immediately. */
+  readonly escalate: Deferred.Deferred<void>;
   exit: PtyExit | null;
   ownership: 'attempt' | 'retry' | 'released';
 }
@@ -176,6 +178,7 @@ export function reservePtyTermination(
   if (terminations.has(ptyProcessId)) return null;
   const termination: PtyTerminationState = {
     reason,
+    escalate: Deferred.makeUnsafe<void>(),
     reservedAt: Date.now(),
     exit: null,
     ageWarningLogged: false,

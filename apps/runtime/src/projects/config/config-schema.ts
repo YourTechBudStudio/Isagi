@@ -10,6 +10,25 @@ const nonBlankStringSchema = nonEmptyStringSchema.check(
   }),
 );
 
+const positiveDurationStringSchema = nonBlankStringSchema.check(
+  Schema.makeFilter(
+    (value: string) => {
+      const match = /^(\d+)(ms|s|m|h)$/i.exec(value.trim());
+      if (!match) return false;
+      const amount = Number(match[1]);
+      const unit = match[2]!.toLowerCase();
+      const multiplier =
+        unit === 'ms' ? 1 : unit === 's' ? 1_000 : unit === 'm' ? 60_000 : 3_600_000;
+      const ms = amount * multiplier;
+      return Number.isSafeInteger(ms) && ms > 0 && ms <= 240_000;
+    },
+    {
+      title: 'positiveDurationString',
+      expected: 'a positive duration up to 4m (e.g. 500ms, 10s, 2m, or 4m)',
+    },
+  ),
+);
+
 const hookPathDescription =
   'Relative path. Hook source paths are resolved against the project root; hook destination paths and command cwd values are resolved against the new worktree root. Absolute paths and paths that escape their root are rejected when the hook runs.';
 
@@ -242,6 +261,10 @@ export const worktreeCommandSchema = Schema.Struct({
     description:
       'Ports this command uses. Fixed entries use their declared port, allocated entries receive a runtime-chosen port, and optional paths produce labelled HTTP URLs. Defaults to an empty list.',
   }),
+  gracePeriod: Schema.optional(positiveDurationStringSchema).annotate({
+    description:
+      'Graceful stop timeout before escalating from SIGTERM to SIGKILL across all stop paths (stop, restart, deactivate, preDelete, and worktree deletion). Must be a positive duration up to 4m (e.g. 500ms, 10s, 2m, or 4m). Defaults to 10s.',
+  }),
   lifecycle: Schema.optional(worktreeCommandLifecycleSchema).annotate({
     description:
       'Optional lifecycle automation. Unknown command and lifecycle fields are rejected; this stricter behavior is intentionally preserved from the current command config parser.',
@@ -347,6 +370,7 @@ export interface WorktreeCommandConfig {
   readonly env: Readonly<Record<string, string>>;
   readonly envFiles: readonly string[];
   readonly ports: readonly WorktreeCommandPortConfig[];
+  readonly gracePeriodMs: number | null;
   readonly lifecycle: WorktreeCommandLifecycleConfig;
 }
 

@@ -1,4 +1,4 @@
-import { Data, type Effect, type Queue, type Scope, type Stream } from 'effect';
+import { Data, type Deferred, type Effect, type Queue, type Scope, type Stream } from 'effect';
 
 import type {
   PtyProcessBackend,
@@ -387,10 +387,11 @@ export interface PtyBackend {
   }) => Effect.Effect<BackendAttachment, PtyStartError, Scope.Scope>;
   /** Whether this runtime holds a live process for the ref. Answered from the runtime's own process table. */
   readonly inspect: (ref: BackendSessionRef) => Effect.Effect<BackendInspection>;
-  /** SIGTERM with a grace, then SIGKILL, across the process tree. */
+  /** SIGTERM with a grace, then SIGKILL, across the process tree. Completing `escalate` ends the grace early. */
   readonly terminate: (input: {
     readonly ref: BackendSessionRef;
     readonly gracefulTimeoutMs: number;
+    readonly escalate?: Deferred.Deferred<void> | undefined;
   }) => Effect.Effect<BackendTerminateResult, PtyKillError>;
   /** Immediate SIGKILL across the process tree. */
   readonly kill: (ref: BackendSessionRef) => Effect.Effect<BackendTerminateResult, PtyKillError>;

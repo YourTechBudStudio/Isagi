@@ -93,6 +93,7 @@ export function terminatePtyProcess(input: {
   readonly ptyProcessId: number;
   readonly reason: DurablePtyTerminationReason;
   readonly gracefulTimeoutMs?: number | undefined;
+  readonly force?: boolean | undefined;
 }) {
   return Effect.gen(function* () {
     const session = yield* findPtyProcessOrFail(input.repository, input.ptyProcessId);
@@ -129,6 +130,7 @@ function runReservedTermination(
     readonly retry: PtyPersistenceRetry;
     readonly reason: DurablePtyTerminationReason;
     readonly gracefulTimeoutMs?: number | undefined;
+    readonly force?: boolean | undefined;
   },
   session: PtyProcessRecord,
   termination: PtyTerminationState,
@@ -147,7 +149,13 @@ function runReservedTermination(
     yield* detachActiveAttachment(input.activeAttachments, session.id);
 
     const killResult = yield* restore(
-      backend.terminate({ ref, gracefulTimeoutMs: input.gracefulTimeoutMs ?? 2_000 }),
+      input.force
+        ? backend.kill(ref)
+        : backend.terminate({
+            ref,
+            gracefulTimeoutMs: input.gracefulTimeoutMs ?? 2_000,
+            escalate: termination.escalate,
+          }),
     ).pipe(Effect.result);
 
     // Affirmative kill. The captured exit, if any, describes the death this

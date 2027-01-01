@@ -459,6 +459,8 @@ export { commandLogStreamWebSocketEndpoint, commandsEndpoints } from './commands
 export {
   commandConfigDiagnosticSchema,
   commandActionOutputSchema,
+  commandGracePeriodMaxLabel,
+  commandGracePeriodMaxMs,
   commandLogMetadataLatestRunSchema,
   commandLogMetadataOutputSchema,
   commandLogsDefaultTail,
@@ -476,6 +478,7 @@ export {
   commandStatusSchema,
   commandSummarySchema,
   worktreeCommandActionInputSchema,
+  worktreeCommandStopInputSchema,
   worktreeCommandLogsQuerySchema,
   worktreeCommandQuerySchema,
   worktreeCommandsOutputSchema,
@@ -498,6 +501,7 @@ export type {
   CommandStatus,
   CommandSummary,
   WorktreeCommandActionInput,
+  WorktreeCommandStopInput,
   WorktreeCommandLogsQuery,
   WorktreeCommandQuery,
   WorktreeCommandsOutput,
@@ -512,9 +516,11 @@ export {
   isoTimestampSchema,
   nonEmptyString,
   nonNegativeInteger,
+  parsePositiveDurationMs,
   positiveInteger,
   queryTextSchema,
 } from './scalars.js';
+export type { ParsedDurationMs } from './scalars.js';
 
 // The workflow surface is grouped into focused modules behind one barrel, so this index does not
 // have to enumerate every schema and DTO as the read model grows.

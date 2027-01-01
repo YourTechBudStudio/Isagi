@@ -22,6 +22,7 @@ export interface CommandTarget {
 export interface ManagedCommandTarget {
   readonly worktree: { readonly id: number; readonly path: string };
   readonly commandName: string;
+  readonly gracePeriodMs: number | null;
 }
 
 export function resolveConfiguredCommand(
@@ -104,7 +105,11 @@ export function resolveStoppableCommand(
         (candidate) => candidate.name === input.commandName,
       );
       if (command) {
-        return { worktree: target.worktree, commandName: command.name };
+        return {
+          worktree: target.worktree,
+          commandName: command.name,
+          gracePeriodMs: command.gracePeriodMs,
+        };
       }
     }
 
@@ -113,7 +118,11 @@ export function resolveStoppableCommand(
     // it back (`suspended`, which Stop is how the user clears).
     const state = yield* commandRepository.findState(input);
     if (state && (state.status === 'running' || state.status === 'suspended')) {
-      return { worktree: target.worktree, commandName: state.commandName };
+      return {
+        worktree: target.worktree,
+        commandName: state.commandName,
+        gracePeriodMs: null,
+      };
     }
 
     return yield* Effect.fail(

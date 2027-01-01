@@ -223,6 +223,8 @@ export const testPtyService = {
   resize: () => Effect.die('pty resize is not used by workspace tests'),
   kill: () => Effect.succeed('terminated_live' as const),
   terminate: () => Effect.succeed('terminated_live' as const),
+  escalateTermination: () => Effect.succeed(false),
+  escalateAllTerminations: Effect.void,
   terminateMany: fakeTerminateMany(() => Effect.succeed('terminated_live' as const)),
   findProcess: () => Effect.die('pty findProcess is not used by workspace tests'),
   cleanupProcess: () => Effect.die('pty cleanupProcess is not used by workspace tests'),

@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 
 import {
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -182,10 +183,15 @@ const make = Effect.gen(function* () {
     programStatusCaptures,
   };
 
+  let shuttingDown = false;
+
   const terminateWithReason = (
     ptyProcessId: number,
     reason: DurablePtyTerminationReason,
-    gracefulTimeoutMs?: number,
+    options?: {
+      readonly gracefulTimeoutMs?: number | undefined;
+      readonly force?: boolean | undefined;
+    },
   ) =>
     terminatePtyProcess({
       repository,
@@ -196,7 +202,10 @@ const make = Effect.gen(function* () {
       retry,
       ptyProcessId,
       reason,
-      gracefulTimeoutMs,
+      gracefulTimeoutMs: options?.gracefulTimeoutMs,
+      // Once shutdown escalation has fired, any new non-shutdown stop skips its grace immediately
+      // so a termination reserved in the shutdown window cannot block teardown.
+      force: options?.force || (reason !== 'runtime_shutdown' && shuttingDown),
     });
 
   // Runs while the supervisors still consume exits, before they are interrupted: detach every websocket, then end
@@ -214,7 +223,9 @@ const make = Effect.gen(function* () {
       activeAttachments.clear();
       yield* terminatePtyProcesses(
         (input) =>
-          terminateWithReason(input.ptyProcessId, 'runtime_shutdown', input.gracefulTimeoutMs),
+          terminateWithReason(input.ptyProcessId, 'runtime_shutdown', {
+            gracefulTimeoutMs: input.gracefulTimeoutMs,
+          }),
         {
           failurePolicy: 'best_effort',
           gracefulTimeoutMs: SHUTDOWN_GRACEFUL_TIMEOUT_MS,
@@ -236,11 +247,10 @@ const make = Effect.gen(function* () {
 
   const terminate: PtyService['Service']['terminate'] = Effect.fn('PtyService.terminate')(
     function* (input) {
-      return yield* terminateWithReason(
-        input.ptyProcessId,
-        'user_requested',
-        input.gracefulTimeoutMs,
-      );
+      return yield* terminateWithReason(input.ptyProcessId, 'user_requested', {
+        gracefulTimeoutMs: input.gracefulTimeoutMs,
+        force: input.force,
+      });
     },
   );
 
@@ -319,6 +329,18 @@ const make = Effect.gen(function* () {
       return yield* terminateWithReason(input.ptyProcessId, 'user_requested');
     }),
     terminate,
+    escalateTermination: Effect.fn('PtyService.escalateTermination')(function* (input) {
+      const termination = reservations.terminations.get(input.ptyProcessId);
+      if (!termination) return false;
+      yield* Deferred.succeed(termination.escalate, undefined);
+      return true;
+    }),
+    escalateAllTerminations: Effect.fn('PtyService.escalateAllTerminations')(function* () {
+      shuttingDown = true;
+      for (const termination of reservations.terminations.values()) {
+        yield* Deferred.succeed(termination.escalate, undefined);
+      }
+    })(),
     terminateMany: Effect.fn('PtyService.terminateMany')(function* (input) {
       return yield* terminatePtyProcesses(terminate, input);
     }),
@@ -431,7 +453,17 @@ interface PtyServiceShape {
   readonly terminate: (input: {
     readonly ptyProcessId: number;
     readonly gracefulTimeoutMs: number;
+    readonly force?: boolean | undefined;
   }) => Effect.Effect<PtyTerminateOutcome, PtyKillProcessError>;
+  /**
+   * Cuts short an in-flight graceful termination for `ptyProcessId`, if one is currently reserved,
+   * so the original attempt immediately escalates to SIGKILL while keeping ownership of its outcome.
+   */
+  readonly escalateTermination: (input: {
+    readonly ptyProcessId: number;
+  }) => Effect.Effect<boolean>;
+  /** Cuts short every in-flight graceful termination so runtime shutdown finishes inside its stop budget. */
+  readonly escalateAllTerminations: Effect.Effect<void>;
   /**
    * Terminates several processes concurrently for an owner tearing down its durable entities.
    * Each failure is logged; `required` then fails with `PtyTeardownError` naming every process it

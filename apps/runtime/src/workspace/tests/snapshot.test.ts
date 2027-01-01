@@ -110,6 +110,8 @@ const testPtyService = {
   resize: () => Effect.die('pty resize is not used by workspace snapshot tests'),
   kill: () => Effect.succeed('terminated_live' as const),
   terminate: () => Effect.succeed('terminated_live' as const),
+  escalateTermination: () => Effect.succeed(false),
+  escalateAllTerminations: Effect.void,
   terminateMany: () => Effect.die('pty terminateMany is not used by workspace snapshot tests'),
   findProcess: () => Effect.die('pty findProcess is not used by workspace snapshot tests'),
   pin: () => Effect.void,

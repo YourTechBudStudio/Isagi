@@ -408,3 +408,74 @@ test('command logs route maps command_not_found to 400 and command_action_failed
     },
   );
 });
+
+test('command stop and restart routes forward gracePeriodMs and force and reject both together', async () => {
+  const stopCalls: Array<unknown> = [];
+  const restartCalls: Array<unknown> = [];
+  await withCommandsApi(
+    commandService({
+      stop: (input) =>
+        Effect.sync(() => {
+          stopCalls.push(input);
+          return idleAction;
+        }),
+      restart: (input) =>
+        Effect.sync(() => {
+          restartCalls.push(input);
+          return idleAction;
+        }),
+    }),
+    async (fastify) => {
+      const stopGrace = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/commands/stop',
+        payload: { commandName: 'dev', gracePeriodMs: 30_000 },
+      });
+      assert.equal(stopGrace.statusCode, 200);
+
+      const stopForce = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/commands/stop',
+        payload: { commandName: 'dev', force: true },
+      });
+      assert.equal(stopForce.statusCode, 200);
+
+      const restartGrace = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/commands/restart',
+        payload: { commandName: 'dev', gracePeriodMs: 15_000 },
+      });
+      assert.equal(restartGrace.statusCode, 200);
+
+      const restartForce = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/commands/restart',
+        payload: { commandName: 'dev', force: true },
+      });
+      assert.equal(restartForce.statusCode, 200);
+
+      const bothRejected = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/commands/stop',
+        payload: { commandName: 'dev', gracePeriodMs: 15_000, force: true },
+      });
+      assert.equal(bothRejected.statusCode, 400);
+
+      const overMaxRejected = await fastify.inject({
+        method: 'POST',
+        url: '/api/v1/worktrees/10/commands/restart',
+        payload: { commandName: 'dev', gracePeriodMs: 240_001 },
+      });
+      assert.equal(overMaxRejected.statusCode, 400);
+    },
+  );
+
+  assert.deepEqual(stopCalls, [
+    { worktreeId: 10, commandName: 'dev', gracePeriodMs: 30_000, force: undefined },
+    { worktreeId: 10, commandName: 'dev', gracePeriodMs: undefined, force: true },
+  ]);
+  assert.deepEqual(restartCalls, [
+    { worktreeId: 10, commandName: 'dev', gracePeriodMs: 15_000, force: undefined },
+    { worktreeId: 10, commandName: 'dev', gracePeriodMs: undefined, force: true },
+  ]);
+});

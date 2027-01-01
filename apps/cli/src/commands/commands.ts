@@ -12,7 +12,7 @@ import { clientCommand, group } from './define.js';
 import { worktreeFlag } from './flags.js';
 import { compact } from './query.js';
 import { resolveWorktreeTarget } from './target-resolution.js';
-import { argument, flag, logTailLimit, nonEmptyText } from './values.js';
+import { argument, flag, logTailLimit, nonEmptyText, positiveDurationMs } from './values.js';
 
 const commands = apiEndpoints.commands;
 
@@ -31,21 +31,61 @@ const list = clientCommand('list', {
   }),
 });
 
-function commandAction(
-  verb: 'run' | 'stop' | 'restart',
+const run = clientCommand('run', {
+  summary: 'Start a configured command in a worktree.',
+  examples: [
+    { command: 'isagi commands run dev --json' },
+    { command: 'isagi commands run dev --worktree 3 --json' },
+  ],
+  config: { name: commandName, worktree: worktreeFlag },
+  run: Effect.fn('cli.commands.run')(function* (args) {
+    const worktreeId = yield* resolveWorktreeTarget(Option.getOrUndefined(args.worktree));
+    return yield* call(commands.run, { worktreeId }, { commandName: args.name });
+  }),
+});
+
+function stopCommandAction(
+  verb: 'stop' | 'restart',
   summary: string,
-  endpoint: typeof commands.run | typeof commands.stop | typeof commands.restart,
+  endpoint: typeof commands.stop | typeof commands.restart,
 ) {
   return clientCommand(verb, {
     summary,
     examples: [
       { command: `isagi commands ${verb} dev --json` },
+      { command: `isagi commands ${verb} dev --grace-period 30s --json` },
+      { command: `isagi commands ${verb} dev --force --json` },
       { command: `isagi commands ${verb} dev --worktree 3 --json` },
     ],
-    config: { name: commandName, worktree: worktreeFlag },
+    config: {
+      name: commandName,
+      worktree: worktreeFlag,
+      gracePeriod: flag(
+        'grace-period',
+        positiveDurationMs,
+        'Graceful stop timeout before SIGKILL (e.g. 500ms, 10s, 2m; max 4m). Mutually exclusive with --force.',
+      ).pipe(Flag.optional),
+      force: Flag.Boolean('force').pipe(
+        Flag.withDescription(
+          'Immediately terminate with SIGKILL without waiting for graceful shutdown. Mutually exclusive with --grace-period.',
+        ),
+        Flag.withDefault(false),
+      ),
+    },
+    mutuallyExclusive: [['gracePeriod', 'force']],
     run: Effect.fn(`cli.commands.${verb}`)(function* (args) {
       const worktreeId = yield* resolveWorktreeTarget(Option.getOrUndefined(args.worktree));
-      return yield* call(endpoint, { worktreeId }, { commandName: args.name });
+      return yield* call(
+        endpoint,
+        { worktreeId },
+        {
+          commandName: args.name,
+          ...compact({
+            gracePeriodMs: Option.getOrUndefined(args.gracePeriod),
+            force: args.force ? true : undefined,
+          }),
+        },
+      );
     }),
   });
 }
@@ -87,9 +127,9 @@ export const commandsGroup = group('commands', {
   ],
   commands: [
     list,
-    commandAction('run', 'Start a configured command in a worktree.', commands.run),
-    commandAction('stop', 'Stop a running command in a worktree.', commands.stop),
-    commandAction('restart', 'Restart a command in a worktree.', commands.restart),
+    run,
+    stopCommandAction('stop', 'Stop a running command in a worktree.', commands.stop),
+    stopCommandAction('restart', 'Restart a command in a worktree.', commands.restart),
     logs,
   ],
 });

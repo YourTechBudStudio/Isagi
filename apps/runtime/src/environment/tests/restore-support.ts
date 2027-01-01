@@ -418,6 +418,8 @@ export function recordingPtyService(
     resize: () => Effect.die('resize is not used'),
     kill: () => Effect.die('kill is not used'),
     terminate: () => Effect.succeed('terminated_live' as const),
+    escalateTermination: () => Effect.succeed(false),
+    escalateAllTerminations: Effect.void,
     terminateMany: fakeTerminateMany(() => Effect.succeed('terminated_live' as const)),
     findProcess: () => Effect.die('findProcess is not used'),
     pin: () => Effect.void,

@@ -81,7 +81,11 @@ function withCommandService(dataRoot: string, ptyOverrides: Partial<PtyService['
           }),
         ),
         projectRepo,
-        Layer.mock(PtyService)(ptyOverrides),
+        Layer.mock(PtyService)({
+          escalateTermination: () => Effect.succeed(false),
+          escalateAllTerminations: Effect.void,
+          ...ptyOverrides,
+        }),
       ),
     ),
   );

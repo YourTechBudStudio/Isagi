@@ -62,7 +62,10 @@ export interface CommandLifecycleDependencies {
   // because the file no longer parses — and the runtime still owns its process.
   readonly stopManagedCommand: (
     input: { readonly worktreeId: number; readonly commandName: string },
-    options: { readonly cause: CommandStopCause },
+    options: {
+      readonly cause: CommandStopCause;
+      readonly configuredGracePeriodMs?: number | null | undefined;
+    },
   ) => Effect.Effect<CommandStopResult, CommandServiceError>;
   // Process accounting for one command, shared with boot convergence: clean up
   // every incarnation it still refers to and repair ownership when exactly one
@@ -140,12 +143,46 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
 
   const stopAllManagedCommands = Effect.fnUntraced(function* (worktreeId: number) {
     const states = yield* commandRepository.listRunningStatesForWorktree(worktreeId);
+    if (states.length === 0) return;
+
+    // Best-effort catalog read so running commands with a configured `gracePeriod`
+    // (e.g. `preDelete.stop: false` or prune targets) still honor it. Unreadable
+    // or missing configs fall back cleanly to the runtime default with a warning.
+    const gracePeriodByName = yield* worktreeCatalog(worktreeId).pipe(
+      Effect.flatMap(({ catalog }) => {
+        if (catalog.status === 'configured') {
+          return Effect.succeed(
+            new Map(
+              catalog.config.commands.map((command) => [command.name, command.gracePeriodMs]),
+            ),
+          );
+        }
+        return Effect.logWarning(
+          'Command stop falling back to default grace period due to unreadable config',
+        ).pipe(
+          Effect.annotateLogs({ worktreeId, diagnostic: catalog.diagnostic.message }),
+          Effect.as(new Map<string, number | null>()),
+        );
+      }),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          'Command stop falling back to default grace period due to catalog lookup failure',
+        ).pipe(
+          Effect.annotateLogs({ worktreeId, cause: describeOperationalCause(error) }),
+          Effect.as(new Map<string, number | null>()),
+        ),
+      ),
+    );
+
     for (const state of states) {
       yield* deps.withLock(
         { worktreeId: state.worktreeId, commandName: state.commandName },
         stopManagedCommand(
           { worktreeId: state.worktreeId, commandName: state.commandName },
-          { cause: 'user' },
+          {
+            cause: 'user',
+            configuredGracePeriodMs: gracePeriodByName.get(state.commandName) ?? null,
+          },
         ),
       );
     }
@@ -248,7 +285,10 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
           { worktreeId, commandName: candidate.commandName },
           stopManagedCommand(
             { worktreeId, commandName: candidate.commandName },
-            { cause: 'deactivation' },
+            {
+              cause: 'deactivation',
+              configuredGracePeriodMs: candidate.gracePeriodMs,
+            },
           ),
         )
         .pipe(Effect.result);
@@ -481,6 +521,7 @@ export function makeCommandLifecycle(deps: CommandLifecycleDependencies) {
 interface DeactivationCandidate {
   readonly commandName: string;
   readonly origin: 'configured' | 'swept';
+  readonly gracePeriodMs: number | null;
 }
 
 function deactivationCandidates(
@@ -490,10 +531,18 @@ function deactivationCandidates(
   const configuredNames = new Set(config.commands.map((command) => command.name));
   const configured = config.commands
     .filter((command) => command.lifecycle.deactivate.stop)
-    .map((command) => ({ commandName: command.name, origin: 'configured' as const }));
+    .map((command) => ({
+      commandName: command.name,
+      origin: 'configured' as const,
+      gracePeriodMs: command.gracePeriodMs,
+    }));
   const swept = states
     .filter((state) => !configuredNames.has(state.commandName))
-    .map((state) => ({ commandName: state.commandName, origin: 'swept' as const }));
+    .map((state) => ({
+      commandName: state.commandName,
+      origin: 'swept' as const,
+      gracePeriodMs: null,
+    }));
   return [...configured, ...swept];
 }
 

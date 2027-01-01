@@ -807,6 +807,8 @@ export function ptyService(
     resize: () => Effect.void,
     kill: () => Effect.succeed('terminated_live' as const),
     terminate,
+    escalateTermination: overrides.escalateTermination ?? (() => Effect.succeed(false)),
+    escalateAllTerminations: overrides.escalateAllTerminations ?? Effect.void,
     terminateMany: overrides.terminateMany ?? fakeTerminateMany(terminate),
     findProcess: overrides.findProcess ?? (() => Effect.succeed(null)),
     // Neutral by default: "there was nothing left to stop". Boot convergence

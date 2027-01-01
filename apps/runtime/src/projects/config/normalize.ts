@@ -3,6 +3,12 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { Result, Schema, SchemaIssue } from 'effect';
 
 import {
+  commandGracePeriodMaxLabel,
+  commandGracePeriodMaxMs,
+  parsePositiveDurationMs,
+} from '@isagi/shared/contracts';
+
+import {
   commandHookSchema,
   copyHookSchema,
   defaultCommandLifecycle,
@@ -23,7 +29,16 @@ import {
   type WorktreePostCreateHook,
 } from './config-schema.js';
 
-const commandFields = new Set(['name', 'command', 'cwd', 'ports', 'envFiles', 'env', 'lifecycle']);
+const commandFields = new Set([
+  'name',
+  'command',
+  'cwd',
+  'ports',
+  'envFiles',
+  'env',
+  'gracePeriod',
+  'lifecycle',
+]);
 
 const portFields = new Set(['port', 'envVar', 'paths']);
 
@@ -172,6 +187,10 @@ function normalizeCommandEntry(
     options.worktreeRootPath,
   );
   const ports = normalizeCommandPorts(decoded.ports, env, `${options.field}.ports`);
+  const gracePeriodMs = normalizeCommandGracePeriod(
+    decoded.gracePeriod,
+    `${options.field}.gracePeriod`,
+  );
 
   return {
     name,
@@ -180,6 +199,7 @@ function normalizeCommandEntry(
     env,
     envFiles,
     ports,
+    gracePeriodMs,
     lifecycle: normalizeLifecycle(decoded.lifecycle, `${options.field}.lifecycle`),
   };
 }
@@ -360,6 +380,20 @@ function normalizeCommandName(value: string, field: string) {
     throw new ProjectConfigInvalid(`${field} must not have leading or trailing whitespace.`);
   }
   return value;
+}
+
+function normalizeCommandGracePeriod(value: string | undefined, field: string): number | null {
+  if (value === undefined) {
+    return null;
+  }
+  const parsed = parsePositiveDurationMs(value, {
+    maxMs: commandGracePeriodMaxMs,
+    maxLabel: commandGracePeriodMaxLabel,
+  });
+  if (!parsed.ok) {
+    throw new ProjectConfigInvalid(`${field} ${parsed.message}.`);
+  }
+  return parsed.ms;
 }
 
 function normalizeCommandEnv(value: Readonly<Record<string, string>> | undefined, field: string) {
