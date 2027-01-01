@@ -175,5 +175,18 @@ export default defineConfig({
         hasTouch: true,
       },
     },
+    // The production App as a phone meets it: a touch screen whose short side selects the phone
+    // shell. Its runtime is faked from outside, like the other startup specs.
+    {
+      name: 'phone-shell',
+      testMatch: /phone-shell\.spec\.ts/,
+      use: {
+        baseURL: `http://127.0.0.1:${fixturePort}/test-support/startup/`,
+        viewport: { width: 390, height: 844 },
+        contextOptions: { screen: { width: 390, height: 844 } },
+        isMobile: true,
+        hasTouch: true,
+      },
+    },
   ],
 });

@@ -198,6 +198,11 @@ export function enterPhoneOverlay(registry: Registry): () => void {
   };
 }
 
+/** Whether a phone sheet or drawer is open. It sits above the palette, which must not open under it. */
+export function phoneOverlayOpen(registry: Registry): boolean {
+  return registry.get(phoneOverlayCountAtom) > 0;
+}
+
 /** Opens the drawer, selecting `commandId` when given and keeping the selection otherwise. */
 export function openDrawer(registry: Registry, commandId?: string): void {
   registry.update(drawerAtom, (drawer) => ({
@@ -208,6 +213,11 @@ export function openDrawer(registry: Registry, commandId?: string): void {
 
 export function closeDrawer(registry: Registry): void {
   registry.update(drawerAtom, (drawer) => ({ ...drawer, open: false }));
+}
+
+/** Forgets which command was selected, for a drawer that starts at the list. */
+export function clearSelectedCommand(registry: Registry): void {
+  registry.update(drawerAtom, (drawer) => ({ ...drawer, selectedCommandId: null }));
 }
 
 export function selectCommand(registry: Registry, commandId: string): void {

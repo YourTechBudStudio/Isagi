@@ -150,6 +150,15 @@ export function ptyPaneSession(session: SurfacePane['session']): PtyPaneSession 
   }
 }
 
+/** A pane that has not connected: its view then depends only on the session and its harness. */
+export const DISCONNECTED_PANE: PaneConnectionSnapshot = {
+  code: null,
+  attachRequested: false,
+  sealReason: null,
+  rejoinFailed: false,
+  terminalFailure: null,
+};
+
 /**
  * Decide what a pane renders. The backend's `recoveryAction` is the single
  * source of truth for whether a stopped agent session can be recovered:

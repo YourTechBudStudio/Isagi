@@ -47,6 +47,7 @@ import {
   programmaticTextFocusAllowed,
   usePaneFocusTarget,
 } from '../../lib/workspace/activation.js';
+import { usePaneFraming } from '../chrome/pane-framing.js';
 import type { PaneChromeActions } from '../chrome/usePaneChromeActions.js';
 import { usePaneMenu } from '../chrome/usePaneMenu.js';
 import { AddressBar } from './AddressBar.js';
@@ -136,6 +137,7 @@ export function BrowserPane({
   } | null>(null);
   const clipboard = useClipboardCopy();
   const withPaneMenu = usePaneMenu(chrome, true);
+  const bare = usePaneFraming() === 'bare';
 
   // The stream says it first, but only while it is connected: a page that failed to start closes it before control moves on.
   const control = liveControl ?? browserSession.control;
@@ -422,14 +424,18 @@ export function BrowserPane({
           <Ellipsis size={14} />
         </ToolButton>
       </span>
-      <span aria-hidden className="mx-0.5 h-3.5 w-px flex-none bg-line/30" />
-      <PaneActionCluster
-        onSplitRight={chrome.onSplitRight}
-        onSplitDown={chrome.onSplitDown}
-        onDelete={() => chrome.onDelete('pane')}
-        disabled={chrome.locked}
-        deletePending={chrome.clusterDeletePending}
-      />
+      {bare ? null : (
+        <>
+          <span aria-hidden className="mx-0.5 h-3.5 w-px flex-none bg-line/30" />
+          <PaneActionCluster
+            onSplitRight={chrome.onSplitRight}
+            onSplitDown={chrome.onSplitDown}
+            onDelete={() => chrome.onDelete('pane')}
+            disabled={chrome.locked}
+            deletePending={chrome.clusterDeletePending}
+          />
+        </>
+      )}
     </div>
   );
 
@@ -452,13 +458,15 @@ export function BrowserPane({
       data-browser-target={browserSession.targetId}
       data-browser-control={control.mode}
       onPointerDown={chrome.locked ? undefined : onFocus}
-      className={`@container group relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 outline-none backdrop-blur-sm transition-colors duration-ui ease-expo ${borderClass}`}
+      className={`@container group relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-elevated/50 outline-none transition-colors duration-ui ease-expo ${
+        bare ? '' : 'rounded-md border backdrop-blur-sm'
+      } ${bare ? '' : borderClass}`}
     >
       {/* z-20 keeps the path suggestions above the page. */}
       <div className="relative z-20 flex-none border-b border-line/15">
         {withPaneMenu(toolbar)}
         {device.view ? (
-          <div className="flex h-8 items-center justify-center border-t border-line/15 px-2">
+          <div className="flex h-8 phone:h-12 items-center justify-center border-t border-line/15 px-2">
             <DeviceControls
               device={{ ...device, view: device.view }}
               scale={scale}

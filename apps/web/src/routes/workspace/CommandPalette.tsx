@@ -1,6 +1,7 @@
 import { useAtomValue } from '@effect/atom-react';
 import { Option } from 'effect';
 import { AsyncResult } from 'effect/reactivity';
+import { ChevronLeft, Search } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   useCallback,
@@ -25,7 +26,7 @@ import {
   type InputFlowPathAria,
   type InputFlowScreen,
 } from '../../components/input-flow/index.js';
-import { paletteCopy } from '../../copy/index.js';
+import { paletteCopy, phoneShellCopy } from '../../copy/index.js';
 import { useKeyboardSelection } from '../../hooks/useKeyboardSelection.js';
 import { focusedBrowserPaneAtom } from '../../lib/browser/focused-pane.js';
 import { useEditorAvailable, useLaunchableHarnesses } from '../../lib/control-plane/queries.js';
@@ -68,6 +69,7 @@ import {
   workflowLaunchOutcome,
 } from '../../lib/palette/workflow-failure.js';
 import { modKey } from '../../lib/platform.js';
+import { useCloseWatcher } from '../../lib/shell/index.js';
 import { useShortcut } from '../../lib/shortcuts/index.js';
 import { disabledQuery } from '../../lib/state/policy.js';
 import { useAppRun, useRegistry } from '../../lib/state/registry.js';
@@ -80,7 +82,7 @@ import {
   readCommandsOnPaletteOpen,
   surfaceDetailAtom,
 } from '../../lib/workspace/queries.js';
-import { activePaneBySurfaceAtom } from '../../lib/workspace/store.js';
+import { activePaneBySurfaceAtom, phoneOverlayOpen } from '../../lib/workspace/store.js';
 import { makeWorkflowLaunchDeps } from '../../lib/workspace/workflow/launch.js';
 import {
   useAttachedWorkflowRun,
@@ -104,7 +106,12 @@ function inputFlowDefaultIndex(spec: ArgSpec | null, screen: InputFlowScreen) {
   return inputFlowSelectableLength(screen) > 0 ? 0 : null;
 }
 
-export function CommandPalette() {
+/**
+ * `touch` fits the palette to a phone: it fills the visible height the shell publishes in
+ * `--visible-height` and `--visible-top`, so results never sit behind the keyboard, drops the key
+ * hints, and shows a Back button where Escape or Backspace would be the only way back.
+ */
+export function CommandPalette({ touch = false }: { readonly touch?: boolean } = {}) {
   const registry = useRegistry();
   const app = useAppRun();
   const open = useAtomValue(paletteAtom, paletteSelectors.open);
@@ -321,19 +328,22 @@ export function CommandPalette() {
       }
       if (open) {
         closeCurrentPalette();
-      } else {
+      } else if (!phoneOverlayOpen(registry)) {
         openPalette(registry);
       }
     },
   });
   useShortcut('add-project', {
     run: () => {
-      if (running) {
+      if (running || phoneOverlayOpen(registry)) {
         return;
       }
       openPalette(registry, 'add-project');
     },
   });
+
+  // Android's back closes the palette, or waits with it while a run is in flight.
+  useCloseWatcher({ open, onClose: closeCurrentPalette, allowClose: !running });
 
   // Reset on open; jump straight into a command flow when autostarted.
   useLayoutEffect(() => {
@@ -762,7 +772,11 @@ export function CommandPalette() {
               closeCurrentPalette();
             }
           }}
-          className="fixed inset-0 z-50 flex justify-center bg-scrim/45 px-4 pt-[14vh] backdrop-blur-sm [-webkit-app-region:no-drag]"
+          className={`fixed inset-0 z-50 flex justify-center bg-scrim/45 backdrop-blur-sm [-webkit-app-region:no-drag] ${
+            touch
+              ? 'items-start pr-[calc(var(--safe-right)+0.5rem)] pl-[calc(var(--safe-left)+0.5rem)] pt-[calc(var(--visible-top)+var(--safe-top)+0.5rem)]'
+              : 'px-4 pt-[14vh]'
+          }`}
         >
           {/* No `layout` here: it animates every height change (drilling paths,
               filtering commands) on the expo curve and scale-distorts the
@@ -777,9 +791,29 @@ export function CommandPalette() {
             exit={{ opacity: 0, y: 6, scale: 0.985 }}
             transition={surfaceTransition}
             onKeyDown={selection.onKeyDown}
-            className="h-fit w-145 max-w-full overflow-hidden rounded-lg border border-line/30 bg-elevated/85 shadow-lift outline-none backdrop-blur-2xl"
+            className={`h-fit w-145 max-w-full overflow-hidden rounded-lg border border-line/30 shadow-lift outline-none backdrop-blur-2xl ${
+              touch
+                ? 'flex max-h-[calc(var(--visible-height)-var(--safe-top)-var(--safe-bottom)-1rem)] flex-col bg-elevated/95'
+                : 'bg-elevated/85'
+            }`}
           >
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-line/16 px-4 py-3.5">
+            <div
+              className={`flex flex-none flex-wrap items-center gap-1.5 border-b border-line/16 ${
+                touch ? 'py-2 pr-4 pl-2' : 'px-4 py-3.5'
+              }`}
+            >
+              {touch && !running && machine.kind === 'step' && view.kind !== 'workflow-form' ? (
+                <button
+                  type="button"
+                  aria-label={phoneShellCopy.back}
+                  onClick={back}
+                  className="grid size-11 flex-none place-items-center rounded-sm text-fg-muted active:bg-tint/8"
+                >
+                  <ChevronLeft size={18} />
+                </button>
+              ) : touch ? (
+                <span aria-hidden className="h-11 w-1" />
+              ) : null}
               {running ? (
                 <Chip tone="command">
                   {command?.label ?? workflowFormEntry?.label ?? paletteCopy.running.chip}
@@ -801,6 +835,8 @@ export function CommandPalette() {
                 <Chip tone="command">{paletteCopy.outcome.resultLabel}</Chip>
               ) : machine.kind === 'error' ? (
                 <Chip tone="command">{paletteCopy.outcome.errorLabel}</Chip>
+              ) : touch ? (
+                <Search aria-hidden size={17} className="mr-1 text-fg-subtle" />
               ) : (
                 <span className="font-mono text-[13px] text-blue">{modKey}K</span>
               )}
@@ -863,7 +899,9 @@ export function CommandPalette() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={uiTransition}
-              className="max-h-[46vh] overflow-y-auto p-1.5"
+              className={`overflow-y-auto overscroll-contain p-1.5 ${
+                touch ? 'min-h-0 flex-1 [&_button]:min-h-11' : 'max-h-[46vh]'
+              }`}
             >
               {view.kind === 'running' ? (
                 <RunningPanel content={view.content} />
@@ -873,6 +911,7 @@ export function CommandPalette() {
                     questions={view.workflow.manifest.inputs ?? []}
                     disabled={running}
                     autoFocus
+                    touch={touch}
                     onBack={() => setWorkflowFormEntryId(null)}
                     onSubmit={(answers) => startWorkflowEntry(view.entry, answers)}
                   />
@@ -924,29 +963,31 @@ export function CommandPalette() {
               )}
             </motion.div>
 
-            <Tip
-              {...(pathScreen
-                ? {
-                    enterHint:
-                      pathScreen.enterIntent === 'accept'
-                        ? paletteCopy.tips.fill
-                        : paletteCopy.tips.use,
-                  }
-                : {})}
-              mode={
-                running
-                  ? 'running'
-                  : view.kind === 'result' || view.kind === 'error'
-                    ? 'outcome'
-                    : view.kind === 'workflow-form'
-                      ? 'wizard'
-                      : command
-                        ? view.kind === 'input-flow' && view.screen.kind === 'path'
-                          ? 'path'
-                          : 'wizard'
-                        : 'list'
-              }
-            />
+            {touch ? null : (
+              <Tip
+                {...(pathScreen
+                  ? {
+                      enterHint:
+                        pathScreen.enterIntent === 'accept'
+                          ? paletteCopy.tips.fill
+                          : paletteCopy.tips.use,
+                    }
+                  : {})}
+                mode={
+                  running
+                    ? 'running'
+                    : view.kind === 'result' || view.kind === 'error'
+                      ? 'outcome'
+                      : view.kind === 'workflow-form'
+                        ? 'wizard'
+                        : command
+                          ? view.kind === 'input-flow' && view.screen.kind === 'path'
+                            ? 'path'
+                            : 'wizard'
+                          : 'list'
+                }
+              />
+            )}
           </motion.div>
         </motion.div>
       )}

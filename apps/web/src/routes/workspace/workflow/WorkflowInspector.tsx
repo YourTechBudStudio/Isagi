@@ -254,7 +254,7 @@ export function WorkflowInspector({
         exit={{ opacity: 0, scale: 0.985, y: 6 }}
         transition={surfaceTransition}
         style={{ bottom: bottomInset + 8 }}
-        className="absolute inset-x-4 top-4 z-30 flex flex-col overflow-hidden rounded-md border border-line/42 bg-elevated/97 shadow-lift backdrop-blur-xl [-webkit-app-region:no-drag]"
+        className="absolute inset-x-4 top-4 phone:inset-x-2 phone:top-2 z-30 flex flex-col overflow-hidden rounded-md border border-line/42 bg-elevated/97 shadow-lift backdrop-blur-xl [-webkit-app-region:no-drag]"
       >
         <WorkflowInspectorHeader
           summary={runSummary}
@@ -263,9 +263,9 @@ export function WorkflowInspector({
           onClose={onClose}
         />
 
-        <div className="flex flex-none items-center gap-3.5 border-b border-line/20 px-4.5 py-2">
+        <div className="flex flex-none items-center gap-3.5 border-b border-line/20 px-4.5 py-2 phone:px-3">
           <InspectorTabList tab={tab} tabId={tabId} panelId={panelId} onActivate={activateTab} />
-          <p className="font-mono text-[11px] text-fg-subtle opacity-70">
+          <p className="font-mono text-[11px] text-fg-subtle opacity-70 phone:max-sm:hidden">
             {tab === 'declared'
               ? inspectorCopy.declaredHint
               : tab === 'trace'

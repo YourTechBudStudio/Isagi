@@ -43,7 +43,7 @@ export function EmptyState({
         className={`pointer-events-none absolute size-160 rounded-full bg-radial ${HALO[halo]} to-transparent to-60%`}
       />
       <div
-        className={`relative flex flex-col items-center gap-3.5 text-center ${wide ? 'max-w-[50ch]' : 'max-w-[44ch]'}`}
+        className={`relative flex flex-col items-center gap-3.5 text-center phone:px-5 phone:py-4 ${wide ? 'max-w-[50ch]' : 'max-w-[44ch]'}`}
       >
         {icon}
         {eyebrow && <Overline className="text-[11px] tracking-[0.12em]">{eyebrow}</Overline>}
@@ -52,7 +52,11 @@ export function EmptyState({
         </h1>
         {body && <p className="text-[14.5px] leading-relaxed text-fg-muted">{body}</p>}
         {children}
-        {actions && <div className="mt-1 flex gap-2.5">{actions}</div>}
+        {actions && (
+          <div className="mt-1 flex gap-2.5 phone:flex-wrap phone:justify-center phone:[&_button]:min-h-11">
+            {actions}
+          </div>
+        )}
         {aside && <MonoAside className="mt-0.5">{aside}</MonoAside>}
       </div>
     </div>

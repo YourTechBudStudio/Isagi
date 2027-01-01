@@ -51,9 +51,10 @@ export function isPhoneShell(registry: AtomRegistry.AtomRegistry): boolean {
 }
 
 /**
- * Sets `data-shell` on the document root before first render so CSS-only
- * safe-area tokens resolve appropriately. Components must read `shellKindAtom`
- * or take props rather than querying this attribute.
+ * Sets `data-shell` on the document root before first render. It is for styling
+ * only: the phone's root tokens, and the `phone:` variant (`styles.css`) that
+ * sizes shared components for touch. Code never queries it; behaviour and
+ * structure come from `shellKindAtom`, in the shell and pane adapters, or props.
  */
 export function applyDocumentShell(
   kind: ShellKind,

@@ -16,7 +16,7 @@ export function ToastViewport() {
     <motion.div
       aria-live="polite"
       aria-relevant="additions removals"
-      className="pointer-events-none fixed top-4 right-4 z-45 flex flex-col items-end gap-2.5"
+      className="pointer-events-none fixed top-(--toast-top,1rem) right-(--toast-right,1rem) z-45 phone:z-60 flex flex-col items-end gap-2.5"
     >
       <AnimatePresence initial={false} mode="popLayout">
         {toasts.map((toast) => (

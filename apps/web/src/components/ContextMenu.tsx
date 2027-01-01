@@ -32,11 +32,23 @@ export interface ContextMenuPoint {
 }
 
 const positionerClass = 'z-50 outline-none [-webkit-app-region:no-drag]';
+/** Base UI's own margin from the window's edge, plus whatever the device's notch and home bar take. */
+function safeCollisionPadding() {
+  const tokens = getComputedStyle(document.documentElement);
+  const side = (name: string) => 5 + (Number.parseFloat(tokens.getPropertyValue(name)) || 0);
+  return {
+    top: side('--safe-top'),
+    right: side('--safe-right'),
+    bottom: side('--safe-bottom'),
+    left: side('--safe-left'),
+  };
+}
+
 const popupClass =
   'origin-(--transform-origin) min-w-44 rounded-md border border-line/30 bg-elevated/90 p-1 shadow-soft backdrop-blur-xl transition-[opacity,transform] duration-ui ease-expo data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0';
 
 function itemClass(danger: boolean | undefined, dimmed: boolean) {
-  return `relative flex cursor-default items-center gap-2.5 overflow-hidden rounded-sm px-2.5 py-1.75 text-[12.5px] outline-none transition-opacity duration-ui ease-expo select-none ${
+  return `relative flex cursor-default phone:min-h-11 items-center gap-2.5 overflow-hidden rounded-sm px-2.5 py-1.75 text-[12.5px] outline-none transition-opacity duration-ui ease-expo select-none ${
     danger
       ? 'text-error data-highlighted:bg-error/12'
       : 'text-fg-muted data-highlighted:bg-tint/8 data-highlighted:text-fg'
@@ -178,6 +190,12 @@ export function PointContextMenu({
     };
   }, [point]);
 
+  // Read once per opening: the tokens change only with the device's orientation.
+  const collisionPadding = useMemo(
+    () => (point === null ? undefined : safeCollisionPadding()),
+    [point],
+  );
+
   return (
     <BaseMenu.Root
       modal={false}
@@ -191,6 +209,7 @@ export function PointContextMenu({
           anchor={anchor}
           side="bottom"
           align="start"
+          {...(collisionPadding ? { collisionPadding } : {})}
           className={positionerClass}
         >
           <BaseMenu.Popup

@@ -23,6 +23,8 @@ export interface SideDrawerProps {
   readonly side: 'left' | 'right';
   readonly ariaLabel: string;
   readonly dismissible?: boolean | undefined;
+  /** The drawer's width, as a utility class. */
+  readonly widthClassName?: string | undefined;
   readonly className?: string | undefined;
   readonly children: ReactNode;
 }
@@ -39,6 +41,7 @@ export function SideDrawer({
   side,
   ariaLabel,
   dismissible = true,
+  widthClassName = 'w-[min(86vw,340px)]',
   className = '',
   children,
 }: SideDrawerProps) {
@@ -69,6 +72,8 @@ export function SideDrawer({
   }, [open, resetDrag]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    // React bubbles through portals: a press in a sheet opened from here is not a press on this.
+    if (!event.currentTarget.contains(event.target as Node)) return;
     if (!dismissible || (event.pointerType === 'mouse' && event.button !== 0)) return;
     dragStateRef.current = {
       pointerId: event.pointerId,
@@ -161,7 +166,7 @@ export function SideDrawer({
             animate={reducedMotion ? { opacity: 1 } : { x: 0 }}
             exit={reducedMotion ? { opacity: 0 } : { x: offscreenX }}
             transition={transition}
-            className="relative z-10 flex h-full w-[min(86vw,340px)]"
+            className={`relative z-10 flex h-full ${widthClassName}`}
           >
             <aside
               ref={drawerRef}

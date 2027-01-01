@@ -52,7 +52,7 @@ export function EmptySurface({
   };
 
   return (
-    <div className="grid h-full place-items-center rounded-md border border-line/20 bg-elevated/50 px-6 backdrop-blur-sm">
+    <div className="grid h-full place-items-center rounded-md border border-line/20 bg-elevated/50 px-6 backdrop-blur-sm phone:rounded-none phone:border-0 phone:[&_button]:min-h-11">
       <div className="flex max-w-md flex-col items-center gap-4 text-center">
         <div className="space-y-1">
           <p className="text-[13px] text-fg-muted">{emptySurfaceCopy.body}</p>

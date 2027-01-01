@@ -10,7 +10,6 @@ import {
 } from 'react';
 
 import { AttentionDot } from '../../components/AttentionDot.js';
-import { ContextMenu } from '../../components/ContextMenu.js';
 import { attentionBadgeMaskStyle } from '../../components/icon-stack-geometry.js';
 import { IconStack } from '../../components/IconStack.js';
 import { surfaceActionsCopy } from '../../copy/index.js';
@@ -33,7 +32,9 @@ import { surfaceStack, useStackRecency } from '../../lib/workspace/stack-mru.js'
 import type { StackItem } from '../../lib/workspace/surface-presentation.js';
 import type { PresentProject, Surface, Worktree } from '../../lib/workspace/types.js';
 import { useRailDragLayer } from './rail-drag-context.js';
+import { useRailTouch } from './rail-touch.js';
 import { RailOrderNotice } from './RailOrderNotice.js';
+import { RailRowMenu } from './RailRowMenu.js';
 import {
   surfaceMenuItems,
   worktreeMenuItems,
@@ -104,7 +105,7 @@ export function WorktreeBlock({
 
   return (
     <div className={worktree.parked ? 'opacity-55 hover:opacity-80' : ''}>
-      <ContextMenu items={menuItems}>
+      <RailRowMenu name={worktree.title} items={menuItems}>
         {/* Selection lives on this button, not on the wrapper above: the
             wrapper also contains the surface list, and a click on a surface
             must not double as a click on its worktree. */}
@@ -116,7 +117,7 @@ export function WorktreeBlock({
         >
           <WorktreeRowBody projectKind={projectKind} worktree={worktree} active={active} />
         </button>
-      </ContextMenu>
+      </RailRowMenu>
 
       {surfacesMounted && (
         <div
@@ -366,6 +367,7 @@ function SurfaceRow({
   const dispatchCommand = useCommandDispatcher();
   const onDispatchError = useDispatchedCommandErrorHandler();
   const rail = useRailDragLayer();
+  const touch = useRailTouch();
   // Both the right-click menu and the hover-revealed row button can delete a
   // surface; whichever one started the delete owns the running indicator while
   // the other goes inert — see ADR 0004.
@@ -381,14 +383,17 @@ function SurfaceRow({
     title: surface.title,
   };
 
-  const titleMaskClasses = rowDeletePending
-    ? '[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))]'
-    : rail.dragging
-      ? ''
-      : 'group-focus-within/surface:[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))] group-hover/surface:[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))]';
+  const titleMaskClasses = touch
+    ? ''
+    : rowDeletePending
+      ? '[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))]'
+      : rail.dragging
+        ? ''
+        : 'group-focus-within/surface:[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))] group-hover/surface:[mask-image:linear-gradient(to_right,black_calc(100%-34px),transparent_calc(100%-14px))]';
 
   return (
-    <ContextMenu
+    <RailRowMenu
+      name={surface.title}
       error={surfaceDelete?.error ?? null}
       onResultDismissed={() => {
         if (surfaceDelete?.error) clearDelete(registry, surfaceKey);
@@ -416,7 +421,7 @@ function SurfaceRow({
           type="button"
           onClick={deleting ? undefined : onSelect}
           aria-current={active ? 'true' : undefined}
-          className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-micro ease-expo ${
+          className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors in-data-rail-touch:min-h-11 in-data-rail-touch:text-[14px] duration-micro ease-expo ${
             active
               ? 'font-medium text-fg'
               : 'text-fg-muted group-hover/surface:bg-tint/5 group-hover/surface:text-fg'
@@ -434,47 +439,49 @@ function SurfaceRow({
         {/* Quiet overlay without a painted backdrop: the title span masks itself
             out underneath while this button is shown, so it blends cleanly over
             the translucent blurred rail and hover wash in both themes. */}
-        <span
-          className={`absolute inset-y-0 right-1.5 z-20 flex items-center transition-opacity duration-micro ease-expo ${
-            rowDeletePending
-              ? 'pointer-events-auto opacity-100'
-              : rail.dragging
-                ? 'pointer-events-none opacity-0'
-                : 'pointer-events-none opacity-0 group-focus-within/surface:pointer-events-auto group-focus-within/surface:opacity-100 group-hover/surface:pointer-events-auto group-hover/surface:opacity-100'
-          }`}
-        >
-          <button
-            type="button"
-            data-no-drag
-            data-surface-delete
-            aria-label={surfaceActionsCopy.menu.delete}
-            title={surfaceActionsCopy.menu.delete}
-            disabled={deleting}
-            onClick={() =>
-              runDelete({
-                key: surfaceKey,
-                origin: 'row',
-                commandId: 'delete-active-surface',
-                values: surfaceValues,
-              })
-            }
-            className={`grid size-5 place-items-center rounded-md border border-transparent transition duration-micro ease-expo focus-visible:border-error/40 focus-visible:bg-error/12 focus-visible:text-error focus-visible:outline-none disabled:cursor-default enabled:hover:border-error/30 enabled:hover:bg-error/12 enabled:hover:text-error ${
+        {touch ? null : (
+          <span
+            className={`absolute inset-y-0 right-1.5 z-20 flex items-center transition-opacity duration-micro ease-expo ${
               rowDeletePending
-                ? 'bg-error/10 text-error'
-                : deleting
-                  ? 'text-fg-subtle/80 disabled:opacity-40'
-                  : 'text-fg-subtle/80'
+                ? 'pointer-events-auto opacity-100'
+                : rail.dragging
+                  ? 'pointer-events-none opacity-0'
+                  : 'pointer-events-none opacity-0 group-focus-within/surface:pointer-events-auto group-focus-within/surface:opacity-100 group-hover/surface:pointer-events-auto group-hover/surface:opacity-100'
             }`}
           >
-            <Trash2 size={12} />
-          </button>
-        </span>
+            <button
+              type="button"
+              data-no-drag
+              data-surface-delete
+              aria-label={surfaceActionsCopy.menu.delete}
+              title={surfaceActionsCopy.menu.delete}
+              disabled={deleting}
+              onClick={() =>
+                runDelete({
+                  key: surfaceKey,
+                  origin: 'row',
+                  commandId: 'delete-active-surface',
+                  values: surfaceValues,
+                })
+              }
+              className={`grid size-5 place-items-center rounded-md border border-transparent transition duration-micro ease-expo focus-visible:border-error/40 focus-visible:bg-error/12 focus-visible:text-error focus-visible:outline-none disabled:cursor-default enabled:hover:border-error/30 enabled:hover:bg-error/12 enabled:hover:text-error ${
+                rowDeletePending
+                  ? 'bg-error/10 text-error'
+                  : deleting
+                    ? 'text-fg-subtle/80 disabled:opacity-40'
+                    : 'text-fg-subtle/80'
+              }`}
+            >
+              <Trash2 size={12} />
+            </button>
+          </span>
+        )}
 
         {rowDeletePending && (
           <span aria-hidden className="command-sweep command-sweep-danger command-sweep-pinned" />
         )}
       </div>
-    </ContextMenu>
+    </RailRowMenu>
   );
 }
 
@@ -507,7 +514,7 @@ export function WorktreeRowBody({
   const badged = worktree.attention !== 'idle';
 
   return (
-    <div className="flex w-full items-center gap-2.5 px-2.5 py-2">
+    <div className="flex w-full items-center gap-2.5 px-2.5 py-2 in-data-rail-touch:min-h-11">
       <span className="relative -my-1 grid h-6 w-6.5 flex-none place-items-center">
         <span
           data-worktree-icon={projectKind === 'folder' ? 'folder' : 'git'}
@@ -526,7 +533,7 @@ export function WorktreeRowBody({
         </span>
       </span>
       <span
-        className={`min-w-0 flex-1 truncate text-[13px] ${active ? 'font-semibold text-fg' : 'font-medium text-fg-muted'}`}
+        className={`min-w-0 flex-1 truncate text-[13px] in-data-rail-touch:text-[14px] ${active ? 'font-semibold text-fg' : 'font-medium text-fg-muted'}`}
       >
         {worktree.title}
       </span>

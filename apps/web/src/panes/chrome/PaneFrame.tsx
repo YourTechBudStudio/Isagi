@@ -3,13 +3,15 @@ import type { ReactNode, Ref } from 'react';
 import { IconStack } from '../../components/IconStack.js';
 import type { ToolIconId } from '../../lib/workspace/surface-presentation.js';
 import type { AttentionState } from '../../lib/workspace/types.js';
+import { usePaneFraming } from './pane-framing.js';
 import type { WithPaneMenu } from './usePaneMenu.js';
 
 /**
  * The chrome every PTY-style pane shares, whatever its body holds: the section root and its focus
  * border, the header (tool tile with its corner attention badge, title, optional non-routine status
  * label, and the docked action cluster) inside the pane menu, and an optional notice bar. One
- * implementation, so a terminal pane, Chat UI pane, and Fluidcast pane cannot drift.
+ * implementation, so a terminal pane, Chat UI pane, and Fluidcast pane cannot drift. A bare pane
+ * keeps the root and the notice and drops the rest (see `pane-framing`).
  */
 export function PaneFrame({
   sectionRef,
@@ -54,6 +56,7 @@ export function PaneFrame({
   readonly rootData?: Readonly<Record<`data-${string}`, string>>;
   readonly children: ReactNode;
 }) {
+  const bare = usePaneFraming() === 'bare';
   return (
     <section
       ref={sectionRef}
@@ -63,28 +66,34 @@ export function PaneFrame({
       // Promoting a pane that is being deleted would retarget Cmd+W and the
       // active-pane commands at it. The pane body keeps its own focus either way.
       onPointerDown={locked ? undefined : onFocus}
-      className={`@container group relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 backdrop-blur-sm transition-colors duration-ui ease-expo ${
-        errored ? 'border-error/35' : focused ? 'border-blue/40' : 'border-line/20'
+      className={`@container group relative flex min-w-0 flex-1 flex-col overflow-hidden bg-elevated/50 transition-colors duration-ui ease-expo ${
+        bare ? 'outline-none' : 'rounded-md border backdrop-blur-sm'
+      } ${
+        bare ? '' : errored ? 'border-error/35' : focused ? 'border-blue/40' : 'border-line/20'
       } ${dimmed ? 'bg-elevated/38' : ''} ${rootClassName}`}
     >
-      {withPaneMenu(
-        <div className="flex min-h-9 items-center gap-1 border-b border-line/15 px-1.5 py-1 @[220px]:gap-2 @[220px]:pr-2 @[220px]:pl-3">
-          <IconStack
-            size="tile"
-            items={tool ? [{ id: 0, tool }] : []}
-            attention={attention}
-            showAttentionBadge
-            animated={false}
-          />
-          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-muted">
-            {title}
-          </span>
-          {statusLabel ? (
-            <span className="truncate font-mono text-[10.5px] text-fg-subtle">{statusLabel}</span>
-          ) : null}
-          {cluster}
-        </div>,
-      )}
+      {bare
+        ? null
+        : withPaneMenu(
+            <div className="flex min-h-9 items-center gap-1 border-b border-line/15 px-1.5 py-1 @[220px]:gap-2 @[220px]:pr-2 @[220px]:pl-3">
+              <IconStack
+                size="tile"
+                items={tool ? [{ id: 0, tool }] : []}
+                attention={attention}
+                showAttentionBadge
+                animated={false}
+              />
+              <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-muted">
+                {title}
+              </span>
+              {statusLabel ? (
+                <span className="truncate font-mono text-[10.5px] text-fg-subtle">
+                  {statusLabel}
+                </span>
+              ) : null}
+              {cluster}
+            </div>,
+          )}
       {notice ? (
         <div className="border-b border-line/12 px-3 py-1.5 font-mono text-[10.5px] text-fg-subtle">
           {notice}

@@ -27,7 +27,7 @@ export function ToolButton({
         aria-pressed={pressed}
         disabled={disabled}
         onClick={onClick}
-        className="grid size-6 flex-none place-items-center rounded-sm text-fg-muted transition duration-micro ease-expo enabled:hover:bg-tint/8 enabled:hover:text-fg disabled:opacity-35 aria-pressed:bg-blue/10 aria-pressed:text-blue"
+        className="grid size-6 phone:size-11 flex-none place-items-center rounded-sm text-fg-muted transition duration-micro ease-expo enabled:hover:bg-tint/8 enabled:hover:text-fg disabled:opacity-35 aria-pressed:bg-blue/10 aria-pressed:text-blue"
       >
         {children}
       </button>

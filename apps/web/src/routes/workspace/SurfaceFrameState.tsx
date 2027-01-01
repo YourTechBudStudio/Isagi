@@ -20,7 +20,7 @@ export function SurfaceFrameState({
   const stack = surfaceStack(surface, useStackRecency());
   return (
     <div
-      className={`grid h-full place-items-center rounded-md border bg-elevated/50 backdrop-blur-sm ${
+      className={`grid h-full place-items-center rounded-md border bg-elevated/50 phone:rounded-none phone:border-0 backdrop-blur-sm ${
         tone === 'error' ? 'border-error/30' : 'border-line/20'
       }`}
     >

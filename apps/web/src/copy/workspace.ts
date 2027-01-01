@@ -4,7 +4,15 @@ import type {
   TerminalSessionStatusReason,
 } from '@isagi/shared/contracts';
 
-import type { MissingProject, Worktree } from '../lib/workspace/types.js';
+import type { AttentionState, MissingProject, Worktree } from '../lib/workspace/types.js';
+
+/** What each attention state is called, wherever one is spelled out. */
+export const attentionCopy: Record<AttentionState, string> = {
+  working: 'Working',
+  waiting: 'Waiting on you',
+  idle: 'Idle',
+  error: 'Error',
+};
 
 export const workspaceBootCopy = {
   restoring: {

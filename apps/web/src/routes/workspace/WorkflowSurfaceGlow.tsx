@@ -22,14 +22,14 @@ export function WorkflowSurfaceGlow({ tone }: { readonly tone: WorkflowTone | nu
   return (
     <motion.div
       aria-hidden
-      className="pointer-events-none absolute inset-0 z-20 rounded-md p-1"
+      className="pointer-events-none absolute inset-0 z-20 rounded-md p-1 phone:rounded-none phone:p-0"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.42, ease: EASE_EXPO }}
     >
       <div
-        className={`h-full rounded-md border transition-[border-color,box-shadow,opacity] duration-surface ease-expo motion-reduce:animate-none ${glowClassByTone[tone]}`}
+        className={`h-full rounded-md border phone:rounded-none phone:border-0 transition-[border-color,box-shadow,opacity] duration-surface ease-expo motion-reduce:animate-none ${glowClassByTone[tone]}`}
       />
     </motion.div>
   );

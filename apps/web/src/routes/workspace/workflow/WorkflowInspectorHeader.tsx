@@ -68,9 +68,9 @@ export function WorkflowInspectorHeader({
         type="button"
         onClick={onClose}
         aria-label={inspectorCopy.closeLabel}
-        className="ml-auto flex flex-none items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition duration-micro ease-expo hover:bg-elevated/70 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue"
+        className="ml-auto flex flex-none items-center gap-1.5 phone:min-h-11 phone:min-w-11 phone:justify-center rounded-lg border border-transparent px-2.5 py-1.5 text-[12.5px] text-fg-subtle transition duration-micro ease-expo hover:bg-elevated/70 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue"
       >
-        <span className="font-mono text-[11px]">Esc</span>
+        <span className="font-mono text-[11px] phone:hidden">Esc</span>
         <X size={14} aria-hidden />
       </button>
     </header>

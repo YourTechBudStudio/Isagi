@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router';
 import { App } from '../../../../src/App.js';
 import { ensureDocumentTheme } from '../../../../src/lib/appearance/theme.js';
 import { connectAuthSignal } from '../../../../src/lib/auth/state.js';
+import { applyDocumentShell, shellKindAtom } from '../../../../src/lib/shell/index.js';
 import { AppStateProvider } from '../../../../src/lib/state/AppStateProvider.js';
 import { ToastProvider } from '../../../../src/lib/toast/index.js';
 import { createFixtureRegistry } from '../registry.js';
@@ -21,6 +22,7 @@ import '../../fixture.css';
  */
 ensureDocumentTheme();
 const registry = createFixtureRegistry();
+applyDocumentShell(registry.get(shellKindAtom));
 connectAuthSignal(registry);
 
 createRoot(document.getElementById('root')!).render(

@@ -35,6 +35,8 @@ import { inspectorCopy } from './workflow/copy.js';
 import { WorkflowInputFlow, type WorkflowInputAnswers } from './WorkflowInputFlow.js';
 
 export interface WorkflowBarProps {
+  /** Thumb-sized controls on their own row, and questions that wait to be tapped before typing. */
+  readonly touch?: boolean | undefined;
   readonly summary: WorkflowRunSummary;
   readonly log: WorkflowLogView;
   readonly connection: RuntimeConnectionPhase;
@@ -88,6 +90,7 @@ const toneClasses: Record<WorkflowTone, { readonly text: string; readonly signal
 };
 
 export function WorkflowBar({
+  touch = false,
   summary,
   log,
   connection,
@@ -144,11 +147,15 @@ export function WorkflowBar({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 10 }}
       transition={surfaceTransition}
-      className="relative z-10 flex flex-none flex-col overflow-hidden border-t border-line/15 bg-elevated/65 backdrop-blur-md"
+      data-touch={touch ? '' : undefined}
+      className="group/bar relative z-10 flex flex-none flex-col overflow-hidden border-t border-line/15 bg-elevated/65 backdrop-blur-md"
       aria-label="Workflow"
     >
       <span aria-hidden className={`absolute inset-x-0 top-0 h-px ${tone.signal}`} />
-      <div className="flex min-h-16 flex-none items-center gap-2.5 px-3.5 py-2">
+      <div
+        className="flex min-h-16 flex-none items-center gap-2.5 px-3.5 py-2 group-data-touch/bar:min-h-13 group-data-touch/bar:py-1 max-sm:group-data-touch/bar:not-data-brief:flex-wrap"
+        data-brief={body || reason || presentation.failure ? undefined : ''}
+      >
         <StatusIcon size={13} className={tone.text} aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
@@ -161,7 +168,7 @@ export function WorkflowBar({
           {reason && <p className="mt-0.5 text-[12.5px] leading-snug text-fg-muted">{reason}</p>}
           <WorkflowFailureLine failure={presentation.failure} />
         </div>
-        <div className="ml-3 flex flex-none items-center gap-0.5">
+        <div className="ml-3 flex flex-none items-center gap-0.5 group-data-touch/bar:ml-auto">
           <WorkflowBarControls
             controls={presentation.controls}
             actionsLocked={actionsLocked}
@@ -219,6 +226,7 @@ export function WorkflowBar({
             executionId={prompt.executionId}
             paused={presentationStatus === 'paused'}
             busy={actionsLocked}
+            touch={touch}
             onAdvance={onAdvance}
           />
         )}
@@ -361,7 +369,7 @@ function WorkflowBarControl({
         disabled={busy}
         aria-expanded={ariaExpanded}
         aria-pressed={active || undefined}
-        className={`grid size-7 place-items-center rounded-md transition duration-micro ease-expo disabled:cursor-not-allowed disabled:opacity-55 ${
+        className={`grid size-7 place-items-center rounded-md group-data-touch/bar:size-11 transition duration-micro ease-expo disabled:cursor-not-allowed disabled:opacity-55 ${
           accent
             ? 'text-blue hover:bg-blue/12'
             : active
@@ -405,7 +413,7 @@ function CancelConfirm({
           type="button"
           onClick={onBack}
           disabled={busy}
-          className="rounded-md bg-tint/6 px-3 py-1.5 font-mono text-[11.5px] text-fg-muted transition duration-micro ease-expo hover:bg-tint/10 disabled:cursor-not-allowed disabled:opacity-55"
+          className="rounded-md bg-tint/6 px-3 py-1.5 font-mono text-[11.5px] text-fg-muted group-data-touch/bar:min-h-11 transition duration-micro ease-expo hover:bg-tint/10 disabled:cursor-not-allowed disabled:opacity-55"
         >
           {workflowCopy.cancelConfirmBack}
         </button>
@@ -413,7 +421,7 @@ function CancelConfirm({
           type="button"
           onClick={onCancel}
           disabled={busy}
-          className="rounded-md bg-error/14 px-3 py-1.5 font-mono text-[11.5px] text-error transition duration-micro ease-expo hover:bg-error/20 disabled:cursor-not-allowed disabled:opacity-55"
+          className="rounded-md bg-error/14 px-3 py-1.5 font-mono text-[11.5px] text-error group-data-touch/bar:min-h-11 transition duration-micro ease-expo hover:bg-error/20 disabled:cursor-not-allowed disabled:opacity-55"
         >
           {workflowCopy.cancelConfirmAction}
         </button>
@@ -442,12 +450,14 @@ function WorkflowPrompt({
   executionId,
   paused,
   busy,
+  touch,
   onAdvance,
 }: {
   readonly wait: Extract<WorkflowWaitDto, { readonly kind: 'user_continue' | 'user_input' }>;
   readonly executionId: number;
   readonly paused: boolean;
   readonly busy: boolean;
+  readonly touch: boolean;
   readonly onAdvance: (executionId: number, answers?: WorkflowInputAnswers) => void;
 }) {
   return (
@@ -458,7 +468,13 @@ function WorkflowPrompt({
       transition={surfaceTransition}
       className="overflow-hidden border-t border-line/12"
     >
-      <div className="px-3.5 py-3">
+      <div
+        className={`px-3.5 py-3 ${
+          touch
+            ? 'max-h-[calc(var(--visible-height)*0.45)] landscape:max-h-[min(15rem,calc(var(--visible-height)-7rem))] overflow-y-auto overscroll-contain [&_button]:min-h-11'
+            : ''
+        }`}
+      >
         {wait.kind === 'user_continue' && wait.label && (
           <p className="mb-2 text-[13px] leading-snug text-fg">{wait.label}</p>
         )}
@@ -487,7 +503,9 @@ function WorkflowPrompt({
             // question.
             draftKey={executionId}
             disabled={busy}
-            autoFocus
+            // A question arriving must not raise the phone's keyboard over what the user is reading.
+            autoFocus={!touch}
+            touch={touch}
             onSubmit={(answers) => onAdvance(executionId, answers)}
           />
         )}

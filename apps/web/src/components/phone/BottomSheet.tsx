@@ -34,6 +34,8 @@ export interface BottomSheetProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly title?: string | undefined;
+  /** Quiet context at the end of the title row. */
+  readonly aside?: ReactNode;
   readonly ariaLabel?: string | undefined;
   /** When false, scrim tap, drag-to-close, Escape, and CloseWatcher are held back. */
   readonly dismissible?: boolean | undefined;
@@ -51,6 +53,7 @@ export function BottomSheet({
   open,
   onClose,
   title,
+  aside,
   ariaLabel,
   dismissible = true,
   className = '',
@@ -199,6 +202,8 @@ export function BottomSheet({
   }, [open]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // React bubbles through portals: a press in a sheet opened from here is not a press on this.
+    if (!event.currentTarget.contains(event.target as Node)) return;
     if (!dismissible || (event.pointerType === 'mouse' && event.button !== 0)) return;
     const sheet = sheetRef.current;
     if (!sheet) return;
@@ -312,7 +317,7 @@ export function BottomSheet({
                     ? 'none'
                     : `transform ${DURATION.ui}s cubic-bezier(${EASE_EXPO.join(',')})`,
               }}
-              className={`flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-lg border-t border-line/28 bg-elevated/95 shadow-lift outline-none backdrop-blur-xl pb-safe ${className}`}
+              className={`flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-lg border-t border-line/28 bg-elevated/95 shadow-lift outline-none backdrop-blur-xl px-safe pb-safe ${className}`}
             >
               <div
                 data-sheet-handle
@@ -324,9 +329,16 @@ export function BottomSheet({
               {title ? (
                 <div
                   data-sheet-handle
-                  className="flex flex-none touch-none items-center border-b border-line/14 px-4 pb-2.5"
+                  className="flex flex-none touch-none items-baseline gap-3 border-b border-line/14 px-4 pb-2.5"
                 >
-                  <h2 className="font-display text-[13px] font-semibold text-fg">{title}</h2>
+                  <h2 className="font-display text-[16px] font-semibold text-fg min-w-0 truncate">
+                    {title}
+                  </h2>
+                  {aside ? (
+                    <span className="ml-auto min-w-0 truncate font-mono text-[10.5px] text-fg-subtle">
+                      {aside}
+                    </span>
+                  ) : null}
                 </div>
               ) : null}
 

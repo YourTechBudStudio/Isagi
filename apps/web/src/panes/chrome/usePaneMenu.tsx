@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import { useCallback, useMemo } from 'react';
 
 import { ContextMenu, type ContextMenuItem } from '../../components/ContextMenu.js';
+import { usePaneFraming } from './pane-framing.js';
 import type { PaneChromeActions } from './usePaneChromeActions.js';
 
 /**
@@ -19,6 +20,18 @@ export interface PaneActionGroups {
   /** Combined list without duplicates for touch action sheets. */
   readonly all: readonly ContextMenuItem[];
 }
+
+/** What the pane menu needs of a pane's chrome. */
+export type PaneMenuChrome = Pick<
+  PaneChromeActions,
+  | 'locked'
+  | 'onSplitRight'
+  | 'onSplitDown'
+  | 'onDelete'
+  | 'menuDeletePending'
+  | 'deleteError'
+  | 'onDeleteResultDismissed'
+>;
 
 /** Shared pane menu items (split right, split down, delete pane). */
 export function paneMenuItems(
@@ -69,7 +82,9 @@ export function paneActionGroups(input: {
   };
 }
 
-export function usePaneMenu(chrome: PaneChromeActions, enabled: boolean): WithPaneMenu {
+export function usePaneMenu(chrome: PaneMenuChrome, offered: boolean): WithPaneMenu {
+  const framed = usePaneFraming() === 'framed';
+  const enabled = offered && framed;
   const { locked, onSplitRight, onSplitDown, onDelete, menuDeletePending } = chrome;
   const items = useMemo(
     () => paneMenuItems({ locked, onSplitRight, onSplitDown, onDelete, menuDeletePending }),

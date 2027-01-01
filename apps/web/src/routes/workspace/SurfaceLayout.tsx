@@ -1,6 +1,6 @@
 import { useAtomValue } from '@effect/atom-react';
 import type { CSSProperties, PointerEvent, ReactNode, RefObject } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { SurfaceDetail, SurfaceLayoutNode, SurfacePane } from '@isagi/shared/contracts';
 
@@ -18,37 +18,30 @@ import {
   resolvePaneFocusAfterDetailChange,
 } from '../../lib/workspace/model.js';
 import { activePaneBySurfaceAtom } from '../../lib/workspace/store.js';
+import {
+  computeLayoutGeometry,
+  PANE_SWIPE_OFFSET_VAR,
+  paneReadingOrder,
+  visitLayoutLeaves,
+  type DividerGeom,
+  type Rect,
+} from '../../lib/workspace/surface-geometry.js';
+import { PaneFramingContext } from '../../panes/chrome/pane-framing.js';
 import { EmptySurface } from './EmptySurface.js';
 
 const MIN_PANE_SIZE_PX = 160;
 
+/** `split` lays panes out as the desktop split; `single` shows only the active one, full size. */
+export type SurfaceLayoutMode = 'split' | 'single';
+
 interface SurfaceLayoutProps {
+  readonly mode?: SurfaceLayoutMode;
   readonly detail: SurfaceDetail;
   readonly renderPane: (input: {
     readonly pane: SurfacePane;
     readonly focused: boolean;
     readonly onFocus: () => void;
   }) => ReactNode;
-}
-
-/** A node's rectangle as fractions (0..1) of the surface container. */
-interface Rect {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
-}
-
-interface DividerGeom {
-  readonly key: string;
-  readonly nodeId: string;
-  readonly axis: 'row' | 'column';
-  readonly dividerIndex: number;
-  readonly weights: readonly number[];
-  /** The owning split's rect — its axis pixel span drives drag math. */
-  readonly rect: Rect;
-  /** Boundary position along the split axis, as a container fraction (0..1). */
-  readonly position: number;
 }
 
 /**
@@ -58,8 +51,12 @@ interface DividerGeom {
  * made a pane remount whenever a split wrapped it (its key changed), tearing down and
  * reclaiming its PTY attachment. A flat keyed list keeps each pane mounted across
  * restructures. Dividers are an absolutely-positioned overlay over the inter-pane gutters.
+ *
+ * In `single` mode the same list gives every pane the whole area and slides the active one into
+ * view; the rest wait to the side, mounted, full size and inert, so switching never remounts a pane
+ * or refits a terminal.
  */
-export function SurfaceLayout({ detail, renderPane }: SurfaceLayoutProps) {
+export function SurfaceLayout({ mode = 'split', detail, renderPane }: SurfaceLayoutProps) {
   const registry = useRegistry();
   const selectStoredPaneId = useCallback(
     (activePaneBySurfaceId: Readonly<Record<number, number>>) => activePaneBySurfaceId[detail.id],
@@ -73,6 +70,7 @@ export function SurfaceLayout({ detail, renderPane }: SurfaceLayoutProps) {
   const [localLayout, setLocalLayout] = useState<SurfaceLayoutNode | null>(null);
   const visibleLayout = localLayout ?? detail.layout;
   const geometry = useMemo(() => computeLayoutGeometry(visibleLayout), [visibleLayout]);
+  const paneOrder = useMemo(() => paneReadingOrder(detail.layout), [detail.layout]);
   const layoutDiagnostics = useMemo(
     () => collectLayoutDiagnostics(detail.layout, detail.panes),
     [detail.layout, detail.panes],
@@ -115,10 +113,27 @@ export function SurfaceLayout({ detail, renderPane }: SurfaceLayoutProps) {
     }
   }, [detail.id, layoutDiagnostics]);
 
+  // `inert` leaves focus where it was until the browser next renders. Letting go at once closes the
+  // phone's keyboard with the pane that owned it; the arriving pane is not handed that focus.
+  useLayoutEffect(() => {
+    if (mode !== 'single') return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      containerRef.current?.contains(active) &&
+      active.closest('[data-pane-slot="waiting"]') !== null
+    ) {
+      active.blur();
+    }
+  }, [mode, focusedPaneId]);
+
   const layout = detail.layout;
   if (layout === null || detail.panes.length === 0) {
     return <EmptySurface worktreeId={detail.worktreeId} surfaceId={detail.id} />;
   }
+
+  const single = mode === 'single';
+  const activeIndex = focusedPaneId === null ? 0 : paneOrder.indexOf(focusedPaneId);
 
   const startDrag = (input: DragState) => {
     dragState.current = input;
@@ -167,44 +182,67 @@ export function SurfaceLayout({ detail, renderPane }: SurfaceLayoutProps) {
   };
 
   return (
-    <div ref={containerRef} className="relative h-full min-h-0 min-w-0">
-      {detail.panes.map((pane) => {
-        const rect = geometry.paneRects.get(pane.id);
-        if (!rect) {
-          return null;
-        }
-        return (
-          <div
-            key={pane.id}
-            data-pane-focus-key={paneFocusKey(detail.id, pane.id)}
-            className="absolute flex min-h-0 min-w-0 p-1"
-            style={rectStyle(rect)}
-          >
-            {renderPane({
-              pane,
-              focused: pane.id === focusedPaneId,
-              onFocus: () =>
-                activatePane(registry, {
-                  worktreeId: detail.worktreeId,
-                  surfaceId: detail.id,
-                  paneId: pane.id,
-                }),
-            })}
-          </div>
-        );
-      })}
-      {geometry.dividers.map((divider) => (
-        <SplitDivider
-          key={divider.key}
-          divider={divider}
-          containerRef={containerRef}
-          onDragStart={startDrag}
-          onDragMove={moveDrag}
-          onDragEnd={endDrag}
-        />
-      ))}
-    </div>
+    <PaneFramingContext.Provider value={single ? 'bare' : 'framed'}>
+      <div
+        ref={containerRef}
+        className={`relative h-full min-h-0 min-w-0 ${single ? 'overflow-hidden' : ''}`}
+      >
+        {detail.panes.map((pane) => {
+          const rect = geometry.paneRects.get(pane.id);
+          if (!rect) {
+            return null;
+          }
+          return (
+            <div
+              key={pane.id}
+              data-pane-focus-key={paneFocusKey(detail.id, pane.id)}
+              {...(single
+                ? {
+                    'data-pane-slot': pane.id === focusedPaneId ? 'active' : 'waiting',
+                    'data-pane-id': pane.id,
+                    inert: pane.id !== focusedPaneId,
+                    className:
+                      'absolute inset-0 flex min-h-0 min-w-0 transition-transform duration-surface ease-expo in-data-pane-swiping:transition-none motion-reduce:transition-none',
+                    style: singlePaneStyle(paneOrder.indexOf(pane.id) - activeIndex),
+                  }
+                : {
+                    className: 'absolute flex min-h-0 min-w-0 p-1',
+                    style: rectStyle(rect),
+                  })}
+            >
+              {renderPane({
+                pane,
+                focused: pane.id === focusedPaneId,
+                onFocus: () =>
+                  activatePane(registry, {
+                    worktreeId: detail.worktreeId,
+                    surfaceId: detail.id,
+                    paneId: pane.id,
+                  }),
+              })}
+            </div>
+          );
+        })}
+        {(single ? [] : geometry.dividers).map((divider) => (
+          <SplitDivider
+            key={divider.key}
+            divider={divider}
+            containerRef={containerRef}
+            onDragStart={startDrag}
+            onDragMove={moveDrag}
+            onDragEnd={endDrag}
+          />
+        ))}
+      </div>
+    </PaneFramingContext.Provider>
   );
+}
+
+/** One pane's place in the row, in whole panes from the active one, with a sliver between them. */
+function singlePaneStyle(distance: number): CSSProperties {
+  return {
+    transform: `translate3d(calc(${distance} * (100% + 12px) + var(${PANE_SWIPE_OFFSET_VAR}, 0px)), 0, 0)`,
+  };
 }
 
 function rectStyle(rect: Rect): CSSProperties {
@@ -316,52 +354,6 @@ interface DragState {
   readonly latestWeights?: readonly number[] | undefined;
 }
 
-/**
- * Walks the layout tree once, producing each pane's rectangle and each split's
- * divider geometry as container fractions. Weights are treated as proportions of
- * their split; a degenerate (all-zero) split falls back to equal shares.
- */
-function computeLayoutGeometry(layout: SurfaceLayoutNode | null): {
-  readonly paneRects: ReadonlyMap<number, Rect>;
-  readonly dividers: readonly DividerGeom[];
-} {
-  const paneRects = new Map<number, Rect>();
-  const dividers: DividerGeom[] = [];
-
-  const walk = (node: SurfaceLayoutNode, rect: Rect) => {
-    if (node.kind === 'leaf') {
-      paneRects.set(node.paneId, rect);
-      return;
-    }
-    const sum = node.weights.reduce((acc, weight) => acc + Math.max(0, weight), 0);
-    let cursor = node.axis === 'row' ? rect.x : rect.y;
-    node.children.forEach((child, index) => {
-      const fraction =
-        sum > 0 ? Math.max(0, node.weights[index] ?? 0) / sum : 1 / node.children.length;
-      const childRect: Rect =
-        node.axis === 'row'
-          ? { x: cursor, y: rect.y, w: rect.w * fraction, h: rect.h }
-          : { x: rect.x, y: cursor, w: rect.w, h: rect.h * fraction };
-      walk(child, childRect);
-      cursor += node.axis === 'row' ? rect.w * fraction : rect.h * fraction;
-      if (index < node.children.length - 1) {
-        dividers.push({
-          key: `${node.nodeId}:${index}`,
-          nodeId: node.nodeId,
-          axis: node.axis,
-          dividerIndex: index,
-          weights: node.weights,
-          rect,
-          position: cursor,
-        });
-      }
-    });
-  };
-
-  if (layout) walk(layout, { x: 0, y: 0, w: 1, h: 1 });
-  return { paneRects, dividers };
-}
-
 function resizeAdjacentWeights({
   weights,
   dividerIndex,
@@ -433,12 +425,4 @@ function collectLayoutDiagnostics(
     missingPaneIds,
     unplacedPaneIds: panes.map((pane) => pane.id).filter((paneId) => !placedPaneIds.has(paneId)),
   };
-}
-
-function visitLayoutLeaves(layout: SurfaceLayoutNode, visit: (paneId: number) => void) {
-  if (layout.kind === 'leaf') {
-    visit(layout.paneId);
-    return;
-  }
-  layout.children.forEach((child) => visitLayoutLeaves(child, visit));
 }

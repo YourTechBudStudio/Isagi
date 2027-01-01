@@ -34,6 +34,7 @@ export function usePhoneModalLayer(input: {
   useEffect(() => {
     if (!input.open) return;
 
+    const container = input.containerRef.current;
     const releaseOverlay = enterPhoneOverlay(registry);
     openLayerStack.push(layerId);
 
@@ -43,7 +44,6 @@ export function usePhoneModalLayer(input: {
     // Focus the container itself (non-text landmark) so keyboard/screen-reader
     // focus enters the sheet without ever opening the software keyboard.
     const focusFrame = requestAnimationFrame(() => {
-      const container = input.containerRef.current;
       if (container && !container.contains(document.activeElement)) {
         container.focus({ preventScroll: true });
       }
@@ -65,7 +65,6 @@ export function usePhoneModalLayer(input: {
       }
 
       if (event.key === 'Tab') {
-        const container = input.containerRef.current;
         if (!container) return;
         const focusables = Array.from(
           container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
@@ -99,9 +98,15 @@ export function usePhoneModalLayer(input: {
       if (index >= 0) openLayerStack.splice(index, 1);
       releaseOverlay();
 
-      // Restore focus only to a non-text element that is still mounted so
-      // closing a sheet on a phone never pops the software keyboard.
+      // Whatever this layer opened on its way out (the palette's search box) has already taken
+      // focus, and that is newer intent: restore only while focus is still in this layer or
+      // nowhere. The target must be mounted and not a text field, so closing never pops the
+      // software keyboard.
+      const active = document.activeElement;
+      const focusIsOurs =
+        active === null || active === document.body || (container?.contains(active) ?? false);
       if (
+        focusIsOurs &&
         previouslyFocused &&
         previouslyFocused.isConnected &&
         !isTextEntryElement(previouslyFocused)

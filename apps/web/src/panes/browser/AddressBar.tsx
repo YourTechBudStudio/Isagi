@@ -120,7 +120,7 @@ export function AddressBar({
     // The pane's own menu stays off the address, which keeps the browser's (paste, spelling) where there is one.
     <div className="relative min-w-0 flex-1" onContextMenu={(event) => event.stopPropagation()}>
       <div
-        className={`flex h-6.5 items-center rounded-sm border pr-1 pl-2.5 transition-colors duration-micro ease-expo ${
+        className={`flex h-6.5 phone:h-9 items-center rounded-sm border pr-1 pl-2.5 transition-colors duration-micro ease-expo ${
           editing
             ? 'border-blue/40 bg-scrim/60'
             : readOnly

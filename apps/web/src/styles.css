@@ -4,6 +4,11 @@
 /* The startup stage and the onboarding steps; plain classes over the tokens below. */
 @import './routes/startup/onboarding.css';
 
+/* `phone:` styles a shared component for the phone shell. It reads the attribute on the document root, so it also
+   reaches menus and toasts rendered outside the shell. Presentation only: size, spacing, frames and hints. Anything
+   that changes behaviour or structure takes a prop. */
+@custom-variant phone (&:where(:root[data-shell='phone'] *));
+
 /* Self-hosted fonts (desktop app — no CDN dependency). */
 @import '@fontsource-variable/sora';
 @import '@fontsource-variable/source-sans-3';
@@ -320,6 +325,19 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  /* Toasts sit under the phone header, clear of the notch in either orientation. */
+  --toast-top: calc(var(--safe-top) + 3.5rem);
+  --toast-right: calc(var(--safe-right) + 0.75rem);
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* How far a swipe has carried the phone's panes. Not inherited, so following a finger restyles the
+   panes themselves and never the transcript or terminal inside them. */
+@property --pane-swipe-offset {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
 }
 
 /* Catppuccin Latte, mapped onto the same roles as the Macchiato tokens above. */
@@ -472,6 +490,11 @@ body::after {
 .isagi-xterm {
   font-family: var(--font-terminal);
   background: var(--color-terminal-surface);
+}
+
+/* No frame around a pane on the phone, so the text needs its own margin from the glass. */
+:root[data-shell='phone'] .isagi-xterm .xterm {
+  padding: 6px 10px;
 }
 
 .isagi-xterm-edge {
