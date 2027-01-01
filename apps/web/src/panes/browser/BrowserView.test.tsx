@@ -6,9 +6,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { BROWSER_STREAM_CLOSE_CODES } from '@isagi/shared/contracts';
 
 import { browserCopy, runtimeErrorCopy } from '../../copy/index.js';
-import { createBrowserStreamClient } from '../../lib/browser/stream-client.js';
+import {
+  createBrowserStreamClient,
+  type BrowserStreamAgentCursorMessage,
+} from '../../lib/browser/stream-client.js';
 import { AppStateProvider } from '../../lib/state/AppStateProvider.js';
 import { makeTestRegistry } from '../../lib/state/testing.js';
+import { AgentCursorOverlay } from './AgentCursorOverlay.js';
 import { BrowserView } from './BrowserView.js';
 import { classifyBrowserTextareaKey, resolveBrowserKeyDispatch } from './input-keys.js';
 
@@ -266,6 +270,42 @@ describe('resolveBrowserKeyDispatch (AltGr and macOS Option)', () => {
   });
 });
 
+describe('createBrowserStreamClient dispose', () => {
+  it('says it is leaving before it closes, and only when asked to', async () => {
+    for (const leave of [true, false]) {
+      const log: string[] = [];
+      const listeners = new Map<string, (event: unknown) => void>();
+      const socket = {
+        readyState: 1,
+        binaryType: 'arraybuffer',
+        send: (data: string) => log.push(data),
+        close: () => log.push('close'),
+        addEventListener: (type: string, listener: (event: unknown) => void) =>
+          listeners.set(type, listener),
+      };
+      const original = globalThis.WebSocket;
+      globalThis.WebSocket = { OPEN: 1, CLOSED: 3 } as unknown as typeof WebSocket;
+      try {
+        const client = createBrowserStreamClient({
+          resolveUrl: () => Promise.resolve('ws://fake'),
+          webSocketFactory: () => socket as unknown as WebSocket,
+          onFrame: () => {},
+          onState: () => {},
+          onClipboard: () => {},
+          onError: () => {},
+          onTargetGone: () => {},
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        listeners.get('open')?.({});
+        client.dispose({ leave });
+      } finally {
+        globalThis.WebSocket = original;
+      }
+      assert.deepEqual(log, leave ? ['{"type":"leave"}', 'close'] : ['close']);
+    }
+  });
+});
+
 describe('browser API error copy', () => {
   it('maps browser_rejected reasons to specific web-owned sentences', () => {
     for (const [reason, expectedSubstring] of [
@@ -379,5 +419,40 @@ describe('createBrowserStreamClient', () => {
     } finally {
       (globalThis as unknown as { WebSocket: unknown }).WebSocket = originalWs;
     }
+  });
+});
+
+describe('AgentCursorOverlay', () => {
+  const cursor = {
+    type: 'agentCursor',
+    visible: true,
+    x: 640,
+    y: 600,
+    action: 'move',
+    button: null,
+    clickSeq: 3,
+  } as const;
+  const viewport = { width: 1280, height: 2400 };
+  const box = { width: 128, height: 240 };
+  const render = (over: Partial<BrowserStreamAgentCursorMessage> | null) =>
+    renderToStaticMarkup(
+      <AgentCursorOverlay cursor={over && { ...cursor, ...over }} viewport={viewport} box={box} />,
+    );
+
+  it('maps the page’s coordinates onto the drawn box', () => {
+    assert.match(render({}), /translateX\(64px\) translateY\(60px\)/);
+  });
+
+  it('draws one ring for a left or middle press, two for a right one, none for an old press', () => {
+    const rings = (html: string) => html.match(/data-browser-agent-click/g)?.length ?? 0;
+    assert.equal(rings(render({ action: 'down', button: 'left' })), 1);
+    assert.equal(rings(render({ action: 'down', button: 'middle' })), 1);
+    assert.equal(rings(render({ action: 'down', button: 'right' })), 2);
+    assert.equal(rings(render({})), 0);
+  });
+
+  it('draws nothing while hidden or while no agent drives', () => {
+    assert.equal(render({ visible: false }), '');
+    assert.equal(render(null), '');
   });
 });

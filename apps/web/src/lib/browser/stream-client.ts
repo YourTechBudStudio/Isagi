@@ -86,7 +86,8 @@ export interface BrowserStreamClient {
   readonly setPaused: (paused: boolean) => void;
   readonly setFrameCap: (maxWidth: number, maxHeight: number) => void;
   readonly reconnect: () => void;
-  readonly dispose: () => void;
+  /** `leave` first tells the runtime this viewer moved on, which lets go of human control. */
+  readonly dispose: (options?: { readonly leave?: boolean }) => void;
 }
 
 const RECONNECT_DELAYS_MS = [250, 500, 1_000, 2_000] as const;
@@ -319,7 +320,8 @@ export function createBrowserStreamClient(
       setStatus('connecting');
       void connect();
     },
-    dispose: () => {
+    dispose: (disposeOptions) => {
+      if (disposeOptions?.leave) sendRaw({ type: 'leave' });
       disposed = true;
       terminalStop = true;
       clearReconnectTimer();

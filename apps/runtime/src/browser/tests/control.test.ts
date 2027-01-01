@@ -341,6 +341,26 @@ test('30m human idle timer expires via TestClock; raw mouse move and resize do n
         yield* Effect.yieldNow;
         assert.equal((yield* browsers.controlStateForSession(id)).mode, 'unclaimed');
 
+        // A modifier alone, or a key coming up that went down elsewhere, reaches the page but claims nothing.
+        const press = (action: 'down' | 'up', key: string, code: string) =>
+          att.handleInput({
+            type: 'key',
+            action,
+            key,
+            code,
+            windowsVirtualKeyCode: 0,
+            modifiers: 0,
+            autoRepeat: false,
+          });
+        const keysBefore = fake.targets[0]!.keyEvents.length;
+        yield* press('down', 'Meta', 'MetaLeft');
+        yield* press('up', 'Meta', 'MetaLeft');
+        yield* press('up', 'Enter', 'Enter');
+        assert.equal(fake.targets[0]!.keyEvents.length, keysBefore + 3);
+        assert.equal((yield* browsers.controlStateForSession(id)).mode, 'unclaimed');
+        yield* press('down', 'a', 'KeyA');
+        assert.equal((yield* browsers.controlStateForSession(id)).mode, 'human');
+
         yield* att.detach;
       }).pipe(
         Effect.provide(

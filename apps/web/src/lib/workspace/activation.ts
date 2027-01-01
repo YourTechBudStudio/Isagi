@@ -661,6 +661,30 @@ function resolvePaneIdFromDetail(detail: SurfaceDetail) {
   return resolveActivePaneId(detail.panes, null, detail.activePaneId);
 }
 
+/**
+ * The worktree's active surface: the one activated here, or the one the runtime remembers until something has been.
+ * `null` when it has none, `undefined` while the worktree is not known.
+ */
+function activeSurfaceIdOf(registry: Registry, worktreeId: number): number | null | undefined {
+  const activated = registry.get(activeSurfaceByWorktreeAtom)[worktreeId];
+  if (activated !== undefined) return activated;
+  return cachedWorkspaceData(registry)
+    ?.projects.filter((project) => project.status === 'present')
+    .flatMap((project) => project.worktrees)
+    .find((candidate) => candidate.id === worktreeId)?.activeSurfaceId;
+}
+
+/**
+ * Whether the workbench has moved on from this surface, rather than only redrawn it (zen mode remounts the canvas).
+ * A workspace that is not known yet is no evidence of leaving.
+ */
+export function hasLeftSurface(registry: Registry, input: ActivateSurfaceInput): boolean {
+  const selection = registry.get(selectionAtom);
+  if (selection.kind !== 'worktree' || selection.worktreeId !== input.worktreeId) return true;
+  const active = activeSurfaceIdOf(registry, input.worktreeId);
+  return active !== undefined && active !== input.surfaceId;
+}
+
 function resolveActivePaneTarget(registry: Registry): ActivatePaneInput | null {
   const selection = registry.get(selectionAtom);
   if (selection.kind !== 'worktree') {
@@ -675,8 +699,7 @@ function resolveActivePaneTarget(registry: Registry): ActivatePaneInput | null {
   if (!worktree) {
     return null;
   }
-  const surfaceId =
-    registry.get(activeSurfaceByWorktreeAtom)[worktreeId] ?? worktree.activeSurfaceId;
+  const surfaceId = activeSurfaceIdOf(registry, worktreeId);
   if (surfaceId === null || surfaceId === undefined) {
     return null;
   }

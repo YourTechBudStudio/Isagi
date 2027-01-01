@@ -35,10 +35,15 @@ import {
   type OpenBrowserInput,
   type OpenBrowserOutput,
   type PromoteBrowserInput,
+  type ReleaseBrowserControlInput,
+  type ReleaseBrowserControlOutput,
   type ReloadBrowserInput,
   type ReloadBrowserOutput,
+  type RespondBrowserControlRequestInput,
+  type RespondBrowserControlRequestOutput,
   type RestartBrowserOutput,
   type SetBrowserDevicePresetInput,
+  type TakeBrowserControlOutput,
   type CompactGuiSessionInput,
   type CompactGuiSessionOutput,
   type SetAgentSessionInteractionModeInput,
@@ -629,6 +634,27 @@ export interface RuntimeApiShape {
     BrowserViewportState,
     RuntimeCallError<typeof apiEndpoints.browser.setDevicePreset>
   >;
+  readonly takeBrowserControl: (
+    browserSessionId: number,
+  ) => Effect.Effect<
+    TakeBrowserControlOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.takeControl>
+  >;
+  readonly releaseBrowserControl: (
+    browserSessionId: number,
+    input: ReleaseBrowserControlInput,
+  ) => Effect.Effect<
+    ReleaseBrowserControlOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.releaseControl>
+  >;
+  readonly respondBrowserControlRequest: (
+    browserSessionId: number,
+    requestId: string,
+    input: RespondBrowserControlRequestInput,
+  ) => Effect.Effect<
+    RespondBrowserControlRequestOutput,
+    RuntimeCallError<typeof apiEndpoints.browser.respondControlRequest>
+  >;
   readonly uploadBrowserFiles: (
     targetId: BrowserTargetId,
     chooserId: string,
@@ -1030,6 +1056,12 @@ export function makeRuntimeApi(
     restartBrowserTarget: (targetId) => request(apiEndpoints.browser.restartTarget, { targetId }),
     setBrowserDevicePreset: (targetId, input) =>
       request(apiEndpoints.browser.setDevicePreset, { targetId }, input),
+    takeBrowserControl: (browserSessionId) =>
+      request(apiEndpoints.browser.takeControl, { browserSessionId }),
+    releaseBrowserControl: (browserSessionId, input) =>
+      request(apiEndpoints.browser.releaseControl, { browserSessionId }, input),
+    respondBrowserControlRequest: (browserSessionId, requestId, input) =>
+      request(apiEndpoints.browser.respondControlRequest, { browserSessionId, requestId }, input),
     uploadBrowserFiles: (targetId, chooserId, files) =>
       Effect.gen(function* () {
         const uploadUrl = yield* atRuntimeUrl((runtimeUrl) => {

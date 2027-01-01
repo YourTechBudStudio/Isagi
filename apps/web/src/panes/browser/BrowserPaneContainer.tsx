@@ -6,9 +6,12 @@ import {
   goBackBrowserTarget,
   goForwardBrowserTarget,
   navigateBrowserTarget,
+  releaseBrowserControl,
   reloadBrowserTarget,
+  respondBrowserControlRequest,
   restartBrowserTarget,
   setBrowserDevicePreset,
+  takeBrowserControl,
 } from '../../lib/browser/queries.js';
 import { useAppRun } from '../../lib/state/registry.js';
 import { commitLaunchSessionSuccess } from '../../lib/workspace/commits.js';
@@ -36,7 +39,7 @@ export function BrowserPaneContainer({
     surfaceId: surface.id,
     paneId: pane.id,
   });
-  const { targetId } = browserSession;
+  const { id: browserSessionId, targetId } = browserSession;
 
   const page = useMemo((): BrowserPageActions => {
     const run = async (request: Parameters<typeof runApp>[0]): Promise<boolean> => {
@@ -60,11 +63,15 @@ export function BrowserPaneContainer({
       setDevice: async (input) => {
         await run(setBrowserDevicePreset(targetId, input));
       },
+      takeControl: () => void run(takeBrowserControl(browserSessionId)),
+      releaseControl: () => void run(releaseBrowserControl(browserSessionId)),
+      respondControlRequest: (requestId, decision) =>
+        run(respondBrowserControlRequest(browserSessionId, requestId, { decision })),
       openPopup: (placement) => {
         void runApp(commitLaunchSessionSuccess(placement));
       },
     };
-  }, [runApp, surface.id, targetId]);
+  }, [runApp, surface.id, browserSessionId, targetId]);
 
   return (
     <BrowserPane

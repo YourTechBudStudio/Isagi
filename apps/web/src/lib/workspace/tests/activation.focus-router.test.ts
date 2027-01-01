@@ -8,6 +8,7 @@ import { openPalette } from '../../palette/store.js';
 import { makeTestRegistry } from '../../state/testing.js';
 import {
   activatePane,
+  hasLeftSurface,
   paneFocusAllowed,
   registerDrawerFocusTarget,
   registerPaneFocusTarget,
@@ -333,5 +334,31 @@ describe('per app session', () => {
 
     // The other session's drawer is open but registered nothing: it must not reach this one's.
     assert.deepEqual(calls, []);
+  });
+});
+
+describe('hasLeftSurface', () => {
+  const here = { worktreeId: WORKTREE_ID, surfaceId: SURFACE_ID };
+
+  it('counts the surface the runtime restored, before anything was activated here', () => {
+    cleanups.push(registry.mount(workspaceAtom));
+    selectWorktree(registry, 1, WORKTREE_ID);
+    assert.equal(hasLeftSurface(registry, here), false);
+    assert.equal(hasLeftSurface(registry, { ...here, surfaceId: 99 }), true);
+  });
+
+  it('follows the surface activated here, and the selected worktree', () => {
+    seedWorkspace();
+    setActiveSurface(registry, WORKTREE_ID, 99);
+    assert.equal(hasLeftSurface(registry, here), true);
+    setActiveSurface(registry, WORKTREE_ID, SURFACE_ID);
+    assert.equal(hasLeftSurface(registry, here), false);
+    selectWorktree(registry, 1, 11);
+    assert.equal(hasLeftSurface(registry, here), true);
+  });
+
+  it('takes a workspace it does not know for no evidence of leaving', () => {
+    selectWorktree(registry, 1, WORKTREE_ID);
+    assert.equal(hasLeftSurface(registry, here), false);
   });
 });

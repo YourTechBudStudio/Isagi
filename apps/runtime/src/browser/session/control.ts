@@ -2,7 +2,11 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { Clock, Deferred, Duration, Effect, Fiber, type Scope } from 'effect';
 
-import type { BrowserControlMode, BrowserControlState } from '@isagi/shared/contracts';
+import type {
+  BrowserControlMode,
+  BrowserControlState,
+  BrowserStreamClientMessage,
+} from '@isagi/shared/contracts';
 
 import {
   BrowserRejected,
@@ -14,6 +18,16 @@ export const HUMAN_IDLE_TIMEOUT_MS = 30 * 60 * 1_000;
 export const AGENT_LEASE_MS = 10 * 60 * 1_000;
 export const AGENT_DEPARTURE_WAIT_TIMEOUT_MS = 2_000;
 export const POPUP_ADOPTION_WAIT_TIMEOUT_MS = 5_000;
+
+const MODIFIER_KEYS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'Meta', 'Shift']);
+
+/**
+ * Whether a key says the user is using the page. A modifier alone usually starts one of Isagi's or the system's own
+ * shortcuts, and a key coming up may have gone down somewhere else, such as the palette's Enter.
+ */
+export const isDeliberateKey = (
+  message: Extract<BrowserStreamClientMessage, { type: 'key' }>,
+): boolean => message.action === 'down' && !MODIFIER_KEYS.has(message.key);
 
 export type BrowserControlRequestDomainError = BrowserDomainError | BrowserControlHeldByAgent;
 

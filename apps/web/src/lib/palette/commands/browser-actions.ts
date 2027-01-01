@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Copy,
   Globe,
+  Hand,
   Maximize,
   RotateCcwSquare,
   RotateCw,
@@ -68,7 +69,25 @@ function focusedPaneCommand(input: {
   };
 }
 
+/** While an agent holds the page, nothing here may change it. */
+const agentHolds = ({ control }: FocusedBrowserPane) =>
+  control === 'starting' || control === 'driving';
+
 export const focusedBrowserCommands: readonly PaletteCommand[] = [
+  focusedPaneCommand({
+    id: 'browser-take-control',
+    label: browserCopy.commands.takeControl,
+    icon: Hand,
+    available: (pane) => pane.control === 'driving',
+    run: (pane) => pane.commands.takeControl(),
+  }),
+  focusedPaneCommand({
+    id: 'browser-release-control',
+    label: browserCopy.commands.releaseControl,
+    icon: Hand,
+    available: (pane) => pane.control === 'human',
+    run: (pane) => pane.commands.releaseControl(),
+  }),
   focusedPaneCommand({
     id: 'browser-toggle-devtools',
     label: browserCopy.commands.toggleDevTools,
@@ -80,28 +99,28 @@ export const focusedBrowserCommands: readonly PaletteCommand[] = [
     id: 'browser-reload',
     label: browserCopy.commands.reload,
     icon: RotateCw,
-    available: (pane) => pane.hasPage,
+    available: (pane) => pane.hasPage && !agentHolds(pane),
     run: (pane) => pane.commands.reload(false),
   }),
   focusedPaneCommand({
     id: 'browser-hard-reload',
     label: browserCopy.commands.hardReload,
     icon: RotateCw,
-    available: (pane) => pane.hasPage,
+    available: (pane) => pane.hasPage && !agentHolds(pane),
     run: (pane) => pane.commands.reload(true),
   }),
   focusedPaneCommand({
     id: 'browser-back',
     label: browserCopy.commands.back,
     icon: ArrowLeft,
-    available: (pane) => pane.canGoBack,
+    available: (pane) => pane.canGoBack && !agentHolds(pane),
     run: (pane) => pane.commands.back(),
   }),
   focusedPaneCommand({
     id: 'browser-forward',
     label: browserCopy.commands.forward,
     icon: ArrowRight,
-    available: (pane) => pane.canGoForward,
+    available: (pane) => pane.canGoForward && !agentHolds(pane),
     run: (pane) => pane.commands.forward(),
   }),
   focusedPaneCommand({
@@ -122,14 +141,14 @@ export const focusedBrowserCommands: readonly PaletteCommand[] = [
     id: 'browser-rotate-viewport',
     label: browserCopy.commands.rotateViewport,
     icon: RotateCcwSquare,
-    available: (pane) => pane.isEmulated,
+    available: (pane) => pane.isEmulated && !agentHolds(pane),
     run: (pane) => pane.commands.rotateViewport(),
   }),
   focusedPaneCommand({
     id: 'browser-reset-viewport',
     label: browserCopy.commands.resetViewport,
     icon: Maximize,
-    available: (pane) => pane.isEmulated,
+    available: (pane) => pane.isEmulated && !agentHolds(pane),
     run: (pane) => pane.commands.resetViewport(),
   }),
 ];

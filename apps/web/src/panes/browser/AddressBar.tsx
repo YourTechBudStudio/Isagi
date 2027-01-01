@@ -23,6 +23,7 @@ export function AddressBar({
   inputRef,
   onSubmit,
   onLeave,
+  readOnly = false,
   trailing,
 }: {
   readonly url: string | null;
@@ -31,6 +32,8 @@ export function AddressBar({
   readonly onSubmit: (address: string) => Promise<boolean>;
   /** Hands focus back to the page: after an address opened, or Escape. */
   readonly onLeave: () => void;
+  /** The address can be read, selected and copied, but not changed. */
+  readonly readOnly?: boolean;
   readonly trailing?: ReactNode;
 }) {
   const [draft, setDraftState] = useState<string | null>(null);
@@ -46,6 +49,8 @@ export function AddressBar({
   /** A refused address stays in the bar even when it loses focus. */
   const refused = useRef(false);
   const listId = useId();
+  /** Focused while read-only: the full address shows, to be selected. */
+  const [reading, setReading] = useState(false);
   const editing = draft !== null;
   const unchanged = editing && draft === initialDraft(startedFrom.current);
   const { suggestions, fresh } = usePathSuggestions(
@@ -71,6 +76,20 @@ export function AddressBar({
     setDraftState(null);
     setActive(-1);
   }, [url, inputRef]);
+  const startEditing = () => {
+    startedFrom.current = url;
+    setDraft(initialDraft(url));
+  };
+  // Changing hands mid-edit drops the draft: the address now follows whoever drives the page.
+  const wasReadOnly = useRef(readOnly);
+  useEffect(() => {
+    if (wasReadOnly.current === readOnly) return;
+    wasReadOnly.current = readOnly;
+    const focused = document.activeElement === inputRef.current;
+    stopEditing();
+    setReading(readOnly && focused);
+    if (!readOnly && focused) startEditing();
+  });
   const submit = (text: string) => {
     const address =
       startedFrom.current !== null && text === initialDraft(startedFrom.current)
@@ -95,14 +114,18 @@ export function AddressBar({
     if (suggestion.kind === 'file') submit(path);
   };
 
-  const parts = !editing && url !== null ? addressParts(url) : null;
+  const parts = !editing && !reading && url !== null ? addressParts(url) : null;
   const open = suggestions.length > 0;
   return (
     // The pane's own menu stays off the address, which keeps the browser's (paste, spelling) where there is one.
     <div className="relative min-w-0 flex-1" onContextMenu={(event) => event.stopPropagation()}>
       <div
         className={`flex h-6.5 items-center rounded-sm border pr-1 pl-2.5 transition-colors duration-micro ease-expo ${
-          editing ? 'border-blue/40 bg-scrim/60' : 'border-line/20 bg-scrim/35 hover:border-line/40'
+          editing
+            ? 'border-blue/40 bg-scrim/60'
+            : readOnly
+              ? 'border-line/12'
+              : 'border-line/20 bg-scrim/35 hover:border-line/40'
         }`}
       >
         <div className="relative h-full min-w-0 flex-1">
@@ -114,7 +137,7 @@ export function AddressBar({
             >
               <span className="truncate font-mono text-fg-subtle">
                 {parts.before}
-                <span className="text-fg">{parts.emphasis}</span>
+                <span className={readOnly ? 'text-fg-muted' : 'text-fg'}>{parts.emphasis}</span>
                 {parts.after}
               </span>
             </div>
@@ -133,25 +156,30 @@ export function AddressBar({
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
+            readOnly={readOnly}
             placeholder={browserCopy.addressBar.placeholder}
             value={draft ?? (url === null ? '' : editableAddress(url))}
             onFocus={(event) => {
               if (draft !== null) return;
-              startedFrom.current = url;
-              setDraft(initialDraft(url));
+              if (readOnly) setReading(true);
+              else startEditing();
               const input = event.currentTarget;
               requestAnimationFrame(() => {
                 if (document.activeElement === input) input.select();
               });
             }}
             onBlur={() => {
+              setReading(false);
               if (!refused.current) stopEditing();
             }}
-            onChange={(event) => edit(event.target.value)}
+            onChange={(event) => {
+              if (!readOnly) edit(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
+                if (readOnly) return;
                 const suggestion = fresh ? suggestions[active] : undefined;
                 if (suggestion) choose(suggestion);
                 else submit(event.currentTarget.value);

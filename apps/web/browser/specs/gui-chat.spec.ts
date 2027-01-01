@@ -2742,6 +2742,8 @@ test.describe('chat artifacts', () => {
                 mobile: false,
               },
               navigationError: null,
+              // Nobody controls a sidebar page: only a pane's page has a holder.
+              control: null,
               ...patch,
             }),
           );

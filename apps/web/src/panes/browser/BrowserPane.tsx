@@ -4,12 +4,14 @@ import {
   Check,
   Copy,
   Ellipsis,
+  Hand,
   Pause,
   RotateCw,
   Smartphone,
   SquareCode,
   TriangleAlert,
 } from 'lucide-react';
+import { AnimatePresence } from 'motion/react';
 import {
   useCallback,
   useEffect,
@@ -20,7 +22,11 @@ import {
   type ReactNode,
 } from 'react';
 
-import type { BrowserSessionMetadata, SetBrowserDevicePresetInput } from '@isagi/shared/contracts';
+import type {
+  BrowserControlState,
+  BrowserSessionMetadata,
+  SetBrowserDevicePresetInput,
+} from '@isagi/shared/contracts';
 
 import {
   PointContextMenu,
@@ -39,14 +45,27 @@ import type { BrowserStreamStateMessage } from '../../lib/browser/stream-client.
 import { isEditableEventTarget } from '../../lib/shortcuts/editable.js';
 import { useShortcut } from '../../lib/shortcuts/index.js';
 import { useRegistry } from '../../lib/state/registry.js';
-import { paneFocusAllowed, usePaneFocusTarget } from '../../lib/workspace/activation.js';
+import {
+  hasLeftSurface,
+  paneFocusAllowed,
+  usePaneFocusTarget,
+} from '../../lib/workspace/activation.js';
 import type { PaneChromeActions } from '../chrome/usePaneChromeActions.js';
 import { usePaneMenu } from '../chrome/usePaneMenu.js';
 import { AddressBar } from './AddressBar.js';
 import { BrowserView } from './BrowserView.js';
+import {
+  controlButtonClass,
+  controlPrimaryClass,
+  offerAnchor,
+  type OfferAnchor,
+} from './control-parts.js';
+import { AgentStatus, EdgeGlow } from './ControlIndicators.js';
+import { ControlRequestCard } from './ControlRequestCard.js';
 import { DeviceControls } from './DeviceControls.js';
 import { DeviceStage } from './DeviceStage.js';
 import { DevToolsSplit } from './DevToolsFrame.js';
+import { TakeControlOffer } from './TakeControlOffer.js';
 import { ToolButton } from './ToolButton.js';
 import { useBrowserDevice } from './useBrowserDevice.js';
 
@@ -58,6 +77,13 @@ export interface BrowserPageActions {
   readonly reload: (hard: boolean) => void;
   readonly restart: () => Promise<void>;
   readonly setDevice: (input: SetBrowserDevicePresetInput) => Promise<void>;
+  readonly takeControl: () => void;
+  readonly releaseControl: () => void;
+  /** Settles `false` when the answer did not reach the runtime. */
+  readonly respondControlRequest: (
+    requestId: string,
+    decision: 'allow' | 'deny',
+  ) => Promise<boolean>;
   readonly openPopup?: (placement: {
     readonly worktreeId: number;
     readonly surfaceId: number;
@@ -66,6 +92,7 @@ export interface BrowserPageActions {
 }
 
 const copy = browserCopy.toolbar;
+const controlCopy = browserCopy.control;
 
 /**
  * One browser pane: a single row of chrome (the toolbar is the pane's header), the page inside an optional device,
@@ -99,6 +126,9 @@ export function BrowserPane({
   const pageInputRef = useRef<HTMLTextAreaElement | null>(null);
   const devToolsRef = useRef<HTMLIFrameElement | null>(null);
   const [liveState, setLiveState] = useState<BrowserStreamStateMessage | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [liveControl, setLiveControl] = useState<BrowserControlState | null>(null);
+  const [offer, setOffer] = useState<OfferAnchor | null>(null);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
   const [fit, setFit] = useState(true);
   const [scale, setScale] = useState(1);
@@ -109,13 +139,23 @@ export function BrowserPane({
   const clipboard = useClipboardCopy();
   const withPaneMenu = usePaneMenu(chrome, true);
 
+  // The stream says it first, but only while it is connected: a page that failed to start closes it before control moves on.
+  const control = liveControl ?? browserSession.control;
+  // Without a lease the browser is still starting for the agent, and the runtime refuses to hand it over.
+  const agentControl =
+    control.mode !== 'agent' ? null : control.leaseExpiresAt === null ? 'starting' : 'driving';
+  const agentControlled = agentControl !== null;
+  const requestId = control.pendingRequest?.requestId ?? null;
+
   const url = liveState ? liveState.url : browserSession.lastUrl;
   const blank = url === null;
   // Chromium names a window for as long as the page has one, so this is also "the page is live".
   const devToolsTargetId = liveState?.devToolsTargetId ?? null;
   const live = !blank && devToolsTargetId !== null;
-  const canGoBack = live && liveState?.canGoBack === true;
-  const canGoForward = live && liveState?.canGoForward === true;
+  const canGoBack = !agentControlled && live && liveState?.canGoBack === true;
+  const canGoForward = !agentControlled && live && liveState?.canGoForward === true;
+  const canReload = !agentControlled && !blank;
+  const canSetDevice = !agentControlled && live;
   const canToggleDevTools = devToolsOpen || live;
 
   const device = useBrowserDevice({
@@ -132,6 +172,12 @@ export function BrowserPane({
     input.focus();
     input.select();
   }, []);
+  /** The page, or what stands in for it: the address of a blank one, the pane itself while an agent drives. */
+  const focusContent = () => {
+    if (agentControlled) paneRef.current?.focus({ preventScroll: true });
+    else if (blank) focusAddress();
+    else focusPage();
+  };
   const spendPendingAddressFocus = useCallback(() => {
     if (registry.get(pendingAddressFocusPaneIdAtom) !== paneId) return false;
     registry.set(pendingAddressFocusPaneIdAtom, null);
@@ -146,8 +192,7 @@ export function BrowserPane({
       // Focus is also re-asserted whenever the workspace changes, as it does on every navigation.
       if (spendPendingAddressFocus()) focusAddress();
       else if (holdsOwnFocus(paneRef.current)) return;
-      else if (blank) focusAddress();
-      else focusPage();
+      else focusContent();
     },
   });
   // A pane that mounts already active was not asked to take focus, but may still owe its address bar.
@@ -155,14 +200,37 @@ export function BrowserPane({
     if (focused && spendPendingAddressFocus()) focusAddress();
   }, [focused, spendPendingAddressFocus, focusAddress]);
 
+  // Control changing hands removes or disables whatever had the keyboard. It stays in the pane, or Reload would fall
+  // through to the desktop and reload Isagi.
+  const settled = useRef({ mode: control.mode, requestId });
+  useEffect(() => {
+    const before = settled.current;
+    if (before.mode === control.mode && before.requestId === requestId) return;
+    settled.current = { mode: control.mode, requestId };
+    if (!focused || !paneFocusAllowed(registry)) return;
+    const active = document.activeElement;
+    const stranded =
+      active === null ||
+      active === document.body ||
+      (before.requestId !== requestId && active.closest('[data-browser-control-request]') !== null);
+    const disabled =
+      active instanceof HTMLButtonElement && active.disabled && paneRef.current?.contains(active);
+    if (stranded || disabled || (before.mode === 'agent' && active === paneRef.current)) {
+      focusContent();
+    }
+  });
+
+  useEffect(() => setOffer(null), [agentControl]);
+  const closeOffer = useCallback(() => setOffer(null), []);
+
   const toggleDevTools = () => {
     if (!canToggleDevTools) return;
     // Closing removes the frame, which would leave the keyboard nowhere.
-    if (devToolsOpen && document.activeElement === devToolsRef.current) focusPage();
+    if (devToolsOpen && document.activeElement === devToolsRef.current) focusContent();
     setDevToolsOpen(!devToolsOpen);
   };
   const reload = (hard: boolean) => {
-    if (!blank) page.reload(hard);
+    if (canReload) page.reload(hard);
   };
   const back = () => {
     if (canGoBack) page.back();
@@ -197,14 +265,21 @@ export function BrowserPane({
       canToggleDevTools,
       devToolsOpen,
       isEmulated: device.view !== null,
+      control: agentControl ?? (control.mode === 'human' ? 'human' : 'unclaimed'),
       commands: {
         toggleDevTools,
         reload,
         back,
         forward,
         copyUrl,
-        rotateViewport: device.rotate,
-        resetViewport: device.off,
+        rotateViewport: () => {
+          if (canSetDevice) device.rotate();
+        },
+        resetViewport: () => {
+          if (canSetDevice) device.off();
+        },
+        takeControl: page.takeControl,
+        releaseControl: page.releaseControl,
         containsActiveElement: () => paneRef.current?.contains(document.activeElement) === true,
       },
     },
@@ -212,17 +287,20 @@ export function BrowserPane({
   );
 
   const reloadItems: readonly ContextMenuItem[] = [
-    { label: copy.reload, icon: RotateCw, disabled: blank, onSelect: () => reload(false) },
-    { label: copy.hardReload, icon: RotateCw, disabled: blank, onSelect: () => reload(true) },
+    { label: copy.reload, icon: RotateCw, disabled: !canReload, onSelect: () => reload(false) },
+    { label: copy.hardReload, icon: RotateCw, disabled: !canReload, onSelect: () => reload(true) },
   ];
   const moreItems: readonly ContextMenuItem[] = [
+    ...(control.mode === 'human'
+      ? [{ label: controlCopy.release, icon: Hand, onSelect: page.releaseControl }]
+      : []),
     { label: copy.forward, icon: ArrowRight, disabled: !canGoForward, onSelect: forward },
     reloadItems[1]!,
     { label: copy.copyUrl, icon: Copy, disabled: blank, onSelect: copyUrl },
     {
       label: copy.deviceSize,
       icon: device.view ? Check : Smartphone,
-      disabled: !live,
+      disabled: !canSetDevice,
       onSelect: device.toggle,
     },
     {
@@ -247,55 +325,64 @@ export function BrowserPane({
     <div data-browser-toolbar className="flex min-h-9 items-center gap-1 py-1 pr-2 pl-3">
       <ToolIconTile tool="browser" />
       <span className="w-1" />
-      <ToolButton label={copy.back} disabled={!canGoBack} onClick={back}>
-        <ArrowLeft size={14} />
-      </ToolButton>
-      <Wide>
-        <ToolButton label={copy.forward} disabled={!canGoForward} onClick={forward}>
-          <ArrowRight size={14} />
-        </ToolButton>
-      </Wide>
+      {/* Disabled anyway while an agent drives, so a narrow pane gives their room to who is in control. */}
       <span
-        className="flex"
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          setMenu({ kind: 'reload', point: { x: event.clientX, y: event.clientY } });
-        }}
+        className={`flex-none items-center gap-1 ${agentControlled ? 'hidden @[560px]:flex' : 'flex'}`}
       >
-        <ToolButton
-          label={copy.reload}
-          hint={copy.reloadHint}
-          disabled={blank}
-          onClick={(event) => reload(event.shiftKey)}
-        >
-          <RotateCw size={13} />
+        <ToolButton label={copy.back} disabled={!canGoBack} onClick={back}>
+          <ArrowLeft size={14} />
         </ToolButton>
+        <Wide>
+          <ToolButton label={copy.forward} disabled={!canGoForward} onClick={forward}>
+            <ArrowRight size={14} />
+          </ToolButton>
+        </Wide>
+        <span
+          className="flex"
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setMenu({ kind: 'reload', point: { x: event.clientX, y: event.clientY } });
+          }}
+        >
+          <ToolButton
+            label={copy.reload}
+            hint={copy.reloadHint}
+            disabled={!canReload}
+            onClick={(event) => reload(event.shiftKey)}
+          >
+            <RotateCw size={13} />
+          </ToolButton>
+        </span>
       </span>
-      <AddressBar
-        url={url}
-        inputRef={addressRef}
-        onSubmit={page.navigate}
-        onLeave={focusPage}
-        trailing={
-          <Wide>
-            <ToolButton label={copyLabel} disabled={blank} onClick={copyUrl}>
-              {clipboard.state === 'copied' ? (
-                <Check size={13} className="text-green" />
-              ) : clipboard.state === 'failed' ? (
-                <TriangleAlert size={13} className="text-amber" />
-              ) : (
-                <Copy size={13} />
-              )}
-            </ToolButton>
-          </Wide>
-        }
-      />
+      <span className={`min-w-0 flex-1 ${agentControlled ? 'hidden @[400px]:flex' : 'flex'}`}>
+        <AddressBar
+          url={url}
+          inputRef={addressRef}
+          onSubmit={page.navigate}
+          onLeave={agentControlled ? focusContent : focusPage}
+          readOnly={agentControlled}
+          trailing={
+            <Wide>
+              <ToolButton label={copyLabel} disabled={blank} onClick={copyUrl}>
+                {clipboard.state === 'copied' ? (
+                  <Check size={13} className="text-green" />
+                ) : clipboard.state === 'failed' ? (
+                  <TriangleAlert size={13} className="text-amber" />
+                ) : (
+                  <Copy size={13} />
+                )}
+              </ToolButton>
+            </Wide>
+          }
+        />
+      </span>
+      {agentControlled ? <span className="flex-1 @[400px]:hidden" /> : null}
       <Wide>
         <ToolButton
           label={copy.deviceSize}
           pressed={device.view !== null}
-          disabled={!live}
+          disabled={!canSetDevice}
           onClick={device.toggle}
         >
           <Smartphone size={14} />
@@ -309,6 +396,31 @@ export function BrowserPane({
           <SquareCode size={14} />
         </ToolButton>
       </Wide>
+      {agentControlled ? <AgentStatus starting={agentControl === 'starting'} /> : null}
+      {agentControlled ? (
+        <button
+          type="button"
+          data-browser-take-control
+          disabled={agentControl === 'starting'}
+          title={agentControl === 'starting' ? controlCopy.takeUnavailable : undefined}
+          onClick={page.takeControl}
+          className={`${controlButtonClass} ${controlPrimaryClass}`}
+        >
+          {controlCopy.take}
+        </button>
+      ) : null}
+      {control.mode === 'human' ? (
+        <Wide>
+          <button
+            type="button"
+            data-browser-release-control
+            onClick={page.releaseControl}
+            className="h-6 rounded-sm px-2 text-[11.5px] whitespace-nowrap text-fg-subtle transition duration-micro ease-expo hover:bg-tint/8 hover:text-fg"
+          >
+            {controlCopy.release}
+          </button>
+        </Wide>
+      ) : null}
       <span className="flex flex-none @[560px]:hidden">
         <ToolButton label={copy.more} onClick={openMore}>
           <Ellipsis size={14} />
@@ -325,6 +437,14 @@ export function BrowserPane({
     </div>
   );
 
+  const borderClass = agentControlled
+    ? 'border-working/45'
+    : requestId !== null
+      ? 'border-waiting/50'
+      : focused
+        ? 'border-blue/40'
+        : 'border-line/20';
+
   return (
     <section
       ref={paneRef}
@@ -334,10 +454,9 @@ export function BrowserPane({
       }
       data-pane-kind="browser_session"
       data-browser-target={browserSession.targetId}
+      data-browser-control={control.mode}
       onPointerDown={chrome.locked ? undefined : onFocus}
-      className={`@container group relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 outline-none backdrop-blur-sm transition-colors duration-ui ease-expo ${
-        focused ? 'border-blue/40' : 'border-line/20'
-      }`}
+      className={`@container group relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-elevated/50 outline-none backdrop-blur-sm transition-colors duration-ui ease-expo ${borderClass}`}
     >
       {/* z-20 keeps the path suggestions above the page. */}
       <div className="relative z-20 flex-none border-b border-line/15">
@@ -348,6 +467,7 @@ export function BrowserPane({
               device={{ ...device, view: device.view }}
               scale={scale}
               fit={fit}
+              disabled={agentControlled}
               onToggleFit={() => setFit(!fit)}
             />
           </div>
@@ -384,25 +504,74 @@ export function BrowserPane({
         onClose={toggleDevTools}
         onActivate={focused || chrome.locked ? null : onFocus}
       >
-        <DeviceStage device={framed} fit={fit} onResize={device.resize} onScaleChange={setScale}>
-          {(area, overlayHost) => (
-            <BrowserView
-              targetId={browserSession.targetId}
-              initialUrl={browserSession.lastUrl}
-              failure={projectionFailure(browserSession)}
-              navigationError={browserSession.navigationError}
-              onRestartTarget={page.restart}
-              onRetryNavigation={(failedUrl) => void page.navigate(failedUrl)}
-              onPopupOpened={page.openPopup}
-              onStateChange={setLiveState}
-              onInteract={onFocus}
-              paneFocused={focused}
-              inputRef={pageInputRef}
-              pageSize={area}
-              overlayHost={overlayHost}
-            />
-          )}
-        </DeviceStage>
+        {/* Isolated, so what floats over the page never covers the toolbar's menus. */}
+        <div ref={stageRef} className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
+          <DeviceStage
+            device={framed}
+            fit={fit}
+            locked={agentControlled}
+            onResize={device.resize}
+            onScaleChange={setScale}
+          >
+            {(area, overlayHost) => (
+              <BrowserView
+                targetId={browserSession.targetId}
+                initialUrl={browserSession.lastUrl}
+                failure={projectionFailure(browserSession)}
+                navigationError={browserSession.navigationError}
+                onRestartTarget={page.restart}
+                onRetryNavigation={(failedUrl) => void page.navigate(failedUrl)}
+                onPopupOpened={page.openPopup}
+                onStateChange={setLiveState}
+                agentControl={agentControl}
+                runningForAgent={runningForAgent(browserSession)}
+                onControlChange={setLiveControl}
+                onBlockedPress={(press) => {
+                  const stage = stageRef.current;
+                  if (stage) setOffer(offerAnchor(press, stage.getBoundingClientRect()));
+                }}
+                shouldLeaveOnUnmount={() =>
+                  hasLeftSurface(registry, { worktreeId: browserSession.worktreeId, surfaceId })
+                }
+                onInteract={onFocus}
+                paneFocused={focused}
+                inputRef={pageInputRef}
+                pageSize={area}
+                overlayHost={overlayHost}
+              />
+            )}
+          </DeviceStage>
+          {agentControl === 'starting' ? (
+            <div
+              data-browser-starting-for-agent
+              className="absolute inset-0 z-30 grid place-items-center bg-canvas px-6 text-center"
+            >
+              <p className="text-[12.5px] text-fg-muted">{controlCopy.startingPage}</p>
+            </div>
+          ) : null}
+          {agentControlled || requestId !== null ? (
+            <EdgeGlow tone={agentControlled ? 'working' : 'waiting'} />
+          ) : null}
+          <AnimatePresence>
+            {agentControl === 'driving' && offer ? (
+              <TakeControlOffer
+                key="offer"
+                at={offer}
+                onTake={page.takeControl}
+                onClose={closeOffer}
+              />
+            ) : null}
+          </AnimatePresence>
+          <AnimatePresence>
+            {requestId !== null ? (
+              <ControlRequestCard
+                key={requestId}
+                requestId={requestId}
+                onRespond={(decision) => page.respondControlRequest(requestId, decision)}
+              />
+            ) : null}
+          </AnimatePresence>
+        </div>
       </DevToolsSplit>
       <PointContextMenu
         point={menu?.point ?? null}
@@ -412,6 +581,10 @@ export function BrowserPane({
     </section>
   );
 }
+
+/** Read from the session and not the stream: it is asked about a stream that has stopped. */
+const runningForAgent = ({ control }: BrowserSessionMetadata) =>
+  control.mode === 'agent' && control.leaseExpiresAt !== null;
 
 /** Shown only when the pane itself (a container query, not the window) has room for every tool. */
 function Wide({ children }: { readonly children: ReactNode }) {
@@ -439,7 +612,7 @@ function useBrowserShortcuts(input: {
   useShortcut('browser-forward', { enabled: outsideText, run: input.forward });
 }
 
-/** Whether the user is already working inside the pane: docked DevTools, the address bar, a size field, or an open prompt. */
+/** Whether the user is already working inside the pane: docked DevTools, the address bar, a size field, an open prompt, or a control request. */
 const holdsOwnFocus = (pane: HTMLElement | null) => {
   const active = document.activeElement;
   return (
@@ -447,7 +620,7 @@ const holdsOwnFocus = (pane: HTMLElement | null) => {
     active !== null &&
     active !== pane &&
     pane.contains(active) &&
-    (active.closest('[data-browser-overlay-layer]') !== null ||
+    (active.closest('[data-browser-overlay-layer], [data-browser-control-request]') !== null ||
       !(active instanceof HTMLButtonElement))
   );
 };

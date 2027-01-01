@@ -4,6 +4,7 @@ import test from 'node:test';
 import { Schema } from 'effect';
 
 import {
+  browserApiErrorSchema,
   projectApiErrorSchema,
   projectRelocateApiErrorSchema,
   worktreeBranchListApiErrorSchema,
@@ -352,5 +353,46 @@ test('every PATCH /config failure has web-owned copy rather than the generic lin
     } as ApiError);
     assert.notEqual(line, generic, code);
     assert.match(line, pattern, code);
+  }
+});
+
+test('every refusal about browser control decodes and has copy of its own', () => {
+  const envelope = { message: 'diagnostic message', requestId: 'req-1' };
+  const data = { browserSessionId: 7 };
+  const at = '2099-01-01T00:00:00.000Z';
+  const rejected = (reason: string) => ({
+    ...envelope,
+    code: 'browser_rejected',
+    status: 400,
+    data: { ...data, reason },
+  });
+  const generic = runtimeErrorCopy.fromApiError({
+    ...rejected('unknown'),
+  } as unknown as ApiError);
+  const seen = new Set([generic]);
+  const errors = [
+    {
+      ...envelope,
+      code: 'BROWSER_CONTROL_HELD_BY_HUMAN',
+      status: 423,
+      data: { ...data, idleExpiresAt: at },
+    },
+    {
+      ...envelope,
+      code: 'BROWSER_CONTROL_HELD_BY_AGENT',
+      status: 423,
+      data: { ...data, leaseExpiresAt: null },
+    },
+    rejected('control_request_pending'),
+    rejected('browser_starting'),
+    rejected('browser_not_running'),
+  ];
+  for (const error of errors) {
+    const text = runtimeErrorCopy.fromApiError(
+      Schema.decodeUnknownSync(browserApiErrorSchema)(error) as ApiError,
+    );
+    assert.ok(!text.includes('diagnostic message'));
+    assert.ok(!seen.has(text), `${error.code} falls back to shared copy: ${text}`);
+    seen.add(text);
   }
 });

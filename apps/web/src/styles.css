@@ -253,6 +253,12 @@
 :root {
   color-scheme: dark;
   --shadow-soft-color: rgb(0 0 0 / 0.4);
+  /* The agent's cursor over a browser page: neutral, and never overridden by the light theme, because
+     it is read against the page and not against Isagi. */
+  --agent-cursor-ink: #0e0f14;
+  --agent-cursor-rim: #ffffff;
+  --agent-cursor-wake: #80838c; /* mid grey: shows on dark pages and light ones */
+  --agent-cursor-shadow: rgb(0 0 0 / 0.28);
   --shadow-lift-color: rgb(0 0 0 / 0.45);
   --halo-blue: color-mix(in srgb, var(--color-blue) 14%, transparent);
   --halo-violet: color-mix(in srgb, var(--color-violet) 12%, transparent);

@@ -76,6 +76,7 @@ import {
   AGENT_DEPARTURE_WAIT_TIMEOUT_MS,
   createPaneControlStore,
   HUMAN_IDLE_TIMEOUT_MS,
+  isDeliberateKey,
   POPUP_ADOPTION_WAIT_TIMEOUT_MS,
   type ActiveAgentCdpHandle,
   type BrowserControlRequestDomainEvent,
@@ -2343,7 +2344,7 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
         const isDeliberate =
           (message.type === 'mouse' && message.action !== 'move') ||
           message.type === 'wheel' ||
-          message.type === 'key' ||
+          (message.type === 'key' && isDeliberateKey(message)) ||
           message.type === 'insertText' ||
           message.type === 'dialogReply' ||
           message.type === 'selectReply' ||
@@ -2355,7 +2356,7 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
               Effect.catchTag('BrowserControlHeldByAgent', () => Effect.succeed(false)),
             );
             if (!allowed) return;
-          } else if (message.type === 'mouse') {
+          } else if (message.type === 'mouse' || message.type === 'key') {
             const allowed = yield* assertNotAgentControlled(entry.sessionId).pipe(
               Effect.as(true),
               Effect.catchTag('BrowserControlHeldByAgent', () => Effect.succeed(false)),

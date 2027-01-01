@@ -7,6 +7,7 @@ import type {
   NavigateBrowserInput,
   OpenBrowserInput,
   PromoteBrowserInput,
+  RespondBrowserControlRequestInput,
   SetBrowserDevicePresetInput,
 } from '@isagi/shared/contracts';
 
@@ -123,6 +124,36 @@ export const setBrowserDevicePreset = Effect.fn('setBrowserDevicePreset')(functi
 ) {
   return yield* Effect.uninterruptible(
     RuntimeApi.use((api) => api.setBrowserDevicePreset(targetId, input)),
+  );
+});
+
+// A change of control arrives on the page's stream and as `browser_session_changed`, for every viewer.
+
+/** Takes control for the user, ending an agent's hold. */
+export const takeBrowserControl = Effect.fn('takeBrowserControl')(function* (
+  browserSessionId: number,
+) {
+  return yield* Effect.uninterruptible(
+    RuntimeApi.use((api) => api.takeBrowserControl(browserSessionId)),
+  );
+});
+
+/** Lets go of the user's control. An agent waiting for it gets it. */
+export const releaseBrowserControl = Effect.fn('releaseBrowserControl')(function* (
+  browserSessionId: number,
+) {
+  return yield* Effect.uninterruptible(
+    RuntimeApi.use((api) => api.releaseBrowserControl(browserSessionId, { actor: 'human' })),
+  );
+});
+
+export const respondBrowserControlRequest = Effect.fn('respondBrowserControlRequest')(function* (
+  browserSessionId: number,
+  requestId: string,
+  input: RespondBrowserControlRequestInput,
+) {
+  return yield* Effect.uninterruptible(
+    RuntimeApi.use((api) => api.respondBrowserControlRequest(browserSessionId, requestId, input)),
   );
 });
 

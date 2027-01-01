@@ -17,6 +17,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import type {
+  BrowserControlState,
   BrowserNavigationError,
   BrowserRuntimeStatus,
   BrowserStreamClientMessage,
@@ -31,6 +32,7 @@ import { browserCopy, browserNavigationErrorCopy } from '../../copy/index.js';
 import type { BrowserViewFailure } from '../../lib/browser/failure.js';
 import {
   createBrowserStreamClient,
+  type BrowserStreamAgentCursorMessage,
   type BrowserStreamClient,
   type BrowserStreamConnectionStatus,
   type BrowserStreamDialogMessage,
@@ -44,6 +46,7 @@ import {
 import { hasDesktopHost } from '../../lib/desktop-bridge.js';
 import { RuntimeApi } from '../../lib/runtime/client.js';
 import { useAppRun } from '../../lib/state/registry.js';
+import { AgentCursorOverlay } from './AgentCursorOverlay.js';
 import { BrowserErrorCard } from './BrowserErrorCard.js';
 import { BrowserFailurePanel } from './BrowserFailurePanel.js';
 import { DialogOverlay } from './DialogOverlay.js';
@@ -72,6 +75,19 @@ export interface BrowserViewProps {
   readonly navigationError?: BrowserNavigationError | null;
   readonly initialUrl?: string | null;
   readonly interactive?: boolean;
+  /** An agent holds the page: the user cannot touch it, and once it is `driving` its cursor shows. */
+  readonly agentControl?: 'starting' | 'driving' | null;
+  /**
+   * The runtime reports the browser running for an agent. A stream that had stopped for good looks again, once each
+   * time this turns true.
+   */
+  readonly runningForAgent?: boolean;
+  /** Who is in control according to the stream; `null` whenever the stream cannot say. */
+  readonly onControlChange?: (control: BrowserControlState | null) => void;
+  /** The user pressed the page while an agent was driving it. */
+  readonly onBlockedPress?: (press: { readonly clientX: number; readonly clientY: number }) => void;
+  /** Asked as the view goes away: whether the user left this page, which lets go of their control. */
+  readonly shouldLeaveOnUnmount?: () => boolean;
   readonly onStateChange?: (state: BrowserStreamStateMessage) => void;
   readonly onInteract?: () => void;
   readonly inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -125,6 +141,12 @@ function pressedButtonOf(bit: number): BrowserStreamMouseButton {
   return 'none';
 }
 
+/**
+ * The size an element is laid out at. Its client rect would include the scale of a surface still animating into zen or
+ * out of it, and no resize follows when that ends.
+ */
+const layoutSize = (node: HTMLElement) => ({ width: node.offsetWidth, height: node.offsetHeight });
+
 export function BrowserView({
   targetId,
   onRestartTarget,
@@ -136,7 +158,12 @@ export function BrowserView({
   failure = null,
   navigationError = null,
   initialUrl = null,
-  interactive = true,
+  interactive: interactiveProp = true,
+  agentControl = null,
+  runningForAgent = false,
+  onControlChange,
+  onBlockedPress,
+  shouldLeaveOnUnmount,
   onStateChange,
   onInteract,
   paneFocused,
@@ -148,6 +175,7 @@ export function BrowserView({
   webSocketFactory,
 }: BrowserViewProps): ReactElement {
   const runApp = useAppRun();
+  const interactive = interactiveProp && agentControl === null;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const localInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -161,6 +189,7 @@ export function BrowserView({
 
   const [connectionStatus, setConnectionStatus] =
     useState<BrowserStreamConnectionStatus>('connecting');
+  const [agentCursor, setAgentCursor] = useState<BrowserStreamAgentCursorMessage | null>(null);
   const [streamState, setStreamState] = useState<BrowserStreamStateMessage | null>(null);
   const [streamError, setStreamError] = useState<BrowserStreamErrorMessage | null>(null);
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
@@ -195,6 +224,10 @@ export function BrowserView({
 
   const onStateChangeRef = useRef(onStateChange);
   onStateChangeRef.current = onStateChange;
+  const onControlChangeRef = useRef(onControlChange);
+  onControlChangeRef.current = onControlChange;
+  const shouldLeaveRef = useRef(shouldLeaveOnUnmount);
+  shouldLeaveRef.current = shouldLeaveOnUnmount;
   const onTargetGoneRef = useRef(onTargetGone);
   onTargetGoneRef.current = onTargetGone;
   const onPopupOpenedRef = useRef(onPopupOpened);
@@ -206,7 +239,7 @@ export function BrowserView({
   const readPageSize = useCallback(() => {
     const size =
       pageSizeRef.current === undefined
-        ? containerRef.current?.getBoundingClientRect()
+        ? containerRef.current && layoutSize(containerRef.current)
         : pageSizeRef.current;
     if (!size) return null;
     const width = Math.round(size.width);
@@ -258,6 +291,19 @@ export function BrowserView({
     }
   }, [flushCoalescedInput]);
 
+  // Losing the page drops input still on its way to it, and takes the keyboard off it.
+  useEffect(() => {
+    if (interactive) return;
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
+    pendingMoveRef.current = null;
+    pendingWheelRef.current = null;
+    activeButtonsRef.current = 0;
+    lastClickRef.current = null;
+    const input = inputRef.current;
+    if (input && document.activeElement === input) input.blur();
+  }, [interactive, inputRef]);
+
   // Track intersection visibility so hidden panes pause screencasting automatically.
   useEffect(() => {
     const node = containerRef.current;
@@ -279,9 +325,7 @@ export function BrowserView({
     const node = containerRef.current;
     if (!node || typeof ResizeObserver === 'undefined') return;
     const pushSize = () => {
-      const rect = node.getBoundingClientRect();
-      const width = Math.round(rect.width);
-      const height = Math.round(rect.height);
+      const { width, height } = layoutSize(node);
       if (width < 16 || height < 16) return;
       setContainerSize((prev) =>
         prev && prev.width === width && prev.height === height ? prev : { width, height },
@@ -334,6 +378,7 @@ export function BrowserView({
       return;
     }
 
+    setAgentCursor(null);
     setStreamError(null);
     setSelectMenu(null);
     setDialog(null);
@@ -364,14 +409,14 @@ export function BrowserView({
       onFrame: (bitmap) => {
         const canvas = canvasRef.current;
         if (canvas && bitmap) {
-          if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
+          // Read before `close()`, which zeroes both: the updater below can run after it.
+          const { width, height } = bitmap;
+          if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
           }
           setFrameAspect((prev) =>
-            prev && prev.width === bitmap.width && prev.height === bitmap.height
-              ? prev
-              : { width: bitmap.width, height: bitmap.height },
+            prev && prev.width === width && prev.height === height ? prev : { width, height },
           );
           const ctx = canvas.getContext('2d');
           if (ctx) {
@@ -390,7 +435,9 @@ export function BrowserView({
           setStreamError(null);
         }
         onStateChangeRef.current?.(nextState);
+        onControlChangeRef.current?.(nextState.control);
       },
+      onAgentCursor: setAgentCursor,
       onClipboard: handleClipboardPush,
       onSelectMenu: (menu) => {
         setSelectMenu(menu);
@@ -466,6 +513,7 @@ export function BrowserView({
       },
       onStatusChange: (nextStatus) => {
         setConnectionStatus(nextStatus);
+        if (nextStatus !== 'connected') onControlChangeRef.current?.(null);
         if (nextStatus === 'connected') reportPageSize(client);
       },
     });
@@ -473,7 +521,7 @@ export function BrowserView({
 
     return () => {
       flushCoalescedInput();
-      client.dispose();
+      client.dispose({ leave: shouldLeaveRef.current?.() === true });
       if (clientRef.current === client) clientRef.current = null;
     };
   }, [
@@ -486,6 +534,17 @@ export function BrowserView({
     readPageSize,
     reportPageSize,
   ]);
+
+  // The cursor belongs to one agent's stay; the next one starts without it.
+  useEffect(() => {
+    if (agentControl === null) setAgentCursor(null);
+  }, [agentControl]);
+
+  const connectionStatusRef = useRef(connectionStatus);
+  connectionStatusRef.current = connectionStatus;
+  useEffect(() => {
+    if (runningForAgent && connectionStatusRef.current === 'error') clientRef.current?.reconnect();
+  }, [runningForAgent]);
 
   // Keep the hidden textarea initialized with the `\u200b` sentinel.
   useEffect(() => {
@@ -517,8 +576,17 @@ export function BrowserView({
     }
   }, [interactive, inputRef]);
 
+  const reportBlockedPress = (event: PointerEvent<HTMLElement>) => {
+    if (agentControl === 'driving') {
+      onBlockedPress?.({ clientX: event.clientX, clientY: event.clientY });
+    }
+  };
+
   const handlePointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (!interactive) return;
+    if (!interactive) {
+      reportBlockedPress(event);
+      return;
+    }
     event.preventDefault();
     onInteract?.();
     focusInput();
@@ -878,9 +946,12 @@ export function BrowserView({
   const showBlank =
     !showFailure && !showNavError && connectionStatus !== 'gone' && currentUrl === null;
 
+  const pageHidden = showBlank || showFailure || showNavError;
+
   const handleRetryOrRestart = () => {
     setStreamError(null);
-    if (onRestartTarget) {
+    // Restarting is the agent's call while it holds the page; the user can still look again.
+    if (onRestartTarget && agentControl === null) {
       void Promise.resolve(onRestartTarget()).finally(() => {
         clientRef.current?.reconnect();
       });
@@ -891,19 +962,20 @@ export function BrowserView({
 
   // Compute aspect-ratio-preserving CSS dimensions inside the container so a viewer never sees
   // a stretched frame when another client owns a differently shaped viewport.
-  const canvasBoxStyle = (() => {
+  const canvasBox = (() => {
     if (!containerSize || !frameAspect || frameAspect.width <= 0 || frameAspect.height <= 0) {
-      return { width: '100%', height: '100%' } as const;
+      return containerSize;
     }
     const scale = Math.min(
       containerSize.width / frameAspect.width,
       containerSize.height / frameAspect.height,
     );
     return {
-      width: `${Math.max(1, Math.round(frameAspect.width * scale))}px`,
-      height: `${Math.max(1, Math.round(frameAspect.height * scale))}px`,
-    } as const;
+      width: Math.max(1, Math.round(frameAspect.width * scale)),
+      height: Math.max(1, Math.round(frameAspect.height * scale)),
+    };
   })();
+  const canvasBoxStyle = canvasBox ?? { width: '100%', height: '100%' };
 
   const holdsFocusInside = useCallback(() => {
     const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -1038,11 +1110,12 @@ export function BrowserView({
   })();
 
   const shouldAutoFocusPrompt = paneFocused === true || holdsFocusInside();
+  // Prompts wait on whoever holds the page. Finished downloads stay the user's to save.
   const hasBottomBars =
-    fileChooser !== null || uploadNotice !== null || visibleDownloads.length > 0;
+    (interactive && fileChooser !== null) || uploadNotice !== null || visibleDownloads.length > 0;
   const promptOverlays = (
     <>
-      {selectMenu && selectAnchor ? (
+      {interactive && selectMenu && selectAnchor ? (
         <SelectMenuOverlay
           menu={selectMenu}
           anchor={selectAnchor}
@@ -1052,7 +1125,7 @@ export function BrowserView({
         />
       ) : null}
 
-      {dialog ? (
+      {interactive && dialog ? (
         <DialogOverlay
           dialog={dialog}
           autoFocus={shouldAutoFocusPrompt}
@@ -1065,7 +1138,7 @@ export function BrowserView({
           data-browser-prompt-tray
           className="pointer-events-none absolute inset-x-2 bottom-2 z-25 flex flex-col items-center gap-1.5"
         >
-          {fileChooser ? (
+          {interactive && fileChooser ? (
             <div
               role="region"
               aria-label={
@@ -1236,18 +1309,24 @@ export function BrowserView({
         className="pointer-events-none fixed -top-96 -left-96 h-px w-px opacity-0"
       />
 
-      <canvas
-        ref={canvasRef}
-        data-browser-canvas
-        style={canvasBoxStyle}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerCancel}
-        onWheel={handleWheel}
-        onContextMenu={(event) => event.preventDefault()}
-        className={`block select-none ${showBlank || showFailure || showNavError ? 'opacity-0' : 'opacity-100'}`}
-      />
+      <div className="relative flex-none" style={canvasBoxStyle}>
+        <canvas
+          ref={canvasRef}
+          data-browser-canvas
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onWheel={handleWheel}
+          onContextMenu={(event) => event.preventDefault()}
+          className={`block size-full select-none ${pageHidden ? 'opacity-0' : 'opacity-100'}`}
+        />
+        <AgentCursorOverlay
+          cursor={agentControl === 'driving' && !pageHidden ? agentCursor : null}
+          viewport={streamState?.viewport ?? null}
+          box={canvasBox}
+        />
+      </div>
 
       {clipboardNotice !== null && (
         <div
@@ -1303,6 +1382,7 @@ export function BrowserView({
           action={
             onRetryNavigation && {
               label: browserCopy.actions.retry,
+              disabled: agentControl !== null,
               run: () => onRetryNavigation(effectiveNavigationError.url),
             }
           }
@@ -1312,6 +1392,7 @@ export function BrowserView({
       {showBlank && (
         <div
           data-browser-blank
+          onPointerDown={reportBlockedPress}
           onMouseDown={() => onInteract?.()}
           className="absolute inset-0 z-10 grid place-items-center px-6 text-center"
         >
@@ -1335,6 +1416,7 @@ export function BrowserView({
         <BrowserFailurePanel
           failure={effectiveFailure}
           crashed={effectiveStatus === 'crashed'}
+          restartable={agentControl === null}
           onRetry={handleRetryOrRestart}
         />
       )}
