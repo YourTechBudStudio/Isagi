@@ -6,17 +6,21 @@ import { BrowserErrorCard } from './BrowserErrorCard.js';
 export function BrowserFailurePanel({
   failure,
   crashed = false,
+  restartable = true,
   onRetry,
 }: {
   readonly failure: BrowserViewFailure | null;
   /** The page is known to have crashed, whether or not a failure says so. */
   readonly crashed?: boolean;
+  /** Whether `onRetry` may start the page again; otherwise it only looks again. */
+  readonly restartable?: boolean;
   readonly onRetry: () => void;
 }) {
   const fallback = crashed ? 'chromium_crashed' : null;
   const copy = browserFailureCopy(failure?.code ?? fallback, failure?.reason ?? fallback);
   const restarts =
-    crashed || failure?.code === 'chromium_crashed' || failure?.reason === 'chromium_crashed';
+    restartable &&
+    (crashed || failure?.code === 'chromium_crashed' || failure?.reason === 'chromium_crashed');
 
   return (
     <BrowserErrorCard

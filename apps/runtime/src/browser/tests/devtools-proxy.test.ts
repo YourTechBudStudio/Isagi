@@ -499,6 +499,8 @@ test('a real pending popup is refused by the DevTools proxy and upgrades once pr
     captureScreenshot: () => Effect.succeed(null),
     reloadForDevice: () => Effect.void,
     setViewport: () => Effect.void,
+    mirrorAgentDeviceMetrics: () => Effect.void,
+    restoreDeviceState: () => Effect.void,
     setDebuggerWatch: () => Effect.void,
     freeze: () => Effect.void,
     thaw: () => Effect.void,
@@ -523,6 +525,7 @@ test('a real pending popup is refused by the DevTools proxy and upgrades once pr
   const repo = BrowserRepository.layer.pipe(Layer.provide(database));
   const driver = Layer.succeed(BrowserTargetDriver, {
     ensureReady: Effect.void,
+    wsEndpoint: Effect.succeed('ws://127.0.0.1:9222/devtools/browser/fake'),
     createTarget: () => Effect.sync(makeLive),
     adoptTarget: () => Effect.sync(makeLive),
     sendHeldPopupOverrides: stubHeldPopupOverrides,

@@ -53,7 +53,7 @@ export function registerEventStreamEndpoint<Endpoint extends AnyApiEventStreamEn
           endpoint,
           {
             requestId: context.requestId,
-            body: undefined,
+            body: request.body,
             params: request.params,
             query: undefined,
             http: httpExchange(request, reply),

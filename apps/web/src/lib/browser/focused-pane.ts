@@ -16,9 +16,14 @@ export interface BrowserPaneCommands {
   readonly copyUrl: () => void;
   readonly rotateViewport: () => void;
   readonly resetViewport: () => void;
+  readonly takeControl: () => void;
+  readonly releaseControl: () => void;
   /** Whether the pane, its toolbar and its docked DevTools included, holds keyboard focus. */
   readonly containsActiveElement: () => boolean;
 }
+
+/** Who holds the page. An agent's browser that is still `starting` cannot be taken from it yet. */
+export type BrowserPaneControl = 'human' | 'unclaimed' | 'starting' | 'driving';
 
 export interface FocusedBrowserPane {
   readonly surfaceId: number;
@@ -32,6 +37,7 @@ export interface FocusedBrowserPane {
   readonly canToggleDevTools: boolean;
   readonly devToolsOpen: boolean;
   readonly isEmulated: boolean;
+  readonly control: BrowserPaneControl;
   readonly commands: BrowserPaneCommands;
 }
 
@@ -56,6 +62,7 @@ export function useFocusedBrowserPane(pane: FocusedBrowserPane, focused: boolean
     canToggleDevTools,
     devToolsOpen,
     isEmulated,
+    control,
   } = pane;
   useEffect(() => {
     if (!focused) return;
@@ -70,6 +77,7 @@ export function useFocusedBrowserPane(pane: FocusedBrowserPane, focused: boolean
       canToggleDevTools,
       devToolsOpen,
       isEmulated,
+      control,
       commands: {
         toggleDevTools: () => latest.current.toggleDevTools(),
         reload: (hard) => latest.current.reload(hard),
@@ -78,6 +86,8 @@ export function useFocusedBrowserPane(pane: FocusedBrowserPane, focused: boolean
         copyUrl: () => latest.current.copyUrl(),
         rotateViewport: () => latest.current.rotateViewport(),
         resetViewport: () => latest.current.resetViewport(),
+        takeControl: () => latest.current.takeControl(),
+        releaseControl: () => latest.current.releaseControl(),
         containsActiveElement: () => latest.current.containsActiveElement(),
       },
     };
@@ -100,6 +110,7 @@ export function useFocusedBrowserPane(pane: FocusedBrowserPane, focused: boolean
     canToggleDevTools,
     devToolsOpen,
     isEmulated,
+    control,
   ]);
 }
 

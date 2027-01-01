@@ -602,6 +602,7 @@ interface SurfaceRepositoryShape {
   >;
   readonly findBrowserSessionPlacement: (browserSessionId: number) => Effect.Effect<
     {
+      readonly session: BrowserSessionRow;
       readonly surfaceId: number;
       readonly paneId: number;
       readonly paneCount: number;
@@ -1028,9 +1029,14 @@ function findBrowserSessionPlacement(
   browserSessionId: number,
 ) {
   return database.use('find_browser_session_placement', (db) => {
-    const pane = db
-      .select({ id: surfacePanes.id, surfaceId: surfacePanes.surfaceId })
+    const row = db
+      .select({
+        session: browserSessions,
+        id: surfacePanes.id,
+        surfaceId: surfacePanes.surfaceId,
+      })
       .from(surfacePanes)
+      .innerJoin(browserSessions, eq(surfacePanes.sessionId, browserSessions.id))
       .where(
         and(
           eq(surfacePanes.sessionKind, 'browser_session'),
@@ -1038,15 +1044,16 @@ function findBrowserSessionPlacement(
         ),
       )
       .get();
-    if (!pane) return null;
+    if (!row) return null;
     const siblingPanes = db
       .select({ id: surfacePanes.id })
       .from(surfacePanes)
-      .where(eq(surfacePanes.surfaceId, pane.surfaceId))
+      .where(eq(surfacePanes.surfaceId, row.surfaceId))
       .all();
     return {
-      surfaceId: pane.surfaceId,
-      paneId: pane.id,
+      session: browserSessionRow(row.session),
+      surfaceId: row.surfaceId,
+      paneId: row.id,
       paneCount: siblingPanes.length,
     };
   });

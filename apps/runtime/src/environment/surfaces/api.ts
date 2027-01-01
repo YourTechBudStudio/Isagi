@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { apiEndpoints, type SessionLaunchRejectedError } from '@isagi/shared/contracts';
 
-import { mapBrowserRejectedError } from '../../browser/index.js';
+import { mapBrowserDomainError, mapBrowserRejectedError } from '../../browser/index.js';
 import { editorRejection } from '../../editor/index.js';
 import type {
   HarnessAdapterError,
@@ -156,6 +156,30 @@ export function registerSurfacesApi(
   // `browser_sessions` row and its pane/layout atomically.
   registerApiEndpoint(fastify, runtime, apiEndpoints.browser.open, (request) =>
     SurfaceService.use((surfaces) => surfaces.openBrowser(request.body)).pipe(
+      Effect.catchTags({
+        SurfaceError: (error) => request.reject(surfaceRejection(error)),
+        BrowserRejected: (error) => request.reject(mapBrowserDomainError(error)),
+        BrowserUnavailable: (error) => request.reject(mapBrowserDomainError(error)),
+        BrowserLaunchFailed: (error) => request.reject(mapBrowserDomainError(error)),
+        BrowserHostSetupRequired: (error) => request.reject(mapBrowserDomainError(error)),
+      }),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.list, (request) =>
+    SurfaceService.use((surfaces) => surfaces.listBrowsers(request.query.worktreeId)).pipe(
+      Effect.catchTag('SurfaceError', (error) => request.reject(surfaceRejection(error))),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.info, (request) =>
+    SurfaceService.use((surfaces) => surfaces.getBrowserInfo(request.params.browserSessionId)).pipe(
+      Effect.catchTag('BrowserRejected', (error) => request.reject(mapBrowserRejectedError(error))),
+    ),
+  );
+
+  registerApiEndpoint(fastify, runtime, apiEndpoints.browser.close, (request) =>
+    SurfaceService.use((surfaces) => surfaces.closeBrowser(request.params.browserSessionId)).pipe(
       Effect.catchTags({
         SurfaceError: (error) => request.reject(surfaceRejection(error)),
         BrowserRejected: (error) => request.reject(mapBrowserRejectedError(error)),

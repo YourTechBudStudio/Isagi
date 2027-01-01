@@ -20,6 +20,11 @@ export type BrowserStreamStateMessage = Extract<
   { readonly type: 'state' }
 >;
 
+export type BrowserStreamAgentCursorMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'agentCursor' }
+>;
+
 export type BrowserStreamErrorMessage = Extract<
   BrowserStreamServerControlMessage,
   { readonly type: 'error' }
@@ -60,6 +65,7 @@ export interface BrowserStreamClientOptions {
   readonly initialFrameCap?: { readonly maxWidth: number; readonly maxHeight: number } | null;
   readonly onFrame: (bitmap: ImageBitmap | null, rawBytes: Uint8Array) => void;
   readonly onState: (state: BrowserStreamStateMessage) => void;
+  readonly onAgentCursor?: (cursor: BrowserStreamAgentCursorMessage) => void;
   readonly onClipboard: (text: string) => void;
   readonly onSelectMenu?: (menu: BrowserStreamSelectMenuMessage) => void;
   readonly onSelectMenuClosed?: (selectId: string) => void;
@@ -80,7 +86,8 @@ export interface BrowserStreamClient {
   readonly setPaused: (paused: boolean) => void;
   readonly setFrameCap: (maxWidth: number, maxHeight: number) => void;
   readonly reconnect: () => void;
-  readonly dispose: () => void;
+  /** `leave` first tells the runtime this viewer moved on, which lets go of human control. */
+  readonly dispose: (options?: { readonly leave?: boolean }) => void;
 }
 
 const RECONNECT_DELAYS_MS = [250, 500, 1_000, 2_000] as const;
@@ -179,6 +186,9 @@ export function createBrowserStreamClient(
     switch (msg.type) {
       case 'state':
         options.onState(msg);
+        return;
+      case 'agentCursor':
+        options.onAgentCursor?.(msg);
         return;
       case 'clipboard':
         options.onClipboard(msg.text);
@@ -310,7 +320,8 @@ export function createBrowserStreamClient(
       setStatus('connecting');
       void connect();
     },
-    dispose: () => {
+    dispose: (disposeOptions) => {
+      if (disposeOptions?.leave) sendRaw({ type: 'leave' });
       disposed = true;
       terminalStop = true;
       clearReconnectTimer();

@@ -82,6 +82,16 @@ export const positiveInteger = (metavar: string): ValueKind<number> => ({
   },
 });
 
+export const integerInRange = (metavar: string, min: number, max: number): ValueKind<number> => ({
+  metavar,
+  convert: (raw) => {
+    const value = integerOf(raw);
+    return value !== undefined && value >= min && value <= max
+      ? { ok: true, value }
+      : { ok: false, problem: `must be an integer between ${min} and ${max}` };
+  },
+});
+
 export const nonEmptyText = (metavar: string): ValueKind<string> => ({
   metavar,
   convert: (raw) =>

@@ -15,7 +15,9 @@ export function BrowserErrorCard({
   diagnostic,
   ...marker
 }: BrowserErrorMessage & {
-  readonly action?: { readonly label: string; readonly run: () => void } | undefined;
+  readonly action?:
+    | { readonly label: string; readonly disabled?: boolean; readonly run: () => void }
+    | undefined;
   readonly 'data-browser-failure'?: boolean;
   readonly 'data-browser-navigation-failure'?: boolean;
 }) {
@@ -61,7 +63,13 @@ export function BrowserErrorCard({
 
         {action && (
           <div className="flex items-center gap-2 pt-1">
-            <Button variant="secondary" size="sm" icon={RefreshCw} onClick={action.run}>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={RefreshCw}
+              disabled={action.disabled}
+              onClick={action.run}
+            >
               {action.label}
             </Button>
           </div>

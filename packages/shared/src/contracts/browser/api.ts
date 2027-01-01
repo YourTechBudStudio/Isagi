@@ -1,15 +1,19 @@
 import { Schema } from 'effect';
 
 import { browserApiErrorSchema } from '../api/errors.js';
-import type { ApiContentEndpoint, ApiEndpoint } from '../api/types.js';
+import type { ApiContentEndpoint, ApiEndpoint, ApiEventStreamEndpoint } from '../api/types.js';
 import { artifactDescriptorSchema } from '../gui/types.js';
-import { positiveInteger } from '../scalars.js';
+import { isoTimestampSchema, nonEmptyString, positiveInteger } from '../scalars.js';
 import { splitPaneDirectionSchema } from '../surfaces/types.js';
 import {
   BROWSER_UPLOAD_MAX_BYTES,
   BROWSER_UPLOAD_MAX_FILES,
+  browserControlRequestRouteParamsSchema,
+  browserControlStateSchema,
   browserDownloadRouteParamsSchema,
+  browserInfoOutputSchema,
   browserNavigationResultSchema,
+  browserSessionRouteParamsSchema,
   browserStreamClientMessageSchema,
   browserStreamServerControlMessageSchema,
   browserTargetIdSchema,
@@ -17,17 +21,26 @@ import {
   browserUploadOutputSchema,
   browserUploadQuerySchema,
   browserViewportStateSchema,
+  closeBrowserOutputSchema,
   closeEphemeralBrowserOutputSchema,
+  createBrowserControlRequestInputSchema,
   createEphemeralBrowserOutputSchema,
+  listBrowsersOutputSchema,
+  listBrowsersQuerySchema,
   navigateBrowserInputSchema,
   navigateBrowserOutputSchema,
   openBrowserForUrlInputSchema,
   openBrowserForUrlOutputSchema,
   openBrowserOutputSchema,
+  releaseBrowserControlInputSchema,
+  releaseBrowserControlOutputSchema,
   reloadBrowserInputSchema,
   reloadBrowserOutputSchema,
+  respondBrowserControlRequestInputSchema,
+  respondBrowserControlRequestOutputSchema,
   restartBrowserOutputSchema,
   setBrowserDevicePresetInputSchema,
+  takeBrowserControlOutputSchema,
 } from './types.js';
 
 export const browserStreamWebSocketEndpoint = {
@@ -65,6 +78,42 @@ export const browserContentEndpoints = {
   >;
 };
 
+export const browserControlRequestEventSchema = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal('pending'),
+    requestId: nonEmptyString,
+    expiresAt: isoTimestampSchema,
+    control: browserControlStateSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literals(['granted', 'denied', 'timeout']),
+    control: browserControlStateSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal('failed'),
+    error: browserApiErrorSchema,
+  }),
+]);
+
+export type BrowserControlRequestEvent = typeof browserControlRequestEventSchema.Type;
+
+export const browserEventStreamEndpoints = {
+  requestControl: {
+    id: 'browser.requestControl',
+    method: 'POST',
+    path: '/browser/sessions/:browserSessionId/control/requests',
+    params: browserSessionRouteParamsSchema,
+    body: createBrowserControlRequestInputSchema,
+    errors: browserApiErrorSchema,
+  },
+} as const satisfies {
+  readonly requestControl: ApiEventStreamEndpoint<
+    typeof browserApiErrorSchema,
+    typeof browserSessionRouteParamsSchema,
+    typeof createBrowserControlRequestInputSchema
+  >;
+};
+
 export const browserOpenPlacementSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('new_surface') }),
   Schema.Struct({ kind: Schema.Literal('empty_surface'), surfaceId: positiveInteger }),
@@ -79,6 +128,7 @@ export const openBrowserInputSchema = Schema.Struct({
   worktreeId: positiveInteger,
   placement: browserOpenPlacementSchema,
   initialUrl: Schema.NullOr(Schema.String),
+  initialControl: Schema.optional(Schema.Literals(['human', 'agent'])),
 });
 
 export const BROWSER_FRAGMENT_MAX_LENGTH = 2_048;
@@ -194,6 +244,56 @@ export const browserEndpoints = {
     output: restartBrowserOutputSchema,
     errors: browserApiErrorSchema,
   },
+  list: {
+    id: 'browser.list',
+    method: 'GET',
+    path: '/browser/sessions',
+    query: listBrowsersQuerySchema,
+    output: listBrowsersOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  info: {
+    id: 'browser.info',
+    method: 'GET',
+    path: '/browser/sessions/:browserSessionId',
+    params: browserSessionRouteParamsSchema,
+    output: browserInfoOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  close: {
+    id: 'browser.close',
+    method: 'DELETE',
+    path: '/browser/sessions/:browserSessionId',
+    params: browserSessionRouteParamsSchema,
+    output: closeBrowserOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  takeControl: {
+    id: 'browser.takeControl',
+    method: 'POST',
+    path: '/browser/sessions/:browserSessionId/control/take',
+    params: browserSessionRouteParamsSchema,
+    output: takeBrowserControlOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  releaseControl: {
+    id: 'browser.releaseControl',
+    method: 'POST',
+    path: '/browser/sessions/:browserSessionId/control/release',
+    params: browserSessionRouteParamsSchema,
+    body: releaseBrowserControlInputSchema,
+    output: releaseBrowserControlOutputSchema,
+    errors: browserApiErrorSchema,
+  },
+  respondControlRequest: {
+    id: 'browser.respondControlRequest',
+    method: 'POST',
+    path: '/browser/sessions/:browserSessionId/control/requests/:requestId/respond',
+    params: browserControlRequestRouteParamsSchema,
+    body: respondBrowserControlRequestInputSchema,
+    output: respondBrowserControlRequestOutputSchema,
+    errors: browserApiErrorSchema,
+  },
   setDevicePreset: {
     id: 'browser.setDevicePreset',
     method: 'POST',
@@ -259,6 +359,43 @@ export const browserEndpoints = {
     typeof restartBrowserOutputSchema,
     typeof browserApiErrorSchema,
     typeof browserTargetRouteParamsSchema
+  >;
+  readonly list: ApiEndpoint<
+    undefined,
+    typeof listBrowsersOutputSchema,
+    typeof browserApiErrorSchema,
+    undefined,
+    typeof listBrowsersQuerySchema
+  >;
+  readonly info: ApiEndpoint<
+    undefined,
+    typeof browserInfoOutputSchema,
+    typeof browserApiErrorSchema,
+    typeof browserSessionRouteParamsSchema
+  >;
+  readonly close: ApiEndpoint<
+    undefined,
+    typeof closeBrowserOutputSchema,
+    typeof browserApiErrorSchema,
+    typeof browserSessionRouteParamsSchema
+  >;
+  readonly takeControl: ApiEndpoint<
+    undefined,
+    typeof takeBrowserControlOutputSchema,
+    typeof browserApiErrorSchema,
+    typeof browserSessionRouteParamsSchema
+  >;
+  readonly releaseControl: ApiEndpoint<
+    typeof releaseBrowserControlInputSchema,
+    typeof releaseBrowserControlOutputSchema,
+    typeof browserApiErrorSchema,
+    typeof browserSessionRouteParamsSchema
+  >;
+  readonly respondControlRequest: ApiEndpoint<
+    typeof respondBrowserControlRequestInputSchema,
+    typeof respondBrowserControlRequestOutputSchema,
+    typeof browserApiErrorSchema,
+    typeof browserControlRequestRouteParamsSchema
   >;
   readonly setDevicePreset: ApiEndpoint<
     typeof setBrowserDevicePresetInputSchema,

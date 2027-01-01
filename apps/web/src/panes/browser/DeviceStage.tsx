@@ -23,6 +23,7 @@ const GUTTER = 24;
 export function DeviceStage({
   device,
   fit,
+  locked = false,
   onResize,
   onScaleChange,
   children,
@@ -30,6 +31,8 @@ export function DeviceStage({
   readonly device: DeviceView | null;
   /** Shrink to fit; otherwise the device is drawn at 100% and scrolls. */
   readonly fit: boolean;
+  /** The device's size is not the user's to change now: no drag handles, and a drag under way is dropped. */
+  readonly locked?: boolean;
   /** Settles once the page has the new size, or refused it. */
   readonly onResize: (size: Size) => Promise<void>;
   readonly onScaleChange: (scale: number) => void;
@@ -58,13 +61,13 @@ export function DeviceStage({
     return () => observer.disconnect();
   }, []);
 
-  // Turning the device off, from here or from another viewer, drops a drag that has not been released.
-  const on = device !== null;
+  // Turning the device off, from here or from another viewer, or locking it drops a drag that has not been released.
+  const resizable = device !== null && !locked;
   useEffect(() => {
-    if (on) return;
+    if (resizable) return;
     drag.current = null;
     setDraft(null);
-  }, [on]);
+  }, [resizable]);
 
   // Hardware sits outside the page's size, so only the fit and the spacing count it.
   const frame = device ? deviceFrame(device) : null;
@@ -169,7 +172,7 @@ export function DeviceStage({
                 </span>
               </div>
             ) : null}
-            {device ? (
+            {resizable ? (
               <>
                 <div
                   title={browserCopy.device.dragWidth}

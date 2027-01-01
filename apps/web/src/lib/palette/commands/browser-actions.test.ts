@@ -144,6 +144,12 @@ function browserSurfaceDetail(): SurfaceDetail {
             failureReason: null,
             failureDiagnostic: null,
             missingLibraries: [],
+            control: {
+              mode: 'unclaimed',
+              idleExpiresAt: null,
+              leaseExpiresAt: null,
+              pendingRequest: null,
+            },
           },
         },
       },
@@ -317,6 +323,7 @@ test('the Browser group lists what the focused browser pane can do right now, an
     canToggleDevTools: false,
     devToolsOpen: false,
     isEmulated: false,
+    control: 'unclaimed',
     commands: {
       toggleDevTools: () => calls.push('devtools'),
       reload: (hard) => calls.push(hard ? 'hard reload' : 'reload'),
@@ -325,6 +332,8 @@ test('the Browser group lists what the focused browser pane can do right now, an
       copyUrl: () => calls.push('copy'),
       rotateViewport: () => calls.push('rotate'),
       resetViewport: () => calls.push('reset'),
+      takeControl: () => calls.push('take'),
+      releaseControl: () => calls.push('release'),
       containsActiveElement: () => false,
     },
   };
@@ -341,6 +350,15 @@ test('the Browser group lists what the focused browser pane can do right now, an
     canToggleDevTools: true,
     isEmulated: true,
   });
+  const driven = { ...blank, hasPage: true, canToggleDevTools: true, isEmulated: true };
+  const held = ['browser-toggle-devtools', 'browser-focus-address', 'browser-copy-url'];
+  const ids = (control: typeof blank.control) =>
+    listed({ ...driven, control }).map((entry) => entry.id);
+  assert.deepEqual(ids('driving'), ['browser-take-control', ...held]);
+  // The runtime refuses to hand over a browser that is still starting.
+  assert.deepEqual(ids('starting'), held);
+  assert.ok(ids('human').includes('browser-release-control'));
+  assert.ok(!ids('human').includes('browser-take-control'));
   for (const entry of page) void entry.run();
   assert.deepEqual(calls, [
     'devtools',
@@ -353,4 +371,9 @@ test('the Browser group lists what the focused browser pane can do right now, an
     'reset',
   ]);
   assert.equal(registry.get(pendingAddressFocusPaneIdAtom), 601);
+
+  calls.length = 0;
+  void listed({ ...driven, control: 'driving' })[0]!.run();
+  void listed({ ...driven, control: 'human' })[0]!.run();
+  assert.deepEqual(calls, ['take', 'release']);
 });

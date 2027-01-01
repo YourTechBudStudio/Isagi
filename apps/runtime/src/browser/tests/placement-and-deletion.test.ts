@@ -38,6 +38,7 @@ function makeRecordingDriver() {
   const createdCdpIds: string[] = [];
   const driver: BrowserTargetDriverShape = {
     ensureReady: Effect.void,
+    wsEndpoint: Effect.succeed('ws://127.0.0.1:9222/devtools/browser/fake'),
     createTarget: () =>
       Effect.sync(() => {
         const cdpTargetId = `cdp-${++seq}`;
@@ -67,6 +68,8 @@ function makeRecordingDriver() {
           captureScreenshot: () => Effect.succeed(null),
           reloadForDevice: () => Effect.void,
           setViewport: () => Effect.void,
+          mirrorAgentDeviceMetrics: () => Effect.void,
+          restoreDeviceState: () => Effect.void,
           setDebuggerWatch: () => Effect.void,
           freeze: () => Effect.void,
           thaw: () => Effect.void,

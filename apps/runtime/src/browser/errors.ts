@@ -21,6 +21,7 @@ export class BrowserRejected extends Data.TaggedError('BrowserRejected')<{
   readonly reason: BrowserRejectionReason;
   readonly message: string;
   readonly targetId?: string | undefined;
+  readonly browserSessionId?: number | undefined;
   readonly diagnostic?: string | null | undefined;
 }> {}
 
@@ -32,11 +33,13 @@ export class BrowserUploadTooLarge extends Data.TaggedError('BrowserUploadTooLar
 
 export class BrowserUnavailable extends Data.TaggedError('BrowserUnavailable')<{
   readonly diagnostic: string | null;
+  readonly browserSessionId?: number | undefined;
 }> {}
 
 export class BrowserLaunchFailed extends Data.TaggedError('BrowserLaunchFailed')<{
   readonly reason: BrowserLaunchFailureReason;
   readonly diagnostic: string | null;
+  readonly browserSessionId?: number | undefined;
   readonly status?: 409 | 503 | undefined;
   readonly targetDestroyed?: boolean | undefined;
 }> {}
@@ -45,8 +48,25 @@ export class BrowserHostSetupRequired extends Data.TaggedError('BrowserHostSetup
   readonly reason: BrowserHostSetupReason;
   readonly missingLibraries: readonly string[];
   readonly diagnostic: string | null;
+  readonly browserSessionId?: number | undefined;
+}> {}
+
+export class BrowserControlHeldByHuman extends Data.TaggedError('BrowserControlHeldByHuman')<{
+  readonly browserSessionId: number;
+  readonly idleExpiresAt: string;
+}> {}
+
+export class BrowserControlHeldByAgent extends Data.TaggedError('BrowserControlHeldByAgent')<{
+  readonly browserSessionId: number;
+  readonly leaseExpiresAt: string | null;
+}> {}
+
+export class BrowserCdpUnauthorized extends Data.TaggedError('BrowserCdpUnauthorized')<{
+  readonly browserSessionId: number;
 }> {}
 
 export type BrowserHostError = BrowserUnavailable | BrowserLaunchFailed | BrowserHostSetupRequired;
 
 export type BrowserDomainError = BrowserRejected | BrowserHostError;
+
+export type BrowserControlError = BrowserControlHeldByHuman | BrowserControlHeldByAgent;

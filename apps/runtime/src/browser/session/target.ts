@@ -205,6 +205,15 @@ export interface LiveBrowserTarget {
   readonly captureScreenshot: (quality: number) => Effect.Effect<Uint8Array | null>;
   /** Applies the size and, when the kind of device changes, the identity the page reports. */
   readonly setViewport: (viewport: BrowserViewportState) => Effect.Effect<void>;
+  /** Mirrors raw agent `Emulation.setDeviceMetricsOverride` params (`null` restores `currentViewport`). */
+  readonly mirrorAgentDeviceMetrics: (
+    rawParams: Record<string, unknown> | null,
+  ) => Effect.Effect<void>;
+  /** Unconditionally clears agent metrics/identity overrides and restores Isagi's viewport, identity, and focus. */
+  readonly restoreDeviceState: (
+    viewport: BrowserViewportState,
+    options: { readonly focused: boolean },
+  ) => Effect.Effect<void>;
   /**
    * Reloads a page that was loaded as another kind of device, so its site can serve the right one. Waits for a
    * navigation in flight, and leaves a form's result page alone because reloading it would submit the form again.
@@ -257,6 +266,8 @@ export interface BrowserTargetDriverShape {
    * spawning if needed). Called BEFORE taking any per-target durable lock.
    */
   readonly ensureReady: Effect.Effect<void, BrowserHostError>;
+  /** Current browser-level CDP WebSocket URL if Chromium is running, otherwise `null`. */
+  readonly wsEndpoint: Effect.Effect<string | null>;
   /**
    * Creates a new window on the already-running Chromium without launching Chromium.
    * If Chromium crashed since `ensureReady`, fails immediately with `chromium_crashed`.
@@ -1280,9 +1291,10 @@ async function setupManagedPage(
     );
 
   let metricsRevision = 0;
+  let activeMetricsCommand: CdpCommand = deviceMetricsCommand(currentViewport);
   const sendDeviceMetrics = () => {
     metricsRevision += 1;
-    return sendCommand(deviceMetricsCommand(currentViewport));
+    return sendCommand(activeMetricsCommand);
   };
 
   const captureScreenshot: LiveBrowserTarget['captureScreenshot'] = (quality) =>
@@ -1318,12 +1330,50 @@ async function setupManagedPage(
         const kind = deviceKind(viewport);
         const kindChanged = kind !== deviceKind(currentViewport);
         currentViewport = viewport;
+        activeMetricsCommand = deviceMetricsCommand(viewport);
         deviceReload.setKind(kind);
         await Promise.all([
           sendDeviceMetrics(),
           ...(kindChanged
             ? deviceIdentityCommands(kind, connection.browserUserAgent).map(sendIdentityCommand)
             : []),
+        ]);
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const mirrorAgentDeviceMetrics: LiveBrowserTarget['mirrorAgentDeviceMetrics'] = (rawParams) =>
+    Effect.tryPromise({
+      try: async () => {
+        activeMetricsCommand =
+          rawParams === null
+            ? deviceMetricsCommand(currentViewport)
+            : ['Emulation.setDeviceMetricsOverride', rawParams];
+        await sendDeviceMetrics();
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
+      Effect.asVoid,
+      Effect.catch(() => Effect.void),
+    );
+
+  const restoreDeviceState: LiveBrowserTarget['restoreDeviceState'] = (viewport, options) =>
+    Effect.tryPromise({
+      try: async () => {
+        const kind = deviceKind(viewport);
+        currentViewport = viewport;
+        activeMetricsCommand = deviceMetricsCommand(viewport);
+        deviceReload.setKind(kind);
+        await cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+        await Promise.all([
+          sendDeviceMetrics(),
+          ...deviceIdentityCommands(kind, connection.browserUserAgent).map(sendIdentityCommand),
+          cdp.send('Emulation.setFocusEmulationEnabled', { enabled: options.focused }),
         ]);
       },
       catch: () => undefined,
@@ -1763,6 +1813,8 @@ async function setupManagedPage(
     ackScreencastFrame,
     captureScreenshot,
     setViewport,
+    mirrorAgentDeviceMetrics,
+    restoreDeviceState,
     reloadForDevice,
     setDebuggerWatch,
     freeze,
@@ -1790,6 +1842,7 @@ const make = Effect.gen(function* () {
         lastKnownUserAgent = conn.browserUserAgent;
       }),
     ).pipe(Effect.asVoid),
+    wsEndpoint: Effect.map(host.currentConnection, (conn) => conn?.wsEndpoint ?? null),
     createTarget: (callbacks) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {

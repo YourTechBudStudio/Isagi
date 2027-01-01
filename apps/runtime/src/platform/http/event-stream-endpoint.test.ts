@@ -154,3 +154,77 @@ test('an allowed origin gets its CORS header on the stream', async () => {
     ['http://allowed.test'],
   );
 });
+
+const postEndpoint = {
+  id: 'test.postEvents',
+  method: 'POST',
+  path: '/test/events/:id/requests',
+  params: Schema.Struct({ id: Schema.String }),
+  body: Schema.Struct({
+    timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 })),
+  }),
+  errors: Schema.Union([
+    apiInfrastructureErrorSchema,
+    Schema.Struct({
+      code: Schema.Literal('test_not_found'),
+      status: Schema.Literal(404),
+      message: Schema.String,
+      requestId: Schema.String,
+    }),
+  ]),
+} as const satisfies ApiEventStreamEndpoint<WireSchema, WireSchema, WireSchema>;
+
+test('POST event stream decodes and validates JSON body, emits heartbeats, and interrupts on disconnect', async () => {
+  const stopped = Effect.runSync(Deferred.make<void>());
+  let seenBody: { readonly timeoutSeconds: number } | null = null;
+  await withListeningServer(
+    Layer.empty,
+    (fastify, runtime) =>
+      registerEventStreamEndpoint(
+        fastify,
+        runtime,
+        postEndpoint,
+        (request) => {
+          seenBody = request.body;
+          return Effect.succeed(
+            Stream.make({ accepted: request.body.timeoutSeconds }).pipe(
+              Stream.concat(Stream.never),
+              Stream.ensuring(Deferred.succeed(stopped, undefined)),
+            ),
+          );
+        },
+        { heartbeatInterval: 30 },
+      ),
+    async (server) => {
+      const url = `${server.origin}${apiBasePath}/test/events/one/requests`;
+
+      // Invalid body fails before stream opens with 400 JSON error envelope.
+      const invalid = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ timeoutSeconds: 0 }),
+      });
+      assert.equal(invalid.status, 400);
+      const invalidBody = (await invalid.json()) as { error: { code: string } };
+      assert.equal(invalidBody.error.code, 'api_request_decoding_failed');
+
+      // Valid POST opens stream, delivers item + heartbeat, and interrupts on client abort.
+      const abort = new AbortController();
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ timeoutSeconds: 12 }),
+        signal: abort.signal,
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(seenBody, { timeoutSeconds: 12 });
+      const { text } = await readUntil(
+        response.body!,
+        (chunk) => chunk.includes('data: {"accepted":12}') && chunk.includes(': heartbeat'),
+      );
+      assert.ok(text.includes(': connected\n\n'));
+      abort.abort();
+      await within(Effect.runPromise(Deferred.await(stopped)));
+    },
+  );
+});

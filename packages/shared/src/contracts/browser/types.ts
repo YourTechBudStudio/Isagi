@@ -1,6 +1,11 @@
 import { Schema } from 'effect';
 
-import { nonEmptyString, nonNegativeInteger, positiveInteger } from '../scalars.js';
+import {
+  isoTimestampSchema,
+  nonEmptyString,
+  nonNegativeInteger,
+  positiveInteger,
+} from '../scalars.js';
 
 /**
  * Opaque target id: `durable:<browserSessionId>` for durable panes, `ephemeral:<uuid>` for
@@ -69,6 +74,120 @@ export const browserNavigationErrorSchema = Schema.Struct({
   errorText: Schema.String,
 });
 
+export const browserControlModeSchema = Schema.Literals(['human', 'agent', 'unclaimed']);
+
+export const browserPendingControlRequestSchema = Schema.Struct({
+  requestId: nonEmptyString,
+  requestedAt: isoTimestampSchema,
+  expiresAt: isoTimestampSchema,
+});
+
+export const browserControlStateSchema = Schema.Struct({
+  mode: browserControlModeSchema,
+  /** ISO-8601 UTC expiry when `mode === 'human'`; always `null` for `agent` and `unclaimed`. */
+  idleExpiresAt: Schema.NullOr(isoTimestampSchema),
+  /** Lease expiry when `mode === 'agent'` and the browser is running; `null` while starting and in other modes. */
+  leaseExpiresAt: Schema.NullOr(isoTimestampSchema),
+  /** At most one active agent request while `mode === 'human'`; `null` otherwise. */
+  pendingRequest: Schema.NullOr(browserPendingControlRequestSchema),
+});
+
+export const browserSessionRouteParamsSchema = Schema.Struct({
+  browserSessionId: positiveInteger,
+});
+
+export const browserControlRequestRouteParamsSchema = Schema.Struct({
+  browserSessionId: positiveInteger,
+  requestId: nonEmptyString,
+});
+
+export const browserSummarySchema = Schema.Struct({
+  id: positiveInteger,
+  worktreeId: positiveInteger,
+  surfaceId: positiveInteger,
+  paneId: positiveInteger,
+  url: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  status: browserRuntimeStatusSchema,
+  control: browserControlStateSchema,
+});
+
+export const listBrowsersQuerySchema = Schema.Struct({
+  worktreeId: positiveInteger,
+});
+
+export const listBrowsersOutputSchema = Schema.Struct({
+  worktreeId: positiveInteger,
+  browsers: Schema.Array(browserSummarySchema),
+});
+
+export const browserCdpEndpointInfoSchema = Schema.Struct({
+  /** Unversioned path `/api/browsers/:id/cdp` relative to the runtime base URL. */
+  path: nonEmptyString,
+  /** 256-bit hex pane-scoped capability token; CLI appends `?token=...` when composing `cdp.wsUrl`. */
+  token: nonEmptyString,
+});
+
+export const browserInfoOutputSchema = Schema.Struct({
+  ...browserSummarySchema.fields,
+  cdp: browserCdpEndpointInfoSchema,
+});
+
+export const closeBrowserOutputSchema = Schema.Struct({
+  browserSessionId: positiveInteger,
+  surfaceId: positiveInteger,
+  paneId: positiveInteger,
+  closed: Schema.Boolean,
+  deletedSurface: Schema.Boolean,
+});
+
+export const takeBrowserControlOutputSchema = Schema.Struct({
+  browserSessionId: positiveInteger,
+  control: browserControlStateSchema,
+});
+
+export const releaseBrowserControlInputSchema = Schema.Struct({
+  actor: Schema.Literals(['human', 'agent']),
+});
+
+export const releaseBrowserControlOutputSchema = Schema.Struct({
+  browserSessionId: positiveInteger,
+  released: Schema.Boolean,
+  control: browserControlStateSchema,
+});
+
+export const createBrowserControlRequestInputSchema = Schema.Struct({
+  /** CLI default is 1_800, matching the human idle timeout. */
+  timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3_600 })),
+});
+
+export const respondBrowserControlRequestInputSchema = Schema.Struct({
+  decision: Schema.Literals(['allow', 'deny']),
+});
+
+export const respondBrowserControlRequestOutputSchema = Schema.Struct({
+  applied: Schema.Boolean,
+  control: browserControlStateSchema,
+});
+
+export const BROWSER_CDP_CLOSE_CODES = {
+  /** Normal release via CLI `release-control`. */
+  CONTROL_RELEASED: 1000,
+  /** Runtime shutdown (sent by `bridgeAgentCdpConnection` scope finalizer on server shutdown). */
+  RUNTIME_SHUTDOWN: 1012,
+  /** Human clicked Take control; close reason is `BROWSER_CONTROL_HELD_BY_HUMAN`. */
+  CONTROL_REVOKED: 4001,
+  /** Agent lease ran out; close reason is `BROWSER_CONTROL_LEASE_EXPIRED`. */
+  LEASE_EXPIRED: 4408,
+  /** Durable pane was closed or deleted. */
+  TARGET_CLOSED: 4404,
+  /** Chromium crashed. */
+  TERMINAL_ERROR: 4410,
+} as const;
+
+export const browserAgentCursorActionSchema = Schema.Literals(['move', 'down', 'up', 'wheel']);
+export const browserAgentCursorButtonSchema = Schema.Literals(['left', 'middle', 'right']);
+
 /**
  * Everything the browser domain itself can answer for. Placement (`paneId`) is composed by the
  * surfaces layer in `browserSessionMetadataSchema`, matching `editorContextFactsSchema`.
@@ -92,6 +211,7 @@ export const browserSessionFactsSchema = Schema.Struct({
   failureReason: Schema.NullOr(browserFailureReasonSchema),
   failureDiagnostic: Schema.NullOr(Schema.String),
   missingLibraries: Schema.Array(nonEmptyString),
+  control: browserControlStateSchema,
 });
 
 export const browserSessionMetadataSchema = Schema.Struct({
@@ -233,6 +353,16 @@ export const browserStreamServerControlMessageSchema = Schema.Union([
     debuggerPaused: Schema.Boolean,
     viewport: browserViewportStateSchema,
     navigationError: Schema.NullOr(browserNavigationErrorSchema),
+    control: Schema.NullOr(browserControlStateSchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal('agentCursor'),
+    visible: Schema.Boolean,
+    x: Schema.Number,
+    y: Schema.Number,
+    action: browserAgentCursorActionSchema,
+    button: Schema.NullOr(browserAgentCursorButtonSchema),
+    clickSeq: nonNegativeInteger,
   }),
   Schema.Struct({
     type: Schema.Literal('clipboard'),
@@ -361,8 +491,33 @@ export const browserStreamClientMessageSchema = Schema.Union([
     type: Schema.Literal('fileChooserCancel'),
     chooserId: nonEmptyString,
   }),
+  Schema.Struct({ type: Schema.Literal('leave') }),
 ]);
 
+export type BrowserControlMode = typeof browserControlModeSchema.Type;
+export type BrowserPendingControlRequest = typeof browserPendingControlRequestSchema.Type;
+export type BrowserControlState = typeof browserControlStateSchema.Type;
+export type BrowserSessionRouteParams = typeof browserSessionRouteParamsSchema.Type;
+export type BrowserControlRequestRouteParams = typeof browserControlRequestRouteParamsSchema.Type;
+export type BrowserSummary = typeof browserSummarySchema.Type;
+export type ListBrowsersQuery = typeof listBrowsersQuerySchema.Type;
+export type ListBrowsersOutput = typeof listBrowsersOutputSchema.Type;
+export type BrowserCdpEndpointInfo = typeof browserCdpEndpointInfoSchema.Type;
+export type BrowserInfoOutput = typeof browserInfoOutputSchema.Type;
+export type CloseBrowserOutput = typeof closeBrowserOutputSchema.Type;
+export type TakeBrowserControlOutput = typeof takeBrowserControlOutputSchema.Type;
+export type ReleaseBrowserControlInput = typeof releaseBrowserControlInputSchema.Type;
+export type ReleaseBrowserControlOutput = typeof releaseBrowserControlOutputSchema.Type;
+export type CreateBrowserControlRequestInput = typeof createBrowserControlRequestInputSchema.Type;
+export type RespondBrowserControlRequestInput = typeof respondBrowserControlRequestInputSchema.Type;
+export type RespondBrowserControlRequestOutput =
+  typeof respondBrowserControlRequestOutputSchema.Type;
+export type BrowserAgentCursorAction = typeof browserAgentCursorActionSchema.Type;
+export type BrowserAgentCursorButton = typeof browserAgentCursorButtonSchema.Type;
+export type BrowserStreamAgentCursorMessage = Extract<
+  BrowserStreamServerControlMessage,
+  { readonly type: 'agentCursor' }
+>;
 export type BrowserTargetId = typeof browserTargetIdSchema.Type;
 export type BrowserDevicePresetId = typeof browserDevicePresetIdSchema.Type;
 export type BrowserOrientation = typeof browserOrientationSchema.Type;

@@ -12,6 +12,7 @@ import { dragAcross, selectedText } from './support/select-text.js';
  * - address-bar focus landing on fresh launch & split, plus draft preservation on rejected address
  * - launching from palette, worktree context menu, and EmptySurface, and splitting from header, pane menu, and palette
  * - the one-row toolbar at wide and narrow pane widths, path suggestions, the pane's own shortcuts and palette group
+ * - who is in control: an agent's pane and cursor, requests, leaving the surface, and the keyboard through all of it
  * - device mode, shared with other viewers, and docked DevTools: side, size, focus and the paused banner
  */
 
@@ -44,6 +45,28 @@ const CLIENT_SETTINGS = {
   chat: { verbosity: 'medium' },
 };
 
+interface FakeControl {
+  mode: 'human' | 'agent' | 'unclaimed';
+  idleExpiresAt: string | null;
+  leaseExpiresAt: string | null;
+  pendingRequest: { requestId: string; requestedAt: string; expiresAt: string } | null;
+}
+
+const LATER = '2099-01-01T00:00:00.000Z';
+const NOBODY: FakeControl = {
+  mode: 'unclaimed',
+  idleExpiresAt: null,
+  leaseExpiresAt: null,
+  pendingRequest: null,
+};
+const HUMAN: FakeControl = { ...NOBODY, mode: 'human', idleExpiresAt: LATER };
+const STARTING: FakeControl = { ...NOBODY, mode: 'agent' };
+const DRIVING: FakeControl = { ...STARTING, leaseExpiresAt: LATER };
+const requested = (requestId: string): FakeControl => ({
+  ...HUMAN,
+  pendingRequest: { requestId, requestedAt: LATER, expiresAt: LATER },
+});
+
 interface FakePane {
   id: number;
   surfaceId: number;
@@ -57,6 +80,8 @@ interface FakePane {
   failureReason: string | null;
   failureDiagnostic: string | null;
   missingLibraries: string[];
+  /** Nobody's when left out. */
+  control?: FakeControl;
   /** What the page's stream says beyond the defaults. `pushState` adds to it. */
   live?: Partial<{
     canGoBack: boolean;
@@ -89,6 +114,7 @@ const streamState = (pane: FakePane) => ({
   debuggerPaused: false,
   viewport: PANE_VIEWPORT,
   navigationError: pane.navigationError,
+  control: pane.control ?? NOBODY,
   ...pane.live,
 });
 
@@ -151,6 +177,10 @@ async function installFakeBrowserRuntime(
   const pageCalls: string[] = [];
   const devToolsLoads = { count: 0 };
   const presetCalls: Record<string, unknown>[] = [];
+  /** Take, release and answers to requests, in the order they were asked for. */
+  const controlCalls: unknown[] = [];
+  const eventSockets: FakeStreamSocket[] = [];
+  let failNextAnswer = false;
   const streamClientMessages: unknown[] = [];
   const streamSockets: FakeStreamSocket[] = [];
   let rejectNextNavigate = options.rejectNextNavigate === true;
@@ -169,6 +199,25 @@ async function installFakeBrowserRuntime(
     const pane = surfaces[0]!.panes[0]!;
     pane.live = { ...pane.live, ...live };
     broadcast(pane);
+  };
+
+  /** Hands the first pane to someone, in the session and on its stream, the way the runtime does. */
+  const setControl = (control: FakeControl, delivery: { readonly stream?: boolean } = {}) => {
+    const pane = surfaces[0]!.panes[0]!;
+    pane.control = control;
+    if (delivery.stream !== false) broadcast(pane);
+    const event = JSON.stringify({
+      id: `evt_control_${Math.random()}`,
+      type: 'browser_session_changed',
+      occurredAt: '2026-06-12T00:00:00.000Z',
+      payload: {
+        browserSessionId: pane.browserSessionId,
+        worktreeId: 10,
+        surfaceId: pane.surfaceId,
+        paneId: pane.id,
+      },
+    });
+    for (const socket of eventSockets) socket.send(event);
   };
 
   const toWorkspaceSnapshot = () => ({
@@ -272,6 +321,7 @@ async function installFakeBrowserRuntime(
             failureReason: p.failureReason,
             failureDiagnostic: p.failureDiagnostic,
             missingLibraries: p.missingLibraries,
+            control: p.control ?? NOBODY,
           },
         },
       })),
@@ -286,6 +336,7 @@ async function installFakeBrowserRuntime(
     });
 
   await page.routeWebSocket(/\/api\/v1\/events$/, (ws) => {
+    eventSockets.push({ send: (d) => ws.send(d), close: (opts) => ws.close(opts) });
     ws.onMessage(() => {});
   });
 
@@ -467,6 +518,45 @@ async function installFakeBrowserRuntime(
       return ok(route, { url: body.url });
     }
 
+    const controlMatch =
+      /^\/browser\/sessions\/(\d+)\/control\/(take|release|requests\/([^/]+)\/respond)$/.exec(path);
+    if (method === 'POST' && controlMatch) {
+      const body = route.request().postDataJSON() as { decision?: string } | null;
+      const requestId = controlMatch[3];
+      controlCalls.push(requestId ? { requestId, ...body } : controlMatch[2]);
+      const pane = surfaces.flatMap((s) => s.panes)[0]!;
+      if (requestId && failNextAnswer) {
+        failNextAnswer = false;
+        return route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: {
+              code: 'browser_rejected',
+              status: 400,
+              message: 'starting',
+              requestId: 'browser-spec',
+              data: { reason: 'browser_starting' },
+            },
+          }),
+        });
+      }
+      const next =
+        controlMatch[2] === 'take'
+          ? HUMAN
+          : requestId
+            ? body?.decision === 'allow'
+              ? DRIVING
+              : HUMAN
+            : NOBODY;
+      setControl(next);
+      return ok(route, {
+        browserSessionId: pane.browserSessionId,
+        control: next,
+        ...(requestId ? { applied: true } : { released: true }),
+      });
+    }
+
     const actionMatch = /^\/browser\/targets\/[^/]+\/(reload|back|forward)$/.exec(path);
     if (method === 'POST' && actionMatch) {
       const body = route.request().postDataJSON() as { hard?: boolean } | null;
@@ -570,6 +660,11 @@ async function installFakeBrowserRuntime(
     pageCalls,
     devToolsLoads,
     presetCalls,
+    controlCalls,
+    setControl,
+    failNextAnswer: () => {
+      failNextAnswer = true;
+    },
     pushState,
     pushControl,
     streamClientMessages,
@@ -781,6 +876,7 @@ test('inline recovery, navigation failure, and rejected address draft preservati
         url: 'http://127.0.0.1:49999/failed-link',
         errorText: 'net::ERR_CONNECTION_REFUSED',
       },
+      control: NOBODY,
     }),
   );
   const navFailure = page.locator('[data-browser-navigation-failure]');
@@ -1421,6 +1517,15 @@ test('the palette acts on the focused browser pane, and only on one', async ({ p
   await expect(address(page)).toBeFocused();
   await choose('Toggle DevTools');
   await expect(page.locator(DEVTOOLS)).toBeVisible();
+
+  // Control changes hands from the keyboard too, and the keyboard lands where it then belongs.
+  await choose('Toggle DevTools');
+  runtime.setControl(DRIVING);
+  await expect(pane(page)).toBeFocused();
+  await choose('Take control of browser');
+  await expect(page.locator('[data-browser-input="true"]')).toBeFocused();
+  await choose('Release control of browser');
+  await expect.poll(() => runtime.controlCalls).toEqual(['take', 'release']);
 });
 
 test('page prompts render in the overlay layer, work by keyboard, handle upload limits, withdraw expired downloads, and popupOpened activates the new surface', async ({
@@ -1563,6 +1668,543 @@ test('page prompts render in the overlay layer, work by keyboard, handle upload 
     paneId: 602,
   });
   await expect(page.locator('[data-browser-target="durable:2"]')).toBeVisible();
+});
+
+const canvas = (page: Page) => page.locator('[data-browser-canvas]');
+const take = (page: Page) => page.locator('[data-browser-take-control]');
+const card = (page: Page) => page.locator('[data-browser-control-request]');
+const offer = (page: Page) => page.locator('[data-browser-control-offer]');
+const sent = (runtime: { streamClientMessages: unknown[] }, type: string) =>
+  runtime.streamClientMessages.filter((message) => (message as { type?: string }).type === type);
+/** Marks this load of Isagi, to tell later whether a key reloaded it. */
+const markLoad = (page: Page) =>
+  page.evaluate(() => void ((window as unknown as { kept: boolean }).kept = true));
+const sameLoad = (page: Page) =>
+  page.evaluate(() => (window as unknown as { kept?: boolean }).kept === true);
+const frames = (page: Page) =>
+  page.evaluate(async () => {
+    for (let frame = 0; frame < 6; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  });
+
+test('an agent in control: the page and its tools are locked, the rest of the pane still works', async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [
+      browserSurface({
+        control: HUMAN,
+        live: {
+          ...live,
+          canGoBack: true,
+          canGoForward: true,
+          viewport: { ...PANE_VIEWPORT, presetId: 'mobile_standard', width: 390, height: 600 },
+        },
+      }),
+    ],
+  });
+  await page.goto('./');
+  await activated(page, () => canvas(page).click());
+  await expect(pageInput(page)).toBeFocused();
+  await expect(page.locator('[data-browser-release-control]')).toBeVisible();
+  await markLoad(page);
+
+  // An open prompt goes with the page, and so does a drag on the device's edge.
+  runtime.pushControl({
+    type: 'dialog',
+    dialogId: 'd1',
+    dialogType: 'confirm',
+    message: 'Sure?',
+    defaultPrompt: '',
+  });
+  await expect(page.getByText('Sure?')).toBeVisible();
+  runtime.setControl(DRIVING);
+  await expect(page.locator('[data-browser-control-status="agent"]')).toHaveText(
+    /Agent in control/u,
+  );
+  await expect(page.getByText('Sure?')).toBeHidden();
+  await expect(page.locator('[data-browser-device-edge]')).toHaveCount(0);
+  await expect(page.locator('[data-browser-edge-glow="working"]')).toBeVisible();
+
+  for (const name of ['Back', 'Forward', 'Reload', 'Device size', 'Device preset', 'Rotate']) {
+    await expect(tool(page, name)).toBeDisabled();
+  }
+  await expect(page.getByRole('textbox', { name: 'Width' })).toBeDisabled();
+  for (const name of ['Copy URL', 'DevTools', 'Split pane right']) {
+    await expect(tool(page, name)).toBeEnabled();
+  }
+  await tool(page, 'Show at 100%').click();
+  await expect(tool(page, 'Shrink to fit')).toBeVisible();
+
+  // The keyboard stays in the pane, which goes on claiming Reload so that it cannot reload Isagi.
+  await activated(page, () => canvas(page).click({ position: { x: 60, y: 60 } }));
+  await expect(pane(page)).toBeFocused();
+  const before = runtime.streamClientMessages.length;
+  for (const chord of ['r', 'Shift+r', '[', ']']) await page.keyboard.press(`${MOD}+${chord}`);
+  await page.keyboard.press('q');
+  await page.mouse.wheel(0, 200);
+  await frames(page);
+  expect(await sameLoad(page)).toBe(true);
+  expect(runtime.pageCalls).toEqual([]);
+  expect(
+    runtime.streamClientMessages
+      .slice(before)
+      .filter((m) =>
+        ['mouse', 'wheel', 'key', 'insertText'].includes((m as { type: string }).type),
+      ),
+  ).toEqual([]);
+
+  // The address can be read and selected, not changed.
+  await page.keyboard.press(`${MOD}+l`);
+  await expect(address(page)).toBeFocused();
+  await expect(address(page)).toHaveAttribute('readonly', '');
+  await page.keyboard.type('nope');
+  await page.keyboard.press('Enter');
+  await expect(address(page)).toHaveValue('http://localhost:3000/');
+  expect(runtime.navigateCalls).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(pane(page)).toBeFocused();
+
+  // Taking control gives the page back, keyboard included. The agent has answered the prompt by now.
+  runtime.pushControl({ type: 'dialogClosed', dialogId: 'd1' });
+  await take(page).click();
+  await expect(page.locator('[data-browser-release-control]')).toBeVisible();
+  await expect(pageInput(page)).toBeFocused();
+  await expect(tool(page, 'Reload')).toBeEnabled();
+  await page.locator('[data-browser-release-control]').click();
+  await expect(page.locator('[data-browser-release-control]')).toHaveCount(0);
+  expect(runtime.controlCalls).toEqual(['take', 'release']);
+});
+
+test('while an agent drives, the page’s prompts are its own and finished downloads stay the user’s', async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: HUMAN, live })],
+  });
+  const downloadId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  await page.route(new RegExp(`/downloads/${downloadId}`), (route) =>
+    route.fulfill({
+      headers: { 'content-disposition': 'attachment; filename="report.csv"' },
+      contentType: 'text/csv',
+      body: 'a,b',
+    }),
+  );
+  await page.goto('./');
+  await expect(tool(page, 'DevTools')).toBeEnabled();
+
+  const openSelect = (selectId: string) =>
+    runtime.pushControl({
+      type: 'selectMenu',
+      selectId,
+      x: 40,
+      y: 50,
+      width: 180,
+      height: 32,
+      selectedIndex: 0,
+      options: [{ label: 'Alpha', disabled: false }],
+    });
+  const openChooser = (chooserId: string) =>
+    runtime.pushControl({ type: 'fileChooser', chooserId, multiple: false, accept: [] });
+  const menu = page.locator('[data-browser-select-menu]');
+  const chooser = page.locator('[data-browser-file-chooser]');
+  const download = page.locator(`[data-browser-download="${downloadId}"]`);
+
+  openSelect('before');
+  openChooser('before');
+  runtime.pushControl({
+    type: 'download',
+    downloadId,
+    fileName: 'report.csv',
+    state: 'completed',
+    receivedBytes: 3,
+    totalBytes: 3,
+  });
+  await expect(menu).toBeVisible();
+  await expect(chooser).toBeVisible();
+  await expect(download).toBeVisible();
+
+  // Prompts already open go when the agent takes over, and ones it opens itself never show.
+  runtime.setControl(DRIVING);
+  await expect(menu).toHaveCount(0);
+  await expect(chooser).toHaveCount(0);
+  openSelect('during');
+  openChooser('during');
+  await frames(page);
+  await expect(menu).toHaveCount(0);
+  await expect(chooser).toHaveCount(0);
+  // Hiding a prompt must not answer it: the agent may still want to.
+  expect(sent(runtime, 'selectReply')).toEqual([]);
+  expect(sent(runtime, 'fileChooserCancel')).toEqual([]);
+
+  const saved = page.waitForEvent('download');
+  await download.locator('[data-browser-download-save]').click();
+  expect((await saved).suggestedFilename()).toBe('report.csv');
+  await expect(take(page)).toBeVisible();
+  await download.locator('[data-browser-download-dismiss]').click();
+  await expect(download).toHaveCount(0);
+  await expect(offer(page)).toHaveCount(0);
+
+  // A prompt nobody answered is the user's again along with the page.
+  await take(page).click();
+  await expect(page.locator('[data-browser-select-menu="during"]')).toBeVisible();
+  await expect(page.locator('[data-browser-file-chooser="during"]')).toBeVisible();
+});
+
+test('an address being typed is dropped when an agent takes over', async ({ page }) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: HUMAN, live })],
+  });
+  await page.goto('./');
+  await activated(page, () => address(page).click());
+  await address(page).fill('example.com/half');
+  runtime.setControl(DRIVING);
+  await expect(address(page)).toHaveValue('http://localhost:3000/');
+  await expect(address(page)).toBeFocused();
+  runtime.setControl(HUMAN);
+  await expect(address(page)).not.toHaveAttribute('readonly', '');
+  await address(page).fill('example.com');
+  await address(page).press('Enter');
+  await expect.poll(() => runtime.navigateCalls.length).toBe(1);
+});
+
+test('a drag on the device’s edge is dropped when an agent takes over', async ({ page }) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [
+      browserSurface({
+        control: HUMAN,
+        live: {
+          ...live,
+          viewport: { ...PANE_VIEWPORT, presetId: 'mobile_standard', width: 390, height: 600 },
+        },
+      }),
+    ],
+  });
+  await page.goto('./');
+  const box = (await page.locator('[data-browser-device-edge="width"]').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 3 });
+  await expect(page.locator('[data-browser-device-draft]')).toBeVisible();
+  runtime.setControl(DRIVING);
+  await expect(page.locator('[data-browser-device-draft]')).toHaveCount(0);
+  await page.mouse.up();
+  await frames(page);
+  expect(runtime.presetCalls).toEqual([]);
+});
+
+test('pressing a page an agent drives offers control there, and only a press does', async ({
+  page,
+}) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: STARTING, live })],
+  });
+  await page.goto('./');
+  await expect(page.locator('[data-browser-starting-for-agent]')).toBeVisible();
+  await expect(take(page)).toBeDisabled();
+  await page.locator('[data-browser-starting-for-agent]').click();
+  await expect(offer(page)).toHaveCount(0);
+
+  runtime.setControl(DRIVING);
+  await expect(page.locator('[data-browser-starting-for-agent]')).toHaveCount(0);
+  await expect(take(page)).toBeEnabled();
+  await canvas(page).hover();
+  await page.mouse.wheel(0, 100);
+  await page.keyboard.press('a');
+  await expect(offer(page)).toHaveCount(0);
+
+  // A press near the corner: the card stays inside the page area.
+  const area = (await canvas(page).boundingBox())!;
+  await page.mouse.click(area.x + area.width - 16, area.y + area.height - 16);
+  await expect(offer(page)).toBeVisible();
+  const box = (await offer(page).boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(area.y + area.height);
+  await expect(offer(page)).toHaveCount(0, { timeout: 6_000 });
+
+  await canvas(page).click();
+  await offer(page).getByRole('button', { name: 'Take control' }).click();
+  await expect(offer(page)).toHaveCount(0);
+  expect(runtime.controlCalls).toEqual(['take']);
+});
+
+test('a control request floats over the page, waits for an answer, and leaves the keyboard alone', async ({
+  page,
+}) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: HUMAN, live })],
+  });
+  await page.goto('./');
+  await activated(page, () => canvas(page).click());
+  await markLoad(page);
+  const size = await canvas(page).boundingBox();
+  const mouse = sent(runtime, 'mouse').length;
+
+  runtime.setControl(requested('r1'));
+  await expect(card(page)).toBeVisible();
+  await expect(page.locator('[data-browser-edge-glow="waiting"]')).toBeVisible();
+  await expect(pageInput(page)).toBeFocused();
+  expect(await canvas(page).boundingBox()).toEqual(size);
+
+  // Above a prompt the page has open, too.
+  runtime.pushControl({
+    type: 'dialog',
+    dialogId: 'd1',
+    dialogType: 'alert',
+    message: 'Hello',
+    defaultPrompt: '',
+  });
+  await expect(page.getByText('Hello')).toBeVisible();
+
+  // An answer that failed can be given again.
+  runtime.failNextAnswer();
+  await card(page).getByRole('button', { name: 'Keep control' }).click();
+  await expect(page.locator('[data-browser-navigation-error]')).toContainText('still starting');
+  await expect(card(page).getByRole('button', { name: 'Keep control' })).toBeEnabled();
+  runtime.pushControl({ type: 'dialogClosed', dialogId: 'd1' });
+  await card(page).getByRole('button', { name: 'Keep control' }).click();
+  await expect(card(page)).toHaveCount(0);
+  await expect(pageInput(page)).toBeFocused();
+
+  runtime.setControl(requested('r2'));
+  await card(page).getByRole('button', { name: 'Allow' }).click();
+  await expect(page.locator('[data-browser-control-status="agent"]')).toBeVisible();
+  await expect(card(page)).toHaveCount(0);
+  await expect(pane(page)).toBeFocused();
+  await page.keyboard.press(`${MOD}+r`);
+  await frames(page);
+  expect(await sameLoad(page)).toBe(true);
+  expect(runtime.controlCalls).toEqual([
+    { requestId: 'r1', decision: 'deny' },
+    { requestId: 'r1', decision: 'deny' },
+    { requestId: 'r2', decision: 'allow' },
+  ]);
+  expect(sent(runtime, 'mouse')).toHaveLength(mouse);
+});
+
+test('both answers are off while one is on its way', async ({ page }) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: requested('r1'), live })],
+  });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/control\/requests\/r1\/respond$/, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto('./');
+  await card(page).getByRole('button', { name: 'Allow' }).click();
+  await expect(card(page).getByRole('button', { name: 'Allow' })).toBeDisabled();
+  await expect(card(page).getByRole('button', { name: 'Keep control' })).toBeDisabled();
+  release();
+  await expect(card(page)).toHaveCount(0);
+  expect(runtime.controlCalls).toHaveLength(1);
+});
+
+test('a narrow pane keeps who is in control and Take control, and moves Release control to More', async ({
+  page,
+}) => {
+  await page.setViewportSize(NARROW);
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: DRIVING, live })],
+  });
+  await page.goto('./');
+  await expect(page.locator('[data-browser-control-status="agent"]')).toHaveText(/Agent$/u);
+  await expect(take(page)).toBeVisible();
+  for (const name of ['Back', 'Reload']) await expect(tool(page, name)).toBeHidden();
+  runtime.setControl(HUMAN);
+  await expect(page.locator('[data-browser-release-control]')).toBeHidden();
+  await tool(page, 'More').click();
+  await page.getByRole('menuitem', { name: 'Release control' }).click();
+  await expect.poll(() => runtime.controlCalls).toEqual(['release']);
+});
+
+test('the agent’s cursor follows the page’s own coordinates, and the page keeps its shape', async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  const tall = { ...PANE_VIEWPORT, width: 1280, height: 2400 };
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: DRIVING, live: { ...live, viewport: tall } })],
+  });
+  await page.goto('./');
+  await expect(tool(page, 'DevTools')).toBeEnabled();
+  const jpeg = await page.evaluate(() => {
+    const drawn = document.createElement('canvas');
+    drawn.width = 128;
+    drawn.height = 240;
+    drawn.getContext('2d')!.fillRect(0, 0, 128, 240);
+    return drawn.toDataURL('image/jpeg').split(',')[1]!;
+  });
+  // Several, because a size read from a closed frame only sometimes loses the race.
+  for (let frame = 0; frame < 4; frame += 1) {
+    for (const socket of runtime.streamSockets) socket.send(Buffer.from(jpeg, 'base64'));
+    await frames(page);
+  }
+  const box = (await canvas(page).boundingBox())!;
+  expect(box.width / box.height).toBeCloseTo(128 / 240, 1);
+
+  const cursor = (over: Record<string, unknown>) =>
+    runtime.pushControl({
+      type: 'agentCursor',
+      visible: true,
+      x: 640,
+      y: 600,
+      action: 'move',
+      button: null,
+      clickSeq: 0,
+      ...over,
+    });
+  const overlay = page.locator('[data-browser-agent-cursor]');
+  const tip = page.locator('[data-browser-agent-cursor-tip]');
+  const at = async () => {
+    const spot = (await tip.boundingBox())!;
+    return { x: (spot.x - box.x) / box.width, y: (spot.y - box.y) / box.height };
+  };
+  cursor({});
+  await expect(overlay).toBeVisible();
+  await expect.poll(async () => (await at()).x).toBeCloseTo(0.5, 1);
+  await expect.poll(async () => (await at()).y).toBeCloseTo(0.25, 1);
+
+  cursor({ x: 1152, y: 1800, action: 'down', button: 'left', clickSeq: 1 });
+  await expect(page.locator('[data-browser-agent-click="left"]')).toHaveCount(1);
+  await expect.poll(async () => (await at()).x).toBeCloseTo(0.9, 1);
+  await expect.poll(async () => (await at()).y).toBeCloseTo(0.75, 1);
+  cursor({ x: 1152, y: 1800, action: 'down', button: 'right', clickSeq: 2 });
+  await expect(page.locator('[data-browser-agent-click="right"]')).toHaveCount(2);
+
+  cursor({ visible: false });
+  await expect(overlay).toHaveCount(0);
+  cursor({ clickSeq: 2 });
+  await expect(overlay).toHaveCount(1);
+  runtime.setControl(HUMAN);
+  await expect(overlay).toHaveCount(0);
+  runtime.setControl(DRIVING);
+  await expect(take(page)).toBeVisible();
+  await expect(overlay).toHaveCount(0);
+});
+
+test('reduced motion: the agent’s cursor jumps, and presses draw no rings', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: DRIVING, live })],
+  });
+  await page.goto('./');
+  await expect(tool(page, 'DevTools')).toBeAttached();
+  await expect(take(page)).toBeEnabled();
+  await frames(page);
+  runtime.pushControl({
+    type: 'agentCursor',
+    visible: true,
+    x: 500,
+    y: 350,
+    action: 'down',
+    button: 'left',
+    clickSeq: 1,
+  });
+  await expect(page.locator('[data-browser-agent-cursor]')).toBeVisible();
+  await expect(page.locator('[data-browser-agent-click]')).toHaveCount(0);
+});
+
+test('leaving the browser’s surface lets go of control; zen mode does not', async ({ page }) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [
+      browserSurface({ control: HUMAN, live }),
+      {
+        ...browserSurface({
+          id: 602,
+          surfaceId: 502,
+          browserSessionId: 2,
+          targetId: 'durable:2',
+          title: 'Second',
+          live,
+        }),
+        id: 502,
+        title: 'Second',
+        activePaneId: 602,
+      },
+    ],
+  });
+  await page.goto('./');
+  await expect.poll(() => runtime.streamSockets.length).toBeGreaterThan(0);
+  await expect(page.locator('[data-browser-release-control]')).toBeAttached();
+  await frames(page);
+
+  // Nothing has been activated here yet: the surface is only the one the runtime restored.
+  for (let toggle = 0; toggle < 2; toggle += 1) {
+    const sockets = runtime.streamSockets.length;
+    // The page takes this key while it has the keyboard.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press(`${MOD}+.`);
+    await expect.poll(() => runtime.streamSockets.length).toBeGreaterThan(sockets);
+    await frames(page);
+    // The page is sized to where the pane settles, not to the scale it animates in from.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const stage = document.querySelector('[data-browser-view]')!.getBoundingClientRect();
+          const box = document.querySelector('[data-browser-canvas]')!.getBoundingClientRect();
+          const width = Math.abs(stage.width - box.width);
+          const height = Math.abs(stage.height - box.height);
+          return (
+            Math.min(width, height) < 2 &&
+            box.width < stage.width + 2 &&
+            box.height < stage.height + 2
+          );
+        }),
+      )
+      .toBe(true);
+  }
+  expect(sent(runtime, 'leave')).toEqual([]);
+
+  await page.getByText('Second', { exact: true }).first().click();
+  await expect(pane(page)).toHaveAttribute('data-browser-target', 'durable:2');
+  await expect.poll(() => sent(runtime, 'leave').length).toBe(1);
+});
+
+test('a start that fails hands the pane back, and a later agent’s browser is picked up once', async ({
+  page,
+}) => {
+  const runtime = await installFakeBrowserRuntime(page, {
+    initialSurfaces: [browserSurface({ control: STARTING, live })],
+  });
+  await page.goto('./');
+  await expect(take(page)).toBeDisabled();
+  const fail = () => {
+    runtime.pushControl({
+      type: 'error',
+      code: 'browser_launch_failed',
+      reason: 'launch_failed',
+      missingLibraries: [],
+      diagnostic: 'no luck',
+    });
+  };
+  // The stream's last word is `starting`; only the session hears that nobody is in control any more.
+  fail();
+  runtime.setControl(NOBODY, { stream: false });
+  await expect(take(page)).toHaveCount(0);
+  await expect(page.locator('[data-browser-failure]')).toBeVisible();
+
+  const sockets = runtime.streamSockets.length;
+  runtime.setControl(STARTING, { stream: false });
+  await expect(take(page)).toBeDisabled();
+  expect(runtime.streamSockets).toHaveLength(sockets);
+  runtime.setControl(DRIVING, { stream: false });
+  await expect.poll(() => runtime.streamSockets.length).toBe(sockets + 1);
+  await expect(page.locator('[data-browser-failure]')).toBeHidden();
+
+  // Failing again does not loop, and Retry only looks again: restarting is the agent's to do.
+  fail();
+  runtime.setControl({ ...DRIVING, leaseExpiresAt: '2099-01-02T00:00:00.000Z' }, { stream: false });
+  await expect(page.locator('[data-browser-failure]')).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(runtime.streamSockets).toHaveLength(sockets + 1);
+  await page.locator('[data-browser-failure]').getByRole('button', { name: 'Retry' }).click();
+  await expect.poll(() => runtime.streamSockets.length).toBe(sockets + 2);
+  expect(runtime.restartCalls).toEqual([]);
 });
 
 test('phase 5 qualitative prompt screenshots (opt-in via ISAGI_CAPTURE_PHASE5_SHOTS)', async ({

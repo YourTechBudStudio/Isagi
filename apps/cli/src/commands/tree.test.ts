@@ -21,6 +21,7 @@ const groups = new Set([
   'isagi surfaces',
   'isagi panes',
   'isagi agents',
+  'isagi browsers',
 ]);
 
 async function refused(line: string) {
@@ -141,6 +142,14 @@ test('the postmortem and reconstruction command lines parse', async () => {
     'agents history 7 --json',
     'agents interrupt 7 --json',
     'agents mode 7 fluidcast --json',
+    'browsers list --worktree 3 --json',
+    'browsers open https://example.com --worktree 3 --json',
+    'browsers open --json',
+    'browsers info 7 --json',
+    'browsers request-control 7 --timeout 120 --json',
+    'browsers wait 7 --timeout 60 --json',
+    'browsers release-control 7 --json',
+    'browsers close 7 --json',
     'serve',
     'serve --port 11299 --host 0.0.0.0 --data-dir /srv/isagi --json',
   ]) {

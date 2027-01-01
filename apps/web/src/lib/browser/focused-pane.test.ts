@@ -26,6 +26,7 @@ function route(t: TestContext, input: { pane: boolean; holdsFocus?: boolean; dra
     canToggleDevTools: true,
     devToolsOpen: false,
     isEmulated: false,
+    control: 'unclaimed',
     commands: {
       toggleDevTools: () => calls.push('docked'),
       reload: noop,
@@ -34,6 +35,8 @@ function route(t: TestContext, input: { pane: boolean; holdsFocus?: boolean; dra
       copyUrl: noop,
       rotateViewport: noop,
       resetViewport: noop,
+      takeControl: noop,
+      releaseControl: noop,
       containsActiveElement: () => input.holdsFocus === true,
     },
   };

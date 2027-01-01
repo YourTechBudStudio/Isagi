@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Deferred, Effect, Fiber, PubSub, type Scope } from 'effect';
 
-import type { BrowserViewportState } from '@isagi/shared/contracts';
+import type { BrowserControlMode, BrowserViewportState } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
 import type { BrowserHostError } from '../errors.js';
@@ -47,6 +47,7 @@ export interface PopupTargetEntry {
   destroyedByPage: boolean;
   popupClosedPublished: boolean;
   openerCdpTargetId: string | null;
+  openerControlMode: BrowserControlMode | null;
   triggeringViewerId: string | null;
   popupReadyPublished: boolean;
   attachmentReceived: boolean;
@@ -54,6 +55,7 @@ export interface PopupTargetEntry {
   pendingNavigateUrl: string | null;
   rawPopupErrorText: string | null;
   rawPopupSession: RawCdpSession | null;
+  popupAdoptedDeferred: Deferred.Deferred<void> | null;
   closeRawPopup: (() => void) | null;
   unsubscribeRawPopupDialog: (() => void) | null;
   unsubscribeRawPopupNetwork: (() => void) | null;
@@ -78,6 +80,7 @@ export interface PopupOrchestratorDeps<TEntry extends PopupTargetEntry> {
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E, R>;
   readonly findAnyByCdpTarget: (cdpTargetId: string) => TEntry | null;
+  readonly getOpenerControlMode: (entry: TEntry) => BrowserControlMode;
   readonly createPendingPopupEntry: (input: {
     readonly ephemId: string;
     readonly worktreeId: number;
@@ -86,9 +89,11 @@ export interface PopupOrchestratorDeps<TEntry extends PopupTargetEntry> {
     readonly isLoading: boolean;
     readonly viewport: BrowserViewportState;
     readonly openerCdpTargetId: string | null;
+    readonly openerControlMode: BrowserControlMode;
     readonly triggeringViewerId: string | null;
     readonly pendingCdpTargetId: string;
     readonly rawPopupSession: RawCdpSession;
+    readonly popupAdoptedDeferred: Deferred.Deferred<void>;
     readonly closeRawPopup: () => void;
   }) => TEntry;
   readonly scheduleEphemeralIdleExpiry: (entry: TEntry) => Effect.Effect<void>;
@@ -256,9 +261,11 @@ export function createPopupOrchestrator<TEntry extends PopupTargetEntry>(
         openerViewport.presetId === 'responsive' ? DEFAULT_BROWSER_VIEWPORT : openerViewport;
       const held = deps.driver.sendHeldPopupOverrides(popup.session, viewport);
       const worktreeId = openerEntry.worktreeId;
+      const openerControlMode = deps.getOpenerControlMode(openerEntry);
       const triggeringViewerId = openerEntry.lastActiveViewerId;
       const ephemId = randomUUID();
       const generation = deps.nextGeneration();
+      const popupAdoptedDeferred = yield* Deferred.make<void>();
 
       const entry = deps.createPendingPopupEntry({
         ephemId,
@@ -268,9 +275,11 @@ export function createPopupOrchestrator<TEntry extends PopupTargetEntry>(
         isLoading: !decision.deliberateBlank,
         viewport,
         openerCdpTargetId: openerCdpId,
+        openerControlMode,
         triggeringViewerId,
         pendingCdpTargetId: popup.targetId,
         rawPopupSession: popup.session,
+        popupAdoptedDeferred,
         closeRawPopup: popup.safeDiscard,
       });
 
@@ -450,7 +459,15 @@ export function createPopupOrchestrator<TEntry extends PopupTargetEntry>(
           if (durableSessionIdToNotify !== null) {
             yield* deps.publishSessionChanged(durableSessionIdToNotify);
           }
-        }),
+        }).pipe(
+          Effect.ensuring(
+            Effect.suspend(() => {
+              const adopted = entry.popupAdoptedDeferred;
+              entry.popupAdoptedDeferred = null;
+              return adopted ? Deferred.succeed(adopted, undefined) : Effect.void;
+            }),
+          ),
+        ),
         deps.serviceScope,
       );
     });

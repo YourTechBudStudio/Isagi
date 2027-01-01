@@ -39,6 +39,8 @@ export const browserCopy = {
     copyUrl: 'Copy page URL',
     rotateViewport: 'Rotate device',
     resetViewport: 'Back to pane size',
+    takeControl: 'Take control of browser',
+    releaseControl: 'Release control of browser',
   },
   device: {
     preset: 'Device preset',
@@ -57,6 +59,21 @@ export const browserCopy = {
     off: 'Back to pane size',
     dragWidth: 'Drag to change width',
     dragHeight: 'Drag to change height',
+  },
+  /** Who drives the page: the user, an agent, or nobody. */
+  control: {
+    agent: 'Agent in control',
+    agentShort: 'Agent',
+    agentStarting: 'Starting for agent',
+    startingPage: 'Starting the browser for an agent...',
+    take: 'Take control',
+    takeUnavailable: 'Available once the browser has started',
+    release: 'Release control',
+    driving: 'Agent is driving',
+    requestLabel: 'Control request',
+    request: 'Agent is requesting control',
+    allow: 'Allow',
+    keep: 'Keep control',
   },
   devTools: {
     title: 'DevTools',

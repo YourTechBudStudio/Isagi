@@ -31,6 +31,7 @@ export {
   unhandledApiError,
 } from './errors.js';
 export type { ApiRouteContext } from './errors.js';
+export { infrastructureRejection } from './infrastructure-errors.js';
 export type { InfrastructureError, InfrastructureErrorFor } from './infrastructure-errors.js';
 export { hostnameFromHostHeader, installHostGuard, isLoopbackHostname } from './host.js';
 export {

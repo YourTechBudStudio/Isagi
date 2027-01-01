@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import websocket from '@fastify/websocket';
 import { Duration, Effect, Fiber, Layer, Stream } from 'effect';
 import Fastify from 'fastify';
+import { chromium as playwrightChromium } from 'playwright-core';
 
 import { CompositeEnvironmentDeletion } from '../../app/deletion-ports.js';
 import { PopupSurfacesLayer } from '../../app/popup-surfaces.js';
@@ -25,7 +26,8 @@ import { SurfaceRepository } from '../../environment/surfaces/repository.js';
 import { TerminalSessionService } from '../../environment/terminal-sessions/service.js';
 import { AgentObservations } from '../../harnesses/index.js';
 import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
-import { installAllowedOrigins } from '../../platform/http/index.js';
+import { installAllowedOrigins, type RouteRuntime } from '../../platform/http/index.js';
+import { withListeningServer } from '../../platform/http/testing.js';
 import { EntityLock } from '../../platform/locks/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
@@ -41,6 +43,7 @@ import {
 import { ToolInstallIo } from '../../tools/install-io.js';
 import { readyToolProvisioningLayer } from '../../tools/testing.js';
 import { registerBrowserRoutes } from '../api.js';
+import { registerCdpProxy } from '../cdp-proxy.js';
 import { chromiumTool } from '../chromium-tool.js';
 import { registerDevToolsProxy } from '../devtools-proxy.js';
 import { CHROMIUM_OWNER_FILE, ChromiumHost, buildChromiumLaunchArgs } from '../host/process.js';
@@ -2533,7 +2536,11 @@ test(
   },
 );
 
-function makeLiveBrowserWithSurfacesLayer(dataRoot: string, installed: ResolvedTool) {
+function makeLiveBrowserWithSurfacesLayer(
+  dataRoot: string,
+  installed: ResolvedTool,
+  options?: { readonly agentLeaseMs?: number },
+) {
   const dataDir = makeTestDataDirectory(dataRoot);
   mkdirSync(dataDir.paths.browsersPath, { recursive: true });
   const dirLayer = Layer.succeed(DataDirectory, dataDir);
@@ -2548,7 +2555,11 @@ function makeLiveBrowserWithSurfacesLayer(dataRoot: string, installed: ResolvedT
   const driver = BrowserTargetDriver.layerNoDeps.pipe(Layer.provide(host));
   const downloadsStore = BrowserDownloadsStore.layer.pipe(Layer.provide(dirLayer));
   const browserRepo = BrowserRepository.layer.pipe(Layer.provide(database));
-  const browserService = BrowserService.layerNoDeps.pipe(
+  const browserService = (
+    options?.agentLeaseMs !== undefined
+      ? BrowserService.layerNoDepsWith({ agentLeaseMs: options.agentLeaseMs })
+      : BrowserService.layerNoDeps
+  ).pipe(
     Layer.provide(browserRepo),
     Layer.provide(driver),
     Layer.provide(downloadsStore),
@@ -4504,6 +4515,579 @@ test(
       );
     } finally {
       await server.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+async function withLiveCdpServer<A>(
+  dataRoot: string,
+  installed: ResolvedTool,
+  options: { readonly agentLeaseMs?: number },
+  body: (ctx: {
+    readonly origin: string;
+    readonly wsOrigin: string;
+    readonly run: <R, E>(
+      effect: Effect.Effect<
+        R,
+        E,
+        BrowserService | SurfaceService | ChromiumHost | ProjectRepository
+      >,
+    ) => Promise<R>;
+  }) => Promise<A>,
+): Promise<A> {
+  const layer = makeLiveBrowserWithSurfacesLayer(dataRoot, installed, options);
+  let capturedRuntime!: RouteRuntime<
+    BrowserService | SurfaceService | ChromiumHost | ProjectRepository
+  >;
+  return await withListeningServer(
+    layer.pipe(Layer.orDie),
+    (fastify, runtime) => {
+      capturedRuntime = runtime as RouteRuntime<
+        BrowserService | SurfaceService | ChromiumHost | ProjectRepository
+      >;
+      void fastify.register(websocket);
+      void fastify.register((app, _opts, done) => {
+        registerBrowserRoutes(app, runtime);
+        registerCdpProxy(app, runtime);
+        done();
+      });
+    },
+    async (server) =>
+      await body({
+        origin: server.origin,
+        wsOrigin: server.origin.replace(/^http/u, 'ws'),
+        run: (effect) => capturedRuntime.runPromise(effect.pipe(Effect.orDie)),
+      }),
+  );
+}
+
+function resolveAgentBrowserBinary(): { readonly bin: string; readonly version: string } | null {
+  const candidates = [process.env.ISAGI_AGENT_BROWSER_BIN, 'agent-browser'].filter(
+    (v): v is string => typeof v === 'string' && v.length > 0,
+  );
+  for (const candidate of candidates) {
+    try {
+      const out = execFileSync(candidate, ['--version'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 5_000,
+      }).trim();
+      const match = /(\d+)\.(\d+)\.(\d+)/u.exec(out);
+      if (!match) continue;
+      const major = Number(match[1]);
+      const minor = Number(match[2]);
+      if (major > 0 || minor >= 37) {
+        return { bin: candidate, version: `${match[1]}.${match[2]}.${match[3]}` };
+      }
+    } catch {
+      // Binary not available on this candidate path.
+    }
+  }
+  return null;
+}
+
+function runAgentBrowser(
+  bin: string,
+  args: readonly string[],
+  timeoutMs = 20_000,
+): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`agent-browser timed out: ${args.join(' ')}\nstderr: ${stderr}`));
+    }, timeoutMs);
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+  });
+}
+
+test(
+  '30. Playwright connectOverCDP end-to-end: isolation, OOPIF/worker, concurrent viewer, metrics mirror, 423/4001/4408, lease renewal, and mobile restore',
+  { skip: SKIP_REASON, timeout: 120_000 },
+  async () => {
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-cdp-pw-'));
+    const iframeServer = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><title>ChildFrame</title><div id="frame-text">cross-origin-ok</div>');
+    });
+    const appServer = await startHttpServer((req, res) => {
+      if (req.url === '/shared-worker.js') {
+        res.writeHead(200, { 'content-type': 'application/javascript' });
+        res.end(`
+          let count = 0;
+          onconnect = (e) => {
+            const port = e.ports[0];
+            port.onmessage = () => { count += 1; port.postMessage(count); };
+          };
+        `);
+        return;
+      }
+      if (req.url === '/worker.js') {
+        res.writeHead(200, { 'content-type': 'application/javascript' });
+        res.end(`self.onmessage = (e) => self.postMessage('pong:' + e.data);`);
+        return;
+      }
+      if (req.url === '/pane-b') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<!doctype html><title>PaneB</title><div id="b">sibling</div>
+          <script>
+            const sw = new SharedWorker('/shared-worker.js');
+            window.__pingShared = () => new Promise((r) => {
+              sw.port.onmessage = (e) => r(e.data);
+              sw.port.postMessage('inc');
+            });
+          </script>`);
+        return;
+      }
+      if (req.url === '/popup') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<!doctype html><title>PopupPage</title><div id="pop">popup-ok</div>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>PaneA</title>
+        <body style="margin:0;background:#fff">
+          <div id="status">initial</div>
+          <button id="btn" onclick="document.getElementById('status').textContent='clicked';document.body.style.background='#1188ff'">Go</button>
+          <button id="open-popup" onclick="window.open('/popup', '_blank')">OpenPopup</button>
+          <iframe id="child" src="${iframeServer.origin}/"></iframe>
+        </body>`);
+    });
+
+    try {
+      const seed = await createLiveWorktree(dataRoot);
+      await withLiveCdpServer(
+        dataRoot,
+        installed,
+        { agentLeaseMs: 2_500 },
+        async ({ wsOrigin, run }) => {
+          const wt = await run(seed);
+          const paneA = await run(
+            SurfaceService.use((s) =>
+              s.openBrowser({
+                worktreeId: wt.id,
+                placement: { kind: 'new_surface' },
+                initialUrl: `${appServer.origin}/`,
+                initialControl: 'agent',
+              }),
+            ),
+          );
+          const paneB = await run(
+            SurfaceService.use((s) =>
+              s.openBrowser({
+                worktreeId: wt.id,
+                placement: { kind: 'new_surface' },
+                initialUrl: `${appServer.origin}/pane-b`,
+                initialControl: 'human',
+              }),
+            ),
+          );
+
+          // Boot paneB and start its SharedWorker so we can verify non-interference across panes.
+          await run(BrowserService.use((s) => s.ensureLiveTarget(paneB.browserSessionId)));
+          const conn = await run(ChromiumHost.use((h) => h.ensureStarted));
+          const hostPageB = (await waitFor(() =>
+            conn.context.pages().find((p) => p.url() === `${appServer.origin}/pane-b`),
+          ))!;
+          const swBefore = await hostPageB.evaluate('window.__pingShared()');
+          assert.equal(swBefore, 1);
+
+          // Attach Isagi live viewer to paneA
+          let viewerFrames = 0;
+          let latestFrame: Uint8Array | null = null;
+          const viewerStates: BrowserLiveState[] = [];
+          const viewer = await run(
+            BrowserService.use((s) =>
+              s.attachViewer(paneA.targetId, {
+                id: 'live-viewer',
+                onFrame: (frame) => {
+                  viewerFrames += 1;
+                  latestFrame = frame.data;
+                  void Effect.runPromise(frame.ack);
+                },
+                onState: (st) => viewerStates.push(st),
+              }),
+            ),
+          );
+          const hostPageA = (await waitFor(() =>
+            conn.context.pages().find((p) => p.url() === `${appServer.origin}/`),
+          ))!;
+
+          // Subscribe to PopupGate events to verify popups opened while Playwright is attached are handled cleanly
+          const popupEvents: PopupEvent[] = [];
+          const popupFiber = await run(
+            BrowserService.use((s) =>
+              Stream.runForEach(s.popupEvents, (ev) =>
+                Effect.sync(() => {
+                  popupEvents.push(ev);
+                }),
+              ).pipe(Effect.forkDetach),
+            ),
+          );
+
+          const infoA = await run(
+            SurfaceService.use((s) => s.getBrowserInfo(paneA.browserSessionId)),
+          );
+          const wsUrlA = `${wsOrigin}${infoA.cdp.path}?token=${infoA.cdp.token}`;
+
+          // 1. Connect Playwright over scoped CDP: strict target isolation, OOPIF, post-connect Worker, blocked methods
+          const pwBrowser = await playwrightChromium.connectOverCDP(wsUrlA);
+          try {
+            const pages = pwBrowser.contexts().flatMap((c) => c.pages());
+            assert.equal(pages.length, 1, 'Playwright must see ONLY paneA, never sibling paneB');
+            const page = pages[0]!;
+            await waitFor(async () => (await page.title()) === 'PaneA');
+
+            // OOPIF cross-origin iframe readable
+            const frameText = await page
+              .frameLocator('#child')
+              .locator('#frame-text')
+              .textContent();
+            assert.equal(frameText, 'cross-origin-ok');
+
+            // Post-connect dedicated Worker works
+            const workerReply = await page.evaluate(`new Promise((resolve) => {
+              const w = new Worker('/worker.js');
+              w.onmessage = (e) => {
+                w.terminate();
+                resolve(String(e.data));
+              };
+              w.postMessage('hello');
+            })`);
+            assert.equal(workerReply, 'pong:hello');
+
+            // Blocked CDP commands fail with -32000
+            const cdp = await page.context().newCDPSession(page);
+            for (const method of ['Target.createTarget', 'Page.close', 'Browser.close']) {
+              await assert.rejects(
+                () =>
+                  cdp.send(
+                    method as never,
+                    method === 'Target.createTarget'
+                      ? ({ url: 'about:blank' } as never)
+                      : undefined,
+                  ),
+                /-32000|blocked/u,
+              );
+            }
+
+            // Concurrent Page.captureScreenshot + Page.startScreencast alongside Isagi viewer
+            const framesBefore = viewerFrames;
+            await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 50 });
+            const shot = await page.screenshot();
+            assert.ok(shot.byteLength > 100);
+            await cdp.send('Page.stopScreencast');
+
+            // Consecutive agent resizes + DOM burst -> viewer receives mirrored viewport & settled crisp still
+            await page.setViewportSize({ width: 900, height: 640 });
+            await page.setViewportSize({ width: 760, height: 520 });
+            await page.click('#btn');
+            assert.equal(await page.textContent('#status'), 'clicked');
+            await waitFor(async () => {
+              const latest = viewerStates.at(-1);
+              if (
+                !latest ||
+                latest.viewport.width !== 760 ||
+                latest.viewport.height !== 520 ||
+                viewerFrames <= framesBefore ||
+                !latestFrame
+              ) {
+                return false;
+              }
+              const base64 = Buffer.from(latestFrame).toString('base64');
+              const metrics = (await hostPageA.evaluate(`(async () => {
+                const blob = await (await fetch('data:image/jpeg;base64,${base64}')).blob();
+                const bitmap = await createImageBitmap(blob);
+                const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+                ctx.drawImage(bitmap, 0, 0);
+                const [r, g, b] = ctx.getImageData(Math.floor(bitmap.width / 2), Math.floor(bitmap.height / 2), 1, 1).data;
+                return { w: bitmap.width, h: bitmap.height, r, g, b };
+              })()`)) as { w: number; h: number; r: number; g: number; b: number };
+              const aspectMatches = Math.abs(metrics.w / metrics.h - 760 / 520) < 0.03;
+              const isBlue = metrics.b - metrics.r > 150;
+              return aspectMatches && isBlue;
+            }, 8_000);
+
+            // PopupGate non-interference: triggering window.open while Playwright is attached
+            // delivers popup_ready without leaking the popup page into paneA's Playwright context.
+            await page.click('#open-popup');
+            await waitFor(() => popupEvents.some((ev) => ev.kind === 'popup_ready'), 5_000);
+            assert.equal(
+              pwBrowser.contexts().flatMap((c) => c.pages()).length,
+              1,
+              'Popup must not leak into paneA Playwright session',
+            );
+
+            // Lone screenshot renews the 2.5 s lease (wait 1.6 s, screenshot, wait 1.6 s -> still alive!)
+            await new Promise((r) => setTimeout(r, 1_600));
+            await page.screenshot();
+            await new Promise((r) => setTimeout(r, 1_600));
+            assert.equal(await page.title(), 'PaneA', 'lone screenshot should renew lease');
+
+            // Sibling paneB SharedWorker remained alive & unharmed
+            assert.equal(await hostPageB.evaluate('window.__pingShared()'), 2);
+          } finally {
+            await pwBrowser.close();
+          }
+
+          // 2. Take control -> 423 refusal while human holds control -> release -> reconnect -> 4001 takeover eviction
+          await run(BrowserService.use((s) => s.takeControl(paneA.browserSessionId)));
+          await assert.rejects(() => playwrightChromium.connectOverCDP(wsUrlA), /423/u);
+
+          // Set mobile device preset before agent connects so we verify post-departure mobile restore
+          await run(
+            BrowserService.use((s) =>
+              s.setDevicePreset(paneA.targetId, {
+                presetId: 'mobile_standard',
+                orientation: 'portrait',
+                width: null,
+                height: null,
+              }),
+            ),
+          );
+          await run(BrowserService.use((s) => s.releaseControl(paneA.browserSessionId, 'human')));
+
+          const pw2 = await playwrightChromium.connectOverCDP(wsUrlA);
+          const disconnected2 = new Promise<void>((resolve) =>
+            pw2.once('disconnected', () => resolve()),
+          );
+          const p2 = pw2.contexts()[0]!.pages()[0]!;
+          await p2.setViewportSize({ width: 800, height: 600 });
+          // Wait until the 800x600 override is actually mirrored before taking control
+          await waitFor(() => viewerStates.at(-1)?.viewport.width === 800, 5_000);
+          // Trigger an overlapping screenshot capture right as takeover/departure runs
+          const overlappingShot = p2.screenshot().catch(() => null);
+          await run(BrowserService.use((s) => s.takeControl(paneA.browserSessionId)));
+          await disconnected2;
+          await overlappingShot;
+
+          // Verify real page mobile device state (viewport width 390, touch points, mobile platform) restored after departure
+          await waitFor(async () => {
+            const state = (await hostPageA.evaluate(`({
+              width: window.innerWidth,
+              maxTouchPoints: navigator.maxTouchPoints,
+              platform: navigator.platform,
+            })`)) as { width: number; maxTouchPoints: number; platform: string };
+            return (
+              viewerStates.at(-1)?.viewport.width === 390 &&
+              state.width === 390 &&
+              state.maxTouchPoints > 0 &&
+              state.platform === 'Linux armv81'
+            );
+          }, 8_000);
+
+          // 3. Idle connection without renewing commands expires with 4408 and can reconnect cleanly
+          await run(BrowserService.use((s) => s.releaseControl(paneA.browserSessionId, 'human')));
+          const idleWs = new WebSocket(wsUrlA);
+          const idleClosed = new Promise<{ code: number; reason: string }>((resolve) => {
+            idleWs.addEventListener('close', (e) => resolve({ code: e.code, reason: e.reason }), {
+              once: true,
+            });
+          });
+          await new Promise<void>((resolve, reject) => {
+            idleWs.addEventListener('open', () => resolve(), { once: true });
+            idleWs.addEventListener('error', () => reject(new Error('idle ws failed')), {
+              once: true,
+            });
+          });
+          const expired = await idleClosed;
+          assert.equal(expired.code, 4408);
+          assert.equal(expired.reason, 'BROWSER_CONTROL_LEASE_EXPIRED');
+
+          // Reconnect after 4408 succeeds cleanly
+          const pw3 = await playwrightChromium.connectOverCDP(wsUrlA);
+          try {
+            assert.equal(pw3.contexts()[0]!.pages().length, 1);
+          } finally {
+            await pw3.close();
+          }
+
+          await run(Fiber.interrupt(popupFiber));
+          await run(viewer.detach);
+        },
+      );
+    } finally {
+      await appServer.close();
+      await iframeServer.close();
+      rmSync(dataRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+const AGENT_BROWSER = resolveAgentBrowserBinary();
+
+test(
+  `31. agent-browser >= 0.37.0 (--cdp) end-to-end (${AGENT_BROWSER ? `v${AGENT_BROWSER.version}` : 'unavailable'})`,
+  {
+    skip:
+      SKIP_REASON ||
+      (!AGENT_BROWSER
+        ? 'agent-browser >= 0.37.0 not found on PATH or ISAGI_AGENT_BROWSER_BIN'
+        : false),
+    timeout: 120_000,
+  },
+  async () => {
+    const bin = AGENT_BROWSER!.bin;
+    const installed = await ensureProvisionedChromium();
+    const dataRoot = mkdtempSync(join(tmpdir(), 'isagi-chromium-cdp-ab-'));
+    const shotPath = join(dataRoot, 'shot.png');
+    const videoPath = join(dataRoot, 'rec.webm');
+    const sessionName = `isagi-ab-${Date.now()}`;
+
+    const appServer = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><title>AgentBrowserPage</title>
+        <body style="margin:0;background:#fff">
+          <div id="out">ready</div>
+          <button id="go" onclick="document.getElementById('out').textContent='clicked-by-ab'">ClickMe</button>
+        </body>`);
+    });
+
+    try {
+      const seed = await createLiveWorktree(dataRoot);
+      await withLiveCdpServer(
+        dataRoot,
+        installed,
+        { agentLeaseMs: 4_000 },
+        async ({ wsOrigin, run }) => {
+          const wt = await run(seed);
+          const pane = await run(
+            SurfaceService.use((s) =>
+              s.openBrowser({
+                worktreeId: wt.id,
+                placement: { kind: 'new_surface' },
+                initialUrl: `${appServer.origin}/`,
+                initialControl: 'agent',
+              }),
+            ),
+          );
+
+          let viewerFrames = 0;
+          const viewer = await run(
+            BrowserService.use((s) =>
+              s.attachViewer(pane.targetId, {
+                id: 'ab-viewer',
+                onFrame: (frame) => {
+                  viewerFrames += 1;
+                  void Effect.runPromise(frame.ack);
+                },
+              }),
+            ),
+          );
+
+          const info = await run(
+            SurfaceService.use((s) => s.getBrowserInfo(pane.browserSessionId)),
+          );
+          const wsUrl = `${wsOrigin}${info.cdp.path}?token=${info.cdp.token}`;
+          const ab = (...args: string[]) =>
+            runAgentBrowser(bin, ['--session', sessionName, '--cdp', wsUrl, ...args]);
+
+          try {
+            // 1. Navigate, click, screenshot (verifying renewal across commands)
+            const openRes = await ab('open', `${appServer.origin}/`);
+            assert.equal(openRes.code, 0, `open failed: ${openRes.stderr}`);
+
+            const clickRes = await ab('click', '#go');
+            assert.equal(clickRes.code, 0, `click failed: ${clickRes.stderr}`);
+
+            const textRes = await ab('get', 'text', '#out');
+            assert.equal(textRes.code, 0, `get text failed: ${textRes.stderr}`);
+            assert.match(textRes.stdout, /clicked-by-ab/u);
+
+            // Wait 2.5 s (< 4 s lease), take screenshot -> renews lease via Browser.getVersion
+            await new Promise((r) => setTimeout(r, 2_500));
+            const shotRes = await ab('screenshot', shotPath);
+            assert.equal(shotRes.code, 0, `screenshot failed: ${shotRes.stderr}`);
+            await new Promise((r) => setTimeout(r, 2_200));
+            // Still alive because screenshot renewed the 4 s lease!
+            const stillAlive = await ab('get', 'title');
+            assert.equal(
+              stillAlive.code,
+              0,
+              `expected lease renewed after screenshot: ${stillAlive.stderr}`,
+            );
+            assert.match(stillAlive.stdout, /AgentBrowserPage/u);
+
+            // 2. record start/stop alongside Isagi live viewer (requiring new viewer frames & non-empty video)
+            const framesBeforeRec = viewerFrames;
+            const recStart = await ab('record', 'start', videoPath);
+            assert.equal(recStart.code, 0, `record start failed: ${recStart.stderr}`);
+            await ab('eval', `document.body.style.background = '#22cc66'`);
+            await waitFor(() => viewerFrames > framesBeforeRec, 5_000);
+            const recStop = await ab('record', 'stop');
+            assert.equal(recStop.code, 0, `record stop failed: ${recStop.stderr}`);
+            assert.ok(
+              existsSync(videoPath) && statSync(videoPath).size > 0,
+              'record stop must produce a non-empty recording file',
+            );
+
+            // Start a second recording and stay idle past the 4 s shortened lease:
+            // recording alone must NOT renew the lease.
+            const videoPath2 = join(dataRoot, 'rec2.webm');
+            const recStart2 = await ab('record', 'start', videoPath2);
+            assert.equal(recStart2.code, 0, `second record start failed: ${recStart2.stderr}`);
+            await waitFor(async () => {
+              const ctrl = await run(
+                BrowserService.use((s) => s.controlStateForSession(pane.browserSessionId)),
+              );
+              return ctrl.mode === 'unclaimed';
+            }, 8_000);
+            await ab('close').catch(() => {});
+
+            // 3. 423 refusal while human holds control
+            await run(BrowserService.use((s) => s.takeControl(pane.browserSessionId)));
+            const blockedRes = await ab('get', 'title');
+            assert.notEqual(blockedRes.code, 0, 'agent-browser must fail when human holds control');
+
+            // 4. Release human -> reconnect -> 4001 takeover eviction verified -> reconnect -> real agent release-control
+            await run(BrowserService.use((s) => s.releaseControl(pane.browserSessionId, 'human')));
+            const reconnRes = await ab('get', 'title');
+            assert.equal(reconnRes.code, 0, `reconnect failed: ${reconnRes.stderr}`);
+
+            // Take control evicts agent-browser (4001): control flips to human and next command is refused
+            await run(BrowserService.use((s) => s.takeControl(pane.browserSessionId)));
+            const afterTakeover = await ab('get', 'title');
+            assert.notEqual(
+              afterTakeover.code,
+              0,
+              'agent-browser must be evicted after 4001 takeover',
+            );
+
+            // Reconnect cleanly, then test real release-control while agent actually holds the pane
+            await run(BrowserService.use((s) => s.releaseControl(pane.browserSessionId, 'human')));
+            const reconn2 = await ab('get', 'title');
+            assert.equal(reconn2.code, 0, `second reconnect failed: ${reconn2.stderr}`);
+            const released = await run(
+              BrowserService.use((s) => s.releaseControl(pane.browserSessionId, 'agent')),
+            );
+            assert.equal(released.released, true);
+            assert.equal(released.control.mode, 'unclaimed');
+          } finally {
+            await ab('close').catch(() => {});
+          }
+
+          await run(viewer.detach);
+        },
+      );
+    } finally {
+      await appServer.close();
       rmSync(dataRoot, { recursive: true, force: true });
     }
   },

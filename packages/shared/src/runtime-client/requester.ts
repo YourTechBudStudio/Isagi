@@ -26,7 +26,7 @@ import {
   type ApiEndpointRequestArgs,
   type ApiError,
   type ApiEventStreamEndpointError,
-  type ApiEventStreamEndpointParams,
+  type ApiEventStreamEndpointRequestArgs,
   type ApiInfrastructureError,
   type WireSchema,
 } from '../contracts/index.js';
@@ -112,7 +112,7 @@ export type ContentRequester = <Endpoint extends AnyApiContentEndpoint>(
  */
 export type EventStreamRequester = <Endpoint extends AnyApiEventStreamEndpoint>(
   endpoint: Endpoint,
-  params: ApiEventStreamEndpointParams<Endpoint>,
+  ...args: ApiEventStreamEndpointRequestArgs<Endpoint>
 ) => Stream.Stream<unknown, RuntimeEventStreamError<Endpoint>>;
 
 /** A content route's absolute URL, for `<img>` sources and download links that bypass the requester. */
@@ -233,19 +233,31 @@ export const makeRequesters = Effect.fnUntraced(function* (runtimeUrl: string) {
 
   // The stream owns the request's scope, so the fetch is aborted when the subscriber stops reading.
   const scopedClient = HttpClient.withScope(client);
-  const requestEventStream: EventStreamRequester = (endpoint, params) =>
+  const requestEventStream: EventStreamRequester = (endpoint, ...args) =>
     Stream.unwrap(
       Effect.gen(function* () {
+        const values = args as readonly unknown[];
+        const params = values[0];
+        const body = endpoint.body ? values[1] : undefined;
         const url = yield* urlFor(endpoint.id, endpoint.path, params, undefined);
-        const response = yield* scopedClient
-          .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.accept('text/event-stream')))
-          .pipe(
-            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-            Effect.mapError(
-              (error) =>
-                new RuntimeTransportError({ endpointId: endpoint.id, cause: platformCause(error) }),
-            ),
-          );
+        const baseRequest = HttpClientRequest.make(endpoint.method)(url).pipe(
+          HttpClientRequest.accept('text/event-stream'),
+        );
+        const httpRequest = endpoint.body
+          ? yield* HttpClientRequest.bodyJson(baseRequest, body).pipe(
+              Effect.mapError(
+                (error) =>
+                  new RuntimeTransportError({ endpointId: endpoint.id, cause: error.cause }),
+              ),
+            )
+          : baseRequest;
+        const response = yield* scopedClient.execute(httpRequest).pipe(
+          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+          Effect.mapError(
+            (error) =>
+              new RuntimeTransportError({ endpointId: endpoint.id, cause: platformCause(error) }),
+          ),
+        );
         if (response.status !== 200) {
           const payload = yield* readJson(endpoint.id, response);
           return yield* failWithEnvelope(endpoint.id, endpoint.errors, payload);

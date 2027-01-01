@@ -379,6 +379,9 @@ const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
       target_not_found: 'This browser page is no longer open.',
       file_chooser_not_open: 'The page is no longer waiting for files.',
       download_not_found: 'That download is no longer available.',
+      control_request_pending: 'Another agent is already asking for control of this browser.',
+      browser_starting: 'The browser is still starting. Control can change hands once it runs.',
+      browser_not_running: "The browser isn't running. Open its pane to start it.",
     }),
   },
   browser_launch_failed: {
@@ -399,6 +402,12 @@ const apiErrorCopy: Readonly<Record<string, CodeCopy>> = {
   },
   browser_upload_too_large: {
     summary: 'Those files exceed the 48 MiB / 20 file upload limit.',
+  },
+  BROWSER_CONTROL_HELD_BY_HUMAN: {
+    summary: 'A person is in control of this browser.',
+  },
+  BROWSER_CONTROL_HELD_BY_AGENT: {
+    summary: 'An agent is in control of this browser. Take control first.',
   },
   tool_rejected: {
     summary: "Couldn't retry the download.",
