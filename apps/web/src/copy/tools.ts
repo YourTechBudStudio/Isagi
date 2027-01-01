@@ -87,6 +87,15 @@ export const toolProvisioningCopy = {
       },
     },
   } satisfies Record<ToolId, ToolCopyEntry>,
+  /** The status line while every tool is in the same phase; otherwise the one furthest behind speaks. */
+  together: {
+    checking: 'Checking for the editor and browser…',
+    downloading: 'Fetching the editor and browser…',
+    verifying: 'Verifying the downloads…',
+    extracting: 'Unpacking the editor and browser…',
+  } satisfies ToolCopyEntry['status'],
+  aside: '// a few hundred MB, once per version',
+  severalFailed: "The editor and browser aren't ready.",
   /**
    * Only a failure the user can actually change the outcome of gets a retry. An
    * unsupported platform would fail identically forever, so it is stated and
@@ -100,7 +109,6 @@ export const toolProvisioningCopy = {
     extract_failed: true,
     install_unusable: true,
   } satisfies Record<ToolProvisioningFailureReason, boolean>,
-  ready: 'Ready',
   retry: 'Try again',
   retrying: 'Trying again…',
   /**

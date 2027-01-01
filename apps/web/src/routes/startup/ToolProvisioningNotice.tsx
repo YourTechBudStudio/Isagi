@@ -1,70 +1,77 @@
-import type { ToolState } from '@isagi/shared/contracts';
-
 import { Button } from '../../components/Button.js';
 import { toolProvisioningCopy } from '../../copy/index.js';
-import { BootBody, BootTitle } from './StartupSurfaces.js';
-
-export interface ToolProvisioningStep {
-  readonly id: string;
-  readonly label: string;
-  readonly state: ToolState;
-  readonly statusText: string | null;
-  readonly failureTitle: string | null;
-  readonly failureBody: string | null;
-  readonly retryable: boolean;
-  readonly retrying: boolean;
-  /**
-   * A retry whose *request* failed. The projection above still describes the
-   * download; without this line the button would appear to do nothing when the
-   * connection drops or the runtime refuses (ADR 0004).
-   */
-  readonly retryError: string | null;
-  readonly onRetry: () => void;
-}
+import { BootActions, BootBody, BootTitle, DiagnosticChip } from './StartupSurfaces.js';
+import { provisioningStatus, type ToolProvisioningStep } from './tool-provisioning.js';
 
 /**
- * One tool's provisioning step on the boot surface, carrying its own overline
- * heading, status or failure copy, diagnostic, and independent Retry control.
+ * The blocker shown once a tool has failed: what failed, one Retry for everything retryable, and a
+ * quiet line for a tool that is still on its way. Nothing failed means the loader's status line
+ * already says it all, so this is not rendered.
  */
-export function ToolProvisioningNotice({ step }: { readonly step: ToolProvisioningStep }) {
-  if (step.state.status !== 'failed') {
-    return (
-      <div className="flex w-full max-w-[52ch] items-baseline justify-between gap-4 border-b border-line/20 py-2.5">
-        <span className="text-[12px] font-medium tracking-[0.02em] text-fg-subtle uppercase">
-          {step.label}
-        </span>
-        <span className="font-mono text-[12px] text-fg-muted">
-          {step.state.status === 'ready' ? toolProvisioningCopy.ready : step.statusText}
-        </span>
-      </div>
-    );
-  }
+export function ToolProvisioningNotice({
+  steps,
+}: {
+  readonly steps: readonly ToolProvisioningStep[];
+}) {
+  const failed = steps.filter((step) => step.state.status === 'failed');
+  const retryable = failed.filter((step) => step.retryable);
+  const idle = retryable.filter((step) => !step.retrying);
+  const moving = provisioningStatus(steps);
+  const several = failed.length > 1;
 
   return (
-    <div className="flex flex-col items-center">
-      <p className="mt-4 text-[12px] font-medium tracking-[0.02em] text-fg-subtle uppercase">
-        {step.label}
-      </p>
-      <BootTitle>{step.failureTitle}</BootTitle>
-      <BootBody>{step.failureBody}</BootBody>
-      <p
-        data-slot="diagnostic-chip"
-        className="mt-3.5 max-w-[72ch] overflow-x-auto rounded-sm border border-error/24 bg-error/8 px-3 py-2 text-left font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-error"
-      >
+    <>
+      {several ? <BootTitle>{toolProvisioningCopy.severalFailed}</BootTitle> : null}
+      {failed.map((step) => (
+        <ToolFailure key={step.id} step={step} several={several} />
+      ))}
+      {retryable.length > 0 ? (
+        <BootActions>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={idle.length === 0}
+            onClick={() => idle.forEach((step) => step.onRetry())}
+          >
+            {idle.length === 0 ? toolProvisioningCopy.retrying : toolProvisioningCopy.retry}
+          </Button>
+        </BootActions>
+      ) : null}
+      {moving ? <p className="mt-5 font-mono text-[12px] text-fg-subtle">{moving}</p> : null}
+    </>
+  );
+}
+
+/** One failure: the blocker's own heading when alone, a named paragraph when there are several. */
+function ToolFailure({
+  step,
+  several,
+}: {
+  readonly step: ToolProvisioningStep;
+  readonly several: boolean;
+}) {
+  if (step.state.status !== 'failed') return null;
+  return (
+    <div className={`flex flex-col items-center ${several ? 'mt-3' : ''}`}>
+      {several ? (
+        <BootBody>
+          <strong className="font-semibold text-fg">{step.label}.</strong> {step.failureTitle}{' '}
+          {step.failureBody}
+        </BootBody>
+      ) : (
+        <>
+          <BootTitle>{step.failureTitle}</BootTitle>
+          <BootBody>{step.failureBody}</BootBody>
+        </>
+      )}
+      <DiagnosticChip tone="muted">
         {step.state.reason}
         {step.state.diagnostic ? ` · ${step.state.diagnostic}` : null}
-      </p>
+      </DiagnosticChip>
       {step.retryError ? (
-        <p className="mt-3 max-w-[72ch] text-left font-mono text-[11.5px] leading-relaxed text-error">
+        <p className="mt-3 max-w-[72ch] font-mono text-[11.5px] leading-relaxed text-error">
           {toolProvisioningCopy.retryFailed} · {step.retryError}
         </p>
-      ) : null}
-      {step.retryable ? (
-        <div className="mt-5 flex gap-2.5">
-          <Button variant="primary" size="sm" disabled={step.retrying} onClick={step.onRetry}>
-            {step.retrying ? toolProvisioningCopy.retrying : toolProvisioningCopy.retry}
-          </Button>
-        </div>
       ) : null}
     </div>
   );
