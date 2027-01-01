@@ -2,6 +2,7 @@
 
 status: accepted
 date: 2026-12-30
+amended: 2026-12-31 (multiplayer control and pane-scoped CDP proxy)
 
 ## Decision
 
@@ -15,6 +16,10 @@ Docked DevTools for full browser panes is served through a same-origin `/devtool
 
 The hosted browser is Google's pinned `chrome-headless-shell`, a reduced Chromium. The runtime adds one file it lacks, the DevTools element-highlight script, to the installed copy each time it provisions the tool. The script is vendored from full Chrome for Testing at the exact pinned version, with its license, in `apps/runtime/src/browser/inspector-overlay/`.
 
+Durable browser panes use an in-memory, cooperative single-holder control model (`human`, `agent`, or `unclaimed`) owned by the runtime; ephemeral previews do not participate. Human control times out when idle and releases when the user leaves the pane's surface. Agent control is a shared, renewable lease without per-agent holder identities, and a human taking control immediately disconnects any active agent CDP socket.
+
+External CDP drivers connect to a durable pane through `/api/browsers/:id/cdp` using an in-memory, pane-scoped capability token (`?token=...`) and an `Origin` guard enforced regardless of `server.auth`. The proxy isolates each connection to that pane's page, its owning tab, and their descendants, rewrites browser-level auto-attach so out-of-scope targets are never paused or resumed across panes, no-ops global download-behavior overrides, and blocks a short list of destructive or cross-pane commands rather than maintaining an allowlist.
+
 ## Motivation
 
 Keeping the browser inside the runtime gives desktop and remote clients the same live page, the same persistent login and storage state, and one implementation, while leaving a single runtime-owned Chromium for multiplayer control and agent CDP access.
@@ -25,6 +30,10 @@ The headless shell starts faster and uses much less memory and disk than full Ch
 
 Opening local files as plain `file://` preserves ordinary browser behavior (sibling assets, reload and standard same-origin rules) without a custom origin-isolation layer that breaks multi-file pages.
 
+Keeping control in memory avoids stale persisted locks across crashes or restarts, and a renewable agent lease survives reconnects between short scripts while still freeing a pane held by a hung agent. Cooperative locking prevents accidental collisions without adding holder-identity ceremony for local agents that already run with the user's access.
+
+A pane-scoped capability token lets external CDP drivers authenticate over query parameters without leaking full runtime credentials or relying on `server.auth`. A short blocklist and non-waiting target isolation keep standard drivers working across upgrades without disrupting sibling panes or popup gating.
+
 ## Consequences
 
 - Local desktop browsing trades native-view immediacy, audio and native date/color pickers for desktop/remote parity and one runtime-owned browser state. This can be revisited if local streaming latency or missing native capabilities become unacceptable.
@@ -34,3 +43,5 @@ Opening local files as plain `file://` preserves ordinary browser behavior (sibl
 - The installed shell differs from its pinned download by that one resource. The download is still verified against its checksum before the script is added.
 - Every Chromium version bump must refresh the script, because its resource id changes between releases. Run `pnpm -C apps/runtime refresh:inspector-overlay <resources.pak>` with that file from full Chrome for Testing at the new version, then `pnpm -C apps/runtime test:chromium`. A unit test fails when the script and browser versions differ; only the Chromium suite proves highlights are painted.
 - Other features the headless shell omits, such as the PDF viewer, remain unavailable. Moving to full Chrome can be revisited if those gaps matter.
+- Cooperative control and a short CDP command blocklist prevent accidental cross-pane interference rather than containing a hostile local process: an unlisted browser-wide command can still affect the shared Chromium instance, and clearing cookies or storage affects sibling panes sharing `browsers/profiles/default/`.
+- Agents cannot override Chromium's global download directory via CDP, and control state does not survive runtime restarts (restored panes start unclaimed).
