@@ -2,7 +2,7 @@
 
 status: accepted
 date: 2026-12-30
-amended: 2026-12-31 (multiplayer control and pane-scoped CDP proxy); 2027-01-01 (sixty frames a second and GPU rendering)
+amended: 2026-12-31 (multiplayer control and pane-scoped CDP proxy); 2027-01-01 (stream responsiveness and GPU rendering)
 
 ## Decision
 
@@ -20,7 +20,7 @@ Durable browser panes use an in-memory, cooperative single-holder control model 
 
 External CDP drivers connect to a durable pane through `/api/browsers/:id/cdp` using an in-memory, pane-scoped capability token (`?token=...`) and an `Origin` guard enforced regardless of `server.auth`. The proxy isolates each connection to that pane's page, its owning tab, and their descendants, rewrites browser-level auto-attach so out-of-scope targets are never paused or resumed across panes, no-ops global download-behavior overrides, and blocks a short list of destructive or cross-pane commands rather than maintaining an allowlist.
 
-The stream aims for sixty frames a second on a local network and for the earliest possible answer to input. Chromium's screencast always stays within a pixel budget (`session/motion-detail.ts`), because capturing, encoding, sending and decoding full-size frames is what misses the rate and delays the answer. Stills bring the page to its full 2x size as soon as it stops changing. A lone change that no input explains, such as a blinking caret, is shown only by its still, so a page at rest never blurs. Pointer moves and scrolls are sent to Chromium without waiting for each answer, and those that pile up are merged. Each viewer's connection decides how far that budget drops, and viewers sharing a page follow the most capable one. The hosted browser renders with the host's GPU on Linux and macOS, and on Linux falls back to software by itself when Chromium accepts no GPU; `ISAGI_BROWSER_GPU=off` in the runtime's environment forces software. Frames are deflated on their way to a viewer whose connection has already made the stream give up detail, and sent as they are to everyone else.
+The stream puts frame rate and quick answers to input ahead of sharpness: a changing page may stream below full resolution, less so on a faster connection, and is brought back to full resolution once it rests. The hosted browser renders with the host's GPU where it can. Frames stay JPEG images over a WebSocket rather than video.
 
 ## Motivation
 
@@ -36,9 +36,7 @@ Keeping control in memory avoids stale persisted locks across crashes or restart
 
 A pane-scoped capability token lets external CDP drivers authenticate over query parameters without leaking full runtime credentials or relying on `server.auth`. A short blocklist and non-waiting target isolation keep standard drivers working across upgrades without disrupting sibling panes or popup gating.
 
-Chromium's software compositor runs on one thread and draws about four million pixels sixty times a second, so a full-size pane at 2x reached only 22 to 37, and 25 to 34 on an M4 Mac mini. No flag changed that; the GPU did, on both. Frames stay JPEG over the existing WebSocket: WebCodecs needs a secure context, which a runtime reached over plain HTTP on a local network does not have, and the rate was reached without video. Deflating a JPEG saves 10 to 33 percent on most real pages for one to five milliseconds of work, which buys frames or sharpness below about 50 Mbps and nothing on a local network.
-
-Chromium takes about 8 ms per million pixels to hand over a frame after drawing it: 125 ms for a 2560x1300 pane at 2x, against 54 ms within the budget. None of its flags shortened that, so the first picture after a click has to be a smaller one.
+Full-resolution frames of a large pane take too long to capture and deliver to feel responsive, and software rendering cannot keep up with them. Browsers allow low-latency video decoding only on secure origins, which a runtime reached over plain HTTP on a local network is not.
 
 ## Consequences
 
@@ -51,7 +49,5 @@ Chromium takes about 8 ms per million pixels to hand over a frame after drawing 
 - Other features the headless shell omits, such as the PDF viewer, remain unavailable. Moving to full Chrome can be revisited if those gaps matter.
 - Cooperative control and a short CDP command blocklist prevent accidental cross-pane interference rather than containing a hostile local process: an unlisted browser-wide command can still affect the shared Chromium instance, and clearing cookies or storage affects sibling panes sharing `browsers/profiles/default/`.
 - Agents cannot override Chromium's global download directory via CDP, and control state does not survive runtime restarts (restored panes start unclaimed).
-- Pages from the web reach the host's GPU driver, as they do in any desktop browser, and all panes share one GPU process. The runtime logs which renderer Chromium chose ("Chromium is rendering").
-- A page with a small endless animation, such as a spinner, streams within the motion budget for as long as it runs, so a large pane is slightly softer than at rest.
-- Hosts without a usable GPU stay below sixty frames a second on panes larger than about 1280x800. Launching Chromium at 1x instead of 2x would fix that at the cost of text sharpness.
-- `pnpm -C apps/runtime exec node --import tsx scripts/bench-browser-stream.mts` measures the whole path over a simulated link; run it before and after changing the stream.
+- Pages from the web reach the host's GPU driver, as they do in any desktop browser. `ISAGI_BROWSER_GPU=off` forces software rendering, which is slower in large panes.
+- A large pane is slightly soft while its page changes, including for as long as an endless animation runs.
