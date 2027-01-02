@@ -10,6 +10,8 @@ export const workflowCopy = {
   cancelConfirmAction: 'Cancel workflow',
   cancelConfirmBack: 'Keep running',
   continuePrompt: 'Continue',
+  /** The phone's collapsed row, which cannot show the question itself. */
+  waitingForYou: 'Waiting for you',
   outcomeFailure: 'This workflow finished with a failure.',
   pausedAnswerNote: 'Your answer is kept. The workflow carries on when you resume it.',
   preparing: 'Setting up the worktree and surface this run works in.',

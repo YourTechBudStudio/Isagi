@@ -16,6 +16,7 @@ import {
   useWorkflowLog,
   workflowControlAtoms,
 } from '../../lib/workspace/workflow/queries.js';
+import { PhoneWorkflowBar } from './phone/PhoneWorkflowBar.js';
 import type { LayoutEngineFactory } from './workflow/useGraphLayout.js';
 import { WorkflowInspector } from './workflow/WorkflowInspector.js';
 import { WorkflowBar } from './WorkflowBar.js';
@@ -128,8 +129,8 @@ export function WorkflowBarContainer({
       // A separate control and a separate failure line. Cancel stops work; Dismiss lets go of the
       // surface. Sharing either would put one action's outcome under the other's name.
       dismiss: () => runAction(workflowCopy.dismissActionFailed, () => dismiss()),
-      advance: (executionId: number, answers?: WorkflowInputAnswers) => {
-        if (runId === null) return;
+      advance: async (executionId: number, answers?: WorkflowInputAnswers) => {
+        if (runId === null) return false;
         return runAction(workflowCopy.advanceActionFailed, () => advance({ executionId, answers }));
       },
     }),
@@ -156,16 +157,18 @@ export function WorkflowBarContainer({
     return () => observer.disconnect();
   }, [summary?.runId, logExpanded, inspectorOpen]);
 
-  async function runAction(fallback: string, fn: () => Promise<unknown>) {
+  /** Resolves to whether the runtime accepted the action; a failure is already in `feedback`. */
+  async function runAction(fallback: string, fn: () => Promise<unknown>): Promise<boolean> {
     // Refused rather than queued. The cluster is locked while anything is pending, so this only
     // catches a race between the click and the re-render.
-    if (mutating) return;
+    if (mutating) return false;
     setFeedback({ scope, error: null });
     try {
       await fn();
       // Deliberately nothing else. The runtime publishes what actually happened; writing an
       // outcome here would be the client claiming a control succeeded on the runtime's behalf.
       setFeedback((current) => (current?.scope === scope ? { scope, error: null } : current));
+      return true;
     } catch (error) {
       // `fallback` is the web-owned action context ("Couldn't pause the workflow."); the reason is
       // mapped from the runtime's stable code via the shared copy registry — never its raw message.
@@ -176,8 +179,28 @@ export function WorkflowBarContainer({
           ? { scope, error: `${fallback} ${formatRuntimeErrorSummary(error)}` }
           : current,
       );
+      return false;
     }
   }
+
+  const barProps = summary && {
+    summary,
+    log,
+    connection,
+    logExpanded,
+    inspectorOpen,
+    actionsLocked: mutating,
+    actionError: visible?.error ?? null,
+    onToggleLog: () => setLogExpanded((expanded) => !expanded),
+    onToggleInspector: () =>
+      inspectorOpen ? closeInspector() : setWorkflowInspectorOpen(registry, true),
+    onPause: actions.pause,
+    onResume: actions.resume,
+    onCancel: actions.cancel,
+    onRetry: actions.retry,
+    onDismiss: actions.dismiss,
+    onAdvance: actions.advance,
+  };
 
   return (
     <AnimatePresence initial={false}>
@@ -185,41 +208,26 @@ export function WorkflowBarContainer({
         <WorkflowInspector
           key={`workflow-inspector-${summary.runId}`}
           summary={summary}
-          // On a phone a question can leave the inspector no room above the bar, so it covers the bar
-          // until it is closed. The bar stays mounted, and with it a half-written answer.
+          // On a phone the inspector covers the row too: it opens from the sheet and has its own Close.
           bottomInset={touch ? 0 : barHeight}
           engineFactory={inspectorEngineFactory}
           onClose={closeInspector}
         />
       )}
-      {summary && (
-        <WorkflowBar
-          // One bar node, deliberately not keyed by run. Keying it left the previous run's bar
-          // mounted, visible and clickable for the length of its exit animation while the next run's
-          // bar was already up — two "Workflow" regions, and controls that would act on a run that
-          // had just let go of the surface. The per-run state that must reset does so on `runId`.
-          key="workflow-bar"
-          touch={touch}
-          sectionRef={setBarElement}
-          summary={summary}
-          log={log}
-          connection={connection}
-          logExpanded={logExpanded}
-          inspectorOpen={inspectorOpen}
-          actionsLocked={mutating}
-          actionError={visible?.error ?? null}
-          onToggleLog={() => setLogExpanded((expanded) => !expanded)}
-          onToggleInspector={() =>
-            inspectorOpen ? closeInspector() : setWorkflowInspectorOpen(registry, true)
-          }
-          onPause={actions.pause}
-          onResume={actions.resume}
-          onCancel={actions.cancel}
-          onRetry={actions.retry}
-          onDismiss={actions.dismiss}
-          onAdvance={actions.advance}
-        />
-      )}
+      {barProps &&
+        (touch ? (
+          <PhoneWorkflowBar key="workflow-bar" {...barProps} />
+        ) : (
+          <WorkflowBar
+            // One bar node, deliberately not keyed by run. Keying it left the previous run's bar
+            // mounted, visible and clickable for the length of its exit animation while the next run's
+            // bar was already up — two "Workflow" regions, and controls that would act on a run that
+            // had just let go of the surface. The per-run state that must reset does so on `runId`.
+            key="workflow-bar"
+            sectionRef={setBarElement}
+            {...barProps}
+          />
+        ))}
     </AnimatePresence>
   );
 }

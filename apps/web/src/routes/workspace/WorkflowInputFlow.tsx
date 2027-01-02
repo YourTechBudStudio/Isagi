@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 
 import type { WorkflowQuestionSpecDto } from '@isagi/shared/contracts';
 
@@ -19,12 +19,21 @@ import {
 
 export type { WorkflowInputAnswers };
 
+/** A half-written answer, held by whoever outlives the form. */
+export interface WorkflowInputDraft {
+  readonly key: string | number;
+  readonly answers: WorkflowInputAnswers;
+  readonly stepIndex: number;
+}
+
 export function WorkflowInputFlow({
   questions,
   draftKey,
   disabled = false,
   autoFocus = false,
   touch = false,
+  savedDraft,
+  actionsClassName = 'px-3 pt-1 pb-3',
   onSubmit,
   onBack,
 }: {
@@ -42,12 +51,23 @@ export function WorkflowInputFlow({
   readonly autoFocus?: boolean | undefined;
   /** Shows Back and Continue as buttons, where there may be no Enter or Escape to press. */
   readonly touch?: boolean | undefined;
+  /**
+   * Keeps the draft while the form itself is unmounted, as when its sheet is closed. It is picked up
+   * again only under the same `draftKey`.
+   */
+  readonly savedDraft?: RefObject<WorkflowInputDraft | null> | undefined;
+  /** Spacing and placement of the touch buttons. */
+  readonly actionsClassName?: string | undefined;
   readonly onSubmit: (answers: WorkflowInputAnswers) => void;
   readonly onBack?: (() => void) | undefined;
 }) {
   const defaults = useMemo(() => defaultWorkflowAnswers(questions), [questions]);
-  const [answers, setAnswers] = useState<WorkflowInputAnswers>(defaults);
-  const [stepIndex, setStepIndex] = useState(0);
+  const [restored] = useState(() => {
+    const saved = savedDraft?.current;
+    return saved && saved.key === draftKey ? saved : null;
+  });
+  const [answers, setAnswers] = useState<WorkflowInputAnswers>(restored?.answers ?? defaults);
+  const [stepIndex, setStepIndex] = useState(restored?.stepIndex ?? 0);
   const [error, setError] = useState<string | null>(null);
 
   const question = questions[stepIndex];
@@ -60,11 +80,22 @@ export function WorkflowInputFlow({
   questionsRef.current = questions;
   const resetToken = draftKey ?? defaults;
 
+  const draftedFor = useRef(resetToken);
   useEffect(() => {
+    // The first draft is already in place, and may be a restored one.
+    if (draftedFor.current === resetToken) return;
+    draftedFor.current = resetToken;
     setAnswers(defaultWorkflowAnswers(questionsRef.current));
     setStepIndex(0);
     setError(null);
   }, [resetToken]);
+
+  useEffect(() => {
+    if (savedDraft && draftKey !== undefined && draftedFor.current === draftKey) {
+      savedDraft.current = { key: draftKey, answers, stepIndex };
+    }
+    // Saved when the draft changes, not when its identity does: that render still holds the old one.
+  }, [answers, stepIndex]);
 
   const updateAnswer = (key: string, next: WorkflowInputAnswer) => {
     setAnswers((current) => ({ ...current, [key]: next }));
@@ -176,14 +207,16 @@ export function WorkflowInputFlow({
   }
 
   const canGoBack = stepIndex > 0 || onBack !== undefined;
-  // A single choice advances when it is picked, and a multiple choice brings its own Continue.
-  const needsContinue = screen.kind === 'text' || screen.kind === 'confirm';
+  // A single choice advances when it is picked.
+  const needsContinue =
+    screen.kind === 'text' || screen.kind === 'confirm' || screen.kind === 'multi-select';
 
   const view = (
     <InputFlowScreenView
       screen={touch && screen.kind === 'multi-select' ? { ...screen, hint: undefined } : screen}
       disabled={disabled}
       autoFocus={autoFocus}
+      touch={touch}
       onKeyDown={selection.onKeyDown}
       onQueryChange={(query) => {
         if (question?.kind === 'text') {
@@ -203,7 +236,7 @@ export function WorkflowInputFlow({
     <>
       {view}
       {canGoBack || needsContinue ? (
-        <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
+        <div className={`flex justify-end gap-2 ${actionsClassName}`}>
           {canGoBack ? (
             <button
               type="button"

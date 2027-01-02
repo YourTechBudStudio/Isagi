@@ -35,6 +35,9 @@ const button = (within: Page | Locator, name: string | RegExp) =>
   within.getByRole('button', { name, exact: typeof name === 'string' });
 const sidebar = (page: Page) => page.getByRole('dialog', { name: 'Projects' });
 const sheet = (page: Page) => page.locator('[data-sheet-surface]');
+/** The collapsed workflow: one button that opens the sheet holding everything else. */
+const workflowRow = (page: Page) =>
+  page.getByRole('region', { name: 'Workflow' }).getByRole('button');
 
 /** Drags the header title by `dx`, leaving the finger down until `during` has run. */
 async function swipeTitle(
@@ -511,8 +514,11 @@ test('start a worktree and an agent, then answer a workflow, all by touch', asyn
   await sidebar(page).getByText('main', { exact: true }).tap();
   await sidebar(page).getByText('Review workflow').tap();
   await expect(sidebar(page)).toHaveCount(0);
-  const bar = page.getByRole('region', { name: 'Workflow' });
-  // A question arriving does not raise the keyboard.
+  // A question arriving neither covers the agent nor raises the keyboard.
+  await expect(workflowRow(page)).toContainText('Waiting for you');
+  await expect(sheet(page)).toHaveCount(0);
+  await workflowRow(page).tap();
+  const bar = sheet(page);
   await expect(bar).toContainText('Ship it?');
   await expect(page.locator('input:focus, textarea:focus')).toHaveCount(0);
   await bar.getByRole('button', { name: 'Ship it?' }).tap();
@@ -522,8 +528,14 @@ test('start a worktree and an agent, then answer a workflow, all by touch', asyn
   await expect(bar).toContainText('Ship it?');
   await button(bar, 'Continue').tap();
   await bar.getByRole('textbox').fill('Looks good');
+
+  // Going back to the agent mid-answer keeps the answer.
+  await page.keyboard.press('Escape');
+  await expect(bar).toHaveCount(0);
+  await workflowRow(page).tap();
+  await expect(bar.getByRole('textbox')).toHaveValue('Looks good');
   await button(bar, 'Continue').tap();
-  await expect(bar).not.toContainText('Anything to add?');
+  await expect(bar).toHaveCount(0);
   expect(runtime.requests.find(({ path }) => path.endsWith('/advance'))?.body).toEqual({
     executionId: 9,
     answers: { ship: true, note: 'Looks good' },
@@ -535,9 +547,162 @@ test('in landscape a workflow question keeps its button on screen', async ({ pag
   await open(page, { runs: [waitingRun(REVIEW_SURFACE)] });
   await button(page, /Open sidebar/).tap();
   await sidebar(page).getByText('Review workflow').tap();
-  await expect(button(page.getByRole('region', { name: 'Workflow' }), 'Continue')).toBeInViewport({
-    ratio: 1,
+  await workflowRow(page).tap();
+  await expect(button(sheet(page), 'Continue')).toBeInViewport({ ratio: 1 });
+});
+
+test('a long workflow message leaves the agent its room and the answer in reach', async ({
+  page,
+}) => {
+  const message = 'The reviewer found two problems in the phone shell and is fixing both. '.repeat(
+    14,
+  );
+  const run = waitingRun(SHELL_SURFACE);
+  await open(page, {
+    runs: [{ ...run, uiFeedback: { kind: 'info', phase: 'Review', message } }],
   });
+  const composer = activePane(page).locator('textarea, [contenteditable="true"]').first();
+  const bar = page.getByRole('region', { name: 'Workflow' });
+  await expect(bar).toBeVisible();
+  expect((await bar.boundingBox())!.height).toBeLessThan(56);
+  await composer.tap();
+  await page.keyboard.type('What changed?');
+  await expect(composer).toBeFocused();
+
+  await workflowRow(page).tap();
+  await expect(sheet(page)).toContainText('The reviewer found two problems');
+  await expect(button(sheet(page), 'Continue')).toBeInViewport({ ratio: 1 });
+  await button(sheet(page), 'Cancel').tap();
+  await expect(button(sheet(page), 'Cancel workflow')).toBeInViewport({ ratio: 1 });
+  await button(sheet(page), 'Keep running').tap();
+
+  // With the keyboard up, the sheet stands on it with the field and its button both visible.
+  await sheet(page).getByRole('button', { name: 'Ship it?' }).tap();
+  await button(sheet(page), 'Continue').tap();
+  await sheet(page).getByRole('textbox').tap();
+  await page.setViewportSize({ width: 390, height: 420 });
+  await expect(button(sheet(page), 'Continue')).toBeInViewport({ ratio: 1 });
+  const field = sheet(page).getByRole('textbox');
+  await field.scrollIntoViewIfNeeded();
+  await expect(field).toBeInViewport({ ratio: 1 });
+  await field.fill('Looks good');
+});
+
+test('a refused answer keeps the sheet open and says why', async ({ page }) => {
+  const runtime = await open(page, { runs: [waitingRun(SHELL_SURFACE)] });
+  runtime.refuse('POST /workflows/runs/77/advance', 'internal_error');
+  await workflowRow(page).tap();
+  await sheet(page).getByRole('button', { name: 'Ship it?' }).tap();
+  await button(sheet(page), 'Continue').tap();
+  await sheet(page).getByRole('textbox').fill('Looks good');
+  await button(sheet(page), 'Continue').tap();
+  await expect(sheet(page).getByRole('status')).toContainText("Couldn't advance the workflow.");
+  await expect(sheet(page).getByRole('textbox')).toHaveValue('Looks good');
+});
+
+test('answering a paused workflow closes the sheet', async ({ page }) => {
+  const run = waitingRun(SHELL_SURFACE);
+  const runtime = await open(page, {
+    runs: [{ ...run, status: 'paused', controls: { ...run.controls, pause: false, resume: true } }],
+  });
+  await workflowRow(page).tap();
+  await sheet(page).getByRole('button', { name: 'Ship it?' }).tap();
+  await button(sheet(page), 'Continue').tap();
+  await sheet(page).getByRole('textbox').fill('Looks good');
+  await button(sheet(page), 'Continue').tap();
+  await expect(sheet(page)).toHaveCount(0);
+  expect(runtime.requests.filter(({ path }) => path.endsWith('/advance'))).toHaveLength(1);
+
+  // The answer is spent: a later change to the run must not close a sheet opened since.
+  await workflowRow(page).tap();
+  await expect(sheet(page)).toBeVisible();
+  runtime.setRuns([{ ...run, status: 'running', current: null }]);
+  await expect(sheet(page)).toContainText('Driving');
+  await page.waitForTimeout(400);
+  await expect(sheet(page)).toBeVisible();
+});
+
+test('an empty multiple choice keeps its options beside the error', async ({ page }) => {
+  await open(page, {
+    runs: [
+      waitingRun(SHELL_SURFACE, [
+        {
+          kind: 'multi-select',
+          key: 'keep',
+          label: 'Which ones stay?',
+          required: true,
+          options: [
+            { value: 'x', label: 'Xray' },
+            { value: 'y', label: 'Yank' },
+          ],
+        },
+      ]),
+    ],
+  });
+  await workflowRow(page).tap();
+  await button(sheet(page), 'Continue').tap();
+  await expect(sheet(page)).toContainText('Answer this before continuing.');
+  await sheet(page).getByRole('button', { name: /Xray/ }).tap();
+  await expect(sheet(page)).not.toContainText('Answer this before continuing.');
+  await button(sheet(page), 'Continue').tap();
+  await expect(sheet(page)).toHaveCount(0);
+});
+
+test('closing the sheet drops an unconfirmed cancel', async ({ page }) => {
+  await open(page, { runs: [waitingRun(SHELL_SURFACE)] });
+  await workflowRow(page).tap();
+  await button(sheet(page), 'Cancel').tap();
+  await expect(button(sheet(page), 'Cancel workflow')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet(page)).toHaveCount(0);
+  await workflowRow(page).tap();
+  await expect(sheet(page)).toContainText('Ship it?');
+  await expect(button(sheet(page), 'Cancel workflow')).toHaveCount(0);
+});
+
+test('five workflow actions fit a narrow phone', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const run = waitingRun(SHELL_SURFACE);
+  await open(page, {
+    runs: [
+      {
+        ...run,
+        status: 'failed',
+        current: null,
+        controls: { pause: false, resume: false, retry: true, cancel: true, dismiss: true },
+      },
+    ],
+  });
+  await workflowRow(page).tap();
+  for (const name of ['Retry', 'Cancel', 'Dismiss', 'Inspect', 'Log']) {
+    const action = button(sheet(page), name);
+    await expect(action).toBeVisible();
+    expect(await action.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+  }
+});
+
+test('with the keyboard up, a tall sheet stays below the status bar', async ({ page }) => {
+  const size = PHONE_SIZES.find(({ top }) => top > 0)!;
+  const run = waitingRun(SHELL_SURFACE, [
+    { kind: 'text', key: 'note', label: 'Anything to add?', required: false },
+  ]);
+  await openWithSafeAreas(page, size, {
+    runs: [
+      {
+        ...run,
+        uiFeedback: { kind: 'info', phase: 'Review', message: 'A long finding. '.repeat(80) },
+      },
+    ],
+  });
+  await workflowRow(page).tap();
+  await sheet(page).getByRole('textbox').tap();
+  await page.setViewportSize({ width: size.width, height: 480 });
+  // Full height only once the keyboard is recognised, so this cannot pass on the closed-keyboard cap.
+  await expect
+    .poll(async () => Math.round((await sheet(page).boundingBox())!.height))
+    .toBe(480 - size.top);
+  expect((await sheet(page).boundingBox())!.y).toBeGreaterThanOrEqual(size.top - 0.5);
+  await expect(button(sheet(page), 'Continue')).toBeInViewport({ ratio: 1 });
 });
 
 test('Android back closes what is open, one layer at a time', async ({ page }) => {
@@ -601,11 +766,17 @@ test('Android back closes what is open, one layer at a time', async ({ page }) =
 
   await button(page, /Open sidebar/).tap();
   await sidebar(page).getByText('Review workflow').tap();
-  const inspect = page.getByRole('region', { name: 'Workflow' }).locator('[aria-expanded]').first();
-  await inspect.tap();
-  await expect(inspect).toHaveAttribute('aria-expanded', 'true');
+  await workflowRow(page).tap();
+  await expect(sheet(page)).toBeVisible();
   await back();
-  await expect(inspect).toHaveAttribute('aria-expanded', 'false');
+  await expect(sheet(page)).toHaveCount(0);
+  await workflowRow(page).tap();
+  await button(sheet(page), 'Inspect').tap();
+  await expect(sheet(page)).toHaveCount(0);
+  const inspector = page.getByRole('dialog', { name: /release-check/ });
+  await expect(inspector).toBeVisible();
+  await back();
+  await expect(inspector).toHaveCount(0);
   expect(await page.evaluate(() => history.length)).toBe(historyLength);
 });
 
@@ -673,14 +844,15 @@ for (const size of PHONE_SIZES) {
 
     await button(page, /Open sidebar/).tap();
     await sidebar(page).getByText('Review workflow').tap();
-    const bar = page.getByRole('region', { name: 'Workflow' });
-    await expectClear(button(bar, 'Continue'));
-    await bar.locator('[aria-expanded]').first().tap();
+    await expectClear(workflowRow(page));
+    await workflowRow(page).tap();
+    await expectClear(button(sheet(page), 'Continue'));
+    await button(sheet(page), 'Inspect').tap();
     const inspector = page.getByRole('dialog', { name: /release-check/ });
     await expectClear(inspector);
     await button(inspector, 'Close inspector').tap();
     await expect(inspector).toHaveCount(0);
-    await expectClear(button(bar, 'Continue'));
+    await expectClear(workflowRow(page));
   });
 
   test(`${name}: the composer's menus stay inside the pane`, async ({ page }) => {

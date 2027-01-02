@@ -16,6 +16,8 @@ export interface InputFlowScreenViewProps {
   readonly screen: InputFlowScreen;
   readonly disabled?: boolean | undefined;
   readonly autoFocus?: boolean | undefined;
+  /** The host shows Continue itself, so the screen drops its own and its keyboard hints. */
+  readonly touch?: boolean | undefined;
   readonly onQueryChange?: ((query: string) => void) | undefined;
   readonly onKeyDown?: ((event: ReactKeyboardEvent) => void) | undefined;
   readonly onPick?: ((index: number) => void) | undefined;
@@ -37,6 +39,7 @@ export interface InputFlowControlProps {
 export interface InputFlowBodyProps {
   readonly screen: InputFlowScreen;
   readonly disabled?: boolean | undefined;
+  readonly touch?: boolean | undefined;
   readonly onPick?: ((index: number) => void) | undefined;
   readonly onToggle?: (() => void) | undefined;
   readonly onAccept: () => void;
@@ -48,6 +51,7 @@ export function InputFlowScreenView({
   screen,
   disabled = false,
   autoFocus = false,
+  touch = false,
   onQueryChange,
   onKeyDown,
   onPick,
@@ -66,6 +70,22 @@ export function InputFlowScreenView({
     rootRef.current?.focus();
   }, [autoFocus, hasInputControl]);
 
+  if (touch && screen.kind === 'text') {
+    // The question reads before its field, and the field already shows the value.
+    return (
+      <div ref={rootRef} onKeyDown={onKeyDown} className="px-4 py-3">
+        <FieldLabel label={screen.label} error={screen.error} />
+        <InputFlowControl
+          screen={screen}
+          disabled={disabled}
+          autoFocus={autoFocus}
+          inputClassName="h-11 w-full rounded-md border border-line/40 bg-canvas/40 px-3 text-[16px] text-fg transition duration-micro ease-expo placeholder:text-fg-subtle focus:border-blue/45 focus:outline-none disabled:opacity-55"
+          onQueryChange={onQueryChange}
+        />
+      </div>
+    );
+  }
+
   return (
     <div ref={rootRef} tabIndex={0} onKeyDown={onKeyDown} className="outline-none">
       <div className="border-b border-line/16 px-3 py-2">
@@ -81,6 +101,7 @@ export function InputFlowScreenView({
       <InputFlowBody
         screen={screen}
         disabled={disabled}
+        touch={touch}
         onPick={onPick}
         onToggle={onToggle}
         onAccept={onAccept}
@@ -144,6 +165,7 @@ export function InputFlowControl({
 export function InputFlowBody({
   screen,
   disabled = false,
+  touch = false,
   onPick,
   onToggle,
   onAccept,
@@ -165,7 +187,7 @@ export function InputFlowBody({
         hint={screen.hint}
         error={screen.error}
         disabled={disabled}
-        onAccept={onAccept}
+        onAccept={touch ? undefined : onAccept}
         onPick={onPick}
       />
     );
@@ -247,17 +269,14 @@ function MultiSelectScreen({
   readonly hint?: string | undefined;
   readonly error?: string | null | undefined;
   readonly disabled: boolean;
-  readonly onAccept: () => void;
+  /** Absent where the host shows Continue. */
+  readonly onAccept: (() => void) | undefined;
   readonly onPick?: ((index: number) => void) | undefined;
 }) {
-  if (error) {
-    return <p className="px-3 py-4 font-mono text-[12px] text-error">{error}</p>;
-  }
-
   return (
     <div>
       <div className="px-3 py-2">
-        <FieldLabel label={label} />
+        <FieldLabel label={label} error={error} />
         {hint && <p className="font-mono text-[11px] text-fg-subtle">{hint}</p>}
       </div>
       <OptionRows
@@ -268,16 +287,18 @@ function MultiSelectScreen({
         multiple
         onPick={onPick}
       />
-      <div className="flex justify-end px-3 py-3">
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={onAccept}
-          className="rounded-md bg-blue/16 px-3 py-1.5 font-mono text-[11.5px] text-blue transition duration-micro ease-expo hover:bg-blue/22 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {paletteCopy.flow.continue}
-        </button>
-      </div>
+      {onAccept ? (
+        <div className="flex justify-end px-3 py-3">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={onAccept}
+            className="rounded-md bg-blue/16 px-3 py-1.5 font-mono text-[11.5px] text-blue transition duration-micro ease-expo hover:bg-blue/22 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {paletteCopy.flow.continue}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -561,8 +582,10 @@ function FieldLabel({
   readonly error?: string | null | undefined;
 }) {
   return (
-    <div className="mb-1.5 flex min-w-0 items-center gap-2">
-      <p className="min-w-0 truncate font-mono text-[11.5px] text-fg-muted">{label}</p>
+    <div className="mb-1.5 flex min-w-0 items-center gap-2 phone:flex-wrap">
+      <p className="min-w-0 truncate font-mono text-[11.5px] text-fg-muted phone:wrap-break-word phone:whitespace-normal">
+        {label}
+      </p>
       {error && <p className="min-w-0 truncate font-mono text-[10.5px] text-error">{error}</p>}
     </div>
   );
