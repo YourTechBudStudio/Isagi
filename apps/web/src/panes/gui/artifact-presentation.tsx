@@ -1,5 +1,5 @@
 import { FileCode2, FileText, Globe } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type MouseEvent } from 'react';
 
 import type { ArtifactDescriptorWire } from '@isagi/shared/contracts';
 
@@ -30,15 +30,27 @@ export function ArtifactChips({
   artifacts,
   activeKey,
   onOpen,
+  onContextMenu,
 }: {
   readonly artifacts: readonly ArtifactDescriptorWire[];
   readonly activeKey: string | null;
   readonly onOpen: (artifact: ArtifactDescriptorWire) => void;
+  readonly onContextMenu?:
+    | ((event: MouseEvent, artifact: ArtifactDescriptorWire) => void)
+    | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
   const { shown, hidden } = visibleArtifactChips(artifacts, expanded);
   return (
-    <div className="art-strip" role="group" aria-label={copy.stripLabel}>
+    <div
+      className="art-strip"
+      role="group"
+      aria-label={copy.stripLabel}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
       {shown.map((artifact) => {
         const dir = artifactDir(artifact);
         return (
@@ -50,6 +62,11 @@ export function ArtifactChips({
             title={copy.chipTitle(artifact.location)}
             aria-pressed={activeKey === artifact.key}
             onClick={() => onOpen(artifact)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onContextMenu?.(event, artifact);
+            }}
           >
             <ArtifactIcon artifact={artifact} />
             <span className="art-chip-name">{artifact.name}</span>

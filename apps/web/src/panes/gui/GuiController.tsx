@@ -312,11 +312,30 @@ export function GuiController({
     agentSessionId: agentSession.id,
     transcript,
     onOpen: showArtifact,
+    onOpenInSidePanel: openArtifact,
   });
   const activeArtifact = activeArtifactKey(activity.activeTarget);
+  const linkMenuRef = useRef<MarkdownLinkMenuHandle>(null);
+  const onLinkContextMenuCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    linkMenuRef.current?.openFromEvent(event);
+  }, []);
+  const onArtifactContextMenu = useCallback(
+    (
+      event: React.MouseEvent,
+      artifact: Parameters<MarkdownLinkMenuHandle['openForArtifact']>[1],
+    ) => {
+      linkMenuRef.current?.openForArtifact(event, artifact);
+    },
+    [],
+  );
   const transcriptArtifacts = useMemo<TranscriptArtifacts>(
-    () => ({ byReply: artifacts.byReply, activeKey: activeArtifact, onOpen: artifacts.open }),
-    [artifacts.byReply, artifacts.open, activeArtifact],
+    () => ({
+      byReply: artifacts.byReply,
+      activeKey: activeArtifact,
+      onOpen: artifacts.open,
+      onContextMenu: onArtifactContextMenu,
+    }),
+    [artifacts.byReply, artifacts.open, activeArtifact, onArtifactContextMenu],
   );
   const rewind = useGuiRewind({
     agentSessionId: agentSession.id,
@@ -340,10 +359,6 @@ export function GuiController({
   usePaneFocusTarget({ surfaceId: surface.id, paneId: pane.id, priority: 100, focus: focusShell });
   const sidebar = useSidebarResize(splitRef);
   const sidebarWidth = clampInlineSidebarWidth(sidebar.width, paneWidth);
-  const linkMenuRef = useRef<MarkdownLinkMenuHandle>(null);
-  const onLinkContextMenuCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    linkMenuRef.current?.openFromEvent(event);
-  }, []);
   // A snapshot must land before the chat draws; until then, a quiet screen of the right kind.
   const shown: GuiPaneScreenKind | 'blank' | null =
     screen === null && chatSession === null ? 'blank' : screen;
@@ -537,23 +552,23 @@ export function GuiController({
         />
       }
     >
-      {withPaneMenu(
+      <div
+        ref={splitRef}
+        className={`pane-split ${sidebar.resizing ? 'resizing' : ''}`}
+        data-side={
+          activity.activeTarget !== null && chatSession !== null && shown === null
+            ? 'open'
+            : 'closed'
+        }
+        onContextMenuCapture={onLinkContextMenuCapture}
+      >
         <div
-          ref={splitRef}
-          className={`pane-split ${sidebar.resizing ? 'resizing' : ''}`}
-          data-side={
-            activity.activeTarget !== null && chatSession !== null && shown === null
-              ? 'open'
-              : 'closed'
-          }
-          onContextMenuCapture={onLinkContextMenuCapture}
+          className="chat-body"
+          data-empty={isEmpty ? 'true' : 'false'}
+          data-docking={emptyMotion.docking ? 'true' : undefined}
         >
-          <div
-            className="chat-body"
-            data-empty={isEmpty ? 'true' : 'false'}
-            data-docking={emptyMotion.docking ? 'true' : undefined}
-          >
-            {shown === 'blank' ? null : shown !== null ? (
+          {shown === 'blank' ? null : shown !== null ? (
+            withPaneMenu(
               <GuiPaneScreen
                 key={shown}
                 screen={shown}
@@ -578,31 +593,33 @@ export function GuiController({
                 onSwitchToTerminal={switchToTerminal}
                 onRetryNow={session.retryNow}
                 onKeepAsDraft={session.keepAsDraft}
+              />,
+            )
+          ) : chatSession !== null ? (
+            <>
+              <OverviewPopover
+                open={activity.overviewOpen}
+                spawns={chatSession.spawns}
+                activeId={activeSpawnId(activity.activeTarget)}
+                models={chatSession.capabilities.models}
+                artifacts={chatSession.openedArtifacts}
+                activeArtifactKey={activeArtifact}
+                swarm={chatSession.swarm}
+                swarmActive={activity.activeTarget?.kind === 'swarm'}
+                onOpenSwarm={() => activity.openSwarm(null)}
+                onToggle={activity.setOverviewOpen}
+                onOpenSpawn={activity.openSpawn}
+                onOpenArtifact={artifacts.open}
               />
-            ) : chatSession !== null ? (
-              <>
-                <OverviewPopover
-                  open={activity.overviewOpen}
-                  spawns={chatSession.spawns}
-                  activeId={activeSpawnId(activity.activeTarget)}
-                  models={chatSession.capabilities.models}
-                  artifacts={chatSession.openedArtifacts}
-                  activeArtifactKey={activeArtifact}
-                  swarm={chatSession.swarm}
-                  swarmActive={activity.activeTarget?.kind === 'swarm'}
-                  onOpenSwarm={() => activity.openSwarm(null)}
-                  onToggle={activity.setOverviewOpen}
-                  onOpenSpawn={activity.openSpawn}
-                  onOpenArtifact={artifacts.open}
+              {emptyMotion.showEmptyStage ? (
+                <ChatEmptyStage
+                  harnessName={harnessName}
+                  tool={paneToolIconId(pane.session)}
+                  seed={agentSession.id}
+                  visible={isEmpty}
                 />
-                {emptyMotion.showEmptyStage ? (
-                  <ChatEmptyStage
-                    harnessName={harnessName}
-                    tool={paneToolIconId(pane.session)}
-                    seed={agentSession.id}
-                    visible={isEmpty}
-                  />
-                ) : null}
+              ) : null}
+              {withPaneMenu(
                 <div ref={scroll} className="chat-scroll" onScroll={onScroll}>
                   <div className="measure">
                     <TranscriptStream
@@ -666,186 +683,187 @@ export function GuiController({
                       </div>
                     ) : null}
                   </div>
-                </div>
-                <GlowingDeck
-                  harnessName={harnessName}
-                  skills={chatSession.capabilities.skills}
-                  supportsSteer={chatSession.capabilities.supportsSteer}
-                  supportsInterrupt={chatSession.capabilities.supportsInterrupt}
-                  supportsImages={chatSession.capabilities.supportsImages}
-                  planSupported={chatSession.capabilities.plan.supported}
-                  resumeSupported={chatSession.capabilities.supportsResume === true}
-                  compactSupported={chatSession.capabilities.compact?.supported === true}
-                  compactSupportsInstructions={
-                    chatSession.capabilities.compact?.supportsInstructions === true
-                  }
-                  composerError={composerError}
-                  composerNote={composerNote}
-                  onClearComposerError={() => {
-                    setComposerError(null);
-                    setComposerNote(null);
-                  }}
-                  onSwarmBoard={
-                    agentSession.harness === 'antigravity'
-                      ? () => {
-                          if (chatSession.swarm !== null) activity.openSwarm(null);
-                          else setComposerNote(composerCopy.swarmBoard.noSwarm);
-                        }
-                      : undefined
-                  }
-                  busy={chatSession.busy}
-                  replacing={
-                    session.lifecycle.phase === 'resetting' ? session.lifecycle.intent : undefined
-                  }
-                  waiting={chatSession.activeInteraction?.kind ?? null}
-                  plan={chatSession.settings.pendingPlan ?? chatSession.settings.plan}
-                  draft={session.draft}
-                  onDraft={session.updateDraft}
-                  onSend={session.send}
-                  onInterrupt={session.interrupt}
-                  onCycleEffort={canCycleEffort ? effortCycling.cycle : undefined}
-                  onLocalCommand={(command, argument) => {
-                    if (command === 'new' || command === 'clear') {
-                      session.reset();
-                    } else if (command === 'compact') {
-                      peek.closeView();
-                      // It is already running, so asking again only brings its panel back.
-                      if (argument || !compactionActive) compact(argument ?? null);
-                    } else if (command === 'model') {
-                      if (!chrome.locked && !switchPending) {
-                        setResumeOpen(false);
-                        setOpenControlPopover('model');
+                </div>,
+              )}
+              <GlowingDeck
+                harnessName={harnessName}
+                skills={chatSession.capabilities.skills}
+                supportsSteer={chatSession.capabilities.supportsSteer}
+                supportsInterrupt={chatSession.capabilities.supportsInterrupt}
+                supportsImages={chatSession.capabilities.supportsImages}
+                planSupported={chatSession.capabilities.plan.supported}
+                resumeSupported={chatSession.capabilities.supportsResume === true}
+                compactSupported={chatSession.capabilities.compact?.supported === true}
+                compactSupportsInstructions={
+                  chatSession.capabilities.compact?.supportsInstructions === true
+                }
+                composerError={composerError}
+                composerNote={composerNote}
+                onClearComposerError={() => {
+                  setComposerError(null);
+                  setComposerNote(null);
+                }}
+                onSwarmBoard={
+                  agentSession.harness === 'antigravity'
+                    ? () => {
+                        if (chatSession.swarm !== null) activity.openSwarm(null);
+                        else setComposerNote(composerCopy.swarmBoard.noSwarm);
                       }
-                    } else if (command === 'delete') {
-                      if (!chrome.locked) chrome.onDelete('pane');
-                    } else if (command === 'plan') {
-                      const settings = chatSession.settings;
-                      session.updateSettings({ plan: !(settings.pendingPlan ?? settings.plan) });
-                    } else if (command === 'resume') {
-                      setOpenControlPopover(null);
-                      setResumeOpen(true);
-                    } else peek.toggle(command);
-                  }}
-                  popover={
-                    resumeOpen ? (
-                      <ResumeSessionPopover
-                        harnessName={harnessName}
-                        block={replacementBlock(chatSession)}
-                        loadSessions={session.listResumableSessions}
-                        onResume={(token) =>
-                          session.resumeSession(token, interactionOrigin(agentSession))
-                        }
-                        onClose={() => {
-                          setResumeOpen(false);
-                          activity.focusComposer();
-                        }}
-                      />
-                    ) : null
-                  }
-                  onAddFiles={session.addFiles}
-                  onRemoveAttachment={session.removeAttachment}
-                  sweep={sweep}
-                  onSlashOpenChange={setSlashOpen}
-                  peek={
-                    <GuiPeek
-                      peek={peek}
-                      chat={session.chat}
-                      harness={agentSession.harness}
+                    : undefined
+                }
+                busy={chatSession.busy}
+                replacing={
+                  session.lifecycle.phase === 'resetting' ? session.lifecycle.intent : undefined
+                }
+                waiting={chatSession.activeInteraction?.kind ?? null}
+                plan={chatSession.settings.pendingPlan ?? chatSession.settings.plan}
+                draft={session.draft}
+                onDraft={session.updateDraft}
+                onSend={session.send}
+                onInterrupt={session.interrupt}
+                onCycleEffort={canCycleEffort ? effortCycling.cycle : undefined}
+                onLocalCommand={(command, argument) => {
+                  if (command === 'new' || command === 'clear') {
+                    session.reset();
+                  } else if (command === 'compact') {
+                    peek.closeView();
+                    // It is already running, so asking again only brings its panel back.
+                    if (argument || !compactionActive) compact(argument ?? null);
+                  } else if (command === 'model') {
+                    if (!chrome.locked && !switchPending) {
+                      setResumeOpen(false);
+                      setOpenControlPopover('model');
+                    }
+                  } else if (command === 'delete') {
+                    if (!chrome.locked) chrome.onDelete('pane');
+                  } else if (command === 'plan') {
+                    const settings = chatSession.settings;
+                    session.updateSettings({ plan: !(settings.pendingPlan ?? settings.plan) });
+                  } else if (command === 'resume') {
+                    setOpenControlPopover(null);
+                    setResumeOpen(true);
+                  } else peek.toggle(command);
+                }}
+                popover={
+                  resumeOpen ? (
+                    <ResumeSessionPopover
                       harnessName={harnessName}
-                      hasConversation={chatSession.history.length > 0}
-                      escInterrupts={activity.escInterrupts}
-                      onCompact={() => compact(null)}
-                      onKeep={(snapshot) => {
-                        session.keepSnapshot(snapshot);
-                        peek.dismiss();
-                      }}
-                      onFocusComposer={activity.focusComposer}
-                    />
-                  }
-                  shelf={
-                    <InteractionShelf
-                      interaction={chatSession.activeInteraction}
-                      moreRequests={chatSession.waitingInteractions}
-                      capabilities={chatSession.capabilities}
-                      paneRef={shellRef}
-                      focused={focused && !activity.reader.open}
-                      answer={answer}
-                      onOpenPlan={activity.openPlan}
-                      onRequestChanges={activity.focusComposerForInput}
-                    />
-                  }
-                  liveStatus={
-                    <LiveStatusBar
-                      status={peekShowsCompaction && compactionActive ? null : liveTurnStatus}
-                      dockTier={dockTier}
-                      supportsInterrupt={chatSession.capabilities.supportsInterrupt}
-                    />
-                  }
-                  strip={deckStrip}
-                  controls={
-                    <ComposerControls
-                      harnessName={harnessName}
-                      capabilities={chatSession.capabilities}
-                      settings={chatSession.settings}
-                      context={chatSession.context}
-                      sessionCostUsd={chatSession.sessionCostUsd}
-                      cacheHitRate={chatSession.cacheHitRate}
-                      busy={chatSession.busy}
-                      swarmWorking={swarmWorking}
-                      disabled={chrome.locked || switchPending}
-                      open={openControlPopover}
-                      onOpenChange={setOpenControlPopover}
-                      onPopoverDismissToComposer={activity.focusComposer}
-                      onModel={(model) => {
-                        effortCycling.reset();
-                        void session.updateSettings({ model });
-                      }}
-                      onEffort={(effort) => {
-                        effortCycling.reset();
-                        void session.updateSettings({ effort });
-                      }}
-                      onOption={(key, id) => {
-                        void session.updateSettings({ options: { [key]: id } });
+                      block={replacementBlock(chatSession)}
+                      loadSessions={session.listResumableSessions}
+                      onResume={(token) =>
+                        session.resumeSession(token, interactionOrigin(agentSession))
+                      }
+                      onClose={() => {
+                        setResumeOpen(false);
+                        activity.focusComposer();
                       }}
                     />
-                  }
-                />
-                <PlanReader
-                  open={activity.reader.open}
-                  plan={activity.reader.plan}
-                  startAt={activity.reader.at}
-                  harnessName={harnessName}
-                  focused={focused}
-                  mode={activity.reader.mode}
-                  onClose={activity.closePlan}
-                />
-              </>
-            ) : null}
-          </div>
-          {chatSession !== null && shown === null ? (
-            <RightSidebar
-              worktreeId={surface.worktreeId}
-              target={activity.activeTarget}
-              chat={session.chat}
-              session={chatSession}
-              harnessName={harnessName}
-              width={sidebarWidth}
-              resize={sidebar.handlers}
-              onClose={activity.closeSidebar}
-              messageSpawn={session.messageSpawn}
-              stopSpawn={session.stopSpawn}
-              onOpenSwarmAgent={activity.openSwarm}
-              stopSwarm={session.stopSwarm}
-              readAgentTranscript={session.readAgentTranscript}
-              readArtifact={artifacts.read}
-            />
+                  ) : null
+                }
+                onAddFiles={session.addFiles}
+                onRemoveAttachment={session.removeAttachment}
+                sweep={sweep}
+                onSlashOpenChange={setSlashOpen}
+                peek={
+                  <GuiPeek
+                    peek={peek}
+                    chat={session.chat}
+                    harness={agentSession.harness}
+                    harnessName={harnessName}
+                    hasConversation={chatSession.history.length > 0}
+                    escInterrupts={activity.escInterrupts}
+                    onCompact={() => compact(null)}
+                    onKeep={(snapshot) => {
+                      session.keepSnapshot(snapshot);
+                      peek.dismiss();
+                    }}
+                    onFocusComposer={activity.focusComposer}
+                  />
+                }
+                shelf={
+                  <InteractionShelf
+                    interaction={chatSession.activeInteraction}
+                    moreRequests={chatSession.waitingInteractions}
+                    capabilities={chatSession.capabilities}
+                    paneRef={shellRef}
+                    focused={focused && !activity.reader.open}
+                    answer={answer}
+                    onOpenPlan={activity.openPlan}
+                    onRequestChanges={activity.focusComposerForInput}
+                  />
+                }
+                liveStatus={
+                  <LiveStatusBar
+                    status={peekShowsCompaction && compactionActive ? null : liveTurnStatus}
+                    dockTier={dockTier}
+                    supportsInterrupt={chatSession.capabilities.supportsInterrupt}
+                  />
+                }
+                strip={deckStrip}
+                controls={
+                  <ComposerControls
+                    harnessName={harnessName}
+                    capabilities={chatSession.capabilities}
+                    settings={chatSession.settings}
+                    context={chatSession.context}
+                    sessionCostUsd={chatSession.sessionCostUsd}
+                    cacheHitRate={chatSession.cacheHitRate}
+                    busy={chatSession.busy}
+                    swarmWorking={swarmWorking}
+                    disabled={chrome.locked || switchPending}
+                    open={openControlPopover}
+                    onOpenChange={setOpenControlPopover}
+                    onPopoverDismissToComposer={activity.focusComposer}
+                    onModel={(model) => {
+                      effortCycling.reset();
+                      void session.updateSettings({ model });
+                    }}
+                    onEffort={(effort) => {
+                      effortCycling.reset();
+                      void session.updateSettings({ effort });
+                    }}
+                    onOption={(key, id) => {
+                      void session.updateSettings({ options: { [key]: id } });
+                    }}
+                  />
+                }
+              />
+              <PlanReader
+                open={activity.reader.open}
+                plan={activity.reader.plan}
+                startAt={activity.reader.at}
+                harnessName={harnessName}
+                focused={focused}
+                mode={activity.reader.mode}
+                onClose={activity.closePlan}
+              />
+            </>
           ) : null}
-        </div>,
-      )}
+        </div>
+        {chatSession !== null && shown === null ? (
+          <RightSidebar
+            worktreeId={surface.worktreeId}
+            target={activity.activeTarget}
+            chat={session.chat}
+            session={chatSession}
+            harnessName={harnessName}
+            width={sidebarWidth}
+            resize={sidebar.handlers}
+            onClose={activity.closeSidebar}
+            messageSpawn={session.messageSpawn}
+            stopSpawn={session.stopSpawn}
+            onOpenSwarmAgent={activity.openSwarm}
+            stopSwarm={session.stopSwarm}
+            readAgentTranscript={session.readAgentTranscript}
+            readArtifact={artifacts.read}
+          />
+        ) : null}
+      </div>
       <MarkdownLinkMenu
         ref={linkMenuRef}
         worktreeId={surface.worktreeId}
         byReply={artifacts.byReply}
+        onOpenInSidePanel={artifacts.openInSidePanel}
       />
     </PaneFrame>
   );

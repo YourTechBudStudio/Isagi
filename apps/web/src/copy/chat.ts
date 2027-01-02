@@ -932,9 +932,10 @@ export const chatRewindCopy = {
   } as const,
 } as const;
 
-/** Right-click menu labels for links inside rendered agent markdown. */
+/** Right-click menu labels for links and artifact chips inside chat replies. */
 export const markdownLinkMenuCopy = {
   openLink: 'Open link',
+  openInSidePanel: 'Open in side panel',
   openInNewSurface: 'Open in new surface',
   copyLinkAddress: 'Copy link address',
   copyPath: 'Copy path',

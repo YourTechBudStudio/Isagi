@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
+  buildArtifactMenuItems,
   buildMarkdownLinkMenuItems,
   findMarkdownLinkTarget,
+  linkArtifactTarget,
   linkSurfaceTarget,
   type LinkLookupElement,
 } from './markdown-link-menu.js';
@@ -126,14 +128,19 @@ describe('buildMarkdownLinkMenuItems', () => {
     );
   });
 
-  test('leads a file link with its surface when there is a page to show', () => {
+  test('leads a file link with side panel and new surface when both are available', () => {
     const items = buildMarkdownLinkMenuItems(
       { kind: 'file', path: 'out/report.html', text: 'the report' },
-      { onOpen: () => undefined, onOpenInNewSurface: () => undefined, onCopy: () => undefined },
+      {
+        onOpen: () => undefined,
+        onOpenInSidePanel: () => undefined,
+        onOpenInNewSurface: () => undefined,
+        onCopy: () => undefined,
+      },
     );
     assert.deepEqual(
       items.map((item) => item.label),
-      ['Open in new surface', 'Copy path', 'Copy link text'],
+      ['Open in side panel', 'Open in new surface', 'Copy path', 'Copy link text'],
     );
   });
 
@@ -199,15 +206,70 @@ describe('linkSurfaceTarget', () => {
     });
   });
 
-  test('any other web address opens as it is, and other files open nowhere', () => {
+  test('any other web address opens as it is, verified markdown files also target a surface, and other files open nowhere', () => {
     assert.deepEqual(web('https://example.com/b#x'), {
       kind: 'url',
       url: 'https://example.com/b#x',
     });
     assert.equal(web('mailto:a@example.com'), null);
     assert.equal(web('#overview'), null);
-    assert.equal(file('plan.md'), null);
+    assert.deepEqual(file('plan.md'), {
+      kind: 'artifact',
+      artifact: plan,
+      fragment: null,
+    });
+    assert.deepEqual(linkArtifactTarget({ kind: 'file', path: 'plan.md', text: 'x' }, byReply), {
+      artifact: plan,
+      fragment: null,
+    });
     assert.equal(file('src/a.ts'), null);
     assert.equal(file('missing.html'), null);
+  });
+});
+
+describe('buildArtifactMenuItems', () => {
+  test('offers open in side panel, open in new surface, and copy address/path for all artifacts', () => {
+    const actions: string[] = [];
+    const urlItems = buildArtifactMenuItems(
+      {
+        key: 'http://localhost:5173/',
+        source: 'url',
+        format: 'html',
+        name: 'localhost:5173',
+        displayPath: 'localhost:5173',
+        location: 'http://localhost:5173/',
+      },
+      {
+        onOpenInSidePanel: () => actions.push('side'),
+        onOpenInNewSurface: () => actions.push('surface'),
+        onCopy: (text) => actions.push(`copy:${text}`),
+      },
+    );
+    assert.deepEqual(
+      urlItems.map((item) => item.label),
+      ['Open in side panel', 'Open in new surface', 'Copy link address'],
+    );
+    urlItems.forEach((item) => item.onSelect());
+    assert.deepEqual(actions, ['side', 'surface', 'copy:http://localhost:5173/']);
+
+    const mdItems = buildArtifactMenuItems(
+      {
+        key: '/w/docs/plan.md',
+        source: 'file',
+        format: 'markdown',
+        name: 'plan.md',
+        displayPath: 'docs/plan.md',
+        location: '/w/docs/plan.md',
+      },
+      {
+        onOpenInSidePanel: () => undefined,
+        onOpenInNewSurface: () => undefined,
+        onCopy: () => undefined,
+      },
+    );
+    assert.deepEqual(
+      mdItems.map((item) => item.label),
+      ['Open in side panel', 'Open in new surface', 'Copy path'],
+    );
   });
 });
