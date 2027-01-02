@@ -1,76 +1,66 @@
 /**
- * Adaptive per-viewer frame window for browser JPEG streaming.
+ * Decides when one viewer can take another frame of the browser stream.
  *
- * Adapted from T3 Code's `PreviewFrameWindow.ts` (MIT License, Copyright (c) T3 Tools).
- *
- * Measures link latency using a 0-byte binary probe ahead of a frame on an idle link, then
- * distinguishes fast links (which may pipeline up to `MAX_FRAMES_IN_FLIGHT` unacked frames) from
- * slow links (strictly 1 frame in flight with a 1-slot superseding queue).
+ * A viewer acknowledges each frame once it has received and decoded it, so the time to an acknowledgement covers the
+ * network and the viewer's own work. Frames overlap on the way, as they must for sixty a second to survive a trip longer
+ * than one frame. How many is learned: one more while the window is what holds frames back, one fewer when they take
+ * longer than a frame that travelled alone, because then they are only queueing and making the picture older.
  */
 
-export const MAX_FRAMES_IN_FLIGHT = 6;
-export const STALE_AFTER_MS = 2_000;
-export const SCREENCAST_ACK_INTERVAL_MS = 33;
-export const FRAMES_TO_SWITCH = 2;
+/** Enough for sixty frames a second over a round trip of a quarter second. */
+export const MAX_FRAMES_IN_FLIGHT = 16;
+/** How much later than a frame that travelled alone one may arrive before it counts as having queued. */
+export const MAX_QUEUE_DELAY_MS = 40;
+/** A viewer this far behind in its socket is cut off. */
 export const MAX_SOCKET_BUFFER_BYTES = 8 * 1024 * 1024;
-export const LATENCY_PROBE = new Uint8Array(0);
+/** Above this, unsent frames would only pile up on the way to the cut-off, so the next one waits. */
+export const MAX_UNSENT_FRAME_BYTES = 2 * 1024 * 1024;
 
 export interface FrameWindow {
-  /** True when nothing is in flight: send a 0-byte latency probe ahead of the next frame. */
-  readonly idle: () => boolean;
-  /** True when the link is currently classified as fast (transfer time <= frame interval). */
-  readonly fast: () => boolean;
-  /** Whether another frame can be written right now without exceeding the in-flight window. */
-  readonly canSend: (now: number) => boolean;
-  /** Record that a probe (`probe: true`) or JPEG frame (`probe: false`) was sent at `now`. */
-  readonly sent: (now: number, probe: boolean) => void;
-  /** Process the oldest in-flight message's ack at `now`; returns `'probe'`, `'frame'`, or `undefined`. */
-  readonly acked: (now: number) => 'probe' | 'frame' | undefined;
+  /** `unsentBytes` is what the socket has accepted and not yet handed to the network. */
+  readonly canSend: (unsentBytes: number) => boolean;
+  readonly sent: (now: number) => void;
+  /** Records that the oldest frame in flight arrived. An acknowledgement nothing waits for is ignored. */
+  readonly acked: (now: number) => void;
 }
 
 export function makeFrameWindow(): FrameWindow {
-  let lastAckAt = Number.NEGATIVE_INFINITY;
-  let latency = Number.POSITIVE_INFINITY;
-  let fast = false;
-  let contrary = 0;
-  const inFlight: Array<{ readonly sentAt: number; readonly probe: boolean }> = [];
-
-  const forgetStale = (now: number) => {
-    if (now - lastAckAt <= STALE_AFTER_MS) return;
-    latency = Number.POSITIVE_INFINITY;
-    fast = false;
-    contrary = 0;
-  };
+  const inFlight: Array<{ readonly sentAt: number; readonly alone: boolean }> = [];
+  let size = 1;
+  /** Whether a frame was refused for the window's size since the last acknowledgement. */
+  let limiting = false;
+  let roundTripAlone = Number.POSITIVE_INFINITY;
+  let shrunkAt = Number.NEGATIVE_INFINITY;
 
   return {
-    idle: () => inFlight.length === 0,
-    fast: () => fast,
-    canSend: (now: number) => {
-      forgetStale(now);
+    canSend: (unsentBytes) => {
       if (inFlight.length === 0) return true;
-      return fast && inFlight.filter((sent) => !sent.probe).length < MAX_FRAMES_IN_FLIGHT;
-    },
-    sent: (now: number, probe: boolean) => {
-      inFlight.push({ sentAt: now, probe });
-    },
-    acked: (now: number) => {
-      const acked = inFlight.shift();
-      if (acked === undefined) return undefined;
-      forgetStale(now);
-      lastAckAt = now;
-      const roundTrip = now - acked.sentAt;
-      if (acked.probe) {
-        latency = roundTrip;
-        return 'probe';
+      if (inFlight.length >= size) {
+        limiting = true;
+        return false;
       }
-      if (!Number.isFinite(latency)) return 'frame';
-      if (roundTrip - latency <= SCREENCAST_ACK_INTERVAL_MS === fast) {
-        contrary = 0;
-      } else if (++contrary >= FRAMES_TO_SWITCH) {
-        fast = !fast;
-        contrary = 0;
+      return unsentBytes <= MAX_UNSENT_FRAME_BYTES;
+    },
+    sent: (now) => {
+      inFlight.push({ sentAt: now, alone: inFlight.length === 0 });
+    },
+    acked: (now) => {
+      const frame = inFlight.shift();
+      if (frame === undefined) return;
+      const roundTrip = now - frame.sentAt;
+      // Measured afresh whenever possible: frames change size, and links change speed.
+      roundTripAlone = frame.alone ? roundTrip : Math.min(roundTripAlone, roundTrip);
+
+      if (roundTrip > roundTripAlone + MAX_QUEUE_DELAY_MS) {
+        // Frames sent before the last cut say nothing about the smaller window.
+        if (frame.sentAt >= shrunkAt) {
+          size = Math.max(1, size - 1);
+          shrunkAt = now;
+        }
+      } else if (limiting) {
+        size = Math.min(MAX_FRAMES_IN_FLIGHT, size + 1);
       }
-      return 'frame';
+      limiting = false;
     },
   };
 }

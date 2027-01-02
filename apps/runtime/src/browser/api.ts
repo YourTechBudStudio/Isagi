@@ -50,7 +50,9 @@ import {
   type BrowserDomainError,
 } from './errors.js';
 import { parseMultipartUpload, UPLOAD_MULTIPART_BODY_LIMIT } from './session/bridges.js';
-import { LATENCY_PROBE, makeFrameWindow, MAX_SOCKET_BUFFER_BYTES } from './session/frame-window.js';
+import { makeFrameWindow, MAX_SOCKET_BUFFER_BYTES } from './session/frame-window.js';
+import { mergeWaitingInput } from './session/merge-input.js';
+import { makeMotionDetailTracker } from './session/motion-detail.js';
 import { DEFAULT_QUALITY, MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH } from './session/screencast.js';
 import { BrowserService } from './session/service.js';
 import type { BrowserLiveState } from './types.js';
@@ -507,11 +509,7 @@ function parseOptionalPositiveInt(raw: string | undefined, max: number): number 
 }
 
 type StreamOutboundItem =
-  | {
-      readonly kind: 'frame';
-      readonly data: Uint8Array;
-      readonly ack: Effect.Effect<void>;
-    }
+  | { readonly kind: 'frame'; readonly data: Uint8Array }
   | { readonly kind: 'control'; readonly message: BrowserStreamServerControlMessage }
   | { readonly kind: 'close'; readonly code: number; readonly reason: string };
 
@@ -606,7 +604,7 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
       maxHeight: options.maxHeight,
       quality: options.quality,
       onFrame: (frame) => {
-        Queue.offerUnsafe(outbound, { kind: 'frame', data: frame.data, ack: frame.ack });
+        Queue.offerUnsafe(outbound, { kind: 'frame', data: frame.data });
       },
       onClipboard: (text) => {
         Queue.offerUnsafe(outbound, {
@@ -722,9 +720,10 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
 
   // Per-viewer adaptive frame window, 1-slot superseding queue, and 8 MiB slow-viewer cut-off.
   const window = makeFrameWindow();
+  const motionDetail = makeMotionDetailTracker();
+  let motionDetailLevel = 0;
   let streamPaused = options.paused;
-  let pending: { readonly data: Uint8Array; readonly ack: Effect.Effect<void> } | null = null;
-  const held: Array<Effect.Effect<void> | null> = [];
+  let pending: Uint8Array | null = null;
 
   const checkBufferAndWrite = (
     wsConn: BinaryWsConnection,
@@ -741,31 +740,13 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
       return true;
     });
 
-  const sendFrame = (
-    frame: { readonly data: Uint8Array; readonly ack: Effect.Effect<void> },
-    now: number,
-  ) =>
-    Effect.gen(function* () {
-      const probing = window.idle();
-      if (probing) window.sent(now, true);
-      window.sent(now, false);
-      const releaseImmediately = window.fast();
-      held.push(releaseImmediately ? null : frame.ack);
-
-      const ok = yield* checkBufferAndWrite(
-        ws,
-        frame.data.byteLength + (probing ? 28 : 14),
-        probing
-          ? ws
-              .sendBinary(LATENCY_PROBE, { compress: false })
-              .pipe(Effect.andThen(ws.sendBinary(frame.data, { compress: false })))
-          : ws.sendBinary(frame.data, { compress: false }),
-      );
-      if (releaseImmediately) {
-        yield* Effect.forkScoped(frame.ack);
-      }
-      return ok;
-    });
+  const sendFrame = (data: Uint8Array, now: number) => {
+    window.sent(now);
+    // Compressing a JPEG saves 10 to 30 percent for a millisecond or more of work: worth it only once the link has
+    // proved too slow for frames as they are.
+    const write = ws.sendBinary(data, { compress: motionDetailLevel > 0 });
+    return checkBufferAndWrite(ws, data.byteLength + 14, write);
+  };
 
   yield* Effect.gen(function* () {
     const outFiber = yield* Effect.forever(
@@ -773,20 +754,16 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
         const item = yield* Queue.take(outbound);
         switch (item.kind) {
           case 'frame': {
-            if (streamPaused) {
-              yield* Effect.forkScoped(item.ack);
-              return;
-            }
+            if (streamPaused) return;
             const now = yield* Clock.currentTimeMillis;
-            const superseded = pending;
-            const canSend = window.canSend(now);
-            pending = canSend ? null : item;
-            if (superseded) {
-              yield* Effect.forkScoped(superseded.ack);
+            const canSend = window.canSend(yield* ws.bufferedAmount);
+            const level = motionDetail.frame(now, pending !== null);
+            if (level !== motionDetailLevel) {
+              motionDetailLevel = level;
+              yield* Effect.forkScoped(attachment.setMotionDetail(level));
             }
-            if (canSend) {
-              yield* sendFrame(item, now);
-            }
+            pending = canSend ? null : item.data;
+            if (canSend) yield* sendFrame(item.data, now);
             return;
           }
           case 'control': {
@@ -803,9 +780,15 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
     ).pipe(Effect.forkScoped);
 
     const inputQueue = yield* Queue.unbounded<BrowserStreamClientMessage>();
-    const inputFiber = yield* Stream.fromQueue(inputQueue)
-      .pipe(Stream.runForEach((message) => attachment.handleInput(message)))
-      .pipe(Effect.forkScoped);
+    const inputFiber = yield* Queue.takeAll(inputQueue).pipe(
+      Effect.flatMap((waiting) =>
+        Effect.forEach(mergeWaitingInput(waiting), (message) => attachment.handleInput(message), {
+          discard: true,
+        }),
+      ),
+      Effect.forever,
+      Effect.forkScoped,
+    );
 
     const inFiber = yield* ws.incoming
       .pipe(
@@ -817,14 +800,10 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
 
             if (message.type === 'ack') {
               const now = yield* Clock.currentTimeMillis;
-              const ackedKind = window.acked(now);
-              const releasedAck = ackedKind === 'frame' ? held.shift() : null;
-              const next = !streamPaused && window.canSend(now) ? pending : null;
-              if (next !== null) pending = null;
-              if (releasedAck) {
-                yield* Effect.forkScoped(releasedAck);
-              }
-              if (next !== null) {
+              window.acked(now);
+              const next = pending;
+              if (next !== null && window.canSend(yield* ws.bufferedAmount)) {
+                pending = null;
                 yield* sendFrame(next, now);
               }
               return;
@@ -833,11 +812,7 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
             if (message.type === 'pause' || message.type === 'resume') {
               const nextPaused = message.type === 'pause';
               streamPaused = nextPaused;
-              if (nextPaused && pending !== null) {
-                const dropped = pending;
-                pending = null;
-                yield* Effect.forkScoped(dropped.ack);
-              }
+              if (nextPaused) pending = null;
               // Started at once, so it takes its turn before a resize that follows it.
               yield* Effect.forkScoped(attachment.setPaused(nextPaused), {
                 startImmediately: true,
@@ -877,20 +852,5 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
     yield* Effect.all(
       [outFiber, inFiber, inputFiber].map((f) => Effect.ignore(Fiber.interrupt(f))),
     );
-  }).pipe(
-    Effect.ensuring(
-      Effect.gen(function* () {
-        if (pending !== null) {
-          const dropped = pending;
-          pending = null;
-          yield* dropped.ack;
-        }
-        while (held.length > 0) {
-          const ack = held.shift();
-          if (ack) yield* ack;
-        }
-        yield* attachment.detach;
-      }),
-    ),
-  );
+  }).pipe(Effect.ensuring(attachment.detach));
 });

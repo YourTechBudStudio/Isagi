@@ -48,7 +48,10 @@ import {
   CDP_CONTROL_TIMEOUT_MS,
   editingCommand,
   INPUT_TIMEOUT_MS,
+  MAX_UNANSWERED_MOTION,
   MAX_CLIPBOARD_CHARS,
+  SCREENCAST_FRAMES_IN_FLIGHT,
+  type ScreencastCapture,
 } from './screencast.js';
 
 /**
@@ -201,11 +204,7 @@ export interface LiveBrowserTarget {
   readonly goBack: () => Effect.Effect<boolean>;
   readonly goForward: () => Effect.Effect<boolean>;
   readonly reload: (hard: boolean) => Effect.Effect<boolean>;
-  readonly startScreencast: (options: {
-    readonly maxWidth: number;
-    readonly maxHeight: number;
-    readonly quality: number;
-  }) => Effect.Effect<void>;
+  readonly startScreencast: (options: ScreencastCapture) => Effect.Effect<void>;
   readonly stopScreencast: () => Effect.Effect<void>;
   readonly ackScreencastFrame: (sessionId: number) => Effect.Effect<void>;
   readonly captureScreenshot: (quality: number) => Effect.Effect<Uint8Array | null>;
@@ -1306,7 +1305,11 @@ async function setupManagedPage(
           quality: options.quality,
           maxWidth: options.maxWidth,
           maxHeight: options.maxHeight,
-        }),
+          everyNthFrame: options.everyNthFrame,
+          // Absent from the published protocol. Chromium's default of 3 drops frames that are still being encoded,
+          // which keeps large pages under 60 fps.
+          maxFramesInFlight: SCREENCAST_FRAMES_IN_FLIGHT,
+        } as Parameters<typeof cdp.send<'Page.startScreencast'>>[1]),
       catch: () => undefined,
     }).pipe(
       Effect.timeoutOption(Duration.millis(CDP_CONTROL_TIMEOUT_MS)),
@@ -1473,9 +1476,42 @@ async function setupManagedPage(
       Effect.catch(() => Effect.void),
     );
 
+  const unansweredMotion = new Set<Promise<void>>();
+  /**
+   * Sends a scroll or a pointer move without waiting for its answer, which takes the page a frame or more: one at a time
+   * cannot keep up with sixty a second. Chromium still handles them, and whatever follows, in order. Past a few
+   * unanswered ones it waits, and gives up on a page that stays silent rather than move it long after the fact.
+   */
+  const dispatchMotion = async (
+    params: Parameters<typeof cdp.send<'Input.dispatchMouseEvent'>>[1],
+  ): Promise<void> => {
+    const giveUpAt = Date.now() + INPUT_TIMEOUT_MS;
+    while (unansweredMotion.size >= MAX_UNANSWERED_MOTION) await Promise.race(unansweredMotion);
+    if (closed || Date.now() >= giveUpAt) return;
+    const answered: Promise<void> = raceAgainstDialog(
+      cdp.send('Input.dispatchMouseEvent', params),
+    ).then(
+      () => void unansweredMotion.delete(answered),
+      () => void unansweredMotion.delete(answered),
+    );
+    unansweredMotion.add(answered);
+  };
+
   const dispatchMouse: LiveBrowserTarget['dispatchMouse'] = (input) =>
     Effect.tryPromise({
       try: async () => {
+        if (input.action === 'move') {
+          await dispatchMotion({
+            type: 'mouseMoved',
+            x: input.x,
+            y: input.y,
+            button: input.button,
+            buttons: input.buttons,
+            clickCount: input.clickCount,
+            modifiers: input.modifiers,
+          });
+          return;
+        }
         if (input.action === 'up' && input.button === 'left' && suppressNextLeftMouseUp) {
           suppressNextLeftMouseUp = false;
           return;
@@ -1581,12 +1617,7 @@ async function setupManagedPage(
 
         await raceAgainstDialog(
           cdp.send('Input.dispatchMouseEvent', {
-            type:
-              input.action === 'move'
-                ? 'mouseMoved'
-                : input.action === 'down'
-                  ? 'mousePressed'
-                  : 'mouseReleased',
+            type: input.action === 'down' ? 'mousePressed' : 'mouseReleased',
             x: input.x,
             y: input.y,
             button: input.button,
@@ -1607,16 +1638,14 @@ async function setupManagedPage(
     Effect.tryPromise({
       try: () => {
         dismissSelect();
-        return raceAgainstDialog(
-          cdp.send('Input.dispatchMouseEvent', {
-            type: 'mouseWheel',
-            x: input.x,
-            y: input.y,
-            deltaX: input.deltaX,
-            deltaY: input.deltaY,
-            modifiers: input.modifiers,
-          }),
-        );
+        return dispatchMotion({
+          type: 'mouseWheel',
+          x: input.x,
+          y: input.y,
+          deltaX: input.deltaX,
+          deltaY: input.deltaY,
+          modifiers: input.modifiers,
+        });
       },
       catch: () => undefined,
     }).pipe(

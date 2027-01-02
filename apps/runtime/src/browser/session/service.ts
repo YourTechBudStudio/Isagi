@@ -89,6 +89,7 @@ import {
 import { createDownloadTracker } from './download-tracker.js';
 import { BrowserDownloadsStore } from './downloads-gc.js';
 import { deviceKind } from './emulation.js';
+import { COARSEST_MOTION_DETAIL, type MotionDetailLevel } from './motion-detail.js';
 import { createPopupOrchestrator } from './popup-orchestrator.js';
 import {
   EPHEMERAL_IDLE_EXPIRY,
@@ -129,6 +130,7 @@ interface ViewerEntry {
   lastCssWidth: number | null;
   lastCssHeight: number | null;
   quality: number;
+  motionDetail: MotionDetailLevel;
 }
 
 interface TargetEntry {
@@ -712,6 +714,7 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
       typeof handle.quality === 'number' && Number.isFinite(handle.quality) && handle.quality > 0
         ? Math.min(100, Math.max(1, Math.round(handle.quality)))
         : DEFAULT_QUALITY,
+    motionDetail: 0,
   });
 
   const activeUnpausedViewers = (entry: TargetEntry): ViewerEntry[] => {
@@ -777,22 +780,28 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
     };
   };
 
+  /** All viewers share one capture, so like its size this follows the most capable: a slow viewer never blurs another's. */
+  const sharpestMotionDetail = (entry: TargetEntry): MotionDetailLevel => {
+    const viewers = activeUnpausedViewers(entry);
+    return viewers.reduce<MotionDetailLevel>(
+      (level, viewer) => (viewer.motionDetail < level ? viewer.motionDetail : level),
+      viewers.length > 0 ? COARSEST_MOTION_DETAIL : 0,
+    );
+  };
+
   const makeScreencastController = (
     entry: TargetEntry,
     liveTarget: LiveBrowserTarget,
   ): ScreencastController =>
     createScreencastController(serviceScope, liveTarget, (frame) => {
-      let delivered = 0;
       for (const viewer of entry.viewers.values()) {
         if (viewer.paused || !viewer.handle.onFrame) continue;
-        delivered += 1;
         try {
           viewer.handle.onFrame(frame);
         } catch {
           // isolate viewer callback errors
         }
       }
-      return delivered;
     });
 
   const thawEntryIfFrozen = (entry: TargetEntry): Effect.Effect<void> =>
@@ -818,7 +827,7 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
       const cached = entry.screencast.lastFrame;
       if (cached && cached.byteLength > 0) {
         try {
-          viewer.onFrame?.({ data: cached, ack: Effect.void });
+          viewer.onFrame?.({ data: cached });
         } catch {
           // isolate viewer callback errors
         }
@@ -835,6 +844,7 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
       if (unpaused.length > 0) {
         yield* thawEntryIfFrozen(entry);
         const config = computeScreencastConfig(entry);
+        yield* entry.screencast.setMotionDetail(sharpestMotionDetail(entry));
         yield* entry.screencast.start(config);
         return;
       }
@@ -2256,6 +2266,18 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
         undefined,
       );
 
+    const setMotionDetail = (level: MotionDetailLevel) =>
+      withCurrentLock(
+        (entry) =>
+          Effect.suspend(() => {
+            const viewerEntry = entry.viewers.get(viewerId);
+            if (!viewerEntry || viewerEntry.motionDetail === level) return Effect.void;
+            viewerEntry.motionDetail = level;
+            return entry.screencast?.setMotionDetail(sharpestMotionDetail(entry)) ?? Effect.void;
+          }),
+        undefined,
+      );
+
     const applyActiveViewerSize = (entry: TargetEntry, viewerEntry: ViewerEntry) => {
       entry.lastActiveViewerId = viewerId;
       if (
@@ -2382,6 +2404,7 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
 
         const liveTarget = entry.liveTarget;
         if (!liveTarget) return;
+        if (entry.screencast) yield* entry.screencast.noteInput();
 
         switch (message.type) {
           case 'mouse':
@@ -2423,7 +2446,7 @@ const make = Effect.fnUntraced(function* (serviceOptions?: BrowserServiceOptions
         }
       });
 
-    return { detach, setPaused, setFrameCap, handleInput };
+    return { detach, setPaused, setFrameCap, setMotionDetail, handleInput };
   };
 
   const ensureDurableTargetBooted = <A>(
