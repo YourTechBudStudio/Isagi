@@ -140,12 +140,19 @@ export function extractArtifactCandidates(source: string): readonly string[] {
   return candidates;
 }
 
+/** One cached probe answer for a candidate: a matched artifact (possibly unconfirmed), or `null`. */
+export interface ArtifactProbeEntry {
+  readonly artifact: ArtifactDescriptorWire;
+  /** True when the runtime returned a fallback (e.g. unreachable loopback URL) rather than a confirmed probe. */
+  readonly unconfirmed?: boolean;
+}
+
 /**
- * The runtime's latest answer per candidate this pane has asked about: the verified artifact, or
- * `null` when it was not one at the time (or the probe failed). A verified answer is final; a `null`
- * is asked again only by a later reply (`probeRequest`).
+ * The runtime's latest answer per candidate this pane has asked about: the matched artifact, or
+ * `null` when it was not one at the time (or the probe failed). A confirmed answer is final; a
+ * `null` or `unconfirmed` fallback is asked again by a later reply (`probeRequest`).
  */
-export type ArtifactProbeCache = ReadonlyMap<string, ArtifactDescriptorWire | null>;
+export type ArtifactProbeCache = ReadonlyMap<string, ArtifactProbeEntry | null>;
 
 /** One settled reply as the probe sees it: identity (key and text) and its candidates. */
 export interface ProbeReply {
@@ -180,7 +187,12 @@ export function probeRequest(
   const seen = new Set<string>();
   const consider = (candidate: string) => {
     const known = cache.get(candidate);
-    if ((known !== undefined && known !== null) || seen.has(candidate)) return;
+    if (
+      (known !== undefined && known !== null && known.unconfirmed !== true) ||
+      seen.has(candidate)
+    ) {
+      return;
+    }
     if (pending.has(candidate)) {
       stillDeferred.add(candidate);
       return;
@@ -218,17 +230,24 @@ export function withProbeResults(
 ): ArtifactProbeCache {
   const next = new Map(cache);
   for (const candidate of sent) next.set(candidate, null);
-  for (const match of matches) next.set(match.candidate, match.artifact);
+  for (const match of matches) {
+    next.set(
+      match.candidate,
+      match.unconfirmed === true
+        ? { artifact: match.artifact, unconfirmed: true }
+        : { artifact: match.artifact },
+    );
+  }
   return next;
 }
 
-/** One reply's verified artifacts: distinct by `key` for its chips, and by candidate for its links. */
+/** One reply's matched artifacts: distinct by `key` for its chips, and by candidate for its links. */
 export interface ReplyArtifacts {
   readonly artifacts: readonly ArtifactDescriptorWire[];
   readonly byCandidate: ReadonlyMap<string, ArtifactDescriptorWire>;
 }
 
-/** A reply's verified artifacts, or `null` while none of its candidates is known to be one. */
+/** A reply's matched artifacts, or `null` while none of its candidates is known to be one. */
 export function replyArtifacts(
   candidates: readonly string[],
   cache: ArtifactProbeCache,
@@ -237,8 +256,9 @@ export function replyArtifacts(
   const byCandidate = new Map<string, ArtifactDescriptorWire>();
   const keys = new Set<string>();
   for (const candidate of candidates) {
-    const artifact = cache.get(candidate);
-    if (artifact === undefined || artifact === null) continue;
+    const entry = cache.get(candidate);
+    if (entry === undefined || entry === null) continue;
+    const { artifact } = entry;
     byCandidate.set(candidate, artifact);
     if (keys.has(artifact.key)) continue;
     keys.add(artifact.key);

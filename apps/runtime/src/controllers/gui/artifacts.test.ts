@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -131,9 +132,16 @@ test('probeGuiArtifacts resolves relative, absolute, home, file://, and symlink 
   }
 });
 
-test('probeGuiArtifacts handles URL HEAD, 405 GET fallback, non-HTML rejection, 404 HTML rejection, and timeouts', async () => {
+test('probeGuiArtifacts handles URL HEAD, broad GET fallback, non-HTML/404 rejection, and loopback timeout/closed-port fallback', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'isagi-artifacts-url-'));
   try {
+    const closedServer = createNetServer();
+    await new Promise<void>((resolveReady) => closedServer.listen(0, '127.0.0.1', resolveReady));
+    const closedAddress = closedServer.address();
+    assert(closedAddress && typeof closedAddress === 'object');
+    const closedPort = closedAddress.port;
+    await new Promise<void>((resolveClose) => closedServer.close(() => resolveClose()));
+
     await withHttpServer(
       (req, res) => {
         const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -167,6 +175,26 @@ test('probeGuiArtifacts handles URL HEAD, 405 GET fallback, non-HTML rejection, 
           res.end('# 501 Fallback');
           return;
         }
+        if (url.pathname === '/head-404') {
+          if (req.method === 'HEAD') {
+            res.writeHead(404);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<p>HEAD 404 Fallback</p>');
+          return;
+        }
+        if (url.pathname === '/head-no-ct') {
+          if (req.method === 'HEAD') {
+            res.writeHead(200);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<p>HEAD Missing Content-Type Fallback</p>');
+          return;
+        }
         if (url.pathname === '/data.json') {
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end('{}');
@@ -190,45 +218,67 @@ test('probeGuiArtifacts handles URL HEAD, 405 GET fallback, non-HTML rejection, 
         res.end();
       },
       async (baseUrl) => {
+        const closedUrl = `http://localhost:${closedPort}/preview`;
         const matches = await Effect.runPromise(
           probeGuiArtifacts({
             cwd,
-            probeTimeoutMs: 1_000,
+            probeTimeoutMs: 500,
             candidates: [
               `${baseUrl}/page.html?tab=1#section`,
               `${baseUrl}/readme.md`,
               `${baseUrl}/get-only`,
               `${baseUrl}/not-implemented`,
+              `${baseUrl}/head-404`,
+              `${baseUrl}/head-no-ct`,
               `${baseUrl}/data.json`,
               `${baseUrl}/image.png`,
               `${baseUrl}/missing`,
               `${baseUrl}/slow`,
+              closedUrl,
             ],
           }),
         );
 
-        const byCandidate = new Map(matches.map((entry) => [entry.candidate, entry.artifact]));
-        assert.equal(matches.length, 4);
+        const byCandidate = new Map(matches.map((entry) => [entry.candidate, entry]));
+        assert.equal(matches.length, 8);
 
-        const page = byCandidate.get(`${baseUrl}/page.html?tab=1#section`);
+        const page = byCandidate.get(`${baseUrl}/page.html?tab=1#section`)?.artifact;
         assert(page);
+        assert.equal(byCandidate.get(`${baseUrl}/page.html?tab=1#section`)?.unconfirmed, undefined);
         assert.equal(page.source, 'url');
         assert.equal(page.format, 'html');
         assert.equal(page.key, `${baseUrl}/page.html?tab=1`);
         assert.equal(page.location, `${baseUrl}/page.html?tab=1`);
         assert.equal(page.name, 'page.html');
 
-        const readme = byCandidate.get(`${baseUrl}/readme.md`);
+        const readme = byCandidate.get(`${baseUrl}/readme.md`)?.artifact;
         assert.equal(readme?.format, 'markdown');
         assert.equal(readme?.name, 'readme.md');
 
-        const getOnly = byCandidate.get(`${baseUrl}/get-only`);
+        const getOnly = byCandidate.get(`${baseUrl}/get-only`)?.artifact;
         assert.equal(getOnly?.format, 'html');
         assert.equal(getOnly?.name, 'get-only');
 
-        const notImplemented = byCandidate.get(`${baseUrl}/not-implemented`);
+        const notImplemented = byCandidate.get(`${baseUrl}/not-implemented`)?.artifact;
         assert.equal(notImplemented?.format, 'markdown');
         assert.equal(notImplemented?.name, 'not-implemented');
+
+        assert.equal(byCandidate.get(`${baseUrl}/head-404`)?.artifact.format, 'html');
+        assert.equal(byCandidate.get(`${baseUrl}/head-no-ct`)?.artifact.format, 'html');
+
+        // Live loopback non-artifact and 404 responses are still rejected.
+        assert.equal(byCandidate.get(`${baseUrl}/data.json`), undefined);
+        assert.equal(byCandidate.get(`${baseUrl}/image.png`), undefined);
+        assert.equal(byCandidate.get(`${baseUrl}/missing`), undefined);
+
+        // Timed-out and unreachable loopback URLs fall back to unconfirmed html browser artifacts.
+        const slowMatch = byCandidate.get(`${baseUrl}/slow`);
+        assert.equal(slowMatch?.artifact.format, 'html');
+        assert.equal(slowMatch?.unconfirmed, true);
+        const closedMatch = byCandidate.get(closedUrl);
+        assert.equal(closedMatch?.artifact.format, 'html');
+        assert.equal(closedMatch?.artifact.source, 'url');
+        assert.equal(closedMatch?.unconfirmed, true);
       },
     );
   } finally {

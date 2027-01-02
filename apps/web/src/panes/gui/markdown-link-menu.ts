@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, Link2, SquareArrowOutUpRight } from 'lucide-react';
+import { Copy, ExternalLink, Link2, PanelRight, SquareArrowOutUpRight } from 'lucide-react';
 
 import type { ArtifactDescriptorWire } from '@isagi/shared/contracts';
 
@@ -68,32 +68,73 @@ export function findMarkdownLinkTarget(
   return path === '' ? null : { kind: 'file', path, text };
 }
 
-/** What **Open in new surface** opens: the verified artifact a link names, or any other web address as it is. */
+/** A verified artifact a markdown link names, plus any `#fragment` on that link. */
+export interface LinkArtifactTarget {
+  readonly artifact: ArtifactDescriptorWire;
+  readonly fragment: string | null;
+}
+
+export function linkArtifactTarget(
+  target: MarkdownLinkTarget,
+  byReply: ReadonlyMap<string, ReplyArtifacts>,
+): LinkArtifactTarget | null {
+  const candidate = linkCandidate(target);
+  if (candidate === null) return null;
+  for (const reply of byReply.values()) {
+    const artifact = reply.byCandidate.get(candidate);
+    if (artifact !== undefined) return { artifact, fragment: linkFragment(target) };
+  }
+  return null;
+}
+
+/**
+ * What **Open in new surface** opens: any verified artifact a link names (including local Markdown,
+ * intentionally offered ahead of runtime Markdown surface support), or any other web address as it is.
+ */
 export type LinkSurfaceTarget =
-  | {
-      readonly kind: 'artifact';
-      readonly artifact: ArtifactDescriptorWire;
-      readonly fragment: string | null;
-    }
+  | ({ readonly kind: 'artifact' } & LinkArtifactTarget)
   | { readonly kind: 'url'; readonly url: string };
 
 export function linkSurfaceTarget(
   target: MarkdownLinkTarget,
   byReply: ReadonlyMap<string, ReplyArtifacts>,
 ): LinkSurfaceTarget | null {
-  const candidate = linkCandidate(target);
-  if (candidate !== null) {
-    for (const reply of byReply.values()) {
-      const artifact = reply.byCandidate.get(candidate);
-      if (artifact === undefined) continue;
-      // Markdown files have no page to show.
-      if (artifact.source === 'file' && artifact.format !== 'html') return null;
-      return { kind: 'artifact', artifact, fragment: linkFragment(target) };
-    }
-  }
+  const verified = linkArtifactTarget(target, byReply);
+  if (verified !== null) return { kind: 'artifact', ...verified };
   return target.kind === 'web' && openableWebScheme.test(target.href)
     ? { kind: 'url', url: target.href }
     : null;
+}
+
+/** Builds the right-click menu items for a verified artifact chip below a chat reply. */
+export function buildArtifactMenuItems(
+  artifact: ArtifactDescriptorWire,
+  actions: {
+    readonly onOpenInSidePanel: () => void;
+    readonly onOpenInNewSurface: () => void;
+    readonly onCopy: (text: string) => void;
+  },
+): readonly ContextMenuItem[] {
+  return [
+    {
+      label: markdownLinkMenuCopy.openInSidePanel,
+      icon: PanelRight,
+      onSelect: actions.onOpenInSidePanel,
+    },
+    {
+      label: markdownLinkMenuCopy.openInNewSurface,
+      icon: SquareArrowOutUpRight,
+      onSelect: actions.onOpenInNewSurface,
+    },
+    {
+      label:
+        artifact.source === 'url'
+          ? markdownLinkMenuCopy.copyLinkAddress
+          : markdownLinkMenuCopy.copyPath,
+      icon: Link2,
+      onSelect: () => actions.onCopy(artifact.location),
+    },
+  ];
 }
 
 /** Builds the right-click menu items for a markdown link target. */
@@ -101,11 +142,23 @@ export function buildMarkdownLinkMenuItems(
   target: MarkdownLinkTarget,
   actions: {
     readonly onOpen: (href: string) => void;
-    /** Absent when the link is nothing Isagi's browser can show. */
+    /** Present when the link resolves to a verified artifact that opens in the side panel. */
+    readonly onOpenInSidePanel?: (() => void) | null | undefined;
+    /** Present for verified artifacts (including local Markdown ahead of runtime support) and http(s) links. */
     readonly onOpenInNewSurface: (() => void) | null;
     readonly onCopy: (text: string) => void;
   },
 ): readonly ContextMenuItem[] {
+  const sidePanel: ContextMenuItem[] =
+    actions.onOpenInSidePanel == null
+      ? []
+      : [
+          {
+            label: markdownLinkMenuCopy.openInSidePanel,
+            icon: PanelRight,
+            onSelect: actions.onOpenInSidePanel,
+          },
+        ];
   const newSurface: ContextMenuItem[] =
     actions.onOpenInNewSurface === null
       ? []
@@ -117,7 +170,7 @@ export function buildMarkdownLinkMenuItems(
           },
         ];
   if (target.kind === 'web') {
-    const items: ContextMenuItem[] = [];
+    const items: ContextMenuItem[] = [...sidePanel];
     if (openableWebScheme.test(target.href)) {
       items.push({
         label: markdownLinkMenuCopy.openLink,
@@ -141,6 +194,7 @@ export function buildMarkdownLinkMenuItems(
   }
 
   const items: ContextMenuItem[] = [
+    ...sidePanel,
     ...newSurface,
     {
       label: markdownLinkMenuCopy.copyPath,

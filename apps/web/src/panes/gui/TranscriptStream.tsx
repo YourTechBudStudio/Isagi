@@ -80,6 +80,9 @@ export interface TranscriptArtifacts {
   readonly byReply: ReadonlyMap<string, ReplyArtifacts>;
   readonly activeKey: string | null;
   readonly onOpen: OpenArtifact;
+  readonly onContextMenu?:
+    | ((event: MouseEvent, artifact: ArtifactDescriptorWire) => void)
+    | undefined;
 }
 
 /**
@@ -238,6 +241,7 @@ export function TranscriptRow({
           artifacts={item.streaming ? undefined : artifacts?.byReply.get(item.key)}
           activeArtifactKey={artifacts?.activeKey ?? null}
           onOpenArtifact={artifacts?.onOpen}
+          onArtifactContextMenu={artifacts?.onContextMenu}
         />
       );
     case 'status':
@@ -555,6 +559,7 @@ function Reply({
   artifacts,
   activeArtifactKey = null,
   onOpenArtifact,
+  onArtifactContextMenu,
 }: {
   readonly text: string;
   readonly streaming: boolean;
@@ -564,6 +569,9 @@ function Reply({
   readonly artifacts?: ReplyArtifacts | undefined;
   readonly activeArtifactKey?: string | null;
   readonly onOpenArtifact?: OpenArtifact | undefined;
+  readonly onArtifactContextMenu?:
+    | ((event: MouseEvent, artifact: ArtifactDescriptorWire) => void)
+    | undefined;
 }) {
   const duration =
     turnDurationMs === null
@@ -613,6 +621,7 @@ function Reply({
           artifacts={artifacts.artifacts}
           activeKey={activeArtifactKey}
           onOpen={onOpenArtifact}
+          onContextMenu={onArtifactContextMenu}
         />
       ) : null}
       {!streaming ? (

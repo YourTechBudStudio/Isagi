@@ -23,10 +23,13 @@ export interface GuiArtifacts {
   /** Verified artifacts per settled main-thread reply, by transcript item key. */
   readonly byReply: ReadonlyMap<string, ReplyArtifacts>;
   /**
-   * Opens an artifact and records it in the native session's Overview list. A link says which `fragment` it names
+   * Opens an artifact (focusing an already-promoted surface when one exists, else the sidebar) and
+   * records it in the native session's Overview list. A link says which `fragment` it names
    * (`null` for none); a chip or Overview row leaves it out.
    */
   readonly open: OpenArtifact;
+  /** Opens an artifact directly in the right side panel and records it in Overview. */
+  readonly openInSidePanel: OpenArtifact;
   /** Reads an artifact's current content through the runtime. */
   readonly read: (artifact: ArtifactDescriptorWire) => Promise<ReadGuiArtifactOutput>;
 }
@@ -59,11 +62,13 @@ export function useGuiArtifacts({
   agentSessionId,
   transcript,
   onOpen,
+  onOpenInSidePanel,
 }: {
   readonly agentSessionId: number;
   /** Main-thread items only (`transcriptItems`), so sub-agent replies never count. */
   readonly transcript: readonly TranscriptItem[];
   readonly onOpen: OpenArtifact;
+  readonly onOpenInSidePanel: OpenArtifact;
 }): GuiArtifacts {
   const registry = useRegistry();
   const [probe, setProbe] = useState<{
@@ -169,14 +174,27 @@ export function useGuiArtifacts({
     return out;
   }, [settled, cache]);
 
-  const open = useCallback<OpenArtifact>(
-    (artifact, fragment) => {
-      onOpen(artifact, fragment);
+  const recordOpen = useCallback(
+    (artifact: ArtifactDescriptorWire) => {
       // The Overview list arrives as `OpenedArtifactsChanged`; the response body is not used, so a
       // late answer never overwrites a newer list. A refused write leaves the viewer open.
       void runApp(registry, openGuiArtifact(agentSessionId, artifact)).catch(() => undefined);
     },
-    [registry, agentSessionId, onOpen],
+    [registry, agentSessionId],
+  );
+  const open = useCallback<OpenArtifact>(
+    (artifact, fragment) => {
+      onOpen(artifact, fragment);
+      recordOpen(artifact);
+    },
+    [onOpen, recordOpen],
+  );
+  const openInSidePanel = useCallback<OpenArtifact>(
+    (artifact, fragment) => {
+      onOpenInSidePanel(artifact, fragment);
+      recordOpen(artifact);
+    },
+    [onOpenInSidePanel, recordOpen],
   );
   const read = useCallback(
     (artifact: ArtifactDescriptorWire) =>
@@ -184,7 +202,7 @@ export function useGuiArtifacts({
     [registry, agentSessionId],
   );
 
-  return { byReply, open, read };
+  return { byReply, open, openInSidePanel, read };
 }
 
 const emptyCache: ArtifactProbeCache = new Map();
