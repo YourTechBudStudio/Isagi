@@ -45,6 +45,12 @@ import {
   type BrowserStreamStateMessage,
 } from '../../lib/browser/stream-client.js';
 import { restingSize } from '../../lib/browser/touch-view.js';
+import {
+  createWheelGlide,
+  isWheelNotch,
+  type WheelDelta,
+  type WheelGlide,
+} from '../../lib/browser/wheel-glide.js';
 import { hasDesktopHost } from '../../lib/desktop-bridge.js';
 import { RuntimeApi } from '../../lib/runtime/client.js';
 import { isTextEntryElement } from '../../lib/shell/index.js';
@@ -130,6 +136,17 @@ const subscribeDocumentVisibility = (onStoreChange: () => void) => {
   document.addEventListener('visibilitychange', onStoreChange);
   return () => document.removeEventListener('visibilitychange', onStoreChange);
 };
+const prefersReducedMotion = () =>
+  typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Whether two frame sizes are one shape, each side rounded to whole pixels. */
+const hasSameShape = (
+  a: { readonly width: number; readonly height: number },
+  b: { readonly width: number; readonly height: number },
+) =>
+  Math.abs(a.width * b.height - b.width * a.height) <=
+  (a.width + a.height + b.width + b.height) / 2 + 1;
+
 const getDocumentHidden = () => typeof document !== 'undefined' && document.hidden;
 const getServerDocumentHidden = () => false;
 
@@ -286,9 +303,10 @@ export function BrowserView({
   const pendingMoveRef = useRef<Extract<BrowserStreamClientMessage, { type: 'mouse' }> | null>(
     null,
   );
-  const pendingWheelRef = useRef<Extract<BrowserStreamClientMessage, { type: 'wheel' }> | null>(
-    null,
-  );
+  /** Where the latest scroll was aimed, and with which modifiers; how far is up to the glide. */
+  const wheelAimRef = useRef({ x: 0, y: 0, modifiers: 0 });
+  const wheelGlideRef = useRef<WheelGlide | null>(null);
+  wheelGlideRef.current ??= createWheelGlide();
   const rafRef = useRef<number | null>(null);
   const lastClickRef = useRef<{
     button: BrowserStreamMouseButton;
@@ -298,24 +316,38 @@ export function BrowserView({
     count: number;
   } | null>(null);
 
+  const sendQueuedInput = useCallback((scroll: WheelDelta | null) => {
+    const move = pendingMoveRef.current;
+    pendingMoveRef.current = null;
+    if (move) clientRef.current?.send(move);
+    if (scroll) {
+      clientRef.current?.send({
+        type: 'wheel',
+        ...wheelAimRef.current,
+        deltaX: scroll.x,
+        deltaY: scroll.y,
+      });
+    }
+  }, []);
+
+  /** Sends everything queued at once, so that input sent next lands after it. */
   const flushCoalescedInput = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-    const move = pendingMoveRef.current;
-    const wheel = pendingWheelRef.current;
-    pendingMoveRef.current = null;
-    pendingWheelRef.current = null;
-    if (move) clientRef.current?.send(move);
-    if (wheel) clientRef.current?.send(wheel);
-  }, []);
+    sendQueuedInput(wheelGlideRef.current?.finish() ?? null);
+  }, [sendQueuedInput]);
 
   const scheduleFlush = useCallback(() => {
-    if (rafRef.current === null) {
-      rafRef.current = requestAnimationFrame(flushCoalescedInput);
-    }
-  }, [flushCoalescedInput]);
+    const tick = (now: number) => {
+      const glide = wheelGlideRef.current;
+      rafRef.current = null;
+      sendQueuedInput(glide?.step(now) ?? null);
+      if (glide?.pending()) rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current ??= requestAnimationFrame(tick);
+  }, [sendQueuedInput]);
 
   // Losing the page drops input still on its way to it, and takes the keyboard off it.
   useEffect(() => {
@@ -323,7 +355,7 @@ export function BrowserView({
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
     pendingMoveRef.current = null;
-    pendingWheelRef.current = null;
+    wheelGlideRef.current = createWheelGlide();
     activeButtonsRef.current = 0;
     lastClickRef.current = null;
     const input = inputRef.current;
@@ -456,10 +488,11 @@ export function BrowserView({
             canvas.width = width;
             canvas.height = height;
           }
+          // A moving page streams smaller frames of the same shape, which must not shift the layout.
           setFrameAspect((prev) =>
-            prev && prev.width === width && prev.height === height ? prev : { width, height },
+            prev && hasSameShape(prev, { width, height }) ? prev : { width, height },
           );
-          const ctx = canvas.getContext('2d');
+          const ctx = canvas.getContext('2d', { alpha: false });
           if (ctx) {
             ctx.drawImage(bitmap, 0, 0);
           }
@@ -646,19 +679,14 @@ export function BrowserView({
   };
 
   const queueWheel = useCallback(
-    (at: { x: number; y: number }, deltaX: number, deltaY: number, modifiers: number) => {
-      const prev = pendingWheelRef.current;
-      pendingWheelRef.current = {
-        type: 'wheel',
-        x: at.x,
-        y: at.y,
-        deltaX: (prev?.deltaX ?? 0) + deltaX,
-        deltaY: (prev?.deltaY ?? 0) + deltaY,
-        modifiers,
-      };
+    (at: { x: number; y: number }, delta: WheelDelta, modifiers: number, glides: boolean) => {
+      // A modifier can turn scrolling into zooming, which must not apply to scrolling still on its way.
+      if (wheelAimRef.current.modifiers !== modifiers) flushCoalescedInput();
+      wheelAimRef.current = { x: at.x, y: at.y, modifiers };
+      wheelGlideRef.current?.add(delta, glides);
       scheduleFlush();
     },
-    [scheduleFlush],
+    [flushCoalescedInput, scheduleFlush],
   );
 
   const viewport = streamState?.viewport ?? null;
@@ -691,7 +719,7 @@ export function BrowserView({
             if (agentControl === 'driving') onBlockedPress?.(press);
           },
     onScroll: (at, by) => {
-      if (interactive) queueWheel(at, by.x, by.y, 0);
+      if (interactive) queueWheel(at, by, 0, false);
     },
     onDetail: (magnified) => {
       const scale = touch?.zoomable && !magnified ? 1 : RENDER_SCALE;
@@ -831,7 +859,13 @@ export function BrowserView({
     if (!interactive) return;
     const pt = mapPoint(event.clientX, event.clientY);
     const scale = event.deltaMode === 1 ? WHEEL_LINE_PX : 1;
-    queueWheel(pt, event.deltaX * scale, event.deltaY * scale, cdpModifiers(event));
+    const modifiers = cdpModifiers(event);
+    queueWheel(
+      pt,
+      { x: event.deltaX * scale, y: event.deltaY * scale },
+      modifiers,
+      modifiers === 0 && isWheelNotch(event.nativeEvent) && !prefersReducedMotion(),
+    );
   };
 
   const handleKeyDown = (event: KeyboardEvent<PageInput>) => {
@@ -889,6 +923,7 @@ export function BrowserView({
             },
             { isMac },
           );
+    flushCoalescedInput();
     clientRef.current?.send({
       type: 'key',
       action: 'down',
@@ -954,6 +989,7 @@ export function BrowserView({
     const raw = el.value;
     const inputType = native.inputType;
     el.value = INPUT_SENTINEL;
+    flushCoalescedInput();
 
     if (inputType === 'deleteContentBackward') {
       clientRef.current?.send({
@@ -1007,6 +1043,7 @@ export function BrowserView({
   const handlePaste = (event: ClipboardEvent<PageInput>) => {
     if (!interactive) return;
     event.preventDefault();
+    flushCoalescedInput();
     const text = event.clipboardData.getData('text/plain');
     if (text.length > 0) {
       clientRef.current?.send({ type: 'insertText', text });
@@ -1019,6 +1056,7 @@ export function BrowserView({
     (kind: 'copy' | 'cut') => (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (!interactive) return;
       event.preventDefault();
+      flushCoalescedInput();
       const key = kind === 'copy' ? 'c' : 'x';
       const code = kind === 'copy' ? 'KeyC' : 'KeyX';
       const vk = kind === 'copy' ? 67 : 88;

@@ -8,6 +8,8 @@ import {
   type BrowserStreamServerControlMessage,
 } from '@isagi/shared/contracts';
 
+import { createFramePresenter } from './frame-presenter.js';
+
 export type BrowserStreamConnectionStatus =
   | 'connecting'
   | 'connected'
@@ -112,7 +114,16 @@ export function createBrowserStreamClient(
   let frameCap = options.initialFrameCap ?? null;
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let decodeGeneration = 0;
+  /** Frames decode side by side and may finish out of order. */
+  let receivedFrames = 0;
+  let presentedFrame = 0;
+  const presenter = createFramePresenter<{
+    readonly bitmap: ImageBitmap;
+    readonly bytes: Uint8Array;
+  }>(
+    ({ bitmap, bytes }) => options.onFrame(bitmap, bytes),
+    ({ bitmap }) => bitmap.close(),
+  );
   let status: BrowserStreamConnectionStatus = 'connecting';
 
   const setStatus = (next: BrowserStreamConnectionStatus) => {
@@ -150,11 +161,11 @@ export function createBrowserStreamClient(
   const handleBinaryFrame = (buffer: ArrayBuffer, expectedSocket: WebSocket) => {
     const bytes = new Uint8Array(buffer);
     if (bytes.byteLength === 0) {
-      // 0-byte latency probe: ack immediately without painting.
+      // A runtime from before the send window stopped measuring latency with empty messages waits for this.
       if (socket === expectedSocket) sendRaw({ type: 'ack' });
       return;
     }
-    const gen = ++decodeGeneration;
+    const frame = ++receivedFrames;
     if (typeof createImageBitmap !== 'function') {
       if (!disposed && socket === expectedSocket) {
         options.onFrame(null, bytes);
@@ -165,12 +176,13 @@ export function createBrowserStreamClient(
     const blob = new Blob([bytes], { type: 'image/jpeg' });
     void createImageBitmap(blob).then(
       (bitmap) => {
-        if (disposed || socket !== expectedSocket || gen !== decodeGeneration) {
+        if (disposed || socket !== expectedSocket || frame < presentedFrame) {
           bitmap.close();
           if (!disposed && socket === expectedSocket) sendRaw({ type: 'ack' });
           return;
         }
-        options.onFrame(bitmap, bytes);
+        presentedFrame = frame;
+        presenter.push({ bitmap, bytes });
         sendRaw({ type: 'ack' });
       },
       () => {
@@ -352,6 +364,7 @@ export function createBrowserStreamClient(
       disposed = true;
       terminalStop = true;
       clearReconnectTimer();
+      presenter.dispose();
       const active = socket;
       socket = null;
       if (active && active.readyState !== WebSocket.CLOSED) {
