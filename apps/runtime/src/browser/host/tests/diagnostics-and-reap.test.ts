@@ -39,6 +39,18 @@ test('chromium manifest source matches the synced runtime asset and ships all 3 
   ]);
 });
 
+test('launch arguments use the GPU on Linux and macOS, unless it is turned off', () => {
+  const gpuArgs = (platform: NodeJS.Platform, setting?: string) =>
+    buildChromiumLaunchArgs('/tmp/isagi-profile/default', platform, setting).filter((arg) =>
+      /angle|gpu/.test(arg),
+    );
+  assert.deepEqual(gpuArgs('linux', ''), ['--use-angle=gl-egl']);
+  assert.deepEqual(gpuArgs('linux', 'off'), ['--disable-gpu']);
+  assert.deepEqual(gpuArgs('darwin', ''), ['--use-angle=metal']);
+  assert.deepEqual(gpuArgs('darwin', 'off'), ['--disable-gpu']);
+  assert.deepEqual(gpuArgs('win32', ''), ['--disable-gpu']);
+});
+
 test('launch arguments never include --remote-allow-origins=* and pin the profile directory', () => {
   const args = buildChromiumLaunchArgs('/tmp/isagi-profile/default');
   assert.ok(args.includes('--remote-debugging-port=0'));

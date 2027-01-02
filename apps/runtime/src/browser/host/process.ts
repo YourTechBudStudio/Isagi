@@ -40,14 +40,29 @@ const DEVTOOLS_LISTENING_PATTERN =
   /DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/devtools\/browser\/\S+)/;
 
 /**
+ * Software compositing cannot draw a page much larger than 1280x800 at 2x sixty times a second, so ANGLE
+ * draws with the GPU: over Metal on macOS, and over EGL on Linux, where a host with no GPU Chromium accepts falls back
+ * by itself to the software compositor `--disable-gpu` selects. `ISAGI_BROWSER_GPU=off` keeps a faulty driver out of it.
+ */
+function renderingArgs(platform: NodeJS.Platform, gpuSetting: string | undefined) {
+  if (gpuSetting !== 'off' && platform === 'darwin') return ['--use-angle=metal'];
+  if (gpuSetting !== 'off' && platform === 'linux') return ['--use-angle=gl-egl'];
+  return ['--disable-gpu'];
+}
+
+/**
  * Exact launch arguments per program design §4.2.
  * Never passes `--remote-allow-origins=*` and never adds host-blocking rules (D3).
  */
-export function buildChromiumLaunchArgs(profilePath: string): readonly string[] {
+export function buildChromiumLaunchArgs(
+  profilePath: string,
+  platform: NodeJS.Platform = process.platform,
+  gpuSetting: string | undefined = process.env.ISAGI_BROWSER_GPU,
+): readonly string[] {
   return [
     '--remote-debugging-port=0',
     `--user-data-dir=${profilePath}`,
-    '--disable-gpu',
+    ...renderingArgs(platform, gpuSetting),
     '--force-device-scale-factor=2',
     '--disable-blink-features=AutomationControlled',
     '--disable-background-networking',
@@ -55,6 +70,17 @@ export function buildChromiumLaunchArgs(profilePath: string): readonly string[] 
     '--no-first-run',
     '--no-default-browser-check',
   ];
+}
+
+function describeRendering(info: Record<string, unknown>) {
+  const gpu = (info.gpu ?? {}) as {
+    readonly auxAttributes?: { readonly glRenderer?: unknown };
+    readonly featureStatus?: { readonly gpu_compositing?: unknown };
+  };
+  return {
+    compositing: String(gpu.featureStatus?.gpu_compositing ?? 'unknown'),
+    renderer: String(gpu.auxAttributes?.glRenderer ?? 'unknown'),
+  };
 }
 
 export interface ChromiumOwnerRecord {
@@ -784,6 +810,18 @@ const make = Effect.gen(function* () {
               status: 503,
             }),
         });
+
+        // Nothing waits for this. It says in the log why one machine streams smoothly and another does not.
+        yield* Effect.tryPromise(() => raw.send('SystemInfo.getInfo')).pipe(
+          Effect.timeout(CHROMIUM_LAUNCH_TIMEOUT),
+          Effect.flatMap((info) =>
+            Effect.logInfo('Chromium is rendering').pipe(
+              Effect.annotateLogs(describeRendering(info)),
+            ),
+          ),
+          Effect.ignore,
+          Effect.forkIn(hostScope),
+        );
 
         const pageCreateLock = Semaphore.makeUnsafe(1);
         const closeOrphanTargetId = (orphanedId: string): Effect.Effect<void> => {
