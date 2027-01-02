@@ -317,7 +317,7 @@ test('acquireBinaryWsConnection ignores client binary frames and supports binary
     },
     bufferedAmount: 42,
     ping: () => {},
-    send: (data) => sent.push(data),
+    send: (data: string | Uint8Array) => sent.push(data),
     close: (code, reason) => {
       readyState = 3;
       closedWith = {
@@ -340,7 +340,7 @@ test('acquireBinaryWsConnection ignores client binary frames and supports binary
         const ws = yield* acquireBinaryWsConnection(fakeSocket);
         assert.equal(yield* ws.bufferedAmount, 42);
         yield* ws.sendJson({ type: 'state' });
-        yield* ws.sendBinary(new Uint8Array([1, 2, 3]));
+        yield* ws.sendBinary(new Uint8Array([1, 2, 3]), { compress: false });
         // Binary client messages are ignored; text messages are queued.
         emitter.emit('message', Buffer.from([0xff, 0xd8]), true);
         emitter.emit('message', Buffer.from('{"type":"ack"}'), false);

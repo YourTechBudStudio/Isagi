@@ -8,9 +8,11 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { Access, installAccessGuard } from '../access/index.js';
 import {
   installAllowedOrigins,
+  installCompression,
   installHostGuard,
   isAllowedRuntimeOrigin,
   sendApiError,
+  webSocketServerOptions,
   type RouteRuntime,
 } from '../platform/http/index.js';
 import { PtyService } from '../pty-processes/index.js';
@@ -124,9 +126,7 @@ export const HttpServerLayer = Layer.effect(
     //    host's preflight would be answered with CORS headers.
     // 4. The access guard (only with `server.auth` on) comes after CORS: preflights carry no credentials and are
     //    already answered, and a 401 carries the CORS headers a cross-origin client needs to read it.
-    // Pin `perMessageDeflate: false` explicitly so JPEG frames are never re-compressed and
-    // `socket.bufferedAmount` reflects the true socket send queue (program design §3.5).
-    yield* tryPromise(() => fastify.register(websocket, { options: { perMessageDeflate: false } }));
+    yield* tryPromise(() => fastify.register(websocket, { options: webSocketServerOptions }));
     installHostGuard(fastify, config.server.allowedHosts);
     yield* tryPromise(() =>
       fastify.register(cors, {
@@ -137,6 +137,8 @@ export const HttpServerLayer = Layer.effect(
       }),
     );
     if (access.mode === 'enabled') installAccessGuard(fastify, access);
+    // Before the routes it applies to.
+    yield* tryPromise(() => installCompression(fastify));
     // After the admission hooks above, so the guard covers the static routes and the document fallback too.
     yield* tryPromise(() => registerWebUi(fastify, webUi, runtime, getTheme));
     registerRuntimeRoutes(fastify, runtime, access);

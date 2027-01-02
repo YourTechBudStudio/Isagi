@@ -756,8 +756,10 @@ const streamBrowserTarget = Effect.fn('browser.streamConnection')(function* (
         ws,
         frame.data.byteLength + (probing ? 28 : 14),
         probing
-          ? ws.sendBinary(LATENCY_PROBE).pipe(Effect.andThen(ws.sendBinary(frame.data)))
-          : ws.sendBinary(frame.data),
+          ? ws
+              .sendBinary(LATENCY_PROBE, { compress: false })
+              .pipe(Effect.andThen(ws.sendBinary(frame.data, { compress: false })))
+          : ws.sendBinary(frame.data, { compress: false }),
       );
       if (releaseImmediately) {
         yield* Effect.forkScoped(frame.ack);

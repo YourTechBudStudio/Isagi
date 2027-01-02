@@ -94,7 +94,8 @@ export const acquireWsConnection = Effect.fn('http.acquireWsConnection')(functio
 
 export interface BinaryWebSocketLike extends LivenessSocket {
   readonly readyState: number;
-  send(data: string | Uint8Array): void;
+  send(data: string): void;
+  send(data: Uint8Array, options: { readonly compress: boolean }): void;
   close(code?: number, reason?: string): void;
   on(
     event: 'message',
@@ -117,9 +118,15 @@ export interface BinaryWsConnection {
   readonly incoming: Stream.Stream<string>;
   /** Sends `JSON.stringify(message)` as a text frame; a no-op unless the socket is open. */
   readonly sendJson: (message: unknown) => Effect.Effect<void>;
-  /** Sends raw bytes as a binary frame; a no-op unless the socket is open. */
-  readonly sendBinary: (bytes: Uint8Array) => Effect.Effect<void>;
-  /** Current unsent bytes queued in `ws` (equals `_socket.writableLength` with deflate off). */
+  /**
+   * Sends raw bytes as a binary frame; a no-op unless the socket is open. `compress` has no effect on a client that did
+   * not negotiate compression.
+   */
+  readonly sendBinary: (
+    bytes: Uint8Array,
+    options: { readonly compress: boolean },
+  ) => Effect.Effect<void>;
+  /** Current unsent bytes queued in `ws`. A message still being compressed counts at its full size. */
   readonly bufferedAmount: Effect.Effect<number>;
   /**
    * Closes the socket with an optional close code/reason unless already closing or closed, and
@@ -192,9 +199,9 @@ export const acquireBinaryWsConnection = Effect.fn('http.acquireBinaryWsConnecti
       Effect.sync(() => {
         if (socket.readyState === OPEN) socket.send(JSON.stringify(message));
       }),
-    sendBinary: (bytes) =>
+    sendBinary: (bytes, options) =>
       Effect.sync(() => {
-        if (socket.readyState === OPEN) socket.send(bytes);
+        if (socket.readyState === OPEN) socket.send(bytes, options);
       }),
     bufferedAmount: Effect.sync(() => socket.bufferedAmount),
     close,
