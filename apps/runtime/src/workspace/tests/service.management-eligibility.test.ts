@@ -75,6 +75,7 @@ const forbiddenCommands = {
   spawn: () => Effect.die(new Error('commands must not spawn')),
   stop: () => Effect.die(new Error('commands must not stop')),
   restart: () => Effect.die(new Error('commands must not restart')),
+  delete: () => Effect.die(new Error('commands must not be deleted')),
   runPostCreateLifecycle: () => Effect.die(new Error('postCreate must not run')),
   cleanupBeforeWorktreeDelete: () => Effect.die(new Error('command cleanup must not run')),
   cleanupBeforeWorktreePrune: () => Effect.die(new Error('prune cleanup must not run')),

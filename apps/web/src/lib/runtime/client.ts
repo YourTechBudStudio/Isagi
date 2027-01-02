@@ -100,6 +100,7 @@ import {
   type RelocateProjectOutput,
   type WorktreeCommandsOutput,
   type CommandActionOutput,
+  type DeleteCommandOutput,
   type CommandLogMetadataOutput,
   type ClientSettingsOutput,
   type UpdateClientSettingsInput,
@@ -273,6 +274,10 @@ export interface RuntimeApiShape {
     worktreeId: number,
     commandName: string,
   ) => Effect.Effect<CommandActionOutput, RuntimeCallError<typeof apiEndpoints.commands.restart>>;
+  readonly deleteCommand: (
+    worktreeId: number,
+    commandName: string,
+  ) => Effect.Effect<DeleteCommandOutput, RuntimeCallError<typeof apiEndpoints.commands.delete>>;
   readonly fetchActiveContext: () => Effect.Effect<
     ActiveContextOutput,
     RuntimeCallError<typeof apiEndpoints.workspace.getActiveContext>
@@ -924,6 +929,8 @@ export function makeRuntimeApi(
       request(apiEndpoints.commands.stop, { worktreeId }, { commandName }),
     restartCommand: (worktreeId, commandName) =>
       request(apiEndpoints.commands.restart, { worktreeId }, { commandName }),
+    deleteCommand: (worktreeId, commandName) =>
+      request(apiEndpoints.commands.delete, { worktreeId }, { commandName }),
     fetchActiveContext: () => request(apiEndpoints.workspace.getActiveContext),
     updateActiveContext: (input) => request(apiEndpoints.workspace.setActiveContext, input),
     reconcileWorkspace: (input) => request(apiEndpoints.workspace.reconcile, input),

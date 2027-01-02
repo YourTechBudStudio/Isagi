@@ -7,6 +7,7 @@ import {
   type CommandLogsOutput,
   type CommandStatus,
   type CommandSummary,
+  type DeleteCommandOutput,
   type WorktreeCommandsOutput,
 } from '@isagi/shared/contracts';
 
@@ -954,6 +955,57 @@ const make = Effect.gen(function* () {
       );
       return yield* Fiber.join(fiber);
     }),
+    delete: Effect.fn('CommandService.delete')(function* (input) {
+      return yield* withCommandLock(
+        input,
+        Effect.gen(function* () {
+          const target = yield* loadCommandTarget(projectRepository, input.worktreeId);
+          const catalog = yield* loadEffectiveWorktreeCommandCatalog(commandRepository, {
+            worktreeId: target.worktree.id,
+            worktreeRootPath: target.worktree.path,
+          });
+          // State and runs are keyed by name alone, so while the config is unreadable a temporary
+          // command may be shadowing a configured one and deleting it could erase that one's state.
+          if (catalog.status === 'config_error') {
+            return yield* new CommandError({
+              code: 'command_config_invalid',
+              message: catalog.diagnostic.message,
+              worktreeId: input.worktreeId,
+              commandName: input.commandName,
+            });
+          }
+          // Only what the runtime itself defines can be deleted. A temporary command shadowed by
+          // `.isagi/config.yaml` is excluded: its state now belongs to the configured command.
+          if (
+            !catalog.temporaryNames.has(input.commandName) &&
+            !catalog.invalidTemporaryCommands.has(input.commandName)
+          ) {
+            return yield* new CommandError({
+              code: 'command_not_found',
+              message: `Temporary command ${input.commandName} was not found.`,
+              worktreeId: input.worktreeId,
+              commandName: input.commandName,
+            });
+          }
+          const state = yield* commandRepository.findState(input);
+          if (state?.status === 'running') {
+            return yield* new CommandError({
+              code: 'command_running',
+              message: `Command ${input.commandName} is still running. Stop it before deleting it.`,
+              worktreeId: input.worktreeId,
+              commandName: input.commandName,
+            });
+          }
+          yield* commandRepository.deleteTemporaryCommand(input);
+          yield* publicEvents.publish({
+            ...nextRuntimeEventEnvelope(),
+            type: 'command_deleted',
+            payload: { worktreeId: input.worktreeId, commandName: input.commandName },
+          });
+          return { worktreeId: input.worktreeId, commandName: input.commandName };
+        }),
+      );
+    }),
     runPostCreateLifecycle: Effect.fn('CommandService.runPostCreateLifecycle')(function* (input) {
       yield* lifecycle.runPostCreateLifecycle(input.worktreeId);
     }),
@@ -1012,6 +1064,10 @@ export class CommandService extends Context.Service<
       readonly gracePeriodMs?: number | undefined;
       readonly force?: boolean | undefined;
     }) => Effect.Effect<CommandActionOutput, CommandServiceError>;
+    readonly delete: (input: {
+      readonly worktreeId: number;
+      readonly commandName: string;
+    }) => Effect.Effect<DeleteCommandOutput, CommandServiceError>;
     readonly runPostCreateLifecycle: (input: {
       readonly worktreeId: number;
     }) => Effect.Effect<void, never>;

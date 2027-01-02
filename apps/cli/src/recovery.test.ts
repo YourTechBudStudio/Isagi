@@ -43,6 +43,7 @@ test('runtimeRecovery maps every operational domain code and reason to an action
     ['worktree_commands_rejected', 'worktree_not_found', /workspace show --json/],
     ['worktree_commands_rejected', 'command_not_found', /commands list --json/],
     ['worktree_commands_rejected', 'command_already_exists', /commands stop <name>/],
+    ['worktree_commands_rejected', 'command_running', /commands stop <name>/],
     ['worktree_commands_rejected', 'command_config_invalid', /\.isagi\/config\.yaml/],
     ['worktree_commands_rejected', 'command_action_failed', /commands logs <name>/],
     ['surface_rejected', 'surface_not_empty', /panes split <paneId>/],

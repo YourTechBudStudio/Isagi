@@ -319,6 +319,15 @@ const declaredRefreshes = {
     event: commandChangedEvent(),
     refreshes: [keys.commands(10), keys.commandLog(10, 'old dev')],
   },
+  command_deleted: {
+    event: {
+      id: 'evt_command_deleted',
+      type: 'command_deleted',
+      occurredAt: '2026-06-12T00:00:00.000Z',
+      payload: { worktreeId: 10, commandName: 'preview' },
+    },
+    refreshes: [keys.commands(10)],
+  },
   surface_changed: { event: surfaceRenamedEvent(), refreshes: [keys.workspace, keys.surface(3)] },
   attention_snapshot: {
     event: {

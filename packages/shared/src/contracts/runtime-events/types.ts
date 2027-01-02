@@ -54,6 +54,7 @@ export const runtimeEventTypeSchema = Schema.Literals([
   'agent_session_changed',
   'terminal_session_changed',
   'command_changed',
+  'command_deleted',
   'surface_changed',
   'attention_snapshot',
   'attention_source_changed',
@@ -112,6 +113,17 @@ export const terminalSessionChangedEventSchema = Schema.Struct({
     terminalSessionId: positiveInteger,
     statusReason: Schema.NullOr(terminalSessionStatusReasonSchema),
     ...changedSessionProjectionSchema.fields,
+  }),
+});
+
+/** A spawned command was deleted, so a status change would name something that no longer exists. */
+export const commandDeletedEventSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1)),
+  type: Schema.Literal('command_deleted'),
+  occurredAt: Schema.String.check(Schema.isMinLength(1)),
+  payload: Schema.Struct({
+    worktreeId: positiveInteger,
+    commandName: Schema.String.check(Schema.isMinLength(1)),
   }),
 });
 
@@ -288,6 +300,7 @@ export const runtimeEventSchema = Schema.Union([
   agentSessionChangedEventSchema,
   terminalSessionChangedEventSchema,
   commandChangedEventSchema,
+  commandDeletedEventSchema,
   surfaceChangedEventSchema,
   attentionSnapshotEventSchema,
   attentionSourceChangedEventSchema,
@@ -314,6 +327,7 @@ export type RuntimeEventType = typeof runtimeEventTypeSchema.Type;
 export type RuntimeEventBase = typeof runtimeEventBaseSchema.Type;
 export type AgentSessionChangedEvent = typeof agentSessionChangedEventSchema.Type;
 export type TerminalSessionChangedEvent = typeof terminalSessionChangedEventSchema.Type;
+export type CommandDeletedEvent = typeof commandDeletedEventSchema.Type;
 export type CommandChangedEvent = typeof commandChangedEventSchema.Type;
 export type SurfaceChangedEvent = typeof surfaceChangedEventSchema.Type;
 export type AttentionSnapshotEvent = typeof attentionSnapshotEventSchema.Type;

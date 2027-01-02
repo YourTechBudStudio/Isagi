@@ -122,13 +122,25 @@ describe('presentedCommands', () => {
 });
 
 describe('commandAffordances', () => {
-  it('gives a temporary command exactly what a configured one gets', () => {
+  it('gives a temporary command what a configured one gets, apart from Delete', () => {
     for (const status of ALL_STATUSES) {
       assert.deepEqual(
-        commandAffordances(status, 'temporary'),
+        { ...commandAffordances(status, 'temporary'), canDelete: false },
         commandAffordances(status, 'configured'),
         status,
       );
+    }
+  });
+
+  it('offers Delete only for a temporary command that is not running', () => {
+    for (const presentation of ALL_PRESENTATIONS) {
+      for (const status of ALL_STATUSES) {
+        assert.equal(
+          commandAffordances(status, presentation).canDelete,
+          presentation === 'temporary' && status !== 'running',
+          `${presentation} ${status}`,
+        );
+      }
     }
   });
 
@@ -150,7 +162,12 @@ describe('commandAffordances', () => {
 
     // The one status where both make sense at once: Run resumes it now instead of
     // waiting for the next activation, Stop abandons the intent entirely.
-    assert.deepEqual(affordances, { canRun: true, canStop: true, canRestart: true });
+    assert.deepEqual(affordances, {
+      canRun: true,
+      canStop: true,
+      canRestart: true,
+      canDelete: false,
+    });
   });
 
   it('withholds Run and Restart from commands with no catalog entry to launch', () => {
@@ -159,6 +176,7 @@ describe('commandAffordances', () => {
         canRun: false,
         canStop: true,
         canRestart: false,
+        canDelete: false,
       });
     }
   });

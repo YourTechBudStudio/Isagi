@@ -96,6 +96,11 @@ export const commandActionOutputSchema = Schema.Struct({
   summary: commandSummarySchema,
 });
 
+export const deleteCommandOutputSchema = Schema.Struct({
+  worktreeId: positiveInteger,
+  commandName: Schema.String.check(Schema.isMinLength(1)),
+});
+
 export const commandRunDiagnosticReasonSchema = Schema.Literals([
   'missing_cwd',
   'env_invalid',
@@ -212,6 +217,7 @@ export type CommandPortUrl = typeof commandPortUrlSchema.Type;
 export type CommandPort = typeof commandPortSchema.Type;
 export type CommandSummary = typeof commandSummarySchema.Type;
 export type CommandActionOutput = typeof commandActionOutputSchema.Type;
+export type DeleteCommandOutput = typeof deleteCommandOutputSchema.Type;
 export type CommandRunDiagnosticReason = typeof commandRunDiagnosticReasonSchema.Type;
 export type CommandRunDiagnostic = typeof commandRunDiagnosticSchema.Type;
 export type CommandLogMetadataLatestRun = typeof commandLogMetadataLatestRunSchema.Type;

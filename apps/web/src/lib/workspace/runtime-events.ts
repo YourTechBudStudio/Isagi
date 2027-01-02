@@ -131,6 +131,10 @@ export const handleRuntimeEvent = Effect.fnUntraced(function* (event: RuntimeEve
       applyDocumentTheme(event.payload.theme);
       yield* Reactivity.invalidate([keys.clientSettings]);
       return;
+    case 'command_deleted':
+      // Only the catalog: re-reading the log metadata of a command that is gone could only fail.
+      yield* Reactivity.invalidate([keys.commands(event.payload.worktreeId)]);
+      return;
     case 'command_changed': {
       // Flip the command's status in the cached catalog right away so its
       // attention dot is honest immediately, then invalidate to reconcile the

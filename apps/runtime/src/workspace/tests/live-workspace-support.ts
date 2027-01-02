@@ -131,6 +131,7 @@ const baseCommands = {
   spawn: () => Effect.die('command spawn is not used by live workspace tests'),
   stop: () => Effect.die('command stop is not used by live workspace tests'),
   restart: () => Effect.die('command restart is not used by live workspace tests'),
+  delete: () => Effect.die('command delete is not used by live workspace tests'),
   runPostCreateLifecycle: () =>
     Effect.die('postCreate must not run from registration or reconciliation'),
   cleanupBeforeWorktreeDelete: () =>

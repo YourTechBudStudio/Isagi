@@ -72,10 +72,11 @@ export type WorktreeCommandsState =
       readonly onSelect: (commandName: string) => void;
       readonly runCommand: CommandAction;
       readonly stopCommand: CommandAction;
+      readonly deleteCommand: CommandAction;
     };
 
 /**
- * Run / stop / restart for one worktree, owned by the calling component instance: each caller
+ * Run / stop / restart / delete for one worktree, owned by the calling component instance: each caller
  * builds its own fn atoms, so the list and the detail never share a pending or error state.
  */
 export function useCommandActions(worktreeId: number | null) {
@@ -83,10 +84,12 @@ export function useCommandActions(worktreeId: number | null) {
   const [run, startRun] = useAtom(atoms.run);
   const [stop, startStop] = useAtom(atoms.stop);
   const [restart, startRestart] = useAtom(atoms.restart);
+  const [deletion, startDelete] = useAtom(atoms.delete);
   return {
     run: { result: run, start: startRun } satisfies CommandAction,
     stop: { result: stop, start: startStop } satisfies CommandAction,
     restart: { result: restart, start: startRestart } satisfies CommandAction,
+    delete: { result: deletion, start: startDelete } satisfies CommandAction,
   };
 }
 
@@ -110,7 +113,11 @@ export function useWorktreeCommands(): WorktreeCommandsState {
   const refetchCommands = useCallback(() => {
     registry.refresh(commandsAtom);
   }, [commandsAtom, registry]);
-  const { run: runCommand, stop: stopCommand } = useCommandActions(worktree?.id ?? null);
+  const {
+    run: runCommand,
+    stop: stopCommand,
+    delete: deleteCommand,
+  } = useCommandActions(worktree?.id ?? null);
   const commandRead = Option.getOrUndefined(AsyncResult.value(commands));
 
   if (!worktree) {
@@ -162,5 +169,6 @@ export function useWorktreeCommands(): WorktreeCommandsState {
     onSelect,
     runCommand,
     stopCommand,
+    deleteCommand,
   };
 }

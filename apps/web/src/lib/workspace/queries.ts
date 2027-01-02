@@ -2,7 +2,7 @@ import { useAtomValue } from '@effect/atom-react';
 import { Duration, Effect, Option } from 'effect';
 import { AsyncResult, Atom, AtomRegistry } from 'effect/reactivity';
 
-import type { CommandActionOutput } from '@isagi/shared/contracts';
+import type { CommandActionOutput, DeleteCommandOutput } from '@isagi/shared/contracts';
 
 import type { RuntimeApi } from '../runtime/client.js';
 import { keys } from '../state/keys.js';
@@ -22,6 +22,7 @@ import * as commits from './commits.js';
 import { workspaceDataFromSnapshot, type WorkspaceData } from './model.js';
 import { projectRailOrder, railOrderAtom, type WorkspaceRead } from './rail-order-state.js';
 import {
+  deleteCommand,
   fetchActiveContext,
   fetchCommandLogMetadata,
   fetchWorktreeCommands,
@@ -197,13 +198,14 @@ export const revalidateCommandReadModel = (worktreeId: number, commandName: stri
   );
 
 /**
- * Run / stop / restart for one worktree's commands, as fn atoms. Build them per component instance
+ * Run / stop / restart / delete for one worktree's commands, as fn atoms. Build them per component instance
  * with `useMemo` on the worktree id, so each instance has its own pending/error state (as each
  * `useMutation` had).
  *
  * The request is uninterruptible, so a second click or an unmount never aborts an action that
  * already reached the runtime. The catalog and log metadata are re-read on both outcomes, and the
- * action stays pending until those re-reads land, as the old `onSettled` awaited them.
+ * action stays pending until those re-reads land, as the old `onSettled` awaited them. Delete
+ * re-reads only the catalog, since a deleted command has no log metadata left to read.
  */
 export const commandActionAtoms = (worktreeId: number | null) => {
   const action = (
@@ -224,11 +226,21 @@ export const commandActionAtoms = (worktreeId: number | null) => {
     run: action('run', runCommand),
     stop: action('stop', stopCommand),
     restart: action('restart', restartCommand),
+    delete: appRuntime.fn((commandName: string) =>
+      worktreeId === null
+        ? Effect.die(new Error('Command delete requires an active worktree.'))
+        : Effect.uninterruptible(deleteCommand(worktreeId, commandName)).pipe(
+            Effect.ensuring(revalidate(worktreeCommandsAtom(worktreeId))),
+          ),
+    ),
   };
 };
 
 /** The pending/error/data state of one command action fn atom. */
-export type CommandActionResult = AsyncResult.AsyncResult<CommandActionOutput, Error>;
+export type CommandActionResult = AsyncResult.AsyncResult<
+  CommandActionOutput | DeleteCommandOutput,
+  Error
+>;
 
 // --- Active context and surfaces ----------------------------------------------------------------
 

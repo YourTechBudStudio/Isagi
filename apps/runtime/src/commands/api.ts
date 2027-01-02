@@ -136,6 +136,19 @@ export function registerCommandsRoutes(
     ),
   );
 
+  registerApiEndpoint(fastify, runtime, apiEndpoints.commands.delete, (request) =>
+    CommandService.use((commands) =>
+      commands.delete({
+        worktreeId: request.params.worktreeId,
+        commandName: request.body.commandName,
+      }),
+    ).pipe(
+      Effect.catchTags({
+        CommandError: (error) => request.reject(commandRejection(error)),
+      }),
+    ),
+  );
+
   registerCommandLogStreamRoute(fastify, runtime);
 }
 
@@ -160,6 +173,7 @@ function commandRejectionStatus(reason: CommandError['code']): 400 | 409 | 500 {
     case 'command_not_found':
       return 400;
     case 'command_already_exists':
+    case 'command_running':
       return 409;
     // `command_action_failed` is an operational failure (a PTY termination that
     // did not go through), not a request the caller can fix — surface it as a
@@ -293,6 +307,7 @@ function commandLogStreamError(
           return { code: error.code, message: error.message };
         case 'command_action_failed':
         case 'command_already_exists':
+        case 'command_running':
           return { code: 'unknown', message: error.message };
       }
     case 'PtyServiceError':

@@ -459,6 +459,7 @@ export { commandLogStreamWebSocketEndpoint, commandsEndpoints } from './commands
 export {
   commandConfigDiagnosticSchema,
   commandActionOutputSchema,
+  deleteCommandOutputSchema,
   commandGracePeriodMaxLabel,
   commandGracePeriodMaxMs,
   commandLogMetadataLatestRunSchema,
@@ -502,6 +503,7 @@ export type {
   CommandSummary,
   WorktreeCommandActionInput,
   WorktreeCommandStopInput,
+  DeleteCommandOutput,
   WorktreeCommandLogsQuery,
   WorktreeCommandQuery,
   WorktreeCommandsOutput,
@@ -593,6 +595,7 @@ export {
   attentionSourceSchema,
   attentionStateSchema,
   commandChangedEventSchema,
+  commandDeletedEventSchema,
   durableSessionDeletedEventSchema,
   editorContextChangedEventSchema,
   browserSessionChangedEventSchema,
@@ -616,6 +619,7 @@ export {
 export type {
   AgentSessionChangedEvent,
   CommandChangedEvent,
+  CommandDeletedEvent,
   AttentionSnapshotEvent,
   AttentionSource,
   AttentionSourceChangedEvent,

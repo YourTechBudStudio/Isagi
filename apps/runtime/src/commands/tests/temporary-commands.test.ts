@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { eq } from 'drizzle-orm';
-import { Effect, Layer, Result } from 'effect';
+import { Effect, Layer, Result, Stream } from 'effect';
 
-import { InternalEvents } from '../../platform/events/index.js';
+import { InternalEvents, RuntimeEvents } from '../../platform/events/index.js';
 import { DataDirectory, RuntimeDatabase } from '../../platform/persistence/index.js';
 import { makeTestDataDirectory } from '../../platform/persistence/testing.js';
 import { projects, worktrees } from '../../projects/tables.js';
@@ -502,6 +502,22 @@ test('temporary commands persist in SQLite across repository sessions and cascad
       assert.equal(rows.length, 1);
       assert.equal(rows[0]?.commandName, 'persisted-a1b2');
 
+      // Deleting one command removes its definition, state and runs, and nobody else's.
+      const doomed = { worktreeId, commandName: 'doomed-c3d4' };
+      const kept = { worktreeId, commandName: 'persisted-a1b2' };
+      yield* repo.createTemporaryCommand({ ...doomed, configJson: '{}' });
+      for (const command of [doomed, kept]) {
+        yield* repo.ensureState({ ...command, status: 'exited' });
+        yield* repo.createRun({ ...command, status: 'exited' });
+      }
+      yield* repo.deleteTemporaryCommand(doomed);
+      assert.equal(yield* repo.findTemporaryCommand(doomed), null);
+      assert.equal(yield* repo.findState(doomed), null);
+      assert.equal(yield* repo.findLatestRun(doomed), null);
+      assert.ok(yield* repo.findTemporaryCommand(kept));
+      assert.ok(yield* repo.findState(kept));
+      assert.ok(yield* repo.findLatestRun(kept));
+
       yield* db.use('delete_worktree', (drizzle) => {
         drizzle.delete(worktrees).where(eq(worktrees.id, worktreeId)).run();
       });
@@ -653,6 +669,96 @@ commands:
             terminatedPtyIds.push(input.ptyProcessId);
             return Effect.succeed('terminated_live' as const);
           },
+        },
+      },
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('delete forgets a finished temporary command, frees its name, and refuses running or configured commands', async () => {
+  const fixture = createFixture();
+  try {
+    writeConfig(fixture.rootPath, 'commands:\n  - name: dev\n    command: pnpm dev\n');
+    let nextPtyId = 700;
+    await runCommandServiceEffect(
+      fixture.rootPath,
+      (service) =>
+        Effect.gen(function* () {
+          const preview = { worktreeId: 10, commandName: 'preview' };
+          const rejectedCode = (commandName: string) =>
+            service.delete({ worktreeId: 10, commandName }).pipe(
+              Effect.flip,
+              Effect.map((error) => (error instanceof CommandError ? error.code : error._tag)),
+            );
+          yield* service.spawn({ ...preview, config: { command: 'pnpm preview' } });
+
+          assert.equal(yield* rejectedCode('preview'), 'command_running');
+          assert.equal(yield* rejectedCode('dev'), 'command_not_found');
+
+          yield* service.stop(preview);
+          const events = yield* RuntimeEvents.use((bus) => bus.subscribe);
+          assert.deepEqual(yield* service.delete(preview), preview);
+          const [event] = yield* events.pipe(Stream.take(1), Stream.runCollect);
+          assert.equal(event?.type, 'command_deleted');
+          assert.deepEqual(event?.payload, preview);
+
+          const listed = yield* service.listForWorktree(10);
+          assert.deepEqual(listed.temporaryCommands, []);
+          assert.equal(yield* rejectedCode('preview'), 'command_not_found');
+
+          const respawned = yield* service.spawn({ ...preview, config: { command: 'echo again' } });
+          assert.equal(respawned.summary.status, 'running');
+        }).pipe(Effect.scoped),
+      {
+        pty: {
+          allocateLaunch: (input) =>
+            Effect.succeed(commandLaunchAllocation({ ptyProcessId: ++nextPtyId, cwd: input.cwd })),
+          terminate: () => Effect.succeed('terminated_live' as const),
+        },
+      },
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('delete is refused while the config is unreadable, so a shadowed configured command keeps its state', async () => {
+  const fixture = createFixture();
+  try {
+    const web = { worktreeId: 10, commandName: 'web' };
+    await runCommandServiceEffect(
+      fixture.rootPath,
+      (service) =>
+        Effect.gen(function* () {
+          yield* service.spawn({ ...web, config: { command: 'echo temporary' } });
+          yield* service.stop(web);
+          writeConfig(fixture.rootPath, 'commands:\n  - name: web\n    command: pnpm dev\n');
+          yield* service.run(web);
+          yield* service.stop(web);
+          const before = yield* service.readLogMetadata(web);
+          assert.equal(before.status, 'stopped');
+          assert.ok(before.latestRun);
+
+          writeConfig(fixture.rootPath, 'commands: [');
+          const broken = yield* service.listForWorktree(10);
+          assert.equal(broken.status, 'config_error');
+          assert.deepEqual(
+            broken.temporaryCommands.map((command) => command.name),
+            ['web'],
+          );
+          const refused = yield* service.delete(web).pipe(Effect.result);
+          assert.ok(Result.isFailure(refused));
+          assert.ok(refused.failure instanceof CommandError);
+          assert.equal(refused.failure.code, 'command_config_invalid');
+          assert.deepEqual(yield* service.readLogMetadata(web), before);
+        }),
+      {
+        pty: {
+          allocateLaunch: (input) =>
+            Effect.succeed(commandLaunchAllocation({ ptyProcessId: 801, cwd: input.cwd })),
+          terminate: () => Effect.succeed('terminated_live' as const),
         },
       },
     );
