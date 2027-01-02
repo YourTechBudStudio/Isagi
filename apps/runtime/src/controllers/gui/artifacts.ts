@@ -23,6 +23,7 @@ import {
 } from '@isagi/shared/contracts';
 
 import { describeOperationalCause } from '../../platform/diagnostics/index.js';
+import { isLoopbackHostname } from '../../platform/http/index.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 2_500;
 const DEFAULT_PROBE_CONCURRENCY = 6;
@@ -150,28 +151,57 @@ function describeUrlArtifact(url: URL, format: ArtifactFormatWire): ArtifactDesc
   };
 }
 
+function isLocalDevHost(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  return bare === '0.0.0.0' || isLoopbackHostname(bare);
+}
+
+interface UrlProbeMatch {
+  readonly artifact: ArtifactDescriptorWire;
+  readonly unconfirmed?: true;
+}
+
 async function probeUrlCandidate(
   url: URL,
   parentSignal: AbortSignal,
   timeoutMs: number,
-): Promise<ArtifactDescriptorWire | null> {
+): Promise<UrlProbeMatch | null> {
   const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(timeoutMs)]);
-  let response = await fetch(url, { method: 'HEAD', redirect: 'follow', signal });
+  const loopbackFallback = (): UrlProbeMatch | null =>
+    !parentSignal.aborted && isLocalDevHost(url)
+      ? { artifact: describeUrlArtifact(url, 'html'), unconfirmed: true }
+      : null;
+
+  let response: Response;
+  try {
+    response = await fetch(url, { method: 'HEAD', redirect: 'follow', signal });
+  } catch {
+    return loopbackFallback();
+  }
   await response.body?.cancel().catch(() => undefined);
 
-  if (response.status === 405 || response.status === 501) {
-    response = await fetch(url, { method: 'GET', redirect: 'follow', signal });
-    const ok = response.ok;
+  if (response.ok) {
     const contentType = response.headers.get('content-type');
-    await response.body?.cancel().catch(() => undefined);
-    if (!ok) return null;
-    const format = formatFromContentType(contentType);
-    return format ? describeUrlArtifact(url, format) : null;
+    if (contentType !== null && contentType.trim().length > 0) {
+      const format = formatFromContentType(contentType);
+      return format ? { artifact: describeUrlArtifact(url, format) } : null;
+    }
   }
 
-  if (!response.ok) return null;
-  const format = formatFromContentType(response.headers.get('content-type'));
-  return format ? describeUrlArtifact(url, format) : null;
+  // HEAD returned non-2xx or 2xx without Content-Type: fall back to GET.
+  let getResponse: Response;
+  try {
+    getResponse = await fetch(url, { method: 'GET', redirect: 'follow', signal });
+  } catch {
+    return loopbackFallback();
+  }
+  const ok = getResponse.ok;
+  const contentType = getResponse.headers.get('content-type');
+  await getResponse.body?.cancel().catch(() => undefined);
+  if (!ok) return null;
+  const format = formatFromContentType(contentType);
+  return format ? { artifact: describeUrlArtifact(url, format) } : null;
 }
 
 function probeLocalCandidate(
@@ -209,7 +239,8 @@ function probeLocalCandidate(
 
 /**
  * Verifies a batch of candidate local file paths and HTTP(S) URLs against disk and network.
- * Non-qualifying, missing, or timed-out candidates are omitted without failing the batch.
+ * Non-qualifying, missing, or timed-out candidates are omitted without failing the batch, except
+ * unreachable/timed-out loopback and `0.0.0.0` URLs, which return an `unconfirmed` HTML fallback.
  */
 export function probeGuiArtifacts(input: {
   readonly cwd: string;
@@ -244,7 +275,15 @@ export function probeGuiArtifacts(input: {
           try: (signal) => probeUrlCandidate(url, signal, timeoutMs),
           catch: () => null,
         }).pipe(
-          Effect.map((artifact) => (artifact ? { candidate, artifact } : null)),
+          Effect.map((match) =>
+            match
+              ? {
+                  candidate,
+                  artifact: match.artifact,
+                  ...(match.unconfirmed ? { unconfirmed: true } : {}),
+                }
+              : null,
+          ),
           Effect.catch(() => Effect.succeed(null)),
         );
       }

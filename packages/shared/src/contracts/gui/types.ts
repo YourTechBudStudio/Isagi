@@ -981,6 +981,8 @@ export const rewindGuiSessionOutputSchema = Schema.Struct({
 export const artifactProbeMatchSchema = Schema.Struct({
   candidate: nonEmptyString,
   artifact: artifactDescriptorSchema,
+  /** True when the match is a fallback (e.g. an unreachable loopback URL) rather than a confirmed probe. */
+  unconfirmed: Schema.optional(Schema.Boolean),
 });
 
 export const probeGuiArtifactsInputSchema = Schema.Struct({

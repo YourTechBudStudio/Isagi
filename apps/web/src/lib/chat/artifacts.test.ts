@@ -13,6 +13,7 @@ import {
   replyArtifacts,
   probeRequest,
   withProbeResults,
+  type ArtifactProbeEntry,
 } from './artifacts.js';
 
 const artifact = (key: string, overrides: Partial<ArtifactDescriptorWire> = {}) =>
@@ -114,8 +115,8 @@ describe('extractArtifactCandidates', () => {
 describe('probe cache', () => {
   test('asks once per new reply, newest first, skipping known artifacts and requests in flight', () => {
     const plan = artifact('/w/docs/plan.md');
-    const cache = new Map<string, ArtifactDescriptorWire | null>([
-      ['docs/plan.md', plan],
+    const cache = new Map<string, ArtifactProbeEntry | null>([
+      ['docs/plan.md', { artifact: plan }],
       ['gone.md', null],
     ]);
     const replies = [
@@ -137,12 +138,12 @@ describe('probe cache', () => {
   test('a file missing when one reply named it is asked again when a later reply names it', () => {
     const asked = new Set<string>();
     const first = [{ id: 'r0', candidates: ['docs/plan.md'] }];
-    const ask = (replies: typeof first, cache: Map<string, ArtifactDescriptorWire | null>) => {
+    const ask = (replies: typeof first, cache: Map<string, ArtifactProbeEntry | null>) => {
       const request = probeRequest(replies, asked, cache, new Set());
       for (const id of request.replyIds) asked.add(id);
       return request.candidates;
     };
-    let cache = new Map<string, ArtifactDescriptorWire | null>();
+    let cache = new Map<string, ArtifactProbeEntry | null>();
     assert.deepEqual(ask(first, cache), ['docs/plan.md']);
     cache = new Map(withProbeResults(cache, ['docs/plan.md'], []));
     // Re-rendering the same reply asks nothing.
@@ -159,6 +160,53 @@ describe('probe cache', () => {
     assert.deepEqual(ask([...second, { id: 'r2', candidates: ['docs/plan.md'] }], cache), []);
   });
 
+  test('an unconfirmed loopback fallback is re-probed on a later mention and corrected to rejection or markdown', () => {
+    const asked = new Set<string>();
+    const ask = (
+      replies: readonly { readonly id: string; readonly candidates: readonly string[] }[],
+      cache: Map<string, ArtifactProbeEntry | null>,
+    ) => {
+      const request = probeRequest(replies, asked, cache, new Set());
+      for (const id of request.replyIds) asked.add(id);
+      return request.candidates;
+    };
+    const apiUrl = 'http://localhost:3000/api/users';
+    const mdUrl = 'http://localhost:3000/notes.md';
+    const apiFallback = artifact(apiUrl, { source: 'url', format: 'html', name: 'users' });
+    const mdFallback = artifact(mdUrl, { source: 'url', format: 'html', name: 'notes.md' });
+    const mdConfirmed = artifact(mdUrl, { source: 'url', format: 'markdown', name: 'notes.md' });
+
+    const first = [{ id: 'r0', candidates: [apiUrl, mdUrl] }];
+    let cache = new Map<string, ArtifactProbeEntry | null>();
+    assert.deepEqual(ask(first, cache), [apiUrl, mdUrl]);
+    cache = new Map(
+      withProbeResults(
+        cache,
+        [apiUrl, mdUrl],
+        [
+          { candidate: apiUrl, artifact: apiFallback, unconfirmed: true },
+          { candidate: mdUrl, artifact: mdFallback, unconfirmed: true },
+        ],
+      ),
+    );
+    assert.equal(replyArtifacts([apiUrl, mdUrl], cache)?.artifacts.length, 2);
+    // Same reply does not re-probe.
+    assert.deepEqual(ask(first, cache), []);
+
+    // Later reply mentions both once the server is up: both unconfirmed fallbacks are re-probed.
+    const second = [...first, { id: 'r1', candidates: [apiUrl, mdUrl] }];
+    assert.deepEqual(ask(second, cache), [apiUrl, mdUrl]);
+    // Server rejects apiUrl (JSON -> omitted) and confirms mdUrl as markdown.
+    cache = new Map(
+      withProbeResults(cache, [apiUrl, mdUrl], [{ candidate: mdUrl, artifact: mdConfirmed }]),
+    );
+    assert.equal(replyArtifacts([apiUrl], cache), null);
+    assert.equal(replyArtifacts([mdUrl], cache)?.artifacts[0]?.format, 'markdown');
+    // Once confirmed, mdUrl is never probed again on a third reply; rejected apiUrl still can be.
+    const third = [...second, { id: 'r2', candidates: [apiUrl, mdUrl] }];
+    assert.deepEqual(ask(third, cache), [apiUrl]);
+  });
+
   test('a mention made while its candidate is in flight is asked again once that answer lands', () => {
     const asked = new Set(['r0']);
     const replies = [
@@ -171,7 +219,7 @@ describe('probe cache', () => {
     assert.deepEqual([...during.deferred], ['docs/plan.md']);
     for (const id of during.replyIds) asked.add(id);
     // The in-flight answer was "no": the deferred mention asks once more, then never again.
-    const landed = new Map([['docs/plan.md', null]]);
+    const landed = new Map<string, ArtifactProbeEntry | null>([['docs/plan.md', null]]);
     const after = probeRequest(replies, asked, landed, new Set(), during.deferred);
     assert.deepEqual(after.candidates, ['docs/plan.md']);
     assert.equal(after.deferred.size, 0);
@@ -180,7 +228,9 @@ describe('probe cache', () => {
       [],
     );
     // Had it been verified, the deferred mention would ask nothing.
-    const verified = new Map([['docs/plan.md', artifact('/w/docs/plan.md')]]);
+    const verified = new Map<string, ArtifactProbeEntry | null>([
+      ['docs/plan.md', { artifact: artifact('/w/docs/plan.md') }],
+    ]);
     assert.deepEqual(
       probeRequest(replies, asked, verified, new Set(), during.deferred).candidates,
       [],
@@ -202,16 +252,16 @@ describe('probe cache', () => {
       ['docs/plan.md', 'gone.md'],
       [{ candidate: 'docs/plan.md', artifact: plan }],
     );
-    assert.equal(cache.get('docs/plan.md'), plan);
+    assert.deepEqual(cache.get('docs/plan.md'), { artifact: plan });
     assert.equal(cache.get('gone.md'), null);
     assert.equal(cache.has('other.md'), false);
   });
 
   test("a reply's chips are distinct by key while every spelling maps for links", () => {
     const plan = artifact('/w/docs/plan.md');
-    const cache = new Map<string, ArtifactDescriptorWire | null>([
-      ['docs/plan.md', plan],
-      ['/w/docs/plan.md', plan],
+    const cache = new Map<string, ArtifactProbeEntry | null>([
+      ['docs/plan.md', { artifact: plan }],
+      ['/w/docs/plan.md', { artifact: plan }],
       ['gone.md', null],
     ]);
     const found = replyArtifacts(['docs/plan.md', 'gone.md', '/w/docs/plan.md'], cache);
